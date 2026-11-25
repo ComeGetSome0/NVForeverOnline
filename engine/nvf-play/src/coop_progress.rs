@@ -95,6 +95,9 @@ pub enum Shared {
     /// `what` for player `to` alone: the host's catch-up for a player that came back
     /// ([`Returns`]; nvf-coop `net::Progress::For`).
     For { to: u8, what: Box<Shared> },
+    /// An online server's event reward for player `to` (`fnv_game::online_fns`;
+    /// nvf-coop `net::Progress::OnlineReward`).
+    OnlineReward { to: u8, quest: u32, xp: u32, caps: u32, item: u32, count: u32 },
 }
 
 /// The mailbox between this module and nvforever's `coop`.
@@ -696,6 +699,19 @@ fn take_inbox(
                 }
                 p.outbox.push(Shared::StageResult { quest, stage, taken: taken.is_ok() });
             }
+            Shared::OnlineReward { to, quest, xp, caps, item, count } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
+                let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
+                let r = fnv_game::online_fns::OnlineReward { player: FormId::PLAYER_REF, quest: FormId(quest), xp: f64::from(xp), caps: caps as i32, item: (item != 0 && count > 0).then_some((FormId(item), count as i32)) };
+                match rt.game.take_online_reward(&r) {
+                    Ok(got) => {
+                        info!("online: the server's reward for {}: +{got} XP, {caps} caps{}", FormId(quest), if item != 0 { format!(", {count} x {}", FormId(item)) } else { String::new() });
+                        if got > 0.0 {
+                            say(&mut corner, format!("+{got} XP"));
+                        }
+                    }
+                    Err(e) => warn!("online: the server's reward for {}: {e}", FormId(quest)),
+                }
+            }
             Shared::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
                 let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 let c = fnv_game::coop_kills::KillCredit {
@@ -867,6 +883,12 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
     for h in rt.game.take_coop_hit_credits() {
         let Some(to) = id_of(h.player) else { continue };
         credits.push(Shared::HitCredit { to, target: h.target.0, weapon: h.weapon.map_or(0, |w| w.0), part: h.part.unwrap_or(u32::MAX), dealt: h.dealt.max(0.0).round() as u32, critical: h.critical, crippled: h.crippled });
+    }
+    // An online server's event rewards, each to its own player (`fnv_game::online_fns`).
+    for r in rt.game.take_online_rewards() {
+        let Some(to) = id_of(r.player) else { continue };
+        let (item, count) = r.item.map_or((0, 0), |(i, n)| (i.0, n.max(0) as u32));
+        credits.push(Shared::OnlineReward { to, quest: r.quest.0, xp: r.xp.max(0.0).round() as u32, caps: r.caps.max(0) as u32, item, count });
     }
     p.outbox.extend(credits);
     for g in std::mem::take(&mut rt.game.coop_rewards.gifts) {

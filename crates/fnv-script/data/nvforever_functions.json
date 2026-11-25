@@ -1,0 +1,261 @@
+{
+ "schema": "fnv.script.nvforever-functions/1",
+ "note": "NVForever's own script functions (hand-maintained; not from the GECK wiki). Online server functions: docs/design/online-server.md section 8. No opcodes: they are called by name, as the script extenders' are, and compiled from a unit's source.",
+ "functions": [
+  {
+   "name": "GetRealTimeSeconds",
+   "page": "GetRealTimeSeconds",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "float",
+    "name": null
+   },
+   "params": []
+  },
+  {
+   "name": "IsOnlineServer",
+   "page": "IsOnlineServer",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "int",
+    "name": null
+   },
+   "params": []
+  },
+  {
+   "name": "GetPlayerCount",
+   "page": "GetPlayerCount",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "int",
+    "name": null
+   },
+   "params": []
+  },
+  {
+   "name": "GetNthPlayer",
+   "page": "GetNthPlayer",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "ref",
+    "name": null
+   },
+   "params": [
+    {
+     "name": "index",
+     "type": "int",
+     "kind": "int"
+    }
+   ]
+  },
+  {
+   "name": "IsPlayer",
+   "page": "IsPlayer",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "int",
+    "name": null
+   },
+   "params": [
+    {
+     "name": "actor",
+     "type": "ref",
+     "kind": "reference"
+    }
+   ]
+  },
+  {
+   "name": "AddQuestParticipant",
+   "page": "AddQuestParticipant",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "int",
+    "name": null
+   },
+   "params": [
+    {
+     "name": "quest",
+     "type": "baseform",
+     "kind": "form"
+    },
+    {
+     "name": "player",
+     "type": "ref",
+     "kind": "reference"
+    }
+   ]
+  },
+  {
+   "name": "AddQuestParticipantsNear",
+   "page": "AddQuestParticipantsNear",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "int",
+    "name": null
+   },
+   "params": [
+    {
+     "name": "quest",
+     "type": "baseform",
+     "kind": "form"
+    },
+    {
+     "name": "center",
+     "type": "ref",
+     "kind": "reference"
+    },
+    {
+     "name": "radius",
+     "type": "float",
+     "kind": "float"
+    }
+   ]
+  },
+  {
+   "name": "AddQuestParticipantsWhoHit",
+   "page": "AddQuestParticipantsWhoHit",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "int",
+    "name": null
+   },
+   "params": [
+    {
+     "name": "quest",
+     "type": "baseform",
+     "kind": "form"
+    },
+    {
+     "name": "actor",
+     "type": "ref",
+     "kind": "reference"
+    }
+   ]
+  },
+  {
+   "name": "GetQuestParticipantCount",
+   "page": "GetQuestParticipantCount",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "int",
+    "name": null
+   },
+   "params": [
+    {
+     "name": "quest",
+     "type": "baseform",
+     "kind": "form"
+    }
+   ]
+  },
+  {
+   "name": "ClearQuestParticipants",
+   "page": "ClearQuestParticipants",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "int",
+    "name": null
+   },
+   "params": [
+    {
+     "name": "quest",
+     "type": "baseform",
+     "kind": "form"
+    }
+   ]
+  },
+  {
+   "name": "RewardParticipants",
+   "page": "RewardParticipants",
+   "origin": "NVForever",
+   "family": "nvforever",
+   "categories": [
+    "Functions (NVForever)",
+    "Online Server Functions"
+   ],
+   "returns": {
+    "type": "int",
+    "name": null
+   },
+   "params": [
+    {
+     "name": "quest",
+     "type": "baseform",
+     "kind": "form"
+    },
+    {
+     "name": "xp",
+     "type": "int",
+     "kind": "int"
+    },
+    {
+     "name": "caps",
+     "type": "int",
+     "kind": "int"
+    },
+    {
+     "name": "item",
+     "type": "baseform",
+     "kind": "form",
+     "optional": true
+    },
+    {
+     "name": "count",
+     "type": "int",
+     "kind": "int",
+     "optional": true
+    }
+   ]
+  }
+ ]
+}

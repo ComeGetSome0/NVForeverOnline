@@ -257,20 +257,29 @@ provisional; opcodes come from NVForever's own range, chosen in phase 3. [design
 
 | Function | What it does |
 |---|---|
-| `GetRealTimeSeconds` | Seconds since a fixed date, from the server's clock. Survives restarts. |
-| `IsOnlineServer` | 1 on the server, 0 in solo and co-op. Lets one plugin serve both. |
-| `GetPlayerCount` | Players on the server now. |
-| `GetNthPlayer n` | The actor of player `n` (0-based, in join order), or none. |
-| `IsPlayer ref` | 1 when `ref` is a player's actor. |
-| `GetSubjectPlayer` | The current script's subject (§5.1), or none. |
-| `GetQuestParticipantCount quest` | Players who took part in a shared quest (§7). |
-| `RewardParticipants quest xp caps [item count]` | Pays each participant. |
-| `ClearQuestParticipants quest` | Starts a new round of an event. |
-| `ShowMessageToPlayer ref message` | A message on one player's screen. |
+| `GetRealTimeSeconds` | Seconds since 1970 (UTC), from the server's clock. Survives restarts. **Built (P3).** |
+| `IsOnlineServer` | 1 on the server, 0 in solo and co-op. Lets one plugin serve both. **Built.** |
+| `GetPlayerCount` | Players on the server now (solo and co-op: the player and co-op's others). **Built.** |
+| `GetNthPlayer n` | The actor of player `n` (0-based, in join order), or none. **Built.** |
+| `IsPlayer ref` | 1 when `ref` is a player's actor. **Built.** |
+| `AddQuestParticipant quest player` | Makes one player a participant (§7). **Built.** |
+| `AddQuestParticipantsNear quest ref radius` | Every player within `radius` of `ref`, in its space. **Built.** |
+| `AddQuestParticipantsWhoHit quest actor` | Every player in the fight with `actor` (kill credit's rule, `coop_kills`). **Built.** |
+| `GetQuestParticipantCount quest` | Players who took part in a shared quest (§7). **Built.** |
+| `RewardParticipants quest xp caps [item count]` | Pays each participant, each in its own game. **Built.** |
+| `ClearQuestParticipants quest` | Starts a new round of an event. **Built.** |
+| `GetSubjectPlayer` | The current script's subject (§5.1), or none. P5b. |
+| `ShowMessageToPlayer ref message` | A message on one player's screen. Later. |
 
-Each is listed in `schemas/` with the other functions, so the GECK-style compiler and
-`fnvtool script` know it. A plugin that calls them still loads in the original game, where
-the call fails to compile [hypothesis]; such plugins are for NVForever only.
+They are in NVForever's own catalogue, `crates/fnv-script/data/nvforever_functions.json`,
+which every function table adds to the generated one (`fnv_script::table::
+NVFOREVER_FUNCTIONS_JSON`). They have no opcodes: they are called by name, as the
+extenders' functions are (`fnv_game::online_fns`). The GECK cannot compile them, so a
+script that calls them is written as source (SCTX, in xEdit or the in-game editor) with
+any compiled bytes; NVForever compiles a unit whose source names one of them from its
+source (`fnv_game::source_compile`). `tools/online/make_event_sample.py` writes such a
+plugin: an event every N seconds that rewards every player. A plugin that calls them is
+for NVForever only.
 
 ## 9. Networking for many players
 
@@ -431,6 +440,16 @@ and doctors work while their quests are barred [observed: the synthetic test
 list and a client in Goodsprings' store, 2026-11-25: Chet greets the client, offers "Show
 me what you have for sale." and opens his barter menu, 37 rows, with
 `VFreeformGoodsprings` barred].
+
+**P3, built 2026-11-26 (same branch).** §8's event functions (`fnv_game::online_fns`),
+the catalogue above, source compile for units naming them, and the reward's way to its
+player: `net::Progress::OnlineReward` (tag 12, protocol 139), sent by the server to the
+one player it is for and taken there as RewardXP and AddItem give it
+(`Game::take_online_reward`). [observed 2026-11-26: a server with
+`OnlineEventSample.esp` (a round every 20 s) and one client: the script compiled from
+source, 4 rounds in 110 s, each making the client a participant and paying 10 XP and 5
+caps; the client took all 4 (XP meter, the caps' sound). Tests: the catalogue's, the
+source-name rule, and `online_events` (both through compiled source) pass.]
 
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
 A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). P8 is the largest, and P4's measurements say where it

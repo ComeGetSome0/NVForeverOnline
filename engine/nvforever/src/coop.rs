@@ -2325,6 +2325,8 @@ fn server_ghost(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::Scr
         }
         return;
     }
+    // `IsOnlineServer`, and the players are the stand-ins only (`fnv_game::online_fns`).
+    rt.game.online_server = true;
     if !rt.game.toggles.detection_off {
         rt.game.toggles.detection_off = true;
         if !std::mem::replace(&mut *told, true) {
@@ -4248,6 +4250,7 @@ fn shared_of(what: net::Progress, kind_in: &dyn Fn(u8) -> fnv_save::SaveKind) ->
         net::Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy } => Shared::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy },
         net::Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled } => Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled },
         net::Progress::For { to, what } => Shared::For { to, what: Box::new(shared_of(*what, kind_in)) },
+        net::Progress::OnlineReward { to, quest, xp, caps, item, count } => Shared::OnlineReward { to, quest, xp, caps, item, count },
     }
 }
 
@@ -4274,6 +4277,7 @@ fn net_of(what: nvf_play::coop_progress::Shared) -> net::Progress {
         },
         Shared::Reload { stamp } => net::Progress::Reload { stamp },
         Shared::For { to, what } => net::Progress::For { to, what: Box::new(net_of(*what)) },
+        Shared::OnlineReward { to, quest, xp, caps, item, count } => net::Progress::OnlineReward { to, quest, xp, caps, item, count },
     }
 }
 

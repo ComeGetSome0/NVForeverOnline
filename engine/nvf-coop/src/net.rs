@@ -94,10 +94,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 133 was also the co-op flashlight branch's number on its own, and 136 the ship that carried
 /// it. 137 (the 0.8.1 co-op ship, 2026-11-23): split screen and shared progression without
 /// the co-op flashlight's light state, so neither a flashlight game nor 136 joins it. Message
-/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-11. 138 (online server, phase P1
+/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-12. 138 (online server, phase P1
 /// of docs/design/online-server.md): [`more_flag::GHOST`], the server's own player, which a
-/// 137 game would draw.
-pub const VERSION: u8 = 138;
+/// 137 game would draw. 139 (online server P3): `Progress` tag 12, [`Progress::OnlineReward`].
+pub const VERSION: u8 = 139;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -618,6 +618,10 @@ pub enum Progress {
     /// catch-up for a player that dropped and came back, what it would have got had it
     /// been there (owner, 2026-11-20). Never nested. Only the host's are taken.
     For { to: u8, what: Box<Progress> },
+    /// An online server's event reward for player `to` alone (`fnv_game::online_fns`,
+    /// RewardParticipants): `xp`, `caps`, and `count` of `item` (0 for none), for `quest`.
+    /// Only the host's are taken.
+    OnlineReward { to: u8, quest: u32, xp: u32, caps: u32, item: u32, count: u32 },
 }
 
 impl Progress {
@@ -2998,6 +3002,13 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
             b.push(*critical as u8);
             b.push(*crippled as u8);
         }
+        Progress::OnlineReward { to, quest, xp, caps, item, count } => {
+            b.push(12);
+            b.push(*to);
+            for v in [quest, xp, caps, item, count] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+        }
         Progress::For { to, what } => {
             b.push(11);
             b.push(*to);
@@ -3035,6 +3046,7 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy }
         }
         10 => Progress::HitCredit { to: r.u8()?, target: r.u32()?, weapon: r.u32()?, part: r.u32()?, dealt: r.u32()?, critical: r.u8()? != 0, crippled: r.u8()? != 0 },
+        12 => Progress::OnlineReward { to: r.u8()?, quest: r.u32()?, xp: r.u32()?, caps: r.u32()?, item: r.u32()?, count: r.u32()? },
         11 => {
             let to = r.u8()?;
             match get_progress(r)? {
@@ -3484,6 +3496,7 @@ mod tests {
             Msg::Progress { id: 0, seq: 16, what: Progress::For { to: 2, what: Box::new(Progress::Stage { quest: 0x0011_76B8, stage: 20, line: 0, line_end: false, prior: vec![1, 10], to: 0b0100 }) } },
             Msg::Progress { id: 0, seq: 17, what: Progress::For { to: 1, what: Box::new(Progress::Reward { quest: 0x0011_76B8, xp: 300, caps: 50 }) } },
             Msg::Progress { id: 1, seq: 16, what: Progress::StageResult { quest: 0x0011_76B8, stage: 100, taken: false } },
+            Msg::Progress { id: 0, seq: 18, what: Progress::OnlineReward { to: 2, quest: 0x0100_0C10, xp: 100, caps: 50, item: 0x0000_000F, count: 3 } },
             Msg::Progress { id: 0, seq: 17, what: Progress::KillCredit { to: 1, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 10, karma: -5, killer: true, infamy: vec![(0x0010_4C2A, 30)] } },
             Msg::Progress { id: 0, seq: 18, what: Progress::HitCredit { to: 2, target: 0x0010_4C1D, weapon: 0x0E3778, part: u32::MAX, dealt: 12, critical: true, crippled: false } },
             Msg::Progress { id: 2, seq: 65_535, what: Progress::Save { stamp: u32::MAX, kind: Progress::SYSTEM } },

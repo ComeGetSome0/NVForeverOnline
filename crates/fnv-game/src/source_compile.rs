@@ -189,7 +189,13 @@ pub(crate) fn compile_picked(lo: &LoadOrder<'_>, schema: &Schema, table: &Functi
             let c = &units[i];
             c.unit.has_scda
                 && c.unit.source.is_some()
-                && (m == Mode::Always || calls_unknown(&c.program, table) || c.raw > 0 || declares_extender_vars(c.unit.source.as_deref().unwrap_or("")))
+                && (m == Mode::Always
+                    || calls_unknown(&c.program, table)
+                    || c.raw > 0
+                    || declares_extender_vars(c.unit.source.as_deref().unwrap_or(""))
+                    // NVForever's own functions (an online server's, `crate::online_fns`):
+                    // no editor compiles them into bytes.
+                    || crate::online_fns::named_in(c.unit.source.as_deref().unwrap_or("")))
         })
         .collect();
     tracing::info!("script build: source compile: {} of {} units picked, mode {m:?}", picked.len(), units.len());

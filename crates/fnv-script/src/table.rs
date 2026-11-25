@@ -26,6 +26,13 @@ pub const CONSOLE_OPCODE_BASE: u16 = 0xF000;
 /// The encodings file compiled into the crate.
 pub const ENCODINGS_JSON: &str = include_str!("../data/encodings.json");
 
+/// NVForever's own script functions (the online server's, docs/design/online-server.md
+/// §8), compiled into the crate and added to every catalogue the table is built from.
+/// Hand-maintained: the generated catalogue (`schemas/script/functions.json`) holds the
+/// GECK wiki's functions only. No opcodes: they are called by name, as the extenders'
+/// functions are.
+pub const NVFOREVER_FUNCTIONS_JSON: &str = include_str!("../data/nvforever_functions.json");
+
 #[derive(Debug, thiserror::Error)]
 pub enum TableError {
     #[error("{0}: {1}")]
@@ -246,7 +253,12 @@ impl FunctionTable {
             let code = parse_hex16(&c).ok_or_else(|| TableError::Format(format!("encodings: begin_params: bad code {c:?}")))?;
             t.begin_params.insert(code);
         }
-        let funcs: Vec<&Value> = f.get("functions").and_then(Value::as_array).into_iter().flatten().collect();
+        let own: Value = serde_json::from_str(NVFOREVER_FUNCTIONS_JSON).map_err(|e| TableError::Json("nvforever functions".into(), e))?;
+        let mut funcs: Vec<&Value> = f.get("functions").and_then(Value::as_array).into_iter().flatten().collect();
+        // NVForever's own, after the catalogue's; a name the catalogue already has keeps
+        // the catalogue's row.
+        let known: std::collections::HashSet<String> = funcs.iter().filter_map(|x| x.get("name").and_then(Value::as_str)).map(str::to_ascii_lowercase).collect();
+        funcs.extend(own.get("functions").and_then(Value::as_array).into_iter().flatten().filter(|x| x.get("name").and_then(Value::as_str).is_some_and(|n| !known.contains(&n.to_ascii_lowercase()))));
         // [design] An NVSE script function in the wiki's "Console Functions" category
         // (SortUIListBox) goes by name like the other extender functions. This numbering
         // is for console-only commands, including clear (ClearCommand) and search (LU).
@@ -520,6 +532,20 @@ pub const ANIM_GROUP_NAMES: [&str; 245] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nvforevers_own_functions_join_the_catalogue_unnumbered() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+        let table = FunctionTable::load(&path).expect("functions.json loads");
+        let r = table.unnumbered.get("rewardparticipants").expect("RewardParticipants is in the table");
+        assert_eq!(r.origin, "NVForever");
+        assert_eq!(r.params.len(), 5);
+        assert!(r.params[3].optional && r.params[4].optional);
+        for name in ["getrealtimeseconds", "isonlineserver", "getplayercount", "getnthplayer", "isplayer", "addquestparticipant", "addquestparticipantsnear", "addquestparticipantswhohit", "getquestparticipantcount", "clearquestparticipants"] {
+            assert!(table.unnumbered.contains_key(name), "{name}");
+            assert_eq!(table.by_name(name), None, "{name} has no opcode");
+        }
+    }
 
     #[test]
     fn nvse_script_functions_in_console_category_stay_unnumbered() {

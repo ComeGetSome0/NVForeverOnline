@@ -1934,6 +1934,13 @@ pub struct Game<'a> {
     /// service lines are offered though their quest does not run (`crate::dialogue`,
     /// `line_verdict`). False everywhere else.
     pub online_services: bool,
+    /// This game is an online server (nvforever `--server`): `IsOnlineServer`, and the
+    /// players are the stand-ins only (`crate::online_fns`).
+    pub online_server: bool,
+    /// Shared quests' participants (`crate::online_fns`), by quest.
+    pub online_participants: BTreeMap<FormId, std::collections::BTreeSet<FormId>>,
+    /// Rewards for other players queued by `RewardParticipants`, for the engine to send.
+    pub online_rewards: Vec<crate::online_fns::OnlineReward>,
     /// Co-op replication, the host's: the located script sounds and music its scripts
     /// asked for since the replication layer last took them (`None`: not hosting).
     pub coop_effects: Option<Vec<crate::sound::CoopEffect>>,
@@ -3108,6 +3115,9 @@ impl<'a> Game<'a> {
             story_plugins: Vec::new(),
             quest_gate: None,
             online_services: false,
+            online_server: false,
+            online_participants: BTreeMap::new(),
+            online_rewards: Vec::new(),
             coop_effects: None,
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
@@ -8928,6 +8938,10 @@ impl Host for Exec<'_, '_> {
             let source_ctx = Ctx { unit: self.unit.shared_key().clone(), opcode: 0, on: None, self_ref: self.ctx.self_ref,
                 action_ref: self.ctx.action_ref, quest: self.ctx.quest, inst: None, in_condition: false };
             return functions::player_source::call(self.game, &source_ctx, on, name, args);
+        }
+        // An online server's own functions (`crate::online_fns`).
+        if let Some(r) = crate::online_fns::call(self.game, name, args) {
+            return Some(r);
         }
         if functions::refs::handles_source(name) {
             let source_ctx = Ctx { unit: self.unit.shared_key().clone(), opcode: 0, on: None, self_ref: self.ctx.self_ref,
