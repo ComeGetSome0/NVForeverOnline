@@ -1450,6 +1450,37 @@ fn an_actor_warns_then_attacks_a_player_inside_its_aggro_radius() {
     assert_eq!(g.warning_to(lurker), None);
 }
 
+/// The player layer (`fnv_game::players`, online-server.md §5.4): an actor warns any
+/// player inside its aggro radius, the nearest it has detected: here another co-op
+/// player's actor beside it while the player is far off. Its attack is on the players'
+/// side, so it would attack both.
+#[test]
+fn an_actor_warns_another_player_inside_its_aggro_radius() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (lurker, player, guest) = (FormId(LURKER_REF), FormId::PLAYER_REF, FormId(COWARD_REF));
+    g.coop_actors.insert(guest, "Guest".into());
+    g.world.get(player).unwrap().pos = [5000.0, 0.0, 0.0];
+    g.world.get(guest).unwrap().pos = [0.0; 3];
+    g.world.get(lurker).unwrap().pos = [600.0, 0.0, 0.0];
+    let seen = |g: &mut Game| {
+        let now = g.time;
+        for t in [player, guest] {
+            g.detection.pairs.insert((lurker, t), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, now));
+        }
+    };
+    seen(&mut g);
+    assert_eq!(g.aggro_tick(), 0);
+    assert!(g.provocations.take_notes().iter().any(|n| matches!(n, Note::AggroWarned { actor, level: 1, .. } if *actor == lurker)));
+    assert_eq!(g.warning_to(lurker), Some(guest), "it warns the player inside its radius");
+    // Close in: inside half its radius it attacks at once.
+    g.world.get(guest).unwrap().pos = [400.0, 0.0, 0.0];
+    g.time += 1.0;
+    seen(&mut g);
+    assert_eq!(g.aggro_tick(), 1);
+    assert!(g.would_attack(lurker, guest) && g.would_attack(lurker, player), "the players are one side");
+}
+
 #[test]
 fn a_guard_package_alone_warns_nobody() {
     // `fnv_game::aggro` "Guard packages do not warn": Gomorrah's room guards on a Guard

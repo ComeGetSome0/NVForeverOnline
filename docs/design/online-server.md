@@ -451,6 +451,17 @@ source, 4 rounds in 110 s, each making the client a participant and paying 10 XP
 caps; the client took all 4 (XP meter, the caps' sound). Tests: the catalogue's, the
 source-name rule, and `online_events` (both through compiled source) pass.]
 
+**P5a, first step built 2026-11-26 (same branch).** The player layer (`fnv_game::players`:
+`Game::is_player`, `is_any_player`, `players`) and its guard: `tests/player_ref_guard.rs`
+fails when a file of `fnv-game`, `fnv-ai` or `fnv-sim` names `PLAYER_REF` more often than
+`tests/player_ref_counts.txt` allows (947 uses before, 939 after this step, `players.rs`'s
+own six included). The first system moved: the aggro radius (`crate::aggro`) watches every
+player and warns and turns on the nearest one it has detected inside its radius
+(`Provocations::aggro_target`, `Game::warning_to` names that player); its grudge is on the
+players' side (`as_player`), as co-op's other fights are. `awareness` asks `is_any_player`
+for "not an NPC". Left for P5a: detection, provocation, crime, combat and `fnv-ai`'s
+`PLAYER_REF` checks, one system at a time, each lowering the list.
+
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
 A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). P8 is the largest, and P4's measurements say where it
 starts.

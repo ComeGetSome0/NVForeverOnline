@@ -200,6 +200,7 @@ mod worldspace_climate_imagespace;
 // ship23 (the fork) test files.
 mod coop_guest_dialogue;
 mod online_events;
+mod player_ref_guard;
 mod coop_guest_doctor_data;
 mod coop_guest_mod_cashier;
 mod coop_host_story;

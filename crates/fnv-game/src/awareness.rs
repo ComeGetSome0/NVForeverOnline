@@ -861,7 +861,7 @@ impl Game<'_> {
     /// Aggression; `None` when it gives none for an actor the rule asks about. Another
     /// player's actor (co-op) is never hostile by this rule.
     fn hostility(&self, actor: FormId, other: FormId, aggression: &dyn Fn(FormId) -> Option<i64>) -> Option<Hostile> {
-        if actor == other || actor == FormId::PLAYER_REF || self.is_coop_actor(actor) || !self.world.is_enabled(actor).unwrap_or(false) {
+        if actor == other || self.is_any_player(actor) || !self.world.is_enabled(actor).unwrap_or(false) {
             return Some(Hostile::No);
         }
         // A fixture or combat-disabled actor never fights (issue #2431; SetCombatDisabled).
@@ -1238,7 +1238,7 @@ impl Game<'_> {
     /// NCRFactionNV and FiendsFactionNV, name 23 and 6 others, but not each other:
     /// observed].
     pub fn kin(&self, a: FormId, b: FormId) -> bool {
-        if a == b || self.as_player(a) == FormId::PLAYER_REF || self.as_player(b) == FormId::PLAYER_REF {
+        if a == b || self.is_any_player(a) || self.is_any_player(b) {
             return false;
         }
         self.kin_with(a, b, &self.kin_facts(a), &self.kin_facts(b))

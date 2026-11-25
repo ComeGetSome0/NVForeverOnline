@@ -82,6 +82,7 @@
 //! player, with Aggro Radius Behavior on and a radius of 650 [observed: `fnvtool esm
 //! decode`]: they ignore the player at a distance and attack within 650 units.
 
+use std::collections::BTreeMap;
 use crate::detection::Band;
 use crate::game::Game;
 use crate::package::{fallout, flags};
@@ -125,43 +126,54 @@ impl Game<'_> {
     }
 
     /// After a round of detection measurements: aggro radius warnings and attacks (module
-    /// notes). Returns how many actors turned on the player.
+    /// notes). Each actor watches every player (`crate::players`, online-server.md §5.4):
+    /// the nearest one it has detected inside its radius is the one it warns and turns on.
+    /// Returns how many actors turned on a player.
     pub fn aggro_tick(&mut self) -> usize {
         let s = self.crime_settings();
         let now = self.time;
-        let Some(player) = self.world.peek(FormId::PLAYER_REF).map(|p| p.pos) else { return 0 };
-        let watchers: Vec<FormId> = self
-            .detection
-            .pairs
-            .iter()
-            .filter(|((w, t), (d, at))| {
-                // One that has started warning keeps counting while it has the player in
-                // the alert band (module notes).
-                let warning = self.provocations.aggro_warnings.contains_key(w);
-                *t == FormId::PLAYER_REF && *w != FormId::PLAYER_REF && (d.band == Band::Detected || (warning && d.band == Band::Noticed)) && now - at <= 1.0
-            })
-            .map(|((w, _), _)| *w)
-            .collect();
-        // Actors no longer watching the player inside their radius start counting afresh
+        let at = |g: &Game, r: FormId| g.world.peek(r).map(|p| p.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos));
+        let gap = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt() as f64;
+        // (watcher, player) pairs it has detected (or, once warning, in its alert band)
+        // within the last second (module notes).
+        let mut watched: BTreeMap<FormId, Vec<FormId>> = BTreeMap::new();
+        for ((w, t), (d, seen)) in &self.detection.pairs {
+            let warning = self.provocations.aggro_warnings.contains_key(w);
+            if self.is_player(*t) && !self.is_any_player(*w) && (d.band == Band::Detected || (warning && d.band == Band::Noticed)) && now - seen <= 1.0 {
+                watched.entry(*w).or_default().push(*t);
+            }
+        }
+        // Actors no longer watching a player inside their radius start counting afresh
         // after a grace of two warning timers (module notes).
         let mut inside = Vec::new();
+        let mut targets = BTreeMap::new();
         let mut turned = 0;
-        let at = |g: &Game, r: FormId| g.world.peek(r).map(|p| p.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos));
-        let gap = |a: [f32; 3]| (0..3).map(|i| (a[i] - player[i]).powi(2)).sum::<f32>().sqrt() as f64;
-        for w in watchers {
+        for (w, players) in watched {
             let out = |g: &Game, r: FormId| g.extra.get(&r).is_some_and(|e| e.dead || e.out_cold() || e.restrained || e.teammate);
-            if out(self, w) || !self.present(w) || self.provocations.holds(w, FormId::PLAYER_REF) {
+            if out(self, w) || !self.present(w) {
                 continue;
             }
             let Some(radius) = self.aggro_radius(w) else { continue };
-            let Some(distance) = at(self, w).map(gap) else { continue };
-            if distance > radius || matches!(self.reaction_to(w, FormId::PLAYER_REF), ALLY | FRIEND) || !self.package_allows_aggro(w) {
-                continue;
+            let Some(here) = at(self, w) else { continue };
+            // The nearest player inside its radius that it is neither holding off nor
+            // already attacking, and does not count a friend.
+            let mut near: Vec<(f64, FormId)> = players.into_iter().filter_map(|p| Some((gap(here, at(self, p)?), p))).filter(|(d, _)| *d <= radius).collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut pick = None;
+            for (distance, p) in near {
+                let side = self.as_player(p);
+                if self.provocations.holds(w, side) || matches!(self.reaction_to(w, p), ALLY | FRIEND) || self.would_attack(w, p) {
+                    continue;
+                }
+                pick = Some((distance, p));
+                break;
             }
-            if self.would_attack(w, FormId::PLAYER_REF) {
+            let Some((distance, target)) = pick else { continue };
+            if !self.package_allows_aggro(w) {
                 continue;
             }
             inside.push(w);
+            targets.insert(w, target);
             let (level, last) = self.provocations.aggro_warnings.get(&w).copied().unwrap_or((0, f64::NEG_INFINITY));
             // Inside a share of its aggro radius it attacks at once (module notes, "The
             // timing").
@@ -177,18 +189,23 @@ impl Game<'_> {
             }
             if !close && !warned_out {
                 self.provocations.aggro_warnings.insert(w, (level + 1, now));
-                self.detection_bark(w, Some(FormId::PLAYER_REF), "GuardTrespass");
+                self.detection_bark(w, Some(target), "GuardTrespass");
                 self.provocations.notes.push(Note::AggroWarned { actor: w, level: level + 1, distance, radius });
             } else {
-                self.provocations.grudges.insert((w, FormId::PLAYER_REF), Grudge { why: Why::Aggro, since: now });
+                // Keyed by the players' side (`Game::as_player`): the players are one side
+                // for the world's actors (online-server.md §5.2).
+                self.provocations.grudges.insert((w, self.as_player(target)), Grudge { why: Why::Aggro, since: now });
                 self.provocations.notes.push(Note::AggroAttacks { actor: w, distance, radius });
                 turned += 1;
             }
         }
         let grace = 2.0 * s.warning_timer;
         self.provocations.aggro_warnings.retain(|w, (_, last)| inside.contains(w) || now - *last < grace);
-        // One that turned on the player fights now; it no longer warns.
-        self.provocations.aggro_inside = inside.into_iter().filter(|w| !self.provocations.holds(*w, FormId::PLAYER_REF)).collect();
+        // One that turned on a player fights now; it no longer warns.
+        let kept: std::collections::BTreeSet<FormId> = inside.into_iter().filter(|w| targets.get(w).is_none_or(|t| !self.provocations.holds(*w, self.as_player(*t)))).collect();
+        targets.retain(|w, _| kept.contains(w));
+        self.provocations.aggro_inside = kept;
+        self.provocations.aggro_target = targets;
         turned
     }
 
@@ -201,7 +218,10 @@ impl Game<'_> {
         // Just turned on the player and not yet in Combat (detection settles a moment
         // later): still the warning, so the stance is not put away and drawn again
         // [design; observed in NVForever: 0.23 s, smoke `aggro-warning-look`].
-        let turning = self.provocations.grudges.get(&(actor, FormId::PLAYER_REF)).is_some_and(|g| g.why == Why::Aggro && self.time - g.since < AGGRO_TURN_SECONDS) && !self.awareness.state(actor).in_combat();
-        (self.provocations.aggro_inside.contains(&actor) || turning || self.crimes.warning_now.contains(&actor)).then_some(FormId::PLAYER_REF)
+        let side = FormId::PLAYER_REF;
+        let turning = self.provocations.grudges.get(&(actor, side)).is_some_and(|g| g.why == Why::Aggro && self.time - g.since < AGGRO_TURN_SECONDS) && !self.awareness.state(actor).in_combat();
+        // The player it warns (`Provocations::aggro_target`); the player when none is kept.
+        let whom = self.provocations.aggro_target.get(&actor).copied().unwrap_or(side);
+        (self.provocations.aggro_inside.contains(&actor) || turning || self.crimes.warning_now.contains(&actor)).then_some(whom)
     }
 }

@@ -129,14 +129,9 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
 
 impl Game<'_> {
     /// The players: on a server its players' actors in join order; else the player,
-    /// then co-op's other players (module notes).
+    /// then co-op's other players (module notes; the player layer's `Game::players`).
     pub fn online_players(&self) -> Vec<FormId> {
-        let others = self.coop_actors.keys().copied();
-        if self.online_server {
-            others.collect()
-        } else {
-            std::iter::once(FormId::PLAYER_REF).chain(others).collect()
-        }
+        self.players()
     }
 
     /// Add `players` to `quest`'s participants; the number newly added.
