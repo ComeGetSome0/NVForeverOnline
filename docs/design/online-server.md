@@ -1,6 +1,6 @@
 # Online mode on a dedicated server (design proposal)
 
-Status: **approved direction; owner's rulings of 2026-11-25 in §13** (D2, D8, D9 still open).
+Status: **approved direction; owner's rulings of 2026-11-25 in §13** (D2 still open).
 Phase P1 is being built on the local branch `online/p1-server`.
 Private co-op fork only, like `coop-replication.md` and `coop-save.md`. Section 13 lists
 the decisions this needs. Section 12 lists the phases; each phase is shippable on its own
@@ -436,9 +436,10 @@ Ruled by the owner on 2026-11-25 (D1, D3-D7); D2 waits for phase 2's list.
   zones the server defines (§9.5).
 - **D7. Characters only on the server.** Made there, kept there; no import from a solo
   save (§5.3).
-- **D8. Characters per account.** Open: 1 proposed, a server setting (§17.3).
-- **D9. Registration.** Open: open to anyone (proposed), by invite code, or closed, a
-  server setting (§17.2).
+- **D8. Characters per account: no limit** (owner, 2026-11-25). A server setting all the
+  same, `characters_per_account`, 0 (no limit) by default (§17.3).
+- **D9. Registration open to anyone** (owner, 2026-11-25): `registration = open` by
+  default; invite and closed stay as settings (§17.2).
 
 ## 14. Risks
 
@@ -564,7 +565,8 @@ up:
 
 - **Log in**: account name, password.
 - **Register**: account name, password twice, and an invite code when the server asks for
-  one (`registration = open | invite | closed` in `server.toml`, §15).
+  one (`registration = open | invite | closed` in `server.toml`, §15; open by default,
+  D9).
 
 The server checks and answers:
 
@@ -584,7 +586,8 @@ log-in token (not the password), kept in its home.
 
 After logging in, a player with no character on this server makes one (D7: only on the
 server); with one, they choose it and play. How many characters an account may have is
-a setting (`characters_per_account`, 1 by default; D8).
+a setting (`characters_per_account`, 0 by default: no limit; D8). A player with
+characters chooses one from a list, or makes another.
 
 Character creation uses the menus the engine already has, opened one after another on
 the client, without the opening's quest:
