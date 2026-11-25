@@ -1,6 +1,6 @@
 # Online mode on a dedicated server (design proposal)
 
-Status: **approved direction; owner's rulings of 2026-11-25 in §13** (D2 still open).
+Status: **approved direction; owner's rulings of 2026-11-25 in §13** (D2, D8, D9 still open).
 Phase P1 is being built on the local branch `online/p1-server`.
 Private co-op fork only, like `coop-replication.md` and `coop-save.md`. Section 13 lists
 the decisions this needs. Section 12 lists the phases; each phase is shippable on its own
@@ -26,8 +26,9 @@ one-player game never needed (§8). Later, code mods (`code-mods.md`) for server
 
 - Running the original story online. Co-op (host plus up to five guests, the original
   quests) stays as it is and keeps working.
-- A server browser, accounts or matchmaking. A player joins by address and a server
-  password (§9.4). Anything bigger is a later design.
+- A server browser, accounts shared between servers, or matchmaking. A player joins a
+  server by address and has an account on that server (§17). Anything bigger is a later
+  design.
 - Native server plugins (DLLs). Server logic beyond scripts goes through code mods.
 - Changing solo play. With no server running, no new code path runs, and saves stay
   byte-identical, as `coop-replication.md` R1 requires of co-op.
@@ -305,9 +306,9 @@ the hit with both sides' state, as it does for its own NPCs.
 
 ### 9.4 Joining
 
-[design] No Steam, no lobby code. A client connects to an address and port, with the
-server's password if it has one. The server keeps a token per character, so a player
-coming back gets their character. UPnP and Steam relays (`reach`, `steam`) are not used.
+[design] No Steam, no lobby code. A client connects to an address and port; the link is
+encrypted (§17.1), then the player logs in or registers (§17.2) and chooses or makes a
+character (§17.3). UPnP and Steam relays (`reach`, `steam`) are not used.
 
 ### 9.5 PvP and safe zones
 
@@ -393,6 +394,7 @@ Each phase is shippable alone and has its own issue and branch.
 | P7 | The database (§16); death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart, and after a killed server process; no item is doubled or lost by a trade or a loot cut off by a crash |
 | P8 | Physics in every area, areas ticked apart (§10) | `far_combat` unused on the server; 150 bots on one server at a steady frame time |
 | P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
+| A1 | Encrypted link (§17.1), registration and log-in (§17.2), character creation checked by the server (§17.3) | A new player registers, makes a character and plays; a forged sheet is refused; nothing readable on the wire (checked with a capture) |
 | T1 | `server.toml` (§15, part 2) and the in-game editor's server layer | Spawn points and safe zones placed in the editor are where the server puts players and refuses hits |
 | T2 | Admin connection (§15, part 3) | An admin's teleport, give and kick work on a running server; a client without the password gets none |
 
@@ -411,7 +413,7 @@ still give the server's player items and pass them on to the guests (the pre-ord
 did in the check run).
 
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
-T1 needs P2 and P3; T2 needs P6. P8 is the largest, and P4's measurements say where it
+A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). P8 is the largest, and P4's measurements say where it
 starts.
 
 ## 13. Decisions for the owner
@@ -434,6 +436,9 @@ Ruled by the owner on 2026-11-25 (D1, D3-D7); D2 waits for phase 2's list.
   zones the server defines (§9.5).
 - **D7. Characters only on the server.** Made there, kept there; no import from a solo
   save (§5.3).
+- **D8. Characters per account.** Open: 1 proposed, a server setting (§17.3).
+- **D9. Registration.** Open: open to anyone (proposed), by invite code, or closed, a
+  server setting (§17.2).
 
 ## 14. Risks
 
@@ -504,7 +509,7 @@ ad-hoc queries for support and the admin connection, so it is second choice.
 
 | Data | How |
 |---|---|
-| Accounts: name, password hash, token, admin flag, bans | Tables |
+| Accounts (§17): name, Argon2id password hash, log-in tokens (hashed), admin flag, bans, invite codes | Tables |
 | Characters: name, look, S.P.E.C.I.A.L., skills, perks, traits, level, XP, karma, reputation, place | `characters`, one row each; what does not fit a column (effects, actor values) as the engine's own serialised form |
 | Every item a player owns: owner (character, body, or player container), form, count, condition, mods | `items`, one row per stack, so a move is an `UPDATE` in a transaction |
 | Personal quests (§6.2): stage, objectives, variables, cooldowns | One row per character and quest |
@@ -531,3 +536,74 @@ ad-hoc queries for support and the admin connection, so it is second choice.
   plugins.
 - A new dependency: listed in `dependencies.md`, and `cargo deny` checked before it is
   added (rusqlite MIT, SQLite public domain).
+
+## 17. Accounts: registration and character creation
+
+The owner, 2026-11-25: "registration will be needed too, together with making the
+character". [design]
+
+### 17.1 The link is encrypted first
+
+The co-op link is plain UDP [observed: `engine/nvf-coop/src/net.rs`, no encryption; the
+session token is a `u64` in the Hello]. Anyone on the path could read a password sent
+on it, or take over a session by its token. So before any account exists:
+
+- **The link is encrypted** with the Noise protocol (`snow`): each packet after the
+  handshake is authenticated and encrypted, and the session token is never sent in the
+  clear.
+- **The server has a key pair**, made at its first start and kept in its home. A client
+  remembers each server's public key on its first connection and refuses a server whose
+  key changed (as SSH does), with a message that says so. The server's address card (a
+  short code, as co-op's lobby codes are) may carry the key's fingerprint, so a player
+  can check it before the first join.
+
+### 17.2 Register, log in
+
+The join screen (co-op's Join Lobby, `nvf_play::lobby`) gets two forms once the link is
+up:
+
+- **Log in**: account name, password.
+- **Register**: account name, password twice, and an invite code when the server asks for
+  one (`registration = open | invite | closed` in `server.toml`, §15).
+
+The server checks and answers:
+
+- **Names**: 3-24 characters, letters, digits, `_` and `-`, unique ignoring case; a list
+  of refused words in `server.toml`.
+- **Passwords**: at least 8 characters; stored only as an Argon2id hash with its own
+  salt (`argon2`), never in a log.
+- **Limits**: a few registrations per address per hour, and a pause after failed log-ins
+  (per account and per address), so names and passwords cannot be guessed at speed.
+- **The answer** is a session token for this connection; a client that drops and comes
+  back within `net::GRACE` keeps it, as co-op's token does today.
+
+A client may remember the account name and, if the player ticks it, a long-lived
+log-in token (not the password), kept in its home.
+
+### 17.3 Making the character
+
+After logging in, a player with no character on this server makes one (D7: only on the
+server); with one, they choose it and play. How many characters an account may have is
+a setting (`characters_per_account`, 1 by default; D8).
+
+Character creation uses the menus the engine already has, opened one after another on
+the client, without the opening's quest:
+
+1. **The look**: the character creator (`nvf_play::creator`, menu 1036): race, sex, face,
+   hair.
+2. **The name** (`nvf_play::chargen::name`, menu 1051); unique on the server, by the same
+   rules as account names.
+3. **S.P.E.C.I.A.L.** (the Vigor Tester's menu, `chargen::vigor`, menu 1074).
+4. **Tag skills** (menu 1048) and **traits** (menu 1084, `chargen::lists`).
+
+The client sends the finished sheet to the server. The server checks it with the same
+rules the menus use (`fnv_game::chargen`: points spent, limits, three tags, at most two
+traits, a playable race) and refuses a sheet that breaks them, so a changed client cannot
+make a character with 10 in everything. Then the server writes the character (§16),
+gives the starting kit and brings the player to the first-join spawn list (§11.1).
+
+### 17.4 Stored
+
+Accounts, log-in tokens (hashed), bans and invite codes are tables of §16's database;
+characters belong to an account. Deleting an account (by the player, with the password,
+or by an admin) deletes its characters and their items, and is logged.
