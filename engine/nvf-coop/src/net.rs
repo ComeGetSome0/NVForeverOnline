@@ -94,8 +94,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 133 was also the co-op flashlight branch's number on its own, and 136 the ship that carried
 /// it. 137 (the 0.8.1 co-op ship, 2026-11-23): split screen and shared progression without
 /// the co-op flashlight's light state, so neither a flashlight game nor 136 joins it. Message
-/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-11.
-pub const VERSION: u8 = 137;
+/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-11. 138 (online server, phase P1
+/// of docs/design/online-server.md): [`more_flag::GHOST`], the server's own player, which a
+/// 137 game would draw.
+pub const VERSION: u8 = 138;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -382,6 +384,10 @@ pub mod more_flag {
     /// Somewhere no one may fast travel to this player: in a conversation or a scene that
     /// holds the controls, or with fast travel turned off by a script (queue item 134).
     pub const NO_TRAVEL: u8 = 4;
+    /// Nobody plays this player: it is an online server's own (`nvforever --server`,
+    /// docs/design/online-server.md §3). The others draw no body for it and list it on no
+    /// map; its place is still where a joining or respawning player is brought.
+    pub const GHOST: u8 = 8;
 }
 
 impl PlayerState {

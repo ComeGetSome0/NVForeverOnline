@@ -682,6 +682,12 @@ struct Args {
     /// Sunny Smiles by default.
     #[arg(long, default_value = "0x104E84", value_parser = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| e.to_string()))]
     coop_base: u32,
+    /// Online server (private fork, docs/design/online-server.md, phase P1): host on
+    /// --host's port (47960 by default) with nobody at this game. The window stays hidden;
+    /// this game's own player is a ghost at the start place (--cell, --load), unseen,
+    /// unhurt and drawn by no one, where players join and respawn. Sound and music off.
+    #[arg(long, requires = "play", conflicts_with_all = ["join", "split", "split_p2"])]
+    server: bool,
     /// Split screen (split.rs): once in the world, host (or, with `--join`, pass player 2
     /// through to that host), take the top half of the screen and start player 2's game on
     /// the bottom half. A guest's load restarts it with both (`handoff`).
@@ -1229,6 +1235,19 @@ fn main() -> AppExit {
     }
     let mut args = Args::parse_from(&line);
     let _ = COMMAND_LINE.set(line);
+    // An online server (coop.rs `server`): hosts at once, nobody plays, nothing to hear.
+    if args.server {
+        coop::set_server();
+        args.host = args.host.or(Some(coop::DEFAULT_PORT));
+        args.god = true;
+        args.no_music = true;
+        args.no_sound = true;
+        args.no_voice = true;
+        if args.coop_name == "Courier" {
+            args.coop_name = "Server".into();
+        }
+        eprintln!("server: an online server on port {} (--server)", args.host.unwrap_or(coop::DEFAULT_PORT));
+    }
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
     // On a processor with L3 domains of different sizes, the game's threads on the largest
@@ -2008,12 +2027,13 @@ fn main() -> AppExit {
             .set(WindowPlugin {
                 // Scale factor 1 so screenshots are exactly --size pixels on any display.
                 primary_window: Some(Window {
-                    title: "NVForever".into(),
+                    title: if args.server { "NVForever server".into() } else { "NVForever".into() },
                     mode: args.window.mode(),
                     resolution: bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0),
                     position: args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At),
                     // Taking over a load: shown once its loading screen is up (handoff.rs).
-                    visible: args.handoff.is_none(),
+                    // An online server's stays hidden (coop.rs `server`).
+                    visible: args.handoff.is_none() && !args.server,
                     // Player 2's window in split screen never takes the focus (split.rs).
                     focused: args.split_p2.is_none(),
                     // ... and is borderless from the start: a frame taken off later shows the
@@ -3252,6 +3272,17 @@ mod tests {
         let args = parse(&["--play", "--menu"]);
         assert!(args.play && args.menu);
         assert!(Args::try_parse_from(["nvforever", "--explore", "--play"]).is_err());
+    }
+
+    #[test]
+    fn an_online_server_plays_and_neither_joins_nor_splits() {
+        // online-server.md P1: `--server` is a hosting play run; the port is --host's.
+        let args = parse(&["--play", "--server", "--host", "27990", "--cell", "Goodsprings"]);
+        assert!(args.server && args.play && args.host == Some(27990));
+        assert!(!parse(&["--play", "--cell", "Goodsprings"]).server);
+        assert!(Args::try_parse_from(["nvforever", "--server", "--cell", "Goodsprings"]).is_err(), "needs --play");
+        assert!(Args::try_parse_from(["nvforever", "--play", "--server", "--join", "127.0.0.1:27990"]).is_err());
+        assert!(Args::try_parse_from(["nvforever", "--play", "--server", "--split"]).is_err());
     }
 
     /// A guest in split screen (player 2 joins its host through it): a load's new run has

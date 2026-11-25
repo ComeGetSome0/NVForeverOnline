@@ -834,7 +834,8 @@ pub fn reveal(
             let up = loading.active() || main_menu.is_some_and(|m| m.open);
             let Some(late) = settle(&mut h, up, Instant::now()) else { return };
             info!("handoff: window shown after {:.2} s{}", h.started.elapsed().as_secs_f64(), if late { ", before its screen was up" } else { "" });
-            window.visible = true;
+            // An online server's window stays hidden (coop.rs `server`).
+            window.visible = !crate::coop::server();
             if h.maximize {
                 window.set_maximized(true);
             }

@@ -349,6 +349,20 @@ Each phase is shippable alone and has its own issue and branch.
 | P8 | Physics in every area, areas ticked apart (§10) | `far_combat` unused on the server; 150 bots on one server at a steady frame time |
 | P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
 
+**P1, built 2026-11-25 (local branch `online/p1-server`).** `nvforever --play --server
+[--host <port>] --cell <place>`: hosts at once (47960 by default), the window hidden, god
+mode, no sound; the server's own player a ghost (`coop.rs` `server_ghost`,
+`net::more_flag::GHOST`, protocol 138): no actor detects it, the players draw no body for
+it, list it on no map and get no Interact prompt on it, it revives nobody, and a downed
+player respawns at its place without its name. [observed: a server in Goodsprings and two
+clients on one PC, 2026-11-25: both joined (players 2 and 3), each drew the other and not
+the server, the server made an actor for each and took it away when they left; smoke
+scenario `online-server-ghost` passes.] What P1 leaves for later: the window is hidden
+but the game still renders, so the server needs a GPU (a renderer-less run is part of P8);
+`--cell` takes an exterior only; the masters' quests still run (P2), so their scripts
+still give the server's player items and pass them on to the guests (the pre-order packs
+did in the check run).
+
 P1 and P2 do not depend on each other. P3 needs P1. P5 needs P1 and P3. P8 is the
 largest, and P4's measurements say where it starts.
 

@@ -37061,3 +37061,18 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error" },
 ]
 note = "The same start, spot search and poses as terrain-parallax-ground-pack (round 2, 2026-11-22), not yet checked by a run. The shots are saved as terrain-parallax-ground-pack-off-shots/terrain_parallax_ab_<seconds>s_<a|b|c>.png."
+
+[[scenario]]
+name = "online-server-ghost"
+source = "online-server.md phase P1 (2026-11-25): `--server` hosts at once with nobody at the game; its window stays hidden and its own player is a ghost (undetected, unhurt, drawn by no one)"
+note = "one process: the server alone, no client. Joining is checked by hand with two clients (`--join 127.0.0.1:27997`), see online-server.md §12 P1"
+areas = ["coop"]
+paths = ["engine/nvforever/src/coop.rs", "engine/nvforever/src/main.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-coop/src/net.rs"]
+args = ["--play", "--server", "--host", "27997", "--cell", "Goodsprings", "--hour", "12"]
+run_seconds = 15
+expect = [
+  { text = "server: an online server on port 27997 (--server)", label = "the run is a server" },
+  { re = 'co-op: hosting on UDP port 27997', label = "it hosts at once" },
+  { text = "co-op: online server: its own player is a ghost (undetected, unhurt, drawn by no one)", label = "its player is a ghost" },
+]
+forbid = [{ text = "panicked", label = "no panic" }]
