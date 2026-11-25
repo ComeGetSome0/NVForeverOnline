@@ -149,9 +149,9 @@ design.
 ### 5.3 Characters
 
 A player's character lives on the server, not in the player's own save. [design] The
-server keeps one file per character, the way `CoopPlayer` holds players 2-4 today
-(actor, actor values, character, effects), plus the personal quests (§6). It is written
-when the player leaves and every few minutes. The player's game keeps no save of its
+server keeps each character in its database (§16): what `CoopPlayer` holds for players
+2-4 today (actor, actor values, character, effects), its items as rows, and its personal
+quests (§6). It is written as §16.3 says. The player's game keeps no save of its
 own while on the server. The four-player limit of the co-op save does not apply: these
 files are separate. A character is made on the server, in the character creator, the
 first time a player joins; a solo save cannot be brought in (D7).
@@ -355,8 +355,9 @@ together. [design]
 - **The clock runs.** Game time runs at the server's `timescale` setting, real time (1)
   by default (D4). The game's own TimeScale global follows the setting, so scripts that
   read it see the server's.
-- **Saves.** The world on the server, every few minutes and on shutdown; characters
-  separately (§5.3). Players cannot save or load.
+- **Saves.** The world as a snapshot in the server's database every few minutes and on
+  shutdown; characters and items as rows, written as they change (§16). Players cannot
+  save or load.
 
 ### 11.1 Death and spawn points
 
@@ -389,7 +390,7 @@ Each phase is shippable alone and has its own issue and branch.
 | P5a | The player layer (§5.4) in AI, detection, combat and crime | Those systems name `PLAYER_REF` only where the list allows; solo, co-op and server smoke scenarios pass |
 | P5b | Subjects (§5.1, §5.4), per-character progression, personal quests (§6.2) | A sample daily that each of two players takes and finishes on their own; `0x14` on the server is the subject |
 | P6 | Authority (§9.3), PvP and safe zones (§9.5) | Forged hits and speeds are refused; PvP applies both sides' perks and Damage Threshold; no hit lands in a safe zone |
-| P7 | Death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart |
+| P7 | The database (§16); death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart, and after a killed server process; no item is doubled or lost by a trade or a loot cut off by a crash |
 | P8 | Physics in every area, areas ticked apart (§10) | `far_combat` unused on the server; 150 bots on one server at a steady frame time |
 | P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
 | T1 | `server.toml` (§15, part 2) and the in-game editor's server layer | Spawn points and safe zones placed in the editor are where the server puts players and refuses hits |
@@ -472,3 +473,61 @@ them a new content format:
 
 Parts 1 and 2 need nothing of the server but P2 and P3; part 3 needs §9.3's checks (P6),
 since an admin's commands are actions the server must check like any other.
+
+## 16. Storage: a database
+
+The engine has no database today [observed 2026-11-25: no database crate in any
+`Cargo.toml`, none planned in `dependencies.md`]; saves are files in its own format
+(`coop-save.md`). A server of 150 players that drops loot on death (D5) and keeps
+characters only on itself (D7) needs storage where an item moving between two owners
+is one transaction, and a crash never leaves it in both or in neither.
+
+### 16.1 The choice
+
+[design] **SQLite, inside the server process** (`rusqlite` with its bundled SQLite):
+
+- one file beside the server's saves, nothing to install or run beside it;
+- transactions for every item that changes owner (trade, a body looted, a vendor, a quest
+  reward), so nothing is duplicated or lost;
+- write-ahead logging (WAL), with writes on a thread of their own, so a frame never waits
+  on the disk;
+- 150 players' changes are a small load for it when the server writes changes, not the
+  whole world, each time [hypothesis: measured in P4 with the bots].
+
+The server reaches it through one storage interface of its own (load a character, move
+an item, append to the log, store a world snapshot), so a later move to PostgreSQL (many
+servers sharing accounts, an outside web panel) changes that interface's other side
+only. The alternative, a pure-Rust store (`redb`), has transactions but no SQL: no
+ad-hoc queries for support and the admin connection, so it is second choice.
+
+### 16.2 What is stored where
+
+| Data | How |
+|---|---|
+| Accounts: name, password hash, token, admin flag, bans | Tables |
+| Characters: name, look, S.P.E.C.I.A.L., skills, perks, traits, level, XP, karma, reputation, place | `characters`, one row each; what does not fit a column (effects, actor values) as the engine's own serialised form |
+| Every item a player owns: owner (character, body, or player container), form, count, condition, mods | `items`, one row per stack, so a move is an `UPDATE` in a transaction |
+| Personal quests (§6.2): stage, objectives, variables, cooldowns | One row per character and quest |
+| Shared events (§6.1, §7): participants, rewards paid | Tables |
+| Players' bodies (§11.1): place, the time they go | `bodies`; their items are rows of `items` |
+| The world: NPCs, doors, containers, what scripts changed | A snapshot in the engine's save format, stored as a blob every few minutes and at shutdown; the newest two kept |
+| Log: items given and taken, trades, PvP kills, admin commands, joins and leaves | `audit`, append only, for support and complaints |
+
+### 16.3 When it is written
+
+- **An item that changes owner:** at once, in one transaction with both sides.
+- **A character:** on leaving, on death, every minute, and at once after a trade, a
+  purchase or a quest reward.
+- **The world:** a snapshot every few minutes (a setting) and at shutdown. After a crash
+  the world comes back from the last snapshot and the characters and items from their
+  rows, which are newer; an item a snapshot still shows in a container but a row gives to
+  a player stays the player's [design: the rows win].
+
+### 16.4 Charter
+
+- The database lives in the server's home, never in the game folder or
+  `Documents\My Games\FalloutNV` (install-layout.md).
+- It holds no game data beyond FormIDs and what players did: no records, no text of the
+  plugins.
+- A new dependency: listed in `dependencies.md`, and `cargo deny` checked before it is
+  added (rusqlite MIT, SQLite public domain).
