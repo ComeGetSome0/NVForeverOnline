@@ -135,7 +135,7 @@ instead.
 
 [hypothesis] The script runtime reads `player` in one place (the reference it resolves
 for the player). If so, the subject is a value set around each script run and read
-there. Phase 5 checks it.
+there. Phase P5b checks it.
 
 ### 5.2 What the world's actors take a player for
 
@@ -155,6 +155,49 @@ when the player leaves and every few minutes. The player's game keeps no save of
 own while on the server. The four-player limit of the co-op save does not apply: these
 files are separate. A character is made on the server, in the character creator, the
 first time a player joins; a solo save cannot be brought in (D7).
+
+### 5.4 The player layer: away from one `PLAYER_REF`
+
+The owner, 2026-11-25: "we will need to give up `PLAYER_REF`". The engine is built around
+one player [observed, counted 2026-11-25: `PLAYER_REF` about 2,080 times in 286 files of
+`crates/` (262 of them in `fnv-game`), 650 in 104 files of `engine/nvf-play`, 280 in 61 of
+`engine/nvforever`; besides it the single `Game::player` (stats, XP, quests' player
+state), the Bevy resource `Player`, the camera, and cell streaming around the player].
+
+[design] It is not removed, it is narrowed:
+
+- **It stays in the data.** Plugins' compiled scripts name the player as reference
+  `0x14` [observed: `fnv_sim::FormId::PLAYER_REF`, `crates/fnv-sim/src/form.rs`; every
+  `player.` call in a compiled script]. The engine must read `0x14` in any plugin,
+  the owner's own included.
+- **It stays on the client.** A client has one player of its own: its Pip-Boy, inventory,
+  camera, menus. There `PLAYER_REF` is the right model, and nothing changes.
+- **On the server it means the subject.** A script's `0x14` resolves to §5.1's subject;
+  with no subject, to nobody (calls on it do nothing and are logged). The ghost of §3 goes
+  away once the server needs no player of its own.
+- **Code asks what it means.** Each `== PLAYER_REF` in server-side code is one of three
+  questions, and is rewritten as that question:
+
+  | Helper | Question | Typical code |
+  |---|---|---|
+  | `is_player(r)` | Is `r` any player? | AI hostility, detection, aggro, damage rules, factions, crime |
+  | `subject()` | Which player is this script, conversation or activation for? | Script calls, dialogue results, triggers, quest stages |
+  | `players()` | Every player | Rewards, events, what each player is sent |
+
+  Co-op's `Game::as_player` (`crates/fnv-game/src/coop.rs:875`) is the first of these in
+  disguise: it maps a player's stand-in to `PLAYER_REF` so code written for one player
+  treats it as the player. `is_player` replaces that mapping where the code is reached.
+- **A player's state moves to the player.** What `Game::player` holds for the one player
+  (stats, XP, perks, karma, reputation, quest progress of §6.2) is held per character
+  (§5.3), and read through the subject or the actor.
+- **One system at a time**, each with its own smoke scenarios run in solo, co-op and
+  server: first those that already see several players (AI, detection, combat, crime:
+  `fnv-ai`, `fnv-game` detection and provocation), then scripts and dialogue (subjects),
+  then quests and progression, then the rest. Code that is client-only (camera, HUD,
+  menus, the Pip-Boy) keeps `PLAYER_REF`.
+- **A check keeps it from coming back.** A test lists the files allowed to name
+  `PLAYER_REF` in server-side crates and fails when a new one does, the way the settings
+  rows' checks keep their table (CLAUDE.md).
 
 ## 6. Quests: shared and personal
 
@@ -193,7 +236,7 @@ any other way without a new record field). For a personal quest:
 
 [hypothesis] Quest state is held in one place in `fnv_game::Game` (stages, objectives,
 script variables of the quest's script). If so, a per-player copy can sit beside it and
-be chosen by the subject. Phase 5 checks it.
+be chosen by the subject. Phase P5b checks it.
 
 ## 7. Rewards and credit
 
@@ -343,11 +386,14 @@ Each phase is shippable alone and has its own issue and branch.
 | P2 | Content mode `quests = own`, system-quest list from the data | A server with only the masters runs no story quest; the list is reviewed |
 | P3 | §8's functions for shared events: real clock, `IsOnlineServer`, players, participants, rewards | A sample plugin's event repeats every N minutes and pays everyone who took part |
 | P4 | Player cap from the server, `u16` ids, per-area interest | 16, then 50 bots on one server; bandwidth and frame time recorded |
-| P5 | Subjects (§5.1) and personal quests (§6.2) | A sample daily that each of two players takes and finishes on their own |
+| P5a | The player layer (§5.4) in AI, detection, combat and crime | Those systems name `PLAYER_REF` only where the list allows; solo, co-op and server smoke scenarios pass |
+| P5b | Subjects (§5.1, §5.4), per-character progression, personal quests (§6.2) | A sample daily that each of two players takes and finishes on their own; `0x14` on the server is the subject |
 | P6 | Authority (§9.3), PvP and safe zones (§9.5) | Forged hits and speeds are refused; PvP applies both sides' perks and Damage Threshold; no hit lands in a safe zone |
 | P7 | Death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart |
 | P8 | Physics in every area, areas ticked apart (§10) | `far_combat` unused on the server; 150 bots on one server at a steady frame time |
 | P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
+| T1 | `server.toml` (§15, part 2) and the in-game editor's server layer | Spawn points and safe zones placed in the editor are where the server puts players and refuses hits |
+| T2 | Admin connection (§15, part 3) | An admin's teleport, give and kick work on a running server; a client without the password gets none |
 
 **P1, built 2026-11-25 (local branch `online/p1-server`).** `nvforever --play --server
 [--host <port>] --cell <place>`: hosts at once (47960 by default), the window hidden, god
@@ -363,8 +409,9 @@ but the game still renders, so the server needs a GPU (a renderer-less run is pa
 still give the server's player items and pass them on to the guests (the pre-order packs
 did in the check run).
 
-P1 and P2 do not depend on each other. P3 needs P1. P5 needs P1 and P3. P8 is the
-largest, and P4's measurements say where it starts.
+P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
+T1 needs P2 and P3; T2 needs P6. P8 is the largest, and P4's measurements say where it
+starts.
 
 ## 13. Decisions for the owner
 
@@ -389,11 +436,39 @@ Ruled by the owner on 2026-11-25 (D1, D3-D7); D2 waits for phase 2's list.
 
 ## 14. Risks
 
-- **`PLAYER_REF` everywhere.** If the parked player is not enough (§3), the number of
-  places to change is large. Phase 1 finds out first, before anything else is built.
+- **`PLAYER_REF` everywhere.** Confirmed: about 3,000 uses in some 450 files (§5.4). P1's
+  ghost was enough to start; the player layer (P5a, P5b) is long work, done one system
+  at a time so solo and co-op keep working after each step.
 - **Script subjects.** If `player` is resolved in many places rather than one, §5.1 is a
-  big change in the script runtime. Phase 5 starts with that check.
+  big change in the script runtime. P5b starts with that check.
 - **Areas cost.** If 20 players need more than one thread can give, the server needs
   threads (§10), and that is the biggest change in this design.
 - **Two modes to keep.** Co-op with the original quests and the online server share most
   code. Every change for the server is checked against co-op with the smoke scenarios.
+
+## 15. Server tools: a GECK for the server
+
+The owner, 2026-11-25: "a GECK of some kind for the server". [design] Three parts, none of
+them a new content format:
+
+1. **Content stays plugins.** NPCs, items, places, quests and dialogue are made as ESP
+   files, in the GECK, xEdit or NVForever's in-game editor (`editor.md`: an editor mode
+   inside the game, partly built, behind `editor=1`, that saves plugins the GECK and
+   xEdit open, with a quest and dialogue debugger). Every New Vegas modding tool keeps
+   working, and so does the owner's own knowledge of them.
+2. **The server's settings are one file**, `server.toml` beside the server's saves:
+   port, password, `max_players`, `pvp`, `timescale`, `quests` and the quest list (§4,
+   §6.2), spawn points and the first-join list (§11.1), safe zones (§9.5), corpse time,
+   starting kit. The server reads it at start and checks it (a reference that is not in
+   the load order, a zone with no size: refused with the line named). The in-game editor
+   gets a **server layer** for it: place a spawn point where the camera is, draw a safe
+   zone's box or radius, mark a quest personal or shared, see every spawn point and zone
+   drawn in the world, save to `server.toml`.
+3. **An admin connection to a running server** (later). A client that joins with the
+   server's admin password gets admin commands: teleport, give, kill, kick, ban, restart an
+   event, change a setting of `server.toml` that can change live (`pvp`, `timescale`, a
+   safe zone). A plugin change still needs a restart: loading changed plugins into a
+   running world is out of scope.
+
+Parts 1 and 2 need nothing of the server but P2 and P3; part 3 needs §9.3's checks (P6),
+since an admin's commands are actions the server must check like any other.
