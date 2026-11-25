@@ -1,6 +1,7 @@
 # Online mode on a dedicated server (design proposal)
 
-Status: **proposal for the owner's decision** (2026-11-25). Nothing here is built yet.
+Status: **approved direction; owner's rulings of 2026-11-25 in §13** (D2 still open).
+Phase P1 is being built on the local branch `online/p1-server`.
 Private co-op fork only, like `coop-replication.md` and `coop-save.md`. Section 13 lists
 the decisions this needs. Section 12 lists the phases; each phase is shippable on its own
 and gets its own issue and branch.
@@ -73,10 +74,15 @@ What the server lacks [observed]:
    already build apps this way (`MinimalPlugins`, `WindowPlugin { primary_window: None }`,
    `engine/nvforever/src/crash.rs:1032`) [observed]. A separate lean server binary
    without Bevy is possible later, once it is clear which systems the server needs.
-2. **Its own player is parked.** `PLAYER_REF` still exists, because much of the game
-   assumes it [hypothesis: streaming, detection and scripts read it everywhere; to be
-   listed in phase 1]. On the server it is disabled, invulnerable, ignored by AI and
-   detection, and left in an empty cell. No cell is loaded around it.
+2. **Its own player is a ghost.** `PLAYER_REF` still exists, because much of the game
+   assumes it [hypothesis: streaming, detection and scripts read it everywhere]. On the
+   server it stays at the start place (`--cell`, `--load`), nobody detects it (the
+   `tdetect` switch, which leaves the players' stand-ins seen), nothing hurts it (god
+   mode), and the players draw no body for it and list it on no map
+   (`net::more_flag::GHOST`). Phase 1 keeps it there rather than in an empty cell: co-op
+   brings a joining player beside the host (`coop/rejoin.rs`) and a downed one respawns by
+   it, so the ghost's place is the spawn point until §11.1's list replaces it. The cells
+   around it stay loaded, with full physics there.
 3. **Every player is a guest.** Each one is a stand-in actor (`stand_ins`), with its area
    loaded around it (`areas`). Nothing about a player is special any more: the code that
    now asks "is this the host's player?" asks "is this a player?" instead.
@@ -135,8 +141,10 @@ there. Phase 5 checks it.
 
 Already settled for co-op: every player is "the player" for friendship and enmity
 (`Game::as_player`, `crates/fnv-game/src/coop.rs:875`) [observed]. On the server that
-stays: the players are one side. PvP and factions among players are a later design
-(§13, D6).
+stays: the players are one side for the world's actors. Players hurt each other by the
+PvP rule (§9.5, D6), which co-op's Friendly Fire switch already gates
+(`engine/nvforever/src/coop.rs`, `friendly_fire`). Factions among players are a later
+design.
 
 ### 5.3 Characters
 
@@ -145,7 +153,8 @@ server keeps one file per character, the way `CoopPlayer` holds players 2-4 toda
 (actor, actor values, character, effects), plus the personal quests (§6). It is written
 when the player leaves and every few minutes. The player's game keeps no save of its
 own while on the server. The four-player limit of the co-op save does not apply: these
-files are separate.
+files are separate. A character is made on the server, in the character creator, the
+first time a player joins; a solo save cannot be brought in (D7).
 
 ## 6. Quests: shared and personal
 
@@ -221,8 +230,13 @@ the call fails to compile [hypothesis]; such plugins are for NVForever only.
 ### 9.1 Limits
 
 [design] `MAX_GUESTS` stops being a protocol constant. The server sets its own cap
-(`max_players`, default 16); the Hello answer carries it. Slots and ids become a `u16`
-where they are a `u8` today. The protocol version goes up once for all of §9.
+(`max_players`, default 150, D1); the Hello answer carries it. Slots and ids become a
+`u16` where they are a `u8` today. The protocol version goes up once for all of §9.
+
+The host is the hub for every player's state (`net.rs`: it passes each guest's state to
+the others) [observed]. At 150 that is 150 x 149 states 20 times a second if each went to
+everyone: it must not. Each player's state goes only to the players whose areas it is in
+(§9.2).
 
 ### 9.2 What each player is sent
 
@@ -252,11 +266,27 @@ the hit with both sides' state, as it does for its own NPCs.
 server's password if it has one. The server keeps a token per character, so a player
 coming back gets their character. UPnP and Steam relays (`reach`, `steam`) are not used.
 
+### 9.5 PvP and safe zones
+
+[design] PvP is on (D6): a player's hit on another player is applied as any hit, after
+§9.3's checks. Co-op's Friendly Fire switch becomes the server's `pvp` setting, on by
+default. A **safe zone** is where no player can hurt another; hits there are dropped as
+Friendly Fire off drops them today. A server names its safe zones in its settings:
+
+- a whole cell (an interior, or an exterior cell by its grid), or
+- a reference of a plugin (a trigger box, an activator, a marker) with a radius: the
+  zone is the box's own volume, or the sphere around the marker.
+
+A hit counts as in a safe zone when the attacker or the target stands in one. The HUD
+tells a player when they enter or leave one. NPCs still fight players in safe zones.
+
 ## 10. Simulation at scale
 
 [hypothesis] The cost that grows with players is the areas: 5 x 5 cells each, with
 scripts, AI and packages. Twenty players apart is about 500 cells, a large share of the
-Mojave. [design]
+Mojave. With 150 (D1), every part of the map a player can reach may be live at once, so
+the server must expect to simulate most of the Mojave's exteriors and many interiors
+together. [design]
 
 - **Physics in every area.** Collision around each player, not only around the parked
   host, so fights everywhere use the real combat code and `far_combat` is no longer
@@ -266,9 +296,10 @@ Mojave. [design]
   headless as a player [observed: `docs/status.md`, Quest pilot]. A pilot run as a client
   is a bot. Load tests with 5, 10, 20 bots, recorded with `tools/stress` and
   `tools/profile`.
-- **Threads only after measuring.** `Game::tick` is one thread. If the measurements show
-  it is the limit, areas that share no cell can be ticked apart. That is a big change and
-  not part of the first phases.
+- **Threads.** `Game::tick` is one thread. For 150 players (D1) one thread will not do
+  [hypothesis, to be measured in P4]: areas that share no cell are ticked apart, on the
+  compute pool, and joined each frame. That is the biggest change in this design (P8).
+  Measuring comes first so it is done where the time actually goes.
 
 ## 11. Time, pause and saves
 
@@ -278,10 +309,29 @@ Mojave. [design]
   VATS is the real-time kind only (`rt_vats`).
 - **No waiting, sleeping or time skips.** Wait and sleep are refused with a message.
   Fast travel moves the player without moving the clock.
-- **The clock runs.** Game time runs at the timescale. The owner chooses whether it
-  follows real time (§13, D4).
+- **The clock runs.** Game time runs at the server's `timescale` setting, real time (1)
+  by default (D4). The game's own TimeScale global follows the setting, so scripts that
+  read it see the server's.
 - **Saves.** The world on the server, every few minutes and on shutdown; characters
   separately (§5.3). Players cannot save or load.
+
+### 11.1 Death and spawn points
+
+[design] (D5) A player whose health runs out dies; co-op's "down" and revive are off on the
+server.
+
+- **Everything drops.** The body stays in the world as a container with the whole
+  inventory: worn and held items, ammo, caps. Anyone may take from it. It goes after a
+  time the server sets (`corpse_minutes`, 30 by default), with whatever is left.
+- **Respawn.** After a few seconds the player chooses a spawn point and comes back there
+  with nothing but the server's starting kit (a setting). The character keeps its level,
+  perks, skills and quest progress.
+- **Spawn points** are a list in the server's settings: each a plugin reference (an
+  XMarker or XMarkerHeading) or a place (worldspace or cell, position, heading). The
+  first player join uses the server's first-join list (another setting) the same way.
+
+P1 keeps co-op's rule: a downed player is revived by another or respawns beside the
+server's own player, at the start place.
 
 ## 12. Phases
 
@@ -292,26 +342,36 @@ Each phase is shippable alone and has its own issue and branch.
 | P1 | `nvforever --server`: no window, parked player, everyone a guest, same 6-player cap | Two clients play together on a server with nobody at it, as they do in co-op today |
 | P2 | Content mode `quests = own`, system-quest list from the data | A server with only the masters runs no story quest; the list is reviewed |
 | P3 | §8's functions for shared events: real clock, `IsOnlineServer`, players, participants, rewards | A sample plugin's event repeats every N minutes and pays everyone who took part |
-| P4 | Player cap from the server, `u16` ids, per-area interest | 16 bots on one server; bandwidth and frame time recorded |
+| P4 | Player cap from the server, `u16` ids, per-area interest | 16, then 50 bots on one server; bandwidth and frame time recorded |
 | P5 | Subjects (§5.1) and personal quests (§6.2) | A sample daily that each of two players takes and finishes on their own |
-| P6 | Authority (§9.3) | Forged hits and speeds are refused; PvP applies both sides' perks and Damage Threshold |
-| P7 | Physics in every area (§10) | `far_combat` unused on the server; a fight far from everyone plays as one near |
-| P8 | Code mods' server hooks | After `code-mods.md` M1-M3 |
+| P6 | Authority (§9.3), PvP and safe zones (§9.5) | Forged hits and speeds are refused; PvP applies both sides' perks and Damage Threshold; no hit lands in a safe zone |
+| P7 | Death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart |
+| P8 | Physics in every area, areas ticked apart (§10) | `far_combat` unused on the server; 150 bots on one server at a steady frame time |
+| P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
 
-P1 and P2 do not depend on each other. P3 needs P1. P5 needs P1 and P3.
+P1 and P2 do not depend on each other. P3 needs P1. P5 needs P1 and P3. P8 is the
+largest, and P4's measurements say where it starts.
 
 ## 13. Decisions for the owner
 
-- **D1. Cap of the first server.** 16 players proposed. Higher needs P7 and measurements.
-- **D2. System quests.** Phase 2 lists the masters' quests that drive systems. Which of
-  them stay on?
-- **D3. The masters' world.** Keep placed NPCs and vendors as they are (proposed), or
-  start from an empty Mojave the server's own plugins fill?
-- **D4. Game time.** At the timescale (as now), or one game hour per real hour?
-- **D5. Death.** Respawn at a fixed place with the inventory (proposed), or drop it?
-- **D6. PvP.** Off (proposed), on everywhere, or by zone?
-- **D7. Characters.** New characters only on the server (proposed), or import from a
-  solo save?
+Ruled by the owner on 2026-11-25 (D1, D3-D7); D2 waits for phase 2's list.
+
+- **D1. Players: aim for 150 on one server.** Phases P1-P3 keep co-op's 6; P4 is
+  measured at 16, then 50, then 150 (§9.1, §10). 150 makes threads or areas ticked apart
+  (§10) and per-area interest (§9.2) required, not optional.
+- **D2. System quests.** Open: phase 2 lists the masters' quests that drive systems, and
+  the owner rules on each.
+- **D3. NPCs live on the server.** The masters' placed NPCs, vendors and creatures stay
+  and live there, run by the server's AI (§4).
+- **D4. Game time: a server setting `timescale`, real time by default** (one game hour per
+  real hour, timescale 1). A server may set any other ratio (§11).
+- **D5. Death: respawn at one of several spawn points; everything carried drops.** The
+  server's spawn points are a list (§11.1). The body keeps the whole inventory, equipped
+  items and caps included, for anyone to take.
+- **D6. PvP on, with safe zones.** Players can hurt each other everywhere except in safe
+  zones the server defines (§9.5).
+- **D7. Characters only on the server.** Made there, kept there; no import from a solo
+  save (§5.3).
 
 ## 14. Risks
 
