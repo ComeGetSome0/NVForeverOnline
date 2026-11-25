@@ -1,0 +1,141 @@
+# An online server's keep list (nvforever --server --keep-quests <this file>):
+# the official masters' quests that run all the same under quests = own
+# (docs/design/online-server.md section 4). One Editor ID or hex FormID per line.
+#
+# PROPOSAL, not yet ruled: decision D2 (docs/handoff/online-d2-quests.md). Made
+# 2026-11-25 from `fnvtool coop online-quests` on the ten masters; the 'decide' groups
+# of that note are left out until the owner rules on them.
+
+# Generic behaviour, combat and hit barks
+Generic
+GenericAdult
+GenericAdultCombat
+GenericFeralGhoul
+GenericFiend
+GenericIdleChatter
+GenericKids
+GenericRobot
+GenericPlayer
+GenericSupermutant
+GenericSupMutBehemoth
+DLC01GenericTrog
+CreatureHits
+UniqueFriendlyFire
+GenericFriendlyFire
+GenericFriendlyFireCustomVoice
+NVDLC02GenericAdultCombat
+vDialogueCaesarsLegionMilitaryCombat
+vDialogueNCRMilitaryCombat
+
+# Generic faction and civilian talk
+vDialogueMojaveCivilian
+vDialogueNCRCivilian
+vDialogueNCRMilitary
+vDialogueCaesarsLegionMilitary
+vDialogueCaesarsLegionSlave
+vDialogueSuperMutant
+vDialogueSuperMutantFirstGen
+vDialogueNightkin
+vDialogueSecuritron
+vDialoguePowderGangerGeneric
+vDialogueGreatKhansGeneric
+vDialogueBoulderCityGeneric
+vDialogueCrimsonCaravanGeneric
+vDialogueGomorrahGeneric
+vDialogueGunRunnerGeneric
+vDialogueJacobstownGeneric
+vDialogueJacobstownMercenaryGeneric
+vDialogueJacobstownNightkinGeneric
+vDialogueNCRCFGeneric
+vDialogueNovacGeneric
+vDialogueSharecropperGeneric
+vDialogueSloanGeneric
+vDialogueTheFortGeneric
+vDialogueVault19Generic
+vDialogueVault21Guests
+vDialogueFreesideDrunk
+VDialogueGenericNCRTrooper
+VDialogueGoodspringsGeneric
+VDialogueWestsideGeneric
+VNellisGenericBoomerBanter
+NVDLC02DeadHorseGenericDialogue
+NVDLC02SorrowsGenericDialogue
+NVDLC02WhiteLegsGenericDialogue
+NVDLC03GenericDialogueCorpseSuit
+NVDLC03GenericDialogueRoboScorpion
+NVDLC03GenericDialogueRoboScorpionGiant
+NVDLC03GenericDialogueSecuritronDamaged
+
+# Services: doctors, casinos, caravan, vendors
+Doctors
+VDoctors
+vDialogueCasinoCashier
+vCasinoCompsGomorrah
+VCasinoCompsUltraLuxe
+NVDLC01CasinoComps
+vCaravanQuest
+NVDLC01HoloVendor
+vDialogueGunRunner
+
+# Radio and music
+RadioNewVegas
+RadioBlackMountain
+RadioRepconQuest
+StripRadioQuest
+TopsRadioQuest
+vCountryRadioQuest
+vGomorrahRadioQuest
+vUltraLuxeRadioQuest
+vCampGuardianRadio
+vGSRadioQuest
+RadioTenpenny
+RadioVault101PA
+HD00JukeboxMusic
+NVDLC01RadioAMBMusic
+NVDLC01RadioCasino
+NVDLC01RadioDeanMusic
+NVDLC01RadioSpeakers
+
+# Reputation, karma, crime, hit squads
+vGenericReputationQuest
+DialogueCrimeKarma
+VFactionSquad
+VStreetReputation
+DialogueBoSSniffer
+DialogueLegionSniffer
+DialogueNCRSniffer
+
+# Perks, challenges, achievements, controller
+PerkWildWasteland
+NVDLC02GenericPerkQUEST
+NVDLC03GenericPerkQUEST
+NVDLC04GenericPerkQUEST
+NVDLC01Challenges
+AchievementQuest
+NVDLC04Achievements
+NQlvl
+ControlRumble
+NVDLC04AutoInjectQuest
+
+# World: lighting, weather, fluff NPCs, random encounters
+VNightTimeQuest
+VOuterVegasLighting
+VStreetLighting
+VHiddenValleyDustStorm
+NVDLC02RainQuest
+VStreetFluffNPC
+VVault21FluffNPC
+VOuterVegasFiends
+VStreetCombat
+vMojaveExpressControl
+VERElDorado01
+VERGoodsprings01
+VERIvanpah01
+VERLegionVets
+VERNovac01
+VERShadows01
+VERStalkersSouth01
+VERSewers01
+vElDoradoSubstationNCRBark
+nvNelsonExplorerBark
+VCampGolfBarkstrings

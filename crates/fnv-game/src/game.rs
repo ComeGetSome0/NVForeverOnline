@@ -1927,6 +1927,9 @@ pub struct Game<'a> {
     /// the official masters. A mod's quest scripts keep running on a guest (its menus,
     /// LListAddForm edits a guest's looks read).
     pub story_plugins: Vec<u8>,
+    /// An online server's `quests = own` (`crate::quest_gate`): the official masters'
+    /// quests that neither start nor take stages. `None` everywhere else.
+    pub quest_gate: Option<crate::quest_gate::QuestGate>,
     /// Co-op replication, the host's: the located script sounds and music its scripts
     /// asked for since the replication layer last took them (`None`: not hosting).
     pub coop_effects: Option<Vec<crate::sound::CoopEffect>>,
@@ -3099,6 +3102,7 @@ impl<'a> Game<'a> {
             coop_talking: BTreeSet::new(),
             coop_talk_kill: true,
             story_plugins: Vec::new(),
+            quest_gate: None,
             coop_effects: None,
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
@@ -3329,9 +3333,46 @@ impl<'a> Game<'a> {
         // Placed corpses (Base Health 0) lie dead from the start.
         self.lay_out_corpses();
         let start: Vec<FormId> = self.data.quests.values().filter(|q| q.start_enabled()).map(|q| q.form).collect();
+        // An online server's `quests = own` (`crate::quest_gate`): the masters' are left out.
+        let (start, barred): (Vec<FormId>, Vec<FormId>) = start.into_iter().partition(|q| !self.quest_gate.as_ref().is_some_and(|g| g.bars(*q)));
+        if let Some(g) = self.quest_gate.as_mut() {
+            g.told.extend(barred.iter().copied());
+            tracing::info!("quest gate: new game: {} start-game-enabled quests start, {} of the official masters do not (quests = own, {} kept by the list)", start.len(), barred.len(), g.kept.len());
+        }
         for q in start {
             self.start_quest(q);
         }
+    }
+
+    /// Put an online server's `quests = own` in force (`crate::quest_gate`): before a new
+    /// game, or after a load, whose barred quests that run are stopped. Returns the kept
+    /// list's names that are no quest of the data.
+    pub fn set_quest_gate(&mut self, mut gate: crate::quest_gate::QuestGate) -> Vec<String> {
+        let unknown = gate.resolve(self.data);
+        let running: Vec<FormId> = self.quests.iter().filter(|(q, s)| s.running && gate.bars(**q)).map(|(q, _)| *q).collect();
+        gate.told.extend(running.iter().copied());
+        self.quest_gate = Some(gate);
+        for &q in &running {
+            self.stop_quest(q);
+        }
+        if !running.is_empty() {
+            tracing::info!("quest gate: {} running quests of the official masters stopped (quests = own)", running.len());
+        }
+        unknown
+    }
+
+    /// Whether quest `q` is barred by an online server's `quests = own`
+    /// (`crate::quest_gate`); the first time each is asked for, it is logged as `what`.
+    fn quest_barred(&mut self, q: FormId, what: &str) -> bool {
+        let Some(g) = self.quest_gate.as_mut() else { return false };
+        if !g.bars(q) {
+            return false;
+        }
+        if g.told.insert(q) {
+            let name = self.data.quests.get(&q).and_then(|d| d.edid.clone()).unwrap_or_default();
+            tracing::info!("quest gate: {q} {name} not {what}: an official master's quest on an online server (quests = own)");
+        }
+        true
     }
 
     /// The start-game-enabled quests the save `s` has no entry for: those of plugins added
@@ -3373,6 +3414,10 @@ impl<'a> Game<'a> {
     pub fn start_quest(&mut self, q: FormId) -> bool {
         if !self.data.is_quest(q) {
             return false;
+        }
+        // An online server's `quests = own`: taken as done, nothing starts.
+        if self.quest_barred(q, "started") {
+            return true;
         }
         let s = self.quest(q);
         if !s.running {
@@ -3430,6 +3475,10 @@ impl<'a> Game<'a> {
     pub fn set_stage(&mut self, q: FormId, stage: i32) -> bool {
         let data = self.data;
         let Some(def) = data.quests.get(&q) else { return false };
+        if self.quest_barred(q, "given a stage") {
+            self.emit(EventKind::StageIgnored { quest: q, stage, reason: "online_server_quests_own" });
+            return false;
+        }
         let Some(entries) = def.stages.get(&stage) else {
             self.emit(EventKind::StageIgnored { quest: q, stage, reason: "undefined_stage" });
             return false;

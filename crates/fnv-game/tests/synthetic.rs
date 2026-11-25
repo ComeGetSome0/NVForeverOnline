@@ -864,6 +864,45 @@ fn reset_quest_stops_the_quest_unless_its_own_script_or_start_enabled() {
     assert!(g.quest(st).running, "and runs again after one when it was stopped");
 }
 
+/// An online server's `quests = own` (`fnv_game::quest_gate`, online-server.md §4): a
+/// master's start-game-enabled quest does not start and takes no stage; one the keep
+/// list names (by Editor ID) runs; a gate put in force after a load stops a running one.
+#[test]
+fn an_online_servers_quest_gate_bars_the_masters_quests_but_the_kept() {
+    const BARRED: u32 = 0xB10;
+    const KEPT: u32 = 0xB11;
+    let data = |flags: u8| sub(b"DATA", [vec![flags, 0, 0, 0], 0f32.to_le_bytes().to_vec()].concat());
+    let barred = [sub(b"EDID", z("StoryQuest")), data(0x01)];
+    let kept = [sub(b"EDID", z("RadioQuest")), data(0x01)];
+    let bytes = [tes4(), top(b"QUST", &[record(b"QUST", 0, BARRED, &barred), record(b"QUST", 0, KEPT, &kept)].concat())].concat();
+    let plugins = vec![Plugin::parse(&bytes, "Test.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = schema();
+    let (table, j) = catalogue();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let d = GameData::build(&lo, &schema, table, &j, &refs);
+    let gate = || fnv_game::quest_gate::QuestGate::new(vec![0], "RadioQuest # kept
+NoSuchQuest");
+    let (b, k) = (FormId(BARRED), FormId(KEPT));
+    let mut g = Game::new(&d, World::new(&forms, &refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
+    assert_eq!(g.set_quest_gate(gate()), vec!["NoSuchQuest".to_string()], "a name that is no quest is reported");
+    g.new_game();
+    assert!(!g.quest(b).running, "the master's quest does not start");
+    assert!(g.quest(k).running, "the kept quest runs");
+    assert!(g.start_quest(b), "StartQuest is taken");
+    assert!(!g.quest(b).running, "but starts nothing");
+    assert!(!g.set_stage(b, 10), "and SetStage sets nothing");
+    assert!(!g.quest(b).stages_done.contains(&10));
+    // A game played without the gate (a co-op save), then gated: the master's quest stops.
+    let mut g = Game::new(&d, World::new(&forms, &refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
+    g.new_game();
+    assert!(g.quest(b).running);
+    g.set_quest_gate(gate());
+    assert!(!g.quest(b).running, "stopped once the gate is in force");
+    assert!(g.quest(k).running, "the kept one runs on");
+}
+
 #[test]
 fn snapshots_round_trip() {
     let f = fixture();

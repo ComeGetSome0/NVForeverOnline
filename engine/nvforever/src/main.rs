@@ -688,6 +688,16 @@ struct Args {
     /// unhurt and drawn by no one, where players join and respawn. Sound and music off.
     #[arg(long, requires = "play", conflicts_with_all = ["join", "split", "split_p2"])]
     server: bool,
+    /// Online server (online-server.md §4, phase P2): which quests run. `own` (the default)
+    /// runs no quest of the official masters but those --keep-quests lists; `all` runs every
+    /// quest, as co-op does.
+    #[arg(long, requires = "server", value_parser = ["own", "all"], default_value = "own")]
+    server_quests: String,
+    /// Online server, `--server-quests own`: a file naming the official masters' quests that
+    /// run all the same (the system quests: radio, vendors…), one Editor ID or hex FormID per
+    /// line, `#` for comments. `fnvtool online quests` lists the candidates.
+    #[arg(long, requires = "server")]
+    keep_quests: Option<std::path::PathBuf>,
     /// Split screen (split.rs): once in the world, host (or, with `--join`, pass player 2
     /// through to that host), take the top half of the screen and start player 2's game on
     /// the bottom half. A guest's load restarts it with both (`handoff`).
@@ -1425,6 +1435,24 @@ fn main() -> AppExit {
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
     // Co-op replication: the official masters' quests are the host's story.
     coop::set_story_plugins(&args.plugins, &MASTERS);
+    // An online server's `quests = own` (online-server.md §4): the masters' quests do not
+    // run, but for the keep list's.
+    if args.server && args.server_quests == "own" {
+        let text = match &args.keep_quests {
+            Some(path) => match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("error: --keep-quests {}: {e}", path.display());
+                    return AppExit::error();
+                }
+            },
+            None => String::new(),
+        };
+        let masters: Vec<u8> = args.plugins.iter().enumerate().filter(|(_, p)| MASTERS.iter().any(|m| m.eq_ignore_ascii_case(p))).map(|(i, _)| i as u8).collect();
+        let gate = fnv_game::quest_gate::QuestGate::new(masters.clone(), &text);
+        eprintln!("server: quests = own: the official masters' quests do not run (load-order indices {masters:?}), {} kept by the list", gate.kept_names.len());
+        nvf_play::script::set_quest_gate(gate);
+    }
     // No setting names the code page: the plugins' own text says it (#1443).
     if !code_page_named {
         setup::guess_code_page(&opened.plugins);

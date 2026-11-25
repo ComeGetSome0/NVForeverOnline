@@ -37067,12 +37067,16 @@ name = "online-server-ghost"
 source = "online-server.md phase P1 (2026-11-25): `--server` hosts at once with nobody at the game; its window stays hidden and its own player is a ghost (undetected, unhurt, drawn by no one)"
 note = "one process: the server alone, no client. Joining is checked by hand with two clients (`--join 127.0.0.1:27997`), see online-server.md §12 P1"
 areas = ["coop"]
-paths = ["engine/nvforever/src/coop.rs", "engine/nvforever/src/main.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-coop/src/net.rs"]
+paths = ["engine/nvforever/src/coop.rs", "engine/nvforever/src/main.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-coop/src/net.rs", "crates/fnv-game/src/quest_gate.rs", "engine/nvf-play/src/script.rs"]
 args = ["--play", "--server", "--host", "27997", "--cell", "Goodsprings", "--hour", "12"]
 run_seconds = 15
 expect = [
   { text = "server: an online server on port 27997 (--server)", label = "the run is a server" },
   { re = 'co-op: hosting on UDP port 27997', label = "it hosts at once" },
   { text = "co-op: online server: its own player is a ghost (undetected, unhurt, drawn by no one)", label = "its player is a ghost" },
+  { re = 'quest gate: new game: 0 start-game-enabled quests start, [1-9][0-9]* of the official masters do not \(quests = own, 0 kept by the list\)', label = "P2: quests = own by default: no quest of the masters starts" },
 ]
-forbid = [{ text = "panicked", label = "no panic" }]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { re = 'a script handed the player .* to the guests too', label = "P2: no master's script hands out items (the pre-order packs did before)" },
+]

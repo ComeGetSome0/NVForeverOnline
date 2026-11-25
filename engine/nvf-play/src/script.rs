@@ -687,6 +687,26 @@ fn inventory_sources(_data: &GameData, sim: &SimState, game: &Game<'_>) -> std::
     }).collect()
 }
 
+/// An online server's `quests = own` (`fnv_game::quest_gate`; docs/design/online-server.md
+/// §4): set once by nvforever's `--server` before the first game, put in force on each
+/// new game and after each load ([`apply_quest_gate`]).
+static QUEST_GATE: std::sync::OnceLock<fnv_game::quest_gate::QuestGate> = std::sync::OnceLock::new();
+
+/// Set the online server's quest gate ([`QUEST_GATE`]).
+pub fn set_quest_gate(gate: fnv_game::quest_gate::QuestGate) {
+    let _ = QUEST_GATE.set(gate);
+}
+
+/// Put [`QUEST_GATE`] in force on `game`, if one was set; the kept list's names that are no
+/// quest are logged.
+fn apply_quest_gate(game: &mut Game) {
+    let Some(gate) = QUEST_GATE.get() else { return };
+    let unknown = game.set_quest_gate(gate.clone());
+    if !unknown.is_empty() {
+        warn!("quest gate: the keep list names {} that are no quest of the load order: {}", unknown.len(), unknown.join(", "));
+    }
+}
+
 impl Runtime {
     fn new(
         data: &'static GameData,
@@ -744,6 +764,7 @@ impl Runtime {
             activate_pick: None,
         };
         with_world(&mut rt, sim, |rt| {
+            apply_quest_gate(&mut rt.game);
             rt.game.new_game();
             rt.snapshot_inventory();
         });
@@ -797,6 +818,7 @@ impl Runtime {
         self.player_cell = None;
         self.restored_from_save = true;
         self.session_epoch = self.session_epoch.saturating_add(1);
+        with_world(self, sim, |rt| apply_quest_gate(&mut rt.game));
         with_world(self, sim, |rt| {
             // `Game::restore` above reached only the stand-in, and the Script Runner's files
             // and the LoadGame events run ahead of the first tick.

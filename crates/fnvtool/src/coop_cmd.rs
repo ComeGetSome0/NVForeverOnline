@@ -25,6 +25,68 @@ pub enum CoopCmd {
         #[command(flatten)]
         a: crate::script_cmd::ScriptArgs,
     },
+    /// The official masters' start-game-enabled quests, for an online server's keep list
+    /// (`nvforever --server --keep-quests`, docs/design/online-server.md §4, decision D2):
+    /// each with what tells a system quest from a story one (fnv.coop.online-quests/1).
+    OnlineQuests {
+        #[command(flatten)]
+        a: crate::script_cmd::ScriptArgs,
+    },
+}
+
+/// The official masters (as nvforever's `MASTERS`).
+const MASTERS: [&str; 10] = [
+    "FalloutNV.esm",
+    "DeadMoney.esm",
+    "HonestHearts.esm",
+    "OldWorldBlues.esm",
+    "LonesomeRoad.esm",
+    "GunRunnersArsenal.esm",
+    "ClassicPack.esm",
+    "MercenaryPack.esm",
+    "TribalPack.esm",
+    "CaravanPack.esm",
+];
+
+/// One row per start-game-enabled quest of the official masters, by plugin then editor
+/// ID. `kind` is a first sorting for the owner's review, not a rule [design]: a quest with
+/// objectives (what the Pip-Boy's quest list shows) is `story`; one without but with
+/// dialogue lines is `dialogue` (generic talk, vendors, companions, radio); with neither,
+/// `script`. The record's name does not tell them apart: system quests have one too
+/// [observed: `RadioNewVegas` "Radio New Vegas", `VNPCFollowers` "NV Followers quest"].
+pub fn online_quest_rows(data: &GameData) -> Vec<Value> {
+    let masters: Vec<usize> = data.load_order.iter().enumerate().filter(|(_, p)| MASTERS.iter().any(|m| m.eq_ignore_ascii_case(p))).map(|(i, _)| i).collect();
+    let mut lines: std::collections::HashMap<FormId, usize> = std::collections::HashMap::new();
+    for d in data.infos.values() {
+        if let Some(q) = d.quest {
+            *lines.entry(q).or_default() += 1;
+        }
+    }
+    let mut rows: Vec<(usize, String, Value)> = data
+        .quests
+        .values()
+        .filter(|q| q.start_enabled() && masters.contains(&((q.form.0 >> 24) as usize)))
+        .map(|q| {
+            let plugin = (q.form.0 >> 24) as usize;
+            let edid = q.edid.clone().unwrap_or_default();
+            let n = lines.get(&q.form).copied().unwrap_or(0);
+            let kind = if !q.objectives.is_empty() { "story" } else if n > 0 { "dialogue" } else { "script" };
+            let row = json!({
+                "plugin": data.load_order.get(plugin),
+                "edid": edid,
+                "form": format!("{:08X}", q.form.0),
+                "name": q.name,
+                "kind": kind,
+                "script": q.script.is_some(),
+                "stages": q.stages.len(),
+                "objectives": q.objectives.len(),
+                "dialogue_lines": n,
+            });
+            (plugin, edid, row)
+        })
+        .collect();
+    rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    rows.into_iter().map(|(_, _, v)| v).collect()
 }
 
 /// The load order's data, as the game builds it.
@@ -97,6 +159,19 @@ pub fn run(cmd: CoopCmd) -> anyhow::Result<Value> {
                 "load_order": plugins,
                 "summary": {"asking": p.ways.len(), "open": p.open.len()},
                 "quests": prereq_rows(&data, &p),
+                "seconds": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }))
+        }
+        CoopCmd::OnlineQuests { a } => {
+            let t0 = std::time::Instant::now();
+            let (data, _, _, plugins) = load(&a)?;
+            let rows = online_quest_rows(&data);
+            let count = |k: &str| rows.iter().filter(|r| r["kind"] == k).count();
+            Ok(json!({
+                "schema": "fnv.coop.online-quests/1",
+                "load_order": plugins,
+                "summary": {"quests": rows.len(), "story": count("story"), "dialogue": count("dialogue"), "script": count("script")},
+                "quests": rows,
                 "seconds": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             }))
         }

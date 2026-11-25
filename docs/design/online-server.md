@@ -102,10 +102,12 @@ sends its actions to the server.
   `story_plugins` already lists those masters.
 - **System quests still run.** Some quests of the masters drive systems, not story:
   radio stations, companions, casinos, challenges, reputation, the hardcore needs
-  [hypothesis: the list is not known]. Phase 2 builds the list from the data
-  (`fnvtool online quests`: each Start Game Enabled quest of the masters, what its
-  scripts call, which other records name it), and the owner rules on each one. The
-  list lives in a file the server reads, so a server's content can change it.
+  [observed 2026-11-25: of the masters' 361 start-game-enabled quests, 67 have
+  objectives; most of the rest are generic talk, radio, services, companions, perks,
+  weather and lighting]. `fnvtool coop online-quests` lists them from the data, and the
+  owner rules on the list (D2, `docs/handoff/online-d2-quests.md`). The keep list is a
+  file the server reads (`--keep-quests`, proposed: `tools/online/keep-quests.txt`), so a
+  server's content can change it.
 - **The world stays.** Placed NPCs, vendors, creatures and places stay as the masters
   have them. A quest NPC with no quest is an ordinary NPC. NPCs disabled until a story
   quest enables them stay disabled.
@@ -411,6 +413,17 @@ but the game still renders, so the server needs a GPU (a renderer-less run is pa
 `--cell` takes an exterior only; the masters' quests still run (P2), so their scripts
 still give the server's player items and pass them on to the guests (the pre-order packs
 did in the check run).
+
+**P2, built 2026-11-25 (same branch).** `--server-quests own` (the default with
+`--server`; `all` runs every quest) and `--keep-quests <file>`: `fnv_game::quest_gate`
+bars the masters' quests the list does not keep, in `Game::start_quest`, `Game::set_stage`
+and the new game's start, and stops those running after a load
+(`Game::set_quest_gate`). [observed: a server in Goodsprings, no list: 0 of 361 start,
+nothing handed out; with the proposed list: 120 start, 241 barred, every name found;
+smoke `online-server-ghost` passes with P2's checks; the synthetic test
+`an_online_servers_quest_gate_bars_the_masters_quests_but_the_kept` passes.] Left: D2,
+the owner's ruling on the list's 'decide' groups (companions, the towns' freeform talk
+with the vendors in it, story state).
 
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
 A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). P8 is the largest, and P4's measurements say where it
