@@ -419,7 +419,12 @@ impl<'a> Game<'a> {
             return Err(Blocked::Speaker(s));
         }
         if let Some(q) = def.quest {
-            if !self.quests.get(&q).is_some_and(|s| s.running) {
+            // An online server's player: a service line (trade, repair, a doctor, chips,
+            // Caravan: `Game::guest_lines`) is offered when its quest does not run, so the
+            // masters' vendors and doctors work while their towns' quests are barred
+            // (`crate::quest_gate`; docs/design/online-server.md §4, D2).
+            let service = self.online_services && self.guest_lines().contains(&info);
+            if !service && !self.quests.get(&q).is_some_and(|s| s.running) {
                 return Err(Blocked::QuestNotRunning(q));
             }
             if let Some(c) = data.quests.get(&q).map(|d| &d.conditions).filter(|c| !c.is_empty()) {

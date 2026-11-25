@@ -2311,11 +2311,20 @@ fn take_events(
 /// stand-ins seen) and nothing hurts it (god mode, set with `--server` in main.rs). It
 /// stays where the run started: a joining player is brought beside it (`rejoin`), and a
 /// downed one respawns by it.
-fn server_ghost(mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut told: Local<bool>) {
+///
+/// A player of an online server (its host's state carries `net::more_flag::GHOST`) is
+/// offered the masters' service lines though their quests are barred there
+/// (`fnv_game::Game::online_services`, online-server.md §4, D2).
+fn server_ghost(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut told: Local<bool>) {
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     if !server() {
+        let online = coop.is_guest() && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::GHOST != 0);
+        if rt.game.online_services != online {
+            rt.game.online_services = online;
+            info!("co-op: {}", if online { "the host is an online server: vendors' and doctors' lines are offered though their quests are barred there" } else { "not an online server's player: service lines need their quest running" });
+        }
         return;
     }
-    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     if !rt.game.toggles.detection_off {
         rt.game.toggles.detection_off = true;
         if !std::mem::replace(&mut *told, true) {

@@ -1930,6 +1930,10 @@ pub struct Game<'a> {
     /// An online server's `quests = own` (`crate::quest_gate`): the official masters'
     /// quests that neither start nor take stages. `None` everywhere else.
     pub quest_gate: Option<crate::quest_gate::QuestGate>,
+    /// A player of an online server (its host's player is a ghost, nvforever `coop.rs`):
+    /// service lines are offered though their quest does not run (`crate::dialogue`,
+    /// `line_verdict`). False everywhere else.
+    pub online_services: bool,
     /// Co-op replication, the host's: the located script sounds and music its scripts
     /// asked for since the replication layer last took them (`None`: not hosting).
     pub coop_effects: Option<Vec<crate::sound::CoopEffect>>,
@@ -3103,6 +3107,7 @@ impl<'a> Game<'a> {
             coop_talk_kill: true,
             story_plugins: Vec::new(),
             quest_gate: None,
+            online_services: false,
             coop_effects: None,
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),

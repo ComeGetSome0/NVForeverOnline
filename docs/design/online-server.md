@@ -1,6 +1,6 @@
 # Online mode on a dedicated server (design proposal)
 
-Status: **approved direction; owner's rulings of 2026-11-25 in §13** (D2 still open).
+Status: **approved direction; owner's rulings of 2026-11-25 in §13** (all ruled).
 Phase P1 is being built on the local branch `online/p1-server`.
 Private co-op fork only, like `coop-replication.md` and `coop-save.md`. Section 13 lists
 the decisions this needs. Section 12 lists the phases; each phase is shippable on its own
@@ -107,7 +107,8 @@ sends its actions to the server.
   weather and lighting]. `fnvtool coop online-quests` lists them from the data, and the
   owner rules on the list (D2, `docs/handoff/online-d2-quests.md`). The keep list is a
   file the server reads (`--keep-quests`, proposed: `tools/online/keep-quests.txt`), so a
-  server's content can change it.
+  server's content can change it. The vendors' and doctors' lines need no entry: a
+  server's player is offered the service lines of barred quests (D2).
 - **The world stays.** Placed NPCs, vendors, creatures and places stay as the masters
   have them. A quest NPC with no quest is an ordinary NPC. NPCs disabled until a story
   quest enables them stay disabled.
@@ -421,9 +422,15 @@ and the new game's start, and stops those running after a load
 (`Game::set_quest_gate`). [observed: a server in Goodsprings, no list: 0 of 361 start,
 nothing handed out; with the proposed list: 120 start, 241 barred, every name found;
 smoke `online-server-ghost` passes with P2's checks; the synthetic test
-`an_online_servers_quest_gate_bars_the_masters_quests_but_the_kept` passes.] Left: D2,
-the owner's ruling on the list's 'decide' groups (companions, the towns' freeform talk
-with the vendors in it, story state).
+`an_online_servers_quest_gate_bars_the_masters_quests_but_the_kept` passes.] D2 ruled the
+same day: vendors and doctors only. A server's player (`Game::online_services`, set on a
+client whose host's state carries `GHOST`) is offered the service lines of quests that do
+not run (`crate::dialogue`, the co-op guests' `Game::guest_lines`), so the towns' vendors
+and doctors work while their quests are barred [observed: the synthetic test
+`an_online_servers_player_trades_though_the_quest_does_not_run`; a server with the keep
+list and a client in Goodsprings' store, 2026-11-25: Chet greets the client, offers "Show
+me what you have for sale." and opens his barter menu, 37 rows, with
+`VFreeformGoodsprings` barred].
 
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
 A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). P8 is the largest, and P4's measurements say where it
@@ -436,8 +443,11 @@ Ruled by the owner on 2026-11-25 (D1, D3-D7); D2 waits for phase 2's list.
 - **D1. Players: aim for 150 on one server.** Phases P1-P3 keep co-op's 6; P4 is
   measured at 16, then 50, then 150 (§9.1, §10). 150 makes threads or areas ticked apart
   (§10) and per-area interest (§9.2) required, not optional.
-- **D2. System quests.** Open: phase 2 lists the masters' quests that drive systems, and
-  the owner rules on each.
+- **D2. The masters' quests: systems, vendors and doctors only** (owner, 2026-11-25:
+  "we only need the vendors and the doctors"). The keep list's 120 system quests run;
+  companions, the towns' freeform quests and the story state do not; the service lines
+  of barred quests are offered to the server's players (§4,
+  `docs/handoff/online-d2-quests.md`).
 - **D3. NPCs live on the server.** The masters' placed NPCs, vendors and creatures stay
   and live there, run by the server's AI (§4).
 - **D4. Game time: a server setting `timescale`, real time by default** (one game hour per

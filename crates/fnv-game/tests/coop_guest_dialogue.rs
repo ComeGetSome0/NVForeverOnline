@@ -261,6 +261,31 @@ fn a_guest_gets_the_cashiers_exchange_lines_and_goodbye_only() {
     assert!(offered(&g).contains(&I_BUY), "{:X?}", offered(&g));
 }
 
+/// A player of an online server (`Game::online_services`): the cashier's quest is barred
+/// there and does not run, yet its exchange lines are offered; the story line is not.
+/// Without the switch (a co-op guest whose host's quest stopped) they are not.
+#[test]
+fn an_online_servers_player_trades_though_the_quest_does_not_run() {
+    let f = fixture();
+    let cashier = FormId(CASHIER_REF);
+    let mut g = game(&f, true);
+    g.stop_quest(FormId(QC));
+    g.online_services = true;
+    g.start_dialogue(cashier, None).unwrap();
+    listen(&mut g);
+    let got = offered(&g);
+    assert!(got.contains(&I_CASH_IN) && got.contains(&I_MENU), "{got:X?}");
+    assert!(!got.contains(&I_STORY) && !got.contains(&I_FREE), "{got:X?}");
+
+    let mut co = game(&f, true);
+    co.stop_quest(FormId(QC));
+    if co.start_dialogue(cashier, None).is_ok() {
+        listen(&mut co);
+        let got = offered(&co);
+        assert!(!got.contains(&I_CASH_IN) && !got.contains(&I_MENU), "{got:X?}");
+    }
+}
+
 /// The exchange is the guest's own: its game runs the cashier's script on its player.
 #[test]
 fn a_guests_exchange_uses_its_own_money_and_chips() {

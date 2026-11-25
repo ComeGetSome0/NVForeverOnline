@@ -2,9 +2,10 @@
 # the official masters' quests that run all the same under quests = own
 # (docs/design/online-server.md section 4). One Editor ID or hex FormID per line.
 #
-# PROPOSAL, not yet ruled: decision D2 (docs/handoff/online-d2-quests.md). Made
-# 2026-11-25 from `fnvtool coop online-quests` on the ten masters; the 'decide' groups
-# of that note are left out until the owner rules on them.
+# Decision D2, ruled 2026-11-25 (docs/handoff/online-d2-quests.md): these system quests
+# run; companions, the towns' freeform quests and the story state do not. The vendors'
+# and doctors' lines of barred quests are offered to the server's players all the same
+# (no entry needed here). Made from `fnvtool coop online-quests` on the ten masters.
 
 # Generic behaviour, combat and hit barks
 Generic

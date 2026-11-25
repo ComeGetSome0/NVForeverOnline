@@ -1,5 +1,13 @@
 # Online server: which of the masters' quests run (decision D2)
 
+**Ruled by the owner, 2026-11-25:** "we only need the vendors and the doctors" (of the
+groups below that were for the owner to decide). Companions and `VStoryStateQuest` are
+barred. The towns' freeform quests stay barred, but their service lines are offered to
+the server's players all the same: trade, repair, crafting, a doctor's services, a
+casino's chips, Caravan, and the lines leading to them (`Game::online_services`,
+`crate::dialogue`, the co-op guests' `Game::guest_lines`). The 120 system quests of the
+keep list stay as proposed.
+
 For the owner (docs/design/online-server.md §4, §13 D2). An online server with
 `--server-quests own` (the default) runs no quest of the official masters but those its
 keep list names. This note proposes that list. [observed 2026-11-25: `fnvtool coop
@@ -63,7 +71,7 @@ The proposed list is `tools/online/keep-quests.txt`; pass it with `--keep-quests
   VERNovac01, VERShadows01, VERStalkersSouth01, VERSewers01, vElDoradoSubstationNCRBark,
   nvNelsonExplorerBark, VCampGolfBarkstrings
 
-## For you to decide (45)
+## Were for you to decide (45)
 
 - **Companions (hiring, their talk and perks); how companions work with many players is not designed** (16):
   VNPCFollowers, NVDLC01Followers, NVDLC02FollowersQuest, FollowersHireRL3,
