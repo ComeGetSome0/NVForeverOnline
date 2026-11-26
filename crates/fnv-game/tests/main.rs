@@ -201,6 +201,7 @@ mod worldspace_climate_imagespace;
 mod coop_guest_dialogue;
 mod online_events;
 mod player_ref_guard;
+mod personal_quests;
 mod coop_guest_doctor_data;
 mod coop_guest_mod_cashier;
 mod coop_host_story;

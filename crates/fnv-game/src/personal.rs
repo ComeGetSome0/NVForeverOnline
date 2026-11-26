@@ -1,0 +1,127 @@
+//! Subjects and personal quests on an online server (private fork,
+//! docs/design/online-server.md §5.1, §6.2, phase P5b; the owner chose the server-side
+//! way, D11).
+//!
+//! - **The subject** ([`Game::subject`]) is the player a script runs for. While it is
+//!   set, a script's `player` (reference `0x14`) means the subject's actor. Every load of
+//!   a script's reference list comes through one place, `Exec::ref_value` in
+//!   `crate::game` (an expression, a calling reference, an argument, an extender
+//!   expression) [observed 2026-11-26: `fnv_script::vm` reads `Token::Ref`, a call's
+//!   reference, `Arg::Ref` and `XExpr::Ref` there], and maps `0x14` there.
+//! - **A personal quest** ([`Game::personal_quests`]) has one copy per player: its
+//!   [`QuestState`] (stages, objectives, completion) and its script's variables (the
+//!   quest's [`Instance`]). [`Game::with_subject`] puts that player's copies in the
+//!   game's own tables for the time of the call and takes them back after, so every
+//!   function that reads or writes quest state (GetStage, SetStage, the Pip-Boy's lists,
+//!   the quest's own script) works on the subject's copy unchanged [design: one swap
+//!   instead of a subject check in each of the about 100 places that read `Game::quests`,
+//!   counted 2026-11-26].
+//! - Each frame a personal quest's script runs once for each player whose copy runs
+//!   ([`Game::personal_owners`]), with that player as the subject (`Game::tick`).
+//!
+//! Not yet: a conversation's result scripts and an activation's OnActivate with the
+//! player as the subject (they run in the player's own game today), the player's state
+//! that `0x14` stands for beside the quests (XP, perks, karma: `Game::player`), and
+//! keeping the copies in the server's database (§16). Log: `personal: …`.
+
+use crate::game::{InstKey, Instance};
+use crate::quest::QuestState;
+use crate::Game;
+use fnv_sim::FormId;
+use std::collections::BTreeMap;
+
+/// One player's copy of a personal quest.
+#[derive(Debug, Clone, Default)]
+pub struct PersonalCopy {
+    pub state: QuestState,
+    pub script: Option<Instance>,
+}
+
+impl Game<'_> {
+    /// Mark `quest` personal: each player gets a copy of its own (module notes). The
+    /// shared copy is left as it is and no longer runs.
+    pub fn set_personal(&mut self, quest: FormId) {
+        if self.personal_quests.insert(quest) {
+            tracing::info!("personal: quest {quest} {} is personal: one copy per player", self.data.quests.get(&quest).and_then(|d| d.edid.clone()).unwrap_or_default());
+        }
+    }
+
+    /// The players with a personal quest running, in order.
+    pub fn personal_owners(&self) -> Vec<FormId> {
+        self.personal_state.iter().filter(|(_, m)| m.values().any(|c| c.state.running)).map(|(p, _)| *p).collect()
+    }
+
+    /// `player`'s copy of personal quest `quest`, if it has one.
+    pub fn personal_copy(&self, player: FormId, quest: FormId) -> Option<&PersonalCopy> {
+        self.personal_state.get(&player).and_then(|m| m.get(&quest))
+    }
+
+    /// Run `f` with `player` as the subject: `0x14` is its actor and every personal
+    /// quest is its copy (module notes). Nested calls for the same player run as one.
+    pub fn with_subject<R>(&mut self, player: FormId, f: impl FnOnce(&mut Self) -> R) -> R {
+        if self.subject == Some(player) {
+            return f(self);
+        }
+        let outer = self.subject.take();
+        if let Some(o) = outer {
+            self.put_back(o);
+        }
+        self.take_out(player);
+        self.subject = Some(player);
+        let r = f(self);
+        self.subject = None;
+        self.put_back(player);
+        if let Some(o) = outer {
+            self.take_out(o);
+            self.subject = Some(o);
+        }
+        r
+    }
+
+    /// The subject's actor for a reference a script names: `0x14` while a subject is
+    /// set, else the reference itself.
+    pub fn as_subject(&self, r: FormId) -> FormId {
+        match self.subject {
+            Some(s) if r == FormId::PLAYER_REF => s,
+            _ => r,
+        }
+    }
+
+    /// Put `player`'s copies into the game's tables, keeping the shared ones aside.
+    fn take_out(&mut self, player: FormId) {
+        let quests: Vec<FormId> = self.personal_quests.iter().copied().collect();
+        let mine = self.personal_state.entry(player).or_default();
+        let mut aside = BTreeMap::new();
+        for q in quests {
+            let copy = mine.remove(&q).unwrap_or_default();
+            let key = InstKey::Quest { quest: q };
+            let shared_state = match self.quests.remove(&q) {
+                Some(s) => s,
+                None => QuestState::default(),
+            };
+            let shared_script = self.instances.remove(&key);
+            self.quests.insert(q, copy.state);
+            if let Some(i) = copy.script {
+                self.instances.insert(key, i);
+            }
+            aside.insert(q, PersonalCopy { state: shared_state, script: shared_script });
+        }
+        self.personal_aside = aside;
+    }
+
+    /// Take `player`'s copies back out of the game's tables and restore the shared ones.
+    fn put_back(&mut self, player: FormId) {
+        let aside = std::mem::take(&mut self.personal_aside);
+        let mine = self.personal_state.entry(player).or_default();
+        for (q, shared) in aside {
+            let key = InstKey::Quest { quest: q };
+            let state = self.quests.remove(&q).unwrap_or_default();
+            let script = self.instances.remove(&key);
+            mine.insert(q, PersonalCopy { state, script });
+            self.quests.insert(q, shared.state);
+            if let Some(i) = shared.script {
+                self.instances.insert(key, i);
+            }
+        }
+    }
+}

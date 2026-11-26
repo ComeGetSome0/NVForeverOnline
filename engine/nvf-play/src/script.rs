@@ -697,9 +697,32 @@ pub fn set_quest_gate(gate: fnv_game::quest_gate::QuestGate) {
     let _ = QUEST_GATE.set(gate);
 }
 
+/// An online server's personal quests (`fnv_game::personal`, online-server.md §6.2): the
+/// names of `--personal-quests`, set once by nvforever before the first game.
+static PERSONAL_QUESTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Set the online server's personal quests by name ([`PERSONAL_QUESTS`]).
+pub fn set_personal_quests(names: Vec<String>) {
+    let _ = PERSONAL_QUESTS.set(names);
+}
+
+/// Mark [`PERSONAL_QUESTS`] personal on `game`; a name that is no quest is logged.
+fn apply_personal_quests(game: &mut Game) {
+    let Some(names) = PERSONAL_QUESTS.get() else { return };
+    for name in names {
+        let hex = name.trim_start_matches("0x").trim_start_matches("0X");
+        let q = u32::from_str_radix(hex, 16).ok().map(FormId).filter(|f| game.data.is_quest(*f)).or_else(|| game.data.by_edid(name).filter(|f| game.data.is_quest(*f)));
+        match q {
+            Some(q) => game.set_personal(q),
+            None => warn!("personal: --personal-quests names {name}, which is no quest of the load order"),
+        }
+    }
+}
+
 /// Put [`QUEST_GATE`] in force on `game`, if one was set; the kept list's names that are no
-/// quest are logged.
+/// quest are logged. The personal quests too ([`apply_personal_quests`]).
 fn apply_quest_gate(game: &mut Game) {
+    apply_personal_quests(game);
     let Some(gate) = QUEST_GATE.get() else { return };
     let unknown = game.set_quest_gate(gate.clone());
     if !unknown.is_empty() {

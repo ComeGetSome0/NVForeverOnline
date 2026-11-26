@@ -247,6 +247,7 @@ pub mod quest;
 pub mod quest_gate;
 pub mod online_fns;
 pub mod players;
+pub mod personal;
 pub mod quest_targets;
 pub mod radiation;
 pub mod radio;

@@ -137,9 +137,13 @@ A script with no subject that names `player` gets the parked player (§3), so it
 nothing visible. Scripts written for the server name players through §8's functions
 instead.
 
-[hypothesis] The script runtime reads `player` in one place (the reference it resolves
-for the player). If so, the subject is a value set around each script run and read
-there. Phase P5b checks it.
+[observed 2026-11-26] The script runtime reads `player` in one place: every load of a
+script's reference list (an expression, a calling reference, an argument, an extender
+expression) goes through `Exec::ref_value` (`fnv_script::vm` reads `Token::Ref`, a
+call's reference, `Arg::Ref` and `XExpr::Ref` there). The subject is mapped there
+(`fnv_game::personal`). What `0x14` stands for beyond the world's actor is not one
+place: about 95 uses in 15 files of `fnv_game::functions` read the one player's state
+(`Game::player`: XP, perks, karma, reputation), which P5b moves to the character.
 
 ### 5.2 What the world's actors take a player for
 
@@ -238,9 +242,11 @@ any other way without a new record field). For a personal quest:
 - A cooldown ("once a day") is a script variable of the player's copy, compared with
   §8's real clock.
 
-[hypothesis] Quest state is held in one place in `fnv_game::Game` (stages, objectives,
-script variables of the quest's script). If so, a per-player copy can sit beside it and
-be chosen by the subject. Phase P5b checks it.
+[observed 2026-11-26] Quest state is held in one place, `Game::quests` (stage,
+objectives, completion) with the quest script's variables in `Game::instances`, read in
+about 100 places. [design] So a subject's copies are swapped into those tables for the
+time of its scripts and swapped back (`Game::with_subject`), and none of those places
+changes.
 
 ## 7. Rewards and credit
 
@@ -474,6 +480,22 @@ the player's own state and view (damage and death of the player, XP, greetings a
 conversations aimed at the player, the HUD's detection), which P5b moves to the subject
 and the character.
 
+**P5b, first step built 2026-11-26 (same branch).** `fnv_game::personal`: `Game::subject`,
+`with_subject` (swaps the subject's copies of the personal quests into `Game::quests` and
+`instances`, nested calls included), `set_personal`, `personal_owners`; `0x14` mapped to
+the subject in `Exec::ref_value`; each frame a personal quest's script runs once per
+player whose copy runs, with that player as the subject (`Game::quest_scripts_tick`).
+nvforever `--personal-quests <file>`. [observed: the tests `personal_quests` (a copy per
+player through SetStage and GetStage from script source; `player` is the subject's actor,
+nested subjects restore) pass; fnv-game and fnv-ai tests pass; smoke for the change: 321
+passed, 2 known, 7 skipped; of 18 failures 4 passed alone, and the other 14 fail the same
+way on the fork's snapshot (6617ba2, rebuilt and run 2026-11-26: the MCM pages need The
+Mod Configuration Menu.esp, absent from this Data; the console's `>> ran`; the main-quest
+walkthrough numbers, identical)]. Not yet: the quest script's per-subject run has no test
+of its own; conversations and activations do not yet run on the server with the player
+as subject (they run in the player's own game); the player's state beyond quests
+(`Game::player`); personal copies kept in the database (P7).
+
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
 A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). P8 is the largest, and P4's measurements say where it
 starts.
@@ -505,6 +527,9 @@ Ruled by the owner on 2026-11-25 (D1, D3-D7); D2 waits for phase 2's list.
   same, `characters_per_account`, 0 (no limit) by default (§17.3).
 - **D9. Registration open to anyone** (owner, 2026-11-25): `registration = open` by
   default; invite and closed stay as settings (§17.2).
+- **D11. Personal quests run on the server** (owner, 2026-11-26), with subjects and
+  per-character state (§5.1, §6.2), not in each player's own game with the server only
+  checking rewards. The larger change, chosen so no client can cheat a quest's steps.
 - **D10. Loot is shared** (owner, 2026-11-26): every container and body is one copy on
   the server; whoever takes an item first gets it (§18.1). Co-op keeps its own
   per-player loot.

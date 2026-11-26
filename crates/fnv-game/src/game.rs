@@ -1941,6 +1941,14 @@ pub struct Game<'a> {
     pub online_participants: BTreeMap<FormId, std::collections::BTreeSet<FormId>>,
     /// Rewards for other players queued by `RewardParticipants`, for the engine to send.
     pub online_rewards: Vec<crate::online_fns::OnlineReward>,
+    /// The player the running script is for (`crate::personal`): `0x14` means its actor.
+    pub subject: Option<FormId>,
+    /// Quests with one copy per player (`crate::personal`).
+    pub personal_quests: std::collections::BTreeSet<FormId>,
+    /// Each player's copies of the personal quests, while not in the game's tables.
+    pub personal_state: BTreeMap<FormId, BTreeMap<FormId, crate::personal::PersonalCopy>>,
+    /// The shared copies, kept aside while a subject's are in the tables.
+    pub(crate) personal_aside: BTreeMap<FormId, crate::personal::PersonalCopy>,
     /// Co-op replication, the host's: the located script sounds and music its scripts
     /// asked for since the replication layer last took them (`None`: not hosting).
     pub coop_effects: Option<Vec<crate::sound::CoopEffect>>,
@@ -3118,6 +3126,10 @@ impl<'a> Game<'a> {
             online_server: false,
             online_participants: BTreeMap::new(),
             online_rewards: Vec::new(),
+            subject: None,
+            personal_quests: std::collections::BTreeSet::new(),
+            personal_state: BTreeMap::new(),
+            personal_aside: BTreeMap::new(),
             coop_effects: None,
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
@@ -3356,6 +3368,59 @@ impl<'a> Game<'a> {
         }
         for q in start {
             self.start_quest(q);
+        }
+    }
+
+    /// One frame of the quests' scripts (GameMode or MenuMode): those due by their delay.
+    /// Without a subject the shared quests; with one (`Game::with_subject`) that player's
+    /// personal quests (`crate::personal`).
+    fn quest_scripts_tick(&mut self, in_menu: bool, ev: u16, subject: Option<Value>) {
+        let data = self.data;
+        let dt = self.cfg.frame_seconds;
+        let scripts = !self.toggles.scripts_off;
+        let has_subject = self.subject.is_some();
+        let personal = self.personal_quests.clone();
+        let story = if self.world_logic_off { self.story_plugins.clone() } else { Vec::new() };
+        // A co-op conversation's quests wait for it to end (`Game::talk_held_quests`).
+        if self.dialogue.is_none() {
+            self.talk_held_quests.clear();
+        }
+        let talk_held = &self.talk_held_quests;
+        let due: Vec<(FormId, FormId)> = self
+            .quests
+            .iter_mut()
+            .filter(|(_, s)| scripts && s.running)
+            .filter(|(q, _)| in_menu || !talk_held.contains(q))
+            .filter(|(q, _)| !story.contains(&((q.0 >> 24) as u8)) || self.guest_own_quests.contains(q))
+            // Personal quests run only with a subject, shared ones only without.
+            .filter(|(q, _)| personal.contains(q) == has_subject)
+            .filter_map(|(q, s)| {
+                let def = data.quests.get(q)?;
+                let script = def.script.filter(|s| data.scripts.contains_key(s))?;
+                let counter = if in_menu { &mut s.since_menu_run } else { &mut s.since_run };
+                *counter += dt;
+                let delay = s.delay.unwrap_or_else(|| def.script_delay());
+                (*counter + 1e-9 >= delay).then_some((*q, script))
+            })
+            .collect();
+        // A menu opened during this frame's GameMode holds the rest of it.
+        let held = |g: &Game| !in_menu && !g.no_pause && g.in_menu();
+        for (q, script) in due {
+            if held(self) {
+                break;
+            }
+            // A quest stopped by an earlier script this frame does not run.
+            let Some(s) = self.quests.get_mut(&q).filter(|s| s.running) else { continue };
+            if in_menu {
+                s.since_menu_run = 0.0;
+            } else {
+                s.since_run = 0.0;
+            }
+            let key = InstKey::Quest { quest: q };
+            if !in_menu {
+                self.mark_run(key, Some(script));
+            }
+            self.run_event(key, script, ev, subject, RunCtx { quest: Some(q), ..Default::default() });
         }
     }
 
@@ -5268,49 +5333,15 @@ impl<'a> Game<'a> {
         }
         let ev = if in_menu { event::MENU_MODE } else { event::GAME_MODE };
         let subject = self.open_menu_code().filter(|_| in_menu).map(|m| Value::Num(m as f64));
-        let data = self.data;
         // ToggleScripts: no per-frame block runs (`functions::toggles`).
         let scripts = !self.toggles.scripts_off;
-        let story = if self.world_logic_off { self.story_plugins.clone() } else { Vec::new() };
-        // A co-op conversation's quests wait for it to end (`Game::talk_held_quests`).
-        if self.dialogue.is_none() {
-            self.talk_held_quests.clear();
+        self.quest_scripts_tick(in_menu, ev, subject);
+        // Personal quests (`crate::personal`): each player's copy runs with that player
+        // as the subject.
+        for p in self.personal_owners() {
+            self.with_subject(p, |g| g.quest_scripts_tick(in_menu, ev, subject));
         }
-        let talk_held = &self.talk_held_quests;
-        let due: Vec<(FormId, FormId)> = self
-            .quests
-            .iter_mut()
-            .filter(|(_, s)| scripts && s.running)
-            .filter(|(q, _)| in_menu || !talk_held.contains(q))
-            .filter(|(q, _)| !story.contains(&((q.0 >> 24) as u8)) || self.guest_own_quests.contains(q))
-            .filter_map(|(q, s)| {
-                let def = data.quests.get(q)?;
-                let script = def.script.filter(|s| data.scripts.contains_key(s))?;
-                let counter = if in_menu { &mut s.since_menu_run } else { &mut s.since_run };
-                *counter += dt;
-                let delay = s.delay.unwrap_or_else(|| def.script_delay());
-                (*counter + 1e-9 >= delay).then_some((*q, script))
-            })
-            .collect();
-        // A menu opened during this frame's GameMode holds the rest of it.
         let held = |g: &Game| !in_menu && !g.no_pause && g.in_menu();
-        for (q, script) in due {
-            if held(self) {
-                break;
-            }
-            // A quest stopped by an earlier script this frame does not run.
-            let Some(s) = self.quests.get_mut(&q).filter(|s| s.running) else { continue };
-            if in_menu {
-                s.since_menu_run = 0.0;
-            } else {
-                s.since_run = 0.0;
-            }
-            let key = InstKey::Quest { quest: q };
-            if !in_menu {
-                self.mark_run(key, Some(script));
-            }
-            self.run_event(key, script, ev, subject, RunCtx { quest: Some(q), ..Default::default() });
-        }
         let mut active = if scripts && world_logic { self.active_refs() } else { Vec::new() };
         // A guest's doctor runs here while it sees to the guest (`crate::coop_services`).
         let own = if scripts { self.guest_own_refs_due(dt) } else { Vec::new() };
@@ -8526,7 +8557,10 @@ impl Host for Exec<'_, '_> {
 
     fn ref_value(&mut self, r: RefIndex) -> Result<Value, String> {
         match self.unit.unit.slot(r) {
-            Some(RefSlot::Form(f)) => Ok(Value::Ref(f)),
+            // A subject's `player` is its actor (`crate::personal`): every load of a
+            // script's reference list (an expression, a calling reference, an argument)
+            // comes through here.
+            Some(RefSlot::Form(f)) => Ok(Value::Ref(self.game.as_subject(FormId(f)).0)),
             Some(RefSlot::Local(i)) => {
                 let v = VarRef { on: None, var: VarSlot::Local { index: i as u16, letter: fnv_script::ir::VarLetter::Float } };
                 self.get_var(&v)

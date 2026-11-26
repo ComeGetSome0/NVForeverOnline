@@ -698,6 +698,11 @@ struct Args {
     /// line, `#` for comments. `fnvtool online quests` lists the candidates.
     #[arg(long, requires = "server")]
     keep_quests: Option<std::path::PathBuf>,
+    /// Online server (online-server.md §6.2, phase P5b): a file naming the quests each
+    /// player has a copy of (dailies), one Editor ID or hex FormID per line, `#` for
+    /// comments.
+    #[arg(long, requires = "server")]
+    personal_quests: Option<std::path::PathBuf>,
     /// Split screen (split.rs): once in the world, host (or, with `--join`, pass player 2
     /// through to that host), take the top half of the screen and start player 2's game on
     /// the bottom half. A guest's load restarts it with both (`handoff`).
@@ -1437,6 +1442,19 @@ fn main() -> AppExit {
     coop::set_story_plugins(&args.plugins, &MASTERS);
     // An online server's `quests = own` (online-server.md §4): the masters' quests do not
     // run, but for the keep list's.
+    if let Some(path) = args.personal_quests.as_ref().filter(|_| args.server) {
+        match std::fs::read_to_string(path) {
+            Ok(t) => {
+                let names = fnv_game::quest_gate::QuestGate::parse_list(&t);
+                eprintln!("server: {} personal quests named in {}", names.len(), path.display());
+                nvf_play::script::set_personal_quests(names);
+            }
+            Err(e) => {
+                eprintln!("error: --personal-quests {}: {e}", path.display());
+                return AppExit::error();
+            }
+        }
+    }
     if args.server && args.server_quests == "own" {
         let text = match &args.keep_quests {
             Some(path) => match std::fs::read_to_string(path) {
