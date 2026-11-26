@@ -1,0 +1,9 @@
+[package]
+name = "nvf-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "An online server's database (private fork, docs/design/online-server.md section 16)"
+
+[dependencies]
+rusqlite = { version = "0.41", features = ["bundled"] }

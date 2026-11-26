@@ -94,13 +94,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 133 was also the co-op flashlight branch's number on its own, and 136 the ship that carried
 /// it. 137 (the 0.8.1 co-op ship, 2026-11-23): split screen and shared progression without
 /// the co-op flashlight's light state, so neither a flashlight game nor 136 joins it. Message
-/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-17. 138 (online server, phase P1
+/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-18. 138 (online server, phase P1
 /// of docs/design/online-server.md): [`more_flag::GHOST`], the server's own player, which a
 /// 137 game would draw. 139 (online server P3): `Progress` tag 12, [`Progress::OnlineReward`].
 /// 140 (online server P5b): `Progress` tags 13-16, the server's conversations
 /// ([`Progress::TalkStart`] … [`Progress::TalkView`]). 141: tag 17,
-/// [`Progress::PlayerChange`].
-pub const VERSION: u8 = 141;
+/// [`Progress::PlayerChange`]. 142: tag 18, [`Progress::CharacterPart`].
+pub const VERSION: u8 = 142;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -639,6 +639,12 @@ pub enum Progress {
     /// (`fnv_game::online_fns::PlayerChange`): `xp` (before its perks), `karma`, and
     /// `count` of `item` (below 0 taken; `item` 0 for none). Only the host's are taken.
     PlayerChange { to: u8, xp: i32, karma: i32, item: u32, count: i32 },
+    /// A character kept by an online server, in parts (docs/design/online-server.md §5.3,
+    /// P7): part `index` of `total` of `serial`, the character's bytes compressed. From a
+    /// guest (`to` 0): its character to keep. From the host: player `to`'s character
+    /// kept, or `total` 0: none is kept. Only the host takes a guest's; the host passes
+    /// none on.
+    CharacterPart { to: u8, serial: u32, index: u16, total: u16, bytes: Vec<u8> },
 }
 
 impl Progress {
@@ -651,7 +657,13 @@ impl Progress {
 
     /// Only the host may send it (a guest's is dropped).
     pub fn host_only(&self) -> bool {
-        !matches!(self, Progress::Save { .. } | Progress::JointChoice { .. } | Progress::StageResult { .. } | Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave)
+        !matches!(self, Progress::Save { .. } | Progress::JointChoice { .. } | Progress::StageResult { .. } | Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. })
+    }
+
+    /// Whether the host passes a guest's on to the other guests: not an online server's
+    /// requests and characters, which are the host's alone.
+    pub fn passed_on(&self) -> bool {
+        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. })
     }
 }
 
@@ -2068,7 +2080,7 @@ impl Session {
                     return;
                 }
                 let msg = Msg::Progress { id, seq, what: what.clone() };
-                let to: Vec<SocketAddr> = self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr).collect();
+                let to: Vec<SocketAddr> = if what.passed_on() { self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr).collect() } else { Vec::new() };
                 for addr in to {
                     for _ in 0..HIT_COPIES {
                         self.sock_send(&msg, addr);
@@ -3025,6 +3037,15 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
         }
         Progress::TalkChoose { index } => b.extend_from_slice(&[14, *index]),
         Progress::TalkLeave => b.push(15),
+        Progress::CharacterPart { to, serial, index, total, bytes } => {
+            b.extend_from_slice(&[18, *to]);
+            b.extend_from_slice(&serial.to_le_bytes());
+            b.extend_from_slice(&index.to_le_bytes());
+            b.extend_from_slice(&total.to_le_bytes());
+            let n = bytes.len().min(u16::MAX as usize);
+            b.extend_from_slice(&(n as u16).to_le_bytes());
+            b.extend_from_slice(&bytes[..n]);
+        }
         Progress::PlayerChange { to, xp, karma, item, count } => {
             b.extend_from_slice(&[17, *to]);
             b.extend_from_slice(&xp.to_le_bytes());
@@ -3085,6 +3106,11 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
         13 => Progress::TalkStart { npc: r.u32()? },
         14 => Progress::TalkChoose { index: r.u8()? },
         15 => Progress::TalkLeave,
+        18 => {
+            let (to, serial, index, total) = (r.u8()?, r.u32()?, r.u16()?, r.u16()?);
+            let n = r.u16()? as usize;
+            Progress::CharacterPart { to, serial, index, total, bytes: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
+        }
         17 => Progress::PlayerChange { to: r.u8()?, xp: r.u32()? as i32, karma: r.u32()? as i32, item: r.u32()?, count: r.u32()? as i32 },
         16 => {
             let to = r.u8()?;
@@ -3544,6 +3570,8 @@ mod tests {
             Msg::Progress { id: 1, seq: 19, what: Progress::TalkStart { npc: 0x0100_0C30 } },
             Msg::Progress { id: 1, seq: 20, what: Progress::TalkChoose { index: 3 } },
             Msg::Progress { id: 1, seq: 21, what: Progress::TalkLeave },
+            Msg::Progress { id: 1, seq: 25, what: Progress::CharacterPart { to: 0, serial: 7, index: 1, total: 3, bytes: vec![9, 8, 7] } },
+            Msg::Progress { id: 0, seq: 26, what: Progress::CharacterPart { to: 1, serial: 0, index: 0, total: 0, bytes: Vec::new() } },
             Msg::Progress { id: 0, seq: 24, what: Progress::PlayerChange { to: 2, xp: 20, karma: -5, item: 0x0100_0C21, count: -1 } },
             Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, view: br#"{"actor":1}"#.to_vec() } },
             Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, view: Vec::new() } },

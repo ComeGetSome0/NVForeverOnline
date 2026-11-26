@@ -403,6 +403,29 @@ impl crate::game::GameSnapshot {
 }
 
 impl CoopPlayer {
+    /// Put this player on the game's own player (an online server's character coming
+    /// back, docs/design/online-server.md §5.3, P7): its actor (inventory, equipped
+    /// items, S.P.E.C.I.A.L., scale) but where the player stands now, its actor values and
+    /// state, its character, and its effects (numbered after the game's own). The inverse
+    /// of [`CoopPlayer::copy_of_player`].
+    pub fn put_on_game(&self, g: &mut Game) -> Result<(), String> {
+        let p = FormId::PLAYER_REF;
+        let here = g.world.get(p).map_err(|e| e.to_string())?;
+        let mut actor = self.actor.clone();
+        (actor.cell, actor.pos, actor.rot) = (here.cell, here.pos, here.rot);
+        *here = actor;
+        g.extra.insert(p, self.extra.clone());
+        self.character.put_on(&mut g.player);
+        g.effects.retain(|e| e.target != p);
+        for e in &self.effects {
+            let mut e = e.clone();
+            e.id = g.next_effect;
+            g.next_effect += 1;
+            g.effects.push(e);
+        }
+        Ok(())
+    }
+
     /// Player `slot` as a copy of the game's own player now (its actor, values, effects
     /// and character); `None` before the player's actor exists in the world.
     pub fn copy_of_player(g: &Game, slot: u8) -> Option<CoopPlayer> {

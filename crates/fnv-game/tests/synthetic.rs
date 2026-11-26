@@ -903,6 +903,33 @@ NoSuchQuest");
     assert!(g.quest(k).running, "the kept one runs on");
 }
 
+/// An online server's character coming back (`CoopPlayer::put_on_game`,
+/// online-server.md §5.3, P7): a copy of the player taken, the player changed, the copy
+/// put back: character, inventory and actor values as they were, the place as it is now.
+#[test]
+fn a_kept_character_is_put_back_on_the_player() {
+    use fnv_game::coop::CoopPlayer;
+    let f = fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.world.get(FormId::PLAYER_REF).unwrap();
+    let mut kept = CoopPlayer::copy_of_player(&g, 2).unwrap();
+    kept.character.xp = 321.0;
+    kept.character.name = Some("Kept".into());
+    kept.actor.inventory.get_or_insert_with(fnv_sim::Inventory::new).add(FormId(0x4242), 3);
+    kept.extra.av_damage.insert(16, 40.0);
+    kept.actor.pos = [1.0, 2.0, 3.0];
+    g.world.get(FormId::PLAYER_REF).unwrap().pos = [500.0, 600.0, 700.0];
+    g.player.xp = 5.0;
+    kept.put_on_game(&mut g).unwrap();
+    assert_eq!(g.player.xp, 321.0);
+    assert_eq!(g.player.name.as_deref(), Some("Kept"));
+    let me = g.world.peek(FormId::PLAYER_REF).unwrap();
+    assert_eq!(me.pos, [500.0, 600.0, 700.0], "where the player stands now");
+    assert_eq!(me.inventory.as_ref().map(|i| i.count(FormId(0x4242))), Some(3));
+    assert_eq!(g.extra[&FormId::PLAYER_REF].av_damage.get(&16), Some(&40.0));
+}
+
 #[test]
 fn snapshots_round_trip() {
     let f = fixture();

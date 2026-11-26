@@ -412,6 +412,7 @@ Each phase is shippable alone and has its own issue and branch.
 | P7 | The database (§16); shared containers (§18.1); death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart, and after a killed server process; no item is doubled or lost by a trade or a loot cut off by a crash; two players taking one item: one gets it, the other is told it is gone |
 | P8 | Physics in every area, areas ticked apart (§10); the own player predicted and reconciled (§18.2) | `far_combat` unused on the server; 150 bots on one server at a steady frame time; a client sending a forged position is pulled back |
 | P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
+| G | A server with no player of its own (§20): the ghost of §3 removed | The server runs with no `PLAYER_REF` actor; a shared script naming `player` does nothing and is logged; cells load around each player only; no window or rendering; solo and co-op unchanged |
 | A1 | Encrypted link (§17.1), registration and log-in (§17.2), character creation checked by the server (§17.3) | A new player registers, makes a character and plays; a forged sheet is refused; nothing readable on the wire (checked with a capture) |
 | T1 | `server.toml` (§15, part 2) and the in-game editor's server layer | Spawn points and safe zones placed in the editor are where the server puts players and refuses hits |
 | T2 | Admin connection (§15, part 3) | An admin's teleport, give and kick work on a running server; a client without the password gets none |
@@ -537,8 +538,28 @@ a two-process smoke scenario (the check was run by hand); the client's own inven
 not the server's (a quest asking `GetItemCount player` reads the server's stand-in) until
 P7; activations other than talk; views sent to every guest.
 
+**P7, first step built 2026-11-26 (same branch).** The database (§16.1): `engine/nvf-store`,
+SQLite through `rusqlite` 0.41 (bundled SQLite 3.54.1; 0.32 was refused by `cargo deny`
+over RUSTSEC-2026-0459), `server.sqlite3` in the server's home, write-ahead logging,
+schema by version (a newer file is refused), tables `characters` and `audit`. Characters
+kept on the server (§5.3, D7; nvforever `coop::characters`): a client asks for its
+character (every 3 s until answered), the server sends the one kept under the player's
+name or "none", the client puts it on its own player (`CoopPlayer::put_on_game`) and from
+then on sends its own every minute; the server checks that it reads back and keeps it in
+one transaction, and logs joins and saves in `audit` (`net::Progress::CharacterPart`, tag
+18, protocol 142, the character zlib-compressed in parts of 900 bytes; the host passes no
+guest's requests or characters on). [observed 2026-11-26: a server with a new database
+and a client that earned 150 XP: its character was kept (two saves, 221 and 253 bytes);
+the server was stopped and started again on the same database, a client with a new home
+joined under the same name and was given the kept character, 160 XP; the tests
+`nvf-store` (3), `a_kept_character_is_put_back_on_the_player` and the parts' round trip
+pass.] Not yet: characters by account (A1; the name is the key); a character sent as a
+player leaves (every minute until then); the server's own inventories (§16.2 `items`),
+shared containers (§18.1), death and loot drop, spawn points, timescale.
+
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
-A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). P8 is the largest, and P4's measurements say where it
+A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). G
+needs P7's spawn points and P8's areas and headless run. P8 is the largest, and P4's measurements say where it
 starts.
 
 ## 13. Decisions for the owner
@@ -802,3 +823,34 @@ send any position. [design] On an online server:
   between players are never predicted.
 - **Doors, activators and conversations wait** for the server's answer (one round trip,
   tens of milliseconds).
+
+## 20. A server with no player of its own
+
+The owner, 2026-11-26: "when do we give up the ghost host?" The ghost (§3, P1) is the
+server's own player: undetected, unhurt, drawn by no one. [design] It holds up three
+things, and goes when each has a replacement:
+
+1. **Scripts with no subject that name `player`** (a shared quest's script, a world
+   object's GameMode, §5.1): their `0x14` is the ghost today, a harmless target.
+   Replacement: on a server, `0x14` with no subject is nobody: a call on it does nothing
+   and is logged once per script and function; an expression reads 0. The subject map
+   of P5b (`Exec::ref_value`) is where it goes. Many quests are run to see that none
+   stalls on it (the keep list's 120 first).
+2. **The world loads around the player**: cells, AI and physics around `PLAYER_REF`,
+   the ghost at the start place; players far off are held up by co-op's areas
+   (`coop::areas`). Replacement: the server loads and runs areas around each real player
+   only (P8, §10).
+3. **Where a joining player appears**: beside the host, the ghost. Replacement: the
+   spawn points and first-join list (§11.1, P7).
+
+Besides: the server is the game's window hidden, drawing frames around the player; with
+no player it runs headless, with no window or rendering (P8). And the code that takes a
+player for granted, the 924 uses of `PLAYER_REF` the guard counts (§5.4), is checked for
+what it does with none: most of it is the player's own state and view, which a server
+never reads; the rest is found by running the server with the ghost gone.
+
+Order: spawn points (P7), then `0x14` with no subject as nobody, then areas around the
+players and the headless run (P8), then the ghost removed (phase G). Splitting story
+co-op out of the network core (§19, owner 2026-11-26) helps: code written for a host
+that plays goes with story co-op.
+

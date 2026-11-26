@@ -183,6 +183,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 mod campfires;
+mod characters;
 mod story;
 mod replication;
 mod areas;
@@ -427,6 +428,7 @@ impl Plugin for CoopPlugin {
             host_lines: None,
             handed_off: false,
             progress_in: Vec::new(),
+            characters: Default::default(),
             campfires: Default::default(),
             story: Default::default(),
             repl: Default::default(),
@@ -455,6 +457,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing).chain(), scene::share_scene, downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
             .add_systems(Update, peer_emotes.after(social_mates))
             .add_systems(Update, server_ghost.before(nvf_play::PlaySet::Scripts))
+            // An online server's characters (`characters`), after the link's progress.
+            .add_systems(Update, characters::keep_characters.after(progress))
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate), replication::grass_fire_out.before(replication::replicate), replication::grass_fire_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
@@ -670,6 +674,8 @@ pub(crate) struct Coop {
     handed_off: bool,
     /// Shared progression heard, for [`progress`].
     progress_in: Vec<(u8, net::Progress)>,
+    /// Characters kept by an online server ([`characters`]).
+    characters: characters::Kept,
     /// Lit campfires ([`campfires::share_campfires`]).
     campfires: campfires::Shared,
     /// The host's story for the guests ([`story::share_story`]).
@@ -4217,6 +4223,11 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
         _ => fnv_save::SaveKind::Manual,
     };
     for (id, what) in coop.progress_in.drain(..) {
+        // An online server's characters ([`characters`]).
+        if matches!(what, net::Progress::CharacterPart { .. }) {
+            coop.characters.heard.push((id, what));
+            continue;
+        }
         p.inbox.push((id, shared_of(what, &kind_in)));
     }
     // Joint progression (`nvf_play::coop_progress`): this player's id and, on the host,
@@ -4256,6 +4267,7 @@ fn shared_of(what: net::Progress, kind_in: &dyn Fn(u8) -> fnv_save::SaveKind) ->
         net::Progress::TalkStart { npc } => Shared::TalkStart { npc },
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
+        net::Progress::CharacterPart { .. } => unreachable!("taken by coop::characters"),
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
         net::Progress::TalkView { to, view } => Shared::TalkView { to, view },
     }
