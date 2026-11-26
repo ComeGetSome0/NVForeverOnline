@@ -1,6 +1,6 @@
 # Online mode on a dedicated server (design proposal)
 
-Status: **approved direction; owner's rulings of 2026-11-25 in §13** (all ruled).
+Status: **approved direction; owner's rulings of 2026-11-25 in §13** (D12 open).
 Phase P1 is being built on the local branch `online/p1-server`.
 Private co-op fork only, like `coop-replication.md` and `coop-save.md`. Section 13 lists
 the decisions this needs. Section 12 lists the phases; each phase is shippable on its own
@@ -405,11 +405,11 @@ Each phase is shippable alone and has its own issue and branch.
 | P1 | `nvforever --server`: no window, parked player, everyone a guest, same 6-player cap | Two clients play together on a server with nobody at it, as they do in co-op today |
 | P2 | Content mode `quests = own`, system-quest list from the data | A server with only the masters runs no story quest; the list is reviewed |
 | P3 | §8's functions for shared events: real clock, `IsOnlineServer`, players, participants, rewards | A sample plugin's event repeats every N minutes and pays everyone who took part |
-| P4 | Player cap from the server, `u16` ids, per-area interest | 16, then 50 bots on one server; bandwidth and frame time recorded |
+| P4 | Player cap from the server, `u16` ids, per-area interest, sent by what each player sees (§21.4) | 16, then 50 bots on one server; bandwidth and frame time recorded |
 | P5a | The player layer (§5.4) in AI, detection, combat and crime | Those systems name `PLAYER_REF` only where the list allows; solo, co-op and server smoke scenarios pass |
 | P5b | Subjects (§5.1, §5.4), per-character progression, personal quests (§6.2) | A sample daily that each of two players takes and finishes on their own; `0x14` on the server is the subject |
-| P6 | Authority (§9.3), PvP and safe zones (§9.5) | Forged hits and speeds are refused; PvP applies both sides' perks and Damage Threshold; no hit lands in a safe zone; a shot is checked with lag compensation (§18.2) |
-| P7 | The database (§16); shared containers (§18.1); death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart, and after a killed server process; no item is doubled or lost by a trade or a loot cut off by a crash; two players taking one item: one gets it, the other is told it is gone |
+| P6 | Authority (§9.3), a check on every client message (§21.5), PvP and safe zones (§9.5) | Forged hits and speeds are refused; PvP applies both sides' perks and Damage Threshold; no hit lands in a safe zone; a shot is checked with lag compensation (§18.2) |
+| P7 | The database (§16), written in batches off the frame, characters as the server's own entities (§21.1, §21.3); shared containers (§18.1); death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart, and after a killed server process; no item is doubled or lost by a trade or a loot cut off by a crash; two players taking one item: one gets it, the other is told it is gone |
 | P8 | Physics in every area, areas ticked apart (§10); the own player predicted and reconciled (§18.2) | `far_combat` unused on the server; 150 bots on one server at a steady frame time; a client sending a forged position is pulled back |
 | P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
 | G | A server with no player of its own (§20): the ghost of §3 removed | The server runs with no `PLAYER_REF` actor; a shared script naming `player` does nothing and is logged; cells load around each player only; no window or rendering; solo and co-op unchanged |
@@ -592,6 +592,8 @@ Ruled by the owner on 2026-11-25 (D1, D3-D7); D2 waits for phase 2's list.
 - **D11. Personal quests run on the server** (owner, 2026-11-26), with subjects and
   per-character state (§5.1, §6.2), not in each player's own game with the server only
   checking rewards. The larger change, chosen so no client can cheat a quest's steps.
+- **D12. Instanced places.** Open (§21.6): whether some interiors are instances (a
+  player's own house, a dungeon per group) while the rest of the world stays shared.
 - **D10. Loot is shared** (owner, 2026-11-26): every container and body is one copy on
   the server; whoever takes an item first gets it (§18.1). Co-op keeps its own
   per-player loot.
@@ -853,4 +855,56 @@ Order: spawn points (P7), then `0x14` with no subject as nobody, then areas arou
 players and the headless run (P8), then the ghost removed (phase G). Splitting story
 co-op out of the network core (§19, owner 2026-11-26) helps: code written for a host
 that plays goes with story co-op.
+
+## 21. Lessons from FOnline
+
+The owner, 2026-11-27, pointed at a checkout of FOnline (`D:\Мусор8online-master`), an
+online engine for Fallout 2-like games, MIT-licensed (2006-2022, Anton Tsvetinskiy), not
+Bethesda's: its server's design was read for ideas, from its headers (`Source/Server`,
+`Source/Common`); no code was copied [observed 2026-11-27: the README holds build notes
+only; no `docs` folder]. What it does and what this design takes from it:
+
+1. **A player is a connection that controls a body** [observed: `Player`, with
+   `GetControlledCritter`, `SetControlledCritter`, and the server's
+   `SwitchPlayerCritter`; NPCs are the same `Critter` with no player]. The server has no
+   player of its own. Taken: the goal of phase G (§20), and for P7 a character is the
+   server's own entity, kept in its database, that an account's connection takes control
+   of, not a copy a client sends (P7's first step sends one; it is the bridge until the
+   server holds inventories).
+2. **Properties carry their replication** [observed: `Properties.h`, a property is
+   `Persistent` (written to the database), `Synced` or `PublicSync` (to its owner, or to
+   everyone who sees it), `ModifiableByClient`, `ServerOnly`]. What is stored, whom it is
+   sent to and what a client may change follow from the flags. Taken: §16.2's tables get
+   a column of the same three questions for each part of a character and an item, and
+   P6's checks refuse a client's change to anything it may not change. Today each kind of
+   change has a message of its own (`PlayerChange`, `OnlineReward`, `TalkView`…).
+3. **The database is documents, changes written in batches** [observed: `DataBase.h`,
+   collections of documents keyed by id, `Update(collection, id, key, value)` per
+   property, `StartCommitChanges` and `WaitCommitChanges` committing a tick's changes
+   together off the main thread, a `RecoveryLog` for a crash, back ends MongoDB, UnQLite,
+   JSON, memory]. Taken for P7: a frame's changes are gathered and committed in one
+   transaction on a thread of their own (§16.1 said so; the first step writes at once),
+   characters kept by part rather than as one blob, and the storage interface kept narrow
+   enough that another back end can sit behind it.
+4. **What a player is sent is what its body sees** [observed: `Critter` keeps the critters
+   it sees and those that see it, in three groups by distance, and the items it sees; a
+   player is sent those]. Taken for P4: interest by sight and distance per player, which
+   also ends a debt of P5b: a conversation's view goes to every guest, not to its player
+   alone.
+5. **Every remote call is checked before it runs** [observed:
+   `RemoteCallValidation`, inbound call data validated against the engine's metadata].
+   Taken for P6: each message a client sends has a check of its own (form, ranges, the
+   player's right to it); one that fails is dropped and logged.
+6. **Locations are instances** [observed: `Location`, a group of maps made and finished
+   whole, `OnLocationInit`, `OnLocationFinish`]. Open question for the owner (D12, not
+   ruled): instanced interiors, such as a player's own house or a dungeon for a group,
+   the rest of the Mojave staying shared.
+7. **Scripts hear the server's events** [observed: `OnPlayerLogin`, `OnPlayerLogout`,
+   `OnMapCritterIn`, `OnMapCritterOut`, `OnCritterItemMoved` and others]. Taken: §8 gets
+   events for a server's scripts beside its functions, a player joining or leaving, entering
+   or leaving a cell, picking up or dropping an item, so a plugin need not poll in
+   GameMode as P3's sample does.
+
+Not taken: the isometric hex maps and their tools, AngelScript and Mono scripting; the
+data, the world and the scripts stay Bethesda's.
 
