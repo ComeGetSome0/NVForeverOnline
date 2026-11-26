@@ -45,6 +45,7 @@ pub mod coop_subtitles;
 pub mod coop_talk;
 pub mod coop_tables;
 pub mod coop_progress;
+pub mod coop_story;
 pub mod armwrestle;
 pub mod darts_foes;
 pub mod drink_contest;

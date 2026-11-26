@@ -855,9 +855,17 @@ once it stands apart.
    saves and everyone-down loads do not run) and as the run condition `story_on` on
    `story::share_story` and `scene`'s systems. It replaces the checks spread before it
    (`coop_rewards` off on a server, P5b).
-2. **Story co-op in modules of its own**: the story parts of `coop.rs` and
-   `coop_progress` moved out beside the other story files (`fnv_game::coop_story_*`,
-   `nvf_play::coop_story`, nvforever `coop::story`), each reached only through the switch.
+2. **Story co-op in modules of its own** (built 2026-11-27): `fnv_game::coop` keeps the
+   other players (`CoopPlayer`, the guests' lines, the nearest player, `as_player`); the
+   host's quest and story view (`HostQuest`, `HostStory`, `story_view`), the story holds
+   (`story_npc`, `story_gate`, `StoryWait`, `story_speakers`), story gear and the
+   add-ons' checkpoints moved to `fnv_game::coop_story`, named in `coop` too so their
+   paths stand. `nvf_play::coop_progress` keeps the mailbox, the role and the network
+   core's messages; the returning player's catch-up (`Returns`), hand-out lines, shared
+   saves, everyone down and alone down, and the joint question moved to
+   `nvf_play::coop_story` (494 lines; `coop_progress` 916, was 1387). Still mixed:
+   `take_inbox` and `rewards` handle story and core messages in one match, story's
+   behind `story_off`; they part with step 3.
 3. **An optional part of the build**: a Cargo feature, `story-coop`, on by default; a
    server built without it has none of story co-op's code.
 4. **Dropped**, when the owner rules it (story co-op as a mode given up, 2026-11-26): the
