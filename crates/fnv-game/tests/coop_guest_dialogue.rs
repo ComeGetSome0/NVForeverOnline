@@ -271,6 +271,9 @@ fn an_online_servers_player_trades_though_the_quest_does_not_run() {
     let mut g = game(&f, true);
     g.stop_quest(FormId(QC));
     g.online_services = true;
+    // The cashier is a master's (load-order index 0): talked to here, not on the server
+    // (`fnv_game::remote_talk`).
+    g.story_plugins = vec![0];
     g.start_dialogue(cashier, None).unwrap();
     listen(&mut g);
     let got = offered(&g);
@@ -322,6 +325,60 @@ fn two_players_each_hold_their_own_conversation() {
         g.tick();
     }
     assert!(g.conversation_of(a).is_none() && g.conversation_of(b).is_some());
+}
+
+/// A client of an online server (`fnv_game::remote_talk`): a talk with the server's
+/// content goes to the server, which runs it with the player as the subject; the client
+/// shows the server's view, does not run it, and sends its pick and its leave.
+#[test]
+fn a_servers_conversation_is_run_there_and_shown_here() {
+    use fnv_game::remote_talk::TalkOut;
+    let f = fixture();
+    let cashier = FormId(CASHIER_REF);
+    let me = FormId(0xFF00_0000);
+    let mut server = game(&f, false);
+    server.online_server = true;
+    server.coop_actors.insert(me, "Me".into());
+    let mut client = game(&f, true);
+    client.online_services = true;
+    client.story_plugins = Vec::new();
+    assert!(client.talks_on_server(cashier));
+    client.start_dialogue(cashier, None).unwrap();
+    assert!(client.dialogue.is_none(), "nothing runs here");
+    let out = client.take_remote_talk();
+    assert_eq!(out, vec![TalkOut::Start(cashier)]);
+    server.run_remote_talk(me, out[0]).unwrap();
+    for _ in 0..20_000 {
+        if server.talk_view(me).is_some_and(|c| !c.choices.is_empty()) {
+            break;
+        }
+        server.tick();
+    }
+    client.apply_remote_talk(server.talk_view(me));
+    assert!(client.remote_talk && offered(&client).contains(&I_MENU), "{:X?}", offered(&client));
+    // Frames here do not run it.
+    let shown = client.dialogue.clone();
+    for _ in 0..30 {
+        client.tick();
+    }
+    assert_eq!(client.dialogue, shown);
+    let i = client.dialogue_choices().iter().position(|c| c.info.0 == I_MENU).unwrap();
+    client.choose(i).unwrap();
+    assert_eq!(client.take_remote_talk(), vec![TalkOut::Choose(i)]);
+    assert!(client.dialogue_choices().is_empty(), "nothing to pick again until the server answers");
+    server.run_remote_talk(me, TalkOut::Choose(i)).unwrap();
+    assert!(server.talk_view(me).is_some_and(|c| c.line.is_some_and(|l| l.info.0 == I_MENU)), "the server says the line");
+    assert!(client.end_dialogue());
+    assert_eq!(client.take_remote_talk(), vec![TalkOut::Leave]);
+    assert!(client.dialogue.is_none() && !client.remote_talk);
+    server.run_remote_talk(me, TalkOut::Leave).unwrap();
+    for _ in 0..20_000 {
+        if server.talk_view(me).is_none() {
+            break;
+        }
+        server.tick();
+    }
+    assert!(server.talk_view(me).is_none());
 }
 
 /// The exchange is the guest's own: its game runs the cashier's script on its player.

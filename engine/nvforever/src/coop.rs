@@ -2319,6 +2319,8 @@ fn server_ghost(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::Scr
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     if !server() {
         let online = coop.is_guest() && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::GHOST != 0);
+        // Test aid: every talk goes to the server (`fnv_game::remote_talk`).
+        rt.game.remote_talk_all = online && std::env::var_os("NVF_PLAY_TEST_REMOTE_TALK").is_some();
         if rt.game.online_services != online {
             rt.game.online_services = online;
             info!("co-op: {}", if online { "the host is an online server: vendors' and doctors' lines are offered though their quests are barred there" } else { "not an online server's player: service lines need their quest running" });
@@ -4251,6 +4253,10 @@ fn shared_of(what: net::Progress, kind_in: &dyn Fn(u8) -> fnv_save::SaveKind) ->
         net::Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled } => Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled },
         net::Progress::For { to, what } => Shared::For { to, what: Box::new(shared_of(*what, kind_in)) },
         net::Progress::OnlineReward { to, quest, xp, caps, item, count } => Shared::OnlineReward { to, quest, xp, caps, item, count },
+        net::Progress::TalkStart { npc } => Shared::TalkStart { npc },
+        net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
+        net::Progress::TalkLeave => Shared::TalkLeave,
+        net::Progress::TalkView { to, view } => Shared::TalkView { to, view },
     }
 }
 
@@ -4278,6 +4284,10 @@ fn net_of(what: nvf_play::coop_progress::Shared) -> net::Progress {
         Shared::Reload { stamp } => net::Progress::Reload { stamp },
         Shared::For { to, what } => net::Progress::For { to, what: Box::new(net_of(*what)) },
         Shared::OnlineReward { to, quest, xp, caps, item, count } => net::Progress::OnlineReward { to, quest, xp, caps, item, count },
+        Shared::TalkStart { npc } => net::Progress::TalkStart { npc },
+        Shared::TalkChoose { index } => net::Progress::TalkChoose { index },
+        Shared::TalkLeave => net::Progress::TalkLeave,
+        Shared::TalkView { to, view } => net::Progress::TalkView { to, view },
     }
 }
 

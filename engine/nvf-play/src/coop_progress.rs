@@ -98,6 +98,12 @@ pub enum Shared {
     /// An online server's event reward for player `to` (`fnv_game::online_fns`;
     /// nvf-coop `net::Progress::OnlineReward`).
     OnlineReward { to: u8, quest: u32, xp: u32, caps: u32, item: u32, count: u32 },
+    /// An online server's conversations (`fnv_game::remote_talk`; nvf-coop
+    /// `net::Progress::TalkStart` … `TalkView`).
+    TalkStart { npc: u32 },
+    TalkChoose { index: u8 },
+    TalkLeave,
+    TalkView { to: u8, view: Vec<u8> },
 }
 
 /// The mailbox between this module and nvforever's `coop`.
@@ -143,7 +149,14 @@ pub struct CoopProgress {
     /// a returning guest's catch-up stages were lost this way).
     pub held: Vec<Shared>,
     pub held_since: Option<std::time::Instant>,
+    /// The host of an online server: the conversation view last sent to each player, and
+    /// when (`fnv_game::remote_talk`).
+    pub talk_sent: std::collections::BTreeMap<u8, (Vec<u8>, std::time::Instant)>,
 }
+
+/// How often an online server sends an open conversation's view again, for a copy lost
+/// on the way [design].
+pub const TALK_RESEND: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long a guest holds the host's stage offers while its own game is not kept yet.
 pub const HOLD_FOR: std::time::Duration = std::time::Duration::from_secs(120);
@@ -699,6 +712,44 @@ fn take_inbox(
                 }
                 p.outbox.push(Shared::StageResult { quest, stage, taken: taken.is_ok() });
             }
+            // An online server runs its players' talks (`fnv_game::remote_talk`).
+            Shared::TalkStart { .. } | Shared::TalkChoose { .. } | Shared::TalkLeave if p.role == Role::Host => {
+                let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
+                let Some(&actor) = p.peer_actors.get(&id) else { continue };
+                use fnv_game::remote_talk::TalkOut;
+                let what = match what {
+                    Shared::TalkStart { npc } => TalkOut::Start(FormId(npc)),
+                    Shared::TalkChoose { index } => TalkOut::Choose(index as usize),
+                    _ => TalkOut::Leave,
+                };
+                let asked = what;
+                let done = match sim.as_deref_mut() {
+                    Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.run_remote_talk(actor, what)),
+                    None => Err("no simulation world".to_string()),
+                };
+                match done {
+                    Ok(()) => info!("remote talk: player {id} ({actor}): {asked:?}"),
+                    Err(e) => warn!("remote talk: player {id} ({actor}): {asked:?} refused: {e}"),
+                }
+            }
+            Shared::TalkView { to, view } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
+                let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
+                let conv = if view.is_empty() {
+                    None
+                } else {
+                    match serde_json::from_slice::<fnv_game::dialogue::Conversation>(&view) {
+                        Ok(c) => Some(c),
+                        Err(e) => {
+                            warn!("remote talk: the server's view could not be read: {e}");
+                            continue;
+                        }
+                    }
+                };
+                // A view after this player left: nothing to show.
+                if conv.is_some() || rt.game.remote_talk {
+                    rt.game.apply_remote_talk(conv);
+                }
+            }
             Shared::OnlineReward { to, quest, xp, caps, item, count } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
                 let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 let r = fnv_game::online_fns::OnlineReward { player: FormId::PLAYER_REF, quest: FormId(quest), xp: f64::from(xp), caps: caps as i32, item: (item != 0 && count > 0).then_some((FormId(item), count as i32)) };
@@ -836,6 +887,15 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
             p.joint_sent = true;
         }
     }
+    // A client of an online server: its talk requests (`fnv_game::remote_talk`).
+    for t in rt.game.take_remote_talk() {
+        use fnv_game::remote_talk::TalkOut;
+        p.outbox.push(match t {
+            TalkOut::Start(npc) => Shared::TalkStart { npc: npc.0 },
+            TalkOut::Choose(i) => Shared::TalkChoose { index: i.min(255) as u8 },
+            TalkOut::Leave => Shared::TalkLeave,
+        });
+    }
     if !host {
         rt.game.coop_joint_away = false;
         return;
@@ -891,6 +951,23 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
         credits.push(Shared::OnlineReward { to, quest: r.quest.0, xp: r.xp.max(0.0).round() as u32, caps: r.caps.max(0) as u32, item, count });
     }
     p.outbox.extend(credits);
+    // An online server: each player's conversation view, when it changed (and again every
+    // TALK_RESEND while open).
+    if host && rt.game.online_server {
+        let now = std::time::Instant::now();
+        let players: Vec<(u8, FormId)> = p.peer_actors.iter().map(|(i, a)| (*i, *a)).collect();
+        for (to, actor) in players {
+            let view = rt.game.talk_view(actor).and_then(|c| serde_json::to_vec(&c).ok()).unwrap_or_default();
+            let due = match p.talk_sent.get(&to) {
+                Some((last, at)) => *last != view || (!view.is_empty() && now.duration_since(*at) >= TALK_RESEND),
+                None => !view.is_empty(),
+            };
+            if due {
+                p.talk_sent.insert(to, (view.clone(), now));
+                p.outbox.push(Shared::TalkView { to, view });
+            }
+        }
+    }
     for g in std::mem::take(&mut rt.game.coop_rewards.gifts) {
         let of = match (g.quest, g.stage) {
             (Some(q), Some(s)) => format!(" by {} stage {s}", rt.game.data.name(q)),

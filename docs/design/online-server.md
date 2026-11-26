@@ -499,9 +499,22 @@ the subject's actor (`Game::eval_conditions`). [observed: the test
 `two_players_each_hold_their_own_conversation` (two players with the one cashier, each
 its own choices, one leaves and the other's goes on) passes; smoke: 257 passed, the same
 14 failures as the snapshot, the walkthrough numbers identical.] Not yet: the quest
-script's per-subject run has no test of its own; nothing sends a client's talk or
-activation to the server or the server's lines and choices back (the network part;
-today they run in the player's own game); a condition's reference parameter naming
+script's per-subject run has no test of its own; Third step (same day): the network part of
+talks (`fnv_game::remote_talk`). On a client of a server, a talk with an actor whose base
+form is not a master's (the server's own content) is asked of the server
+(`net::Progress::TalkStart`, protocol 140); the server runs it with that player as the
+subject and sends the conversation as JSON when it changes and every second while open
+(`TalkView`); the client shows it as its own without running it and sends its pick
+(`TalkChoose`) and leave (`TalkLeave`). The masters' vendors and doctors stay in the
+player's own game, where their barter works on its own inventory. Test aid
+`NVF_PLAY_TEST_REMOTE_TALK` sends every talk. [observed 2026-11-26: a server
+(`--server-quests all`) and a client with the aid, in Goodsprings' store: the server ran
+Chet's greeting for the client's player (3 responses), the client showed them as
+subtitles, its Goodbye went to the server once, Chet's "Take it easy now." came back,
+and the conversation ended on both; the test `a_servers_conversation_is_run_there_and_
+shown_here` passes; smoke: 281 passed, the same 14 failures as the snapshot.] Not yet:
+activations other than talk (OnActivate with the player as subject); the actor's
+OnActivate before a talk; a view sent to every guest, not only its player (bandwidth); a condition's reference parameter naming
 `0x14` (GetDistance player) is not mapped; the player's state beyond quests
 (`Game::player`); personal copies kept in the database (P7).
 

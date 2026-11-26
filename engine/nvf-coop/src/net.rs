@@ -94,10 +94,12 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 133 was also the co-op flashlight branch's number on its own, and 136 the ship that carried
 /// it. 137 (the 0.8.1 co-op ship, 2026-11-23): split screen and shared progression without
 /// the co-op flashlight's light state, so neither a flashlight game nor 136 joins it. Message
-/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-12. 138 (online server, phase P1
+/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-16. 138 (online server, phase P1
 /// of docs/design/online-server.md): [`more_flag::GHOST`], the server's own player, which a
 /// 137 game would draw. 139 (online server P3): `Progress` tag 12, [`Progress::OnlineReward`].
-pub const VERSION: u8 = 139;
+/// 140 (online server P5b): `Progress` tags 13-16, the server's conversations
+/// ([`Progress::TalkStart`] … [`Progress::TalkView`]).
+pub const VERSION: u8 = 140;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -622,6 +624,16 @@ pub enum Progress {
     /// RewardParticipants): `xp`, `caps`, and `count` of `item` (0 for none), for `quest`.
     /// Only the host's are taken.
     OnlineReward { to: u8, quest: u32, xp: u32, caps: u32, item: u32, count: u32 },
+    /// A client of an online server asks it to run a talk with `npc` for its player
+    /// (`fnv_game::remote_talk`). A guest's; the host takes it.
+    TalkStart { npc: u32 },
+    /// The client picks entry `index` of its server conversation's list.
+    TalkChoose { index: u8 },
+    /// The client leaves its server conversation.
+    TalkLeave,
+    /// The server's view of player `to`'s conversation (`fnv_game::dialogue::
+    /// Conversation` as JSON); empty: it ended. Only the host's are taken.
+    TalkView { to: u8, view: Vec<u8> },
 }
 
 impl Progress {
@@ -634,7 +646,7 @@ impl Progress {
 
     /// Only the host may send it (a guest's is dropped).
     pub fn host_only(&self) -> bool {
-        !matches!(self, Progress::Save { .. } | Progress::JointChoice { .. } | Progress::StageResult { .. })
+        !matches!(self, Progress::Save { .. } | Progress::JointChoice { .. } | Progress::StageResult { .. } | Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave)
     }
 }
 
@@ -3002,6 +3014,18 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
             b.push(*critical as u8);
             b.push(*crippled as u8);
         }
+        Progress::TalkStart { npc } => {
+            b.push(13);
+            b.extend_from_slice(&npc.to_le_bytes());
+        }
+        Progress::TalkChoose { index } => b.extend_from_slice(&[14, *index]),
+        Progress::TalkLeave => b.push(15),
+        Progress::TalkView { to, view } => {
+            b.extend_from_slice(&[16, *to]);
+            let n = view.len().min(u16::MAX as usize);
+            b.extend_from_slice(&(n as u16).to_le_bytes());
+            b.extend_from_slice(&view[..n]);
+        }
         Progress::OnlineReward { to, quest, xp, caps, item, count } => {
             b.push(12);
             b.push(*to);
@@ -3046,6 +3070,14 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy }
         }
         10 => Progress::HitCredit { to: r.u8()?, target: r.u32()?, weapon: r.u32()?, part: r.u32()?, dealt: r.u32()?, critical: r.u8()? != 0, crippled: r.u8()? != 0 },
+        13 => Progress::TalkStart { npc: r.u32()? },
+        14 => Progress::TalkChoose { index: r.u8()? },
+        15 => Progress::TalkLeave,
+        16 => {
+            let to = r.u8()?;
+            let n = r.u16()? as usize;
+            Progress::TalkView { to, view: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
+        }
         12 => Progress::OnlineReward { to: r.u8()?, quest: r.u32()?, xp: r.u32()?, caps: r.u32()?, item: r.u32()?, count: r.u32()? },
         11 => {
             let to = r.u8()?;
@@ -3496,6 +3528,11 @@ mod tests {
             Msg::Progress { id: 0, seq: 16, what: Progress::For { to: 2, what: Box::new(Progress::Stage { quest: 0x0011_76B8, stage: 20, line: 0, line_end: false, prior: vec![1, 10], to: 0b0100 }) } },
             Msg::Progress { id: 0, seq: 17, what: Progress::For { to: 1, what: Box::new(Progress::Reward { quest: 0x0011_76B8, xp: 300, caps: 50 }) } },
             Msg::Progress { id: 1, seq: 16, what: Progress::StageResult { quest: 0x0011_76B8, stage: 100, taken: false } },
+            Msg::Progress { id: 1, seq: 19, what: Progress::TalkStart { npc: 0x0100_0C30 } },
+            Msg::Progress { id: 1, seq: 20, what: Progress::TalkChoose { index: 3 } },
+            Msg::Progress { id: 1, seq: 21, what: Progress::TalkLeave },
+            Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, view: br#"{"actor":1}"#.to_vec() } },
+            Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, view: Vec::new() } },
             Msg::Progress { id: 0, seq: 18, what: Progress::OnlineReward { to: 2, quest: 0x0100_0C10, xp: 100, caps: 50, item: 0x0000_000F, count: 3 } },
             Msg::Progress { id: 0, seq: 17, what: Progress::KillCredit { to: 1, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 10, karma: -5, killer: true, infamy: vec![(0x0010_4C2A, 30)] } },
             Msg::Progress { id: 0, seq: 18, what: Progress::HitCredit { to: 2, target: 0x0010_4C1D, weapon: 0x0E3778, part: u32::MAX, dealt: 12, critical: true, crippled: false } },

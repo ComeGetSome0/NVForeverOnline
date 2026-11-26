@@ -731,6 +731,12 @@ impl<'a> Game<'a> {
 
     fn open_dialogue(&mut self, actor: FormId, topic: Option<FormId>, forced: bool) -> Result<FormId, String> {
         let data = self.data;
+        // An online server's content: its server runs the talk (`crate::remote_talk`).
+        if self.dialogue.is_none() && self.talks_on_server(actor) {
+            tracing::info!("remote talk: asking the server to talk to {}", data.name(actor));
+            self.remote_talk_out.push(crate::remote_talk::TalkOut::Start(actor));
+            return Ok(topic.unwrap_or(FormId(0)));
+        }
         let dv = self.dialogue_view();
         if let Some(c) = &self.dialogue {
             return Err(format!("a conversation with {} is running", data.name(c.actor)));
@@ -891,6 +897,10 @@ impl<'a> Game<'a> {
         /// What is left of a response the No Auto Continue Dialog tweak holds: next to
         /// nothing, so a click ends it at once.
         const HELD_RESPONSE: f64 = 1e-6;
+        // The server's conversation runs there (`crate::remote_talk`).
+        if self.remote_talk {
+            return;
+        }
         let Some(c) = self.dialogue.as_ref() else { return };
         let actor = c.actor;
         if !self.present(c.through.unwrap_or(actor)) || self.extra.get(&actor).is_some_and(|e| e.dead) {
@@ -1399,6 +1409,16 @@ impl<'a> Game<'a> {
         if c.line.is_some() {
             return Err("the actor is still speaking".into());
         }
+        // The server's conversation: the pick goes to it (`crate::remote_talk`).
+        if self.remote_talk {
+            let info = c.choices.get(index).map(|ch| ch.info).ok_or("no such choice")?;
+            self.remote_talk_out.push(crate::remote_talk::TalkOut::Choose(index));
+            // Nothing to pick again until the server's next view.
+            if let Some(c) = self.dialogue.as_mut() {
+                c.choices.clear();
+            }
+            return Ok(info);
+        }
         let (actor, lines) = (c.actor, c.lines);
         let choice = c.choices.get(index).cloned().ok_or_else(|| format!("no choice {index} ({} offered)", c.choices.len()))?;
         self.emit(EventKind::ChoiceMade { actor, index, topic: choice.topic, info: choice.info });
@@ -1698,6 +1718,12 @@ impl<'a> Game<'a> {
     /// lets the player leave at any point is not modelled: the engine decides when to
     /// call this.
     pub fn end_dialogue(&mut self) -> bool {
+        // The server's conversation: leaving goes to it (`crate::remote_talk`).
+        if self.remote_talk {
+            self.remote_talk_out.push(crate::remote_talk::TalkOut::Leave);
+            self.apply_remote_talk(None);
+            return true;
+        }
         self.end_dialogue_as(ended::LEFT)
     }
 

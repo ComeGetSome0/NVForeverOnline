@@ -1953,6 +1953,14 @@ pub struct Game<'a> {
     /// [`Game::dialogue`]: a server's players talk at the same time, each with its own.
     pub personal_talk: BTreeMap<FormId, crate::personal::Talk>,
     pub(crate) personal_talk_aside: crate::personal::Talk,
+    /// A client of an online server: [`Game::dialogue`] is the server's view of this
+    /// player's conversation (`crate::remote_talk`), not run here.
+    pub remote_talk: bool,
+    /// A client's talk requests for the server (`crate::remote_talk`).
+    pub remote_talk_out: Vec<crate::remote_talk::TalkOut>,
+    /// Test aid: every talk of a client of an online server is the server's
+    /// (`crate::remote_talk`), the masters' actors too.
+    pub remote_talk_all: bool,
     /// Co-op replication, the host's: the located script sounds and music its scripts
     /// asked for since the replication layer last took them (`None`: not hosting).
     pub coop_effects: Option<Vec<crate::sound::CoopEffect>>,
@@ -3136,6 +3144,9 @@ impl<'a> Game<'a> {
             personal_aside: BTreeMap::new(),
             personal_talk: BTreeMap::new(),
             personal_talk_aside: Default::default(),
+            remote_talk: false,
+            remote_talk_out: Vec::new(),
+            remote_talk_all: false,
             coop_effects: None,
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
