@@ -402,9 +402,9 @@ Each phase is shippable alone and has its own issue and branch.
 | P4 | Player cap from the server, `u16` ids, per-area interest | 16, then 50 bots on one server; bandwidth and frame time recorded |
 | P5a | The player layer (§5.4) in AI, detection, combat and crime | Those systems name `PLAYER_REF` only where the list allows; solo, co-op and server smoke scenarios pass |
 | P5b | Subjects (§5.1, §5.4), per-character progression, personal quests (§6.2) | A sample daily that each of two players takes and finishes on their own; `0x14` on the server is the subject |
-| P6 | Authority (§9.3), PvP and safe zones (§9.5) | Forged hits and speeds are refused; PvP applies both sides' perks and Damage Threshold; no hit lands in a safe zone |
-| P7 | The database (§16); death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart, and after a killed server process; no item is doubled or lost by a trade or a loot cut off by a crash |
-| P8 | Physics in every area, areas ticked apart (§10) | `far_combat` unused on the server; 150 bots on one server at a steady frame time |
+| P6 | Authority (§9.3), PvP and safe zones (§9.5) | Forged hits and speeds are refused; PvP applies both sides' perks and Damage Threshold; no hit lands in a safe zone; a shot is checked with lag compensation (§18.2) |
+| P7 | The database (§16); shared containers (§18.1); death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart, and after a killed server process; no item is doubled or lost by a trade or a loot cut off by a crash; two players taking one item: one gets it, the other is told it is gone |
+| P8 | Physics in every area, areas ticked apart (§10); the own player predicted and reconciled (§18.2) | `far_combat` unused on the server; 150 bots on one server at a steady frame time; a client sending a forged position is pulled back |
 | P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
 | A1 | Encrypted link (§17.1), registration and log-in (§17.2), character creation checked by the server (§17.3) | A new player registers, makes a character and plays; a forged sheet is refused; nothing readable on the wire (checked with a capture) |
 | T1 | `server.toml` (§15, part 2) and the in-game editor's server layer | Spawn points and safe zones placed in the editor are where the server puts players and refuses hits |
@@ -493,6 +493,9 @@ Ruled by the owner on 2026-11-25 (D1, D3-D7); D2 waits for phase 2's list.
   same, `characters_per_account`, 0 (no limit) by default (§17.3).
 - **D9. Registration open to anyone** (owner, 2026-11-25): `registration = open` by
   default; invite and closed stay as settings (§17.2).
+- **D10. Loot is shared** (owner, 2026-11-26): every container and body is one copy on
+  the server; whoever takes an item first gets it (§18.1). Co-op keeps its own
+  per-player loot.
 
 ## 14. Risks
 
@@ -663,3 +666,61 @@ gives the starting kit and brings the player to the first-join spawn list (§11.
 Accounts, log-in tokens (hashed), bans and invite codes are tables of §16's database;
 characters belong to an account. Deleting an account (by the player, with the password,
 or by an admin) deletes its characters and their items, and is logged.
+
+## 18. Containers and prediction
+
+### 18.1 Containers: one copy, first come first served
+
+The owner, 2026-11-26 (D10): "shared: one instance on the server, whoever takes it
+first gets it". Co-op's rule is the opposite: each player rolls and loots its own copy
+of every container and corpse (`coop-replication.md` §6.4, owner 2026-11-07). On an
+online server [design]:
+
+- **Every container and body is one, on the server**: the world's containers, NPCs'
+  bodies, players' bodies (D5), dropped items. The server rolls its leveled contents once,
+  as solo does; every player sees the same contents.
+- **Taking is asked, not done.** The client sends "take `count` of `item` from
+  `container`"; the server checks that the player stands within activation distance
+  plus a margin, that the item is still there in that count, that the container is not a
+  locked or owned one the player may not take from without a crime (`crate::crime`'s
+  rules), and moves the item in one transaction of §16's database. Two players asking for
+  the same item: the first request the server reads wins; the second is answered "gone".
+- **Putting in** is asked the same way (a player's own items only).
+- **An open container is watched.** While a player has a container's menu open, the
+  server sends it each change of that container's contents by anyone, and the menu
+  updates (an item another player took leaves the list, with a corner message).
+- **Refilling** [design; hypothesis on the original's rule]: a world container refills
+  as the original's cells reset: its cell unvisited by any player for `iHoursToRespawnCell`
+  game hours (72 by default, `docs/spec-notes/dead-on-spawn.md`), in a zone that resets.
+  A server setting, `container_respawn_hours`, may replace it with real hours. Players'
+  bodies and dropped items never refill: they go after `corpse_minutes` (§11.1).
+- **Stored**: every item in a container is a row of `items` (§16.2), owner the container;
+  the world snapshot keeps the rest of the container's state (open, locked).
+
+### 18.2 Prediction
+
+Co-op today: each game decides where its own player stands and sends it; the others'
+actors are drawn interpolated [observed: `coop-replication.md` §6.3, about 10 Hz, drawn
+between the last two states]. Nothing is predicted or rolled back, so a client could
+send any position. [design] On an online server:
+
+- **The player's own movement is predicted and reconciled.** The client moves its player
+  at once and sends its inputs, each with a frame number. The server runs the same
+  movement (`rapier3d` with `enhanced-determinism`, the engine's controller) and answers
+  every 50-100 ms with the position it got for the last input it ran. A client off by
+  more than a small threshold takes the server's position and replays the inputs not yet
+  answered; a small difference is pulled in over a few frames. Needs the server's
+  physics in every area with players (P8); until then the server checks speed only
+  (§9.3, P6).
+- **Everyone else is interpolated**, about 100 ms behind, between the last two states
+  received; extrapolated only across a short gap in packets.
+- **Shots: drawn at once, decided by the server.** The client shows the muzzle flash, the
+  sound and the hit marker at once; the server decides the damage with lag
+  compensation: it puts the targets back where the shooter saw them, at most 200 ms back
+  (a setting), and checks the hit there (§9.3's checks). A hit it refuses does no damage.
+- **Items: shown at once, held until answered.** A taken item shows in the inventory at
+  once, marked pending: it cannot be dropped, sold, traded or used until the server
+  answers. "Gone" takes it out again, with a corner message. Bartering and trading
+  between players are never predicted.
+- **Doors, activators and conversations wait** for the server's answer (one round trip,
+  tens of milliseconds).
