@@ -459,8 +459,12 @@ own six included). The first system moved: the aggro radius (`crate::aggro`) wat
 player and warns and turns on the nearest one it has detected inside its radius
 (`Provocations::aggro_target`, `Game::warning_to` names that player); its grudge is on the
 players' side (`as_player`), as co-op's other fights are. `awareness` asks `is_any_player`
-for "not an NPC". Left for P5a: detection, provocation, crime, combat and `fnv-ai`'s
-`PLAYER_REF` checks, one system at a time, each lowering the list.
+for "not an NPC". Second step (same day): provocation and detection skip
+every player, not only `PLAYER_REF`, where they mean "not an NPC" (a hit's victim taking
+a grudge, the evil-faction hearers, helpers, escorts; a detector that need not be
+present), so another player's actor never takes a grudge or helps as an NPC (933 uses
+left). Grudges and alarms stay keyed by the players' side (`as_player`, §5.2). Left for
+P5a: crime, combat and `fnv-ai`'s `PLAYER_REF` checks.
 
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
 A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). P8 is the largest, and P4's measurements say where it

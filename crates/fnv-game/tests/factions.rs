@@ -1481,6 +1481,20 @@ fn an_actor_warns_another_player_inside_its_aggro_radius() {
     assert!(g.would_attack(lurker, guest) && g.would_attack(lurker, player), "the players are one side");
 }
 
+/// The player layer (`fnv_game::players`): another co-op player's actor is a player, not
+/// an NPC. An NPC's hit on it gives it no grudge of its own (its player fights, not
+/// its AI), as a hit on the player gives none.
+#[test]
+fn another_players_actor_takes_no_grudge_of_its_own() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (own, guest) = (FormId(OWN_REF), FormId(COWARD_REF));
+    g.coop_actors.insert(guest, "Guest".into());
+    assert!(!g.attacked_by(guest, own));
+    assert!(!g.provocations.attacked.contains(&guest));
+    assert!(!g.attacked_by(FormId::PLAYER_REF, own));
+}
+
 #[test]
 fn a_guard_package_alone_warns_nobody() {
     // `fnv_game::aggro` "Guard packages do not warn": Gomorrah's room guards on a Guard

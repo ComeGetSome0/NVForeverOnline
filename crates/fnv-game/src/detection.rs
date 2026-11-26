@@ -571,7 +571,7 @@ impl Game<'_> {
                     && detector != target
                     && det.band == Band::Detected
                     && !self.is_dead(detector)
-                    && (detector == FormId::PLAYER_REF || self.present(detector)))
+                    && (self.is_any_player(detector) || self.present(detector)))
                     .then_some(detector)
             })
             .collect();
