@@ -518,6 +518,25 @@ OnActivate before a talk; a view sent to every guest, not only its player (bandw
 `0x14` (GetDistance player) is not mapped; the player's state beyond quests
 (`Game::player`); personal copies kept in the database (P7).
 
+Fourth step, **P5b's done-when met** (2026-11-26, same branch). What a script run for a
+subject gives or takes, XP (before the player's perks), karma, items added or removed,
+goes to that player's own game (`fnv_game::online_fns::PlayerChange`; `net::Progress`
+tag 17, protocol 141) instead of the server's own player; the server shares no co-op
+rewards (`coop_rewards` off on a server). A talk goes to the server also when the actor
+has a line of a quest that is not a master's (its speaker or a `GetIsID` in its or its
+quest's conditions, `Game::server_talkers`), so a master's NPC can give a daily while its
+barter stays in the player's game. `tools/online/make_daily_sample.py` writes a sample:
+Chet gets a greeting and two lines of a daily, OnlineDaily, personal, that starts over
+some seconds of real time after it is done. [observed 2026-11-26: a server with the
+sample (`--personal-quests`, cooldown 30 s, `quests = own` with the keep list) and two
+clients: each took the daily from Chet and finished it at its own time, each copy at its
+own stage (the second was offered only "Got any work" while the first's was at stage
+10), each got its own 25 XP and 10 caps and nothing of the other's, and the first took it
+again after the cooldown; the test `a_subjects_rewards_go_to_its_player` passes.] Not yet:
+a two-process smoke scenario (the check was run by hand); the client's own inventory is
+not the server's (a quest asking `GetItemCount player` reads the server's stand-in) until
+P7; activations other than talk; views sent to every guest.
+
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
 A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). P8 is the largest, and P4's measurements say where it
 starts.

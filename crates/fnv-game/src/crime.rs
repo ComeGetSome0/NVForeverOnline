@@ -430,6 +430,11 @@ impl Game<'_> {
     /// plugin defines them [documented: GECK wiki RewardKarma]; leaves a note for the
     /// corner message. Returns the karma after.
     pub fn change_karma(&mut self, change: f64, why: impl Into<String>) -> f64 {
+        // An online server's subject (`crate::personal`): its player's game takes it.
+        if let Some(player) = self.subject.filter(|_| self.online_server) {
+            self.queue_player_change(crate::online_fns::PlayerChange { player, karma: change, ..Default::default() });
+            return 0.0;
+        }
         let p = FormId::PLAYER_REF;
         let before = actor_value(self, p, KARMA).unwrap_or(0.0);
         let mut v = before + change;

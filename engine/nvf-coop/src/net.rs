@@ -94,12 +94,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 133 was also the co-op flashlight branch's number on its own, and 136 the ship that carried
 /// it. 137 (the 0.8.1 co-op ship, 2026-11-23): split screen and shared progression without
 /// the co-op flashlight's light state, so neither a flashlight game nor 136 joins it. Message
-/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-16. 138 (online server, phase P1
+/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-17. 138 (online server, phase P1
 /// of docs/design/online-server.md): [`more_flag::GHOST`], the server's own player, which a
 /// 137 game would draw. 139 (online server P3): `Progress` tag 12, [`Progress::OnlineReward`].
 /// 140 (online server P5b): `Progress` tags 13-16, the server's conversations
-/// ([`Progress::TalkStart`] … [`Progress::TalkView`]).
-pub const VERSION: u8 = 140;
+/// ([`Progress::TalkStart`] … [`Progress::TalkView`]). 141: tag 17,
+/// [`Progress::PlayerChange`].
+pub const VERSION: u8 = 141;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -634,6 +635,10 @@ pub enum Progress {
     /// The server's view of player `to`'s conversation (`fnv_game::dialogue::
     /// Conversation` as JSON); empty: it ended. Only the host's are taken.
     TalkView { to: u8, view: Vec<u8> },
+    /// What a script the server ran for player `to` gave it or took
+    /// (`fnv_game::online_fns::PlayerChange`): `xp` (before its perks), `karma`, and
+    /// `count` of `item` (below 0 taken; `item` 0 for none). Only the host's are taken.
+    PlayerChange { to: u8, xp: i32, karma: i32, item: u32, count: i32 },
 }
 
 impl Progress {
@@ -3020,6 +3025,13 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
         }
         Progress::TalkChoose { index } => b.extend_from_slice(&[14, *index]),
         Progress::TalkLeave => b.push(15),
+        Progress::PlayerChange { to, xp, karma, item, count } => {
+            b.extend_from_slice(&[17, *to]);
+            b.extend_from_slice(&xp.to_le_bytes());
+            b.extend_from_slice(&karma.to_le_bytes());
+            b.extend_from_slice(&item.to_le_bytes());
+            b.extend_from_slice(&count.to_le_bytes());
+        }
         Progress::TalkView { to, view } => {
             b.extend_from_slice(&[16, *to]);
             let n = view.len().min(u16::MAX as usize);
@@ -3073,6 +3085,7 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
         13 => Progress::TalkStart { npc: r.u32()? },
         14 => Progress::TalkChoose { index: r.u8()? },
         15 => Progress::TalkLeave,
+        17 => Progress::PlayerChange { to: r.u8()?, xp: r.u32()? as i32, karma: r.u32()? as i32, item: r.u32()?, count: r.u32()? as i32 },
         16 => {
             let to = r.u8()?;
             let n = r.u16()? as usize;
@@ -3531,6 +3544,7 @@ mod tests {
             Msg::Progress { id: 1, seq: 19, what: Progress::TalkStart { npc: 0x0100_0C30 } },
             Msg::Progress { id: 1, seq: 20, what: Progress::TalkChoose { index: 3 } },
             Msg::Progress { id: 1, seq: 21, what: Progress::TalkLeave },
+            Msg::Progress { id: 0, seq: 24, what: Progress::PlayerChange { to: 2, xp: 20, karma: -5, item: 0x0100_0C21, count: -1 } },
             Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, view: br#"{"actor":1}"#.to_vec() } },
             Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, view: Vec::new() } },
             Msg::Progress { id: 0, seq: 18, what: Progress::OnlineReward { to: 2, quest: 0x0100_0C10, xp: 100, caps: 50, item: 0x0000_000F, count: 3 } },

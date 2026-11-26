@@ -11,6 +11,9 @@ use fnv_script::FunctionTable;
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 
 const QUEST: FormId = FormId(0xC20);
+const HIDE: FormId = FormId(0xC21);
+/// The base of the players' stand-ins.
+const STAND_IN: FormId = FormId(0xC22);
 const A: FormId = FormId(0xFF00_0000);
 const B: FormId = FormId(0xFF00_0001);
 
@@ -29,7 +32,9 @@ fn fixture() -> Fixture {
         sub(b"INDX", 20i16.to_le_bytes().to_vec()),
         sub(b"QSDT", vec![0]),
     ];
-    let bytes = [tes4(), top(b"QUST", &record(b"QUST", 0, QUEST.0, &q))].concat();
+    let hide = [sub(b"EDID", z("OnlineHide")), sub(b"DATA", [5i32.to_le_bytes(), 1f32.to_le_bytes()].concat())];
+    let npc = [sub(b"EDID", z("OnlineStandIn")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())];
+    let bytes = [tes4(), top(b"MISC", &record(b"MISC", 0, HIDE.0, &hide)), top(b"NPC_", &record(b"NPC_", 0, STAND_IN.0, &npc)), top(b"QUST", &record(b"QUST", 0, QUEST.0, &q))].concat();
     let plugins: &'static [Plugin] = Box::leak(vec![Plugin::parse(&bytes, "OnlinePersonal.esm".into()).unwrap()].into_boxed_slice());
     let lo = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
@@ -93,4 +98,40 @@ fn with_a_subject_player_is_its_actor() {
         (b, me(g))
     });
     assert_eq!(inner, (XVal::Ref(B.0), XVal::Ref(A.0)));
+}
+
+/// What a script run for a subject gives or takes (XP, karma, items) goes to that
+/// player's game (`fnv_game::online_fns::PlayerChange`), not to the server's own player;
+/// the player's game takes it.
+#[test]
+fn a_subjects_rewards_go_to_its_player() {
+    use fnv_game::online_fns::PlayerChange;
+    let f = fixture();
+    let mut g = server(&f);
+    // The player's stand-in, as the server makes one (any reference with an inventory).
+    let a = g.world.place(STAND_IN, None, [0.0; 3], [0.0; 3], 1).unwrap();
+    g.coop_actors.insert(a, "A".into());
+    let xp = g.player.xp;
+    g.with_subject(a, |g| query(g, "player.AddItem OnlineHide 3
+player.RemoveItem OnlineHide 1
+RewardXP 20
+RewardKarma 5
+SetFunctionValue 1"));
+    assert_eq!(g.player.xp, xp, "the server's own player gets nothing");
+    let got = g.take_player_changes();
+    assert_eq!(got, vec![
+        PlayerChange { player: a, item: Some((HIDE, 3)), ..Default::default() },
+        PlayerChange { player: a, item: Some((HIDE, -1)), ..Default::default() },
+        PlayerChange { player: a, xp: 20.0, ..Default::default() },
+        PlayerChange { player: a, karma: 5.0, ..Default::default() },
+    ]);
+    // The player's own game takes the XP (its items go through the world's AddItem and
+    // RemoveItem; this synthetic world's player has no inventory record to hold them).
+    let mut mine = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
+    mine.new_game();
+    let before = mine.player.xp;
+    for c in got.iter().filter(|c| c.item.is_none()) {
+        mine.take_player_change(c).unwrap();
+    }
+    assert_eq!(mine.player.xp, before + 20.0);
 }

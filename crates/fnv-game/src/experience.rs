@@ -83,6 +83,12 @@ pub fn award(g: &mut Game, source: Source, amount: f64) -> f64 {
     if amount == 0.0 {
         return 0.0;
     }
+    // An online server's subject (`crate::personal`): its player's game takes the XP,
+    // with that player's perks (`crate::online_fns::PlayerChange`).
+    if let Some(player) = g.subject.filter(|_| g.online_server) {
+        g.queue_player_change(crate::online_fns::PlayerChange { player, xp: amount, ..Default::default() });
+        return 0.0;
+    }
     let (gained, by) = if amount > 0.0 {
         let (v, by) = g.entry_point(FormId::PLAYER_REF, crate::perks::ADJUST_EXPERIENCE_POINTS, amount);
         // The player's XP tweak, after the perks [design: docs/design/tweaks.md].

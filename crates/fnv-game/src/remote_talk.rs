@@ -3,7 +3,9 @@
 //!
 //! - **Which**: on a client of an online server (`Game::online_services`), a talk with an
 //!   actor whose base form is not of the official masters (the server's own content,
-//!   where its personal quests are: [`Game::talks_on_server`]). The masters' vendors and
+//!   where its personal quests are), or with an actor that has a line of a quest that is
+//!   not a master's: the line's speaker or a `GetIsID` in its or its quest's conditions
+//!   (a daily given by a master's NPC, [`Game::talks_on_server`]). The masters' vendors and
 //!   doctors are still talked to in the player's own game, where their barter and
 //!   services work on the player's own inventory [design: until the server holds the
 //!   inventories, P7].
@@ -44,7 +46,35 @@ impl Game<'_> {
             return true;
         }
         let base = crate::functions::base_of(self, actor).unwrap_or(actor);
-        !self.story_plugins.contains(&((base.0 >> 24) as u8))
+        !self.story_plugins.contains(&((base.0 >> 24) as u8)) || self.server_talkers().contains(&base)
+    }
+
+    /// The actors with a line of a quest that is not a master's (module notes), found once.
+    pub fn server_talkers(&self) -> &std::collections::BTreeSet<FormId> {
+        self.server_talkers.get_or_init(|| {
+            /// `GetIsID` (condition function index) [observed: functions.json, 72].
+            const GET_IS_ID: u16 = 72;
+            let data = self.data;
+            let story = &self.story_plugins;
+            let named = |conds: &[crate::cond::Condition], out: &mut std::collections::BTreeSet<FormId>| {
+                for c in conds.iter().filter(|c| c.function == GET_IS_ID) {
+                    if let Some(fnv_script::vm::ArgValue::Value(fnv_script::vm::Value::Ref(r))) = c.params.first() {
+                        out.insert(FormId(*r));
+                    }
+                }
+            };
+            let mut out = std::collections::BTreeSet::new();
+            for d in data.infos.values() {
+                let Some(q) = d.quest.filter(|q| !story.contains(&((q.0 >> 24) as u8))) else { continue };
+                out.extend(d.speaker);
+                named(&d.conditions, &mut out);
+                if let Some(qd) = data.quests.get(&q) {
+                    named(&qd.conditions, &mut out);
+                }
+            }
+            tracing::info!("remote talk: {} actors have lines of quests that are not the masters'", out.len());
+            out
+        })
     }
 
     /// The client's requests since the last call, for the engine to send.

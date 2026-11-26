@@ -838,6 +838,13 @@ pub(crate) fn input(
                 sc.aid.driver = rt.game.dialogue_actor().map(|actor| Driver { actor, steps: s.steps.into() });
                 None
             }
+            // An online server runs this talk (`fnv_game::remote_talk`): the steps answer
+            // its conversation when the server's view comes.
+            Ok((r, _)) if rt.game.talks_on_server(r) => {
+                info!("test aid NVF_PLAY_TEST_TALK: the player activated {who} ({r}); the server runs the talk: {} steps answer it when it comes", s.steps.len());
+                sc.aid.armed.push_back(s);
+                None
+            }
             Ok((r, ByHand::Greeted)) => {
                 info!("test aid NVF_PLAY_TEST_TALK: the player activated {who} ({r}); it said its greeting at the player (a Goodbye line), no conversation to answer");
                 None

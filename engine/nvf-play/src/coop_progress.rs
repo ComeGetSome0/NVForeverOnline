@@ -104,6 +104,8 @@ pub enum Shared {
     TalkChoose { index: u8 },
     TalkLeave,
     TalkView { to: u8, view: Vec<u8> },
+    /// What the server's script gave player `to` or took (`fnv_game::online_fns::PlayerChange`).
+    PlayerChange { to: u8, xp: i32, karma: i32, item: u32, count: i32 },
 }
 
 /// The mailbox between this module and nvforever's `coop`.
@@ -732,6 +734,23 @@ fn take_inbox(
                     Err(e) => warn!("remote talk: player {id} ({actor}): {asked:?} refused: {e}"),
                 }
             }
+            Shared::PlayerChange { to, xp, karma, item, count } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
+                let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
+                let c = fnv_game::online_fns::PlayerChange { player: FormId::PLAYER_REF, xp: f64::from(xp), karma: f64::from(karma), item: (item != 0 && count != 0).then_some((FormId(item), count)) };
+                let taken = match sim.as_deref_mut() {
+                    Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.take_player_change(&c)),
+                    None => Err("no simulation world".to_string()),
+                };
+                match taken {
+                    Ok(got) => {
+                        info!("online: the server's script: {c:?}");
+                        if got > 0.0 {
+                            say(&mut corner, format!("+{got} XP"));
+                        }
+                    }
+                    Err(e) => warn!("online: the server's script's change {c:?}: {e}"),
+                }
+            }
             Shared::TalkView { to, view } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
                 let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 let conv = if view.is_empty() {
@@ -866,9 +885,12 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
     let Some(mut st) = script else { return };
     let Some(rt) = st.rt.as_mut() else { return };
     let host = p.role == Role::Host;
-    if rt.game.coop_rewards.on != host {
+    // An online server shares no rewards: each player's own come by
+    // `fnv_game::online_fns` (PlayerChange, RewardParticipants).
+    let share = host && !rt.game.online_server;
+    if rt.game.coop_rewards.on != share {
         rt.game.coop_rewards = fnv_game::coop_rewards::RewardLedger::default();
-        rt.game.coop_rewards.on = host;
+        rt.game.coop_rewards.on = share;
     }
     // Joint progression (`fnv_game::coop_joint`): a guest tells the host its choice and
     // character once; the host keeps the game's guest list current and sends its offers.
@@ -943,6 +965,12 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
     for h in rt.game.take_coop_hit_credits() {
         let Some(to) = id_of(h.player) else { continue };
         credits.push(Shared::HitCredit { to, target: h.target.0, weapon: h.weapon.map_or(0, |w| w.0), part: h.part.unwrap_or(u32::MAX), dealt: h.dealt.max(0.0).round() as u32, critical: h.critical, crippled: h.crippled });
+    }
+    // What the server's scripts gave its players or took, each to its own player.
+    for c in rt.game.take_player_changes() {
+        let Some(to) = id_of(c.player) else { continue };
+        let (item, count) = c.item.map_or((0, 0), |(i, n)| (i.0, n));
+        credits.push(Shared::PlayerChange { to, xp: c.xp.round() as i32, karma: c.karma.round() as i32, item, count });
     }
     // An online server's event rewards, each to its own player (`fnv_game::online_fns`).
     for r in rt.game.take_online_rewards() {

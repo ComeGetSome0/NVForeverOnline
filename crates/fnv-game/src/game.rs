@@ -1941,6 +1941,8 @@ pub struct Game<'a> {
     pub online_participants: BTreeMap<FormId, std::collections::BTreeSet<FormId>>,
     /// Rewards for other players queued by `RewardParticipants`, for the engine to send.
     pub online_rewards: Vec<crate::online_fns::OnlineReward>,
+    /// What scripts run for a subject gave its player or took (`crate::online_fns`).
+    pub player_changes: Vec<crate::online_fns::PlayerChange>,
     /// The player the running script is for (`crate::personal`): `0x14` means its actor.
     pub subject: Option<FormId>,
     /// Quests with one copy per player (`crate::personal`).
@@ -2038,6 +2040,8 @@ pub struct Game<'a> {
     pub coop_kills: crate::coop_kills::CoopKills,
     /// The lines a guest may choose, found once ([`Game::guest_lines`]).
     pub(crate) guest_lines: std::sync::OnceLock<BTreeSet<FormId>>,
+    /// The actors with a line of a quest that is not a master's (`crate::remote_talk`).
+    pub(crate) server_talkers: std::sync::OnceLock<BTreeSet<FormId>>,
     /// Forms added to form lists at run time.
     pub form_lists: BTreeMap<FormId, Vec<FormId>>,
     pub loaded_cells: BTreeSet<FormId>,
@@ -3138,6 +3142,7 @@ impl<'a> Game<'a> {
             online_server: false,
             online_participants: BTreeMap::new(),
             online_rewards: Vec::new(),
+            player_changes: Vec::new(),
             subject: None,
             personal_quests: std::collections::BTreeSet::new(),
             personal_state: BTreeMap::new(),
@@ -3169,6 +3174,7 @@ impl<'a> Game<'a> {
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
             coop_kills: crate::coop_kills::CoopKills::default(),
             guest_lines: std::sync::OnceLock::new(),
+            server_talkers: std::sync::OnceLock::new(),
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),
             far_scripts_due: BTreeSet::new(),
@@ -3265,6 +3271,19 @@ impl<'a> Game<'a> {
     }
 
     pub fn emit(&mut self, kind: EventKind) {
+        // An online server's subject's items (`crate::online_fns::PlayerChange`): its
+        // player's game takes them too.
+        if let Some(s) = self.subject.filter(|_| self.online_server) {
+            match kind {
+                EventKind::ItemAdded { to, item, count, .. } if to == s => {
+                    self.queue_player_change(crate::online_fns::PlayerChange { player: s, item: Some((item, count)), ..Default::default() })
+                }
+                EventKind::ItemRemoved { from, item, count, .. } if from == s => {
+                    self.queue_player_change(crate::online_fns::PlayerChange { player: s, item: Some((item, -count)), ..Default::default() })
+                }
+                _ => {}
+            }
+        }
         let acquired = match kind {
             EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, .. } => Some((item, count)),
             _ => None,

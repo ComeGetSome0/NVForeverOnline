@@ -33,6 +33,24 @@ pub struct OnlineReward {
     pub item: Option<(FormId, i32)>,
 }
 
+/// What a script run for an online server's subject (`crate::personal`) gave its player
+/// or took: XP (before the player's perks), karma, or an item (`count` below 0 taken).
+/// The engine sends it to that player alone; its game takes it
+/// ([`Game::take_player_change`]) [design: until the server holds the characters, P7].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerChange {
+    pub player: FormId,
+    pub xp: f64,
+    pub karma: f64,
+    pub item: Option<(FormId, i32)>,
+}
+
+impl Default for PlayerChange {
+    fn default() -> Self {
+        PlayerChange { player: FormId(0), xp: 0.0, karma: 0.0, item: None }
+    }
+}
+
 const NAMES: [&str; 11] = [
     "getrealtimeseconds",
     "isonlineserver",
@@ -164,6 +182,42 @@ impl Game<'_> {
             }
         }
         players.len()
+    }
+
+    /// Queue a subject's change for its player (module notes).
+    pub fn queue_player_change(&mut self, c: PlayerChange) {
+        tracing::info!("online: for {}: {c:?}", c.player);
+        self.player_changes.push(c);
+    }
+
+    /// The subjects' changes since the last call, for the engine to send.
+    pub fn take_player_changes(&mut self) -> Vec<PlayerChange> {
+        std::mem::take(&mut self.player_changes)
+    }
+
+    /// This game's player takes change `c` from its server: XP as RewardXP gives it,
+    /// karma, an item added or taken as AddItem and RemoveItem do. The XP gained.
+    pub fn take_player_change(&mut self, c: &PlayerChange) -> Result<f64, String> {
+        let me = FormId::PLAYER_REF;
+        let gained = if c.xp != 0.0 { crate::experience::award(self, crate::experience::Source::Script, c.xp) } else { 0.0 };
+        if c.karma != 0.0 {
+            self.change_karma(c.karma, "the server's script");
+        }
+        match c.item {
+            Some((item, n)) if n > 0 => {
+                for (i, k) in self.world.add_item(me, item, n).map_err(|e| e.to_string())? {
+                    self.emit(crate::trace::EventKind::ItemAdded { to: me, item: i, count: k, silent: false });
+                }
+            }
+            Some((item, n)) if n < 0 => {
+                let taken = self.world.remove_item(me, item, -n).map_err(|e| e.to_string())?;
+                if taken > 0 {
+                    self.emit(crate::trace::EventKind::ItemRemoved { from: me, item, count: taken, silent: false });
+                }
+            }
+            _ => {}
+        }
+        Ok(gained)
     }
 
     /// The rewards queued for other players since the last call, for the engine to send.

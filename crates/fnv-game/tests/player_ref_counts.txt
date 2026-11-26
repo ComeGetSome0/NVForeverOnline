@@ -121,7 +121,7 @@ crates/fnv-game/src/nvse_sup7.rs 1
 crates/fnv-game/src/nvse_unlisted.rs 17
 crates/fnv-game/src/nvse_unlisted2.rs 6
 crates/fnv-game/src/nvse_vheyes.rs 1
-crates/fnv-game/src/online_fns.rs 3
+crates/fnv-game/src/online_fns.rs 4
 crates/fnv-game/src/perks.rs 6
 crates/fnv-game/src/personal.rs 1
 crates/fnv-game/src/pickpocket.rs 16

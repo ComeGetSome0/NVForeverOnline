@@ -4256,6 +4256,7 @@ fn shared_of(what: net::Progress, kind_in: &dyn Fn(u8) -> fnv_save::SaveKind) ->
         net::Progress::TalkStart { npc } => Shared::TalkStart { npc },
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
+        net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
         net::Progress::TalkView { to, view } => Shared::TalkView { to, view },
     }
 }
@@ -4287,6 +4288,7 @@ fn net_of(what: nvf_play::coop_progress::Shared) -> net::Progress {
         Shared::TalkStart { npc } => net::Progress::TalkStart { npc },
         Shared::TalkChoose { index } => net::Progress::TalkChoose { index },
         Shared::TalkLeave => net::Progress::TalkLeave,
+        Shared::PlayerChange { to, xp, karma, item, count } => net::Progress::PlayerChange { to, xp, karma, item, count },
         Shared::TalkView { to, view } => net::Progress::TalkView { to, view },
     }
 }
