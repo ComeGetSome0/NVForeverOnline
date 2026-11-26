@@ -26,7 +26,6 @@ crates/fnv-game/src/camera_paths.rs 1
 crates/fnv-game/src/challenges.rs 4
 crates/fnv-game/src/chargen.rs 5
 crates/fnv-game/src/combat.rs 18
-crates/fnv-game/src/combat_group.rs 3
 crates/fnv-game/src/combat_lines.rs 12
 crates/fnv-game/src/combat_style_session_tests.rs 4
 crates/fnv-game/src/companion_wheel.rs 13
@@ -36,7 +35,7 @@ crates/fnv-game/src/coop_kills.rs 3
 crates/fnv-game/src/coop_perks.rs 7
 crates/fnv-game/src/coop_rewards.rs 5
 crates/fnv-game/src/coop_story.rs 2
-crates/fnv-game/src/crime.rs 32
+crates/fnv-game/src/crime.rs 29
 crates/fnv-game/src/darts.rs 1
 crates/fnv-game/src/death_items.rs 2
 crates/fnv-game/src/detection.rs 6

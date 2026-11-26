@@ -585,7 +585,7 @@ impl Game<'_> {
         self.detection
             .pairs
             .iter()
-            .filter(|((w, t), (d, at))| *t == FormId::PLAYER_REF && *w != FormId::PLAYER_REF && d.band == Band::Detected && now - at <= 1.0)
+            .filter(|((w, t), (d, at))| *t == FormId::PLAYER_REF && !self.is_any_player(*w) && d.band == Band::Detected && now - at <= 1.0)
             .map(|((w, _), _)| *w)
             .chain(planted)
             .filter(|&w| self.present(w) && !self.is_dead(w) && !self.extra.get(&w).is_some_and(|e| e.teammate || e.ignore_crime || e.out_cold()))
@@ -599,7 +599,7 @@ impl Game<'_> {
         self.detection
             .pairs
             .iter()
-            .filter(|((w, t), (d, at))| *t == FormId::PLAYER_REF && *w != FormId::PLAYER_REF && d.band == Band::Detected && now - at <= 1.0)
+            .filter(|((w, t), (d, at))| *t == FormId::PLAYER_REF && !self.is_any_player(*w) && d.band == Band::Detected && now - at <= 1.0)
             .map(|((w, _), _)| *w)
             .filter(|&w| self.present(w) && !self.is_dead(w) && self.extra.get(&w).is_some_and(|e| e.ignore_crime && !e.teammate && !e.out_cold()))
             .collect()
@@ -727,7 +727,7 @@ impl Game<'_> {
     /// and the witnesses stay the host world's, as for the player's own kill (plan §4.2,
     /// owner, 2026-11-18) [design].
     pub(crate) fn player_kills_karma(&mut self, victim: FormId, apply_karma: bool) -> f64 {
-        if victim == FormId::PLAYER_REF || self.is_dead(victim) {
+        if self.is_any_player(victim) || self.is_dead(victim) {
             return 0.0;
         }
         // Its Evil faction's members in the area turn on the player (`crate::provocation`).

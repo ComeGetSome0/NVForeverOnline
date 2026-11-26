@@ -1495,6 +1495,22 @@ fn another_players_actor_takes_no_grudge_of_its_own() {
     assert!(!g.attacked_by(FormId::PLAYER_REF, own));
 }
 
+/// The player layer in combat groups and crime: another player's actor is never a child
+/// who never fights, is named "the player" as a side, and killing it is no NPC's murder
+/// (no karma, no witnesses: PvP's rules are the server's, online-server.md §9.5).
+#[test]
+fn another_players_actor_is_a_player_in_combat_groups_and_crime() {
+    let f = fixture();
+    let mut g = game(&f);
+    let guest = FormId(COWARD_REF);
+    g.coop_actors.insert(guest, "Guest".into());
+    assert!(!g.never_fights(guest));
+    assert_eq!(g.side_name(guest), "the player");
+    g.crimes.take_notes();
+    g.player_kills(guest);
+    assert!(g.crimes.take_notes().is_empty(), "no karma, no murder");
+}
+
 #[test]
 fn a_guard_package_alone_warns_nobody() {
     // `fnv_game::aggro` "Guard packages do not warn": Gomorrah's room guards on a Guard

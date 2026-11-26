@@ -335,7 +335,7 @@ impl Game<'_> {
     /// that names the most others in its reactions (NCRFactionNV rather than
     /// GeneralIdleFaction), else its base form's.
     pub fn side_name(&self, actor: FormId) -> String {
-        if actor == FormId::PLAYER_REF {
+        if self.is_any_player(actor) {
             return "the player".into();
         }
         let factions = crate::functions::actor::factions_of(self, actor);
@@ -431,7 +431,7 @@ impl Game<'_> {
     /// "Children never fight. They always run away"; whether the original does the same
     /// is observer-checks.md check 178].
     pub fn never_fights(&self, actor: FormId) -> bool {
-        actor != FormId::PLAYER_REF && self.actor_race(actor).is_some_and(|race| self.data.child_races.contains(&race))
+        !self.is_any_player(actor) && self.actor_race(actor).is_some_and(|race| self.data.child_races.contains(&race))
     }
 
     /// `actor` starts fleeing from `from`, at `at` (again, from its flee spot, when it
@@ -600,7 +600,7 @@ impl Game<'_> {
                 }
             }
             for (&receiver, &where_) in &hearers {
-                if receiver == c.actor || receiver == about || receiver == FormId::PLAYER_REF || (where_[0] - from[0]).hypot(where_[1] - from[1]) > ALARM_RADIUS {
+                if receiver == c.actor || receiver == about || self.is_any_player(receiver) || (where_[0] - from[0]).hypot(where_[1] - from[1]) > ALARM_RADIUS {
                     continue;
                 }
                 if self.is_dead(receiver) || !self.present(receiver) || self.awareness.state(receiver) == State::Combat || self.combat_disabled(receiver) {
