@@ -282,7 +282,7 @@ impl Ai {
             (Goal::Find(f), Errand::Find { looking: true, at, next_look, .. }) => match at {
                 // The one it goes after moves: it goes after it, and is there once within
                 // the package's distance.
-                Some(object) if game.world.placed.get(object).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) || object == FormId::PLAYER_REF => {
+                Some(object) if game.world.placed.get(object).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) || game.is_any_player(object) => {
                     let Some(t) = goal::place_of_ref(game, object).filter(|_| Self::alive(game, object)) else {
                         self.find_look(game, nav, actor, package, &f);
                         return;
@@ -541,7 +541,7 @@ impl Ai {
         let refs = game.world.placed;
         let base = fnv_game::functions::base_of(game, object).unwrap_or(FormId(0));
         let sig = game.data.sig(base).unwrap_or(*b"    ");
-        let is_actor = object == FormId::PLAYER_REF || refs.get(object).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
+        let is_actor = game.is_any_player(object) || refs.get(object).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
         let dead = game.extra.get(&object).is_some_and(|e| e.dead);
         let buy = (f.buy || self.cfg.find_buying) && is_actor && !dead && !matches!(f.wanted, Wanted::Reference(_));
         let offer = if buy { Self::offer(game, actor, object, f.wanted) } else { None };

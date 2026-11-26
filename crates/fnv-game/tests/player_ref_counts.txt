@@ -2,9 +2,9 @@
 # fnv_game::players, docs/design/online-server.md section 5.4). Lower a count when a
 # change takes uses out; never raise one: ask Game::is_player or Game::players instead.
 
-crates/fnv-ai/src/arrive.rs 3
+crates/fnv-ai/src/arrive.rs 2
 crates/fnv-ai/src/carry.rs 9
-crates/fnv-ai/src/errand.rs 7
+crates/fnv-ai/src/errand.rs 5
 crates/fnv-ai/src/goal.rs 1
 crates/fnv-ai/src/social.rs 8
 crates/fnv-game/src/abilities.rs 8

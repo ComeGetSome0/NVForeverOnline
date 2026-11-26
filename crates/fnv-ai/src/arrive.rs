@@ -228,7 +228,7 @@ impl Ai {
 /// there (a hunter sent after the player would land beside them).
 fn placed_on_an_actor(game: &Game, actor: FormId, def: &PackageDef) -> bool {
     let refs = game.world.placed;
-    let is_actor = |r: FormId| r == FormId::PLAYER_REF || refs.get(r).is_some_and(|p| game.data.actors.contains_key(&p.base));
+    let is_actor = |r: FormId| game.is_any_player(r) || refs.get(r).is_some_and(|p| game.data.actors.contains_key(&p.base));
     if def.ty == PackageType::Guard && def.remain_near_reference() {
         return true;
     }
