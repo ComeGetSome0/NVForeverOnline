@@ -491,9 +491,18 @@ nested subjects restore) pass; fnv-game and fnv-ai tests pass; smoke for the cha
 passed, 2 known, 7 skipped; of 18 failures 4 passed alone, and the other 14 fail the same
 way on the fork's snapshot (6617ba2, rebuilt and run 2026-11-26: the MCM pages need The
 Mod Configuration Menu.esp, absent from this Data; the console's `>> ran`; the main-quest
-walkthrough numbers, identical)]. Not yet: the quest script's per-subject run has no test
-of its own; conversations and activations do not yet run on the server with the player
-as subject (they run in the player's own game); the player's state beyond quests
+walkthrough numbers, identical)]. Second step (same day): each player has a conversation
+of its own on the server (`Game::personal_talk`, swapped into `Game::dialogue` and
+`talking_through` by `with_subject`; each frame `update_dialogue` runs for each talker
+with it as the subject), and a condition's subject, target and named reference `0x14` is
+the subject's actor (`Game::eval_conditions`). [observed: the test
+`two_players_each_hold_their_own_conversation` (two players with the one cashier, each
+its own choices, one leaves and the other's goes on) passes; smoke: 257 passed, the same
+14 failures as the snapshot, the walkthrough numbers identical.] Not yet: the quest
+script's per-subject run has no test of its own; nothing sends a client's talk or
+activation to the server or the server's lines and choices back (the network part;
+today they run in the player's own game); a condition's reference parameter naming
+`0x14` (GetDistance player) is not mapped; the player's state beyond quests
 (`Game::player`); personal copies kept in the database (P7).
 
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.

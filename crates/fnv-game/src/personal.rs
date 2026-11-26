@@ -30,6 +30,14 @@ use crate::Game;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
 
+/// One player's conversation: [`Game::dialogue`] and [`Game::talking_through`] while it is
+/// not the subject.
+#[derive(Debug, Clone, Default)]
+pub struct Talk {
+    pub dialogue: Option<crate::dialogue::Conversation>,
+    pub talking_through: Option<(FormId, FormId)>,
+}
+
 /// One player's copy of a personal quest.
 #[derive(Debug, Clone, Default)]
 pub struct PersonalCopy {
@@ -49,6 +57,19 @@ impl Game<'_> {
     /// The players with a personal quest running, in order.
     pub fn personal_owners(&self) -> Vec<FormId> {
         self.personal_state.iter().filter(|(_, m)| m.values().any(|c| c.state.running)).map(|(p, _)| *p).collect()
+    }
+
+    /// The players with a conversation of their own open, in order.
+    pub fn personal_talkers(&self) -> Vec<FormId> {
+        self.personal_talk.iter().filter(|(_, t)| t.dialogue.is_some()).map(|(p, _)| *p).collect()
+    }
+
+    /// `player`'s own conversation, if one is open.
+    pub fn conversation_of(&self, player: FormId) -> Option<&crate::dialogue::Conversation> {
+        if self.subject == Some(player) {
+            return self.dialogue.as_ref();
+        }
+        self.personal_talk.get(&player).and_then(|t| t.dialogue.as_ref())
     }
 
     /// `player`'s copy of personal quest `quest`, if it has one.
@@ -107,10 +128,23 @@ impl Game<'_> {
             aside.insert(q, PersonalCopy { state: shared_state, script: shared_script });
         }
         self.personal_aside = aside;
+        // Its conversation in, the game's own aside.
+        let mine = self.personal_talk.remove(&player).unwrap_or_default();
+        let shared = Talk { dialogue: self.dialogue.take(), talking_through: self.talking_through.take() };
+        self.dialogue = mine.dialogue;
+        self.talking_through = mine.talking_through;
+        self.personal_talk_aside = shared;
     }
 
     /// Take `player`'s copies back out of the game's tables and restore the shared ones.
     fn put_back(&mut self, player: FormId) {
+        let shared = std::mem::take(&mut self.personal_talk_aside);
+        let mine = Talk { dialogue: self.dialogue.take(), talking_through: self.talking_through.take() };
+        if mine.dialogue.is_some() {
+            self.personal_talk.insert(player, mine);
+        }
+        self.dialogue = shared.dialogue;
+        self.talking_through = shared.talking_through;
         let aside = std::mem::take(&mut self.personal_aside);
         let mine = self.personal_state.entry(player).or_default();
         for (q, shared) in aside {

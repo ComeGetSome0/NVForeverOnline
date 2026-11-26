@@ -1949,6 +1949,10 @@ pub struct Game<'a> {
     pub personal_state: BTreeMap<FormId, BTreeMap<FormId, crate::personal::PersonalCopy>>,
     /// The shared copies, kept aside while a subject's are in the tables.
     pub(crate) personal_aside: BTreeMap<FormId, crate::personal::PersonalCopy>,
+    /// Each player's own conversation (`crate::personal`), while not in
+    /// [`Game::dialogue`]: a server's players talk at the same time, each with its own.
+    pub personal_talk: BTreeMap<FormId, crate::personal::Talk>,
+    pub(crate) personal_talk_aside: crate::personal::Talk,
     /// Co-op replication, the host's: the located script sounds and music its scripts
     /// asked for since the replication layer last took them (`None`: not hosting).
     pub coop_effects: Option<Vec<crate::sound::CoopEffect>>,
@@ -3130,6 +3134,8 @@ impl<'a> Game<'a> {
             personal_quests: std::collections::BTreeSet::new(),
             personal_state: BTreeMap::new(),
             personal_aside: BTreeMap::new(),
+            personal_talk: BTreeMap::new(),
+            personal_talk_aside: Default::default(),
             coop_effects: None,
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
@@ -5443,6 +5449,10 @@ impl<'a> Game<'a> {
         if self.menu.is_none() {
             self.update_dialogue(dt);
         }
+        // Each player's own conversation on a server (`crate::personal`).
+        for p in self.personal_talkers() {
+            self.with_subject(p, |g| g.update_dialogue(dt));
+        }
         if self.menu.is_none() || self.no_pause {
             if world_logic {
                 self.tick_packages();
@@ -7738,12 +7748,15 @@ impl<'a> Game<'a> {
         if conds.is_empty() {
             return results;
         }
+        // A subject's `player` is its actor (`crate::personal`): the conversation's
+        // listener and a condition run on the player.
+        let (subject, target) = (subject.map(|r| self.as_subject(r)), target.map(|r| self.as_subject(r)));
         let outer = std::mem::replace(&mut self.condition_target, target);
         for c in conds {
             let on = match c.run_on {
                 RunOn::Subject => subject,
                 RunOn::Target => target,
-                RunOn::Reference(r) => r.map(FormId),
+                RunOn::Reference(r) => r.map(|r| self.as_subject(FormId(r))),
                 RunOn::LinkedReference => subject.and_then(|s| self.world.placed.get(s)).and_then(|p| p.linked),
                 RunOn::CombatTarget => subject.and_then(|s| self.combat_target_of(s)),
                 RunOn::Other(_) => None,

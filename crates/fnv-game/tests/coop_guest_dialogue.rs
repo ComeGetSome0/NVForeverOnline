@@ -286,6 +286,44 @@ fn an_online_servers_player_trades_though_the_quest_does_not_run() {
     }
 }
 
+/// On a server (`fnv_game::personal`) two players talk to the cashier at the same time,
+/// each in a conversation of its own: each has its own choices, the game's own stays
+/// empty, and the frames carry both on.
+#[test]
+fn two_players_each_hold_their_own_conversation() {
+    let f = fixture();
+    let cashier = FormId(CASHIER_REF);
+    let (a, b) = (FormId(0xFF00_0000), FormId(0xFF00_0001));
+    let mut g = game(&f, false);
+    g.online_server = true;
+    g.coop_actors.insert(a, "A".into());
+    g.coop_actors.insert(b, "B".into());
+    g.with_subject(a, |g| g.start_dialogue(cashier, None)).unwrap();
+    g.with_subject(b, |g| g.start_dialogue(cashier, None)).unwrap();
+    assert!(g.dialogue.is_none(), "the server's own conversation stays empty");
+    assert_eq!(g.personal_talkers(), vec![a, b]);
+    for _ in 0..20_000 {
+        let done = |p| g.conversation_of(p).is_some_and(|c| !c.choices.is_empty());
+        if done(a) && done(b) {
+            break;
+        }
+        g.tick();
+    }
+    let offered = |g: &Game, p| g.conversation_of(p).map(|c| c.choices.iter().map(|c| c.info.0).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(offered(&g, a).contains(&I_MENU), "{:X?}", offered(&g, a));
+    assert_eq!(offered(&g, a), offered(&g, b));
+    // A leaves; B's conversation goes on.
+    let bye = g.conversation_of(a).unwrap().choices.iter().position(|c| c.info.0 == I_BYE).unwrap();
+    g.with_subject(a, |g| g.choose(bye)).unwrap();
+    for _ in 0..20_000 {
+        if g.conversation_of(a).is_none() {
+            break;
+        }
+        g.tick();
+    }
+    assert!(g.conversation_of(a).is_none() && g.conversation_of(b).is_some());
+}
+
 /// The exchange is the guest's own: its game runs the cashier's script on its player.
 #[test]
 fn a_guests_exchange_uses_its_own_money_and_chips() {
