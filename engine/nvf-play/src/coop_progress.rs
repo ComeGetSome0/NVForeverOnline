@@ -108,6 +108,18 @@ pub enum Shared {
     PlayerChange { to: u8, xp: i32, karma: i32, item: u32, count: i32 },
 }
 
+impl Shared {
+    /// Whether this is story co-op's (§19): the host's quest rewards and hand-outs, its
+    /// quests ending, joint progression's offers and choices, shared saves and loads, a
+    /// returning player's catch-up.
+    pub fn story(&self) -> bool {
+        matches!(
+            self,
+            Shared::Reward { .. } | Shared::Gift { .. } | Shared::QuestEnded { .. } | Shared::JointChoice { .. } | Shared::Stage { .. } | Shared::StageResult { .. } | Shared::Save { .. } | Shared::Reload { .. } | Shared::For { .. }
+        )
+    }
+}
+
 /// The mailbox between this module and nvforever's `coop`.
 #[derive(Resource, Debug, Default)]
 pub struct CoopProgress {
@@ -154,6 +166,11 @@ pub struct CoopProgress {
     /// The host of an online server: the conversation view last sent to each player, and
     /// when (`fnv_game::remote_talk`).
     pub talk_sent: std::collections::BTreeMap<u8, (Vec<u8>, std::time::Instant)>,
+    /// Story co-op is off (docs/design/online-server.md §19: shared quest rewards and
+    /// hand-outs, joint progression, shared saves, everyone down loading the last one, the
+    /// catch-up of a player that comes back). nvforever `coop` sets it each frame: off on
+    /// an online server and its clients; on (false) by default.
+    pub story_off: bool,
 }
 
 /// How often an online server sends an open conversation's view again, for a copy lost
@@ -471,7 +488,10 @@ impl Plugin for CoopProgressPlugin {
     fn build(&self, app: &mut App) {
         let mut p = CoopProgress::default();
         p.saves.last = std::env::var_os(SHARED_ENV).map(PathBuf::from).filter(|p| p.exists());
-        app.insert_resource(p).add_systems(Update, (take_inbox, joint_question, rewards, announce_saves, all_down, alone_down).chain().in_set(crate::PlaySet::Ui)).add_systems(Update, follow_saves.after(crate::PlaySet::Ui));
+        let story = |p: Res<CoopProgress>| !p.story_off;
+        app.insert_resource(p)
+            .add_systems(Update, (take_inbox, joint_question.run_if(story), rewards, announce_saves.run_if(story), all_down.run_if(story), alone_down.run_if(story)).chain().in_set(crate::PlaySet::Ui))
+            .add_systems(Update, follow_saves.run_if(story).after(crate::PlaySet::Ui));
     }
 }
 
@@ -517,6 +537,14 @@ fn take_inbox(
     // The host's catch-up for this player ([`Returns`]): taken as if heard now, in order.
     let mut caught_up = 0;
     let (role, me) = (p.role, p.my_id);
+    // Without story co-op (§19) its messages are not taken.
+    if p.story_off {
+        let before = p.inbox.len();
+        p.inbox.retain(|(_, w)| !w.story());
+        if p.inbox.len() < before {
+            info!("co-op: {} story co-op messages heard and left: story co-op is off here", before - p.inbox.len());
+        }
+    }
     let inbox: Vec<(u8, Shared)> = std::mem::take(&mut p.inbox)
         .into_iter()
         .filter_map(|(id, w)| match w {
@@ -887,7 +915,7 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
     let host = p.role == Role::Host;
     // An online server shares no rewards: each player's own come by
     // `fnv_game::online_fns` (PlayerChange, RewardParticipants).
-    let share = host && !rt.game.online_server;
+    let share = host && !p.story_off && !rt.game.online_server;
     if rt.game.coop_rewards.on != share {
         rt.game.coop_rewards = fnv_game::coop_rewards::RewardLedger::default();
         rt.game.coop_rewards.on = share;
@@ -901,8 +929,8 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
         p.joint_peers.clear();
         p.returns = Returns::default();
     }
-    rt.game.coop_joint_on = p.role == Role::Guest && p.joint_on == Some(true);
-    if p.role == Role::Guest && !p.joint_sent && p.my_id.is_some() {
+    rt.game.coop_joint_on = !p.story_off && p.role == Role::Guest && p.joint_on == Some(true);
+    if !p.story_off && p.role == Role::Guest && !p.joint_sent && p.my_id.is_some() {
         if let Some(on) = p.joint_on {
             let character = rt.game.ensure_character_id();
             p.outbox.push(Shared::JointChoice { character, on });
@@ -922,9 +950,9 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
         rt.game.coop_joint_away = false;
         return;
     }
-    // Players that dropped and came back ([`Returns`]).
+    // Players that dropped and came back ([`Returns`]): story co-op's (§19).
     let now = std::time::Instant::now();
-    {
+    if !p.story_off {
         let p = &mut *p;
         let (gone, back) = p.returns.track(&p.joint_peers, &p.connected, &p.peer_names, now);
         for n in gone {
@@ -949,6 +977,7 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
         .filter(|(id, _)| p.connected.contains(id))
         .filter_map(|(id, &(character, on))| p.peer_actors.get(id).map(|a| (*a, fnv_game::coop_joint::JointGuest { character, on })))
         .collect();
+    // Joint progression's offers: none without story co-op (`coop_joint_stage` makes none).
     for o in rt.game.take_joint_offers() {
         let to = o.to.iter().filter_map(|a| p.peer_actors.iter().find(|(_, x)| *x == a).map(|(id, _)| *id)).filter(|id| *id < 8).fold(0u8, |m, id| m | (1 << id));
         info!("co-op: {} stage {}: offered to the players sharing quest progress", rt.game.data.name(o.quest), o.stage);
@@ -1018,7 +1047,7 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
         p.outbox.push(Shared::Reward { quest: r.quest.0, xp: r.xp.max(0.0) as u32, caps: r.caps.max(0) as u32 });
     }
     // Kept for the players away, and the host warned while one dropped just now.
-    if p.returns.away() > 0 {
+    if !p.story_off && p.returns.away() > 0 {
         let sent: Vec<Shared> = p.outbox[before..].to_vec();
         let name = |q: u32| rt.game.data.quests.get(&FormId(q)).and_then(|d| d.name.clone()).filter(|n| !n.trim().is_empty());
         for w in &sent {

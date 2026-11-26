@@ -1,6 +1,6 @@
 # Online mode on a dedicated server (design proposal)
 
-Status: **approved direction; owner's rulings of 2026-11-25 in §13** (D12 open).
+Status: **approved direction; owner's rulings of 2026-11-25 in §13** (all ruled).
 Phase P1 is being built on the local branch `online/p1-server`.
 Private co-op fork only, like `coop-replication.md` and `coop-save.md`. Section 13 lists
 the decisions this needs. Section 12 lists the phases; each phase is shippable on its own
@@ -412,6 +412,8 @@ Each phase is shippable alone and has its own issue and branch.
 | P7 | The database (§16), written in batches off the frame, characters as the server's own entities (§21.1, §21.3); shared containers (§18.1); death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart, and after a killed server process; no item is doubled or lost by a trade or a loot cut off by a crash; two players taking one item: one gets it, the other is told it is gone |
 | P8 | Physics in every area, areas ticked apart (§10); the own player predicted and reconciled (§18.2) | `far_combat` unused on the server; 150 bots on one server at a steady frame time; a client sending a forged position is pulled back |
 | P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
+| I | Instances (§22): player houses, clan bases, dungeons; clans | Two players each enter their own house through one door and see their own furniture; a clan's members share their base's storage; a dungeon is made anew after it is left empty |
+| PA | Parties (§23): shared XP, group quests | Two players in a party share a kill's XP at a distance; a group quest moves on for both when either finishes a step, each gets the reward; a player outside the party gets none |
 | G | A server with no player of its own (§20): the ghost of §3 removed | The server runs with no `PLAYER_REF` actor; a shared script naming `player` does nothing and is logged; cells load around each player only; no window or rendering; solo and co-op unchanged |
 | A1 | Encrypted link (§17.1), registration and log-in (§17.2), character creation checked by the server (§17.3) | A new player registers, makes a character and plays; a forged sheet is refused; nothing readable on the wire (checked with a capture) |
 | T1 | `server.toml` (§15, part 2) and the in-game editor's server layer | Spawn points and safe zones placed in the editor are where the server puts players and refuses hits |
@@ -592,8 +594,9 @@ Ruled by the owner on 2026-11-25 (D1, D3-D7); D2 waits for phase 2's list.
 - **D11. Personal quests run on the server** (owner, 2026-11-26), with subjects and
   per-character state (§5.1, §6.2), not in each player's own game with the server only
   checking rewards. The larger change, chosen so no client can cheat a quest's steps.
-- **D12. Instanced places.** Open (§21.6): whether some interiors are instances (a
-  player's own house, a dungeon per group) while the rest of the world stays shared.
+- **D12. Instanced places: yes** (owner, 2026-11-27: "players and clans can have their
+  own bases and houses; dungeons can be like that too"). Player houses, clan bases and
+  dungeons are instances; the rest of the Mojave stays one shared world (§22).
 - **D10. Loot is shared** (owner, 2026-11-26): every container and body is one copy on
   the server; whoever takes an item first gets it (§18.1). Co-op keeps its own
   per-player loot.
@@ -826,6 +829,40 @@ send any position. [design] On an online server:
 - **Doors, activators and conversations wait** for the server's answer (one round trip,
   tens of milliseconds).
 
+## 19. Story co-op and the network core
+
+The owner, 2026-11-26: give up story co-op as a mode of play, and split the code. Story
+co-op is the original game's story shared by 2-4 friends; the network core is what an
+online server is built on. [design] They are split so a change for the server cannot
+break story co-op and needs none of its checks, and so story co-op can be dropped whole
+once it stands apart.
+
+### 19.1 The map
+
+| | Story co-op (off on a server) | Network core (the server needs it) |
+|---|---|---|
+| `fnv-game` | `coop_joint` (joint progression), `coop_prereqs`, `coop_uniques`, `coop_rewards` (the host's quest rewards and hand-outs), `coop_story` (the host's story on a guest), the story holds and story gear in `coop.rs` | `coop.rs` (the other players, `CoopPlayer`), `coop_kills`, `coop_perks`, `coop_services`, and the server's own: `online_fns`, `personal`, `players`, `quest_gate`, `remote_talk` |
+| `nvf-play` | most of `coop_progress`: rewards and hand-outs, joint progression and its question, shared saves, everyone down loading the last shared save, a returning player's catch-up | `coop_audio`, `coop_companions`, `coop_downed`, `coop_heads`, `coop_social`, `coop_subtitles`, `coop_tables`, `coop_talk`, and `coop_progress`'s server messages (kill credit, `OnlineReward`, `PlayerChange`, `Talk*`) |
+| `nvforever` | `coop/story.rs` (the host's quest states sent to guests), `coop/scene.rs` (the host's script scenes, story prompts) | `replication`, `areas`, `far_combat`, `revive`, `campfires`, `characters`, `leave`, `syncing`, `rejoin` (until spawn points, §11.1) |
+
+### 19.2 Steps
+
+1. **One switch** (built 2026-11-27): nvforever's `coop::story_coop` is false on an online
+   server and on its clients (their host's state carries `GHOST`), true in co-op. It is
+   handed on as `Game::story_coop` (the story holds, story gear and joint progression
+   return at once without it), `CoopProgress::story_off` (nvf-play takes no story message,
+   shares no rewards, sends no joint choice, keeps no catch-up; the joint question, shared
+   saves and everyone-down loads do not run) and as the run condition `story_on` on
+   `story::share_story` and `scene`'s systems. It replaces the checks spread before it
+   (`coop_rewards` off on a server, P5b).
+2. **Story co-op in modules of its own**: the story parts of `coop.rs` and
+   `coop_progress` moved out beside the other story files (`fnv_game::coop_story_*`,
+   `nvf_play::coop_story`, nvforever `coop::story`), each reached only through the switch.
+3. **An optional part of the build**: a Cargo feature, `story-coop`, on by default; a
+   server built without it has none of story co-op's code.
+4. **Dropped**, when the owner rules it (story co-op as a mode given up, 2026-11-26): the
+   feature and its modules removed; the network core and the server stay.
+
 ## 20. A server with no player of its own
 
 The owner, 2026-11-26: "when do we give up the ghost host?" The ghost (§3, P1) is the
@@ -896,9 +933,8 @@ only; no `docs` folder]. What it does and what this design takes from it:
    Taken for P6: each message a client sends has a check of its own (form, ranges, the
    player's right to it); one that fails is dropped and logged.
 6. **Locations are instances** [observed: `Location`, a group of maps made and finished
-   whole, `OnLocationInit`, `OnLocationFinish`]. Open question for the owner (D12, not
-   ruled): instanced interiors, such as a player's own house or a dungeon for a group,
-   the rest of the Mojave staying shared.
+   whole, `OnLocationInit`, `OnLocationFinish`]. Taken (D12, ruled 2026-11-27): player
+   houses, clan bases and dungeons are instances (§22).
 7. **Scripts hear the server's events** [observed: `OnPlayerLogin`, `OnPlayerLogout`,
    `OnMapCritterIn`, `OnMapCritterOut`, `OnCritterItemMoved` and others]. Taken: §8 gets
    events for a server's scripts beside its functions, a player joining or leaving, entering
@@ -907,4 +943,74 @@ only; no `docs` folder]. What it does and what this design takes from it:
 
 Not taken: the isometric hex maps and their tools, AngelScript and Mono scripting; the
 data, the world and the scripts stay Bethesda's.
+
+## 22. Instances: houses, clan bases, dungeons
+
+The owner, 2026-11-27 (D12): players and clans have bases and houses of their own, and
+dungeons can be instances too. [design] An **instance** is a copy of one or more interior
+cells with a state of its own, kept apart from the shared world:
+
+| Kind | Owner | Who may enter | Kept |
+|---|---|---|---|
+| House | A character | Its owner and whom it lets in | Always, with its furniture and containers |
+| Clan base | A clan | The clan's members (by rank) and whom it lets in | Always |
+| Dungeon | A group of players entering together | The group | Until it is left empty for a while, then made anew |
+
+- **Entering**: a door (or a teleport) that a server's setting or plugin marks as an
+  instance's leads the player into its owner's copy, made on first entry from the cell's
+  records: the same cell FormID, a state of its own (placed references, containers,
+  enabled and disabled, what scripts changed). The shared cell of that FormID, if
+  anyone may reach it, is untouched.
+- **On the server**: each instance is an area of its own (§10), loaded while a player is
+  in it; the players in it are sent its state, not the shared cell's (§21.4: by what
+  their body sees). An instance's references get FormIDs of the server's own range so
+  two copies of one cell never clash.
+- **Kept**: a house's and a base's state in the database (§16: a table of instances by
+  owner and cell, its references and items as rows), written as it changes; a dungeon's
+  only while it lasts.
+- **Clans**: a new entity of the server: a name, members with ranks, a base, a shared
+  storage. Made and run in game (a clan menu) and by the admin connection (§15). They
+  need accounts (A1).
+- **Content**: which cells are houses, bases and dungeons, and how a house is bought or a
+  base claimed, come from the server's content: its plugins and `server.toml` (§15),
+  edited in the in-game editor's server layer (T1).
+
+Phase I (instances) needs P7's database and server inventories, P4's interest and P8's
+areas; clans need A1. Its done-when: two players each enter their own house through the
+same door and see their own furniture; a clan's members share their base's storage; a
+group's dungeon is cleared and made anew after it is left.
+
+## 23. Parties: shared XP, group quests
+
+The owner, 2026-11-27: "players in one party share XP, can take group quests and so on".
+[design] A **party** is a server entity: a few players (a cap in `server.toml`, 6 by
+default) with a leader, made by invitation and left at will; it lasts while it has
+members, across their logins (kept in the database, §16). Not a clan (§22): a party is
+for playing together now, a clan for belonging.
+
+- **Shared XP.** A kill's XP goes to every member within a distance of the kill (a
+  setting, 5000 units by default), each its own share (co-op's kill credit, `coop_kills`,
+  already shares a kill's XP among the players fighting it: a party's members share it
+  whether they fought or not, while near). A quest's XP for one member (a personal
+  quest's reward, `PlayerChange`) is its own.
+- **Group quests.** A quest the server's quest list names `group` has one copy per party,
+  as a personal quest has one per player (§6.2, `fnv_game::personal`): any member's
+  conversation, activation or kill moves the party's copy; its scripts run with the
+  member as the subject and the party as the owner of the copy; its rewards go to every
+  member (to each its own game, `PlayerChange`). A player with no party has a party of one.
+  Leaving a party mid-quest leaves the quest with the party.
+- **With instances**: a dungeon (§22) is made for a party, and its members enter the same
+  copy.
+- **Seen together**: members see each other on the map and the compass wherever they are,
+  each other's health on the HUD, and have a party chat.
+- **For scripts** (§8): `GetPartyCount ref`, `GetNthPartyMember ref n`, `IsInSameParty a b`,
+  `RewardParty ref xp caps [item count]`, and events for a member joining or leaving.
+- **In code**: `fnv_game::personal`'s copies are keyed by an owner, a player or a party,
+  instead of a player alone; `with_subject` puts the subject's party's group copies in
+  beside its personal ones.
+
+Phase PA (parties) needs P5b (done) and P7's database; with accounts (A1) a party is kept
+by characters. Its done-when: two players in a party share a kill's XP at a distance; a
+group quest taken by one moves on for both when the other finishes a step; each gets the
+reward; a third player outside the party has none of it.
 

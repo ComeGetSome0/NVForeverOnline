@@ -309,7 +309,8 @@ impl Game<'_> {
     /// notes). Nothing while no guest has joint progression on and none that had it is
     /// away ([`Game::coop_joint_away`]).
     pub fn coop_joint_stage(&mut self, q: FormId, stage: i32) {
-        if self.coop_replaying || !(self.coop_joint_away || self.coop_joint_guests.values().any(|j| j.on)) || is_main_story(self, q) || is_per_player(self, q) {
+        // Story co-op off (an online server, §19): no joint progression.
+        if !self.story_coop || self.coop_replaying || !(self.coop_joint_away || self.coop_joint_guests.values().any(|j| j.on)) || is_main_story(self, q) || is_per_player(self, q) {
             return;
         }
         let to: Vec<FormId> = self.coop_joint_guests.iter().filter(|(_, j)| j.on).map(|(a, _)| *a).collect();

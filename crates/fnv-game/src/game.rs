@@ -1963,6 +1963,10 @@ pub struct Game<'a> {
     /// Test aid: every talk of a client of an online server is the server's
     /// (`crate::remote_talk`), the masters' actors too.
     pub remote_talk_all: bool,
+    /// Story co-op is on (docs/design/online-server.md §19): the original game's story
+    /// shared by 2-4 players (joint progression, story holds, story gear). True in co-op
+    /// and alone; nvforever turns it off on an online server and its clients.
+    pub story_coop: bool,
     /// Co-op replication, the host's: the located script sounds and music its scripts
     /// asked for since the replication layer last took them (`None`: not hosting).
     pub coop_effects: Option<Vec<crate::sound::CoopEffect>>,
@@ -3152,6 +3156,7 @@ impl<'a> Game<'a> {
             remote_talk: false,
             remote_talk_out: Vec::new(),
             remote_talk_all: false,
+            story_coop: true,
             coop_effects: None,
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),

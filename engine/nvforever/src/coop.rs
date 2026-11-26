@@ -210,6 +210,25 @@ pub fn set_server() {
 
 /// Whether this run is an online server ([`SERVER`]): its own player is a ghost
 /// ([`server_ghost`], `net::more_flag::GHOST`) and its window stays hidden.
+/// Whether this game's host is an online server: its player's state carries
+/// `net::more_flag::GHOST` ([`server_ghost`]).
+fn host_is_server(coop: &Coop) -> bool {
+    coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::GHOST != 0)
+}
+
+/// Story co-op is on (docs/design/online-server.md §19): the original game's story
+/// shared by 2-4 players. Off on an online server and its clients; on in co-op. The one
+/// switch: [`story_on`] for this crate's systems, `CoopProgress::story_off` for
+/// nvf-play's, `Game::story_coop` for the game's.
+pub(crate) fn story_coop(coop: &Coop) -> bool {
+    !server() && !host_is_server(coop)
+}
+
+/// [`story_coop`] as a run condition.
+fn story_on(coop: Res<Coop>) -> bool {
+    story_coop(&coop)
+}
+
 pub fn server() -> bool {
     SERVER.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -454,7 +473,7 @@ impl Plugin for CoopPlugin {
         }
         app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin))
             .insert_resource(coop)
-            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing).chain(), scene::share_scene, downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
+            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing).chain(), scene::share_scene.run_if(story_on), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
             .add_systems(Update, peer_emotes.after(social_mates))
             .add_systems(Update, server_ghost.before(nvf_play::PlaySet::Scripts))
             // An online server's characters (`characters`), after the link's progress.
@@ -463,15 +482,15 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate), replication::grass_fire_out.before(replication::replicate), replication::grass_fire_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
-            .add_systems(Update, scene::story_prompts.after(scene::share_scene).before(downed))
+            .add_systems(Update, scene::story_prompts.run_if(story_on).after(scene::share_scene).before(downed))
             // On the slide marker before the camera is placed, so the frame shows its view.
-            .add_systems(Update, scene::slide_spot.in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera))
+            .add_systems(Update, scene::slide_spot.run_if(story_on).in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera))
             .init_resource::<HoldLeave>()
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
             .add_systems(Last, leave::host_ends.after(crate::split::hold_screen_on_quit))
-            .add_systems(Update, story::share_story.after(take_events).after(nvf_play::PlaySet::Physics))
+            .add_systems(Update, story::share_story.run_if(story_on).after(take_events).after(nvf_play::PlaySet::Physics))
             .add_message::<PuppetShot>()
-            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, pipboy_share, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test));
+            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene.run_if(story_on), peer_lights, pipboy_share, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test));
     }
 }
 
@@ -2323,8 +2342,10 @@ fn take_events(
 /// (`fnv_game::Game::online_services`, online-server.md §4, D2).
 fn server_ghost(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut told: Local<bool>) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    // Story co-op's switch for the game (§19).
+    rt.game.story_coop = story_coop(&coop);
     if !server() {
-        let online = coop.is_guest() && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::GHOST != 0);
+        let online = coop.is_guest() && host_is_server(&coop);
         // Test aid: every talk goes to the server (`fnv_game::remote_talk`).
         rt.game.remote_talk_all = online && std::env::var_os("NVF_PLAY_TEST_REMOTE_TALK").is_some();
         if rt.game.online_services != online {
@@ -4213,6 +4234,8 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
         Some(_) => Role::Guest,
     };
     p.role = role;
+    // Story co-op's switch for nvf-play (§19).
+    p.story_off = !story_coop(coop);
     let me_down = !at_main_menu(main_menu.as_deref()) && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(FormId::PLAYER_REF));
     p.alone_down = role == Role::Guest && me_down && coop.alone_down;
     p.everyone_down = role == Role::Host && nvf_play::coop_progress::everyone_down(me_down, coop.peers.values().map(|q| (q.down, q.lost)));

@@ -707,6 +707,10 @@ impl Game<'_> {
     /// `host` empty takes everything off (the guest left). Returns the items put on and
     /// taken off.
     pub fn follow_story_gear(&mut self, host: &[(FormId, bool)]) -> (Vec<FormId>, Vec<FormId>) {
+        // Story co-op off (an online server, §19): nothing of a host's story is worn.
+        if !self.story_coop {
+            return (Vec::new(), Vec::new());
+        }
         let me = FormId::PLAYER_REF;
         // An add-on checkpoint's gear only while this player's items are in it (item 211).
         let host: Vec<(FormId, bool)> = host.iter().copied().filter(|&(item, _)| self.coop_checkpoint_of(item) != CheckpointGear::Out).collect();
@@ -871,6 +875,10 @@ impl Game<'_> {
     }
 
     fn story_hold(&mut self, actor: FormId, by_npc: bool) -> bool {
+        // Story co-op off (an online server, §19): no story holds.
+        if !self.story_coop {
+            return false;
+        }
         if self.coop_guest || self.coop_actors.is_empty() {
             self.coop_story_wait = None;
             return false;
