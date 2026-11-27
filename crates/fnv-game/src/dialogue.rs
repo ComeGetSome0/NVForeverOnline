@@ -734,6 +734,7 @@ impl<'a> Game<'a> {
         // An online server's content: its server runs the talk (`crate::remote_talk`).
         if self.dialogue.is_none() && self.talks_on_server(actor) {
             tracing::info!("remote talk: asking the server to talk to {}", data.name(actor));
+            self.remote_talk_left = false;
             self.remote_talk_out.push(crate::remote_talk::TalkOut::Start(actor));
             return Ok(topic.unwrap_or(FormId(0)));
         }
@@ -1722,6 +1723,7 @@ impl<'a> Game<'a> {
         if self.remote_talk {
             self.remote_talk_out.push(crate::remote_talk::TalkOut::Leave);
             self.apply_remote_talk(None);
+            self.remote_talk_left = true;
             return true;
         }
         self.end_dialogue_as(ended::LEFT)

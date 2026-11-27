@@ -630,14 +630,28 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
     if host && rt.game.online_server {
         let now = std::time::Instant::now();
         let players: Vec<(u8, FormId)> = p.peer_actors.iter().map(|(i, a)| (*i, *a)).collect();
+        // A player that left: its last view is forgotten.
+        let here: std::collections::BTreeSet<u8> = players.iter().map(|(i, _)| *i).collect();
+        p.talk_sent.retain(|id, _| here.contains(id));
         for (to, actor) in players {
-            let view = rt.game.talk_view(actor).and_then(|c| serde_json::to_vec(&c).ok()).unwrap_or_default();
+            let conv = rt.game.talk_view(actor);
+            let view = conv.as_ref().and_then(|c| serde_json::to_vec(c).ok()).unwrap_or_default();
+            // Compared without the time left of the response, which changes every frame
+            // (the review of 2026-11-27): sent when what is said or offered changes.
+            let key = conv
+                .map(|mut c| {
+                    if let Some(l) = c.line.as_mut() {
+                        l.remaining = 0.0;
+                    }
+                    serde_json::to_vec(&c).unwrap_or_default()
+                })
+                .unwrap_or_default();
             let due = match p.talk_sent.get(&to) {
-                Some((last, at)) => *last != view || (!view.is_empty() && now.duration_since(*at) >= TALK_RESEND),
-                None => !view.is_empty(),
+                Some((last, at)) => *last != key || (!key.is_empty() && now.duration_since(*at) >= TALK_RESEND),
+                None => !key.is_empty(),
             };
             if due {
-                p.talk_sent.insert(to, (view.clone(), now));
+                p.talk_sent.insert(to, (key, now));
                 p.outbox.push(Shared::TalkView { to, view });
             }
         }

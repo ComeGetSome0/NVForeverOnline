@@ -559,6 +559,27 @@ pass.] Not yet: characters by account (A1; the name is the key); a character sen
 player leaves (every minute until then); the server's own inventories (§16.2 `items`),
 shared containers (§18.1), death and loot drop, spawn points, timescale.
 
+**Review fixes, 2026-11-28.** A read-only review of the branch (6617ba2..fc7314d) found,
+and this fixed: a conversation view over one datagram (1500 bytes read) never arrived,
+and was sent again every frame (`Line::remaining` changes): views now go in compressed
+parts (`nvf_coop::parts`, protocol 143) and are compared without the time left; a
+host's message for one player now goes to that player alone (`Progress::for_one`); a
+client could make the server hold or inflate character parts without bound: parts are
+limited in count, size and inflation, one serial pending per sender, and dropped when
+the sender leaves; characters were kept under the default name `Courier` that every
+unnamed player shares, and a client whose kept character did not read replaced it with
+a fresh one: neither now; an ordinary co-op host ran a guest's talk request, and a
+server ran one with any actor loaded: now only an online server, with the actor within
+`remote_talk::REACH` (600 units) of the player's actor; a player's personal copies were
+kept by its actor, lost when it came back with a new one: now by its name
+(`Game::personal_key`), and a departed player's conversation is dropped; a server-run
+conversation's quest holds were cleared every frame: not while anyone talks; a view
+still on the way after the player left reopened its conversation: not now. [observed
+2026-11-28: the sample daily with two clients inside Chet's store (a talk asked from
+the street, behind the store's wall, is refused); a client named `Courier` keeps no
+character while one named `Kept2` does; tests nvf-coop (57, the parts' three new),
+fnv-game (1316), nvf-play coop_ (71) pass; smoke --area coop: 6 passed, 1 known.]
+
 P1 and P2 do not depend on each other. P3 needs P1. P5a needs P1; P5b needs P5a and P3.
 A1 needs P7's database; T1 needs P2 and P3; T2 needs P6 and A1 (admins are accounts). G
 needs P7's spawn points and P8's areas and headless run. P8 is the largest, and P4's measurements say where it

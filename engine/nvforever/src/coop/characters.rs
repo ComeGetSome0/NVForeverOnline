@@ -12,8 +12,11 @@
 //!   (`fnv_game::coop::CoopPlayer::put_on_game`), or keeps the one it has when none is
 //!   kept, and only then sends its own: [`SAVE_EVERY`] after, and every [`SAVE_EVERY`]
 //!   while it plays, so a new client's fresh character never replaces a kept one.
-//! - **What is sent**: `CoopPlayer::copy_of_player` as JSON, zlib-compressed, in parts of
-//!   at most [`PART`] bytes.
+//! - **What is sent**: `CoopPlayer::copy_of_player` as JSON, in parts (`nvf_coop::parts`:
+//!   compressed, limited in count, size and inflation); kept in the database as JSON.
+//! - **Names**: none is kept under the default name ([`DEFAULT_NAME`]) or a name another
+//!   player here has, and a client that cannot put its kept character on sends none that
+//!   run (the review of 2026-11-27).
 //!
 //! Not yet [design, later P7 steps and A1]: characters by account (the player's name is
 //! the key until registration); a character sent when a player leaves (every minute
@@ -22,24 +25,12 @@
 use super::Coop;
 use bevy::prelude::*;
 use nvf_coop::net;
-use std::collections::BTreeMap;
-use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 /// How often a client sends its character, and how long after it is ready.
 pub const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// How often a client asks for its character until the server answers.
 pub const ASK_EVERY: Duration = Duration::from_secs(3);
-/// The largest part of a character sent at once (bytes).
-pub const PART: usize = 900;
-
-/// One character's parts heard so far.
-#[derive(Default)]
-struct Parts {
-    total: u16,
-    got: BTreeMap<u16, Vec<u8>>,
-}
-
 /// Both sides' state (module notes).
 #[derive(Default)]
 pub struct Kept {
@@ -49,8 +40,8 @@ pub struct Kept {
     store_tried: bool,
     /// The server: players whose kept character was sent, by id.
     answered: std::collections::BTreeSet<u8>,
-    /// Parts heard, by sender and serial.
-    parts: BTreeMap<(u8, u32), Parts>,
+    /// Parts heard, by sender (`nvf_coop::parts`: limited in count, size and inflation).
+    parts: nvf_coop::parts::Reassembly,
     /// Heard, for [`keep_characters`].
     pub heard: Vec<(u8, net::Progress)>,
     /// The client: the server answered (a character put on, or none kept), and when this
@@ -59,6 +50,9 @@ pub struct Kept {
     sent: Option<Instant>,
     asked: Option<Instant>,
     serial: u32,
+    /// The client: the kept character could not be put on; this run sends none, so the
+    /// kept one is not replaced by a fresh one.
+    broken: bool,
 }
 
 /// The database's path: `server.sqlite3` in the home this game runs with.
@@ -66,39 +60,16 @@ fn store_path() -> Option<std::path::PathBuf> {
     fnv_install::EngineHome::user().map(|h| h.root.join("server.sqlite3"))
 }
 
-fn compress(bytes: &[u8]) -> Vec<u8> {
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    let _ = z.write_all(bytes);
-    z.finish().unwrap_or_default()
-}
-
-fn decompress(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    flate2::read::ZlibDecoder::new(bytes).read_to_end(&mut out).ok()?;
-    Some(out)
-}
-
-/// `bytes` as the parts of `serial` for player `to`.
+/// `bytes` as the parts of `serial` for player `to` (`nvf_coop::parts`).
 fn parts(to: u8, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
-    let chunks: Vec<&[u8]> = bytes.chunks(PART).collect();
+    let chunks = nvf_coop::parts::pack(bytes);
     let total = chunks.len() as u16;
-    chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharacterPart { to, serial, index: i as u16, total, bytes: c.to_vec() }).collect()
+    chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharacterPart { to, serial, index: i as u16, total, bytes: c }).collect()
 }
 
-/// Take part `index` of `total` of `serial` from `id`; the whole character's compressed
-/// bytes once every part is in.
-fn take_part(kept: &mut Kept, id: u8, serial: u32, index: u16, total: u16, bytes: Vec<u8>) -> Option<Vec<u8>> {
-    let p = kept.parts.entry((id, serial)).or_default();
-    p.total = total;
-    p.got.insert(index, bytes);
-    if p.got.len() < total as usize {
-        return None;
-    }
-    let p = kept.parts.remove(&(id, serial))?;
-    // Older serials of this sender will never be finished.
-    kept.parts.retain(|(i, s), _| *i != id || *s > serial);
-    Some(p.got.into_values().flatten().collect())
-}
+/// The name `--coop-name` gives when none is chosen: shared by every such player, so no
+/// character is kept under it [design: the review of 2026-11-27; accounts, A1, end it].
+pub const DEFAULT_NAME: &str = "Courier";
 
 /// Each frame (module notes).
 pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
@@ -124,8 +95,13 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 None => error!("characters: no home folder for the server's database"),
             }
         }
-        // A player that left asks again when it comes back.
+        // A player that left asks again when it comes back; its parts are dropped.
         k.answered.retain(|id| coop.peers.contains_key(id));
+        k.parts.retain(|id| coop.peers.contains_key(&id));
+        // A name two players here share keeps no character for either (the second would
+        // take or overwrite the first's).
+        let names: Vec<(u8, String)> = coop.peers.iter().map(|(o, q)| (*o, q.name.clone())).collect();
+        let shared_name = |id: u8, name: &str| names.iter().any(|(o, n)| *o != id && n.eq_ignore_ascii_case(name));
         // Characters players sent, and their requests.
         for (id, what) in heard {
             let net::Progress::CharacterPart { serial, index, total, bytes, .. } = what else { continue };
@@ -136,10 +112,18 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 if name.is_empty() {
                     continue;
                 }
+                if name.eq_ignore_ascii_case(DEFAULT_NAME) || shared_name(id, &name) {
+                    if k.answered.insert(id) {
+                        warn!("characters: player {id} is named {name:?}, the default or another player's here: no character is kept for it");
+                        let _ = store.audit("refused", &name, "default or shared name");
+                    }
+                    out.push(net::Progress::CharacterPart { to: id, serial: 0, index: 0, total: 0, bytes: Vec::new() });
+                    continue;
+                }
                 let first = k.answered.insert(id);
                 match store.load_character(&name) {
                     Ok(Some(bytes)) => {
-                        info!("characters: {name} (player {id}) comes back: {} bytes in {} parts", bytes.len(), bytes.len().div_ceil(PART));
+                        info!("characters: {name} (player {id}) comes back: {} bytes", bytes.len());
                         if first {
                             let _ = store.audit("join", &name, "kept character sent");
                         }
@@ -157,10 +141,13 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 }
                 continue;
             }
-            let Some(whole) = take_part(k, id, serial, index, total, bytes) else { continue };
+            let Some(whole) = k.parts.take(id, serial, index, total, bytes) else { continue };
             let name = coop.peers.get(&id).map(|q| q.name.clone()).unwrap_or_default();
+            if name.eq_ignore_ascii_case(DEFAULT_NAME) || shared_name(id, &name) {
+                continue;
+            }
             // Kept only when it reads back as a character.
-            let ok = decompress(&whole).is_some_and(|j| serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&j).is_ok());
+            let ok = serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole).is_ok();
             match (ok, name.is_empty(), k.store.as_ref().and_then(|m| m.lock().ok())) {
                 (true, false, Some(mut store)) => match store.save_character(&name, &whole) {
                     Ok(()) => {
@@ -179,7 +166,7 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         let k = &mut coop.characters;
         for (_, what) in heard {
             let net::Progress::CharacterPart { to, serial, index, total, bytes } = what else { continue };
-            if Some(to) != me || k.ready.is_some() {
+            if Some(to) != me || k.ready.is_some() || k.broken {
                 continue;
             }
             if total == 0 {
@@ -187,21 +174,27 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 k.ready = Some(Instant::now());
                 continue;
             }
-            let Some(whole) = take_part(k, 0, serial, index, total, bytes) else { continue };
-            let player = decompress(&whole).and_then(|j| serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&j).ok());
+            let Some(whole) = k.parts.take(0, serial, index, total, bytes) else { continue };
+            let player = serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole).ok();
             let put = match (player, sim.as_deref_mut()) {
                 (Some(p), Some(sim)) => nvf_play::script::with_world(rt, sim, |rt| p.put_on_game(&mut rt.game)),
                 (None, _) => Err("the kept character does not read".into()),
                 (_, None) => Err("no simulation world".into()),
             };
             match put {
-                Ok(()) => info!("characters: the server's kept character is this player's now (level {:?}, {} XP)", rt.game.player.level, rt.game.player.xp),
-                Err(e) => warn!("characters: the kept character was not put on: {e}"),
+                Ok(()) => {
+                    info!("characters: the server's kept character is this player's now (level {:?}, {} XP)", rt.game.player.level, rt.game.player.xp);
+                    k.ready = Some(Instant::now());
+                }
+                // Not ready: this run never sends its own, so the kept one stays as it is.
+                Err(e) => {
+                    error!("characters: the kept character was not put on: {e}; this run keeps nothing on the server");
+                    k.broken = true;
+                }
             }
-            k.ready = Some(Instant::now());
         }
         // Ask for this player's kept character until the server answers.
-        if k.ready.is_none() && k.asked.is_none_or(|t| t.elapsed() >= ASK_EVERY) {
+        if k.ready.is_none() && !k.broken && k.asked.is_none_or(|t| t.elapsed() >= ASK_EVERY) {
             k.asked = Some(Instant::now());
             out.push(net::Progress::CharacterPart { to: 0, serial: 0, index: 0, total: 0, bytes: Vec::new() });
         }
@@ -219,9 +212,9 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                     warn!("characters: this player's character could not be copied");
                 }
                 if let Some(p) = copy {
-                    let bytes = compress(&serde_json::to_vec(&p).unwrap_or_default());
+                    let bytes = serde_json::to_vec(&p).unwrap_or_default();
                     k.serial = k.serial.wrapping_add(1);
-                    info!("characters: this player's character sent to the server ({} bytes)", bytes.len());
+                    info!("characters: this player's character sent to the server ({} bytes before packing)", bytes.len());
                     out.extend(parts(0, k.serial, &bytes));
                 }
                 k.sent = Some(Instant::now());
@@ -239,17 +232,16 @@ mod tests {
 
     #[test]
     fn a_character_goes_in_parts_and_comes_back_whole_in_any_order() {
-        let bytes: Vec<u8> = (0..2500u32).map(|i| (i * 7 % 251) as u8).collect();
+        let bytes: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
         let sent = parts(3, 9, &bytes);
-        assert_eq!(sent.len(), 3);
-        let mut k = Kept::default();
+        assert!(sent.len() > 1);
+        let mut r = nvf_coop::parts::Reassembly::default();
         let mut whole = None;
         for p in sent.into_iter().rev() {
             if let net::Progress::CharacterPart { serial, index, total, bytes, .. } = p {
-                whole = take_part(&mut k, 3, serial, index, total, bytes).or(whole);
+                whole = r.take(3, serial, index, total, bytes).or(whole);
             }
         }
         assert_eq!(whole.as_deref(), Some(&bytes[..]));
-        assert_eq!(decompress(&compress(b"courier")).as_deref(), Some(&b"courier"[..]));
     }
 }

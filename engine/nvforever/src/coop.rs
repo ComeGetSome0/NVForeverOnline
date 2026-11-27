@@ -448,6 +448,8 @@ impl Plugin for CoopPlugin {
             handed_off: false,
             progress_in: Vec::new(),
             characters: Default::default(),
+            talk_serial: 0,
+            talk_in: Default::default(),
             campfires: Default::default(),
             story: Default::default(),
             repl: Default::default(),
@@ -695,6 +697,10 @@ pub(crate) struct Coop {
     progress_in: Vec<(u8, net::Progress)>,
     /// Characters kept by an online server ([`characters`]).
     characters: characters::Kept,
+    /// An online server's conversation views in parts (`nvf_coop::parts`): the serial of
+    /// the last sent, and the parts heard.
+    talk_serial: u32,
+    talk_in: nvf_coop::parts::Reassembly,
     /// Lit campfires ([`campfires::share_campfires`]).
     campfires: campfires::Shared,
     /// The host's story for the guests ([`story::share_story`]).
@@ -4251,6 +4257,15 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
             coop.characters.heard.push((id, what));
             continue;
         }
+        // A conversation view, in parts (`nvf_coop::parts`): taken whole.
+        if let net::Progress::TalkView { to, serial, index, total, bytes } = what {
+            if total == 0 {
+                p.inbox.push((id, nvf_play::coop_progress::Shared::TalkView { to, view: Vec::new() }));
+            } else if let Some(view) = coop.talk_in.take(id, serial, index, total, bytes) {
+                p.inbox.push((id, nvf_play::coop_progress::Shared::TalkView { to, view }));
+            }
+            continue;
+        }
         p.inbox.push((id, shared_of(what, &kind_in)));
     }
     // Joint progression (`nvf_play::coop_progress`): this player's id and, on the host,
@@ -4267,6 +4282,21 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
     let out = std::mem::take(&mut p.outbox);
     let Some(link) = coop.link.as_ref() else { return };
     for what in out {
+        // A conversation view goes in parts (`nvf_coop::parts`).
+        if let nvf_play::coop_progress::Shared::TalkView { to, view } = what {
+            coop.talk_serial = coop.talk_serial.wrapping_add(1);
+            let serial = coop.talk_serial;
+            if view.is_empty() {
+                link.send_progress(net::Progress::TalkView { to, serial, index: 0, total: 0, bytes: Vec::new() });
+            } else {
+                let parts = nvf_coop::parts::pack(&view);
+                let total = parts.len() as u16;
+                for (index, bytes) in parts.into_iter().enumerate() {
+                    link.send_progress(net::Progress::TalkView { to, serial, index: index as u16, total, bytes });
+                }
+            }
+            continue;
+        }
         link.send_progress(net_of(what));
     }
 }
@@ -4292,7 +4322,7 @@ fn shared_of(what: net::Progress, kind_in: &dyn Fn(u8) -> fnv_save::SaveKind) ->
         net::Progress::TalkLeave => Shared::TalkLeave,
         net::Progress::CharacterPart { .. } => unreachable!("taken by coop::characters"),
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
-        net::Progress::TalkView { to, view } => Shared::TalkView { to, view },
+        net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
     }
 }
 
@@ -4324,7 +4354,7 @@ fn net_of(what: nvf_play::coop_progress::Shared) -> net::Progress {
         Shared::TalkChoose { index } => net::Progress::TalkChoose { index },
         Shared::TalkLeave => net::Progress::TalkLeave,
         Shared::PlayerChange { to, xp, karma, item, count } => net::Progress::PlayerChange { to, xp, karma, item, count },
-        Shared::TalkView { to, view } => net::Progress::TalkView { to, view },
+        Shared::TalkView { .. } => unreachable!("sent in parts by `progress`"),
     }
 }
 

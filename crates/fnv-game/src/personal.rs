@@ -54,9 +54,15 @@ impl Game<'_> {
         }
     }
 
-    /// The players with a personal quest running, in order.
+    /// The key a player's copies are kept by: its name, so a player that leaves and comes
+    /// back with a new actor finds its copies (the review of 2026-11-27); else its actor.
+    pub fn personal_key(&self, player: FormId) -> String {
+        self.coop_actors.get(&player).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("{player}"))
+    }
+
+    /// The players here with a personal quest running, in order.
     pub fn personal_owners(&self) -> Vec<FormId> {
-        self.personal_state.iter().filter(|(_, m)| m.values().any(|c| c.state.running)).map(|(p, _)| *p).collect()
+        self.coop_actors.keys().copied().filter(|&p| self.personal_state.get(&self.personal_key(p)).is_some_and(|m| m.values().any(|c| c.state.running))).collect()
     }
 
     /// The players with a conversation of their own open, in order.
@@ -74,7 +80,7 @@ impl Game<'_> {
 
     /// `player`'s copy of personal quest `quest`, if it has one.
     pub fn personal_copy(&self, player: FormId, quest: FormId) -> Option<&PersonalCopy> {
-        self.personal_state.get(&player).and_then(|m| m.get(&quest))
+        self.personal_state.get(&self.personal_key(player)).and_then(|m| m.get(&quest))
     }
 
     /// Run `f` with `player` as the subject: `0x14` is its actor and every personal
@@ -111,7 +117,8 @@ impl Game<'_> {
     /// Put `player`'s copies into the game's tables, keeping the shared ones aside.
     fn take_out(&mut self, player: FormId) {
         let quests: Vec<FormId> = self.personal_quests.iter().copied().collect();
-        let mine = self.personal_state.entry(player).or_default();
+        let key = self.personal_key(player);
+        let mine = self.personal_state.entry(key).or_default();
         let mut aside = BTreeMap::new();
         for q in quests {
             let copy = mine.remove(&q).unwrap_or_default();
@@ -146,7 +153,8 @@ impl Game<'_> {
         self.dialogue = shared.dialogue;
         self.talking_through = shared.talking_through;
         let aside = std::mem::take(&mut self.personal_aside);
-        let mine = self.personal_state.entry(player).or_default();
+        let key = self.personal_key(player);
+        let mine = self.personal_state.entry(key).or_default();
         for (q, shared) in aside {
             let key = InstKey::Quest { quest: q };
             let state = self.quests.remove(&q).unwrap_or_default();

@@ -9,6 +9,7 @@ publish = false
 # Nothing of Bevy or the game: engine/nvforever/src/coop.rs draws the other players and
 # keeps guests on the host's leash.
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # The host's router opens the lobby's port (UPnP IGD; reach.rs); its blocking API. MIT.
 igd-next = { version = "0.18.0", default-features = false, features = ["io_sync"] }
 # Steam's relays (Spacewar, app 480): a guest anywhere reaches a host behind any router,

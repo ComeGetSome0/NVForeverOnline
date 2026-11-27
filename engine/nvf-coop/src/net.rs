@@ -94,13 +94,15 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 133 was also the co-op flashlight branch's number on its own, and 136 the ship that carried
 /// it. 137 (the 0.8.1 co-op ship, 2026-11-23): split screen and shared progression without
 /// the co-op flashlight's light state, so neither a flashlight game nor 136 joins it. Message
-/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-18. 138 (online server, phase P1
+/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-15, 17-19. 138 (online server, phase P1
 /// of docs/design/online-server.md): [`more_flag::GHOST`], the server's own player, which a
 /// 137 game would draw. 139 (online server P3): `Progress` tag 12, [`Progress::OnlineReward`].
 /// 140 (online server P5b): `Progress` tags 13-16, the server's conversations
 /// ([`Progress::TalkStart`] … [`Progress::TalkView`]). 141: tag 17,
-/// [`Progress::PlayerChange`]. 142: tag 18, [`Progress::CharacterPart`].
-pub const VERSION: u8 = 142;
+/// [`Progress::PlayerChange`]. 142: tag 18, [`Progress::CharacterPart`]. 143: a talk view in
+/// parts (tag 19 for 16), and the host's messages for one player sent to it alone
+/// ([`Progress::for_one`]).
+pub const VERSION: u8 = 143;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -633,8 +635,9 @@ pub enum Progress {
     /// The client leaves its server conversation.
     TalkLeave,
     /// The server's view of player `to`'s conversation (`fnv_game::dialogue::
-    /// Conversation` as JSON); empty: it ended. Only the host's are taken.
-    TalkView { to: u8, view: Vec<u8> },
+    /// Conversation` as JSON, in parts: `crate::parts`); `total` 0: it ended. Only the
+    /// host's are taken.
+    TalkView { to: u8, serial: u32, index: u16, total: u16, bytes: Vec<u8> },
     /// What a script the server ran for player `to` gave it or took
     /// (`fnv_game::online_fns::PlayerChange`): `xp` (before its perks), `karma`, and
     /// `count` of `item` (below 0 taken; `item` 0 for none). Only the host's are taken.
@@ -658,6 +661,15 @@ impl Progress {
     /// Only the host may send it (a guest's is dropped).
     pub fn host_only(&self) -> bool {
         !matches!(self, Progress::Save { .. } | Progress::JointChoice { .. } | Progress::StageResult { .. } | Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. })
+    }
+
+    /// The one player a host's message is for, when it is for one alone: it is sent to
+    /// that player only (protocol 143; the others dropped it before).
+    pub fn for_one(&self) -> Option<u8> {
+        match self {
+            Progress::TalkView { to, .. } | Progress::CharacterPart { to, .. } | Progress::PlayerChange { to, .. } | Progress::OnlineReward { to, .. } => Some(*to),
+            _ => None,
+        }
     }
 
     /// Whether the host passes a guest's on to the other guests: not an online server's
@@ -1459,9 +1471,10 @@ impl Session {
             return;
         }
         self.progress.seq = self.progress.seq.wrapping_add(1);
+        let one = what.for_one().filter(|_| id == 0);
         let msg = Msg::Progress { id, seq: self.progress.seq, what };
         let to: Vec<SocketAddr> = match &self.role {
-            Role::Host => self.peers.iter().filter_map(|p| p.addr).collect(),
+            Role::Host => self.peers.iter().filter(|p| one.is_none_or(|o| p.id == o)).filter_map(|p| p.addr).collect(),
             Role::Guest { host: Some(host), .. } => vec![*host],
             Role::Guest { .. } => Vec::new(),
         };
@@ -3053,11 +3066,14 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
             b.extend_from_slice(&item.to_le_bytes());
             b.extend_from_slice(&count.to_le_bytes());
         }
-        Progress::TalkView { to, view } => {
-            b.extend_from_slice(&[16, *to]);
-            let n = view.len().min(u16::MAX as usize);
+        Progress::TalkView { to, serial, index, total, bytes } => {
+            b.extend_from_slice(&[19, *to]);
+            b.extend_from_slice(&serial.to_le_bytes());
+            b.extend_from_slice(&index.to_le_bytes());
+            b.extend_from_slice(&total.to_le_bytes());
+            let n = bytes.len().min(u16::MAX as usize);
             b.extend_from_slice(&(n as u16).to_le_bytes());
-            b.extend_from_slice(&view[..n]);
+            b.extend_from_slice(&bytes[..n]);
         }
         Progress::OnlineReward { to, quest, xp, caps, item, count } => {
             b.push(12);
@@ -3112,10 +3128,11 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             Progress::CharacterPart { to, serial, index, total, bytes: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
         }
         17 => Progress::PlayerChange { to: r.u8()?, xp: r.u32()? as i32, karma: r.u32()? as i32, item: r.u32()?, count: r.u32()? as i32 },
-        16 => {
-            let to = r.u8()?;
+        // 16: the whole view in one message (protocol 140-142), no longer sent.
+        19 => {
+            let (to, serial, index, total) = (r.u8()?, r.u32()?, r.u16()?, r.u16()?);
             let n = r.u16()? as usize;
-            Progress::TalkView { to, view: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
+            Progress::TalkView { to, serial, index, total, bytes: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
         }
         12 => Progress::OnlineReward { to: r.u8()?, quest: r.u32()?, xp: r.u32()?, caps: r.u32()?, item: r.u32()?, count: r.u32()? },
         11 => {
@@ -3573,8 +3590,8 @@ mod tests {
             Msg::Progress { id: 1, seq: 25, what: Progress::CharacterPart { to: 0, serial: 7, index: 1, total: 3, bytes: vec![9, 8, 7] } },
             Msg::Progress { id: 0, seq: 26, what: Progress::CharacterPart { to: 1, serial: 0, index: 0, total: 0, bytes: Vec::new() } },
             Msg::Progress { id: 0, seq: 24, what: Progress::PlayerChange { to: 2, xp: 20, karma: -5, item: 0x0100_0C21, count: -1 } },
-            Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, view: br#"{"actor":1}"#.to_vec() } },
-            Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, view: Vec::new() } },
+            Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, serial: 4, index: 0, total: 1, bytes: vec![1, 2, 3] } },
+            Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, serial: 5, index: 0, total: 0, bytes: Vec::new() } },
             Msg::Progress { id: 0, seq: 18, what: Progress::OnlineReward { to: 2, quest: 0x0100_0C10, xp: 100, caps: 50, item: 0x0000_000F, count: 3 } },
             Msg::Progress { id: 0, seq: 17, what: Progress::KillCredit { to: 1, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 10, karma: -5, killer: true, infamy: vec![(0x0010_4C2A, 30)] } },
             Msg::Progress { id: 0, seq: 18, what: Progress::HitCredit { to: 2, target: 0x0010_4C1D, weapon: 0x0E3778, part: u32::MAX, dealt: 12, critical: true, crippled: false } },

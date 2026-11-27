@@ -4772,6 +4772,7 @@ dependencies = [
 name = "nvf-coop"
 version = "0.8.1"
 dependencies = [
+ "flate2",
  "igd-next",
  "log",
  "steamworks",

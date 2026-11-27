@@ -335,10 +335,15 @@ fn a_servers_conversation_is_run_there_and_shown_here() {
     use fnv_game::remote_talk::TalkOut;
     let f = fixture();
     let cashier = FormId(CASHIER_REF);
-    let me = FormId(0xFF00_0000);
     let mut server = game(&f, false);
     server.online_server = true;
+    // The player's stand-in, beside the cashier (the server starts a talk only in reach,
+    // `remote_talk::REACH`).
+    let me = server.world.place(FormId(CASHIER), Some(FormId(CELL)), [100.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
     server.coop_actors.insert(me, "Me".into());
+    let far = server.world.place(FormId(CASHIER), Some(FormId(CELL)), [5000.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+    server.coop_actors.insert(far, "Far".into());
+    assert!(server.run_remote_talk(far, fnv_game::remote_talk::TalkOut::Start(cashier)).is_err(), "out of reach");
     let mut client = game(&f, true);
     client.online_services = true;
     client.story_plugins = Vec::new();

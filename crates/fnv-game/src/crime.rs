@@ -433,7 +433,8 @@ impl Game<'_> {
         // An online server's subject (`crate::personal`): its player's game takes it.
         if let Some(player) = self.subject.filter(|_| self.online_server) {
             self.queue_player_change(crate::online_fns::PlayerChange { player, karma: change, ..Default::default() });
-            return 0.0;
+            // The player's game holds its karma; the change is what is known here.
+            return change;
         }
         let p = FormId::PLAYER_REF;
         let before = actor_value(self, p, KARMA).unwrap_or(0.0);

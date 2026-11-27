@@ -1948,7 +1948,7 @@ pub struct Game<'a> {
     /// Quests with one copy per player (`crate::personal`).
     pub personal_quests: std::collections::BTreeSet<FormId>,
     /// Each player's copies of the personal quests, while not in the game's tables.
-    pub personal_state: BTreeMap<FormId, BTreeMap<FormId, crate::personal::PersonalCopy>>,
+    pub personal_state: BTreeMap<String, BTreeMap<FormId, crate::personal::PersonalCopy>>,
     /// The shared copies, kept aside while a subject's are in the tables.
     pub(crate) personal_aside: BTreeMap<FormId, crate::personal::PersonalCopy>,
     /// Each player's own conversation (`crate::personal`), while not in
@@ -1963,6 +1963,9 @@ pub struct Game<'a> {
     /// Test aid: every talk of a client of an online server is the server's
     /// (`crate::remote_talk`), the masters' actors too.
     pub remote_talk_all: bool,
+    /// A client of an online server left its server conversation: views still on the way
+    /// are not shown, until the server's end or a new talk (`crate::remote_talk`).
+    pub remote_talk_left: bool,
     /// Story co-op is on (docs/design/online-server.md §19): the original game's story
     /// shared by 2-4 players (joint progression, story holds, story gear). True in co-op
     /// and alone; nvforever turns it off on an online server and its clients.
@@ -3156,6 +3159,7 @@ impl<'a> Game<'a> {
             remote_talk: false,
             remote_talk_out: Vec::new(),
             remote_talk_all: false,
+            remote_talk_left: false,
             story_coop: true,
             coop_effects: None,
             coop_cells: BTreeSet::new(),
@@ -3423,7 +3427,9 @@ impl<'a> Game<'a> {
         let personal = self.personal_quests.clone();
         let story = if self.world_logic_off { self.story_plugins.clone() } else { Vec::new() };
         // A co-op conversation's quests wait for it to end (`Game::talk_held_quests`).
-        if self.dialogue.is_none() {
+        // Not while any player of a server talks (`crate::personal`): the shared pass and
+        // a player with no conversation of its own would clear another's holds.
+        if self.subject.is_none() && self.dialogue.is_none() && self.personal_talkers().is_empty() {
             self.talk_held_quests.clear();
         }
         let talk_held = &self.talk_held_quests;
@@ -5485,6 +5491,11 @@ impl<'a> Game<'a> {
             self.update_dialogue(dt);
         }
         // Each player's own conversation on a server (`crate::personal`).
+        // A player that left takes its conversation with it.
+        if self.online_server {
+            let here = &self.coop_actors;
+            self.personal_talk.retain(|a, _| here.contains_key(a));
+        }
         for p in self.personal_talkers() {
             self.with_subject(p, |g| g.update_dialogue(dt));
         }

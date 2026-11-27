@@ -26,6 +26,10 @@ use crate::dialogue::Conversation;
 use crate::Game;
 use fnv_sim::FormId;
 
+/// How far from the player's actor (units) an actor may be for the server to start a talk
+/// with it: the activation distance with a margin for the delay [design].
+pub const REACH: f64 = 600.0;
+
 /// What a client asks the server to do with its conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TalkOut {
@@ -82,22 +86,29 @@ impl Game<'_> {
         std::mem::take(&mut self.remote_talk_out)
     }
 
-    /// Show the server's view of this player's conversation; `None` ends it here.
+    /// Show the server's view of this player's conversation; `None` ends it here. A view
+    /// after this player left is not shown, nor counted as a new list (the dialogue
+    /// menu's stamp, `dialogue_serial`) unless what it says or offers changed.
     pub fn apply_remote_talk(&mut self, view: Option<Conversation>) {
         match view {
+            Some(_) if self.remote_talk_left => {}
             Some(c) => {
                 if !self.remote_talk {
                     tracing::info!("remote talk: the server's conversation with {} is shown here", self.data.name(c.actor));
                 }
+                let said = |c: &Conversation| (c.actor, c.line.as_ref().map(|l| (l.info, l.response)), c.choices.clone(), c.lines);
+                if self.dialogue.as_ref().map(said) != Some(said(&c)) {
+                    self.dialogue_serial = self.dialogue_serial.wrapping_add(1);
+                }
                 self.dialogue = Some(c);
                 self.remote_talk = true;
-                self.dialogue_serial = self.dialogue_serial.wrapping_add(1);
             }
             None => {
                 if self.remote_talk {
                     tracing::info!("remote talk: the server's conversation ended");
                 }
                 self.remote_talk = false;
+                self.remote_talk_left = false;
                 self.dialogue = None;
             }
         }
@@ -110,6 +121,21 @@ impl Game<'_> {
 
     /// Run a client's request on the server, with its player as the subject.
     pub fn run_remote_talk(&mut self, player: FormId, what: TalkOut) -> Result<(), String> {
+        if !self.online_server {
+            return Err("not an online server".into());
+        }
+        // The actor must be in reach of the player's actor [design: the review of
+        // 2026-11-27; a client could ask for any actor loaded].
+        if let TalkOut::Start(actor) = what {
+            match crate::nvse_showoff5::distance_between(self, player, actor) {
+                Some(d) if d <= REACH => {}
+                Some(d) => return Err(format!("{} is {d:.0} units away, more than {REACH}", self.data.name(actor))),
+                None => {
+                    let at = |r: FormId| self.world.peek(r).map(|s| (s.cell, s.pos)).or_else(|| self.world.placed.get(r).map(|p| (p.cell, p.pos)));
+                    return Err(format!("{} is not in the player's space (player {:?}, actor {:?})", self.data.name(actor), at(player), at(actor)));
+                }
+            }
+        }
         self.with_subject(player, |g| match what {
             TalkOut::Start(actor) => g.start_dialogue(actor, None).map(|_| ()),
             TalkOut::Choose(i) => g.choose(i).map(|_| ()),
