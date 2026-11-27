@@ -619,7 +619,23 @@ put a cap back; Dead1 came back at the schoolhouse (the list's one point, the lo
 after 15 s with its stack, and with no list the player came back at the server's place.]
 Not yet: choosing the spawn point, the first-join list, the body drawn as the character's
 corpse, bodies kept over a server restart (they are run-time references, which the
-database does not keep), timescale.
+database does not keep).
+
+**P7, fifth step built 2026-11-27 (same branch): time and saves (§11).** `--timescale`
+(real time, 1, by default; D4) sets the server's TimeScale global, and the host's clock
+view carries it (`net::ClockView::scale`, protocol 147): a server's client runs its own
+clock at it between the server's clocks, and a jump of its clock (its fast travel) passes
+no hours there (its needs do not jump). A server's player waits and sleeps nowhere (the
+wait menu's refusal, with the data's "You cannot wait here."), saves nothing (manual,
+quick, auto and the scripts' saves: "Cannot save now: an online server keeps your
+character"; waiting autosaves dropped), loads nothing (`handoff::leave`) and leaves
+without an autosave of its own game. [observed 2026-11-27: a server at TimeScale 1 and a
+client: the client took it, GetCurrentTime 12.01 then 12.02 thirty seconds later (at 30
+it would have gone a quarter of an hour); `save mine`, QuickSave and the Wait control
+refused; no file in the client's saves.] Not yet: the world's snapshot in the database
+(§16.2), the pause menu's Save and Load rows greyed for a server's player (they say why
+when chosen), no pause checked live [hypothesis: a player's menus pause nothing of the
+server's world, which runs in the server's game]).
 
 **Review fixes, 2026-11-28.** A read-only review of the branch (6617ba2..fc7314d) found,
 and this fixed: a conversation view over one datagram (1500 bytes read) never arrived,

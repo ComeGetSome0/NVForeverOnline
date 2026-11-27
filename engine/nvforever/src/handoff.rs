@@ -334,7 +334,7 @@ fn ready_file() -> PathBuf {
 pub fn leave(
     mut commands: Commands,
     (mut asked, mut to_menu, mut refused): (MessageReader<LoadRequest>, MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<nvf_play::save::LoadRefused>),
-    (writes, hold): (Res<SaveWrites>, Option<Res<crate::coop::HoldLeave>>),
+    (writes, hold, script): (Res<SaveWrites>, Option<Res<crate::coop::HoldLeave>>, Option<Res<nvf_play::script::ScriptState>>),
     mut handoff: ResMut<Handoff>,
     (mut cover, mut uncover, mut exit): (MessageWriter<CoverRequest>, MessageWriter<Uncover>, MessageWriter<AppExit>),
     location: Res<nvf_play::Location>,
@@ -344,7 +344,15 @@ pub fn leave(
 ) {
     let handoff = &mut *handoff;
     let why = refused.read().last().map(|r| r.0.clone());
-    let request = asked.read().last().cloned().map(Some).or(to_menu.read().last().map(|_| None)).or(why.is_some().then_some(None));
+    let mut request = asked.read().last().cloned().map(Some).or(to_menu.read().last().map(|_| None)).or(why.is_some().then_some(None));
+    // An online server's player loads nothing: its character is the server's
+    // (online-server.md §11).
+    if let Some(Some(r)) = &request {
+        if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.online_services) {
+            info!("load: {} refused: an online server keeps this player's character", r.path.display());
+            request = None;
+        }
+    }
     handoff.1 = why.or(handoff.1.take());
     let h = &mut handoff.0;
     if let Some(r) = request {

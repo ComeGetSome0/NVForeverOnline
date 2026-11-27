@@ -716,6 +716,10 @@ struct Args {
     /// Online server: how long a dead player's body (with what is left in it) stays.
     #[arg(long, requires = "server", default_value_t = 30.0)]
     corpse_minutes: f32,
+    /// Online server (online-server.md §11, D4): game seconds a real second, for everyone
+    /// (the TimeScale global; the original's default is 30). Real time by default.
+    #[arg(long, requires = "server", default_value_t = 1.0, value_parser = positive_scale)]
+    timescale: f32,
     /// Split screen (split.rs): once in the world, host (or, with `--join`, pass player 2
     /// through to that host), take the top half of the screen and start player 2's game on
     /// the bottom half. A guest's load restarts it with both (`handoff`).
@@ -1454,6 +1458,7 @@ fn main() -> AppExit {
     // Co-op replication: the official masters' quests are the host's story.
     coop::set_story_plugins(&args.plugins, &MASTERS);
     if args.server {
+        coop::set_server_timescale(args.timescale);
         if let Err(e) = coop::life::set_settings(args.spawn_points.as_deref(), args.start_kit.as_deref(), args.corpse_minutes) {
             error!("online server: {e}");
             std::process::exit(2);
@@ -3263,6 +3268,15 @@ fn screenshot_and_exit(
         *ready_at = Some(*elapsed);
     } else if *frames >= 10_000 && *elapsed >= r + 3.0 {
         commands.write_message(AppExit::Success);
+    }
+}
+
+/// `--timescale`: a number above 0.
+fn positive_scale(s: &str) -> Result<f32, String> {
+    match s.parse::<f32>() {
+        Ok(v) if v > 0.0 && v.is_finite() => Ok(v),
+        Ok(_) => Err("a number above 0".into()),
+        Err(e) => Err(e.to_string()),
     }
 }
 

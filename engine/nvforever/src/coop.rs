@@ -484,6 +484,14 @@ static STORY_PLUGINS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
 /// Note which of `plugins` (the load order) are the official `masters`: their quests are
 /// the host's story, which a replication guest does not run.
+/// An online server's `--timescale` (online-server.md §11).
+static SERVER_TIMESCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+
+/// Note the server's TimeScale (main, at start).
+pub fn set_server_timescale(scale: f32) {
+    let _ = SERVER_TIMESCALE.set(scale);
+}
+
 pub fn set_story_plugins(plugins: &[String], masters: &[&str]) {
     let story = plugins.iter().enumerate().filter(|(_, p)| masters.iter().any(|m| m.eq_ignore_ascii_case(p))).map(|(i, _)| i as u8).collect();
     let _ = STORY_PLUGINS.set(story);
@@ -2218,7 +2226,15 @@ fn take_events(
             Event::Clock(c) => {
                 // Not before this game is kept as the guest's own.
                 if let Some(sim) = sim.as_deref_mut().filter(|_| solo.is_some()) {
+                    // An online server's clock runs at its own TimeScale for everyone, and
+                    // nobody waits there (online-server.md §11): this game's runs at it, and
+                    // a jump (this player's fast travel) passes no hours.
+                    let online = host_is_server(coop);
+                    if online && c.scale > 0.0 && sim.world.time_scale().is_some_and(|s| (s as f32 - c.scale).abs() > 1e-3) && sim.world.set_time_scale(c.scale).is_ok() {
+                        info!("co-op: the server's TimeScale is {}: this game's clock runs at it", c.scale);
+                    }
                     let ahead = take_clock(&mut sim.world, c);
+                    let ahead = if online { 0.0 } else { ahead };
                     let steady = coop.clock_heard.replace(now).is_some_and(|t| now - t <= CLOCK_STEADY);
                     if let (Some(h), Some(rt)) = (guest_hours_passed(ahead, steady), rt.as_deref_mut()) {
                         let p = nvf_play::script::with_world(rt, sim, |rt| rt.game.pass_hours(h, false));
@@ -2289,8 +2305,18 @@ fn take_events(
 /// A player of an online server (its host's state carries `net::more_flag::GHOST`) is
 /// offered the masters' service lines though their quests are barred there
 /// (`fnv_game::Game::online_services`, online-server.md §4, D2).
-fn server_ghost(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut told: Local<bool>) {
+fn server_ghost(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut told: Local<bool>) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    // The server's clock runs at its `--timescale` (online-server.md §11, D4).
+    if let (true, Some(sim)) = (server(), sim.as_deref_mut()) {
+        let want = *SERVER_TIMESCALE.get().unwrap_or(&1.0);
+        if sim.world.time_scale().is_some_and(|s| (s as f32 - want).abs() > 1e-3) {
+            match sim.world.set_time_scale(want) {
+                Ok(()) => info!("online server: TimeScale {want} (game seconds a real second)"),
+                Err(e) => warn_once!("online server: TimeScale cannot be set: {e}"),
+            }
+        }
+    }
     if !server() {
         let online = coop.is_guest() && host_is_server(&coop);
         // Test aid: every talk goes to the server (`fnv_game::remote_talk`).
@@ -2588,7 +2614,7 @@ fn stand_ins(
     let Some(loc) = loc.filter(|_| !at_main_menu(main_menu.as_deref())) else { return };
     if let Some(link) = coop.link.as_ref() {
         if let Ok(c) = sim.world.calendar() {
-            link.set_clock(net::ClockView { year: c.year, month: c.month, day: c.day, hour: c.hour, days_passed: c.days_passed });
+            link.set_clock(net::ClockView { year: c.year, month: c.month, day: c.day, hour: c.hour, days_passed: c.days_passed, scale: sim.world.time_scale().unwrap_or(0.0) as f32 });
         }
         link.set_level(net::LevelView { level: rt.game.player_level().clamp(0.0, f64::from(u16::MAX)) as u16, xp: rt.game.player.xp.clamp(0.0, f64::from(u32::MAX)) as u32 });
         let players: HashMap<FormId, u8> = coop.peers.iter().filter_map(|(&id, p)| Some((p.actor?, id))).collect();

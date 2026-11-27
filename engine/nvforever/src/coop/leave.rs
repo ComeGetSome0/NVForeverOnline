@@ -95,7 +95,9 @@ pub(super) fn guest_leaves(
     let quit = to_menu.read().last().is_some();
     let saved = done.read().find(|d| d.result.is_ok()).map(|d| d.path.clone());
     // Only a guest that was in a host's world has a game of its own to keep.
-    let in_world = solo.as_deref().is_some_and(|s| s.0.is_some());
+    // An online server's player keeps no game of its own: the server keeps its character
+    // (`characters`), so it leaves without an autosave.
+    let in_world = solo.as_deref().is_some_and(|s| s.0.is_some()) && !super::characters::server_client(&coop);
     if matches!(coop.leaving, Leaving::No) {
         hold.guest = coop.is_guest() && in_world;
         hold.saved = false;

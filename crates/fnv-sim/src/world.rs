@@ -2175,6 +2175,12 @@ impl<'a> World<'a> {
         self.time_global(clock::TIME_SCALE).ok().map(|(_, v)| v as f64)
     }
 
+    /// Set the TimeScale global (an online server's `--timescale`, and its clients').
+    pub fn set_time_scale(&mut self, scale: f32) -> Result<(), SimError> {
+        let (id, _) = self.time_global(clock::TIME_SCALE)?;
+        self.set_global(id, scale)
+    }
+
     /// Advance game time by `seconds` of real time at the current TimeScale.
     pub fn advance_real_seconds(&mut self, seconds: f64) -> Result<Calendar, SimError> {
         let scale = self.time_global(clock::TIME_SCALE)?.1 as f64;

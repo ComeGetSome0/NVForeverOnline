@@ -99,8 +99,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// are no longer sent or read: kinds in use 1-10, 12-23, 26, 27, 30, 31; tags 9, 10,
 /// 12-15, 17-19. 145 (online server P7, shared containers): reliable item kind 6,
 /// `crate::repl::Stash`. 146 (P7, death and spawn points): reliable item kind 7,
-/// `crate::repl::Life`.
-pub const VERSION: u8 = 146;
+/// `crate::repl::Life`. 147 (P7, time): [`ClockView::scale`], the host's TimeScale.
+pub const VERSION: u8 = 147;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -631,6 +631,9 @@ pub struct ClockView {
     pub day: f32,
     pub hour: f32,
     pub days_passed: f32,
+    /// The host's TimeScale global (game seconds a real second); 0 from a host older
+    /// than protocol 147. An online server's clients take it (online-server.md §11).
+    pub scale: f32,
 }
 
 /// The host's player's level and XP (whole XP, as awards give it): for split screen's XP
@@ -2582,7 +2585,7 @@ fn encode(msg: &Msg) -> Vec<u8> {
         }
         Msg::Clock(c) => {
             b.push(13);
-            for v in [c.year, c.month, c.day, c.hour, c.days_passed] {
+            for v in [c.year, c.month, c.day, c.hour, c.days_passed, c.scale] {
                 b.extend_from_slice(&v.to_le_bytes());
             }
         }
@@ -2945,7 +2948,7 @@ fn decode(b: &[u8]) -> Option<Msg> {
             let what = get_progress(&mut r)?;
             Msg::Progress { id, seq, what }
         }
-        13 => Msg::Clock(ClockView { year: r.f32()?, month: r.f32()?, day: r.f32()?, hour: r.f32()?, days_passed: r.f32()? }),
+        13 => Msg::Clock(ClockView { year: r.f32()?, month: r.f32()?, day: r.f32()?, hour: r.f32()?, days_passed: r.f32()?, scale: r.f32().unwrap_or(0.0) }),
         26 => Msg::Level(LevelView { level: r.u16()?, xp: r.u32()? }),
         27 => {
             let sub = r.u8()?;
@@ -3071,7 +3074,7 @@ mod tests {
             Msg::Look { id: 2, look: vec![1, 2, 3, 250] },
             Msg::Hit { id: 65_000, hit: vec![9, 8, 7] },
             Msg::Unlock { reference: 0x0001_2345, terminal: true },
-            Msg::Clock(ClockView { year: 2281.0, month: 9.0, day: 19.0, hour: 13.25, days_passed: 6.05 }),
+            Msg::Clock(ClockView { year: 2281.0, month: 9.0, day: 19.0, hour: 13.25, days_passed: 6.05, scale: 30.0 }),
             Msg::Level(LevelView { level: 20, xp: 23_900 }),
             Msg::Level(LevelView { level: u16::MAX, xp: u32::MAX }),
             Msg::Level(LevelView::default()),

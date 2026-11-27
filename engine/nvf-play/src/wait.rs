@@ -373,6 +373,11 @@ fn refusal(
     if !sleep && !seated && !crate::combat::god_mode() && rt.as_ref().is_some_and(|rt| rt.game.tweaks.wait_only_seated) {
         return Some((Refusal::NotSeated, "the player does not sit (Wait Only Seated)".into()));
     }
+    // An online server's clock runs for everyone: nobody waits or sleeps there
+    // (online-server.md §11).
+    if rt.as_ref().is_some_and(|rt| rt.game.online_services) {
+        return Some((Refusal::Forbidden, "an online server's clock runs for every player".into()));
+    }
     // A script forbade waiting (`EnableFastTravel`'s canWait): the same flag refuses
     // sleeping, and its text is the "cannot wait in this cell" one [documented: GECK wiki
     // SetPCHasSleepWaitOverride, GetPCHasSleepWaitOverride].

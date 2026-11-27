@@ -513,6 +513,8 @@ fn autosaves(
 
 /// Why saving is refused from the player's death on (#1572).
 const DEAD: &str = "the player is dead";
+/// An online server's player: its character is the server's (online-server.md §11).
+const ONLINE: &str = "an online server keeps your character";
 
 /// The player is dead (the death camera has the view until a load).
 fn player_dead(world: &World) -> bool {
@@ -528,6 +530,9 @@ pub fn not_now(world: &World) -> Option<String> {
     }
     if player_dead(world) {
         return Some(DEAD.into());
+    }
+    if rt.game.online_services {
+        return Some(ONLINE.into());
     }
     // ToggleDisableSaves 1 (`fnv_game::nvse_jg7`): until every plugin that disabled saving
     // enables it again or a save is loaded [documented: ToggleDisableSaves].
@@ -571,10 +576,11 @@ fn write_saves(world: &mut World) {
         // dropped, so it is not written over the save loaded next.
         let mut q = world.resource_mut::<SaveQueue>();
         let (waits, asked): (Vec<_>, Vec<_>) = std::mem::take(&mut q.0).into_iter().partition(|r| matches!(r.kind, SaveKind::Auto | SaveKind::System));
-        if why == DEAD && !waits.is_empty() {
+        let drop = why == DEAD || why == ONLINE;
+        if drop && !waits.is_empty() {
             info!("save: {} waiting autosave(s) dropped: {why}", waits.len());
         }
-        for r in waits.into_iter().filter(|_| why != DEAD) {
+        for r in waits.into_iter().filter(|_| !drop) {
             if !q.0.iter().any(|k| k.kind == r.kind) {
                 q.0.push(r);
             }
