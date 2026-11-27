@@ -30,11 +30,8 @@ crates/fnv-game/src/combat_lines.rs 12
 crates/fnv-game/src/combat_style_session_tests.rs 4
 crates/fnv-game/src/companion_wheel.rs 13
 crates/fnv-game/src/coop.rs 11
-crates/fnv-game/src/coop_joint.rs 1
 crates/fnv-game/src/coop_kills.rs 3
 crates/fnv-game/src/coop_perks.rs 7
-crates/fnv-game/src/coop_rewards.rs 5
-crates/fnv-game/src/coop_story.rs 9
 crates/fnv-game/src/crime.rs 29
 crates/fnv-game/src/darts.rs 1
 crates/fnv-game/src/death_items.rs 2
@@ -52,8 +49,7 @@ crates/fnv-game/src/functions/camera.rs 1
 crates/fnv-game/src/functions/console.rs 5
 crates/fnv-game/src/functions/fighting.rs 2
 crates/fnv-game/src/functions/fo3.rs 3
-crates/fnv-game/src/functions/items.rs 13
-crates/fnv-game/src/functions/magic.rs 2
+crates/fnv-game/src/functions/items.rs 5
 crates/fnv-game/src/functions/misc.rs 1
 crates/fnv-game/src/functions/mod.rs 2
 crates/fnv-game/src/functions/objects.rs 5
@@ -62,7 +58,7 @@ crates/fnv-game/src/functions/player_source.rs 4
 crates/fnv-game/src/functions/refs.rs 18
 crates/fnv-game/src/functions/senses.rs 8
 crates/fnv-game/src/functions/ui.rs 1
-crates/fnv-game/src/game.rs 38
+crates/fnv-game/src/game.rs 36
 crates/fnv-game/src/game/callable_allocation_tests.rs 8
 crates/fnv-game/src/idles.rs 4
 crates/fnv-game/src/jip_events.rs 5
@@ -121,7 +117,7 @@ crates/fnv-game/src/nvse_sup7.rs 1
 crates/fnv-game/src/nvse_unlisted.rs 17
 crates/fnv-game/src/nvse_unlisted2.rs 6
 crates/fnv-game/src/nvse_vheyes.rs 1
-crates/fnv-game/src/online_fns.rs 4
+crates/fnv-game/src/online_fns.rs 6
 crates/fnv-game/src/perks.rs 6
 crates/fnv-game/src/personal.rs 1
 crates/fnv-game/src/pickpocket.rs 16

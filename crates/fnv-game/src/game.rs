@@ -964,9 +964,6 @@ pub struct PlayerState {
     /// until their first load.
     #[serde(skip_serializing_if = "is_zero_u64", default)]
     pub character_id: u64,
-    /// Quest stages this character claimed in co-op (`crate::coop_joint::ClaimLedger`).
-    #[serde(skip_serializing_if = "crate::coop_joint::ClaimLedger::is_empty", default)]
-    pub claims: crate::coop_joint::ClaimLedger,
     /// SetPCCanUsePowerArmor.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub power_armor: bool,
@@ -1806,36 +1803,6 @@ pub struct Game<'a> {
     /// treat as they treat the player (`crate::coop`, [`Game::as_player`]), with the
     /// player's name. Not part of the saved state: a save leaves them out.
     pub coop_actors: BTreeMap<FormId, String>,
-    /// A co-op host's connected guests with their characters and join choice
-    /// (`crate::coop_joint`), by actor. Not saved: the link refills it.
-    pub coop_joint_guests: BTreeMap<FormId, crate::coop_joint::JointGuest>,
-    /// A co-op host: a player that shared quest progress dropped and may come back
-    /// (nvf-play `coop_progress::Returns`): its stages are offered (to nobody here) so they
-    /// are kept for it. Not saved.
-    pub coop_joint_away: bool,
-    /// The host's stage offers waiting for the engine (`Game::take_joint_offers`).
-    pub coop_joint_out: Vec<crate::coop_joint::StageOffer>,
-    /// The dialogue line whose result script is running, for the stage offers
-    /// (`crate::coop_joint::Line`).
-    pub coop_line: Option<crate::coop_joint::Line>,
-    /// Claimed stages are being replayed (`Game::replay_claims`): rewards to the player
-    /// are muted.
-    pub coop_replaying: bool,
-    /// Which characters were there for each stage the host set (`crate::coop_joint`).
-    pub coop_presence: crate::coop_joint::SessionPresence,
-    /// This load order's unique quest rewards, computed on first use
-    /// (`Game::coop_uniques`). Not part of the saved state.
-    pub coop_uniques_cache: std::sync::OnceLock<crate::coop_uniques::Uniques>,
-    /// A co-op guest that chose to share quest progress this session (the join
-    /// question; nvf-play `coop_progress` keeps it current).
-    pub coop_joint_on: bool,
-    /// This load order's quest prerequisites for joint progression, read on first use
-    /// (`crate::coop_prereqs`). Not part of the saved state.
-    pub coop_prereqs_cache: std::sync::OnceLock<crate::coop_prereqs::Prereqs>,
-    /// A co-op host's story NPC the host may not talk to yet: a player is not near it
-    /// ([`Game::story_gate`]); the far players, and when it was last asked (game
-    /// seconds). Not saved.
-    pub coop_story_wait: Option<crate::coop::StoryWait>,
     /// Talkers a script activated with the player as the activator (`X.Activate
     /// Player`, not by the player's hand) since the runtime last looked: their
     /// conversation is the script's scene, which the co-op story gate does not hold, as
@@ -1843,9 +1810,6 @@ pub struct Game<'a> {
     /// [observed: DeadMoney.esm NVDLC01FountainStartSequenceSCRIPT activates
     /// NVDLC01ElijahTalkingActivatorREF with the player]). Not saved.
     pub script_talks: Vec<FormId>,
-    /// The speakers (base or reference) of lines that belong to, or set a stage of, a story
-    /// quest, found once ([`Game::story_npc`]). Not saved.
-    pub(crate) story_speakers: Option<std::collections::HashMap<FormId, Vec<FormId>>>,
     /// This game is a co-op guest's (`crate::coop`): the host runs the world and its
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and
@@ -1861,15 +1825,6 @@ pub struct Game<'a> {
     /// left as it is, and it is what goes back to the guest's own game (its character,
     /// `coop::Character`), whose world still has them dead.
     pub coop_deaths_taken_back: BTreeMap<FormId, u32>,
-    /// The host's: checkpoints that took the player's items of a form type into a
-    /// container (`RemoveAllTypedItems` on the player: a Strip casino's weapon check) or
-    /// gave them back (the container's `RemoveAllItems player`), for the guests to do the
-    /// same with their own (`coop_checkpoint`): (container, type code, exception list,
-    /// given back). Taken by the engine each frame.
-    pub coop_checkpoints: Vec<(FormId, i32, Option<FormId>, bool)>,
-    /// The host's: the containers a checkpoint put the player's items in, until they are
-    /// given back.
-    pub coop_checkpoint_holds: BTreeSet<FormId>,
     /// Quests whose GameMode waits for this player's conversation to end, in a co-op
     /// session where the world goes on behind it ([`Game::no_pause`]): the quests a
     /// result script of one of its lines names. The original runs no GameMode while the
@@ -1884,10 +1839,6 @@ pub struct Game<'a> {
     /// not the engine's own (hits, chems, the kill camera): a co-op host's go on the
     /// screens of the guests in its place (queue item 180, the REPCONN launch's flashes).
     pub script_image_modifiers: BTreeSet<FormId>,
-    /// A guest's: what each checkpoint holds of this player's, by container, until the
-    /// host gets its own back (playtest 119 item 149: guests kept their guns in the
-    /// casinos).
-    pub coop_checked: BTreeMap<FormId, Vec<(FormId, i32, fnv_sim::inventory::Extra)>>,
     /// Co-op replication (docs/design/coop-replication.md §11 phase 4): this game is a
     /// guest's that draws the host's world and runs none of its logic (R3). Its own
     /// player's carried-item scripts and menus go on; the story's quests (those of the
@@ -1969,7 +1920,7 @@ pub struct Game<'a> {
     /// Story co-op is on (docs/design/online-server.md §19): the original game's story
     /// shared by 2-4 players (joint progression, story holds, story gear). True in co-op
     /// and alone; nvforever turns it off on an online server and its clients.
-    pub story_coop: bool,
+
     /// Co-op replication, the host's: the located script sounds and music its scripts
     /// asked for since the replication layer last took them (`None`: not hosting).
     pub coop_effects: Option<Vec<crate::sound::CoopEffect>>,
@@ -1994,54 +1945,21 @@ pub struct Game<'a> {
     /// guests, who wear them too (a DLC's collar, jumpsuit or gown; nvforever `coop`).
     /// Saved ([`GameSnapshot::script_worn`]).
     pub script_worn: BTreeMap<FormId, bool>,
-    /// A co-op guest's: what the host's story put on this player ([`Game::script_worn`]
-    /// of the host's), with whether this game added the item for it (else the player had
-    /// one). Taken off, and the added ones taken away, when the host's player no longer
-    /// wears it or the guest leaves; a save must leave the added ones out (overnight item
-    /// 81). Not saved.
-    pub coop_story_gear: BTreeMap<FormId, bool>,
-    /// A co-op guest's: items of the host's story gear the guest already wore when the
-    /// host's came (its own Pip-Boy, which Doc Mitchell's script equips on the host): the
-    /// guest's own, left on when the host's player no longer wears it (owner's playtest
-    /// 2026-11-13, item 203: taken off, the guest's Pip-Boy fell back to the screen-only
-    /// frame). Not saved.
-    pub coop_story_kept: BTreeSet<FormId>,
-    /// A co-op guest's: the gear of an add-on's checkpoint it was handed while that
-    /// checkpoint held its items, by the checkpoint's container, taken away again when the
-    /// checkpoint gives its items back (`Game::coop_checkpoint_of`, item 211). Saved.
-    pub coop_checkpoint_gear: BTreeMap<FormId, Vec<(FormId, i32)>>,
-    /// The containers the load order's scripts put the player's whole inventory in
-    /// (`player.RemoveAllItems <container>`), found once ([`crate::coop::strip_containers_of`]).
-    pub strip_containers: Option<BTreeSet<FormId>>,
     /// A co-op session is on (host or guest), with another player in it: the co-op
     /// perks can be taken (`crate::coop_perks`).
     pub coop_session: bool,
-    /// What the host's story gave or took from this guest's player (`crate::coop_story`).
-    pub coop_story: crate::coop_story::CoopStory,
     /// What the other co-op players' companion perks give the player
     /// (`crate::coop_perks::FromOthers`).
     pub coop_from_others: crate::coop_perks::FromOthers,
-    /// On a guest: the host's active quest, which its quest list, objectives and markers
-    /// show in place of this game's own (`None`: the host has none).
-    pub coop_host_quest: Option<crate::coop::HostQuest>,
-    /// On a guest: the host's quests that ended while this guest played, oldest first,
-    /// and whether each failed ([`Game::coop_host_quest_ended`]). Not saved.
-    pub coop_host_ended: Vec<(FormId, bool)>,
     /// On a guest: the objectives the host's quest view last showed for each quest
     /// ([`Game::coop_set_host_quest`]), for an ended quest's page. Not saved.
     pub coop_host_objectives: BTreeMap<FormId, BTreeMap<i32, bool>>,
-    /// A co-op guest's: the host's story, read by the world's scripts ([`crate::coop::HostStory`]).
-    /// Not saved.
-    pub coop_host_story: crate::coop::HostStory,
     /// On a guest: the host's character name, for "Wait for <host>" (item 130).
     pub coop_host_name: Option<String>,
     /// On a co-op host, while a guest's shot on a placed object runs its hit blocks as
     /// the player's ([`Game::hit_object`], item 111): the weapon it was fired with.
     /// IsWeaponOut, GetWeaponAnimType and GetEquipped on the player answer for that shot.
     pub(crate) shot_for_player: Option<FormId>,
-    /// On a co-op host: what its scripts gave the player around each completed quest, for
-    /// the guests (`crate::coop_rewards`). Not saved.
-    pub coop_rewards: crate::coop_rewards::RewardLedger,
     /// Co-op kill credit: each player's hits on each target, and the guests' shares of
     /// kills waiting for the engine (`crate::coop_kills`). Not saved.
     pub coop_kills: crate::coop_kills::CoopKills,
@@ -2555,19 +2473,6 @@ pub struct GameSnapshot {
     /// and they keep it on (item 203 follow-up, 2026-11-14). Absent in older saves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub script_worn: BTreeMap<FormId, bool>,
-    /// A co-op guest's checkpoints ([`Game::coop_checked`]): what each holds of the
-    /// player's, so a guest that saves inside the Sierra Madre and loads gets its own
-    /// items back at the way out (item 211 follow-up, 2026-11-14). Absent in older saves.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub coop_checked: BTreeMap<FormId, Vec<(FormId, i32, fnv_sim::inventory::Extra)>>,
-    /// A co-op host's presence record (`crate::coop_joint::SessionPresence`); absent in
-    /// a solo save and older saves.
-    #[serde(default, skip_serializing_if = "crate::coop_joint::SessionPresence::is_empty")]
-    pub coop_presence: crate::coop_joint::SessionPresence,
-    /// The checkpoints' gear the guest was handed ([`Game::coop_checkpoint_gear`]), saved
-    /// with the above so it still leaves at the way out after a load.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub coop_checkpoint_gear: BTreeMap<FormId, Vec<(FormId, i32)>>,
 }
 
 impl GameSnapshot {
@@ -3115,26 +3020,12 @@ impl<'a> Game<'a> {
             player: PlayerState::default(),
             coop: Vec::new(),
             coop_actors: BTreeMap::new(),
-            coop_story_wait: None,
             script_talks: Vec::new(),
-            story_speakers: None,
             coop_guest: false,
             coop_hostile: BTreeSet::new(),
             coop_deaths_taken_back: BTreeMap::new(),
-            coop_checkpoints: Vec::new(),
-            coop_checkpoint_holds: BTreeSet::new(),
             talk_held_quests: BTreeSet::new(),
             script_image_modifiers: BTreeSet::new(),
-            coop_checked: BTreeMap::new(),
-            coop_joint_guests: BTreeMap::new(),
-            coop_joint_away: false,
-            coop_joint_out: Vec::new(),
-            coop_line: None,
-            coop_replaying: false,
-            coop_presence: Default::default(),
-            coop_uniques_cache: std::sync::OnceLock::new(),
-            coop_joint_on: false,
-            coop_prereqs_cache: std::sync::OnceLock::new(),
             world_logic_off: false,
             guest_own_quests: BTreeSet::new(),
             guest_own_refs: BTreeMap::new(),
@@ -3160,27 +3051,17 @@ impl<'a> Game<'a> {
             remote_talk_out: Vec::new(),
             remote_talk_all: false,
             remote_talk_left: false,
-            story_coop: true,
             coop_effects: None,
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
             coop_host_locks: [false; 7],
             story_locked: [false; 7],
             script_worn: BTreeMap::new(),
-            coop_story_gear: BTreeMap::new(),
-            coop_story_kept: BTreeSet::new(),
-            coop_checkpoint_gear: BTreeMap::new(),
-            strip_containers: None,
             coop_session: false,
-            coop_story: Default::default(),
             coop_from_others: Default::default(),
-            coop_host_quest: None,
-            coop_host_ended: Vec::new(),
             coop_host_objectives: BTreeMap::new(),
-            coop_host_story: crate::coop::HostStory::default(),
             coop_host_name: None,
             shot_for_player: None,
-            coop_rewards: crate::coop_rewards::RewardLedger::default(),
             coop_kills: crate::coop_kills::CoopKills::default(),
             guest_lines: std::sync::OnceLock::new(),
             server_talkers: std::sync::OnceLock::new(),
@@ -3297,23 +3178,6 @@ impl<'a> Game<'a> {
             EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, .. } => Some((item, count)),
             _ => None,
         };
-        // A script run's quest and exchanges, for its co-op hand-outs.
-        match kind {
-            EventKind::ItemRemoved { from: FormId::PLAYER_REF, .. } => self.coop_rewards.took_from_player(),
-            EventKind::StageSet { quest, stage, .. } => self.coop_rewards.quest_moved(quest, Some(stage)),
-            // A co-op host's failed quest, for its guests (item 205).
-            EventKind::QuestFailed { quest } if self.coop_rewards.on => self.coop_rewards.ended.push((quest, true)),
-            _ => {}
-        }
-        // Caps for the player: part of a completed quest's reward for co-op guests.
-        match acquired {
-            Some((crate::coop_rewards::CAPS, count)) => self.coop_rewards.gain(self.frame, 0.0, count),
-            // Anything else a result script hands the player goes to the guests too,
-            // quest items included (`crate::coop_rewards`, items 112 and 114; owner,
-            // 2026-11-14).
-            Some((item, count)) if self.coop_rewards.on => self.coop_rewards.hand_out(item, count),
-            _ => {}
-        }
         // JohnnyGuitar's failed-quest and reputation handlers (`crate::nvse_jg8`).
         let jg8 = self.jg8_from_event(&kind);
         // The soft-lock watchdog's count of the events that say a scene goes on.
@@ -3371,9 +3235,6 @@ impl<'a> Game<'a> {
         if !self.player.notes.insert(note) {
             return false;
         }
-        // A result script's AddNote is a hand-out for co-op guests like an AddItem
-        // (`crate::coop_rewards`; a carried note filed later is outside any script).
-        self.coop_rewards.hand_out(note, 1);
         self.jip_event("noteadded", None, vec![fnv_script::vm::XVal::Ref(note.0)]);
         self.note_notices.push(note);
         true
@@ -3618,8 +3479,6 @@ impl<'a> Game<'a> {
             self.start_quest(q);
         }
         self.quest(q).stages_done.insert(stage);
-        // Joint progression: the guests here claim it (`crate::coop_joint`).
-        self.coop_joint_stage(q, stage);
         let player = Some(FormId::PLAYER_REF);
         let label = format!("QUST {q} stage {stage}");
         let mut ran = Vec::new();
@@ -3639,11 +3498,7 @@ impl<'a> Game<'a> {
         for i in ran {
             let e = &entries[i];
             if let Some(u) = e.unit.filter(|_| !skip) {
-                // Its hand-outs name this stage: a guest that did it keeps its own
-                // (`crate::coop_rewards::Gift`).
-                let outer = self.coop_rewards.stage.replace((q, stage));
                 self.run_result(u, RunCtx { quest: Some(q), ..Default::default() });
-                self.coop_rewards.stage = outer;
             }
             if e.flags & STAGE_COMPLETE != 0 {
                 let s = self.quest(q);
@@ -3710,7 +3565,6 @@ impl<'a> Game<'a> {
         if displayed == Some(true) {
             self.start_quest(q);
         }
-        self.coop_rewards.quest_moved(q, None);
         let o = self.quest(q).objectives.entry(index).or_default();
         let (d0, c0) = (o.displayed, o.completed);
         if let Some(d) = displayed {
@@ -3933,16 +3787,7 @@ impl<'a> Game<'a> {
     pub fn run_result(&mut self, unit: UnitId, ctx: RunCtx) {
         let c = self.data.unit(unit);
         self.cover_result(|| c.key());
-        // What it gives the player is its quest's co-op reward (`crate::coop_rewards`).
-        let before = self.coop_rewards.paying(ctx.quest);
-        let caps = |g: &Self| g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.count(crate::coop_rewards::CAPS));
-        let caps_before = if self.coop_rewards.on { caps(self) } else { 0 };
         self.exec(c, &c.program.top, Locals::Temp(BTreeMap::new()), ctx);
-        if self.coop_rewards.on && before.is_none() {
-            let bought = caps(self) < caps_before;
-            self.coop_rewards.handed_out(bought);
-        }
-        self.coop_rewards.paying(before);
     }
 
     /// Run `stmts` as statements of `unit` with temporary locals (the sweep's call probe,
@@ -4956,34 +4801,9 @@ impl<'a> Game<'a> {
             _ => None,
         };
         let before = std::mem::replace(&mut self.other.jip14.item_running, item);
-        // A quest's script, or an object's that names a quest, hands out to co-op guests
-        // (`crate::coop_rewards::RewardLedger::open_script`).
-        let opened = self.coop_rewards.on && self.open_coop_script(key, script);
         let ran = self.run_blocks(key, script, event, subject, ctx, false);
-        if opened {
-            self.coop_rewards.close_script();
-        }
         self.other.jip14.item_running = before;
         ran
-    }
-
-    /// [`Game::run_event`]'s co-op hand-out run: the quest and stage of `script` run as
-    /// `key` (module notes of `crate::coop_rewards`).
-    fn open_coop_script(&mut self, key: InstKey, script: FormId) -> bool {
-        let quest = match key {
-            InstKey::Quest { quest } => Some(quest),
-            InstKey::Ref { .. } | InstKey::Item { .. } => {
-                let data = self.data;
-                let Some(unit) = data.script(script) else { return false };
-                unit.unit.refs.iter().find_map(|r| match r {
-                    fnv_script::unit::RefSlot::Form(f) if data.quests.contains_key(&FormId(*f)) => Some(FormId(*f)),
-                    _ => None,
-                })
-            }
-            _ => return false,
-        };
-        let owner = quest.map(|q| (q, self.quests.get(&q).filter(|s| !s.stages_done.is_empty() || s.stage_override.is_some()).map(|s| s.stage())));
-        self.coop_rewards.open_script(owner)
     }
 
     /// [`Game::run_event`]; with `coded_only`, only the blocks with a parameter run (the
@@ -7301,18 +7121,14 @@ impl<'a> Game<'a> {
         if let Some(sp) = speaker {
             self.mark_said(sp, info, false);
         }
-        for (u, end) in [(def.begin, false), (def.end, true)].into_iter().filter_map(|(u, e)| u.map(|u| (u, e))) {
+        for u in [def.begin, def.end].into_iter().flatten() {
             self.emit(EventKind::ResultScript { unit: data.unit(u).key(), on: speaker });
-            // The stages it sets name this line, as a conversation's do (joint
-            // progression's replay, `crate::coop_joint::Line`).
-            let outer = self.coop_line.replace((info, end));
             // Said by its speaker, as a conversation runs it (a co-op guest's doctor,
             // `crate::coop_services`).
             match speaker {
                 Some(sp) => self.run_info_result(sp, u, def.quest),
                 None => self.run_result(u, RunCtx { self_ref: speaker, action_ref: None, quest: def.quest }),
             }
-            self.coop_line = outer;
         }
         Ok(pass)
     }
@@ -8177,9 +7993,6 @@ script cost: functions (ms a second, calls): {}", top.join(", "), topf.join(", "
             extra_misc_stats: self.jip2.misc_stats.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             jip10: self.jip10_saved(),
             script_worn: self.script_worn.clone(),
-            coop_checked: self.coop_checked.clone(),
-            coop_presence: self.coop_presence.clone(),
-            coop_checkpoint_gear: self.coop_checkpoint_gear.clone(),
         }
     }
 
@@ -8255,11 +8068,6 @@ script cost: functions (ms a second, calls): {}", top.join(", "), topf.join(", "
         g.reconcile_live_explosives();
         g.said = s.said.clone();
         g.script_worn = s.script_worn.clone();
-        g.coop_checked = s.coop_checked.clone();
-        g.coop_presence = s.coop_presence.clone();
-        // Every character gets its stable ID on its first load (`crate::coop_joint`).
-        g.ensure_character_id();
-        g.coop_checkpoint_gear = s.coop_checkpoint_gear.clone();
         if s.said_day_days_clock {
             g.said_day = s.said_day.clone();
         }
@@ -8559,12 +8367,6 @@ impl Host for Exec<'_, '_> {
                 if self.game.data.script(script).is_some_and(|c| c.var_type(index).is_none()) {
                     let unit = self.unit.key();
                     self.game.emit(EventKind::UndeclaredVariable { owner: key.label(), index, unit });
-                }
-                // A co-op guest's world reads the host's story (`crate::coop::HostStory`).
-                if let (InstKey::Quest { quest }, Locals::Instance(own)) = (key, &self.locals) {
-                    if let Some(v) = self.game.host_story(Some(*own)).and_then(|h| h.vars.get(&(quest, index))) {
-                        return Ok(*v);
-                    }
                 }
                 Ok(self.game.var(key, index))
             }

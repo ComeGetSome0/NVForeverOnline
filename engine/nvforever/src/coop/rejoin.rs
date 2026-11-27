@@ -24,7 +24,7 @@
 //! Log: `co-op: joined: beside the host at …`, `co-op: joined: already beside the host`,
 //! `co-op: back after everyone was down: beside the host at …`.
 
-use super::{at_main_menu, place_of, scene, Coop};
+use super::{at_main_menu, place_of, Coop};
 use bevy::prelude::*;
 use nvf_coop::net::Place;
 use nvf_play::loading::{Loading, TravelRequest};
@@ -107,8 +107,8 @@ pub(super) fn rejoin_host(
         info!("co-op: joined: already beside the host at {:?}: not moved", host.place);
         return;
     }
-    // Each guest its own place beside the host (`scene::beside_slot`, item 154).
-    let feet = scene::beside_slot(host.feet, host.yaw, coop.link.as_ref().and_then(|l| l.id()).unwrap_or(1));
+    // Each guest its own place beside the host ([`beside_slot`], item 154).
+    let feet = beside_slot(host.feet, host.yaw, coop.link.as_ref().and_then(|l| l.id()).unwrap_or(1));
     let (world, interior) = match host.place {
         Place::Interior(c) => (None, Some(c)),
         Place::Exterior(w) => (Some(w), None),
@@ -121,6 +121,30 @@ pub(super) fn rejoin_host(
     }
     travel.write(TravelRequest(Travel { world, interior, feet, heading_deg: host.yaw.to_degrees(), pitch_deg: None }));
     coop.last_leash = Some(now);
+}
+
+/// How far to the host's right a guest is put (game units).
+const BESIDE: f32 = 72.0;
+
+/// Where guest `slot` (its player id, 1..=`MAX_GUESTS`) is put beside the host: a 3 x 2
+/// grid one [`BESIDE`] apart round the host's feet, so with 5 guests (the 6-player lobby)
+/// nobody stands more than one step and a diagonal (about 102 units) away. A row of 5 out
+/// to one side reached 216 units, through the walls of a tight interior (Doc Mitchell's
+/// house, the Lucky 38 elevator) [design]. Slots 1-2 are right and left, as before;
+/// 3-4 behind those, 5 straight behind.
+pub(crate) fn beside_slot(feet: [f32; 3], yaw: f32, slot: u8) -> [f32; 3] {
+    let (side, back) = match slot.max(1) {
+        1 => (1.0, 0.0),
+        2 => (-1.0, 0.0),
+        3 => (1.0, 1.0),
+        4 => (-1.0, 1.0),
+        5 => (0.0, 1.0),
+        // Not reached with `MAX_GUESTS` 5: further rows behind.
+        n => (if n.is_multiple_of(2) { -1.0 } else { 1.0 }, f32::from(n.div_ceil(3))),
+    };
+    let right = yaw + std::f32::consts::FRAC_PI_2;
+    let (r, b) = (BESIDE * side, BESIDE * back);
+    [feet[0] + right.sin() * r - yaw.sin() * b, feet[1] + right.cos() * r - yaw.cos() * b, feet[2]]
 }
 
 #[cfg(test)]

@@ -33,9 +33,7 @@ impl Game<'_> {
     pub fn check_quest_targets(&mut self, quest: FormId) -> Vec<TargetCheck> {
         let data = self.data;
         let Some(def) = data.quests.get(&quest) else { return Vec::new() };
-        // A co-op guest's: the host's objectives (`Game::coop_host_quest`).
-        let open: Vec<i32> = match &self.coop_host_quest {
-            Some(h) if self.coop_guest && h.quest == quest => h.objectives.iter().filter(|(_, done)| !**done).map(|(i, _)| *i).collect(),
+        let open: Vec<i32> = match () {
             _ if self.coop_guest => return Vec::new(),
             _ => {
                 let Some(state) = self.quests.get(&quest) else { return Vec::new() };

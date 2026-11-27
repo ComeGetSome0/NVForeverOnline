@@ -7,7 +7,6 @@
 use super::{none, yes, Args, Ctx};
 use crate::game::{Game, InstKey};
 use fnv_script::vm::Value;
-use fnv_sim::FormId;
 
 fn magic_item(g: &Game, a: &Args) -> Result<fnv_sim::FormId, String> {
     let s = a.form(0)?;
@@ -28,10 +27,6 @@ pub fn add_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     g.sync_actor_effects(r);
     if let Some(x) = g.extra.get_mut(&r) {
         x.dispelled.retain(|&d| d != s);
-    }
-    if r == FormId::PLAYER_REF && g.story_counts(ctx) && !g.extra.get(&r).is_some_and(|x| x.spells.contains(&s)) {
-        g.coop_story.record_spell(s, true);
-        tracing::info!("co-op story: {} gave the player spell {}", ctx.unit, g.data.name(s));
     }
     g.add_spell(r, s);
     // An ability added to an actor out of the loaded area waits for it, and a listed one
@@ -55,10 +50,6 @@ pub fn remove_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     let r = ctx.subject_or_player();
     let s = a.form(0)?;
     g.sync_actor_effects(r);
-    if r == FormId::PLAYER_REF && g.story_counts(ctx) && g.extra.get(&r).is_some_and(|x| x.spells.contains(&s)) {
-        g.coop_story.record_spell(s, false);
-        tracing::info!("co-op story: {} took spell {} from the player", ctx.unit, g.data.name(s));
-    }
     if let Some(e) = g.extra.get_mut(&r) {
         e.spells.retain(|&x| x != s);
         e.dispelled.retain(|&x| x != s);

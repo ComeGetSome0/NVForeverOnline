@@ -164,10 +164,8 @@ use nvf_coop::code::{Host, Lobby};
 use nvf_coop::steam;
 use crate::locomotion::Dying;
 use crate::residents::{RemotePose, Residents};
-use nvf_coop::net::{self, attack, flag, npc_flag, Event, Link, NpcState, Place, PlayerState, QuestView, Session};
-use fnv_game::coop::HostQuest;
+use nvf_coop::net::{self, attack, flag, npc_flag, Event, Link, NpcState, Place, PlayerState, Session};
 use nvf_play::lockpick::{LockOpened, OpenedBy};
-use nvf_play::script_events::{Objective, QuestNotice};
 use nvf_play::combat::{ActorHit, CombatStats, RelayedHit, RemoteHit};
 use nvf_coop::reach::{self, Reach};
 use nvf_play::loading::{Loading, TravelRequest};
@@ -184,14 +182,12 @@ use std::time::Duration;
 
 mod campfires;
 mod characters;
-mod story;
 mod replication;
 mod areas;
 pub(crate) use areas::private_mb;
 mod far_combat;
 mod leave;
 pub use leave::HoldLeave;
-mod scene;
 mod revive;
 mod rejoin;
 mod syncing;
@@ -216,26 +212,11 @@ fn host_is_server(coop: &Coop) -> bool {
     coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::GHOST != 0)
 }
 
-/// Story co-op is on (docs/design/online-server.md §19): the original game's story
-/// shared by 2-4 players. Off on an online server and its clients; on in co-op. The one
-/// switch: [`story_on`] for this crate's systems, `CoopProgress::story_off` for
-/// nvf-play's, `Game::story_coop` for the game's.
-pub(crate) fn story_coop(coop: &Coop) -> bool {
-    !server() && !host_is_server(coop)
-}
-
-/// [`story_coop`] as a run condition.
-fn story_on(coop: Res<Coop>) -> bool {
-    story_coop(&coop)
-}
-
 pub fn server() -> bool {
     SERVER.load(std::sync::atomic::Ordering::Relaxed)
 }
 /// How far behind the newest state the others are drawn, so there are two to blend.
 const DELAY: f32 = 0.1;
-/// After a leash trip, the next waits this long (the trip's loading screen comes first).
-const LEASH_EVERY: f32 = 5.0;
 /// The puppets' references: plugin index FE, which no FNV load order uses.
 const PUPPET_REF: u32 = 0xFE00_C000;
 /// The record a player with a look is drawn from: the player's own, as this game draws
@@ -416,8 +397,6 @@ impl Plugin for CoopPlugin {
             joining_held: false,
             clock_heard: None,
             host_level: None,
-            host_quest: None,
-            quest_untold: None,
             host_place: None,
             join_trip: false,
             downed_at: None,
@@ -451,7 +430,6 @@ impl Plugin for CoopPlugin {
             talk_serial: 0,
             talk_in: Default::default(),
             campfires: Default::default(),
-            story: Default::default(),
             repl: Default::default(),
             areas: Default::default(),
             far: Default::default(),
@@ -460,7 +438,6 @@ impl Plugin for CoopPlugin {
             ended: false,
             leaving: Default::default(),
             parting: false,
-            scene: Default::default(),
         };
         // The main menu's run after a lobby ended neither hosts nor joins, whatever the
         // command line it was started with says (`leave`).
@@ -475,7 +452,7 @@ impl Plugin for CoopPlugin {
         }
         app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin))
             .insert_resource(coop)
-            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing).chain(), scene::share_scene.run_if(story_on), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
+            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing).chain(), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
             .add_systems(Update, peer_emotes.after(social_mates))
             .add_systems(Update, server_ghost.before(nvf_play::PlaySet::Scripts))
             // An online server's characters (`characters`), after the link's progress.
@@ -484,15 +461,12 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate), replication::grass_fire_out.before(replication::replicate), replication::grass_fire_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
-            .add_systems(Update, scene::story_prompts.run_if(story_on).after(scene::share_scene).before(downed))
             // On the slide marker before the camera is placed, so the frame shows its view.
-            .add_systems(Update, scene::slide_spot.run_if(story_on).in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera))
             .init_resource::<HoldLeave>()
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
             .add_systems(Last, leave::host_ends.after(crate::split::hold_screen_on_quit))
-            .add_systems(Update, story::share_story.run_if(story_on).after(take_events).after(nvf_play::PlaySet::Physics))
             .add_message::<PuppetShot>()
-            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene.run_if(story_on), peer_lights, pipboy_share, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test));
+            .add_systems(Update, (stand_ins, second_listener, draw, peer_lights, pipboy_share, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test));
     }
 }
 
@@ -626,12 +600,6 @@ pub(crate) struct Coop {
     /// A guest's: the host's player's level and XP as last heard ([`Event::Level`]; split
     /// screen's XP catch-up, `split_xp`).
     pub(crate) host_level: Option<net::LevelView>,
-    /// A guest's: the host's active quest as last heard.
-    host_quest: Option<HostQuest>,
-    /// A guest's: the host's quest as its messages last told it, while messages for a
-    /// newer one wait for this game's scripts (a guest joins while its game still loads,
-    /// and the host sends its quest again only when it changes).
-    quest_untold: Option<Option<HostQuest>>,
     /// A guest's: the host's place, and since when it has been there (seconds of `Time`).
     host_place: Option<(Place, f32)>,
     /// A guest's: welcomed by this host and not yet taken beside it (`rejoin`); the
@@ -703,8 +671,6 @@ pub(crate) struct Coop {
     talk_in: nvf_coop::parts::Reassembly,
     /// Lit campfires ([`campfires::share_campfires`]).
     campfires: campfires::Shared,
-    /// The host's story for the guests ([`story::share_story`]).
-    story: story::Shared,
     /// Replication (`replication`, docs/design/coop-replication.md), and its newest perf
     /// line for the corner readout.
     repl: replication::Repl,
@@ -723,8 +689,6 @@ pub(crate) struct Coop {
     /// A guest's way out is done (autosaved, the link stopped) and the main menu is on its
     /// way: this game still stands in the host's world until then ([`follow_npcs`]).
     parting: bool,
-    /// The host's script scenes ([`scene::share_scene`]).
-    scene: scene::Shared,
 }
 
 /// One of the host's NPCs as a guest has heard it.
@@ -1073,7 +1037,7 @@ fn lobby(
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
     windows: Query<&mut Window, With<PrimaryWindow>>,
     mut titled: Local<Option<String>>,
-    (tables, script, progress): LobbyReads,
+    (tables, script, _progress): LobbyReads,
     handoff: Option<Res<crate::handoff::Handoff>>,
 ) {
     let now = time.elapsed_secs();
@@ -1214,15 +1178,7 @@ fn lobby(
     if coop.link.is_some() {
         // This player by its character's name, as the others call it (item 19).
         let me = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| coop.name.clone());
-        // Who shares quest progress this session (the join question, plan §3.7): a guest
-        // knows its own answer, the host every guest's.
-        let sharing = |id: Option<u8>| -> &'static str {
-            let on = progress.as_deref().is_some_and(|p| match id {
-                None => p.joint_on == Some(true),
-                Some(id) => p.joint_peers.get(&id).is_some_and(|(_, on)| *on),
-            });
-            if on { " (sharing quests)" } else { "" }
-        };
+        let sharing = |_: Option<u8>| -> &'static str { "" };
         players.push(if coop.is_host() { format!("{me} (host, you)") } else { format!("{me} (you){}", sharing(None)) });
         for (&id, p) in &coop.peers {
             let n = format!("{}{}", label(id, &p.name), sharing(Some(id)));
@@ -1998,7 +1954,7 @@ fn take_events(
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     actor_world: Option<Res<ActorWorld>>,
     mut remote_hits: MessageWriter<RemoteHit>,
-    (mut sim, mut script, mut quest_lines): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::quest_messages::QuestMessages>>),
+    (mut sim, mut script, _quest_lines): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::quest_messages::QuestMessages>>),
     (mut opened, real, mut tables, mut anims_out, mut anims_in): (MessageReader<LockOpened>, Res<Time<Real>>, Option<ResMut<Tables>>, MessageReader<crate::consume_anims::SendAnim>, MessageWriter<crate::consume_anims::PeerAnim>),
     (solo, mut knock, creator): (Option<Res<nvf_play::save::SoloBase>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>),
 ) {
@@ -2022,17 +1978,6 @@ fn take_events(
     let is_host = link.is_host();
     let mut notes = Vec::new();
     let mut refused = false;
-    // The host's quest messages, once this game's scripts are there to name them (a quest
-    // heard while the game still loaded is told then).
-    if let (Some(told), Some(rt)) = (coop.quest_untold.as_ref(), rt.as_deref()) {
-        for n in host_quest_notices(rt.game.data, told.as_ref(), coop.host_quest.as_ref()) {
-            info!("co-op: the host's quest: {}", nvf_play::quest_messages::describe(&n));
-            if let Some(l) = quest_lines.as_deref_mut() {
-                l.push(n);
-            }
-        }
-        coop.quest_untold = None;
-    }
     for e in link.events() {
         match e {
             Event::Welcomed(id) => {
@@ -2058,7 +2003,6 @@ fn take_events(
             Event::State { id, state } => {
                 if id == 0 {
                     coop.host = Some(state);
-                    coop.scene.host_heard(now);
                     if coop.host_place.is_none_or(|(p, _)| p != state.place) {
                         coop.host_place = Some((state.place, now));
                     }
@@ -2158,12 +2102,10 @@ fn take_events(
             }
             Event::HostLost => {
                 coop.host_lost = true;
-                coop.scene.hold_gear(time.elapsed_secs());
                 notes.push("Lost the host: reconnecting".into());
             }
             Event::HostBack => {
                 coop.host_lost = false;
-                coop.scene.hold_gear(time.elapsed_secs());
                 notes.push("Reconnected to the host".into());
             }
             Event::HostGone => {
@@ -2226,12 +2168,8 @@ fn take_events(
                 None => warn!("co-op: player {} sent a hit this game cannot read", id + 1),
             },
             // One of the host's actors hit this player there.
-            Event::Quest(q) => {
-                // Told from the quest last told, even when messages for a later one wait.
-                let told = coop.quest_untold.take().unwrap_or_else(|| coop.host_quest.clone());
-                coop.host_quest = host_quest(&q);
-                coop.quest_untold = Some(told);
-            }
+            // The host's active quest: story co-op's, removed (online-server.md §19).
+            Event::Quest(_) => {}
             Event::Revived { by, perks } => {
                 if let Some(rt) = rt.as_deref_mut().filter(|rt| rt.game.is_dead(FormId::PLAYER_REF)) {
                     rt.game.resurrect(FormId::PLAYER_REF, false);
@@ -2257,11 +2195,11 @@ fn take_events(
             Event::Presence { list: net::LIST_OPEN, serial, page, pages, refs } => coop.doors_heard.hear(serial, page, pages, refs),
             Event::Presence { list: net::LIST_CAMPFIRE, pages, refs, .. } => coop.campfires.hear(pages, refs),
             Event::Presence { .. } => {}
-            Event::Story(entries) => coop.story.heard.extend(entries),
+            // The host's story and scenes: story co-op's, removed (online-server.md §19).
+            Event::Story(_) | Event::Scene(_) => {}
             Event::Wear(npcs) => coop.wear_heard.extend(npcs),
             Event::Campfire { id, reference } => coop.campfires.asked.push((id, reference)),
             Event::Door { id, reference, open } => coop.doors_in.push((id, reference, open)),
-            Event::Scene(v) => coop.scene.heard = Some((v, time.elapsed_secs())),
             Event::Level(l) => {
                 if coop.host_level.is_none_or(|h| h.level != l.level) {
                     info!("co-op: the host is level {} with {} XP", l.level, l.xp);
@@ -2309,10 +2247,6 @@ fn take_events(
             Event::Progress { id, what } => coop.progress_in.push((id, what)),
             // For `replication::replicate`.
             e @ (Event::Reliable { .. } | Event::RelReset { .. } | Event::Actors { .. }) => {
-                // A new stream from the host (it restarted): its story gear comes again.
-                if !is_host && matches!(e, Event::RelReset { id: 0 }) {
-                    coop.scene.hold_gear(time.elapsed_secs());
-                }
                 coop.repl.inbox.push(e)
             }
             Event::Hit { hit, .. } => match decode_hurt(&hit) {
@@ -2348,8 +2282,6 @@ fn take_events(
 /// (`fnv_game::Game::online_services`, online-server.md §4, D2).
 fn server_ghost(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut told: Local<bool>) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    // Story co-op's switch for the game (§19).
-    rt.game.story_coop = story_coop(&coop);
     if !server() {
         let online = coop.is_guest() && host_is_server(&coop);
         // Test aid: every talk goes to the server (`fnv_game::remote_talk`).
@@ -2401,7 +2333,7 @@ fn leash(
     // (laptop run story-near 2026-11-09).
     // Each guest its own place (item 154: every guest landed on one spot at Zion).
     let slot = coop.link.as_ref().and_then(|l| l.id()).unwrap_or(1);
-    let feet = scene::beside_slot(feet, yaw, slot);
+    let feet = rejoin::beside_slot(feet, yaw, slot);
     coop.last_leash = Some(now);
     // Already in the host's place: put there at once, with no loading screen (queue item
     // 185: the Dead Money summon within the bunker showed a loading screen for a step).
@@ -2606,7 +2538,7 @@ fn stand_ins(
     actor_world: Option<Res<ActorWorld>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
-    (mut stats, main_menu, data_state): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<Res<nvf_play::pipboy::data::DataState>>),
+    (mut stats, main_menu, _data_state): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<Res<nvf_play::pipboy::data::DataState>>),
     social: Option<Res<nvf_play::coop_social::Social>>,
 ) {
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
@@ -2646,7 +2578,6 @@ fn stand_ins(
     }
     let Some(loc) = loc.filter(|_| !at_main_menu(main_menu.as_deref())) else { return };
     if let Some(link) = coop.link.as_ref() {
-        link.set_quest(quest_view(data_state.as_deref(), &rt.game));
         if let Ok(c) = sim.world.calendar() {
             link.set_clock(net::ClockView { year: c.year, month: c.month, day: c.day, hour: c.hour, days_passed: c.days_passed });
         }
@@ -3150,8 +3081,6 @@ fn follow_npcs(
                 g.toggles.actors_ai_off = was;
                 g.coop_guest = false;
                 g.world_logic_off = false;
-                g.coop_forget_host_quests();
-                g.coop_host_story = Default::default();
                 g.coop_host_name = None;
                 g.set_remote_speech(Vec::new(), |_| false);
             }
@@ -3168,8 +3097,6 @@ fn follow_npcs(
             coop.presence = HostPresence::default();
             coop.unheard.clear();
             coop.host_lines = None;
-            coop.host_quest = None;
-            coop.quest_untold = None;
             for (e, v, _, _, marked, _, _) in &mut actors {
                 if marked {
                     commands.entity(e).remove::<Remote>();
@@ -3295,15 +3222,9 @@ fn follow_npcs(
         g.story_plugins = STORY_PLUGINS.get().cloned().unwrap_or_else(|| vec![0]);
         info!("replication: this guest runs no world logic (story plugins {:?}); the host's world is drawn", g.story_plugins);
     }
-    // Test aid `NVF_COOP_TEST_CONSOLE_STORY=1`: the console's lines count as the host's
-    // story (`fnv_game::coop_story`), to check what a guest's save keeps (queue item 81).
-    g.coop_story.console_counts = std::env::var_os("NVF_COOP_TEST_CONSOLE_STORY").is_some();
     let host_name = coop.peers.get(&0).map(|p| p.name.clone()).filter(|n| !n.is_empty());
     if g.coop_host_name != host_name {
         g.coop_host_name = host_name;
-    }
-    if g.coop_host_quest != coop.host_quest {
-        g.coop_set_host_quest(coop.host_quest.clone());
     }
     if let (Some(out), Some(link)) = (stats.relay.as_mut(), coop.link.as_ref()) {
         for h in out.drain(..) {
@@ -4231,7 +4152,7 @@ fn downed_body(
 /// save by anyone saving everyone, everyone down loading the last shared save): this
 /// game's role, whether every player is down (the host's view), what was heard and what
 /// to send.
-fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopProgress>, script: Option<Res<nvf_play::script::ScriptState>>, main_menu: Option<Res<nvf_play::main_menu::MainMenu>>) {
+fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopProgress>) {
     use nvf_play::coop_progress::Role;
     let coop = &mut *coop;
     let role = match coop.link.as_ref() {
@@ -4240,17 +4161,6 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
         Some(_) => Role::Guest,
     };
     p.role = role;
-    // Story co-op's switch for nvf-play (§19).
-    p.story_off = !story_coop(coop);
-    let me_down = !at_main_menu(main_menu.as_deref()) && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(FormId::PLAYER_REF));
-    p.alone_down = role == Role::Guest && me_down && coop.alone_down;
-    p.everyone_down = role == Role::Host && nvf_play::coop_progress::everyone_down(me_down, coop.peers.values().map(|q| (q.down, q.lost)));
-    let kind_in = |k: u8| match k {
-        net::Progress::QUICK => fnv_save::SaveKind::Quick,
-        net::Progress::AUTO => fnv_save::SaveKind::Auto,
-        net::Progress::SYSTEM => fnv_save::SaveKind::System,
-        _ => fnv_save::SaveKind::Manual,
-    };
     for (id, what) in coop.progress_in.drain(..) {
         // An online server's characters ([`characters`]).
         if matches!(what, net::Progress::CharacterPart { .. }) {
@@ -4266,7 +4176,9 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
             }
             continue;
         }
-        p.inbox.push((id, shared_of(what, &kind_in)));
+        if let Some(w) = shared_of(what) {
+            p.inbox.push((id, w));
+        }
     }
     // Joint progression (`nvf_play::coop_progress`): this player's id and, on the host,
     // each player's actor in this world.
@@ -4302,59 +4214,35 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
 }
 
 /// A heard [`net::Progress`] as `nvf_play::coop_progress` takes it.
-fn shared_of(what: net::Progress, kind_in: &dyn Fn(u8) -> fnv_save::SaveKind) -> nvf_play::coop_progress::Shared {
+fn shared_of(what: net::Progress) -> Option<nvf_play::coop_progress::Shared> {
     use nvf_play::coop_progress::Shared;
-    match what {
-        net::Progress::Reward { quest, xp, caps } => Shared::Reward { quest, xp, caps },
-        net::Progress::Save { stamp, kind } => Shared::Save { stamp, kind: kind_in(kind) },
-        net::Progress::Reload { stamp } => Shared::Reload { stamp },
-        net::Progress::Gift { batch, item, count, quest, stage } => Shared::Gift { batch, item, count, quest, stage },
-        net::Progress::QuestEnded { quest, failed } => Shared::QuestEnded { quest, failed },
-        net::Progress::JointChoice { character, on } => Shared::JointChoice { character, on },
-        net::Progress::Stage { quest, stage, line, line_end, prior, to } => Shared::Stage { quest, stage, line, line_end, prior, to },
-        net::Progress::StageResult { quest, stage, taken } => Shared::StageResult { quest, stage, taken },
+    Some(match what {
         net::Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy } => Shared::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy },
         net::Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled } => Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled },
-        net::Progress::For { to, what } => Shared::For { to, what: Box::new(shared_of(*what, kind_in)) },
         net::Progress::OnlineReward { to, quest, xp, caps, item, count } => Shared::OnlineReward { to, quest, xp, caps, item, count },
         net::Progress::TalkStart { npc } => Shared::TalkStart { npc },
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
-        net::Progress::CharacterPart { .. } => unreachable!("taken by coop::characters"),
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
+        net::Progress::CharacterPart { .. } => unreachable!("taken by coop::characters"),
         net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
-    }
+        // Story co-op's (removed, online-server.md §19): not taken.
+        _ => return None,
+    })
 }
 
 /// A [`Shared`] to send.
 fn net_of(what: nvf_play::coop_progress::Shared) -> net::Progress {
     use nvf_play::coop_progress::Shared;
     match what {
-        Shared::Reward { quest, xp, caps } => net::Progress::Reward { quest, xp, caps },
-        Shared::Gift { batch, item, count, quest, stage } => net::Progress::Gift { batch, item, count, quest, stage },
-        Shared::QuestEnded { quest, failed } => net::Progress::QuestEnded { quest, failed },
-        Shared::JointChoice { character, on } => net::Progress::JointChoice { character, on },
-        Shared::Stage { quest, stage, line, line_end, prior, to } => net::Progress::Stage { quest, stage, line, line_end, prior, to },
-        Shared::StageResult { quest, stage, taken } => net::Progress::StageResult { quest, stage, taken },
         Shared::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy } => net::Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy },
         Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled } => net::Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled },
-        Shared::Save { stamp, kind } => net::Progress::Save {
-            stamp,
-            kind: match kind {
-                fnv_save::SaveKind::Quick => net::Progress::QUICK,
-                fnv_save::SaveKind::Auto => net::Progress::AUTO,
-                fnv_save::SaveKind::System => net::Progress::SYSTEM,
-                fnv_save::SaveKind::Manual => net::Progress::MANUAL,
-            },
-        },
-        Shared::Reload { stamp } => net::Progress::Reload { stamp },
-        Shared::For { to, what } => net::Progress::For { to, what: Box::new(net_of(*what)) },
         Shared::OnlineReward { to, quest, xp, caps, item, count } => net::Progress::OnlineReward { to, quest, xp, caps, item, count },
         Shared::TalkStart { npc } => net::Progress::TalkStart { npc },
         Shared::TalkChoose { index } => net::Progress::TalkChoose { index },
         Shared::TalkLeave => net::Progress::TalkLeave,
-        Shared::PlayerChange { to, xp, karma, item, count } => net::Progress::PlayerChange { to, xp, karma, item, count },
         Shared::TalkView { .. } => unreachable!("sent in parts by `progress`"),
+        Shared::PlayerChange { to, xp, karma, item, count } => net::Progress::PlayerChange { to, xp, karma, item, count },
     }
 }
 
@@ -4368,52 +4256,6 @@ fn space_of_ref(world: &fnv_sim::World, r: FormId) -> u32 {
 /// Whether `reference` is one of the other players' puppets (never one of the world's).
 fn is_puppet(reference: u32) -> bool {
     reference & 0xFFFF_FF00 == PUPPET_REF
-}
-
-/// The host's active quest as its guests show it ([`QuestView`]).
-fn quest_view(st: Option<&nvf_play::pipboy::data::DataState>, g: &fnv_game::Game) -> QuestView {
-    let Some(q) = nvf_play::pipboy::data::active_quest(st, g) else { return QuestView::default() };
-    let Some(s) = g.quests.get(&q) else { return QuestView::default() };
-    let objectives = s.objectives.iter().filter(|(_, o)| o.displayed || o.completed).map(|(i, o)| (*i, o.completed)).collect();
-    QuestView { quest: q.0, completed: s.completed, failed: s.failed, objectives }
-}
-
-/// What a guest's game shows of a [`QuestView`] (`None`: the host has no quest).
-fn host_quest(q: &QuestView) -> Option<HostQuest> {
-    (q.quest != 0).then(|| HostQuest { quest: FormId(q.quest), objectives: q.objectives.iter().copied().collect(), completed: q.completed, failed: q.failed })
-}
-
-/// The quest messages a guest shows as the host's quest changes, as the host's own game
-/// showed them (`nvf_play::script_events`): a new quest is added with its open
-/// objectives; on the same quest, each objective shown or done, then its end.
-fn host_quest_notices(data: &fnv_game::data::GameData, old: Option<&HostQuest>, new: Option<&HostQuest>) -> Vec<QuestNotice> {
-    let Some(n) = new else { return Vec::new() };
-    let Some(def) = data.quests.get(&n.quest) else { return Vec::new() };
-    let name = def.name.clone().unwrap_or_default();
-    let same = old.filter(|o| o.quest == n.quest);
-    let mut out = Vec::new();
-    if same.is_none() && !n.completed && !n.failed {
-        out.push(QuestNotice::Added(name.clone()));
-    }
-    let mut objectives = Vec::new();
-    for (i, &done) in &n.objectives {
-        let before = same.and_then(|o| o.objectives.get(i).copied());
-        let tell = match before {
-            None => same.is_some() || !done,
-            Some(was) => done && !was,
-        };
-        let text = def.objectives.get(i).and_then(|o| o.text.as_deref()).map(str::trim).unwrap_or("");
-        if tell && !text.is_empty() {
-            objectives.push(Objective { quest: n.quest.0, text: text.to_string(), completed: done });
-        }
-    }
-    if !objectives.is_empty() {
-        out.push(QuestNotice::Objectives(objectives));
-    }
-    // A quest's COMPLETED and FAILED lines come with its own message, in the order the
-    // host's quests ended (`nvf_play::coop_progress`, item 205): the view shows the
-    // newest state only, so a quest completed and failed a second apart lost both.
-    out
 }
 
 /// Unlock what another player unlocked: a terminal is hacked, a door or container's lock

@@ -271,7 +271,6 @@ pub fn mirror_perk(g: &mut Game, perk: FormId) -> bool {
     if has(g, perk) {
         return false;
     }
-    g.coop_story.record_perk(perk, 0);
     crate::perks::gain_rank(g, perk);
     g.perk_event(perk, true, 0, 1);
     g.sync_perk_abilities_of(FormId::PLAYER_REF);
@@ -283,9 +282,6 @@ pub fn unmirror_perk(g: &mut Game, perk: FormId) {
     if g.player.perks.remove(&perk).is_some() {
         g.perk_event(perk, false, 0, 0);
         g.sync_perk_abilities_of(FormId::PLAYER_REF);
-    }
-    if g.coop_story.perks.get(&perk) == Some(&0) {
-        g.coop_story.perks.remove(&perk);
     }
 }
 

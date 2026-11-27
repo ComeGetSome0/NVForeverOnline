@@ -91,7 +91,7 @@ use travel::{Ask, FastTravelAsk, FastTravelGo, Popup};
 pub(crate) use view::MapView;
 use nvf_assets::GameData;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 // ---- the tabs ---------------------------------------------------------------------------
@@ -501,7 +501,6 @@ pub struct DataState {
     seen: HashMap<u32, u64>,
     seen_count: u64,
     /// A co-op guest's quest list as last logged (`track`).
-    guest_listed: Vec<u32>,
     /// The notes' filter is on: only the active quest's notes (`sShowActiveNotes`).
     notes_of_active: bool,
     /// The note whose page was last shown, so it is marked read once (GetNoteRead).
@@ -1599,28 +1598,10 @@ fn discovery_radius(radius: f32, reveal: f32) -> f32 {
 
 fn track(st: &mut DataState, game: &Game) {
     if let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()) {
-        // A co-op guest's list as it changes (the host's quests in, and out with why).
-        if rt.game.coop_guest {
-            let now: Vec<u32> = guest_quests(&rt.game).into_iter().map(|k| k.form).collect();
-            for q in st.guest_listed.iter().filter(|q| !now.contains(q)) {
-                let story = rt.game.coop_host_story.quests.get(&FormId(*q)).map(|s| format!("story: ended {} failed {} objectives {:?}", s.ended, s.failed, s.objectives)).unwrap_or_else(|| "not in the story".into());
-                info!("pipboy data: the host's quest {} left this guest's list ({story})", rt.game.data.name(FormId(*q)));
-            }
-            st.guest_listed = now;
-        }
-        // A co-op guest lists the host's quests (`guest_quests`), as they first come.
-        let mut new: Vec<u32> = if rt.game.coop_guest {
-            guest_quests(&rt.game).into_iter().map(|k| k.form).filter(|q| !st.seen.contains_key(q)).collect()
-        } else {
-            rt.game.quests.iter().filter(|(q, s)| listed(&rt.game, **q, s) && !st.seen.contains_key(&q.0)).map(|(q, _)| q.0).collect()
-        };
+        let mut new: Vec<u32> = rt.game.quests.iter().filter(|(q, s)| listed(&rt.game, **q, s) && !st.seen.contains_key(&q.0)).map(|(q, _)| q.0).collect();
         if !new.is_empty() {
             st.seen_count += 1;
             new.sort_unstable();
-            if rt.game.coop_guest {
-                let names: Vec<String> = new.iter().map(|q| rt.game.data.name(FormId(*q))).collect();
-                info!("pipboy data: the host's quests listed here now: {}", names.join(", "));
-            }
             for q in new {
                 st.seen.insert(q, st.seen_count);
             }
@@ -1696,45 +1677,7 @@ pub fn quest_seen(st: &DataState, quest: u32) -> u64 {
     st.seen.get(&quest).copied().unwrap_or(0)
 }
 
-/// A co-op guest's quest list, the host's (item 205; the laptop's duo b3: the guest
-/// listed only the host's active quest): each quest of the host's story with a name and an
-/// objective shown or done, as [`listed`] has the host's own (`Game::coop_host_story`,
-/// which reaches a guest that joins later within a round of its pages); the host's active
-/// quest; the quests that ended while this guest played (`Game::coop_host_ended`, at
-/// once, before the story's next page). Done when completed or failed. In the host's
-/// order: [`model::sort_quests`] by when the host's list first showed each
-/// (`HostQuestState::seen`; the laptop's late join listed them by when the guest did).
-fn guest_quests(g: &fnv_game::game::Game) -> Vec<QuestKey> {
-    let named = |q: FormId| g.data.quests.get(&q).and_then(|d| d.name.as_deref()).is_some_and(|n| !n.trim().is_empty());
-    host_quest_log(&g.coop_host_story, g.coop_host_quest.as_ref(), &g.coop_host_ended, named, g.tweaks.hide_completed_quests)
-}
 
-/// The host's quest log as a guest's list has it ([`guest_quests`]; split screen's player 2
-/// reads it too, plan split-screen.md §8 "Quests"): every named quest of the host's story
-/// with an objective shown or done, the host's active quest (`host`), and the quests that
-/// ended while this guest played (`ended`); done when completed or failed. In the host's
-/// order. `hide_completed`: this player's own tweak leaves the done ones out, as
-/// [`player_quests`] does with a player's own quests [design: docs/design/tweaks.md].
-fn host_quest_log(story: &fnv_game::coop::HostStory, host: Option<&fnv_game::coop::HostQuest>, ended: &[(FormId, bool)], named: impl Fn(FormId) -> bool, hide_completed: bool) -> Vec<QuestKey> {
-    // The host's order (`HostQuestState::seen`); a quest the story has not ordered yet (one
-    // that ended a moment ago) is newest, as the host's own newest quest is.
-    let seen = |q: u32| story.quests.get(&FormId(q)).map(|s| s.seen).filter(|s| *s > 0).unwrap_or(u64::MAX);
-    let mut done: BTreeMap<u32, bool> = BTreeMap::new();
-    for (q, s) in &story.quests {
-        if named(*q) && !s.objectives.is_empty() {
-            done.insert(q.0, s.ended);
-        }
-    }
-    if let Some(h) = host.filter(|h| named(h.quest)) {
-        *done.entry(h.quest.0).or_default() |= h.completed || h.failed;
-    }
-    for (q, _) in ended.iter().filter(|(q, _)| named(*q)) {
-        done.insert(q.0, true);
-    }
-    let mut out: Vec<QuestKey> = done.into_iter().filter(|(_, done)| !(hide_completed && *done)).map(|(form, done)| QuestKey { seen: seen(form), form, done }).collect();
-    model::sort_quests(&mut out);
-    out
-}
 
 /// Whether a quest is in the player's list: it has a name and an objective shown or done
 /// (docs/spec-notes/quest-messages.md §5).
@@ -1793,14 +1736,7 @@ fn lists(st: &mut DataState, game: &Game) -> Lists {
     let mut out = Lists::default();
     let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()) else { return out };
     let g = &rt.game;
-    if g.coop_guest {
-        // A co-op guest's list is the host's (item 205): its quests as the host's story
-        // carries them, its active quest and the quests that ended while it played.
-        out.quests = guest_quests(g);
-        st.active_quest = g.coop_host_quest.as_ref().map(|h| h.quest.0);
-    } else {
-        out.quests = player_quests(Some(st), g);
-    }
+    out.quests = player_quests(Some(st), g);
     // A script's ForceActiveQuest makes its quest the active one [documented: GECK wiki
     // ForceActiveQuest]; the player's pick afterwards wins again.
     if !g.coop_guest && g.ui.active_quest_count != st.forced_seen {
@@ -2950,16 +2886,9 @@ fn objectives(game: &Game, q: u32) -> Vec<Row> {
     let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()) else { return Vec::new() };
     let g = &rt.game;
     let Some(def) = g.data.quests.get(&FormId(q)) else { return Vec::new() };
-    let shown: Vec<(i32, bool)> = match (&g.coop_host_quest, g.quests.get(&FormId(q))) {
-        (Some(h), _) if g.coop_guest && h.quest.0 == q => h.objectives.iter().map(|(i, done)| (*i, *done)).collect(),
-        // Another quest of the host's: its objectives as the host's story carries them,
-        // else as the host's quest view last showed them (item 205).
-        _ if g.coop_guest => match g.coop_host_story.quests.get(&FormId(q)).filter(|s| !s.objectives.is_empty()) {
-            Some(s) => s.objectives.iter().map(|(i, done)| (*i, *done)).collect(),
-            None => g.coop_host_objectives.get(&FormId(q)).map(|o| o.iter().map(|(i, done)| (*i, *done)).collect()).unwrap_or_default(),
-        },
-        (_, Some(state)) => state.objectives.iter().filter(|(_, o)| o.displayed || o.completed).map(|(i, o)| (*i, o.completed)).collect(),
-        (_, None) => Vec::new(),
+    let shown: Vec<(i32, bool)> = match g.quests.get(&FormId(q)) {
+        Some(state) => state.objectives.iter().filter(|(_, o)| o.displayed || o.completed).map(|(i, o)| (*i, o.completed)).collect(),
+        None => Vec::new(),
     };
     let mut lines: Vec<ObjectiveLine> = shown
         .into_iter()
@@ -2971,22 +2900,9 @@ fn objectives(game: &Game, q: u32) -> Vec<Row> {
         })
         .collect();
     model::sort_objectives(&mut lines);
-    let mut rows: Vec<Row> = lines.into_iter().map(|o| Row { text: o.text, mark: if o.done { Mark::Filled } else { Mark::Empty }, done: o.done }).collect();
-    if let Some(line) = claimed_line(g, FormId(q)) {
-        rows.push(Row { text: line, mark: Mark::None, done: false });
-    }
-    rows
+    lines.into_iter().map(|o| Row { text: o.text, mark: if o.done { Mark::Filled } else { Mark::Empty }, done: o.done }).collect()
 }
 
-/// A co-op guest's quest whose stages it claimed this session (joint progression,
-/// `fnv_game::coop_joint`, plan §3.5): a last line under its objectives saying they also
-/// count in this character's own save [design: our own words].
-fn claimed_line(g: &fnv_game::game::Game, q: FormId) -> Option<String> {
-    let n = g.player.claims.stages.get(&q).map_or(0, |s| s.len());
-    (g.coop_guest && n > 0).then(|| CLAIMED_LINE.to_string())
-}
-
-const CLAIMED_LINE: &str = "Shared quest progress: also counts in your own save";
 
 /// The heading's place name, kept per cell.
 fn place(st: &mut DataState, game: &Game) -> String {
@@ -3968,8 +3884,7 @@ pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<
         return;
     }
     st.target_poll = TARGET_POLL;
-    // A co-op guest marks the host's quest (`Game::coop_host_quest`).
-    let quest = if rt.game.coop_guest { rt.game.coop_host_quest.as_ref().map(|h| h.quest) } else { st.active_quest.map(FormId).or(rt.game.ui.active_quest) };
+    let quest = st.active_quest.map(FormId).or(rt.game.ui.active_quest);
     // The conditions read the world played (`crate::script::with_world`).
     // The scripts' active quest is this one too (GetCurrentQuestObjectiveTeleportLinks
     // for JAM's JVO, GetActiveQuest …).
@@ -6865,33 +6780,6 @@ mod tests {
         assert_eq!(marker_from_save(&serde_json::to_value(m).unwrap(), Some(&gone)), Some(m));
     }
 
-    /// The host's quest log on a guest (split screen's player 2 too, plan split-screen.md
-    /// §8 "Quests"): every named quest of the host's story with an objective shown or done,
-    /// running and done alike, in the host's order (running first, newest first); the
-    /// host's active quest even before the story carries it; a quest that ended a moment
-    /// ago done at once; unnamed quests and quests with no objective shown left out; the
-    /// player's own hide-completed tweak drops the done ones.
-    #[test]
-    fn a_guests_list_is_the_hosts_whole_quest_log() {
-        use fnv_game::coop::{HostQuest, HostQuestState, HostStory};
-        let state = |seen: u64, ended: bool, objectives: &[(i32, bool)]| HostQuestState { stage: 10, running: !ended, ended, done: vec![10], failed: false, objectives: objectives.iter().copied().collect(), seen };
-        let mut story = HostStory::default();
-        story.quests.insert(FormId(0x100), state(1, true, &[(10, true)])); // done, oldest
-        story.quests.insert(FormId(0x200), state(2, false, &[(10, true), (20, false)])); // running
-        story.quests.insert(FormId(0x300), state(3, false, &[(10, false)])); // running, newest
-        story.quests.insert(FormId(0x400), state(4, false, &[])); // started, nothing shown yet
-        story.quests.insert(FormId(0x500), state(5, false, &[(10, false)])); // no name (a quest the list never shows)
-        story.quests.insert(FormId(0x600), state(6, false, &[(10, false)])); // ends a moment ago
-        let named = |q: FormId| q.0 != 0x500;
-        // The host's active quest, which the story has not carried yet.
-        let host = HostQuest { quest: FormId(0x700), objectives: [(10, false)].into(), completed: false, failed: false };
-        let ended = [(FormId(0x600), false)];
-        let rows = |hide| host_quest_log(&story, Some(&host), &ended, named, hide).iter().map(|k| (k.form, k.done)).collect::<Vec<_>>();
-        assert_eq!(rows(false), [(0x700, false), (0x300, false), (0x200, false), (0x600, true), (0x100, true)]);
-        assert_eq!(rows(true), [(0x700, false), (0x300, false), (0x200, false)]);
-        // Nothing heard yet: an empty list, not the guest's own quests.
-        assert!(host_quest_log(&HostStory::default(), None, &[], |_| true, false).is_empty());
-    }
 
     /// The host's log is read only on a guest: the make-active hint is dim there, as on a
     /// quest done, and bright on the host's own running quest.

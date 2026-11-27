@@ -887,10 +887,23 @@ once it stands apart.
    `nvf_play::coop_story` (494 lines; `coop_progress` 916, was 1387). Still mixed:
    `take_inbox` and `rewards` handle story and core messages in one match, story's
    behind `story_off`; they part with step 3.
-3. **An optional part of the build**: a Cargo feature, `story-coop`, on by default; a
-   server built without it has none of story co-op's code.
-4. **Dropped**, when the owner rules it (story co-op as a mode given up, 2026-11-26): the
-   feature and its modules removed; the network core and the server stay.
+3. **An optional part of the build**: skipped. About 120 places named story co-op's
+   modules and `Game` fields, so a Cargo feature meant gating all of them and keeping
+   two builds; with the mode given up, the owner chose to remove it instead (2026-11-28).
+4. **Removed** (2026-11-28). `fnv-game`: `coop_joint`, `coop_prereqs`, `coop_uniques`,
+   `coop_rewards` and `coop_story` gone, with their `Game` and save fields (the claims,
+   the host's quest and story view, the story holds, story gear, the add-ons'
+   checkpoints, the reward ledger) and the switch of step 1; the reward a server's
+   player takes is `online_fns::take_reward`. `nvf-play`: `coop_progress` keeps the
+   mailbox, kill and hit credit and the server's messages (287 lines, was about 920);
+   `coop_story` gone; a guest's Pip-Boy lists its own quests. `nvforever`: `coop/story.rs`
+   and `coop/scene.rs` gone (`beside_slot` moved to `coop/rejoin.rs`), and the host's
+   active quest, story and scenes heard are left. `fnvtool coop` keeps `online-quests`.
+   The tests of story co-op went with it (four files of `fnv-game`, and the story tests of
+   the others). Kept: the network core, the replication a server is built on, a guest's
+   own quests (`guest_own_quests`), the guests' service lines and doctor, kill credit,
+   co-op perks, split screen. The protocol still carries story co-op's message kinds,
+   which nothing sends or takes; they go in a step of their own.
 
 ## 20. A server with no player of its own
 

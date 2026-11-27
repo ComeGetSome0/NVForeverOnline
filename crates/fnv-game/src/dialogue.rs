@@ -697,13 +697,7 @@ impl<'a> Game<'a> {
     /// A conversation started from a GameMode block holds the rest of that frame's
     /// GameMode scripts, as any menu does. [`Game::menu`] stays as it is: the
     /// conversation is the menu ([`Game::in_menu`], dialogue.md §6).
-    ///
-    /// A co-op host's talk with a story NPC waits for the other players to come near it
-    /// ([`Game::story_gate`]).
     pub fn start_dialogue(&mut self, actor: FormId, topic: Option<FormId>) -> Result<FormId, String> {
-        if self.story_gate(actor) {
-            return Err(format!("{} waits until every player is near", self.data.name(actor)));
-        }
         self.open_dialogue(actor, topic, false)
     }
 
@@ -860,7 +854,7 @@ impl<'a> Game<'a> {
         self.ask_response_idles(actor, Some(FormId::PLAYER_REF), info, r);
     }
 
-    fn run_line_result(&mut self, actor: FormId, def: &InfoDef, info: FormId, end: bool) {
+    fn run_line_result(&mut self, actor: FormId, def: &InfoDef, _info: FormId, end: bool) {
         let data = self.data;
         if let Some(u) = if end { def.end } else { def.begin } {
             // An end script runs as the line goes: what it reads is up by then. A begin script
@@ -879,11 +873,7 @@ impl<'a> Game<'a> {
                 self.talk_held_quests.extend(named);
             }
             self.emit(EventKind::ResultScript { unit: data.unit(u).key(), on: Some(actor) });
-            // The stages it sets name this line, for joint progression's replay
-            // (`crate::coop_joint::Line`).
-            let outer = self.coop_line.replace((info, end));
             self.run_info_result(actor, u, def.quest);
-            self.coop_line = outer;
         }
     }
 

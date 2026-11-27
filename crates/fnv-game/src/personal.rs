@@ -123,10 +123,7 @@ impl Game<'_> {
         for q in quests {
             let copy = mine.remove(&q).unwrap_or_default();
             let key = InstKey::Quest { quest: q };
-            let shared_state = match self.quests.remove(&q) {
-                Some(s) => s,
-                None => QuestState::default(),
-            };
+            let shared_state = self.quests.remove(&q).unwrap_or_default();
             let shared_script = self.instances.remove(&key);
             self.quests.insert(q, copy.state);
             if let Some(i) = copy.script {

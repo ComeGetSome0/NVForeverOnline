@@ -561,12 +561,6 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             info!("replication: the rules go to the guests: friendly fire {}", if coop.friendly_fire { "on" } else { "off" });
             effects.push(Effect::Rules { friendly_fire: coop.friendly_fire });
         }
-        // The host's player at a checkpoint (a casino's weapon check, item 149): every
-        // guest hands over, or gets back, its own.
-        for (container, code, except, back) in std::mem::take(&mut g.coop_checkpoints) {
-            info!("replication: a checkpoint {} the host's player's items (type {code}, container {container}, except {}): the guests do the same", if back { "gave back" } else { "took" }, except.map_or("none".to_string(), |e| e.to_string()));
-            effects.push(Effect::Checkpoint { container: container.0, code, except: except.map_or(0, |e| e.0), back });
-        }
         // The body parts gone on the host (item 176).
         effects.append(&mut r.dismembered);
         // The grass patches the host's fires lit.
@@ -944,16 +938,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 // inventory is there (`nvf_play::script::with_world`); on
                                 // the game alone it found nothing to hand over (laptop
                                 // 1110b Fort run: 'hands over its own 0', rifle kept).
-                                Effect::Checkpoint { container, code, except, back } => {
-                                    let c = FormId(container);
-                                    if back {
-                                        let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out(c));
-                                        info!("replication: the host's checkpoint gave its items back: this player gets back its own {n} from {c}");
-                                    } else {
-                                        let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_in(c, code, (except != 0).then_some(FormId(except))));
-                                        info!("replication: the host's checkpoint took its items (type {code}): this player hands over its own {n} to {c}");
-                                    }
-                                }
+                                // The host's checkpoints: story co-op's, removed (§19).
+                                Effect::Checkpoint { .. } => {}
                                 Effect::Dismember { .. } => r.dismembered.push(e),
                                 Effect::GrassFire { .. } => r.grass_lit.push(e),
                                 // Guest to host only.
@@ -1584,11 +1570,14 @@ fn comp_name(c: u8) -> &'static str {
 /// A guest, where it is: its id, place, feet and yaw.
 type GuestAt = (u8, Place, [f32; 3], f32);
 
-/// The guests within [`fnv_game::coop::STORY_NEAR`] units of where the host stood (same
-/// place), and the others. No place known for the host: every guest is near (as before).
+/// How near the host (units) a guest is near it [design: story co-op's old distance].
+const NEAR_HOST: f32 = 2000.0;
+
+/// The guests within [`NEAR_HOST`] units of where the host stood (same place), and the
+/// others. No place known for the host: every guest is near (as before).
 fn near_guests(host: Option<(Place, [f32; 3])>, guests: &[(u8, Place, [f32; 3], f32)]) -> (Vec<u8>, Vec<u8>) {
     let near = |place: Place, feet: [f32; 3]| {
-        host.is_none_or(|(hp, hf)| hp == place && (0..3).map(|i| (feet[i] - hf[i]).powi(2)).sum::<f32>() <= fnv_game::coop::STORY_NEAR * fnv_game::coop::STORY_NEAR)
+        host.is_none_or(|(hp, hf)| hp == place && (0..3).map(|i| (feet[i] - hf[i]).powi(2)).sum::<f32>() <= NEAR_HOST * NEAR_HOST)
     };
     let (n, f): (Vec<&GuestAt>, Vec<_>) = guests.iter().partition(|g| near(g.1, g.2));
     (n.iter().map(|g| g.0).collect(), f.iter().map(|g| g.0).collect())

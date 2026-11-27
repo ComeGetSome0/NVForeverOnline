@@ -124,9 +124,6 @@ fn a_guest_buys_a_doctors_heal_and_rad_removal_for_itself() {
     let rads = console(&mut g, "GetAV", &["RadiationRads"]);
     assert!(hurt < full && rads >= 300.0, "the guest is hurt ({hurt}/{full}) and irradiated ({rads})");
     let caps0 = caps(&mut g);
-    // What the setup gave counts as nothing either way (the new game's own scripts and the
-    // test's AddItem run as a guest's would).
-    g.coop_story = Default::default();
 
     // Rad removal: the stage acts on the guest at once.
     say(&mut g, doctor, RADS_LINE);
@@ -148,8 +145,6 @@ fn a_guest_buys_a_doctors_heal_and_rad_removal_for_itself() {
     eprintln!("healed after {healed_at} frames");
     assert!(healed_at > 60 * 5, "after the doctor's procedure, not at once: frame {healed_at}");
 
-    // Paid and cured for good: nothing of it is the host's story.
-    assert!(g.coop_story.is_empty(), "the guest's purchase is its own: {:?}", g.coop_story);
     // The doctor's script runs out.
     for _ in 0..60 * 15 {
         g.tick();

@@ -268,8 +268,6 @@ pub fn premade_snapshot(base: &GameSnapshot, p: &Premade, r: &Resolved, opening:
     let old = s.extra.remove(&me).unwrap_or_default();
     s.extra.insert(me, RefExtra { factions: old.factions, race: old.race, female: old.female, ..Default::default() });
     s.effects.retain(|e| e.target != me);
-    s.coop_checked.clear();
-    s.coop_checkpoint_gear.clear();
     s.coop.clear();
     let pl = &s.player;
     Character {

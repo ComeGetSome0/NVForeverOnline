@@ -14,9 +14,6 @@ use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-// Story co-op (docs/design/online-server.md §19): the host's story, the story holds and
-// story gear, the add-ons' checkpoints, moved to `crate::coop_story`; named here too.
-pub use crate::coop_story::{strip_containers_of, CheckpointGear, HostQuest, HostQuestState, HostStory, StoryWait, HOST_STAGES_DONE, NPC_WAIT_SHOWN, STORY_NEAR};
 
 
 /// Players in a co-op game, the game's own player included.
@@ -225,8 +222,6 @@ pub struct Character {
     /// they travel with the character into its own save.
     #[serde(skip_serializing_if = "crate::game::is_zero_u64", default)]
     pub character_id: u64,
-    #[serde(skip_serializing_if = "crate::coop_joint::ClaimLedger::is_empty", default)]
-    pub claims: crate::coop_joint::ClaimLedger,
 }
 
 impl Character {
@@ -250,7 +245,6 @@ impl Character {
             power_armor: p.power_armor,
             caravan: p.caravan.clone(),
             character_id: p.character_id,
-            claims: p.claims.clone(),
         }
     }
 }
@@ -277,7 +271,6 @@ impl Character {
         p.power_armor = self.power_armor;
         p.caravan = self.caravan.clone();
         p.character_id = self.character_id;
-        p.claims = self.claims.clone();
     }
 }
 
@@ -309,10 +302,6 @@ impl crate::game::GameSnapshot {
             }
         }
         Character::of(&now.player).put_on(&mut self.player);
-        // The checkpoints' records go with the inventory they were taken from (item 211):
-        // a guest saved inside the Sierra Madre has its items back at the way out.
-        self.coop_checked = now.coop_checked.clone();
-        self.coop_checkpoint_gear = now.coop_checkpoint_gear.clone();
         // The player's effects as they are now, numbered after this game's own.
         self.effects.retain(|e| e.target != p);
         let mut next = self.next_effect.max(now.next_effect);
@@ -513,6 +502,20 @@ impl Game<'_> {
         out
     }
 
+    /// A replication guest's own script started (`started`) or stopped quest `q`: a story
+    /// quest it started runs its script here until it stops ([`Game::guest_own_quests`]).
+    /// True when the set changed; nothing off a replication guest.
+    pub fn guest_own_quest(&mut self, q: FormId, started: bool) -> bool {
+        if !self.world_logic_off {
+            return false;
+        }
+        if started {
+            self.guest_own_quests.insert(q)
+        } else {
+            self.guest_own_quests.remove(&q)
+        }
+    }
+
     /// Whether `r` is another player's actor in a co-op game being played
     /// ([`Game::coop_actors`]).
     pub fn is_coop_actor(&self, r: FormId) -> bool {
@@ -581,34 +584,6 @@ impl Game<'_> {
     }
 }
 
-/// A co-op guest at the host's checkpoint (playtest 119 item 149; `Game::coop_checked`):
-/// a Strip casino's weapon check took the host's player's weapons into a container, all
-/// but those in an exception list (the guard's dialogue result, `RemoveAllTypedItems`
-/// with type 40), and the door that lets the player out gives them back (the container's
-/// `RemoveAllItems player`) [observed: FalloutNV.esm INFO 0x0012793B / 0x0012793F and
-/// the Gomorrah door script SCPT 0x00127959, fnvtool decompile]. The Fort's gate takes
-/// them by several such calls (types 40 and 47, each with its own list) and gives them
-/// back by the container's `RemoveAllTypedItems player` [observed: SCPT 0x00164763]
-/// (item 177). A guest's own game runs
-/// neither, so it hands over and takes back its own as the host's player does.
-
-/// An add-on whose story takes the player's whole inventory into a container (Dead
-/// Money's Sierra Madre) owns the gear its story hands out there: its quests' hand-outs
-/// and the story gear of its own forms (the collar, the jumpsuit, the holorifle and its
-/// cells, QUST 0x01000FBF stage 5) [design, item 211]. In the original that gear is the
-/// player's from the bunker on, where the player's own items are taken (SCPT
-/// 0x0100C59E), to the way out, where NVDLC01MQ03 stage 100 takes the collar and the
-/// container gives the player's items back (SCPT 0x01013FB4) [observed: `fnvtool script
-/// decompile`]; nothing else on the way out takes the jumpsuit, the holorifle, the cells
-/// or the Sierra Madre chips (0x01011236; only dialogue lines that exchange chips take
-/// them) [observed: the same]. So a co-op guest gets that gear only while that
-/// checkpoint holds its own items (`Game::coop_check_in`, item 182), loses what the
-/// host's story takes off inside (the collar), and keeps the rest as its own when the
-/// checkpoint gives its items back, as the host does (owner, 2026-11-14, via parity: the
-/// original wins). A guest that joins later, or a host that set the stage outside (a
-/// console `SetStage NVDLC01MQ01 5` in Goodsprings), hands it to no guest.
-/// The base game's own such container (0x000E3669) makes no gear of its quests.
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -617,18 +592,5 @@ mod tests {
         v.sort_unstable();
         v.dedup();
         assert_eq!(v.len(), super::COOP_ENCOUNTERS.len());
-    }
-
-    #[test]
-    fn the_hosts_stages_done_are_read_from_what_came() {
-        use super::{HostQuestState, HOST_STAGES_DONE};
-        let few = HostQuestState { stage: 20, running: true, ended: false, done: vec![10, 20], ..Default::default() };
-        assert!(few.stage_done(10) && few.stage_done(20));
-        assert!(!few.stage_done(5) && !few.stage_done(30));
-        // A quest of more stages than came: the ones below the lowest carried were done.
-        let many = HostQuestState { stage: 400, running: true, ended: false, done: (0..HOST_STAGES_DONE as i32).map(|i| 100 + 10 * i).collect(), ..Default::default() };
-        assert!(many.stage_done(50));
-        assert!(many.stage_done(110));
-        assert!(!many.stage_done(105));
     }
 }

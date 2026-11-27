@@ -220,6 +220,22 @@ impl Game<'_> {
         Ok(gained)
     }
 
+    /// This game's player takes `xp` (as RewardXP gives it: its perks change it) and
+    /// `caps` (as AddItem adds them, the note shown). The XP gained. (Was co-op's
+    /// `take_coop_reward`, which story co-op's removal took with it.)
+    pub fn take_reward(&mut self, xp: f64, caps: i32) -> Result<f64, String> {
+        /// Bottle caps [observed: FalloutNV.esm MISC Caps001 0x0000000F].
+        const CAPS: FormId = FormId(0x0000_000F);
+        let gained = if xp > 0.0 { crate::experience::award(self, crate::experience::Source::Script, xp.trunc()) } else { 0.0 };
+        if caps > 0 {
+            let added = self.world.add_item(FormId::PLAYER_REF, CAPS, caps).map_err(|e| e.to_string())?;
+            for (item, count) in added {
+                self.emit(crate::trace::EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, silent: false });
+            }
+        }
+        Ok(gained)
+    }
+
     /// The rewards queued for other players since the last call, for the engine to send.
     pub fn take_online_rewards(&mut self) -> Vec<OnlineReward> {
         std::mem::take(&mut self.online_rewards)
@@ -228,7 +244,7 @@ impl Game<'_> {
     /// This game's player takes reward `r`: the XP as RewardXP gives it, the caps and the
     /// item as AddItem adds them. Returns the XP gained.
     pub fn take_online_reward(&mut self, r: &OnlineReward) -> Result<f64, String> {
-        let gained = self.take_coop_reward(r.xp, r.caps)?;
+        let gained = self.take_reward(r.xp, r.caps)?;
         if let Some((item, count)) = r.item.filter(|(_, n)| *n > 0) {
             let added = self.world.add_item(FormId::PLAYER_REF, item, count).map_err(|e| e.to_string())?;
             for (item, count) in added {

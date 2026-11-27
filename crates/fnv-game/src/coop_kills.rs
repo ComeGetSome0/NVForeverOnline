@@ -188,9 +188,6 @@ impl Game<'_> {
             // there) still counts by the challenges that ask for no form [hypothesis].
             self.challenge_kill(c.target);
         }
-        if c.killer {
-            self.coop_note_reputation(&c.infamy);
-        }
         gained
     }
 

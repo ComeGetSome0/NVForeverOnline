@@ -35,11 +35,6 @@ fn hide_flag(a: &Args, i: usize) -> bool {
 pub const ADDED_CONDITION: f32 = 0.999;
 
 pub fn add_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    // Muted while co-op replays claimed stages: given live already, or a scene for a
-    // player who wasn't there (`crate::coop_joint`) [design].
-    if g.coop_replaying && ctx.subject() == Ok(FormId::PLAYER_REF) {
-        return none();
-    }
     story_items(g, ctx, |g| add_item_now(g, ctx, a))
 }
 
@@ -139,23 +134,7 @@ pub fn get_item_count(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String
 /// Ringo's Caravan Deck relies on it: its OnAdd moves the spare deck's 54 cards to the
 /// player with RemoveAllItems and each card's OnAdd runs AddCardToPlayer, caravan.md §2].
 pub fn remove_all_items(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    let to_player = a.opt_form(0) == Some(FormId::PLAYER_REF);
-    no_hand_out(g, to_player, |g| story_items(g, ctx, |g| remove_all_items_now(g, ctx, a)))
-}
-
-/// Co-op: a container that gives the player everything it holds (a checkpoint giving the
-/// player's own items back: Dead Money's SCPT 0x01013FB4, a casino's door) hands the
-/// guests nothing (`crate::coop_rewards`): what it gives was the player's (item 211;
-/// the way out of the Sierra Madre handed the host's own items out as NVDLC01MQ03's)
-/// [design].
-fn no_hand_out(g: &mut Game, to_player: bool, f: impl FnOnce(&mut Game) -> Result<Value, String>) -> Result<Value, String> {
-    let on = g.coop_rewards.on;
-    if to_player {
-        g.coop_rewards.on = false;
-    }
-    let r = f(g);
-    g.coop_rewards.on = on;
-    r
+    story_items(g, ctx, |g| remove_all_items_now(g, ctx, a))
 }
 
 fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -165,17 +144,6 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     let mut added = Vec::new();
     let stacks = match a.opt_form(0) {
         Some(to) => {
-            if to == FormId::PLAYER_REF && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
-                g.coop_checkpoints.push((from, -1, None, true));
-            }
-            // Co-op: the player's whole gear put away (Dead Money's bunker trap, SCPT
-            // 0x0100C59E `player.RemoveAllItems` into 0x0100EFCC; item 182): every guest
-            // hands over its own the same, and gets it back when the container gives the
-            // host's back (above) [design: the script names the player only; each player].
-            if from == FormId::PLAYER_REF && to != FormId::PLAYER_REF && !g.coop_guest && g.coop_effects.is_some() {
-                g.coop_checkpoints.push((to, -1, None, false));
-                g.coop_checkpoint_holds.insert(to);
-            }
             let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
             for &(item, count) in &moved {
                 g.emit(EventKind::ItemAdded { to, item, count, silent });
@@ -384,8 +352,7 @@ pub fn form_type_code(sig: &[u8; 4]) -> Option<i32> {
 /// items. With a target they move there keeping their condition (and their owner with
 /// the retain flag, otherwise the owner is cleared); without one they are destroyed.
 pub fn remove_all_typed_items(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    let to_player = a.opt_form(0) == Some(FormId::PLAYER_REF);
-    no_hand_out(g, to_player, |g| story_items(g, ctx, |g| remove_all_typed_items_now(g, ctx, a)))
+    story_items(g, ctx, |g| remove_all_typed_items_now(g, ctx, a))
 }
 
 fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -393,20 +360,6 @@ fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
     let to = a.opt_form(0);
     let code = a.num(3).map(|c| c as i32).unwrap_or(-1);
     let except_list = a.opt_form(4);
-    if code != 0 {
-        // Co-op: the player's things put away by type (a checkpoint's container) are put
-        // away for the guests too.
-        if let Some(to) = to.filter(|_| from == FormId::PLAYER_REF && !g.coop_guest) {
-            g.coop_checkpoints.push((to, code, except_list, false));
-            g.coop_checkpoint_holds.insert(to);
-        }
-        // The checkpoint giving the player's things back by type, as the Fort's gate does
-        // (`<container>.RemoveAllTypedItems player 1 1`, SCPT 0x00164763; item 177): the
-        // guests get theirs back too.
-        if to == Some(FormId::PLAYER_REF) && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
-            g.coop_checkpoints.push((from, -1, None, true));
-        }
-    }
     let except = except_list.map(|l| super::refs::list_members(g, l)).unwrap_or_default();
     let how = RemoveAll { to, retain: a.num_or(1, 0.0) != 0.0, silent: hide_flag(a, 2), code, except, quest_items: false, unplayable: false };
     remove_all(g, from, &how)?;
@@ -606,22 +559,9 @@ pub fn add_item_to_leveled_list(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Va
     none()
 }
 
-/// Run an item call, recording what it changed of the player's items as the host's story
-/// when it counts (`crate::coop_story`).
-fn story_items(g: &mut Game, ctx: &Ctx, f: impl FnOnce(&mut Game) -> Result<Value, String>) -> Result<Value, String> {
-    // Any call may change the player's items (`container.RemoveAllItems player` gives
-    // to it), so every one is watched while the story counts.
-    if !g.story_counts(ctx) {
-        return f(g);
-    }
-    let before = crate::coop_story::player_groups(g);
-    let r = f(g);
-    let after = crate::coop_story::player_groups(g);
-    if before != after {
-        g.coop_story.record_items(&before, &after);
-        tracing::info!("co-op story: {} changed the player's items: {} kinds now recorded", ctx.unit, g.coop_story.items.len());
-    }
-    r
+/// Run an item call (story co-op's record of what it changed was removed, 2026-11-28).
+fn story_items(g: &mut Game, _ctx: &Ctx, f: impl FnOnce(&mut Game) -> Result<Value, String>) -> Result<Value, String> {
+    f(g)
 }
 
 /// An extender function's move of `n` units of `item` (`n <= 0`: the whole stack) out of
