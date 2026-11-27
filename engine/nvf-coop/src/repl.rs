@@ -22,6 +22,8 @@ pub mod kind {
     pub const CARRY: u8 = 4;
     /// Both ways: a player's dropped items (queue item 135, [`Loose`]).
     pub const LOOSE: u8 = 5;
+    /// Both ways: an online server's shared containers ([`Stash`]).
+    pub const STASH: u8 = 6;
 }
 
 /// The components of a reference (§6.1).
@@ -464,6 +466,113 @@ pub fn unpack_loose(item: &[u8]) -> Option<Loose> {
     })
 }
 
+/// An online server's shared containers (docs/design/online-server.md §18.1, D10): every
+/// container and body is one, in the server's world; whoever takes an item first has it.
+/// A client's menu moves items in its own game at once and tells the server, which
+/// answers with the container as it now is, or gives a move back.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stash {
+    /// Client to server: the player opened `container`'s menu: its contents now, and
+    /// again each time they change while it is open.
+    Open { container: u32 },
+    /// Client to server: the menu closed.
+    Close { container: u32 },
+    /// Client to server: the player took `count` of `item` (its own game moved it).
+    Take { container: u32, item: u32, count: i32 },
+    /// Client to server: the player put `count` of `item` in.
+    Put { container: u32, item: u32, count: i32 },
+    /// Server to client: page `page` of `pages` of `container`'s contents as of `serial`
+    /// (form, count), at most [`STASH_PAGE`] a page.
+    View { container: u32, serial: u32, page: u16, pages: u16, items: Vec<(u32, i32)> },
+    /// Server to client: a move it did not take (the item was gone, or the player out of
+    /// reach): `count` of `item` goes back, out of the player's inventory (`put` false:
+    /// a take) or into it (`put` true).
+    Refused { container: u32, item: u32, count: i32, put: bool },
+}
+
+/// Stacks one [`Stash::View`] page carries at most (8 bytes each).
+pub const STASH_PAGE: usize = 96;
+
+pub fn pack_stash(m: &Stash) -> Vec<u8> {
+    let mut b = vec![kind::STASH];
+    let mut u = |v: u32| b.extend_from_slice(&v.to_le_bytes());
+    match m {
+        Stash::Open { container } => {
+            u(0);
+            u(*container);
+        }
+        Stash::Close { container } => {
+            u(1);
+            u(*container);
+        }
+        Stash::Take { container, item, count } => {
+            u(2);
+            u(*container);
+            u(*item);
+            u(*count as u32);
+        }
+        Stash::Put { container, item, count } => {
+            u(3);
+            u(*container);
+            u(*item);
+            u(*count as u32);
+        }
+        Stash::View { container, serial, page, pages, items } => {
+            u(4);
+            u(*container);
+            u(*serial);
+            u(u32::from(*page) | (u32::from(*pages) << 16));
+            let items = &items[..items.len().min(STASH_PAGE)];
+            u(items.len() as u32);
+            for (item, count) in items {
+                u(*item);
+                u(*count as u32);
+            }
+        }
+        Stash::Refused { container, item, count, put } => {
+            u(5);
+            u(*container);
+            u(*item);
+            u(*count as u32);
+            u(u32::from(*put));
+        }
+    }
+    b
+}
+
+pub fn unpack_stash(item: &[u8]) -> Option<Stash> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::STASH {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let m = match r.u32()? {
+        0 => Stash::Open { container: r.u32()? },
+        1 => Stash::Close { container: r.u32()? },
+        2 => Stash::Take { container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
+        3 => Stash::Put { container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
+        4 => {
+            let (container, serial, pp, n) = (r.u32()?, r.u32()?, r.u32()?, r.u32()? as usize);
+            let (page, pages) = ((pp & 0xFFFF) as u16, (pp >> 16) as u16);
+            if n > STASH_PAGE || page >= pages {
+                return None;
+            }
+            let items = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
+            Stash::View { container, serial, page, pages, items }
+        }
+        5 => Stash::Refused { container: r.u32()?, item: r.u32()?, count: r.u32()? as i32, put: r.u32()? != 0 },
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// `items` as the pages of one [`Stash::View`] (one empty page for an empty container).
+pub fn stash_pages(container: u32, serial: u32, items: &[(u32, i32)]) -> Vec<Stash> {
+    let chunks: Vec<&[(u32, i32)]> = if items.is_empty() { vec![&[]] } else { items.chunks(STASH_PAGE).collect() };
+    let pages = chunks.len() as u16;
+    chunks.into_iter().enumerate().map(|(i, c)| Stash::View { container, serial, page: i as u16, pages, items: c.to_vec() }).collect()
+}
+
 /// A visible side effect of a host script (§7), played by each guest.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -825,6 +934,36 @@ mod tests {
         let unit = q.map(|v| v / n);
         let back = PoseBone::new([0.0; 3], unit).quat();
         assert!(back.iter().zip(&unit).all(|(a, b)| (a - b).abs() < 1e-4), "{back:?}");
+    }
+
+    #[test]
+    fn every_stash_message_round_trips_and_a_view_goes_in_pages() {
+        let all = [
+            Stash::Open { container: 0x0010_4C40 },
+            Stash::Close { container: 0x0010_4C40 },
+            Stash::Take { container: 0x0010_4C40, item: 0x0F, count: 25 },
+            Stash::Put { container: 0xFF00_0042, item: 0x0001_5169, count: 1 },
+            Stash::View { container: 0x0010_4C40, serial: 7, page: 1, pages: 2, items: vec![(0x0F, 120), (0x0001_5169, -1)] },
+            Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 25, put: true },
+        ];
+        for m in all {
+            let b = pack_stash(&m);
+            assert_eq!(unpack_stash(&b), Some(m));
+            assert_eq!(unpack_stash(&b[..b.len() - 1]), None);
+            assert!(unpack_loose(&b).is_none() && unpack_carry(&b).is_none());
+        }
+        let items: Vec<(u32, i32)> = (0..200).map(|i| (i, 1)).collect();
+        let pages = stash_pages(9, 3, &items);
+        assert_eq!(pages.len(), 3);
+        let mut back = Vec::new();
+        for p in &pages {
+            let Some(Stash::View { pages: n, items, .. }) = unpack_stash(&pack_stash(p)) else { panic!() };
+            assert_eq!(n, 3);
+            back.extend(items);
+        }
+        assert_eq!(back, items);
+        assert!(pack_stash(&pages[0]).len() < 1100, "a page fits a reliable frame");
+        assert_eq!(stash_pages(9, 4, &[]).len(), 1);
     }
 
     #[test]

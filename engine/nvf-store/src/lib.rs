@@ -67,6 +67,9 @@ pub const MIGRATIONS: &[&str] = &[
 
 /// `items.owner_kind` of a character's own items.
 pub const OWNER_CHARACTER: &str = "character";
+/// `items.owner_kind` of a world container's (or body's) items, owner its reference as
+/// `0x` and eight hex digits (§18.1).
+pub const OWNER_CONTAINER: &str = "container";
 
 /// Seconds since 1970 (UTC).
 fn now() -> i64 {
@@ -162,6 +165,29 @@ impl Store {
         audit_in(&self.db, kind, who, detail)
     }
 
+    /// Keep `items` as everything `owner` of `owner_kind` holds (its rows replaced), in one
+    /// transaction.
+    pub fn save_items(&mut self, owner_kind: &str, owner: &str, items: &[ItemRow]) -> Result<(), Error> {
+        let tx = self.db.transaction()?;
+        save_items_in(&tx, owner_kind, owner, items)?;
+        tx.commit()
+    }
+
+    /// Every owner of `owner_kind` with rows, and its rows, by owner.
+    pub fn items_of_kind(&self, owner_kind: &str) -> Result<Vec<(String, Vec<ItemRow>)>, Error> {
+        let mut st = self.db.prepare("SELECT owner, form, count, condition, item_owner, equipped, mods, live FROM items WHERE owner_kind = ?1 ORDER BY owner, id")?;
+        let rows = st.query_map(params![owner_kind], |r| Ok((r.get::<_, String>(0)?, ItemRow { form: r.get(1)?, count: r.get(2)?, condition: r.get(3)?, owner: r.get(4)?, equipped: r.get(5)?, mods: r.get(6)?, live: r.get(7)? })))?;
+        let mut out: Vec<(String, Vec<ItemRow>)> = Vec::new();
+        for row in rows {
+            let (owner, item) = row?;
+            match out.last_mut() {
+                Some((o, items)) if *o == owner => items.push(item),
+                _ => out.push((owner, vec![item])),
+            }
+        }
+        Ok(out)
+    }
+
     /// The last `n` audit entries, newest first: (kind, who, detail).
     pub fn recent_audit(&self, n: usize) -> Result<Vec<(String, String, String)>, Error> {
         let mut st = self.db.prepare("SELECT kind, who, detail FROM audit ORDER BY id DESC LIMIT ?1")?;
@@ -197,6 +223,11 @@ impl Store {
                         errors.push(format!("{name}'s character could not be kept: {e}"));
                     }
                 }
+                Op::SaveItems { owner_kind, owner, items } => {
+                    if let Err(e) = save_items_in(&tx, &owner_kind, &owner, &items) {
+                        errors.push(format!("the items of {owner_kind} {owner} could not be kept: {e}"));
+                    }
+                }
                 Op::Audit { kind, who, detail } => {
                     if let Err(e) = audit_in(&tx, &kind, &who, &detail) {
                         errors.push(format!("the audit entry {kind} of {who} could not be kept: {e}"));
@@ -230,10 +261,19 @@ fn save_character_in(db: &Connection, name: &str, row: &CharacterRow) -> Result<
          ON CONFLICT(name) DO UPDATE SET state = excluded.state, updated = excluded.updated, level = excluded.level, xp = excluded.xp",
         params![name, row.state, now(), row.level, row.xp],
     )?;
-    db.execute("DELETE FROM items WHERE owner_kind = ?1 AND owner = ?2", params![OWNER_CHARACTER, name])?;
+    save_items_in(db, OWNER_CHARACTER, name, &row.items)
+}
+
+/// An empty container keeps one row of form 0, so it is known as emptied rather than
+/// never touched (its plugin contents would come back).
+fn save_items_in(db: &Connection, owner_kind: &str, owner: &str, items: &[ItemRow]) -> Result<(), Error> {
+    db.execute("DELETE FROM items WHERE owner_kind = ?1 AND owner = ?2", params![owner_kind, owner])?;
     let mut st = db.prepare_cached("INSERT INTO items (owner_kind, owner, form, count, condition, item_owner, equipped, mods, live) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
-    for i in &row.items {
-        st.execute(params![OWNER_CHARACTER, name, i.form, i.count, i.condition, i.owner, i.equipped, i.mods, i.live])?;
+    if items.is_empty() && owner_kind != OWNER_CHARACTER {
+        st.execute(params![owner_kind, owner, 0u32, 0i32, None::<f32>, None::<u32>, false, 0u8, false])?;
+    }
+    for i in items {
+        st.execute(params![owner_kind, owner, i.form, i.count, i.condition, i.owner, i.equipped, i.mods, i.live])?;
     }
     Ok(())
 }
@@ -257,6 +297,8 @@ fn audit_in(db: &Connection, kind: &str, who: &str, detail: &str) -> Result<(), 
 /// What [`StoreThread`] is asked to do.
 pub enum Op {
     SaveCharacter { name: String, row: CharacterRow },
+    /// [`Store::save_items`].
+    SaveItems { owner_kind: String, owner: String, items: Vec<ItemRow> },
     Audit { kind: String, who: String, detail: String },
     /// Answered on `reply` once its batch is committed.
     LoadCharacter { name: String, reply: Sender<Loaded> },
@@ -307,6 +349,10 @@ impl StoreThread {
 
     pub fn save_character(&self, name: &str, row: CharacterRow) {
         self.send(Op::SaveCharacter { name: name.to_string(), row });
+    }
+
+    pub fn save_items(&self, owner_kind: &str, owner: &str, items: Vec<ItemRow>) {
+        self.send(Op::SaveItems { owner_kind: owner_kind.to_string(), owner: owner.to_string(), items });
     }
 
     pub fn audit(&self, kind: &str, who: &str, detail: &str) {
@@ -397,6 +443,21 @@ mod tests {
         let s = Store::with(db).unwrap();
         assert_eq!(s.version().unwrap(), 2);
         assert_eq!(s.load_character("Benny").unwrap(), Some(CharacterRow { state: vec![1], level: 0, xp: 0.0, items: Vec::new() }));
+    }
+
+    #[test]
+    fn a_containers_items_are_kept_by_owner_and_an_emptied_one_is_known() {
+        let mut s = Store::in_memory().unwrap();
+        let caps = ItemRow { form: 0x0F, count: 30, ..Default::default() };
+        s.save_items(OWNER_CONTAINER, "0x00104C40", std::slice::from_ref(&caps)).unwrap();
+        s.save_items(OWNER_CONTAINER, "0x00104C41", &[]).unwrap();
+        s.save_character("Benny", &row(b"x", vec![ItemRow { form: 0x0E3D, count: 1, ..Default::default() }])).unwrap();
+        let kept = s.items_of_kind(OWNER_CONTAINER).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0], ("0x00104C40".to_string(), vec![caps]));
+        assert_eq!(kept[1].1, vec![ItemRow::default()], "an emptied container keeps one empty row");
+        // The character's items are not a container's.
+        assert_eq!(s.load_character("Benny").unwrap().unwrap().items.len(), 1);
     }
 
     #[test]

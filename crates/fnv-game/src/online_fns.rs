@@ -220,6 +220,21 @@ impl Game<'_> {
         Ok(gained)
     }
 
+    /// Whether `actor` (a client's player in the server's world) stands within
+    /// [`crate::remote_talk::REACH`] of `reference` in one space: an online server's check of a
+    /// client's take from, or put in, a shared container (online-server.md §18.1). `Err`
+    /// says why not.
+    pub fn in_reach(&self, actor: FormId, reference: FormId) -> Result<f64, String> {
+        match crate::nvse_showoff5::distance_between(self, actor, reference) {
+            Some(d) if d <= crate::remote_talk::REACH => Ok(d),
+            Some(d) => Err(format!("{d:.0} units away, more than {}", crate::remote_talk::REACH)),
+            None => {
+                let at = |r: FormId| self.world.peek(r).map(|s| (s.cell, s.pos)).or_else(|| self.world.placed.get(r).map(|p| (p.cell, p.pos)));
+                Err(format!("not in the player's space (player {:?}, reference {:?})", at(actor), at(reference)))
+            }
+        }
+    }
+
     /// This game's player takes `xp` (as RewardXP gives it: its perks change it) and
     /// `caps` (as AddItem adds them, the note shown). The XP gained. (Was co-op's
     /// `take_coop_reward`, which story co-op's removal took with it.)

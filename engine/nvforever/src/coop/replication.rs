@@ -104,6 +104,8 @@ impl Repl {
 
 #[derive(Default)]
 pub(super) struct Repl {
+    /// An online server's shared containers' messages heard, by sender (`coop::stash`).
+    pub stash_in: Vec<(u8, repl::Stash)>,
     /// A guest's: where the host's script moved the host's player (interior cell or 0,
     /// worldspace, feet, yaw): this guest goes there too (`coop::leash`).
     pub summon: Option<(u32, u32, [f32; 3], f32)>,
@@ -647,6 +649,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     host_loose(link, r, sim, id, l);
+                } else if let Some(m) = repl::unpack_stash(&item) {
+                    r.stash_in.push((id, m));
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // A guest behind its syncing screen (item 186): its whole area again,
                     // at a sweep now, and then the answer.
@@ -909,6 +913,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     guest_loose(link, r, sim, l, &mut moved);
+                } else if let Some(m) = repl::unpack_stash(&item) {
+                    r.stash_in.push((0, m));
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // Played as this game's own scripts' would be (the sound at the
                     // reference, which this game has too).

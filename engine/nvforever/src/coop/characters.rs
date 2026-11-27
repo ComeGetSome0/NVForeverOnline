@@ -74,6 +74,20 @@ pub struct Kept {
     broken: bool,
     /// The client: its character went as it left.
     sent_leaving: bool,
+    /// The server: the containers the database keeps, read at start, for `coop::stash`.
+    kept_containers: Option<Vec<(String, Vec<nvf_store::ItemRow>)>>,
+}
+
+impl Kept {
+    /// The server's database, once open.
+    pub(super) fn store(&self) -> Option<&nvf_store::StoreThread> {
+        self.store.as_ref()
+    }
+
+    /// The containers the database keeps (once, after it opened).
+    pub(super) fn take_kept_containers(&mut self) -> Option<Vec<(String, Vec<nvf_store::ItemRow>)>> {
+        self.kept_containers.take()
+    }
 }
 
 /// The database's path: `server.sqlite3` in the home this game runs with.
@@ -138,6 +152,10 @@ fn open_store(k: &mut Kept) {
     match store_path().map(|p| (nvf_store::Store::open(&p), p)) {
         Some((Ok(s), p)) => {
             info!("characters: the server's database is {} ({} characters kept), written on a thread of its own", p.display(), s.characters().map_or(0, |c| c.len()));
+            match s.items_of_kind(nvf_store::OWNER_CONTAINER) {
+                Ok(c) => k.kept_containers = Some(c),
+                Err(e) => error!("characters: the containers kept could not be read: {e}"),
+            }
             k.store = Some(nvf_store::StoreThread::spawn(s));
         }
         Some((Err(e), p)) => error!("characters: the server's database {} could not be opened: {e}", p.display()),
@@ -160,7 +178,7 @@ fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut 
 }
 
 /// This game is a client of an online server (its host's state carries `GHOST`).
-fn server_client(coop: &Coop) -> bool {
+pub(super) fn server_client(coop: &Coop) -> bool {
     coop.link.as_ref().is_some_and(|l| !l.is_host()) && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & net::more_flag::GHOST != 0)
 }
 

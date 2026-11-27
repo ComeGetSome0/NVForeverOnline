@@ -574,6 +574,30 @@ to the main menu), so the last minute is not lost. Not yet: the client's copy st
 decides the items (a server that holds inventories, takes and puts asked of it, comes with
 shared containers, §18.1); death and loot drop, spawn points, timescale.
 
+**P7, third step built 2026-11-27 (same branch): shared containers (§18.1).** nvforever
+`coop::stash`, reliable item kind 6 (`nvf_coop::repl::Stash`, protocol 145). A client with
+a container's menu open (not a pickpocket's) tells the server, and its menu lists the
+server's contents in place of its own game's roll (the view, in pages of 96 stacks, again
+whenever they change while open). Its menu moves items at once; the container's counts
+are compared with the last known each frame (and as the menu closes: Take All closes it),
+and the difference goes to the server as takes and puts. The server makes the reference if
+no player stood near it yet (its contents rolled once, by the server's numbers: a locker of
+leveled lists the server rolled empty is empty for everyone), takes a take only within
+`remote_talk::REACH` (600 units) of the player's actor in the same space and only what is
+still there (the first request read wins; the rest is refused and the client gives it
+back), a put only within reach, logs each move in `audit`, and keeps a container a player
+changed as rows of `items` (owner kind `container`, an emptied one as one empty row), put
+back on its world when it starts again. [observed 2026-11-27: a server and three clients
+at the Goodsprings schoolhouse locker (0x0010AC56, three leveled lists, rolled empty on
+the server while a client's own roll had two ashtrays): Box1 put a cap in; Box2 saw it,
+took it and put it back; the server was stopped and started on the same database ("1 of
+1 containers players changed are as the database keeps them") and Box3 saw the cap. A
+client that joined beside the server's player outdoors and opened the locker by a test
+aid was refused, 70,000 units away, and given its cap back.] Not yet: condition and mods
+in the view (a taken weapon is whole), locked and owned containers' rules, a menu that
+waits for the server's contents, refilling, players' bodies (§11.1), two players' takes
+at once tried live (the server's rule is the order it reads them).
+
 **Review fixes, 2026-11-28.** A read-only review of the branch (6617ba2..fc7314d) found,
 and this fixed: a conversation view over one datagram (1500 bytes read) never arrived,
 and was sent again every frame (`Line::remaining` changes): views now go in compressed

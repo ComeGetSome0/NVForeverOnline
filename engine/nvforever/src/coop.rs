@@ -181,6 +181,7 @@ use std::time::Duration;
 
 mod campfires;
 mod characters;
+mod stash;
 mod replication;
 mod areas;
 pub(crate) use areas::private_mb;
@@ -426,6 +427,7 @@ impl Plugin for CoopPlugin {
             handed_off: false,
             progress_in: Vec::new(),
             characters: Default::default(),
+            stash: Default::default(),
             talk_serial: 0,
             talk_in: Default::default(),
             campfires: Default::default(),
@@ -456,6 +458,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, server_ghost.before(nvf_play::PlaySet::Scripts))
             // An online server's characters (`characters`), after the link's progress.
             .add_systems(Update, characters::keep_characters.after(progress))
+            // An online server's shared containers (`stash`), after the stream is read.
+            .add_systems(Update, stash::share_containers.after(replication::replicate))
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate), replication::grass_fire_out.before(replication::replicate), replication::grass_fire_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
@@ -665,6 +669,8 @@ pub(crate) struct Coop {
     progress_in: Vec<(u8, net::Progress)>,
     /// Characters kept by an online server ([`characters`]).
     characters: characters::Kept,
+    /// An online server's shared containers ([`stash`]).
+    stash: stash::Stashes,
     /// An online server's conversation views in parts (`nvf_coop::parts`): the serial of
     /// the last sent, and the parts heard.
     talk_serial: u32,

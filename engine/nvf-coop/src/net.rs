@@ -97,8 +97,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// ([`Progress::for_one`]). 144: story co-op removed (online-server.md §19): message kinds
 /// 11 (the host's quest), 24 (its scene) and 25 (its story), `Progress` tags 0-8 and 11
 /// are no longer sent or read: kinds in use 1-10, 12-23, 26, 27, 30, 31; tags 9, 10,
-/// 12-15, 17-19.
-pub const VERSION: u8 = 144;
+/// 12-15, 17-19. 145 (online server P7, shared containers): reliable item kind 6,
+/// `crate::repl::Stash`.
+pub const VERSION: u8 = 145;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
