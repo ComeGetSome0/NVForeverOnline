@@ -923,6 +923,31 @@ Accounts, log-in tokens (hashed), bans and invite codes are tables of §16's dat
 characters belong to an account. Deleting an account (by the player, with the password,
 or by an admin) deletes its characters and their items, and is logged.
 
+### 17.5 Built
+
+**A1, first step built 2026-11-27 (same branch): the encrypted link (§17.1).**
+`nvf_coop::secure`, protocol 149: every packet of the co-op and online link (the server's
+and an ordinary co-op host's alike) goes sealed after a Noise handshake, pattern
+`Noise_NX_25519_ChaChaPoly_BLAKE2s` (`snow` 0.10). The joining game asks each address it
+would say Hello to; the host answers with its long-lived key, made at its first start and
+kept in its home (`host-key.txt`, nvforever `coop::keys`); the joining game keeps each
+host's key (`known-hosts.txt`, `<address> <key>`) and refuses a host whose key changed,
+once, with a corner line and the log's fingerprints (§17.1's "as SSH does"). A sealed packet
+carries its number as the nonce (a stateless transport: a lost or late UDP packet breaks
+nothing) and is opened once, within 1024 numbers of the newest; a resent handshake gets
+the same answer; a host that cannot open a packet (it started again) answers a reset in the
+clear and the guest handshakes again. A game behind a guest (split screen's) handshakes
+with the host through it, and the guest's own link seals the wrapper again; a host on the
+guest's network that heard its broadcast is asked on its own. In the clear: the handshake,
+the reset, and a guest's goodbye to the games behind it. [observed 2026-11-27: a server, and
+a client named `Plainword1` joining through a UDP proxy that kept every packet: of 5321, one
+handshake each way and 5319 sealed, the name in none; the server kept the character, the
+client kept the host's key `28f85a4a…`. A client with another key kept for the server's
+address was refused ("has another key (fad9f116…) than when this game joined it
+(2064d992…)") and the server never saw it. `nvf-coop` 58 tests (the relay ones on real
+sockets).] Not yet: the address card carrying the key's fingerprint; registration and
+log-in (§17.2), then character creation (§17.3).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

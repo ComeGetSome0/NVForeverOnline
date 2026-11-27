@@ -181,6 +181,7 @@ use std::time::Duration;
 
 mod campfires;
 mod characters;
+mod keys;
 mod stash;
 pub mod life;
 pub mod snapshot;
@@ -430,6 +431,7 @@ impl Plugin for CoopPlugin {
             progress_in: Vec::new(),
             characters: Default::default(),
             stash: Default::default(),
+            key_refused: Default::default(),
             life: Default::default(),
             snapshot: Default::default(),
             talk_serial: 0,
@@ -506,13 +508,16 @@ pub fn set_story_plugins(plugins: &[String], masters: &[&str]) {
 fn host_session(port: u16, local: bool) -> Option<Link> {
     for attempt in 0..40 {
         match if local { Session::host_local(port) } else { Session::host(port) } {
-            // For this PC only (split screen): no Steam either.
-            Ok(s) if local => {
+            // The link is encrypted with this host's kept key (`keys`).
+            Ok(mut s) if local => {
+                s.set_identity(keys::identity());
+                info!("co-op: this host's key is {}", nvf_coop::secure::fingerprint(&s.public_key()));
                 info!("co-op: hosting on UDP port {port}, this PC only (127.0.0.1, split screen): no router port, no Steam");
                 return Some(Link::new(s));
             }
-            Ok(s) => {
-                info!("co-op: hosting on UDP port {port}");
+            Ok(mut s) => {
+                s.set_identity(keys::identity());
+                info!("co-op: hosting on UDP port {port}; this host's key is {}", nvf_coop::secure::fingerprint(&s.public_key()));
                 return Some(Link::new(with_steam(s)));
             }
             Err(e) if attempt == 39 => error!("co-op: cannot host on UDP port {port}: {e}"),
@@ -552,7 +557,13 @@ fn guest_session(at: &str, name: &str) -> Result<Link, String> {
         warn!("co-op: {at} is a Steam code and Steam is not running: only a host on this network can answer");
     }
     match Session::join(&candidates, key, name, token) {
-        Ok(s) => {
+        Ok(mut s) => {
+            // A host joined before must have the key it had (`keys`).
+            for c in &candidates {
+                if let Some(k) = keys::known(*c) {
+                    s.pin_host(*c, k);
+                }
+            }
             info!("co-op: joining {candidates:?} as {name}");
             Ok(Link::new(with_steam(s)))
         }
@@ -688,6 +699,8 @@ pub(crate) struct Coop {
     characters: characters::Kept,
     /// An online server's shared containers ([`stash`]).
     stash: stash::Stashes,
+    /// Hosts whose key changed, told once each (`keys`).
+    key_refused: std::collections::BTreeSet<std::net::SocketAddr>,
     /// An online server's deaths and respawns ([`life`]).
     life: life::Lives,
     /// An online server's world snapshots ([`snapshot`]).
@@ -2135,6 +2148,20 @@ fn take_events(
                 coop.host_lost = false;
                 notes.push("Reconnected to the host".into());
             }
+            Event::HostKey { addr, key } => {
+                let fp = nvf_coop::secure::fingerprint(&key);
+                if keys::known(addr).is_none() {
+                    keys::keep(addr, &key);
+                    info!("co-op: the host at {addr} is {fp} (first join: kept)");
+                } else {
+                    info!("co-op: the link with the host at {addr} is encrypted ({fp}, as kept)");
+                }
+            }
+            Event::HostKeyChanged { addr, pinned, heard } if coop.key_refused.insert(addr) => {
+                error!("co-op: the host at {addr} has another key ({}) than when this game joined it ({}): not joined. If the host was set up again, remove its line from {}", nvf_coop::secure::fingerprint(&heard), nvf_coop::secure::fingerprint(&pinned), keys::KNOWN_FILE);
+                notes.push("The host's key has changed: not joined (see the log)".into());
+            }
+            Event::HostKeyChanged { .. } => {}
             Event::HostGone => {
                 coop.host = None;
                 coop.host_level = None;

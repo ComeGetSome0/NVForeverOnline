@@ -56,6 +56,14 @@
 //!
 //! Packets are little-endian: the magic `NVCO`, the protocol version, a kind byte, then
 //! the kind's fields. A packet that does not parse is dropped.
+//!
+//! **Encrypted.** Every packet goes sealed after a Noise handshake with its peer
+//! (`crate::secure`, online-server.md §17.1): a guest asks each address it would say Hello
+//! to, the host answers with its long-lived key ([`Session::set_identity`]), which the
+//! guest checks against the one it pinned ([`Session::pin_host`], [`Event::HostKey`],
+//! [`Event::HostKeyChanged`]). A game behind a guest handshakes with the host through it,
+//! and the guest's own link seals the wrapper again. Nothing is taken in the clear but the
+//! handshake and the guest's goodbye to the games behind it.
 
 use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher};
@@ -101,7 +109,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// `crate::repl::Stash`. 146 (P7, death and spawn points): reliable item kind 7,
 /// `crate::repl::Life`. 147 (P7, time): [`ClockView::scale`], the host's TimeScale. 148:
 /// `Stash::Refused`'s reason, `Life::Body`'s spawn points and `Life::Respawn`'s choice.
-pub const VERSION: u8 = 148;
+/// 149 (A1, the encrypted link): every packet after a Noise handshake sealed
+/// (`crate::secure`, online-server.md §17.1); a game of 148 hears nothing of a 149 one.
+pub const VERSION: u8 = 149;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -705,6 +715,11 @@ pub enum Event {
     HostBack,
     /// The host left, or did not answer for [`GRACE`] (guests only).
     HostGone,
+    /// The link with the host is encrypted: its long-lived key (guests only), to pin.
+    HostKey { addr: SocketAddr, key: Vec<u8> },
+    /// The host at `addr` answered with another key than the one pinned: nothing of it is
+    /// taken (guests only).
+    HostKeyChanged { addr: SocketAddr, pinned: Vec<u8>, heard: Vec<u8> },
     /// A peer's look, when first heard or changed.
     Look { id: u8, look: Vec<u8> },
     /// A player's name, when first heard or changed (guests only; [`Msg::Names`]).
@@ -902,6 +917,8 @@ pub struct Session {
     relays: Vec<(SocketAddr, u8)>,
     /// A guest's relay for the games behind it.
     relay: Option<RelayIn>,
+    /// The encrypted links, by address (`crate::secure`).
+    secure: RefCell<crate::secure::Links>,
 }
 
 impl Session {
@@ -1058,6 +1075,22 @@ impl Session {
         true
     }
 
+    /// This game's long-lived key pair, a host's: its guests pin its public key. A new one
+    /// each run without it.
+    pub fn set_identity(&mut self, id: crate::secure::Identity) {
+        self.secure = RefCell::new(crate::secure::Links::new(id));
+    }
+
+    /// The key the host at `addr` must have (a guest's, from the hosts it joined before).
+    pub fn pin_host(&mut self, addr: SocketAddr, key: Vec<u8>) {
+        self.secure.borrow_mut().pin(addr, key);
+    }
+
+    /// This game's long-lived public key.
+    pub fn public_key(&self) -> Vec<u8> {
+        self.secure.borrow().public().to_vec()
+    }
+
     /// Join the host at the first of `candidates` that answers; `lobby` is the code's key
     /// (0 for none), `name` is shown to the others. `token` names this guest to the host
     /// across dropouts and restarts ([`new_token`] for a new one).
@@ -1087,7 +1120,7 @@ impl Session {
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
         sock.set_nonblocking(true)?;
-        Ok(Self { sock, steam: None, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, lobby: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, level: None, last_level: None, own_name: String::new(), last_names: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), relays: Vec::new(), relay: None })
+        Ok(Self { sock, steam: None, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, lobby: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, level: None, last_level: None, own_name: String::new(), last_names: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), relays: Vec::new(), relay: None, secure: RefCell::new(crate::secure::Links::new(crate::secure::Identity::generate())) })
     }
 
     /// Also talk over Steam: a host is reached through it by a Steam code, a guest reaches
@@ -1478,12 +1511,19 @@ impl Session {
             // the host may have dropped this address, or restarted and forgotten everyone.
             if (id.is_none() || *host_lost || *asked) && last_hello.is_none_or(|t| now - t >= HELLO_EVERY) {
                 *asked = false;
-                let hello = encode(&Msg::Hello { token: *token, lobby: *lobby, name: name.clone() });
-                // Until one answers, every address the code gave; then that one.
-                for to in host.iter().chain(candidates.iter().filter(|_| host.is_none())) {
-                    send_raw(&self.sock, self.steam, &hello, *to);
-                }
+                let hello = Msg::Hello { token: *token, lobby: *lobby, name: name.clone() };
+                // Until one answers, every address the code gave; then that one. Sealed once
+                // the link with it is ready; until then the handshake is asked (again).
+                let to: Vec<SocketAddr> = host.iter().chain(candidates.iter().filter(|_| host.is_none())).copied().collect();
                 *last_hello = Some(now);
+                for to in to {
+                    if self.secure.borrow().ready(to) {
+                        self.sock_send(&hello, to);
+                    } else {
+                        let ask = self.secure.borrow_mut().hello(to, VERSION);
+                        send_raw(&self.sock, self.steam, &ask, to);
+                    }
+                }
             }
         }
         let due = self.last_send.is_none_or(|t| now - t >= Duration::from_secs(1) / SEND_HZ);
@@ -1625,14 +1665,24 @@ impl Session {
     }
 
     fn sock_send(&self, msg: &Msg, to: SocketAddr) {
-        let bytes = encode(msg);
+        let plain = encode(msg);
+        // Sealed for its peer; nothing goes before the link is ready.
+        let Some(bytes) = self.secure.borrow_mut().seal(to, VERSION, &plain) else { return };
+        self.send_sealed(bytes, to);
+    }
+
+    /// A packet of the encryption layer (sealed, or the handshake's) to `to`: a game behind
+    /// a guest gets it wrapped, through that guest's own link, the way any packet to it
+    /// goes (UDP or Steam).
+    fn send_sealed(&self, bytes: Vec<u8>, to: SocketAddr) {
         *self.sent.borrow_mut().entry(to).or_default() += bytes.len() as u64 + UDP_OVERHEAD;
         match relay_index(to) {
-            // A game behind a guest: wrapped, to that guest, the way any packet to it goes
-            // (UDP or Steam).
             Some(i) => {
                 if let Some(&(via, sub)) = self.relays.get(i) {
-                    send_raw(&self.sock, self.steam, &encode(&Msg::Relayed { sub, bytes }), via);
+                    let outer = encode(&Msg::Relayed { sub, bytes });
+                    if let Some(sealed) = self.secure.borrow_mut().seal(via, VERSION, &outer) {
+                        send_raw(&self.sock, self.steam, &sealed, via);
+                    }
                 }
             }
             None => send_raw(&self.sock, self.steam, &bytes, to),
@@ -1745,6 +1795,53 @@ impl Session {
 
     fn handle(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) {
         *self.heard.entry(from).or_default() += bytes.len() as u64 + UDP_OVERHEAD;
+        if !crate::secure::is_layer(bytes) {
+            // In the clear only the guest's goodbye to the games behind it (it has no link
+            // with them: they handshake with the host through it).
+            if let (Some(Msg::Bye { id: 0 }), Role::Guest { host: Some(h), .. }) = (decode(bytes), &self.role) {
+                if *h == from {
+                    self.guest_handle(Msg::Bye { id: 0 }, from, now);
+                }
+            }
+            return;
+        }
+        let host = self.is_host();
+        let opened = self.secure.borrow_mut().open(from, VERSION, bytes, host);
+        use crate::secure::Opened;
+        match opened {
+            Opened::Plain(inner) => self.handle_plain(&inner, from, now),
+            Opened::Reply(r) => self.send_sealed(r, from),
+            Opened::Ready(key) => {
+                // Hello at once, sealed.
+                if let Role::Guest { last_hello, asked, .. } = &mut self.role {
+                    *last_hello = None;
+                    *asked = true;
+                }
+                self.events.push(Event::HostKey { addr: from, key });
+            }
+            Opened::KeyChanged { pinned, heard } => self.events.push(Event::HostKeyChanged { addr: from, pinned, heard }),
+            Opened::Reset => {
+                if let Role::Guest { last_hello, asked, .. } = &mut self.role {
+                    *last_hello = None;
+                    *asked = true;
+                }
+            }
+            // A host on the guest's network that heard its broadcast: asked on its own.
+            Opened::Unasked => {
+                if let Role::Guest { candidates, host: None, .. } = &mut self.role {
+                    if !candidates.contains(&from) {
+                        candidates.push(from);
+                    }
+                    let hello = self.secure.borrow_mut().hello(from, VERSION);
+                    send_raw(&self.sock, self.steam, &hello, from);
+                }
+            }
+            Opened::Nothing => {}
+        }
+    }
+
+    /// A plain packet (opened from a sealed one) from `from`.
+    fn handle_plain(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) {
         let msg = match decode(bytes) {
             Some(Msg::Relayed { sub, bytes }) => {
                 if self.is_host() {
@@ -3310,12 +3407,25 @@ mod tests {
         let now = Instant::now();
         host.peers.push(Peer { addr: Some(steam_guest), ..Peer::new(1, now) });
         host.peers.push(Peer { addr: Some(udp_guest), ..Peer::new(2, now) });
-        let hello = encode(&Msg::Hello { token: 9, lobby: 0, name: "Player 2".into() });
-        host.relayed_up(0, &hello, steam_guest, now);
-        host.relayed_up(0, &hello, udp_guest, now);
-        host.relayed_up(1, &hello, relay_addr(0), now);
+        // Each game behind a guest handshakes with the host (its stand-in address there is
+        // the relay's: the first relay is the Steam guest's, the second the UDP guest's) and
+        // says Hello sealed.
+        let plain = encode(&Msg::Hello { token: 9, lobby: 0, name: "Player 2".into() });
+        let at_host = SocketAddr::from(([127, 0, 0, 1], 47_960));
+        let sealed: Vec<Vec<u8>> = (0..2)
+            .map(|i| {
+                let mut game = crate::secure::Links::new(crate::secure::Identity::generate());
+                let ask = game.hello(at_host, VERSION);
+                let crate::secure::Opened::Reply(answer) = host.secure.borrow_mut().open(relay_addr(i), VERSION, &ask, true) else { panic!("no answer") };
+                assert!(matches!(game.open(at_host, VERSION, &answer, false), crate::secure::Opened::Ready(_)));
+                game.seal(at_host, VERSION, &plain).unwrap()
+            })
+            .collect();
+        host.relayed_up(0, &sealed[0], steam_guest, now);
+        host.relayed_up(0, &sealed[1], udp_guest, now);
+        host.relayed_up(1, &sealed[0], relay_addr(0), now);
         let unknown = SocketAddr::from(([10, 0, 0, 9], 1));
-        host.relayed_up(0, &hello, unknown, now);
+        host.relayed_up(0, &sealed[0], unknown, now);
         assert_eq!(host.relays, vec![(steam_guest, 0), (udp_guest, 0)], "known guests only, no relay in a relay");
         assert_eq!(crate::steam::peer(host.relays[0].0), Some(crate::steam::steam_id(12_345)), "sent over Steam (send_raw)");
         // The first Hello got an id and a place; the second, the same token, took it over.

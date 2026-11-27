@@ -9,4 +9,5 @@ pub mod parts;
 pub mod reach;
 pub mod rel;
 pub mod repl;
+pub mod secure;
 pub mod steam;
