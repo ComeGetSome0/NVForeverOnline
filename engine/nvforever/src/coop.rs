@@ -183,6 +183,7 @@ mod campfires;
 mod characters;
 mod stash;
 pub mod life;
+pub mod snapshot;
 mod replication;
 mod areas;
 pub(crate) use areas::private_mb;
@@ -430,6 +431,7 @@ impl Plugin for CoopPlugin {
             characters: Default::default(),
             stash: Default::default(),
             life: Default::default(),
+            snapshot: Default::default(),
             talk_serial: 0,
             talk_in: Default::default(),
             campfires: Default::default(),
@@ -465,6 +467,8 @@ impl Plugin for CoopPlugin {
             // An online server's deaths and respawns (`life`): a dead player's things go
             // to its body before the stash's moves are read.
             .add_systems(Update, life::lives.after(replication::replicate).before(stash::share_containers))
+            // An online server's world kept in its database (`snapshot`).
+            .add_systems(Update, snapshot::take_snapshots)
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate), replication::grass_fire_out.before(replication::replicate), replication::grass_fire_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
@@ -686,6 +690,8 @@ pub(crate) struct Coop {
     stash: stash::Stashes,
     /// An online server's deaths and respawns ([`life`]).
     life: life::Lives,
+    /// An online server's world snapshots ([`snapshot`]).
+    snapshot: snapshot::Snapshots,
     /// An online server's conversation views in parts (`nvf_coop::parts`): the serial of
     /// the last sent, and the parts heard.
     talk_serial: u32,
@@ -4105,15 +4111,24 @@ fn downed_body(
             info!("co-op: you died: what you carried is left where you fell; in {} seconds you can respawn", life::RESPAWN_AFTER);
             now
         });
+        let (point, index, count) = coop.life.offered();
         if now - since < life::RESPAWN_AFTER {
-            *shown = Some(nvf_play::coop_downed::Downed::Waiting { seconds: (life::RESPAWN_AFTER - (now - since)).ceil().max(1.0) as u32 });
+            let seconds = (life::RESPAWN_AFTER - (now - since)).ceil().max(1.0) as u32;
+            *shown = Some(nvf_play::coop_downed::Downed::Online { seconds, point, index, count });
             return;
         }
         if !coop.told_respawn {
             coop.told_respawn = true;
-            info!("co-op: you can respawn");
+            info!("co-op: you can respawn{}", point.as_ref().map_or(String::new(), |p| format!(" at {p} ({count} spawn points)")));
         }
-        *shown = Some(nvf_play::coop_downed::Downed::Ready { by: None });
+        // Jump: the next spawn point.
+        if input.just_pressed(nvf_play::bindings::Control::Jump) && count > 1 {
+            coop.life.next_point();
+            let (p, i, _) = coop.life.offered();
+            info!("co-op: respawn at {} ({}/{count})", p.unwrap_or_default(), i + 1);
+        }
+        let (point, index, count) = coop.life.offered();
+        *shown = Some(nvf_play::coop_downed::Downed::Online { seconds: 0, point, index, count });
         if pressed && coop.life.ask_respawn() {
             say("Respawning".into());
         }

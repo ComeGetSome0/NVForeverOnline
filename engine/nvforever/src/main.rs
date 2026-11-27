@@ -713,6 +713,15 @@ struct Args {
     /// (Editor ID or hex FormID), `#` for comments. Without it, nothing.
     #[arg(long, requires = "server")]
     start_kit: Option<std::path::PathBuf>,
+    /// Online server: where a character new to the server starts, as --spawn-points (the
+    /// first is taken), with --start-kit. Without it, beside the server's player.
+    #[arg(long, requires = "server")]
+    first_join: Option<std::path::PathBuf>,
+    /// Online server (online-server.md §16.2): how often the world is kept in the
+    /// server's database (a save of its game); a server started without --load puts the
+    /// newest back.
+    #[arg(long, requires = "server", default_value_t = 5.0)]
+    snapshot_minutes: f32,
     /// Online server: how long a dead player's body (with what is left in it) stays.
     #[arg(long, requires = "server", default_value_t = 30.0)]
     corpse_minutes: f32,
@@ -1459,7 +1468,8 @@ fn main() -> AppExit {
     coop::set_story_plugins(&args.plugins, &MASTERS);
     if args.server {
         coop::set_server_timescale(args.timescale);
-        if let Err(e) = coop::life::set_settings(args.spawn_points.as_deref(), args.start_kit.as_deref(), args.corpse_minutes) {
+        coop::snapshot::set_minutes(args.snapshot_minutes.max(1.0));
+        if let Err(e) = coop::life::set_settings(args.spawn_points.as_deref(), args.first_join.as_deref(), args.start_kit.as_deref(), args.corpse_minutes) {
             error!("online server: {e}");
             std::process::exit(2);
         }
@@ -1512,9 +1522,21 @@ fn main() -> AppExit {
     if let Some(why) = &load_failed {
         eprintln!("load: {why}; opening the main menu");
     }
+    // An online server comes back from its newest world snapshot (`coop::snapshot`).
+    if args.server && args.load.is_none() {
+        if let Some(p) = coop::snapshot::restore() {
+            args.load = Some(p.display().to_string());
+        }
+    }
     let pending = match args.load.clone() {
         Some(name) => match start_from_save(&name, &opened, &mut args, saves_dir.as_deref()) {
             Ok(p) => Some(p),
+            // A server whose snapshot does not load starts on a new world, not the menu.
+            Err(why) if args.server => {
+                eprintln!("server: the world snapshot cannot be loaded ({why}); a new world");
+                args.load = None;
+                None
+            }
             Err(why) => {
                 eprintln!("load: {why}; opening the main menu");
                 load_failed = Some(why);

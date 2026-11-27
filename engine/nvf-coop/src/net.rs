@@ -99,8 +99,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// are no longer sent or read: kinds in use 1-10, 12-23, 26, 27, 30, 31; tags 9, 10,
 /// 12-15, 17-19. 145 (online server P7, shared containers): reliable item kind 6,
 /// `crate::repl::Stash`. 146 (P7, death and spawn points): reliable item kind 7,
-/// `crate::repl::Life`. 147 (P7, time): [`ClockView::scale`], the host's TimeScale.
-pub const VERSION: u8 = 147;
+/// `crate::repl::Life`. 147 (P7, time): [`ClockView::scale`], the host's TimeScale. 148:
+/// `Stash::Refused`'s reason, `Life::Body`'s spawn points and `Life::Respawn`'s choice.
+pub const VERSION: u8 = 148;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

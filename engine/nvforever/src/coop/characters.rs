@@ -76,12 +76,19 @@ pub struct Kept {
     sent_leaving: bool,
     /// The server: the containers the database keeps, read at start, for `coop::stash`.
     kept_containers: Option<Vec<(String, Vec<nvf_store::ItemRow>)>>,
+    /// The server: players with no character kept here, for `coop::life`'s first join.
+    new_here: Vec<u8>,
 }
 
 impl Kept {
     /// The server's database, once open.
     pub(super) fn store(&self) -> Option<&nvf_store::StoreThread> {
         self.store.as_ref()
+    }
+
+    /// The players new here since last asked (`coop::life`).
+    pub(super) fn take_new_here(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.new_here)
     }
 
     /// The containers the database keeps (once, after it opened).
@@ -281,6 +288,9 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 Some(Err(e)) => error!("characters: {}'s kept character does not read: {e}; none sent", l.name),
                 None => {
                     info!("characters: {} (player {}) is new here: no character kept", l.name, l.id);
+                    if l.first {
+                        k.new_here.push(l.id);
+                    }
                     if l.first {
                         store.audit("join", &l.name, "new character");
                     }

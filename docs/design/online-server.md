@@ -637,6 +637,40 @@ refused; no file in the client's saves.] Not yet: the world's snapshot in the da
 when chosen), no pause checked live [hypothesis: a player's menus pause nothing of the
 server's world, which runs in the server's game]).
 
+**P7, sixth step built 2026-11-27 (same branch): its done-when.** The world in the
+database (§16.2, nvforever `coop::snapshot`): every `--snapshot-minutes` (5) the server
+saves its game as an ordinary save and keeps the file in the database's `world` table
+(schema 3, the newest two); a server started without `--load` writes the newest out
+beside the database and loads it (one that does not load starts a new world, not the
+menu), and the characters' and containers' rows come on it as before. The spawn points
+are chosen: a dead player is offered them nearest where it fell first (`Life::Body`'s
+names, protocol 148), Jump goes to the next, Activate comes back at the one shown; a line
+of `--spawn-points` may name its point (else its cell's or its own name shows). A
+character new to the server starts at `--first-join`'s point with the kit. A player that
+was too late is told: a take refused because another player was first says so
+(`Stash::Refused::gone`), and an open menu that loses an item to another player says
+"... was taken by another player". [observed 2026-11-27: the server's console killed
+Sunny Smiles (GetDead 0, then 1), a snapshot of 322 KB was kept a minute in, the server
+was stopped and started on the same home: "the world comes back from its newest
+snapshot", still an online server, GetDead 1. Three new players started at "Goodsprings
+mailbox" (the first-join point, named in the spawn list); Dead1 died, was offered
+"Goodsprings mailbox" then "Locker" (the schoolhouse, named by its reference), took the
+second with Jump and came back there; two looters opened its body at once: one took the
+75 caps, the other's menu lost them with "Bottle Cap was taken by another player".
+Killed process: a client with 33 caps played through its minute save and left, the
+server was killed by its process id (no "server stops" line, the database's write-ahead
+log left), started again on the same database, and a client with a new home under the
+same name got the character back with its 33 caps (3 item rows).] Of P7's done-when, not
+met: "no item is doubled or lost by a trade or a loot cut off by a crash". Players have no
+trade yet; and a loot is not one transaction across both sides: a client moves an item in
+its own game first and tells the server, whose move is committed with the next batch, and
+its character with the next minute's save, so a server crash in between can give the item
+back to the container (from the snapshot or its rows) while the client still has it, or
+the reverse [design: the fix is the server's own inventories, the client asking and the
+server moving both sides in one transaction, §5.3, §21.1]. Also left: the body drawn as
+the character's corpse (a duffle bag stands for it), a snapshot at shutdown, a body's time
+over a restart, the pause menu's Save and Load rows greyed for a server's player.
+
 **Review fixes, 2026-11-28.** A read-only review of the branch (6617ba2..fc7314d) found,
 and this fixed: a conversation view over one datagram (1500 bytes read) never arrived,
 and was sent again every frame (`Line::remaining` changes): views now go in compressed

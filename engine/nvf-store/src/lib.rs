@@ -14,6 +14,8 @@
 //!   its items as rows of `items` (§16.2), one per stack, owner the character. Saving
 //!   replaces the row and its items in one transaction.
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
+//! - **The world** ([`Store::save_world`], [`Store::newest_world`]): snapshots of the
+//!   server's world in the engine's save format (§16.2), the newest [`WORLD_KEPT`] kept.
 //! - **Off the frame** ([`StoreThread`], §16.1, FOnline's lesson §21.3): the server hands
 //!   its writes and reads to a thread of their own, which takes what is queued and runs it
 //!   as one transaction, in the order queued, so a read sees every write queued before it.
@@ -63,7 +65,18 @@ pub const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX items_by_owner ON items (owner_kind, owner);
 ",
+    // 3 (P7): the world's snapshots.
+    "
+    CREATE TABLE world (
+        id     INTEGER PRIMARY KEY,
+        at     INTEGER NOT NULL,
+        bytes  BLOB NOT NULL
+    );
+",
 ];
+
+/// World snapshots kept: the newest this many [design: §16.2, "the newest two kept"].
+pub const WORLD_KEPT: i64 = 2;
 
 /// `items.owner_kind` of a character's own items.
 pub const OWNER_CHARACTER: &str = "character";
@@ -173,6 +186,19 @@ impl Store {
         tx.commit()
     }
 
+    /// Keep a snapshot of the world (the engine's save file's bytes), dropping all but the
+    /// newest [`WORLD_KEPT`].
+    pub fn save_world(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let tx = self.db.transaction()?;
+        save_world_in(&tx, bytes)?;
+        tx.commit()
+    }
+
+    /// The newest world snapshot, if any.
+    pub fn newest_world(&self) -> Result<Option<Vec<u8>>, Error> {
+        self.db.query_row("SELECT bytes FROM world ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional()
+    }
+
     /// Every owner of `owner_kind` with rows, and its rows, by owner.
     pub fn items_of_kind(&self, owner_kind: &str) -> Result<Vec<(String, Vec<ItemRow>)>, Error> {
         let mut st = self.db.prepare("SELECT owner, form, count, condition, item_owner, equipped, mods, live FROM items WHERE owner_kind = ?1 ORDER BY owner, id")?;
@@ -228,6 +254,11 @@ impl Store {
                         errors.push(format!("the items of {owner_kind} {owner} could not be kept: {e}"));
                     }
                 }
+                Op::SaveWorld { bytes } => {
+                    if let Err(e) = save_world_in(&tx, &bytes) {
+                        errors.push(format!("a world snapshot of {} bytes could not be kept: {e}", bytes.len()));
+                    }
+                }
                 Op::Audit { kind, who, detail } => {
                     if let Err(e) = audit_in(&tx, &kind, &who, &detail) {
                         errors.push(format!("the audit entry {kind} of {who} could not be kept: {e}"));
@@ -278,6 +309,12 @@ fn save_items_in(db: &Connection, owner_kind: &str, owner: &str, items: &[ItemRo
     Ok(())
 }
 
+fn save_world_in(db: &Connection, bytes: &[u8]) -> Result<(), Error> {
+    db.execute("INSERT INTO world (at, bytes) VALUES (?1, ?2)", params![now(), bytes])?;
+    db.execute("DELETE FROM world WHERE id NOT IN (SELECT id FROM world ORDER BY id DESC LIMIT ?1)", params![WORLD_KEPT])?;
+    Ok(())
+}
+
 fn load_character_in(db: &Connection, name: &str) -> Result<Option<CharacterRow>, Error> {
     let Some((state, level, xp)) = db.query_row("SELECT state, level, xp FROM characters WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()? else {
         return Ok(None);
@@ -299,6 +336,8 @@ pub enum Op {
     SaveCharacter { name: String, row: CharacterRow },
     /// [`Store::save_items`].
     SaveItems { owner_kind: String, owner: String, items: Vec<ItemRow> },
+    /// [`Store::save_world`].
+    SaveWorld { bytes: Vec<u8> },
     Audit { kind: String, who: String, detail: String },
     /// Answered on `reply` once its batch is committed.
     LoadCharacter { name: String, reply: Sender<Loaded> },
@@ -353,6 +392,10 @@ impl StoreThread {
 
     pub fn save_items(&self, owner_kind: &str, owner: &str, items: Vec<ItemRow>) {
         self.send(Op::SaveItems { owner_kind: owner_kind.to_string(), owner: owner.to_string(), items });
+    }
+
+    pub fn save_world(&self, bytes: Vec<u8>) {
+        self.send(Op::SaveWorld { bytes });
     }
 
     pub fn audit(&self, kind: &str, who: &str, detail: &str) {
@@ -441,7 +484,7 @@ mod tests {
         db.pragma_update(None, "user_version", 1).unwrap();
         db.execute("INSERT INTO characters (name, state, created, updated) VALUES ('Benny', x'01', 0, 0)", []).unwrap();
         let s = Store::with(db).unwrap();
-        assert_eq!(s.version().unwrap(), 2);
+        assert_eq!(s.version().unwrap(), MIGRATIONS.len() as i64);
         assert_eq!(s.load_character("Benny").unwrap(), Some(CharacterRow { state: vec![1], level: 0, xp: 0.0, items: Vec::new() }));
     }
 
@@ -458,6 +501,18 @@ mod tests {
         assert_eq!(kept[1].1, vec![ItemRow::default()], "an emptied container keeps one empty row");
         // The character's items are not a container's.
         assert_eq!(s.load_character("Benny").unwrap().unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn the_newest_world_snapshots_are_kept() {
+        let mut s = Store::in_memory().unwrap();
+        assert_eq!(s.newest_world().unwrap(), None);
+        for b in [b"one", b"two", b"thr"] {
+            s.save_world(b).unwrap();
+        }
+        assert_eq!(s.newest_world().unwrap().as_deref(), Some(&b"thr"[..]));
+        let n: i64 = s.db.query_row("SELECT COUNT(*) FROM world", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, WORLD_KEPT);
     }
 
     #[test]

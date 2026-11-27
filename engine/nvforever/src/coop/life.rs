@@ -5,24 +5,29 @@
 //! - **Death.** A client whose player dies tells the server where it fell
 //!   (`nvf_coop::repl::Life::Fell`). The server places a body there, a container of its
 //!   own world ([`BODY`], an empty duffle bag the data gives: no script, no contents, does
-//!   not refill), and tells the client (`Life::Body`), which puts everything its player
-//!   carried in it as `coop::stash` puts do (the Pip-Boy, other non-playable items and
-//!   quest items stay with it). The body is a shared container like any other: whoever
-//!   comes first takes from it. It goes after [`Settings::corpse_minutes`] with what is
-//!   left. Nobody revives a player on a server (`coop::downed_body`).
-//! - **Respawn.** After [`RESPAWN_AFTER`] seconds the player presses Activate
-//!   (`Life::Respawn`); the server answers with where it comes back (`Life::SpawnAt`): the
-//!   spawn point of its list nearest where it fell (the first when none is in the same
-//!   space), else the server's own place, and the starting kit. The client stands up
-//!   there with the kit; its level, perks, skills and quests are as they were.
-//! - **Settings** (the server's command line): `--spawn-points <file>` (one reference a
-//!   line: an Editor ID or hex FormID, of an XMarker or any placed reference; `#` for
-//!   comments), `--start-kit <file>` (`<form> <count>` a line), `--corpse-minutes <n>`
-//!   (30 by default).
+//!   not refill), and tells the client (`Life::Body`) with the spawn points' names, nearest
+//!   where it fell first. The client puts everything its player carried in the body as
+//!   `coop::stash` puts do (the Pip-Boy, other non-playable items and quest items stay
+//!   with it). The body is a shared container like any other: whoever comes first takes
+//!   from it. It goes after [`Settings::corpse_minutes`] with what is left. Nobody revives
+//!   a player on a server (`coop::downed_body`).
+//! - **Respawn.** After [`RESPAWN_AFTER`] seconds the downed screen offers the nearest
+//!   spawn point; Jump goes to the next, Activate comes back there (`Life::Respawn` with
+//!   the choice); the server answers with where (`Life::SpawnAt`) and the starting kit.
+//!   With no spawn points, the server's own place. The player's level, perks, skills and
+//!   quests are as they were.
+//! - **First join.** A character new to the server (none kept under its name,
+//!   `coop::characters`) starts at the first-join list's point with the starting kit
+//!   (`Life::SpawnAt` without a death); with no list, beside the server's player, as
+//!   every player joins.
+//! - **Settings** (the server's command line): `--spawn-points <file>` and `--first-join
+//!   <file>` (one reference a line: an Editor ID or hex FormID, of an XMarker or any
+//!   placed reference, then the name the downed screen shows for it, else its cell's or
+//!   its own; `#` for comments), `--start-kit <file>` (`<form> <count>` a line),
+//!   `--corpse-minutes <n>` (30 by default).
 //!
-//! Not yet [design]: choosing the spawn point (§11.1 lets the player choose; the nearest
-//! is taken), the first-join list, a body drawn as the character's corpse (a bag stands
-//! for it), bodies kept over a server restart. Log: `life: ...`.
+//! Not yet [design]: a body drawn as the character's corpse (a bag stands for it),
+//! bodies kept over a server restart. Log: `life: ...`.
 
 use super::Coop;
 use bevy::prelude::*;
@@ -40,11 +45,15 @@ pub const BODY: FormId = FormId(0x000F_E2F6);
 /// A dead player can ask to come back after this long (seconds) [design].
 pub const RESPAWN_AFTER: f32 = 5.0;
 
+/// The longest spawn point name offered (characters).
+const NAME_MAX: usize = 48;
+
 /// The server's settings (module notes), as the command line gave them.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
-    /// Spawn points as written (Editor IDs or hex FormIDs).
+    /// Spawn points and the first-join list as written (Editor IDs or hex FormIDs).
     pub spawn_points: Vec<String>,
+    pub first_join: Vec<String>,
     /// The starting kit as written: (form, count).
     pub kit: Vec<(String, i32)>,
     pub corpse_minutes: f32,
@@ -58,12 +67,15 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Read the server's settings (main, at start). Errors name the file and the line.
-pub fn set_settings(spawn_points: Option<&std::path::Path>, start_kit: Option<&std::path::Path>, corpse_minutes: f32) -> Result<(), String> {
+pub fn set_settings(spawn_points: Option<&std::path::Path>, first_join: Option<&std::path::Path>, start_kit: Option<&std::path::Path>, corpse_minutes: f32) -> Result<(), String> {
     let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
-    let spawn_points = match spawn_points {
-        Some(p) => lines(&read(p)?).map(str::to_string).collect(),
-        None => Vec::new(),
+    let list = |p: Option<&std::path::Path>| -> Result<Vec<String>, String> {
+        match p {
+            Some(p) => Ok(lines(&read(p)?).map(str::to_string).collect()),
+            None => Ok(Vec::new()),
+        }
     };
+    let (spawn_points, first_join) = (list(spawn_points)?, list(first_join)?);
     let mut kit = Vec::new();
     if let Some(p) = start_kit {
         for l in lines(&read(p)?) {
@@ -76,7 +88,7 @@ pub fn set_settings(spawn_points: Option<&std::path::Path>, start_kit: Option<&s
             }
         }
     }
-    let _ = SETTINGS.set(Settings { spawn_points, kit, corpse_minutes });
+    let _ = SETTINGS.set(Settings { spawn_points, first_join, kit, corpse_minutes });
     Ok(())
 }
 
@@ -84,29 +96,58 @@ fn settings() -> Settings {
     SETTINGS.get().cloned().unwrap_or(Settings { corpse_minutes: 30.0, ..Default::default() })
 }
 
-/// Spawn points and the starting kit as forms.
-type Resolved = (Vec<FormId>, Vec<(FormId, i32)>);
+/// Spawn points (with the names shown), the first-join list and the starting kit as
+/// forms.
+#[derive(Clone, Default)]
+struct Resolved {
+    spawns: Vec<FormId>,
+    names: std::collections::BTreeMap<FormId, String>,
+    first: Vec<FormId>,
+    kit: Vec<(FormId, i32)>,
+}
+
+/// A spawn point line: the reference, then its name if one is written.
+fn point_line(l: &str) -> (&str, Option<&str>) {
+    match l.split_once(char::is_whitespace) {
+        Some((r, name)) if !name.trim().is_empty() => (r, Some(name.trim())),
+        _ => (l, None),
+    }
+}
 
 /// Both sides' state (module notes).
 #[derive(Default)]
 pub struct Lives {
-    /// The server: bodies (reference, its player's name, when made), and where each
-    /// player last fell (by id).
+    /// The server: bodies (reference, its player's name, when made), and each dead
+    /// player's spawn points, nearest where it fell first (by id).
     bodies: Vec<(FormId, String, f32)>,
-    fell_at: std::collections::BTreeMap<u8, (u32, [f32; 3])>,
-    /// The server: spawn points and kit as forms, resolved once its game runs.
+    order: std::collections::BTreeMap<u8, Vec<FormId>>,
     resolved: Option<Resolved>,
     /// The client: its death was told, its things went to its body, it asked to come
-    /// back.
+    /// back; the spawn points offered and the one chosen.
     fell_told: bool,
     emptied: bool,
     asked: bool,
+    points: Vec<String>,
+    choice: usize,
 }
 
 impl Lives {
     /// The client asks to come back (`coop::downed_body`, Activate pressed).
     pub(super) fn ask_respawn(&mut self) -> bool {
         !std::mem::replace(&mut self.asked, true)
+    }
+
+    /// The client's next spawn point (Jump on the downed screen).
+    pub(super) fn next_point(&mut self) {
+        if !self.points.is_empty() {
+            self.choice = (self.choice + 1) % self.points.len();
+        }
+    }
+
+    /// What the downed screen offers: the chosen point's name, its place in the list
+    /// and the list's length.
+    pub(super) fn offered(&self) -> (Option<String>, usize, usize) {
+        (self.points.get(self.choice).cloned(), self.choice, self.points.len())
     }
 }
 
@@ -115,7 +156,45 @@ fn space(world: &fnv_sim::World<'_>, cell: FormId) -> FormId {
     world.placed.world_of(cell).unwrap_or(cell)
 }
 
+/// A spawn point's place: (cell, feet, heading).
+fn point_at(world: &fnv_sim::World<'_>, r: FormId) -> Option<(FormId, [f32; 3], f32)> {
+    world.placed.get(r).and_then(|p| Some((p.cell?, p.pos, p.rot[2])))
+}
+
+/// `spawns` nearest `(cell, pos)` first: those in the same space by distance, then the
+/// rest in the list's order.
+fn nearest_first(world: &fnv_sim::World<'_>, spawns: &[FormId], fell: Option<(u32, [f32; 3])>) -> Vec<FormId> {
+    let mut v: Vec<(FormId, f32)> = spawns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let (cell, pos, _) = point_at(world, *r)?;
+            let d = match fell {
+                Some((c, p)) if c != 0 && space(world, cell) == space(world, FormId(c)) => (pos[0] - p[0]).hypot(pos[1] - p[1]),
+                _ => f32::MAX / 2.0 + i as f32,
+            };
+            Some((*r, d))
+        })
+        .collect();
+    v.sort_by(|a, b| a.1.total_cmp(&b.1));
+    v.into_iter().map(|(r, _)| r).collect()
+}
+
+/// A [`Life::SpawnAt`] for `point` (or the server's own place), with `kit`.
+fn spawn_at(world: &fnv_sim::World<'_>, point: Option<FormId>, kit: &[(FormId, i32)]) -> Option<(Life, FormId)> {
+    let (cell, pos, yaw) = match point {
+        Some(r) => point_at(world, r)?,
+        None => world.peek(FormId::PLAYER_REF).and_then(|s| Some((s.cell?, s.pos, s.rot[2])))?,
+    };
+    let (w, interior) = match world.placed.world_of(cell) {
+        Some(w) => (w.0, 0),
+        None => (0, cell.0),
+    };
+    Some((Life::SpawnAt { world: w, interior, pos, yaw, kit: kit.iter().map(|(f, n)| (f.0, *n)).collect() }, cell))
+}
+
 /// Each frame (module notes).
+#[allow(clippy::too_many_arguments)]
 pub fn lives(
     time: Res<Time>,
     mut coop: ResMut<Coop>,
@@ -133,69 +212,75 @@ pub fn lives(
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let now = time.elapsed_secs();
     if super::server() && link.is_host() {
-        let st = &mut coop.life;
         let set = settings();
+        let st = &mut coop.life;
         if st.resolved.is_none() {
             let find = |name: &str| fnv_game::functions::console::form(&rt.game, name).map_err(|e| warn!("life: {name:?} is no form of this load order ({e}): left out"));
-            let spawns: Vec<FormId> = set.spawn_points.iter().filter_map(|n| find(n).ok()).filter(|r| sim.world.placed.get(*r).is_some()).collect();
-            let kit: Vec<(FormId, i32)> = set.kit.iter().filter_map(|(n, c)| find(n).ok().map(|f| (f, *c))).collect();
-            info!("life: {} spawn points (of {} listed), a starting kit of {} stacks, bodies go after {} minutes", spawns.len(), set.spawn_points.len(), kit.len(), set.corpse_minutes);
-            st.resolved = Some((spawns, kit));
+            let mut names = std::collections::BTreeMap::new();
+            let mut placed = |list: &[String]| -> Vec<FormId> {
+                list.iter()
+                    .filter_map(|l| {
+                        let (r, name) = point_line(l);
+                        let r = find(r).ok().filter(|r| sim.world.placed.get(*r).is_some())?;
+                        // Shown as written, else as its cell is named (an interior), else
+                        // as the reference is.
+                        let cell = sim.world.placed.get(r).and_then(|p| p.cell);
+                        let shown = name.map(str::to_string).or_else(|| cell.and_then(|c| sim.name(c)).map(str::to_string)).unwrap_or_else(|| sim.ref_name(None, r.0).unwrap_or("?").to_string());
+                        // The first line that names a reference names it.
+                        names.entry(r).or_insert(shown);
+                        Some(r)
+                    })
+                    .collect()
+            };
+            let (spawns, first) = (placed(&set.spawn_points), placed(&set.first_join));
+            let r = Resolved { spawns, names, first, kit: set.kit.iter().filter_map(|(n, c)| find(n).ok().map(|f| (f, *c))).collect() };
+            info!("life: {} spawn points (of {} listed), {} first-join points (of {}), a starting kit of {} stacks, bodies go after {} minutes", r.spawns.len(), set.spawn_points.len(), r.first.len(), set.first_join.len(), r.kit.len(), set.corpse_minutes);
+            st.resolved = Some(r);
         }
+        let res = st.resolved.clone().unwrap_or_default();
         let name = |id: u8| coop.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
+        // Characters new here start at the first-join list's point.
+        for id in coop.characters.take_new_here() {
+            let Some(first) = res.first.first().copied() else { continue };
+            if let Some((m, cell)) = spawn_at(&sim.world, Some(first), &res.kit) {
+                info!("life: {} is new here: it starts at {} ({cell}) with {} stacks", name(id), res.names.get(&first).map_or("?", String::as_str), res.kit.len());
+                link.send_reliable(Some(id), repl::pack_life(&m));
+            }
+        }
         for (id, m) in heard {
             match m {
                 Life::Fell { cell, pos, yaw } => {
-                    st.fell_at.insert(id, (cell, pos));
+                    let order = nearest_first(&sim.world, &res.spawns, Some((cell, pos)));
+                    let points: Vec<String> = order.iter().take(repl::POINTS_MAX).map(|r| res.names.get(r).map_or("?", String::as_str).chars().take(NAME_MAX).collect()).collect();
+                    st.order.insert(id, order);
                     match sim.world.place(BODY, (cell != 0).then_some(FormId(cell)), pos, [0.0, 0.0, yaw], 1) {
                         Ok(body) => {
                             if let Ok(s) = sim.world.get(body) {
                                 s.inventory.get_or_insert_with(fnv_sim::Inventory::new);
                             }
                             st.bodies.push((body, name(id), now));
-                            info!("life: {} died in {cell:#010X} at {pos:?}: its body is {body}", name(id));
+                            info!("life: {} died in {cell:#010X} at {pos:?}: its body is {body}; {} spawn points offered", name(id), points.len());
                             if let Some(store) = coop.characters.store() {
                                 store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}", pos[0], pos[1], pos[2]));
                             }
-                            link.send_reliable(Some(id), repl::pack_life(&Life::Body { container: body.0 }));
+                            link.send_reliable(Some(id), repl::pack_life(&Life::Body { container: body.0, points }));
                         }
                         Err(e) => warn!("life: {} died in {cell:#010X}, but no body can be placed there: {e:?}", name(id)),
                     }
                 }
-                Life::Respawn => {
-                    let (spawns, kit) = st.resolved.clone().unwrap_or_default();
-                    let fell = st.fell_at.get(&id).copied();
-                    let at = |r: FormId| sim.world.placed.get(r).map(|p| (p.cell, p.pos, p.rot[2]));
-                    let nearest = fell.and_then(|(c, p)| {
-                        let here = space(&sim.world, FormId(c));
-                        spawns
-                            .iter()
-                            .filter_map(|r| at(*r).map(|a| (*r, a)))
-                            .filter(|(_, (cell, _, _))| cell.is_some_and(|c| space(&sim.world, c) == here))
-                            .min_by(|a, b| {
-                                let d = |q: [f32; 3]| (q[0] - p[0]).hypot(q[1] - p[1]);
-                                d(a.1 .1).total_cmp(&d(b.1 .1))
-                            })
-                    });
-                    let point = nearest.or_else(|| spawns.first().and_then(|r| at(*r).map(|a| (*r, a))));
-                    let place = match point {
-                        Some((r, (cell, pos, yaw))) => cell.map(|c| (c, pos, yaw, rt.game.data.name(r))),
-                        None => sim.world.peek(FormId::PLAYER_REF).and_then(|s| Some((s.cell?, s.pos, s.rot[2], "the server's place".to_string()))),
-                    };
-                    let Some((cell, pos, yaw, what)) = place else {
+                Life::Respawn { choice } => {
+                    let order = st.order.get(&id).cloned().unwrap_or_else(|| nearest_first(&sim.world, &res.spawns, None));
+                    let point = order.get(usize::from(choice)).or(order.first()).copied();
+                    let Some((m, cell)) = spawn_at(&sim.world, point, &res.kit) else {
                         warn!("life: {} asks to come back, and there is nowhere to send it", name(id));
                         continue;
                     };
-                    let (world, interior) = match sim.world.placed.world_of(cell) {
-                        Some(w) => (w.0, 0),
-                        None => (0, cell.0),
-                    };
-                    info!("life: {} comes back at {what} ({cell} at {pos:?}) with {} stacks", name(id), kit.len());
+                    let what = point.map_or_else(|| "the server's place".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
+                    info!("life: {} comes back at {what} ({cell}) with {} stacks", name(id), res.kit.len());
                     if let Some(store) = coop.characters.store() {
                         store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                     }
-                    let kit = kit.iter().map(|(f, n)| (f.0, *n)).collect();
-                    link.send_reliable(Some(id), repl::pack_life(&Life::SpawnAt { world, interior, pos, yaw, kit }));
+                    link.send_reliable(Some(id), repl::pack_life(&m));
                 }
                 _ => {}
             }
@@ -221,15 +306,18 @@ pub fn lives(
             }
         }
         if st.asked {
-            link.send_reliable(None, repl::pack_life(&Life::Respawn));
             st.asked = false;
-            info!("life: this player asks to come back");
+            let choice = u8::try_from(st.choice).unwrap_or(0);
+            info!("life: this player asks to come back at {}", st.points.get(st.choice).map_or("the server's place", String::as_str));
+            link.send_reliable(None, repl::pack_life(&Life::Respawn { choice }));
         }
         for (_, m) in heard {
             match m {
                 // Everything carried goes to the body, as puts (`coop::stash`).
-                Life::Body { container } if dead && !st.emptied => {
+                Life::Body { container, points } if dead && !st.emptied => {
                     st.emptied = true;
+                    st.points = points;
+                    st.choice = 0;
                     let carried: Vec<(FormId, i32)> = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.iter().collect()).unwrap_or_default();
                     let mut moved = 0;
                     for (item, n) in carried {
@@ -242,22 +330,26 @@ pub fn lives(
                             link.send_reliable(None, repl::pack_stash(&Stash::Put { container, item: item.0, count: n }));
                         }
                     }
-                    info!("life: this player's things ({moved} stacks) are left in its body {container:#010X}");
+                    info!("life: this player's things ({moved} stacks) are left in its body {container:#010X}; {} spawn points offered", st.points.len());
                 }
                 Life::SpawnAt { world, interior, pos, yaw, kit } => {
-                    rt.game.resurrect(FormId::PLAYER_REF, false);
+                    if dead {
+                        rt.game.resurrect(FormId::PLAYER_REF, false);
+                    }
                     for (item, n) in &kit {
                         let _ = sim.world.add_item(FormId::PLAYER_REF, FormId(*item), *n);
                     }
                     travel.write(TravelRequest(Travel { world: (world != 0).then_some(world), interior: (interior != 0).then_some(interior), feet: pos, heading_deg: yaw.to_degrees(), pitch_deg: None }));
-                    info!("life: this player comes back ({}) with {} stacks of the starting kit", if interior != 0 { format!("interior {interior:#010X}") } else { format!("worldspace {world:#010X}") }, kit.len());
-                    if let Some(c) = corner.as_deref_mut() {
+                    info!("life: this player {} ({}) with {} stacks of the starting kit", if dead { "comes back" } else { "starts" }, if interior != 0 { format!("interior {interior:#010X}") } else { format!("worldspace {world:#010X}") }, kit.len());
+                    if let (true, Some(c)) = (dead, corner.as_deref_mut()) {
                         c.push("You respawned".into());
                     }
                     coop.downed_at = None;
                     coop.told_respawn = false;
                     st.fell_told = false;
                     st.emptied = false;
+                    st.points.clear();
+                    st.choice = 0;
                 }
                 _ => {}
             }
@@ -273,5 +365,24 @@ mod tests {
     fn settings_files_leave_out_comments_and_read_counts() {
         let got: Vec<&str> = lines("# spawns\nGSSpawnMarker\n\n  0x0010AC56  # the locker\n").collect();
         assert_eq!(got, ["GSSpawnMarker", "0x0010AC56"]);
+    }
+
+    #[test]
+    fn a_spawn_point_line_may_name_it() {
+        assert_eq!(point_line("0x00107583 Goodsprings mailbox"), ("0x00107583", Some("Goodsprings mailbox")));
+        assert_eq!(point_line("GSSpawnMarker"), ("GSSpawnMarker", None));
+    }
+
+    #[test]
+    fn the_next_point_goes_round_and_none_offers_nothing() {
+        let mut l = Lives { points: vec!["A".into(), "B".into()], ..Default::default() };
+        assert_eq!(l.offered(), (Some("A".into()), 0, 2));
+        l.next_point();
+        l.next_point();
+        l.next_point();
+        assert_eq!(l.offered(), (Some("B".into()), 1, 2));
+        let mut none = Lives::default();
+        none.next_point();
+        assert_eq!(none.offered(), (None, 0, 0));
     }
 }

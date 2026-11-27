@@ -486,10 +486,10 @@ pub enum Stash {
     /// Server to client: page `page` of `pages` of `container`'s contents as of `serial`
     /// (form, count), at most [`STASH_PAGE`] a page.
     View { container: u32, serial: u32, page: u16, pages: u16, items: Vec<(u32, i32)> },
-    /// Server to client: a move it did not take (the item was gone, or the player out of
-    /// reach): `count` of `item` goes back, out of the player's inventory (`put` false:
-    /// a take) or into it (`put` true).
-    Refused { container: u32, item: u32, count: i32, put: bool },
+    /// Server to client: a move it did not take: `count` of `item` goes back, out of the
+    /// player's inventory (`put` false: a take) or into it (`put` true). `gone`: another
+    /// player took it first; else the player was out of reach.
+    Refused { container: u32, item: u32, count: i32, put: bool, gone: bool },
 }
 
 /// Stacks one [`Stash::View`] page carries at most (8 bytes each).
@@ -531,12 +531,12 @@ pub fn pack_stash(m: &Stash) -> Vec<u8> {
                 u(*count as u32);
             }
         }
-        Stash::Refused { container, item, count, put } => {
+        Stash::Refused { container, item, count, put, gone } => {
             u(5);
             u(*container);
             u(*item);
             u(*count as u32);
-            u(u32::from(*put));
+            u(u32::from(*put) | u32::from(*gone) << 1);
         }
     }
     b
@@ -562,7 +562,10 @@ pub fn unpack_stash(item: &[u8]) -> Option<Stash> {
             let items = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
             Stash::View { container, serial, page, pages, items }
         }
-        5 => Stash::Refused { container: r.u32()?, item: r.u32()?, count: r.u32()? as i32, put: r.u32()? != 0 },
+        5 => {
+            let (container, item, count, flags) = (r.u32()?, r.u32()?, r.u32()? as i32, r.u32()?);
+            Stash::Refused { container, item, count, put: flags & 1 != 0, gone: flags & 2 != 0 }
+        }
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -583,10 +586,11 @@ pub enum Life {
     /// Client to server: this player died here (cell, feet, heading in radians).
     Fell { cell: u32, pos: [f32; 3], yaw: f32 },
     /// Server to client: its body is `container`; the client puts what it carried in it
-    /// ([`Stash::Put`]).
-    Body { container: u32 },
-    /// Client to server: the player asks to come back.
-    Respawn,
+    /// ([`Stash::Put`]). `points`: the spawn points' names, nearest first (at most
+    /// [`POINTS_MAX`], each at most [`POINT_NAME_MAX`] bytes).
+    Body { container: u32, points: Vec<String> },
+    /// Client to server: the player asks to come back at `choice` of the points offered.
+    Respawn { choice: u8 },
     /// Server to client: come back here (an exterior's worldspace, or 0 and an interior
     /// cell), with `kit` (form, count; at most [`KIT_MAX`]).
     SpawnAt { world: u32, interior: u32, pos: [f32; 3], yaw: f32, kit: Vec<(u32, i32)> },
@@ -594,35 +598,47 @@ pub enum Life {
 
 /// Stacks a [`Life::SpawnAt`] kit carries at most.
 pub const KIT_MAX: usize = 64;
+/// Spawn point names a [`Life::Body`] carries at most, and the longest (bytes).
+pub const POINTS_MAX: usize = 16;
+pub const POINT_NAME_MAX: usize = 64;
 
 pub fn pack_life(m: &Life) -> Vec<u8> {
     let mut b = vec![kind::LIFE];
-    let mut u = |v: u32| b.extend_from_slice(&v.to_le_bytes());
+    let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
     match m {
         Life::Fell { cell, pos, yaw } => {
-            u(0);
-            u(*cell);
+            u(&mut b, 0);
+            u(&mut b, *cell);
             for v in pos.iter().chain(std::iter::once(yaw)) {
-                u(v.to_bits());
+                u(&mut b, v.to_bits());
             }
         }
-        Life::Body { container } => {
-            u(1);
-            u(*container);
+        Life::Body { container, points } => {
+            u(&mut b, 1);
+            u(&mut b, *container);
+            let points: Vec<&String> = points.iter().filter(|p| p.len() <= POINT_NAME_MAX).take(POINTS_MAX).collect();
+            u(&mut b, points.len() as u32);
+            for p in points {
+                b.push(p.len() as u8);
+                b.extend_from_slice(p.as_bytes());
+            }
         }
-        Life::Respawn => u(2),
+        Life::Respawn { choice } => {
+            u(&mut b, 2);
+            b.push(*choice);
+        }
         Life::SpawnAt { world, interior, pos, yaw, kit } => {
-            u(3);
-            u(*world);
-            u(*interior);
+            u(&mut b, 3);
+            u(&mut b, *world);
+            u(&mut b, *interior);
             for v in pos.iter().chain(std::iter::once(yaw)) {
-                u(v.to_bits());
+                u(&mut b, v.to_bits());
             }
             let kit = &kit[..kit.len().min(KIT_MAX)];
-            u(kit.len() as u32);
+            u(&mut b, kit.len() as u32);
             for (item, count) in kit {
-                u(*item);
-                u(*count as u32);
+                u(&mut b, *item);
+                u(&mut b, *count as u32);
             }
         }
     }
@@ -637,8 +653,22 @@ pub fn unpack_life(item: &[u8]) -> Option<Life> {
     let mut r = Reader(rest);
     let m = match r.u32()? {
         0 => Life::Fell { cell: r.u32()?, pos: [r.f32()?, r.f32()?, r.f32()?], yaw: r.f32()? },
-        1 => Life::Body { container: r.u32()? },
-        2 => Life::Respawn,
+        1 => {
+            let (container, n) = (r.u32()?, r.u32()? as usize);
+            if n > POINTS_MAX {
+                return None;
+            }
+            let mut points = Vec::with_capacity(n);
+            for _ in 0..n {
+                let len = r.u8()? as usize;
+                if len > POINT_NAME_MAX {
+                    return None;
+                }
+                points.push(String::from_utf8_lossy(r.take(len)?).into_owned());
+            }
+            Life::Body { container, points }
+        }
+        2 => Life::Respawn { choice: r.u8()? },
         3 => {
             let (world, interior, pos, yaw) = (r.u32()?, r.u32()?, [r.f32()?, r.f32()?, r.f32()?], r.f32()?);
             let n = r.u32()? as usize;
@@ -1024,7 +1054,8 @@ mod tests {
             Stash::Take { container: 0x0010_4C40, item: 0x0F, count: 25 },
             Stash::Put { container: 0xFF00_0042, item: 0x0001_5169, count: 1 },
             Stash::View { container: 0x0010_4C40, serial: 7, page: 1, pages: 2, items: vec![(0x0F, 120), (0x0001_5169, -1)] },
-            Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 25, put: true },
+            Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 25, put: true, gone: false },
+            Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 1, put: false, gone: true },
         ];
         for m in all {
             let b = pack_stash(&m);
@@ -1050,8 +1081,9 @@ mod tests {
     fn every_life_message_round_trips() {
         let all = [
             Life::Fell { cell: 0x000D_AEBB, pos: [-71608.0, 2048.0, 8377.4], yaw: 1.5 },
-            Life::Body { container: 0xFF00_0123 },
-            Life::Respawn,
+            Life::Body { container: 0xFF00_0123, points: vec!["Goodsprings".into(), "Prospector Saloon".into()] },
+            Life::Body { container: 0xFF00_0124, points: Vec::new() },
+            Life::Respawn { choice: 1 },
             Life::SpawnAt { world: 0, interior: 0x0010_8F39, pos: [1148.0, -1820.0, 3336.0], yaw: 0.0, kit: vec![(0x0F, 25), (0x0001_5169, 2)] },
         ];
         for m in all {

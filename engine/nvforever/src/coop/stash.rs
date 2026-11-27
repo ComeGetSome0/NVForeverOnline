@@ -42,6 +42,9 @@ pub struct Stashes {
     known: BTreeMap<u32, i32>,
     pages: BTreeMap<u16, Vec<(u32, i32)>>,
     page_serial: Option<u32>,
+    /// The client: the open menu lists the server's contents already (its own game's roll
+    /// before the first view).
+    viewed: bool,
     /// Moves sent or taken, for the log.
     pub moves: u32,
 }
@@ -78,6 +81,7 @@ pub fn share_containers(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut menu: Option<ResMut<nvf_play::menu::ActiveMenu>>,
     progress: Option<Res<nvf_play::coop_progress::CoopProgress>>,
+    mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
 ) {
     let coop = &mut *coop;
     let heard = std::mem::take(&mut coop.repl.stash_in);
@@ -141,6 +145,7 @@ pub fn share_containers(
                         _ => Err("no actor for the player here".into()),
                     };
                     let (c, i) = (FormId(container), FormId(item));
+                    let reached = reach.is_ok();
                     let done = match reach {
                         Err(why) => {
                             warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
@@ -167,7 +172,9 @@ pub fn share_containers(
                         if !put && done == 0 {
                             info!("stash: {} took {count} of {} from {c}, gone already (another player was first): given back", name(id), sim.name(i).unwrap_or("?"));
                         }
-                        link.send_reliable(Some(id), repl::pack_stash(&Stash::Refused { container, item, count: count - done, put }));
+                        // Within reach and still short: another player took it first.
+                        let gone = !put && reached;
+                        link.send_reliable(Some(id), repl::pack_stash(&Stash::Refused { container, item, count: count - done, put, gone }));
                     }
                 }
                 _ => {}
@@ -223,6 +230,7 @@ pub fn share_containers(
             st.open = open;
             st.pages.clear();
             st.page_serial = None;
+            st.viewed = false;
             if let Some(c) = open {
                 st.known = counts(&sim.world, c);
                 info!("stash: {} opened: its contents are the server's", sim.ref_name(None, c).unwrap_or("?"));
@@ -243,21 +251,43 @@ pub fn share_containers(
                     }
                     let whole: Vec<(u32, i32)> = std::mem::take(&mut st.pages).into_values().flatten().collect();
                     st.page_serial = None;
+                    // What another player took while this menu was open leaves the list, and
+                    // the player is told (§18.1; this player's own moves are known already).
+                    for (f, had) in st.known.iter().filter(|_| st.viewed) {
+                        let now = whole.iter().filter(|(g, _)| g == f).map(|(_, n)| *n).sum::<i32>();
+                        if now < *had {
+                            let line = format!("{} was taken by another player", sim.name(FormId(*f)).unwrap_or("Something"));
+                            info!("stash: {line} ({} of {had})", had - now);
+                            if let Some(c) = corner.as_deref_mut() {
+                                c.push(line.into());
+                            }
+                        }
+                    }
                     let mut inv = fnv_sim::Inventory::new();
                     for (f, n) in whole.iter().filter(|(_, n)| *n > 0) {
                         inv.add(FormId(*f), *n);
                     }
                     if let Ok(mine) = sim.world.inventory_mut(FormId(container)) {
                         *mine = inv;
+                        st.viewed = true;
                         st.known = counts(&sim.world, container);
                         redraw = true;
                         info!("stash: {} as the server has it: {} stacks", sim.ref_name(None, container).unwrap_or("?"), whole.len());
                     }
                 }
-                Stash::Refused { container, item, count, put } => {
+                Stash::Refused { container, item, count, put, gone } => {
                     let (p, i) = (FormId::PLAYER_REF, FormId(item));
                     let n = if put { sim.world.add_item(p, i, count).map(|_| count).unwrap_or(0) } else { sim.world.remove_item(p, i, count).unwrap_or(0) };
                     redraw = true;
+                    // The player is told why [design: NVForever's own words].
+                    let line = match (put, gone) {
+                        (false, true) => format!("{} was taken by another player first", sim.name(i).unwrap_or("It")),
+                        (false, false) => "Too far away to take that".to_string(),
+                        (true, _) => "Too far away to put that there".to_string(),
+                    };
+                    if let Some(c) = corner.as_deref_mut() {
+                        c.push(line.into());
+                    }
                     info!("stash: the server did not take this player's {} of {count} {} ({}): {n} {}", if put { "put" } else { "take" }, sim.name(i).unwrap_or("?"), sim.ref_name(None, container).unwrap_or("?"), if put { "back in its inventory" } else { "given back" });
                 }
                 _ => {}
