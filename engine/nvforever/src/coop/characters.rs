@@ -132,6 +132,7 @@ pub fn split_items(mut player: fnv_game::coop::CoopPlayer) -> nvf_store::Charact
         xp: player.character.xp,
         state: serde_json::to_vec(&player).unwrap_or_default(),
         items,
+        account: None,
     }
 }
 
@@ -211,25 +212,20 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         k.answered.retain(|id| coop.peers.contains_key(id));
         k.parts.retain(|id| coop.peers.contains_key(&id));
         k.lookups.retain(|l| coop.peers.contains_key(&l.id));
-        // A name two players here share keeps no character for either (the second would
-        // take or overwrite the first's).
-        let names: Vec<(u8, String)> = coop.peers.iter().map(|(o, q)| (*o, q.name.clone())).collect();
-        let shared_name = |id: u8, name: &str| names.iter().any(|(o, n)| *o != id && n.eq_ignore_ascii_case(name));
-        // Characters players sent, and their requests.
+        // Characters players sent, and their requests. A character is its account's and goes
+        // by its name (`coop::accounts`, one session an account): a player logged in to
+        // none keeps nothing.
         for (id, what) in heard {
             let net::Progress::CharacterPart { serial, index, total, bytes, .. } = what else { continue };
+            let Some(name) = coop.accounts.account_of(id).map(str::to_string) else {
+                if coop.accounts.tell_needs_account(id) {
+                    info!("characters: player {id} is logged in to no account: nothing is kept for it until it is");
+                }
+                continue;
+            };
             // A player asks for its kept character.
             if total == 0 {
-                let name = coop.peers.get(&id).map(|q| q.name.clone()).unwrap_or_default();
-                if name.is_empty() || k.lookups.iter().any(|l| l.id == id) {
-                    continue;
-                }
-                if name.eq_ignore_ascii_case(DEFAULT_NAME) || shared_name(id, &name) {
-                    if k.answered.insert(id) {
-                        warn!("characters: player {id} is named {name:?}, the default or another player's here: no character is kept for it");
-                        store.audit("refused", &name, "default or shared name");
-                    }
-                    out.push(net::Progress::CharacterPart { to: id, serial: 0, index: 0, total: 0, bytes: Vec::new() });
+                if k.lookups.iter().any(|l| l.id == id) {
                     continue;
                 }
                 let first = k.answered.insert(id);
@@ -238,14 +234,10 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 continue;
             }
             let Some(whole) = k.parts.take(id, serial, index, total, bytes) else { continue };
-            let name = coop.peers.get(&id).map(|q| q.name.clone()).unwrap_or_default();
-            if name.is_empty() || name.eq_ignore_ascii_case(DEFAULT_NAME) || shared_name(id, &name) {
-                continue;
-            }
             // Kept only when it reads back as a character.
             match serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole) {
                 Ok(player) => {
-                    let row = split_items(player);
+                    let row = nvf_store::CharacterRow { account: Some(name.clone()), ..split_items(player) };
                     info!("characters: {name}'s character kept ({} bytes, {} item rows, level {}, {} XP)", row.state.len(), row.items.len(), row.level, row.xp);
                     store.audit("save", &name, &format!("{} bytes, {} item rows", row.state.len(), row.items.len()));
                     store.save_character(&name, row);
@@ -437,7 +429,7 @@ mod tests {
         assert_eq!(back.actor.inventory.as_ref().map(|i| i.groups().collect::<Vec<_>>()), Some(inv.groups().collect()));
         assert_eq!(back, player);
         // Schema 1's row: its items in its state, no rows.
-        let old = nvf_store::CharacterRow { state: serde_json::to_vec(&player).unwrap(), level: 0, xp: 0.0, items: Vec::new() };
+        let old = nvf_store::CharacterRow { state: serde_json::to_vec(&player).unwrap(), level: 0, xp: 0.0, items: Vec::new(), account: None };
         assert_eq!(join_items(&old).unwrap(), player);
     }
 }

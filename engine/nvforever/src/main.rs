@@ -678,6 +678,14 @@ struct Args {
     /// Co-op prototype: the name the other players see.
     #[arg(long, default_value = "Courier")]
     coop_name: String,
+    /// Online server's client (online-server.md §17.2, A1): the account to log in to; its
+    /// password comes from NVF_ACCOUNT_PASSWORD, never the command line. The server keeps
+    /// the character by it.
+    #[arg(long, requires = "join")]
+    account: Option<String>,
+    /// With --account: make the account first (registration).
+    #[arg(long, requires = "account")]
+    register: bool,
     /// Co-op prototype: the NPC the other players are drawn as (base FormID, hex);
     /// Sunny Smiles by default.
     #[arg(long, default_value = "0x104E84", value_parser = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| e.to_string()))]
@@ -1466,6 +1474,7 @@ fn main() -> AppExit {
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
     // Co-op replication: the official masters' quests are the host's story.
     coop::set_story_plugins(&args.plugins, &MASTERS);
+    coop::accounts::set_client(args.account.as_deref(), args.register);
     if args.server {
         coop::set_server_timescale(args.timescale);
         coop::snapshot::set_minutes(args.snapshot_minutes.max(1.0));

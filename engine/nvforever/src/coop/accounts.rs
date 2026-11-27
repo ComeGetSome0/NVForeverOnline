@@ -1,0 +1,275 @@
+//! An online server's accounts (private fork, docs/design/online-server.md §17.2, phase
+//! A1): a player logs in (or registers) before the server keeps its character, which then
+//! belongs to the account and goes by its name (`coop::characters`).
+//!
+//! - **The client** names its account on the command line (`--account`, `--register` to
+//!   make it) and its password in `NVF_ACCOUNT_PASSWORD`, never on the command line (a
+//!   restarted game's command line goes to the log). Once the server has welcomed it, it
+//!   sends `nvf_coop::repl::Account::LogIn` (or `Register`) on the encrypted link, again
+//!   after a server that started again welcomes it anew.
+//! - **The server** answers once the store's thread has checked it (Argon2id, off the
+//!   frame): the account's name as kept, or why not. One session per account. Limits
+//!   [design: §17.2's "a few registrations per address per hour, and a pause after failed
+//!   log-ins"]: [`REGISTER_PER_HOUR`] registrations per address an hour; after
+//!   [`FAILS_BEFORE_PAUSE`] failed log-ins of an account or from an address, [`PAUSE`] of
+//!   refusals. Each registration, log-in and refusal is in the audit, never the password.
+//!
+//! Not yet [design, A1's later steps]: a log-in screen, a kept log-in token, invite codes
+//! and closed registration (`server.toml`), refused words in names, several characters an
+//! account. Log: `accounts: ...`.
+
+use super::Coop;
+use bevy::prelude::*;
+use nvf_coop::repl::{self, Account};
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Registrations an address may make an hour.
+pub const REGISTER_PER_HOUR: usize = 3;
+/// Failed log-ins (of an account, or from an address) before a pause.
+pub const FAILS_BEFORE_PAUSE: u32 = 5;
+/// How long log-ins are refused after that.
+pub const PAUSE: Duration = Duration::from_secs(60);
+
+/// The client's account, from the command line and the environment (main).
+#[derive(Clone)]
+struct Client {
+    name: String,
+    password: String,
+    register: bool,
+}
+
+static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+
+/// Note the client's account (main, at start): `--account`, `--register`, and the
+/// password from `NVF_ACCOUNT_PASSWORD` (taken out of the environment, so a game it starts
+/// does not see it).
+pub fn set_client(name: Option<&str>, register: bool) {
+    let password = std::env::var("NVF_ACCOUNT_PASSWORD").ok();
+    std::env::remove_var("NVF_ACCOUNT_PASSWORD");
+    let client = match (name, password) {
+        (Some(n), Some(p)) => Some(Client { name: n.to_string(), password: p, register }),
+        (Some(n), None) => {
+            eprintln!("accounts: --account {n} needs its password in NVF_ACCOUNT_PASSWORD; not logged in");
+            None
+        }
+        _ => None,
+    };
+    let _ = CLIENT.set(client);
+}
+
+/// A check under way on the store's thread.
+struct Pending {
+    id: u8,
+    register: bool,
+    name: String,
+    answer: Mutex<Receiver<nvf_store::AccountAnswer>>,
+}
+
+/// Both sides' state (module notes).
+#[derive(Default)]
+pub struct Accounts {
+    /// The server: the account each player is logged in to, by id; checks under way.
+    logged: BTreeMap<u8, String>,
+    pending: Vec<Pending>,
+    /// The server: registrations by address (when), failed log-ins by account and by
+    /// address (how many, the last).
+    registered: BTreeMap<IpAddr, Vec<Instant>>,
+    fails: BTreeMap<String, (u32, Instant)>,
+    fails_from: BTreeMap<IpAddr, (u32, Instant)>,
+    /// The server: players told they need an account (once each).
+    told: std::collections::BTreeSet<u8>,
+    /// The client: its log-in was sent (since the last welcome) and its answer.
+    sent: bool,
+    pub answered: Option<Result<String, String>>,
+}
+
+impl Accounts {
+    /// The account player `id` is logged in to (the server's).
+    pub(super) fn account_of(&self, id: u8) -> Option<&str> {
+        self.logged.get(&id).map(String::as_str)
+    }
+
+    /// The client was welcomed anew (a server that started again knows it no more): it
+    /// logs in again.
+    pub(super) fn welcomed_again(&mut self) {
+        self.sent = false;
+        self.answered = None;
+    }
+
+    /// Whether player `id` should be told it needs an account (the first time only).
+    pub(super) fn tell_needs_account(&mut self, id: u8) -> bool {
+        self.told.insert(id)
+    }
+}
+
+/// Whether `fails` pauses log-ins now.
+fn paused(fails: Option<&(u32, Instant)>, now: Instant) -> bool {
+    fails.is_some_and(|(n, last)| *n >= FAILS_BEFORE_PAUSE && now.duration_since(*last) < PAUSE)
+}
+
+fn fail(map: &mut BTreeMap<String, (u32, Instant)>, key: &str, now: Instant) {
+    let e = map.entry(key.to_ascii_lowercase()).or_insert((0, now));
+    if now.duration_since(e.1) >= PAUSE {
+        e.0 = 0;
+    }
+    e.0 += 1;
+    e.1 = now;
+}
+
+/// Each frame (module notes).
+pub fn accounts(mut coop: ResMut<Coop>, mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>) {
+    let coop = &mut *coop;
+    let heard = std::mem::take(&mut coop.repl.account_in);
+    let Some(link) = coop.link.as_ref() else {
+        coop.accounts = Accounts::default();
+        return;
+    };
+    let now = Instant::now();
+    if super::server() && link.is_host() {
+        let st = &mut coop.accounts;
+        st.logged.retain(|id, _| coop.peers.contains_key(id));
+        st.pending.retain(|p| coop.peers.contains_key(&p.id));
+        st.told.retain(|id| coop.peers.contains_key(id));
+        let Some(store) = coop.characters.store() else { return };
+        let ip = |id: u8| link.peer_addr(id).map(|a| a.ip());
+        for (id, m) in heard {
+            let refuse = |why: &str| link.send_reliable(Some(id), repl::pack_account(&Account::Answer { name: String::new(), why: why.to_string() }));
+            let register = matches!(m, Account::Register { .. });
+            match m {
+                Account::Register { name, password } | Account::LogIn { name, password } => {
+                    if st.logged.contains_key(&id) || st.pending.iter().any(|p| p.id == id) {
+                        continue;
+                    }
+                    let from = ip(id);
+                    // The default name of `--coop-name` is no account's [design].
+                    if register && name.eq_ignore_ascii_case(super::characters::DEFAULT_NAME) {
+                        refuse("that name is taken");
+                        continue;
+                    }
+                    // One session an account.
+                    if st.logged.values().any(|a| a.eq_ignore_ascii_case(&name)) {
+                        refuse("that account is playing already");
+                        continue;
+                    }
+                    if register {
+                        let made = from.map(|a| st.registered.entry(a).or_default());
+                        if let Some(times) = made {
+                            times.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
+                            if times.len() >= REGISTER_PER_HOUR {
+                                warn!("accounts: player {id} would register {name:?}: {REGISTER_PER_HOUR} from its address this hour already");
+                                store.audit("register refused", &name, "too many from the address");
+                                refuse("too many accounts made from your address this hour");
+                                continue;
+                            }
+                        }
+                    } else if paused(st.fails.get(&name.to_ascii_lowercase()), now) || from.is_some_and(|a| paused(st.fails_from.get(&a), now)) {
+                        warn!("accounts: player {id} would log in to {name:?}: paused after failed log-ins");
+                        store.audit("log-in refused", &name, "paused after failed log-ins");
+                        refuse("too many failed log-ins: wait a minute");
+                        continue;
+                    }
+                    let answer = if register { store.register(&name, &password) } else { store.log_in(&name, &password) };
+                    st.pending.push(Pending { id, register, name, answer: Mutex::new(answer) });
+                }
+                Account::Answer { .. } => {}
+            }
+        }
+        // Checks that came back.
+        let mut done = Vec::new();
+        for (i, p) in st.pending.iter().enumerate() {
+            let answer = match p.answer.lock() {
+                Ok(r) => r.try_recv(),
+                Err(_) => Err(TryRecvError::Disconnected),
+            };
+            let answer = match answer {
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => Err("the server's database is not answering".to_string()),
+                Ok(a) => a,
+            };
+            done.push(i);
+            let what = if p.register { "register" } else { "log-in" };
+            match &answer {
+                Ok(name) => {
+                    info!("accounts: player {} {} {name}", p.id, if p.register { "registered and logged in as" } else { "logged in as" });
+                    store.audit(what, name, "");
+                    st.logged.insert(p.id, name.clone());
+                    link.send_reliable(Some(p.id), repl::pack_account(&Account::Answer { name: name.clone(), why: String::new() }));
+                    if p.register {
+                        if let Some(a) = ip(p.id) {
+                            st.registered.entry(a).or_default().push(now);
+                        }
+                    }
+                }
+                Err(why) => {
+                    info!("accounts: player {}'s {what} as {:?} refused: {why}", p.id, p.name);
+                    store.audit(&format!("{what} refused"), &p.name, why);
+                    if !p.register {
+                        fail(&mut st.fails, &p.name, now);
+                        if let Some(a) = ip(p.id) {
+                            let e = st.fails_from.entry(a).or_insert((0, now));
+                            if now.duration_since(e.1) >= PAUSE {
+                                e.0 = 0;
+                            }
+                            e.0 += 1;
+                            e.1 = now;
+                        }
+                    }
+                    link.send_reliable(Some(p.id), repl::pack_account(&Account::Answer { name: String::new(), why: why.clone() }));
+                }
+            }
+        }
+        for i in done.into_iter().rev() {
+            st.pending.remove(i);
+        }
+    } else if !link.is_host() && super::characters::server_client(coop) {
+        let st = &mut coop.accounts;
+        let client = CLIENT.get().cloned().flatten();
+        if !st.sent && link.id().is_some() {
+            st.sent = true;
+            match &client {
+                Some(c) => {
+                    info!("accounts: {} account {} on the server", if c.register { "registering" } else { "logging in to" }, c.name);
+                    let m = if c.register { Account::Register { name: c.name.clone(), password: c.password.clone() } } else { Account::LogIn { name: c.name.clone(), password: c.password.clone() } };
+                    link.send_reliable(None, repl::pack_account(&m));
+                }
+                None => {
+                    warn!("accounts: this server keeps characters by account, and this game has none (--account and NVF_ACCOUNT_PASSWORD): nothing is kept");
+                    if let Some(c) = corner.as_deref_mut() {
+                        c.push("No account: this server keeps nothing of your character".into());
+                    }
+                }
+            }
+        }
+        for (_, m) in heard {
+            if let Account::Answer { name, why } = m {
+                let line = if name.is_empty() { format!("Not logged in: {why}") } else { format!("Logged in as {name}") };
+                info!("accounts: {line}");
+                if let Some(c) = corner.as_deref_mut() {
+                    c.push(line.into());
+                }
+                st.answered = Some(if name.is_empty() { Err(why) } else { Ok(name) });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_fails_pause_log_ins_for_a_minute() {
+        let mut m = BTreeMap::new();
+        let t = Instant::now();
+        for _ in 0..FAILS_BEFORE_PAUSE {
+            assert!(!paused(m.get("cass"), t));
+            fail(&mut m, "Cass", t);
+        }
+        assert!(paused(m.get("cass"), t));
+        assert!(!paused(m.get("cass"), t + PAUSE), "over after the pause");
+    }
+}

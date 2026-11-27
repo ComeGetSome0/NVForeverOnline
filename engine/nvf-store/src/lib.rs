@@ -18,6 +18,10 @@
 //!   they were or both as they are (§16.3: "an item that changes owner: at once, in one
 //!   transaction with both sides").
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
+//! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
+//!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
+//!   own salt, never the password (§17.2); hashing runs on the store's thread, off the
+//!   frame. A character belongs to the account it was made by.
 //! - **The world** ([`Store::save_world`], [`Store::newest_world`]): snapshots of the
 //!   server's world in the engine's save format (§16.2), the newest [`WORLD_KEPT`] kept.
 //! - **Off the frame** ([`StoreThread`], §16.1, FOnline's lesson §21.3): the server hands
@@ -77,7 +81,61 @@ pub const MIGRATIONS: &[&str] = &[
         bytes  BLOB NOT NULL
     );
 ",
+    // 4 (A1): accounts; a character's account.
+    "
+    CREATE TABLE accounts (
+        name        TEXT PRIMARY KEY COLLATE NOCASE,
+        hash        TEXT NOT NULL,
+        created     INTEGER NOT NULL,
+        last_login  INTEGER
+    );
+    ALTER TABLE characters ADD COLUMN account TEXT COLLATE NOCASE;
+",
 ];
+
+/// The shortest password taken (characters) [design: §17.2].
+pub const PASSWORD_MIN: usize = 8;
+/// The longest password taken (bytes): Argon2 takes any, a bound keeps the work bounded.
+pub const PASSWORD_MAX: usize = 128;
+
+/// Why an account name is not taken, if it is not: 3-24 characters, letters, digits, `_`
+/// and `-` (§17.2).
+pub fn valid_name(name: &str) -> Result<(), &'static str> {
+    let n = name.chars().count();
+    if !(3..=24).contains(&n) {
+        return Err("a name is 3 to 24 characters");
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err("a name is letters, digits, _ and - only");
+    }
+    Ok(())
+}
+
+/// Why a password is not taken, if it is not.
+pub fn valid_password(password: &str) -> Result<(), &'static str> {
+    if password.chars().count() < PASSWORD_MIN {
+        return Err("a password is at least 8 characters");
+    }
+    if password.len() > PASSWORD_MAX {
+        return Err("a password is at most 128 bytes");
+    }
+    Ok(())
+}
+
+/// What a registration or a log-in came to: `Ok` with the account's name as kept (its
+/// case), or why not, in words to show the player.
+pub type AccountAnswer = Result<String, String>;
+
+fn hash_password(password: &str) -> Result<String, String> {
+    use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
+    let salt = SaltString::generate(&mut OsRng);
+    argon2::Argon2::default().hash_password(password.as_bytes(), &salt).map(|h| h.to_string()).map_err(|e| e.to_string())
+}
+
+fn password_matches(password: &str, hash: &str) -> bool {
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+    PasswordHash::new(hash).is_ok_and(|h| argon2::Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+}
 
 /// World snapshots kept: the newest this many [design: §16.2, "the newest two kept"].
 pub const WORLD_KEPT: i64 = 2;
@@ -107,13 +165,15 @@ pub struct ItemRow {
     pub live: bool,
 }
 
-/// A character as kept: its state (the engine's bytes), level and XP, and its items.
+/// A character as kept: its state (the engine's bytes), level and XP, its items, and the
+/// account it belongs to (none before accounts, schema 4).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CharacterRow {
     pub state: Vec<u8>,
     pub level: i64,
     pub xp: f64,
     pub items: Vec<ItemRow>,
+    pub account: Option<String>,
 }
 
 /// The answer to a [`Op::LoadCharacter`]: the character, none kept, or the error.
@@ -208,6 +268,22 @@ impl Store {
         tx.commit()
     }
 
+    /// Make account `name` with `password` (the rules of [`valid_name`] and
+    /// [`valid_password`]; a name taken ignoring case is refused).
+    pub fn register(&mut self, name: &str, password: &str) -> Result<AccountAnswer, Error> {
+        register_in(&self.db, name, password)
+    }
+
+    /// Log in to account `name` with `password`.
+    pub fn log_in(&mut self, name: &str, password: &str) -> Result<AccountAnswer, Error> {
+        log_in_in(&self.db, name, password)
+    }
+
+    /// The account a character belongs to, if it was made by one.
+    pub fn character_account(&self, name: &str) -> Result<Option<String>, Error> {
+        Ok(self.db.query_row("SELECT account FROM characters WHERE name = ?1", params![name], |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
+    }
+
     /// The newest world snapshot, if any.
     pub fn newest_world(&self) -> Result<Option<Vec<u8>>, Error> {
         self.db.query_row("SELECT bytes FROM world ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional()
@@ -242,6 +318,7 @@ impl Store {
         let mut errors = Vec::new();
         let mut answers: Vec<(Sender<Loaded>, Loaded)> = Vec::new();
         let mut flushes: Vec<Sender<()>> = Vec::new();
+        let mut accounts: Vec<(Sender<AccountAnswer>, AccountAnswer)> = Vec::new();
         let tx = match self.db.transaction() {
             Ok(tx) => tx,
             Err(e) => {
@@ -250,6 +327,7 @@ impl Store {
                     match op {
                         Op::LoadCharacter { reply, .. } => drop(reply.send(Err(e.to_string()))),
                         Op::Flush(done) => drop(done.send(())),
+                        Op::Register { reply, .. } | Op::LogIn { reply, .. } => drop(reply.send(Err(format!("the database is not answering ({e})")))),
                         _ => {}
                     }
                 }
@@ -285,6 +363,8 @@ impl Store {
                 }
                 Op::LoadCharacter { name, reply } => answers.push((reply, load_character_in(&tx, &name).map_err(|e| e.to_string()))),
                 Op::Flush(done) => flushes.push(done),
+                Op::Register { name, password, reply } => accounts.push((reply, register_in(&tx, &name, &password).unwrap_or_else(|e| Err(format!("the account could not be made ({e})"))))),
+                Op::LogIn { name, password, reply } => accounts.push((reply, log_in_in(&tx, &name, &password).unwrap_or_else(|e| Err(format!("the log-in could not be checked ({e})"))))),
             }
         }
         let committed = tx.commit();
@@ -301,15 +381,22 @@ impl Store {
         for done in flushes {
             let _ = done.send(());
         }
+        for (reply, answer) in accounts {
+            let answer = match &committed {
+                Ok(()) => answer,
+                Err(e) => Err(format!("the database is not answering ({e})")),
+            };
+            let _ = reply.send(answer);
+        }
         errors
     }
 }
 
 fn save_character_in(db: &Connection, name: &str, row: &CharacterRow) -> Result<(), Error> {
     db.execute(
-        "INSERT INTO characters (name, state, created, updated, level, xp) VALUES (?1, ?2, ?3, ?3, ?4, ?5)
-         ON CONFLICT(name) DO UPDATE SET state = excluded.state, updated = excluded.updated, level = excluded.level, xp = excluded.xp",
-        params![name, row.state, now(), row.level, row.xp],
+        "INSERT INTO characters (name, state, created, updated, level, xp, account) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6)
+         ON CONFLICT(name) DO UPDATE SET state = excluded.state, updated = excluded.updated, level = excluded.level, xp = excluded.xp, account = COALESCE(excluded.account, characters.account)",
+        params![name, row.state, now(), row.level, row.xp, row.account],
     )?;
     save_items_in(db, OWNER_CHARACTER, name, &row.items)
 }
@@ -364,6 +451,34 @@ fn move_items_in(db: &Connection, owner_kind: &str, owner: &str, rows: &[ItemRow
     Ok(())
 }
 
+fn register_in(db: &Connection, name: &str, password: &str) -> Result<AccountAnswer, Error> {
+    if let Err(why) = valid_name(name).and(valid_password(password)) {
+        return Ok(Err(why.to_string()));
+    }
+    let taken: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM accounts WHERE name = ?1)", params![name], |r| r.get(0))?;
+    if taken {
+        return Ok(Err("that name is taken".to_string()));
+    }
+    let hash = match hash_password(password) {
+        Ok(h) => h,
+        Err(e) => return Ok(Err(format!("the password could not be kept ({e})"))),
+    };
+    db.execute("INSERT INTO accounts (name, hash, created, last_login) VALUES (?1, ?2, ?3, ?3)", params![name, hash, now()])?;
+    Ok(Ok(name.to_string()))
+}
+
+fn log_in_in(db: &Connection, name: &str, password: &str) -> Result<AccountAnswer, Error> {
+    let kept: Option<(String, String)> = db.query_row("SELECT name, hash FROM accounts WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    // The same words for an unknown name and a wrong password: which it was is not told.
+    let wrong = || Ok(Err("wrong name or password".to_string()));
+    let Some((name, hash)) = kept else { return wrong() };
+    if password.len() > PASSWORD_MAX || !password_matches(password, &hash) {
+        return wrong();
+    }
+    db.execute("UPDATE accounts SET last_login = ?2 WHERE name = ?1", params![name, now()])?;
+    Ok(Ok(name))
+}
+
 fn save_world_in(db: &Connection, bytes: &[u8]) -> Result<(), Error> {
     db.execute("INSERT INTO world (at, bytes) VALUES (?1, ?2)", params![now(), bytes])?;
     db.execute("DELETE FROM world WHERE id NOT IN (SELECT id FROM world ORDER BY id DESC LIMIT ?1)", params![WORLD_KEPT])?;
@@ -371,14 +486,14 @@ fn save_world_in(db: &Connection, bytes: &[u8]) -> Result<(), Error> {
 }
 
 fn load_character_in(db: &Connection, name: &str) -> Result<Option<CharacterRow>, Error> {
-    let Some((state, level, xp)) = db.query_row("SELECT state, level, xp FROM characters WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()? else {
+    let Some((state, level, xp, account)) = db.query_row("SELECT state, level, xp, account FROM characters WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()? else {
         return Ok(None);
     };
     let mut st = db.prepare_cached("SELECT form, count, condition, item_owner, equipped, mods, live FROM items WHERE owner_kind = ?1 AND owner = ?2 ORDER BY id")?;
     let items = st
         .query_map(params![OWNER_CHARACTER, name], |r| Ok(ItemRow { form: r.get(0)?, count: r.get(1)?, condition: r.get(2)?, owner: r.get(3)?, equipped: r.get(4)?, mods: r.get(5)?, live: r.get(6)? }))?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Some(CharacterRow { state, level, xp, items }))
+    Ok(Some(CharacterRow { state, level, xp, items, account }))
 }
 
 fn audit_in(db: &Connection, kind: &str, who: &str, detail: &str) -> Result<(), Error> {
@@ -400,6 +515,9 @@ pub enum Op {
     LoadCharacter { name: String, reply: Sender<Loaded> },
     /// Answered once everything queued before it is committed.
     Flush(Sender<()>),
+    /// [`Store::register`] and [`Store::log_in`], answered on `reply` once committed.
+    Register { name: String, password: String, reply: Sender<AccountAnswer> },
+    LogIn { name: String, password: String, reply: Sender<AccountAnswer> },
 }
 
 /// The most ops one batch takes [design: a frame's worth for 150 players, §16.1].
@@ -471,6 +589,21 @@ impl StoreThread {
         answer
     }
 
+    /// Register account `name`, answered on the receiver (the hash is made on the store's
+    /// thread).
+    pub fn register(&self, name: &str, password: &str) -> Receiver<AccountAnswer> {
+        let (reply, answer) = channel();
+        self.send(Op::Register { name: name.to_string(), password: password.to_string(), reply });
+        answer
+    }
+
+    /// Log in to account `name`, answered on the receiver.
+    pub fn log_in(&self, name: &str, password: &str) -> Receiver<AccountAnswer> {
+        let (reply, answer) = channel();
+        self.send(Op::LogIn { name: name.to_string(), password: password.to_string(), reply });
+        answer
+    }
+
     /// Wait until everything queued so far is committed.
     pub fn flush(&self) {
         let (done, wait) = channel();
@@ -498,7 +631,7 @@ mod tests {
     use super::*;
 
     fn row(state: &[u8], items: Vec<ItemRow>) -> CharacterRow {
-        CharacterRow { state: state.to_vec(), level: 3, xp: 450.0, items }
+        CharacterRow { state: state.to_vec(), level: 3, xp: 450.0, items, account: None }
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
@@ -546,7 +679,7 @@ mod tests {
         db.execute("INSERT INTO characters (name, state, created, updated) VALUES ('Benny', x'01', 0, 0)", []).unwrap();
         let s = Store::with(db).unwrap();
         assert_eq!(s.version().unwrap(), MIGRATIONS.len() as i64);
-        assert_eq!(s.load_character("Benny").unwrap(), Some(CharacterRow { state: vec![1], level: 0, xp: 0.0, items: Vec::new() }));
+        assert_eq!(s.load_character("Benny").unwrap(), Some(CharacterRow { state: vec![1], level: 0, xp: 0.0, items: Vec::new(), account: None }));
     }
 
     #[test]
@@ -593,6 +726,34 @@ mod tests {
         assert_eq!(s.newest_world().unwrap().as_deref(), Some(&b"thr"[..]));
         let n: i64 = s.db.query_row("SELECT COUNT(*) FROM world", [], |r| r.get(0)).unwrap();
         assert_eq!(n, WORLD_KEPT);
+    }
+
+    #[test]
+    fn an_account_is_made_once_and_its_password_is_a_hash() {
+        let mut s = Store::in_memory().unwrap();
+        assert_eq!(s.register("Ca", "longenough").unwrap(), Err("a name is 3 to 24 characters".into()));
+        assert_eq!(s.register("Cass Ice", "longenough").unwrap(), Err("a name is letters, digits, _ and - only".into()));
+        assert_eq!(s.register("Cass", "short").unwrap(), Err("a password is at least 8 characters".into()));
+        assert_eq!(s.register("Cass", "whiskey-sour").unwrap(), Ok("Cass".into()));
+        assert_eq!(s.register("CASS", "another-one").unwrap(), Err("that name is taken".into()));
+        let hash: String = s.db.query_row("SELECT hash FROM accounts WHERE name = 'cass'", [], |r| r.get(0)).unwrap();
+        assert!(hash.starts_with("$argon2id$") && !hash.contains("whiskey"), "{hash}");
+        // Log-ins: the right password; a wrong one and an unknown name in the same words.
+        assert_eq!(s.log_in("cass", "whiskey-sour").unwrap(), Ok("Cass".into()));
+        assert_eq!(s.log_in("Cass", "whiskey-SOUR").unwrap(), Err("wrong name or password".into()));
+        assert_eq!(s.log_in("Nobody", "whiskey-sour").unwrap(), Err("wrong name or password".into()));
+    }
+
+    #[test]
+    fn the_thread_registers_and_logs_in_and_a_character_keeps_its_account() {
+        let t = StoreThread::spawn(Store::in_memory().unwrap());
+        assert_eq!(t.register("Veronica", "brotherhood").recv().unwrap(), Ok("Veronica".into()));
+        assert_eq!(t.log_in("veronica", "brotherhood").recv().unwrap(), Ok("Veronica".into()));
+        t.save_character("Veronica", CharacterRow { account: Some("Veronica".into()), ..row(b"x", Vec::new()) });
+        // A later save without an account keeps the one it had.
+        t.save_character("Veronica", row(b"y", Vec::new()));
+        let back = t.load_character("Veronica").recv().unwrap().unwrap().unwrap();
+        assert_eq!((back.state, back.account), (b"y".to_vec(), Some("Veronica".into())));
     }
 
     #[test]

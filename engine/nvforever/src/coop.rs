@@ -181,6 +181,7 @@ use std::time::Duration;
 
 mod campfires;
 mod characters;
+pub mod accounts;
 mod keys;
 mod stash;
 pub mod life;
@@ -432,6 +433,7 @@ impl Plugin for CoopPlugin {
             characters: Default::default(),
             stash: Default::default(),
             key_refused: Default::default(),
+            accounts: Default::default(),
             life: Default::default(),
             snapshot: Default::default(),
             talk_serial: 0,
@@ -464,6 +466,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, server_ghost.before(nvf_play::PlaySet::Scripts))
             // An online server's characters (`characters`), after the link's progress.
             .add_systems(Update, characters::keep_characters.after(progress))
+            // An online server's accounts (`accounts`): a log-in before a character is kept.
+            .add_systems(Update, accounts::accounts.after(replication::replicate).before(characters::keep_characters))
             // An online server's shared containers (`stash`), after the stream is read.
             .add_systems(Update, stash::share_containers.after(replication::replicate))
             // An online server's deaths and respawns (`life`): a dead player's things go
@@ -701,6 +705,8 @@ pub(crate) struct Coop {
     stash: stash::Stashes,
     /// Hosts whose key changed, told once each (`keys`).
     key_refused: std::collections::BTreeSet<std::net::SocketAddr>,
+    /// An online server's accounts ([`accounts`]).
+    accounts: accounts::Accounts,
     /// An online server's deaths and respawns ([`life`]).
     life: life::Lives,
     /// An online server's world snapshots ([`snapshot`]).
@@ -2021,6 +2027,8 @@ fn take_events(
     for e in link.events() {
         match e {
             Event::Welcomed(id) => {
+                // A server that started again knows this player no more: it logs in again.
+                coop.accounts.welcomed_again();
                 // Keep this game as the guest's own before the host's world reaches it.
                 if !is_host {
                     commands.insert_resource(nvf_play::save::KeepSolo);

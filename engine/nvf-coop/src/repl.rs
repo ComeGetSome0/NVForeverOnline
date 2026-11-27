@@ -26,6 +26,8 @@ pub mod kind {
     pub const STASH: u8 = 6;
     /// Both ways: a player's death and respawn on an online server ([`Life`]).
     pub const LIFE: u8 = 7;
+    /// Both ways: an online server's accounts ([`Account`]).
+    pub const ACCOUNT: u8 = 8;
 }
 
 /// The components of a reference (§6.1).
@@ -683,6 +685,73 @@ pub fn unpack_life(item: &[u8]) -> Option<Life> {
     r.0.is_empty().then_some(m)
 }
 
+/// An online server's accounts (docs/design/online-server.md §17.2, phase A1): only on the
+/// encrypted link (`crate::secure`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Account {
+    /// Client to server: make an account and log in to it.
+    Register { name: String, password: String },
+    /// Client to server: log in.
+    LogIn { name: String, password: String },
+    /// Server to client: logged in to `name` (its case as kept), or `why` not (`name`
+    /// empty), in words to show.
+    Answer { name: String, why: String },
+}
+
+/// The longest name, password and answer an [`Account`] message carries (bytes).
+pub const ACCOUNT_TEXT_MAX: usize = 128;
+
+pub fn pack_account(m: &Account) -> Vec<u8> {
+    let mut b = vec![kind::ACCOUNT];
+    let text = |b: &mut Vec<u8>, t: &str| {
+        let t = &t.as_bytes()[..t.len().min(ACCOUNT_TEXT_MAX)];
+        b.push(t.len() as u8);
+        b.extend_from_slice(t);
+    };
+    match m {
+        Account::Register { name, password } => {
+            b.push(0);
+            text(&mut b, name);
+            text(&mut b, password);
+        }
+        Account::LogIn { name, password } => {
+            b.push(1);
+            text(&mut b, name);
+            text(&mut b, password);
+        }
+        Account::Answer { name, why } => {
+            b.push(2);
+            text(&mut b, name);
+            text(&mut b, why);
+        }
+    }
+    b
+}
+
+pub fn unpack_account(item: &[u8]) -> Option<Account> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::ACCOUNT {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let tag = r.u8()?;
+    let mut text = || -> Option<String> {
+        let n = r.u8()? as usize;
+        if n > ACCOUNT_TEXT_MAX {
+            return None;
+        }
+        String::from_utf8(r.take(n)?.to_vec()).ok()
+    };
+    let (a, b) = (text()?, text()?);
+    let m = match tag {
+        0 => Account::Register { name: a, password: b },
+        1 => Account::LogIn { name: a, password: b },
+        2 => Account::Answer { name: a, why: b },
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
 /// A visible side effect of a host script (§7), played by each guest.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -1075,6 +1144,22 @@ mod tests {
         assert_eq!(back, items);
         assert!(pack_stash(&pages[0]).len() < 1100, "a page fits a reliable frame");
         assert_eq!(stash_pages(9, 4, &[]).len(), 1);
+    }
+
+    #[test]
+    fn every_account_message_round_trips() {
+        let all = [
+            Account::Register { name: "Cass".into(), password: "whiskey-sour".into() },
+            Account::LogIn { name: "cass".into(), password: "whiskey-sour".into() },
+            Account::Answer { name: "Cass".into(), why: String::new() },
+            Account::Answer { name: String::new(), why: "wrong name or password".into() },
+        ];
+        for m in all {
+            let b = pack_account(&m);
+            assert_eq!(unpack_account(&b), Some(m));
+            assert_eq!(unpack_account(&b[..b.len() - 1]), None);
+            assert!(unpack_life(&b).is_none() && unpack_stash(&b).is_none());
+        }
     }
 
     #[test]

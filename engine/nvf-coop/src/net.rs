@@ -111,7 +111,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// `Stash::Refused`'s reason, `Life::Body`'s spawn points and `Life::Respawn`'s choice.
 /// 149 (A1, the encrypted link): every packet after a Noise handshake sealed
 /// (`crate::secure`, online-server.md §17.1); a game of 148 hears nothing of a 149 one.
-pub const VERSION: u8 = 149;
+/// 150 (A1, accounts): reliable item kind 8, `crate::repl::Account`.
+pub const VERSION: u8 = 150;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -1089,6 +1090,16 @@ impl Session {
     /// This game's long-lived public key.
     pub fn public_key(&self) -> Vec<u8> {
         self.secure.borrow().public().to_vec()
+    }
+
+    /// The address player `id` is heard from (the host's): for a game behind a guest, the
+    /// guest's (its own is a stand-in).
+    pub fn peer_addr(&self, id: u8) -> Option<SocketAddr> {
+        let a = self.peers.iter().find(|p| p.id == id)?.addr?;
+        match relay_index(a) {
+            Some(i) => self.relays.get(i).map(|(via, _)| *via),
+            None => Some(a),
+        }
     }
 
     /// Join the host at the first of `candidates` that answers; `lobby` is the code's key
@@ -2503,6 +2514,11 @@ impl Link {
 
     pub fn send_reliable(&self, to: Option<u8>, item: Vec<u8>) {
         self.with(|s| s.send_reliable(to, item))
+    }
+
+    /// [`Session::peer_addr`].
+    pub fn peer_addr(&self, id: u8) -> Option<SocketAddr> {
+        self.with(|s| s.peer_addr(id))
     }
 
     pub fn send_actors(&self, to: u8, poses: &[ActorPose]) {

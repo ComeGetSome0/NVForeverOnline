@@ -945,8 +945,29 @@ handshake each way and 5319 sealed, the name in none; the server kept the charac
 client kept the host's key `28f85a4a…`. A client with another key kept for the server's
 address was refused ("has another key (fad9f116…) than when this game joined it
 (2064d992…)") and the server never saw it. `nvf-coop` 58 tests (the relay ones on real
-sockets).] Not yet: the address card carrying the key's fingerprint; registration and
-log-in (§17.2), then character creation (§17.3).
+sockets).] Not yet: the address card carrying the key's fingerprint.
+
+**A1, second step built 2026-11-27 (same branch): accounts (§17.2).** `nvf-store` schema 4:
+`accounts` (name unique ignoring case, the password's Argon2id hash with its own salt,
+`argon2` 0.5; never the password) and a character's `account`; registration and log-in run
+on the store's thread, off the frame. Protocol 150: reliable item kind 8,
+`nvf_coop::repl::Account` (register, log in, the answer), only on the encrypted link.
+nvforever `coop::accounts`: a server's client names its account on the command line
+(`--account`, `--register`) and its password in `NVF_ACCOUNT_PASSWORD` (never the command
+line, which a restarted game logs; taken out of the environment once read), and logs in once
+welcomed, again after a server that started again welcomes it anew. The server checks
+names (3-24, letters, digits, `_`, `-`; `Courier` is no account's) and passwords (8-128),
+answers an unknown name and a wrong password in the same words, keeps one session an
+account, takes 3 registrations an address an hour and pauses log-ins a minute after 5
+failed ones (of an account or from an address), and puts each in `audit`. A character is
+its account's and goes by its name (`coop::characters`): a player logged in to none keeps
+nothing, and is told so. [observed 2026-11-27: Cass registered, was given 20 caps and kept;
+a log-in to "cass" with a wrong password was refused ("wrong name or password"); Cass
+logged in from a new home and had the 20 caps; a client with no account was told nothing
+is kept; the password was in none of the server's or the clients' logs nor in the database
+file.] Not yet: the log-in screen and a kept log-in token (§17.2's client side), invite
+codes and closed registration, refused words, several characters an account (D8) and
+making the character on the server (§17.3).
 
 ## 18. Containers and prediction
 

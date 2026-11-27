@@ -7,3 +7,7 @@ description = "An online server's database (private fork, docs/design/online-ser
 
 [dependencies]
 rusqlite = { version = "0.41", features = ["bundled"] }
+# Account passwords as Argon2id hashes (online-server.md §17.2). RustCrypto, MIT/Apache-2.0.
+argon2 = "0.5"
+# The salt's random numbers from the system (OsRng, password-hash's `getrandom`). MIT/Apache-2.0.
+password-hash = { version = "0.5", features = ["getrandom"] }
