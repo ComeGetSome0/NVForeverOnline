@@ -671,6 +671,25 @@ server moving both sides in one transaction, §5.3, §21.1]. Also left: the body
 the character's corpse (a duffle bag stands for it), a snapshot at shutdown, a body's time
 over a restart, the pause menu's Save and Load rows greyed for a server's player.
 
+**P7, seventh step built 2026-11-27 (same branch): a loot is one transaction.** A take or
+a put the server does (`coop::stash`) is kept as one operation of the database
+(`nvf_store::Store::move_items`, §16.3's "in one transaction with both sides"): the
+container's rows and the change to each moving character's own item rows (taken out of
+its stacks of that form, oldest first, or a new row). A crash before it keeps both sides
+as they were: the client that moved the item comes back with its character as kept
+(`CoopPlayer::put_on_game` puts on its whole inventory), without it; a crash after keeps
+both as they are. The run-time containers' (players' bodies') rows are kept too, put back
+only on the world's snapshot, where those references have the same numbers
+(`coop::snapshot::restored`). [observed 2026-11-27: a client with 40 caps, kept by its
+minute save (3 item rows), put one in the schoolhouse locker; the server was killed by its
+process id before the next save; started again on the same database, the client (a new
+home, the same name) had 39 caps and the locker 1: 40 in all, as before the crash.
+Before this step the character's rows still said 40 and the locker 1.] With no trade yet,
+this closes the last part of P7's done-when that is built. Not changed: the client's own
+game still decides its inventory between saves (what it buys, uses, picks up); the
+server's own inventories, a client asking and the server moving, come with P6's checks
+(§5.3, §21.1, §21.2).
+
 **Review fixes, 2026-11-28.** A read-only review of the branch (6617ba2..fc7314d) found,
 and this fixed: a conversation view over one datagram (1500 bytes read) never arrived,
 and was sent again every frame (`Line::remaining` changes): views now go in compressed

@@ -1534,6 +1534,7 @@ fn main() -> AppExit {
             // A server whose snapshot does not load starts on a new world, not the menu.
             Err(why) if args.server => {
                 eprintln!("server: the world snapshot cannot be loaded ({why}); a new world");
+                coop::snapshot::not_restored();
                 args.load = None;
                 None
             }

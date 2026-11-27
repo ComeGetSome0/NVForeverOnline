@@ -96,8 +96,15 @@ pub fn share_containers(
             if let Some(kept) = coop.characters.take_kept_containers() {
                 coop.stash.kept_put = true;
                 let mut put = 0;
+                // A run-time reference's rows hold only on the world they were kept in: the
+                // snapshot (`coop::snapshot`); a new world's references of those numbers are
+                // others.
+                let snapshot = super::snapshot::restored();
                 for (name, rows) in &kept {
                     let Some(c) = name.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) else { continue };
+                    if c >= 0xFF00_0000 && !snapshot {
+                        continue;
+                    }
                     if let Ok(inv) = sim.world.inventory_mut(FormId(c)) {
                         *inv = inventory_of(rows);
                         put += 1;
@@ -112,6 +119,9 @@ pub fn share_containers(
             !ids.is_empty()
         });
         let mut changed: BTreeSet<u32> = BTreeSet::new();
+        // Each container's moves this frame, by character: kept with its rows in one
+        // transaction (`nvf_store::Store::move_items`).
+        let mut moved: BTreeMap<u32, BTreeMap<String, Vec<(u32, i32)>>> = BTreeMap::new();
         let mut views_for: Vec<(u32, u8)> = Vec::new();
         let name = |id: u8| coop.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
         for (id, m) in heard {
@@ -163,6 +173,7 @@ pub fn share_containers(
                     if done > 0 {
                         changed.insert(container);
                         st.moves += 1;
+                        moved.entry(container).or_default().entry(name(id)).or_default().push((item, if put { -done } else { done }));
                         info!("stash: {} {} {done} of {} {} {}", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, sim.ref_name(None, container).unwrap_or("?"));
                         if let Some(store) = coop.characters.store() {
                             store.audit(if put { "put" } else { "take" }, &name(id), &format!("{done} of {item:#010X} {} {container:#010X}", if put { "in" } else { "from" }));
@@ -182,10 +193,10 @@ pub fn share_containers(
         }
         for c in &changed {
             if let (Some(store), Some(inv)) = (coop.characters.store(), sim.world.peek(FormId(*c)).and_then(|s| s.inventory.as_ref())) {
-                // Run-time references (dynamic) are not the same after a restart.
-                if *c < 0xFF00_0000 {
-                    store.save_items(nvf_store::OWNER_CONTAINER, &owner(*c), rows_of(inv));
-                }
+                // A run-time reference's (a body's) too: its rows are put back only on the
+                // world's snapshot, where it has the same number.
+                let by: Vec<(String, Vec<(u32, i32)>)> = moved.remove(c).unwrap_or_default().into_iter().collect();
+                store.move_items(nvf_store::OWNER_CONTAINER, &owner(*c), rows_of(inv), by);
             }
             for id in st.watchers.get(c).into_iter().flatten() {
                 views_for.push((*c, *id));

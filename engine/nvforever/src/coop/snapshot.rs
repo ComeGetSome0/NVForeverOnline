@@ -24,6 +24,18 @@ pub const NAME: &str = "server-world";
 pub const RESTORE_FILE: &str = "server-world-restore.nvfsave";
 
 static MINUTES: OnceLock<f32> = OnceLock::new();
+/// The world came back from a snapshot (`restore`, and its save loaded).
+static RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this server's world is its snapshot (run-time references keep their numbers).
+pub fn restored() -> bool {
+    RESTORED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The snapshot did not load after all (main): a new world.
+pub fn not_restored() {
+    RESTORED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Note `--snapshot-minutes` (main, at start).
 pub fn set_minutes(m: f32) {
@@ -50,6 +62,7 @@ pub fn restore() -> Option<std::path::PathBuf> {
     match std::fs::write(&path, &bytes) {
         Ok(()) => {
             eprintln!("server: the world comes back from its newest snapshot ({} KB)", bytes.len() / 1024);
+            RESTORED.store(true, std::sync::atomic::Ordering::Relaxed);
             Some(path)
         }
         Err(e) => {

@@ -13,6 +13,10 @@
 //!   state as the engine's own bytes (the co-op player record without its inventory), and
 //!   its items as rows of `items` (§16.2), one per stack, owner the character. Saving
 //!   replaces the row and its items in one transaction.
+//! - **Moves** ([`Store::move_items`]): items a player took from, or put in, a container,
+//!   kept with the container's rows in one transaction, so a crash keeps both sides as
+//!   they were or both as they are (§16.3: "an item that changes owner: at once, in one
+//!   transaction with both sides").
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **The world** ([`Store::save_world`], [`Store::newest_world`]): snapshots of the
 //!   server's world in the engine's save format (§16.2), the newest [`WORLD_KEPT`] kept.
@@ -194,6 +198,16 @@ impl Store {
         tx.commit()
     }
 
+    /// Items that changed owner between a container and characters: the container's rows
+    /// now (`owner_kind` and `owner`), and each character's change by form (count above 0:
+    /// it took them, below 0: it put them in), in one transaction. A character not kept
+    /// (none saved yet) takes no change.
+    pub fn move_items(&mut self, owner_kind: &str, owner: &str, rows: &[ItemRow], moved: &[(String, Vec<(u32, i32)>)]) -> Result<(), Error> {
+        let tx = self.db.transaction()?;
+        move_items_in(&tx, owner_kind, owner, rows, moved)?;
+        tx.commit()
+    }
+
     /// The newest world snapshot, if any.
     pub fn newest_world(&self) -> Result<Option<Vec<u8>>, Error> {
         self.db.query_row("SELECT bytes FROM world ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional()
@@ -254,6 +268,11 @@ impl Store {
                         errors.push(format!("the items of {owner_kind} {owner} could not be kept: {e}"));
                     }
                 }
+                Op::MoveItems { owner_kind, owner, rows, moved } => {
+                    if let Err(e) = move_items_in(&tx, &owner_kind, &owner, &rows, &moved) {
+                        errors.push(format!("the move of items with {owner_kind} {owner} could not be kept: {e}"));
+                    }
+                }
                 Op::SaveWorld { bytes } => {
                     if let Err(e) = save_world_in(&tx, &bytes) {
                         errors.push(format!("a world snapshot of {} bytes could not be kept: {e}", bytes.len()));
@@ -309,6 +328,42 @@ fn save_items_in(db: &Connection, owner_kind: &str, owner: &str, items: &[ItemRo
     Ok(())
 }
 
+fn move_items_in(db: &Connection, owner_kind: &str, owner: &str, rows: &[ItemRow], moved: &[(String, Vec<(u32, i32)>)]) -> Result<(), Error> {
+    save_items_in(db, owner_kind, owner, rows)?;
+    for (character, changes) in moved {
+        let kept: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM characters WHERE name = ?1)", params![character], |r| r.get(0))?;
+        if !kept {
+            continue;
+        }
+        for &(form, n) in changes {
+            if n > 0 {
+                db.execute("INSERT INTO items (owner_kind, owner, form, count) VALUES (?1, ?2, ?3, ?4)", params![OWNER_CHARACTER, character, form, n])?;
+                continue;
+            }
+            // Taken out of its stacks of that form, oldest first.
+            let mut left = -n;
+            let stacks: Vec<(i64, i32)> = {
+                let mut st = db.prepare_cached("SELECT id, count FROM items WHERE owner_kind = ?1 AND owner = ?2 AND form = ?3 ORDER BY id")?;
+                let rows = st.query_map(params![OWNER_CHARACTER, character, form], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            for (id, count) in stacks {
+                if left <= 0 {
+                    break;
+                }
+                if count <= left {
+                    db.execute("DELETE FROM items WHERE id = ?1", params![id])?;
+                    left -= count;
+                } else {
+                    db.execute("UPDATE items SET count = ?2 WHERE id = ?1", params![id, count - left])?;
+                    left = 0;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn save_world_in(db: &Connection, bytes: &[u8]) -> Result<(), Error> {
     db.execute("INSERT INTO world (at, bytes) VALUES (?1, ?2)", params![now(), bytes])?;
     db.execute("DELETE FROM world WHERE id NOT IN (SELECT id FROM world ORDER BY id DESC LIMIT ?1)", params![WORLD_KEPT])?;
@@ -338,6 +393,8 @@ pub enum Op {
     SaveItems { owner_kind: String, owner: String, items: Vec<ItemRow> },
     /// [`Store::save_world`].
     SaveWorld { bytes: Vec<u8> },
+    /// [`Store::move_items`].
+    MoveItems { owner_kind: String, owner: String, rows: Vec<ItemRow>, moved: Vec<(String, Vec<(u32, i32)>)> },
     Audit { kind: String, who: String, detail: String },
     /// Answered on `reply` once its batch is committed.
     LoadCharacter { name: String, reply: Sender<Loaded> },
@@ -392,6 +449,10 @@ impl StoreThread {
 
     pub fn save_items(&self, owner_kind: &str, owner: &str, items: Vec<ItemRow>) {
         self.send(Op::SaveItems { owner_kind: owner_kind.to_string(), owner: owner.to_string(), items });
+    }
+
+    pub fn move_items(&self, owner_kind: &str, owner: &str, rows: Vec<ItemRow>, moved: Vec<(String, Vec<(u32, i32)>)>) {
+        self.send(Op::MoveItems { owner_kind: owner_kind.to_string(), owner: owner.to_string(), rows, moved });
     }
 
     pub fn save_world(&self, bytes: Vec<u8>) {
@@ -501,6 +562,25 @@ mod tests {
         assert_eq!(kept[1].1, vec![ItemRow::default()], "an emptied container keeps one empty row");
         // The character's items are not a container's.
         assert_eq!(s.load_character("Benny").unwrap().unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn a_move_keeps_the_container_and_the_character_together() {
+        let mut s = Store::in_memory().unwrap();
+        let caps = |n| ItemRow { form: 0x0F, count: n, ..Default::default() };
+        s.save_character("Benny", &row(b"x", vec![caps(10), caps(5)])).unwrap();
+        s.save_items(OWNER_CONTAINER, "0x00104C40", &[caps(30)]).unwrap();
+        // Benny takes 20 of the 30, then puts 12 back.
+        s.move_items(OWNER_CONTAINER, "0x00104C40", &[caps(10)], &[("Benny".into(), vec![(0x0F, 20)])]).unwrap();
+        let held = |s: &Store| s.load_character("Benny").unwrap().unwrap().items.iter().map(|i| i.count).sum::<i32>();
+        assert_eq!(held(&s), 35);
+        s.move_items(OWNER_CONTAINER, "0x00104C40", &[caps(22)], &[("Benny".into(), vec![(0x0F, -12)])]).unwrap();
+        assert_eq!(held(&s), 23);
+        assert_eq!(s.items_of_kind(OWNER_CONTAINER).unwrap()[0].1, vec![caps(22)]);
+        // A character not kept takes nothing; the container is kept all the same.
+        s.move_items(OWNER_CONTAINER, "0x00104C40", &[caps(21)], &[("Nobody".into(), vec![(0x0F, 1)])]).unwrap();
+        assert_eq!(s.load_character("Nobody").unwrap(), None);
+        assert_eq!(s.items_of_kind(OWNER_CONTAINER).unwrap()[0].1, vec![caps(21)]);
     }
 
     #[test]
