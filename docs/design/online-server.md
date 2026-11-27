@@ -904,6 +904,13 @@ once it stands apart.
    own quests (`guest_own_quests`), the guests' service lines and doctor, kill credit,
    co-op perks, split screen. The protocol still carries story co-op's message kinds,
    which nothing sends or takes; they go in a step of their own.
+5. **The protocol** (right after step 4): `nvf_coop` protocol 144 neither sends nor reads
+   the host's quest, scene and story (message kinds 11, 24, 25; `QuestView`, `SceneView`,
+   the `story` module), shared progression's rewards, saves, reloads, hand-outs, ended
+   quests, joint stages and catch-up (`Progress` tags 0-8 and 11), nor a checkpoint's
+   replication effect (6). The numbers stay unused, so an older game's message is
+   dropped as unknown. Shared progression keeps kill and hit credit and the server's
+   messages (tags 9, 10, 12-15, 17-19).
 
 ## 20. A server with no player of its own
 

@@ -17,8 +17,7 @@
 //! theirs there. A guest's hits on NPCs go to the host ([`Session::send_hit`]), which
 //! applies them in its world; what they do (a fight, a death) comes back in the states.
 //! The NPCs' hits on a guest go the other way ([`Session::send_hit_to`]). The host's
-//! active quest goes to the guests too ([`QuestView`], [`QUEST_EVERY`]), so does its game
-//! clock ([`ClockView`], [`CLOCK_EVERY`]: one time of day in every game), so do its
+//! game clock ([`ClockView`], [`CLOCK_EVERY`]: one time of day in every game), so do its
 //! player's level and XP ([`LevelView`], every [`LEVEL_EVERY`] and at once when they
 //! change; split screen's XP catch-up reads it), and an unlocked
 //! door or terminal goes to everyone ([`Session::send_unlock`]), and so does a door one
@@ -30,13 +29,8 @@
 //! The lines the host's NPCs are saying (a scene between two of them, a Say, a hello) go
 //! to the guests ([`LineView`], every [`LINES_EVERY`] and at once when they change), who
 //! hear them and see their subtitles as the host does.
-//! What a script scene does to the host's player goes to the guests ([`SceneView`],
-//! every [`SCENE_EVERY`] and at once when it changes): the control groups the host's
-//! scripts hold and the image space modifiers on the host's screen, so a guest is held
-//! and sees the same fades while the host's scene plays.
-//! Shared progression goes the same way ([`Session::send_progress`], [`Progress`]): a
-//! quest the host completed pays each guest its XP and caps, a save by anyone saves every
-//! game, and the host tells everyone to load the last shared save when all are down.
+//! Shared progression goes the same way ([`Session::send_progress`], [`Progress`]): kill
+//! and hit credit, and an online server's rewards, conversations and characters.
 //!
 //! **Minigame tables.** A player at a table (blackjack, roulette, slots, darts, five
 //! finger fillet) sends what it shows ([`Session::set_table`], a view: the newest wins,
@@ -71,7 +65,6 @@ use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use crate::rel::{Frame, Reliable};
 use crate::repl::ActorPose;
 use crate::steam::Steam;
-use crate::story::{self, StoryEntry, StoryPager, StoryValue};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,8 +94,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// ([`Progress::TalkStart`] … [`Progress::TalkView`]). 141: tag 17,
 /// [`Progress::PlayerChange`]. 142: tag 18, [`Progress::CharacterPart`]. 143: a talk view in
 /// parts (tag 19 for 16), and the host's messages for one player sent to it alone
-/// ([`Progress::for_one`]).
-pub const VERSION: u8 = 143;
+/// ([`Progress::for_one`]). 144: story co-op removed (online-server.md §19): message kinds
+/// 11 (the host's quest), 24 (its scene) and 25 (its story), `Progress` tags 0-8 and 11
+/// are no longer sent or read: kinds in use 1-10, 12-23, 26, 27, 30, 31; tags 9, 10,
+/// 12-15, 17-19.
+pub const VERSION: u8 = 144;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -212,8 +208,6 @@ pub mod npc_flag {
 pub const NPCS_PER_PACKET: usize = 26;
 /// How often the host sends its NPCs.
 pub const NPC_HZ: u32 = 10;
-/// The host sends its active quest this often, and at once when it changes.
-pub const QUEST_EVERY: Duration = Duration::from_secs(2);
 /// How often the host sends the lines its NPCs are saying (and at once when they change).
 pub const LINES_EVERY: Duration = Duration::from_millis(250);
 /// Lines sent at most.
@@ -233,8 +227,6 @@ pub const LIST_OPEN: u8 = 1;
 pub const LIST_CAMPFIRE: u8 = 2;
 /// How many lists there are.
 pub const LISTS: usize = 3;
-/// How often the host sends a page of its story ([`Msg::Story`], `crate::story`).
-pub const STORY_EVERY: Duration = Duration::from_millis(200);
 /// How often the host sends a page of what its NPCs wear ([`Msg::Wear`]).
 pub const WEAR_EVERY: Duration = Duration::from_millis(250);
 /// NPCs one wear page carries at most.
@@ -245,19 +237,9 @@ pub const WEAR_ITEMS: usize = 16;
 pub const CLOCK_EVERY: Duration = Duration::from_secs(2);
 /// How often the host sends its player's [`LevelView`] when it has not changed.
 pub const LEVEL_EVERY: Duration = Duration::from_secs(2);
-/// How often the host sends its [`SceneView`] when it has not changed.
-pub const SCENE_EVERY: Duration = Duration::from_millis(500);
-/// Image space modifiers a [`SceneView`] carries at most.
-pub const SCENE_MODS_MAX: usize = 16;
-/// Texture swaps a [`SceneView`] carries at most, and the longest shape name or texture
-/// path one may have (bytes); a longer one is not sent.
-pub const SCENE_SWAPS_MAX: usize = 8;
-pub const SWAP_TEXT_MAX: usize = 200;
 /// How often the host sends every player's name ([`Msg::Names`]), and at once after a
 /// guest joins.
 pub const NAMES_EVERY: Duration = Duration::from_secs(2);
-/// Objectives a [`QuestView`] carries at most.
-pub const QUEST_OBJECTIVES: usize = 64;
 /// The most a hit takes (the game's own encoding, [`Session::send_hit`]).
 pub const HIT_MAX: usize = 64;
 /// Each hit is sent this many times (the host takes it once, by its id).
@@ -490,16 +472,12 @@ enum Msg {
     Npcs { seq: u32, npcs: Vec<NpcState> },
     /// A guest's hit on an NPC, for the host to apply (the game's own encoding).
     Hit { id: u16, hit: Vec<u8> },
-    /// The host's active quest.
-    Quest(QuestView),
     /// A door, container or terminal (`terminal`) was unlocked.
     Unlock { reference: u32, terminal: bool },
     /// The host's game clock.
     Clock(ClockView),
     /// The host's player's level and XP.
     Level(LevelView),
-    /// What the host's scripts do to the host's player now ([`SceneView`]).
-    Scene(SceneView),
     /// The lines the host's NPCs are saying now (the newest `seq` wins).
     Lines { seq: u32, lines: Vec<LineView> },
     /// Page `page` of `pages` of one of the host's lists (`list`: [`LIST_ENABLED`], each
@@ -507,9 +485,6 @@ enum Msg {
     /// with the flag; [`LIST_OPEN`], the same for the open flag). `serial` changes when
     /// the list does; the pages go round, one at a time.
     Presence { list: u8, serial: u32, page: u16, pages: u16, refs: Vec<(u32, bool)> },
-    /// A page of the host's story: quests' states and quest script variables
-    /// (`crate::story`).
-    Story { entries: Vec<StoryEntry> },
     /// What some of the host's NPCs wear and hold, as its game draws them: each NPC's
     /// reference and its worn armour and weapon (the whole set, so each entry stands
     /// alone). The host sends a page every [`WEAR_EVERY`], round and round.
@@ -579,38 +554,6 @@ struct RelayIn {
 /// [`HIT_COPIES`] times and taken once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// The host completed `quest` (FormID in the load order every game runs): each guest
-    /// gets its `xp` (as `RewardXP` gives it) and `caps`. Only the host's are taken.
-    Reward { quest: u32, xp: u32, caps: u32 },
-    /// The sender saved: every game saves now, so nobody keeps a save the others lack.
-    /// `stamp` names this shared save (the sender's choice, for the logs); `kind` is
-    /// the sender's save kind ([`Progress::MANUAL`], [`Progress::QUICK`],
-    /// [`Progress::AUTO`], [`Progress::SYSTEM`]): each game saves the same kind.
-    Save { stamp: u32, kind: u8 },
-    /// Every player is down with nobody left to revive: every game loads its last shared
-    /// save. Only the host's are taken.
-    Reload { stamp: u32 },
-    /// A hand-out of the host's result scripts (`count` of `item`; `batch` groups one
-    /// script's): every guest takes it as its rules say (`fnv_game::coop_rewards`, items
-    /// 112 and 114). Only the host's are taken. `quest` (0: none) and `stage`
-    /// ([`Progress::NO_STAGE`]: none) name the result script's quest stage, so a guest
-    /// that did it in its own game keeps its own (owner, 2026-11-14).
-    Gift { batch: u32, item: u32, count: u32, quest: u32, stage: u32 },
-    /// The host's `quest` ended: completed, or `failed` (a Fail Quest stage, FailQuest).
-    /// Every guest shows its line and lists it as the host does, in the order they came
-    /// (a quest completed and failed in one frame: both; item 205). Only the host's are
-    /// taken.
-    QuestEnded { quest: u32, failed: bool },
-    /// A guest's join choice for joint progression and its character's stable ID
-    /// (`fnv_game::coop_joint`; shared-progression plan §3.7). Guest to host.
-    JointChoice { character: u64, on: bool },
-    /// The host set `stage` of a claimable `quest` (`fnv_game::coop_joint::StageOffer`):
-    /// for the players whose bit is set in `to` (bit = player id). `line` is the INFO
-    /// whose result script set it (0: none), its end script when `line_end`; `prior`
-    /// the host's earlier stages of the quest. Only the host's are taken.
-    Stage { quest: u32, stage: i32, line: u32, line_end: bool, prior: Vec<i32>, to: u8 },
-    /// A guest took or turned down a [`Progress::Stage`] (for the host's log).
-    StageResult { quest: u32, stage: i32, taken: bool },
     /// Kill credit for player `to` (shared-progression plan §4.2): `xp` of the kill of
     /// `target`, its `karma`, and whether `to` was the killer (kill count, challenges).
     /// Only the host's are taken.
@@ -619,10 +562,6 @@ pub enum Progress {
     /// A guest's own hit, for its hit and damage challenges (`weapon`/`part` 0 and
     /// `u32::MAX` for none). Only the host's are taken.
     HitCredit { to: u8, target: u32, weapon: u32, part: u32, dealt: u32, critical: bool, crippled: bool },
-    /// `what`, for player `to` alone (each game takes only its own): the host's
-    /// catch-up for a player that dropped and came back, what it would have got had it
-    /// been there (owner, 2026-11-20). Never nested. Only the host's are taken.
-    For { to: u8, what: Box<Progress> },
     /// An online server's event reward for player `to` alone (`fnv_game::online_fns`,
     /// RewardParticipants): `xp`, `caps`, and `count` of `item` (0 for none), for `quest`.
     /// Only the host's are taken.
@@ -651,16 +590,9 @@ pub enum Progress {
 }
 
 impl Progress {
-    pub const MANUAL: u8 = 0;
-    pub const QUICK: u8 = 1;
-    pub const AUTO: u8 = 2;
-    pub const SYSTEM: u8 = 3;
-    /// [`Progress::Gift`]'s stage when the script was no quest stage's.
-    pub const NO_STAGE: u32 = u32::MAX;
-
     /// Only the host may send it (a guest's is dropped).
     pub fn host_only(&self) -> bool {
-        !matches!(self, Progress::Save { .. } | Progress::JointChoice { .. } | Progress::StageResult { .. } | Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. })
+        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. })
     }
 
     /// The one player a host's message is for, when it is for one alone: it is sent to
@@ -705,38 +637,6 @@ pub struct ClockView {
 pub struct LevelView {
     pub level: u16,
     pub xp: u32,
-}
-
-/// What the host's scripts do to the host's player now, for the guests to share: the
-/// control groups held (`locks`, bit `i` for group `i` in the order of
-/// `fnv_game::Player::controls_disabled`: movement, Pip-Boy, fighting, POV, looking,
-/// rollover, sneaking) and the image space modifiers on the screen (IMAD FormID, seconds
-/// since applied), at most [`SCENE_MODS_MAX`]; and what the host's scripts put on the host's
-/// player and it still wears (`worn`: item FormID, locked on), at most [`SCENE_MODS_MAX`];
-/// and, while a group is held, the textures its scripts swapped on references' shapes
-/// (`swaps`: reference FormID, shape name, texture path; a slideshow's slides), at most
-/// [`SCENE_SWAPS_MAX`], each string at most [`SWAP_TEXT_MAX`] bytes.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SceneView {
-    pub locks: u8,
-    pub mods: Vec<(u32, f32)>,
-    pub worn: Vec<(u32, bool)>,
-    pub swaps: Vec<(u32, String, String)>,
-    /// The story NPC the host waits to talk to until every player is near it, and the
-    /// players (ids) not near it yet (`fnv_game::Game::story_gate`): each of those is
-    /// offered a fast travel to the host. `None`: no wait.
-    pub waiting: Option<(u32, Vec<u8>)>,
-}
-
-/// The quest the host has active, as its quest list shows it: the guests show it in place
-/// of their own. `quest` 0: none.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct QuestView {
-    pub quest: u32,
-    pub completed: bool,
-    pub failed: bool,
-    /// The objectives shown or done, by index, with whether each is done.
-    pub objectives: Vec<(i32, bool)>,
 }
 
 /// A line one of the host's NPCs is saying, as the host's game has it (`fnv_game`'s
@@ -807,8 +707,6 @@ pub enum Event {
     Npcs(Vec<NpcState>),
     /// Guest `id` hit an NPC (host only; each hit once).
     Hit { id: u8, hit: Vec<u8> },
-    /// The host's active quest, when first heard or changed (guests only).
-    Quest(QuestView),
     /// Player `id` unlocked a door, container or terminal (`terminal`). It may come more
     /// than once.
     Unlocked { id: u8, reference: u32, terminal: bool },
@@ -816,15 +714,11 @@ pub enum Event {
     Clock(ClockView),
     /// The host's player's level and XP, each time it comes (guests only).
     Level(LevelView),
-    /// The host's [`SceneView`], each time it comes (guests only).
-    Scene(SceneView),
     /// The lines the host's NPCs are saying now, each time they come (guests only).
     Lines(Vec<LineView>),
     /// A page of one of the host's lists, each time it comes (guests only;
     /// [`Msg::Presence`]).
     Presence { list: u8, serial: u32, page: u16, pages: u16, refs: Vec<(u32, bool)> },
-    /// A page of the host's story, each time it comes (guests only; [`Msg::Story`]).
-    Story(Vec<StoryEntry>),
     /// What some of the host's NPCs wear and hold ([`Msg::Wear`]).
     Wear(Vec<(u32, Vec<u32>)>),
     /// Player `id` (0: the host's world) opened (`open`) or closed a door. It may come
@@ -954,19 +848,12 @@ pub struct Session {
     hit_seq: u16,
     /// The ids of the host's newest hits on this guest (guest only).
     heard_hits: VecDeque<u16>,
-    /// The host's active quest, and when it was last sent; a guest's last heard.
-    quest: Option<QuestView>,
-    last_quest: Option<(Instant, QuestView)>,
-    heard_quest: Option<QuestView>,
     /// The host's game clock now, and when it was last sent.
     clock: Option<ClockView>,
     last_clock: Option<Instant>,
     /// The host's player's level and XP now, and when and what it last sent.
     level: Option<LevelView>,
     last_level: Option<(Instant, LevelView)>,
-    /// The host's scene now, and when and what it last sent.
-    scene: SceneView,
-    last_scene: Option<(Instant, SceneView)>,
     /// The host's own name, and when every player's names last went.
     own_name: String,
     last_names: Option<Instant>,
@@ -978,9 +865,6 @@ pub struct Session {
     /// The host's lists ([`Msg::Presence`]), and when the last pages went.
     lists: [Paged; LISTS],
     last_presence: Option<Instant>,
-    /// The host's story ([`Msg::Story`]) and when its last page went.
-    story: StoryPager,
-    last_story: Option<Instant>,
     /// What the host's NPCs wear ([`Msg::Wear`]), the next page to send and when the
     /// last went.
     wear: Vec<(u32, Vec<u32>)>,
@@ -1197,7 +1081,7 @@ impl Session {
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
         sock.set_nonblocking(true)?;
-        Ok(Self { sock, steam: None, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, lobby: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), quest: None, last_quest: None, heard_quest: None, clock: None, last_clock: None, level: None, last_level: None, scene: SceneView::default(), last_scene: None, own_name: String::new(), last_names: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, story: StoryPager::default(), last_story: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), relays: Vec::new(), relay: None })
+        Ok(Self { sock, steam: None, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, lobby: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, level: None, last_level: None, own_name: String::new(), last_names: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), relays: Vec::new(), relay: None })
     }
 
     /// Also talk over Steam: a host is reached through it by a Steam code, a guest reaches
@@ -1226,11 +1110,6 @@ impl Session {
         }
     }
 
-    /// The host's active quest now; [`Session::tick`] sends it.
-    pub fn set_quest(&mut self, quest: QuestView) {
-        self.quest = Some(quest);
-    }
-
     /// The host's game clock now; [`Session::tick`] sends it every [`CLOCK_EVERY`].
     pub fn set_clock(&mut self, clock: ClockView) {
         self.clock = Some(clock);
@@ -1240,16 +1119,6 @@ impl Session {
     /// and every [`LEVEL_EVERY`].
     pub fn set_level(&mut self, level: LevelView) {
         self.level = Some(level);
-    }
-
-    /// The host's scene now; [`Session::tick`] sends it when it changes and every
-    /// [`SCENE_EVERY`].
-    pub fn set_scene(&mut self, mut scene: SceneView) {
-        scene.mods.truncate(SCENE_MODS_MAX);
-        scene.worn.truncate(SCENE_MODS_MAX);
-        scene.swaps.retain(|(_, s, t)| s.len() <= SWAP_TEXT_MAX && t.len() <= SWAP_TEXT_MAX);
-        scene.swaps.truncate(SCENE_SWAPS_MAX);
-        self.scene = scene;
     }
 
     /// The host's own name, for the guests ([`Msg::Names`]).
@@ -1277,12 +1146,6 @@ impl Session {
             l.serial = l.serial.wrapping_add(1);
             l.page = 0;
         }
-    }
-
-    /// The host's story now ([`Msg::Story`]); [`Session::tick`] sends a page every
-    /// [`STORY_EVERY`] (`crate::story`).
-    pub fn set_story(&mut self, entries: Vec<StoryEntry>) {
-        self.story.set(entries);
     }
 
     /// What the host's NPCs wear and hold now ([`Msg::Wear`]): each one's reference and
@@ -1648,15 +1511,6 @@ impl Session {
             }
             self.last_npcs = Some(now);
         }
-        if let (true, Some(q)) = (self.is_host(), self.quest.clone()) {
-            if self.last_quest.as_ref().is_none_or(|(t, sent)| *sent != q || now - *t >= QUEST_EVERY) {
-                let msg = Msg::Quest(q.clone());
-                for addr in self.peers.iter().filter_map(|p| p.addr) {
-                    self.sock_send(&msg, addr);
-                }
-                self.last_quest = Some((now, q));
-            }
-        }
         if let (true, Some(c)) = (self.is_host(), self.clock) {
             if self.last_clock.is_none_or(|t| now - t >= CLOCK_EVERY) {
                 let msg = Msg::Clock(c);
@@ -1674,13 +1528,6 @@ impl Session {
                 }
                 self.last_level = Some((now, l));
             }
-        }
-        if self.is_host() && !self.peers.is_empty() && self.last_scene.as_ref().is_none_or(|(t, sent)| *sent != self.scene || now - *t >= SCENE_EVERY) {
-            let msg = Msg::Scene(self.scene.clone());
-            for addr in self.peers.iter().filter_map(|p| p.addr) {
-                self.sock_send(&msg, addr);
-            }
-            self.last_scene = Some((now, self.scene.clone()));
         }
         if self.is_host() && !self.peers.is_empty() && self.last_names.is_none_or(|t| now - t >= NAMES_EVERY) {
             let names = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().map(|p| (p.id, p.name.clone()))).collect();
@@ -1703,13 +1550,6 @@ impl Session {
                 self.lists[list].page = (page + 1) % pages;
             }
             self.last_presence = Some(now);
-        }
-        if self.is_host() && !self.peers.is_empty() && !self.story.is_empty() && self.last_story.is_none_or(|t| now - t >= STORY_EVERY) {
-            let msg = Msg::Story { entries: self.story.page() };
-            for addr in self.peers.iter().filter_map(|p| p.addr) {
-                self.sock_send(&msg, addr);
-            }
-            self.last_story = Some(now);
         }
         if self.is_host() && !self.peers.is_empty() && !self.wear.is_empty() && self.last_wear.is_none_or(|t| now - t >= WEAR_EVERY) {
             let pages = self.wear.len().div_ceil(WEAR_PAGE);
@@ -2113,7 +1953,7 @@ impl Session {
                     self.events.push(Event::Reliable { id, item });
                 }
             }
-            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Quest(_) | Msg::Clock(_) | Msg::Level(_) | Msg::Scene(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Story { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::Relayed { .. } => {}
+            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Level(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::Relayed { .. } => {}
         }
     }
 
@@ -2131,7 +1971,6 @@ impl Session {
         self.heard_actors = None;
         self.heard_npcs = None;
         self.heard_lines = None;
-        self.heard_quest = None;
         self.heard_hits.clear();
         self.anims.heard.clear();
         self.progress.heard.clear();
@@ -2254,12 +2093,6 @@ impl Session {
                 self.heard_hits.push_back(hit_id);
                 self.events.push(Event::Hit { id: 0, hit });
             }
-            Msg::Quest(q) => {
-                if self.heard_quest.as_ref() != Some(&q) {
-                    self.heard_quest = Some(q.clone());
-                    self.events.push(Event::Quest(q));
-                }
-            }
             Msg::Rel { epoch, frame } => {
                 // A new stream (the host heard this guest's Hello): what was on the old
                 // one is gone; a frame of one of the last few streams, late on the way, is
@@ -2295,9 +2128,7 @@ impl Session {
             Msg::Unlock { reference, terminal } => self.events.push(Event::Unlocked { id: 0, reference, terminal }),
             Msg::Clock(c) => self.events.push(Event::Clock(c)),
             Msg::Level(l) => self.events.push(Event::Level(l)),
-            Msg::Scene(v) => self.events.push(Event::Scene(v)),
             Msg::Presence { list, serial, page, pages, refs } => self.events.push(Event::Presence { list, serial, page, pages, refs }),
-            Msg::Story { entries } => self.events.push(Event::Story(entries)),
             Msg::Wear { npcs } => self.events.push(Event::Wear(npcs)),
             Msg::Door { reference, open } => self.events.push(Event::Door { id: 0, reference, open }),
             Msg::Names { names } => {
@@ -2526,10 +2357,6 @@ impl Link {
         self.with(|s| s.set_level(level));
     }
 
-    pub fn set_scene(&self, scene: SceneView) {
-        self.with(|s| s.set_scene(scene));
-    }
-
     pub fn set_name(&self, name: &str) {
         self.with(|s| s.set_name(name));
     }
@@ -2542,11 +2369,6 @@ impl Link {
         self.with(|s| s.set_presence(list, refs));
     }
 
-    /// [`Session::set_story`].
-    pub fn set_story(&self, entries: Vec<StoryEntry>) {
-        self.with(|s| s.set_story(entries));
-    }
-
     /// [`Session::set_wear`].
     pub fn set_wear(&self, npcs: Vec<(u32, Vec<u32>)>) {
         self.with(|s| s.set_wear(npcs));
@@ -2554,10 +2376,6 @@ impl Link {
 
     pub fn send_door(&self, reference: u32, open: bool) {
         self.with(|s| s.send_door(reference, open));
-    }
-
-    pub fn set_quest(&self, quest: QuestView) {
-        self.with(|s| s.set_quest(quest));
     }
 
     pub fn send_unlock(&self, reference: u32, terminal: bool) {
@@ -2755,17 +2573,6 @@ fn encode(msg: &Msg) -> Vec<u8> {
             b.push(hit.len() as u8);
             b.extend_from_slice(hit);
         }
-        Msg::Quest(q) => {
-            b.push(11);
-            b.extend_from_slice(&q.quest.to_le_bytes());
-            b.push(u8::from(q.completed) | u8::from(q.failed) << 1);
-            let list = &q.objectives[..q.objectives.len().min(QUEST_OBJECTIVES)];
-            b.push(list.len() as u8);
-            for (i, done) in list {
-                b.extend_from_slice(&i.to_le_bytes());
-                b.push(u8::from(*done));
-            }
-        }
         Msg::Unlock { reference, terminal } => {
             b.push(12);
             b.extend_from_slice(&reference.to_le_bytes());
@@ -2781,38 +2588,6 @@ fn encode(msg: &Msg) -> Vec<u8> {
             b.push(26);
             b.extend_from_slice(&l.level.to_le_bytes());
             b.extend_from_slice(&l.xp.to_le_bytes());
-        }
-        Msg::Scene(v) => {
-            let mods = &v.mods[..v.mods.len().min(SCENE_MODS_MAX)];
-            b.extend_from_slice(&[24, v.locks, mods.len() as u8]);
-            for (m, at) in mods {
-                b.extend_from_slice(&m.to_le_bytes());
-                b.extend_from_slice(&at.to_le_bytes());
-            }
-            let worn = &v.worn[..v.worn.len().min(SCENE_MODS_MAX)];
-            b.push(worn.len() as u8);
-            for (item, locked) in worn {
-                b.extend_from_slice(&item.to_le_bytes());
-                b.push(u8::from(*locked));
-            }
-            let swaps: Vec<_> = v.swaps.iter().filter(|(_, s, t)| s.len() <= SWAP_TEXT_MAX && t.len() <= SWAP_TEXT_MAX).take(SCENE_SWAPS_MAX).collect();
-            b.push(swaps.len() as u8);
-            for (on, shape, texture) in swaps {
-                b.extend_from_slice(&on.to_le_bytes());
-                for s in [shape, texture] {
-                    b.push(s.len() as u8);
-                    b.extend_from_slice(s.as_bytes());
-                }
-            }
-            match &v.waiting {
-                Some((npc, far)) => {
-                    b.extend_from_slice(&npc.to_le_bytes());
-                    let far = &far[..far.len().min(MAX_GUESTS)];
-                    b.push(far.len() as u8);
-                    b.extend_from_slice(far);
-                }
-                None => b.extend_from_slice(&0u32.to_le_bytes()),
-            }
         }
         Msg::Lines { seq, lines } => {
             b.push(17);
@@ -2837,55 +2612,6 @@ fn encode(msg: &Msg) -> Vec<u8> {
             for (r, on) in refs {
                 b.extend_from_slice(&r.to_le_bytes());
                 b.push(u8::from(*on));
-            }
-        }
-        Msg::Story { entries } => {
-            b.push(25);
-            b.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-            for e in entries {
-                match e {
-                    StoryEntry::Quest { quest, stage, running, ended, done, failed, objectives, seen } => {
-                        b.push(0);
-                        b.extend_from_slice(&quest.to_le_bytes());
-                        b.extend_from_slice(&stage.to_le_bytes());
-                        b.push(u8::from(*running) | (u8::from(*ended) << 1) | (u8::from(*failed) << 2));
-                        let done = &done[done.len().saturating_sub(story::STAGES)..];
-                        b.push(done.len() as u8);
-                        for d in done {
-                            b.extend_from_slice(&d.to_le_bytes());
-                        }
-                        let objectives = &objectives[..objectives.len().min(story::OBJECTIVES)];
-                        b.push(objectives.len() as u8);
-                        for (i, done) in objectives {
-                            b.extend_from_slice(&i.to_le_bytes());
-                            b.push(u8::from(*done));
-                        }
-                        b.extend_from_slice(&seen.to_le_bytes());
-                    }
-                    StoryEntry::Var { quest, index, value } => {
-                        b.push(1);
-                        b.extend_from_slice(&quest.to_le_bytes());
-                        b.extend_from_slice(&index.to_le_bytes());
-                        match value {
-                            StoryValue::Num(v) => {
-                                b.push(0);
-                                b.extend_from_slice(&v.to_bits().to_le_bytes());
-                            }
-                            StoryValue::Ref(r) => {
-                                b.push(1);
-                                b.extend_from_slice(&r.to_le_bytes());
-                            }
-                        }
-                    }
-                    StoryEntry::Swap { reference, shape, texture } => {
-                        b.push(2);
-                        b.extend_from_slice(&reference.to_le_bytes());
-                        for t in [story::swap_text(shape), story::swap_text(texture)] {
-                            b.push(t.len() as u8);
-                            b.extend_from_slice(t.as_bytes());
-                        }
-                    }
-                }
             }
         }
         Msg::Campfire { reference } => {
@@ -2969,56 +2695,6 @@ fn encode(msg: &Msg) -> Vec<u8> {
 /// A [`Progress`]'s tag and fields (after a [`Msg::Progress`]'s header).
 fn put_progress(b: &mut Vec<u8>, what: &Progress) {
     match what {
-        Progress::Reward { quest, xp, caps } => {
-            b.push(0);
-            for v in [quest, xp, caps] {
-                b.extend_from_slice(&v.to_le_bytes());
-            }
-        }
-        Progress::Save { stamp, kind } => {
-            b.push(1);
-            b.extend_from_slice(&stamp.to_le_bytes());
-            b.push(*kind);
-        }
-        Progress::Reload { stamp } => {
-            b.push(2);
-            b.extend_from_slice(&stamp.to_le_bytes());
-        }
-        Progress::Gift { batch, item, count, quest, stage } => {
-            b.push(4);
-            for v in [batch, item, count, quest, stage] {
-                b.extend_from_slice(&v.to_le_bytes());
-            }
-        }
-        Progress::QuestEnded { quest, failed } => {
-            b.push(5);
-            b.extend_from_slice(&quest.to_le_bytes());
-            b.push(*failed as u8);
-        }
-        Progress::JointChoice { character, on } => {
-            b.push(6);
-            b.extend_from_slice(&character.to_le_bytes());
-            b.push(*on as u8);
-        }
-        Progress::Stage { quest, stage, line, line_end, prior, to } => {
-            b.push(7);
-            b.extend_from_slice(&quest.to_le_bytes());
-            b.extend_from_slice(&stage.to_le_bytes());
-            b.extend_from_slice(&line.to_le_bytes());
-            b.push(*line_end as u8);
-            b.push(*to);
-            let n = prior.len().min(255);
-            b.push(n as u8);
-            for s in &prior[..n] {
-                b.extend_from_slice(&s.to_le_bytes());
-            }
-        }
-        Progress::StageResult { quest, stage, taken } => {
-            b.push(8);
-            b.extend_from_slice(&quest.to_le_bytes());
-            b.extend_from_slice(&stage.to_le_bytes());
-            b.push(*taken as u8);
-        }
         Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy } => {
             b.push(9);
             b.push(*to);
@@ -3082,36 +2758,12 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
                 b.extend_from_slice(&v.to_le_bytes());
             }
         }
-        Progress::For { to, what } => {
-            b.push(11);
-            b.push(*to);
-            // One level only: a For inside a For is sent as its own inside.
-            match &**what {
-                Progress::For { what, .. } => put_progress(b, what),
-                w => put_progress(b, w),
-            }
-        }
     }
 }
 
 /// A [`Progress`] as [`put_progress`] wrote it.
 fn get_progress(r: &mut Reader) -> Option<Progress> {
     Some(match r.u8()? {
-        0 => Progress::Reward { quest: r.u32()?, xp: r.u32()?, caps: r.u32()? },
-        1 => Progress::Save { stamp: r.u32()?, kind: r.u8()? },
-        2 => Progress::Reload { stamp: r.u32()? },
-        // Before quest and stage were sent (a build of 2026-11-13 or older).
-        3 => Progress::Gift { batch: r.u32()?, item: r.u32()?, count: r.u32()?, quest: 0, stage: Progress::NO_STAGE },
-        4 => Progress::Gift { batch: r.u32()?, item: r.u32()?, count: r.u32()?, quest: r.u32()?, stage: r.u32()? },
-        5 => Progress::QuestEnded { quest: r.u32()?, failed: r.u8()? != 0 },
-        6 => Progress::JointChoice { character: u64::from(r.u32()?) | (u64::from(r.u32()?) << 32), on: r.u8()? != 0 },
-        7 => {
-            let (quest, stage, line, line_end, to) = (r.u32()?, r.u32()? as i32, r.u32()?, r.u8()? != 0, r.u8()?);
-            let n = r.u8()?;
-            let prior = (0..n).map(|_| r.u32().map(|s| s as i32)).collect::<Option<Vec<_>>>()?;
-            Progress::Stage { quest, stage, line, line_end, prior, to }
-        }
-        8 => Progress::StageResult { quest: r.u32()?, stage: r.u32()? as i32, taken: r.u8()? != 0 },
         9 => {
             let (to, target, target_base, npc, xp, karma, killer) = (r.u8()?, r.u32()?, r.u32()?, r.u8()? != 0, r.u32()?, r.u32()? as i32, r.u8()? != 0);
             let n = r.u8()?;
@@ -3128,20 +2780,14 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             Progress::CharacterPart { to, serial, index, total, bytes: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
         }
         17 => Progress::PlayerChange { to: r.u8()?, xp: r.u32()? as i32, karma: r.u32()? as i32, item: r.u32()?, count: r.u32()? as i32 },
-        // 16: the whole view in one message (protocol 140-142), no longer sent.
+        // 0-8 and 11: story co-op's (removed, protocol 144); 16: the whole view in one
+        // message (protocol 140-142). Neither is sent any more.
         19 => {
             let (to, serial, index, total) = (r.u8()?, r.u32()?, r.u16()?, r.u16()?);
             let n = r.u16()? as usize;
             Progress::TalkView { to, serial, index, total, bytes: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
         }
         12 => Progress::OnlineReward { to: r.u8()?, quest: r.u32()?, xp: r.u32()?, caps: r.u32()?, item: r.u32()?, count: r.u32()? },
-        11 => {
-            let to = r.u8()?;
-            match get_progress(r)? {
-                Progress::For { .. } => return None,
-                w => Progress::For { to, what: Box::new(w) },
-            }
-        }
         _ => return None,
     })
 }
@@ -3268,19 +2914,6 @@ fn decode(b: &[u8]) -> Option<Msg> {
             }
             Msg::Hit { id, hit: r.take(len)?.to_vec() }
         }
-        11 => {
-            let quest = r.u32()?;
-            let flags = r.u8()?;
-            let n = r.u8()? as usize;
-            if n > QUEST_OBJECTIVES {
-                return None;
-            }
-            let mut objectives = Vec::with_capacity(n);
-            for _ in 0..n {
-                objectives.push((r.u32()? as i32, r.u8()? != 0));
-            }
-            Msg::Quest(QuestView { quest, completed: flags & 1 != 0, failed: flags & 2 != 0, objectives })
-        }
         12 => Msg::Unlock { reference: r.u32()?, terminal: r.u8()? != 0 },
         // A build before the perks byte sends two bytes.
         14 => Msg::Revive { target: r.u8()?, by: r.u8()?, perks: r.u8().unwrap_or(0) },
@@ -3317,53 +2950,6 @@ fn decode(b: &[u8]) -> Option<Msg> {
             let bytes = r.take(r.0.len())?.to_vec();
             Msg::Relayed { sub, bytes }
         }
-        24 => {
-            let locks = r.u8()?;
-            let n = r.u8()? as usize;
-            if n > SCENE_MODS_MAX {
-                return None;
-            }
-            let mut mods = Vec::with_capacity(n);
-            for _ in 0..n {
-                mods.push((r.u32()?, r.f32()?));
-            }
-            let n = r.u8()? as usize;
-            if n > SCENE_MODS_MAX {
-                return None;
-            }
-            let mut worn = Vec::with_capacity(n);
-            for _ in 0..n {
-                worn.push((r.u32()?, r.u8()? != 0));
-            }
-            let n = r.u8()? as usize;
-            if n > SCENE_SWAPS_MAX {
-                return None;
-            }
-            let mut swaps = Vec::with_capacity(n);
-            for _ in 0..n {
-                let on = r.u32()?;
-                let mut text = || -> Option<String> {
-                    let len = r.u8()? as usize;
-                    if len > SWAP_TEXT_MAX {
-                        return None;
-                    }
-                    Some(String::from_utf8_lossy(r.take(len)?).into_owned())
-                };
-                let (shape, texture) = (text()?, text()?);
-                swaps.push((on, shape, texture));
-            }
-            let npc = r.u32()?;
-            let waiting = if npc == 0 {
-                None
-            } else {
-                let n = r.u8()? as usize;
-                if n > MAX_GUESTS {
-                    return None;
-                }
-                Some((npc, r.take(n)?.to_vec()))
-            };
-            Msg::Scene(SceneView { locks, mods, worn, swaps, waiting })
-        }
         17 => {
             let seq = r.u32()?;
             let n = r.u8()? as usize;
@@ -3393,55 +2979,6 @@ fn decode(b: &[u8]) -> Option<Msg> {
             Msg::Presence { list, serial, page, pages, refs }
         }
         20 => Msg::Door { reference: r.u32()?, open: r.u8()? != 0 },
-        25 => {
-            let n = r.u16()? as usize;
-            if n > story::PAGE_BYTES {
-                return None;
-            }
-            let mut entries = Vec::with_capacity(n);
-            for _ in 0..n {
-                entries.push(match r.u8()? {
-                    0 => {
-                        let (quest, stage, flags, k) = (r.u32()?, r.u16()? as i16, r.u8()?, r.u8()? as usize);
-                        if k > story::STAGES {
-                            return None;
-                        }
-                        let mut done = Vec::with_capacity(k);
-                        for _ in 0..k {
-                            done.push(r.u16()? as i16);
-                        }
-                        let o = r.u8()? as usize;
-                        if o > story::OBJECTIVES {
-                            return None;
-                        }
-                        let mut objectives = Vec::with_capacity(o);
-                        for _ in 0..o {
-                            objectives.push((r.u16()? as i16, r.u8()? != 0));
-                        }
-                        StoryEntry::Quest { quest, stage, running: flags & 1 != 0, ended: flags & 2 != 0, done, failed: flags & 4 != 0, objectives, seen: r.u32()? }
-                    }
-                    1 => {
-                        let (quest, index) = (r.u32()?, r.u16()?);
-                        let value = match r.u8()? {
-                            0 => StoryValue::Num(f64::from_bits(r.u64()?)),
-                            1 => StoryValue::Ref(r.u32()?),
-                            _ => return None,
-                        };
-                        StoryEntry::Var { quest, index, value }
-                    }
-                    2 => {
-                        let reference = r.u32()?;
-                        let n = r.u8()? as usize;
-                        let shape = String::from_utf8_lossy(r.take(n)?).into_owned();
-                        let n = r.u8()? as usize;
-                        let texture = String::from_utf8_lossy(r.take(n)?).into_owned();
-                        StoryEntry::Swap { reference, shape, texture }
-                    }
-                    _ => return None,
-                });
-            }
-            Msg::Story { entries }
-        }
         22 => Msg::Campfire { reference: r.u32()? },
         23 => {
             let n = r.u8()? as usize;
@@ -3531,8 +3068,6 @@ mod tests {
             Msg::Ping,
             Msg::Look { id: 2, look: vec![1, 2, 3, 250] },
             Msg::Hit { id: 65_000, hit: vec![9, 8, 7] },
-            Msg::Quest(QuestView { quest: 0x0010_4C1D, completed: false, failed: true, objectives: vec![(10, true), (-1, false), (200, false)] }),
-            Msg::Quest(QuestView::default()),
             Msg::Unlock { reference: 0x0001_2345, terminal: true },
             Msg::Clock(ClockView { year: 2281.0, month: 9.0, day: 19.0, hour: 13.25, days_passed: 6.05 }),
             Msg::Level(LevelView { level: 20, xp: 23_900 }),
@@ -3540,24 +3075,10 @@ mod tests {
             Msg::Level(LevelView::default()),
             Msg::Relayed { sub: 2, bytes: encode(&Msg::Hello { token: 7, lobby: 0, name: "Player 2".into() }) },
             Msg::Relayed { sub: 0, bytes: Vec::new() },
-            Msg::Scene(SceneView::default()),
-            Msg::Scene(SceneView { locks: 0x7F, mods: vec![(0x0101_013B, 0.25), (0x0001_5D2B, 3.5)], worn: vec![(0x0100_F3A4, true), (0x0100_6E8F, false)], swaps: vec![(0x0101_38B2, "nvdlc01_intromovie00:0".into(), "textures/nvdlc01/slide03.dds".into())], waiting: None }),
-            Msg::Scene(SceneView { locks: 0, mods: vec![], worn: vec![], swaps: vec![], waiting: Some((0x0100_9E7C, vec![1, 3])) }),
             Msg::Revive { target: 2, by: 0, perks: revive_perk::CURE_RADS },
             Msg::Presence { list: LIST_ENABLED, serial: 7, page: 0, pages: 1, refs: Vec::new() },
             Msg::Presence { list: LIST_OPEN, serial: 8, page: 2, pages: 3, refs: vec![(0x0010_A202, true), (0x0016_8A92, false)] },
             Msg::Door { reference: 0x0010_C0DE, open: true },
-            Msg::Story { entries: Vec::new() },
-            Msg::Story {
-                entries: vec![
-                    StoryEntry::Quest { quest: 0x1E00_2B11, stage: 20, running: true, ended: false, done: vec![10, 20], failed: false, objectives: vec![(10, true), (20, false)], seen: 7 },
-                    StoryEntry::Quest { quest: 0x0010_4C1D, stage: -1, running: false, ended: true, done: Vec::new(), failed: true, objectives: Vec::new(), seen: 0 },
-                    StoryEntry::Var { quest: 0x1E00_2B11, index: 1, value: StoryValue::Num(1.0) },
-                    StoryEntry::Var { quest: 0x1E00_2B11, index: 2, value: StoryValue::Num(-0.125) },
-                    StoryEntry::Var { quest: 0x1E00_2B11, index: 900, value: StoryValue::Ref(0x0010_C0DE) },
-                    StoryEntry::Swap { reference: 0x0010_3DFE, shape: "screen01:0".into(), texture: r"textures\creatures\securitron\victor_alert.dds".into() },
-                ],
-            },
             Msg::Campfire { reference: 0x000C_DB59 },
             Msg::Presence { list: LIST_CAMPFIRE, serial: 1, page: 0, pages: 1, refs: vec![(0x000C_DB59, true)] },
             Msg::Wear { npcs: vec![(0x0010_C0DE, vec![0x0001_5EB6, 0x0008_F2E1]), (0xFF00_0643, Vec::new())] },
@@ -3574,16 +3095,6 @@ mod tests {
             Msg::Table { id: 3, table: 7, game: 1, seq: 1, blob: vec![0xAB; TABLE_MAX] },
             Msg::Anim { id: 1, seq: 65_535, cue: AnimCue { kind: AnimCue::CONSUME, style: 2, power_armor: false, item: 0x0001_5169, edid: "Stimpak".into(), clip: "meshes\\characters\\_male\\idleanims\\b42inject\\0\\1\\stimpak\\stimpak.kf".into() } },
             Msg::Anim { id: 0, seq: 0, cue: AnimCue::default() },
-            Msg::Progress { id: 0, seq: 9, what: Progress::Reward { quest: 0x0010_4C1D, xp: 250, caps: 100 } },
-            Msg::Progress { id: 0, seq: 10, what: Progress::Gift { batch: 3, item: 0x0011_A208, count: 24, quest: 0x0010_4C1E, stage: 50 } },
-            Msg::Progress { id: 0, seq: 11, what: Progress::Gift { batch: 4, item: 0x0015_9E04, count: 1, quest: 0, stage: Progress::NO_STAGE } },
-            Msg::Progress { id: 0, seq: 12, what: Progress::QuestEnded { quest: 0x0010_4C1F, failed: false } },
-            Msg::Progress { id: 0, seq: 13, what: Progress::QuestEnded { quest: 0x0010_4C1F, failed: true } },
-            Msg::Progress { id: 2, seq: 14, what: Progress::JointChoice { character: 0x0123_4567_89AB_CDEF, on: true } },
-            Msg::Progress { id: 0, seq: 15, what: Progress::Stage { quest: 0x0011_76B8, stage: 100, line: 0x0013_E51E, line_end: true, prior: vec![1, 10, 20, 50], to: 0b0110 } },
-            Msg::Progress { id: 0, seq: 16, what: Progress::For { to: 2, what: Box::new(Progress::Stage { quest: 0x0011_76B8, stage: 20, line: 0, line_end: false, prior: vec![1, 10], to: 0b0100 }) } },
-            Msg::Progress { id: 0, seq: 17, what: Progress::For { to: 1, what: Box::new(Progress::Reward { quest: 0x0011_76B8, xp: 300, caps: 50 }) } },
-            Msg::Progress { id: 1, seq: 16, what: Progress::StageResult { quest: 0x0011_76B8, stage: 100, taken: false } },
             Msg::Progress { id: 1, seq: 19, what: Progress::TalkStart { npc: 0x0100_0C30 } },
             Msg::Progress { id: 1, seq: 20, what: Progress::TalkChoose { index: 3 } },
             Msg::Progress { id: 1, seq: 21, what: Progress::TalkLeave },
@@ -3595,8 +3106,6 @@ mod tests {
             Msg::Progress { id: 0, seq: 18, what: Progress::OnlineReward { to: 2, quest: 0x0100_0C10, xp: 100, caps: 50, item: 0x0000_000F, count: 3 } },
             Msg::Progress { id: 0, seq: 17, what: Progress::KillCredit { to: 1, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 10, karma: -5, killer: true, infamy: vec![(0x0010_4C2A, 30)] } },
             Msg::Progress { id: 0, seq: 18, what: Progress::HitCredit { to: 2, target: 0x0010_4C1D, weapon: 0x0E3778, part: u32::MAX, dealt: 12, critical: true, crippled: false } },
-            Msg::Progress { id: 2, seq: 65_535, what: Progress::Save { stamp: u32::MAX, kind: Progress::SYSTEM } },
-            Msg::Progress { id: 0, seq: 0, what: Progress::Reload { stamp: 7 } },
             Msg::Npcs {
                 seq: 12,
                 npcs: vec![
@@ -3890,10 +3399,10 @@ mod tests {
         run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
         let ida = a.id().unwrap();
         let progress = |v: &[Event]| v.iter().filter(|e| matches!(e, Event::Progress { .. })).cloned().collect::<Vec<_>>();
-        // A guest may not pay the others.
-        a.send_progress(Progress::Reward { quest: 1, xp: 1, caps: 1 });
-        a.send_progress(Progress::Save { stamp: 42, kind: Progress::QUICK });
-        let mut seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| !progress(&seen[0]).is_empty() && !progress(&seen[2]).is_empty());
+        // A guest may not credit the others (host only); its talk is the host's alone.
+        a.send_progress(Progress::HitCredit { to: 2, target: 1, weapon: 0, part: u32::MAX, dealt: 5, critical: false, crippled: false });
+        a.send_progress(Progress::TalkStart { npc: 0x0010_4C1D });
+        let mut seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| !progress(&seen[0]).is_empty());
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(3));
             clock += step;
@@ -3902,15 +3411,15 @@ mod tests {
                 seen[i].extend(s.take_events());
             }
         }
-        let saved = Event::Progress { id: ida, what: Progress::Save { stamp: 42, kind: Progress::QUICK } };
-        assert_eq!(progress(&seen[0]), std::slice::from_ref(&saved));
-        assert_eq!(progress(&seen[2]), [saved]);
+        assert_eq!(progress(&seen[0]), [Event::Progress { id: ida, what: Progress::TalkStart { npc: 0x0010_4C1D } }]);
         assert!(progress(&seen[1]).is_empty(), "not back to its sender");
-        let reward = Progress::Reward { quest: 0x0010_4C1D, xp: 250, caps: 100 };
-        host.send_progress(reward.clone());
-        host.send_progress(Progress::Reload { stamp: 9 });
+        assert!(progress(&seen[2]).is_empty(), "a guest's credit is dropped and its talk not passed on");
+        let credit = Progress::KillCredit { to: ida, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 25, karma: -5, killer: true, infamy: Vec::new() };
+        let hit = Progress::HitCredit { to: ida, target: 0x0010_4C1D, weapon: 0, part: u32::MAX, dealt: 9, critical: true, crippled: false };
+        host.send_progress(credit.clone());
+        host.send_progress(hit.clone());
         let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| progress(&seen[1]).len() == 2 && progress(&seen[2]).len() == 2);
-        assert_eq!(progress(&seen[1]), [Event::Progress { id: 0, what: reward }, Event::Progress { id: 0, what: Progress::Reload { stamp: 9 } }]);
+        assert_eq!(progress(&seen[1]), [Event::Progress { id: 0, what: credit }, Event::Progress { id: 0, what: hit }]);
     }
 
     /// Each guest learns the host's name and the other guest's, never its own.
@@ -4249,11 +3758,7 @@ mod tests {
         let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Hit { .. })));
         let hits: Vec<&Event> = seen[1].iter().filter(|e| matches!(e, Event::Hit { .. })).collect();
         assert_eq!(hits, [&Event::Hit { id: 0, hit: vec![5, 6] }]);
-        // The host's quest, once until it changes; an unlock, to the host.
-        let q = QuestView { quest: 0x0010_4C1D, completed: false, failed: false, objectives: vec![(10, false)] };
-        host.set_quest(q.clone());
-        let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Quest(_))));
-        assert_eq!(seen[1].iter().filter(|e| matches!(e, Event::Quest(_))).collect::<Vec<_>>(), [&Event::Quest(q)]);
+        // An unlock, to the host.
         a.send_unlock(0x0001_2345, false);
         let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::Unlocked { .. })));
         assert!(seen[0].contains(&Event::Unlocked { id, reference: 0x0001_2345, terminal: false }));
@@ -4288,28 +3793,6 @@ mod tests {
         host.send_door(0x0001_D002, false);
         let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| door(&seen[1]) && door(&seen[2]));
         assert!(seen[1..].iter().all(|s| s.contains(&Event::Door { id: 0, reference: 0x0001_D002, open: false })));
-    }
-
-    #[test]
-    fn the_hosts_scene_reaches_the_guests_and_ends() {
-        let (mut host, mut g, _) = host_and(1);
-        let mut a = g.pop().unwrap();
-        let mut clock = Instant::now();
-        let step = Duration::from_millis(10);
-        run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
-        let held = SceneView { locks: 0x7F, mods: vec![(0x0101_013B, 0.1)], worn: vec![(0x0100_F3A4, true)], swaps: vec![(0x0101_38B2, "nvdlc01_intromovie00:0".into(), "textures/x.dds".into())], waiting: None };
-        host.set_scene(held.clone());
-        let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].contains(&Event::Scene(held.clone())));
-        assert!(!seen[0].iter().any(|e| matches!(e, Event::Scene(_))), "not back to the host");
-        // Let go: the empty scene comes at once, not after SCENE_EVERY.
-        host.set_scene(SceneView::default());
-        let mut waited = Duration::ZERO;
-        let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| {
-            waited += step;
-            seen[1].contains(&Event::Scene(SceneView::default()))
-        });
-        assert!(seen[1].contains(&Event::Scene(SceneView::default())));
-        assert!(waited < SCENE_EVERY, "a change goes at once ({waited:?})");
     }
 
     #[test]

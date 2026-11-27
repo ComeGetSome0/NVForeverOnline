@@ -484,12 +484,6 @@ pub enum Effect {
     Anim { on: u32, group: u16, flag: u8, settled: bool },
     /// A script reset reference `on`'s animation state (`Reset3DState`).
     AnimReset { on: u32 },
-    /// A checkpoint took the host's player's items of form type `code` (40: weapons) into
-    /// `container`, all but those in form list `except` (0: none) (a Strip casino's
-    /// weapon check): each guest hands over its own the same; `back`: the container gave
-    /// them back to the host's player, and each guest gets its own back (playtest 119
-    /// item 149).
-    Checkpoint { container: u32, code: i32, except: u32, back: bool },
     /// A body part of `actor` went on the host (severed, or `exploded`): part `part` of
     /// body part data `data`, GetHitLocation's `location`, hit at `point` going `dir`;
     /// each guest takes it off and throws the same gore (item 176: Jeannie May's head,
@@ -551,13 +545,6 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.push(5);
                 rec.extend_from_slice(&on.to_le_bytes());
             }
-            Effect::Checkpoint { container, code, except, back } => {
-                rec.push(6);
-                rec.extend_from_slice(&container.to_le_bytes());
-                rec.extend_from_slice(&code.to_le_bytes());
-                rec.extend_from_slice(&except.to_le_bytes());
-                rec.push(u8::from(*back));
-            }
             Effect::Dismember { actor, data, part, location, exploded, point, dir } => {
                 rec.push(7);
                 rec.extend_from_slice(&actor.to_le_bytes());
@@ -618,7 +605,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             3 => Effect::Rules { friendly_fire: r.u8()? != 0 },
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
-            6 => Effect::Checkpoint { container: r.u32()?, code: r.u32()? as i32, except: r.u32()?, back: r.u8()? != 0 },
+            // 6: a host's checkpoint, story co-op's (removed, protocol 144).
             7 => Effect::Dismember {
                 actor: r.u32()?,
                 data: r.u32()?,
@@ -919,8 +906,6 @@ mod tests {
             Effect::Anim { on: 0x0008_D36C, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },
-            Effect::Checkpoint { container: 0x0012_795C, code: 40, except: 0x0012_9876, back: false },
-            Effect::Checkpoint { container: 0x0012_795C, code: -1, except: 0, back: true },
             Effect::Dismember { actor: 0x0008_D74C, data: 0x0001_3F0B, part: 1, location: 1, exploded: true, point: [26574.0, -33489.0, 7043.0], dir: [0.0, -1.0, 0.0] },
             Effect::Sync { serial: 7, done: false },
             Effect::Sync { serial: 7, done: true },

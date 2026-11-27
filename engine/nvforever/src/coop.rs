@@ -46,9 +46,8 @@
 //! **What a guest does.** A guest leaves the story to the host, as in Dying Light's co-op
 //! (`fnv_game::Game::coop_guest`): no script of its game starts a conversation with it,
 //! but it talks to any NPC it goes up to (a casino's cashier changes its own caps for
-//! chips), in its own game, and plays at the casino tables. Its quest list,
-//! objectives, markers and quest messages are the host's active quest ([`QuestView`],
-//! `Game::coop_host_quest`). It picks locks and hacks terminals, and so does the host:
+//! chips), in its own game, and plays at the casino tables. Its quest list, objectives,
+//! markers and quest messages are its own. It picks locks and hacks terminals, and so does the host:
 //! what either unlocks is unlocked for everyone (`nvf_play::lockpick::LockOpened`).
 //!
 //! Every game sends its player's place, feet and heading over `nvf_coop::net` (the host
@@ -2168,8 +2167,6 @@ fn take_events(
                 None => warn!("co-op: player {} sent a hit this game cannot read", id + 1),
             },
             // One of the host's actors hit this player there.
-            // The host's active quest: story co-op's, removed (online-server.md §19).
-            Event::Quest(_) => {}
             Event::Revived { by, perks } => {
                 if let Some(rt) = rt.as_deref_mut().filter(|rt| rt.game.is_dead(FormId::PLAYER_REF)) {
                     rt.game.resurrect(FormId::PLAYER_REF, false);
@@ -2195,8 +2192,6 @@ fn take_events(
             Event::Presence { list: net::LIST_OPEN, serial, page, pages, refs } => coop.doors_heard.hear(serial, page, pages, refs),
             Event::Presence { list: net::LIST_CAMPFIRE, pages, refs, .. } => coop.campfires.hear(pages, refs),
             Event::Presence { .. } => {}
-            // The host's story and scenes: story co-op's, removed (online-server.md §19).
-            Event::Story(_) | Event::Scene(_) => {}
             Event::Wear(npcs) => coop.wear_heard.extend(npcs),
             Event::Campfire { id, reference } => coop.campfires.asked.push((id, reference)),
             Event::Door { id, reference, open } => coop.doors_in.push((id, reference, open)),
@@ -4176,9 +4171,7 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
             }
             continue;
         }
-        if let Some(w) = shared_of(what) {
-            p.inbox.push((id, w));
-        }
+        p.inbox.push((id, shared_of(what)));
     }
     // Joint progression (`nvf_play::coop_progress`): this player's id and, on the host,
     // each player's actor in this world.
@@ -4214,9 +4207,9 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
 }
 
 /// A heard [`net::Progress`] as `nvf_play::coop_progress` takes it.
-fn shared_of(what: net::Progress) -> Option<nvf_play::coop_progress::Shared> {
+fn shared_of(what: net::Progress) -> nvf_play::coop_progress::Shared {
     use nvf_play::coop_progress::Shared;
-    Some(match what {
+    match what {
         net::Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy } => Shared::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy },
         net::Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled } => Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled },
         net::Progress::OnlineReward { to, quest, xp, caps, item, count } => Shared::OnlineReward { to, quest, xp, caps, item, count },
@@ -4226,9 +4219,7 @@ fn shared_of(what: net::Progress) -> Option<nvf_play::coop_progress::Shared> {
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
         net::Progress::CharacterPart { .. } => unreachable!("taken by coop::characters"),
         net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
-        // Story co-op's (removed, online-server.md §19): not taken.
-        _ => return None,
-    })
+    }
 }
 
 /// A [`Shared`] to send.

@@ -938,8 +938,6 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 // inventory is there (`nvf_play::script::with_world`); on
                                 // the game alone it found nothing to hand over (laptop
                                 // 1110b Fort run: 'hands over its own 0', rifle kept).
-                                // The host's checkpoints: story co-op's, removed (§19).
-                                Effect::Checkpoint { .. } => {}
                                 Effect::Dismember { .. } => r.dismembered.push(e),
                                 Effect::GrassFire { .. } => r.grass_lit.push(e),
                                 // Guest to host only.
