@@ -2,44 +2,63 @@
 //! §16, phase P7, D7).
 //!
 //! - **The server** opens its database (`nvf_store`, `server.sqlite3` in its home) at
-//!   start. When a player asks (a part of `total` 0 from it), it looks its character up
-//!   by the player's name and sends it, in parts (`net::Progress::CharacterPart`), or a
-//!   part of `total` 0: none is kept. A character a player sends is checked (it reads back as a co-op player
-//!   record) and kept, replacing the last, in one transaction; each is logged in the
-//!   database's audit.
+//!   start, on a thread of its own (`nvf_store::StoreThread`: reads and writes queued,
+//!   committed in batches, never on the frame). When a player asks (a part of `total` 0
+//!   from it), it looks its character up by the player's name and, when the read comes
+//!   back, sends it in parts (`net::Progress::CharacterPart`), or a part of `total` 0: none
+//!   is kept. A character a player sends is checked (it reads back as a co-op player
+//!   record) and kept, replacing the last: its level and XP as columns, its inventory as
+//!   rows of `items` ([`split_items`]), the rest as JSON; each is logged in the database's
+//!   audit.
 //! - **The client** asks every [`ASK_EVERY`] until the server answers (a request sent
-//!   when the player joins may come before its game takes it), puts the character it is sent on its own player
-//!   (`fnv_game::coop::CoopPlayer::put_on_game`), or keeps the one it has when none is
-//!   kept, and only then sends its own: [`SAVE_EVERY`] after, and every [`SAVE_EVERY`]
-//!   while it plays, so a new client's fresh character never replaces a kept one.
+//!   when the player joins may come before its game takes it), puts the character it is
+//!   sent on its own player (`fnv_game::coop::CoopPlayer::put_on_game`), or keeps the one
+//!   it has when none is kept, and only then sends its own: [`SAVE_EVERY`] after, every
+//!   [`SAVE_EVERY`] while it plays, and once more as it leaves (the game quits or goes to
+//!   the main menu, [`send_on_leaving`]), so a new client's fresh character never replaces
+//!   a kept one and a leaving player loses nothing of its last minute.
 //! - **What is sent**: `CoopPlayer::copy_of_player` as JSON, in parts (`nvf_coop::parts`:
-//!   compressed, limited in count, size and inflation); kept in the database as JSON.
+//!   compressed, limited in count, size and inflation).
 //! - **Names**: none is kept under the default name ([`DEFAULT_NAME`]) or a name another
 //!   player here has, and a client that cannot put its kept character on sends none that
 //!   run (the review of 2026-11-27).
 //!
 //! Not yet [design, later P7 steps and A1]: characters by account (the player's name is
-//! the key until registration); a character sent when a player leaves (every minute
-//! until then); the server's own inventories, from which a client's items would come.
+//! the key until registration); the server's own inventories, from which a client's items
+//! would come (the rows are kept already; the client's copy still decides them).
 
 use super::Coop;
 use bevy::prelude::*;
+use fnv_sim::FormId;
 use nvf_coop::net;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How often a client sends its character, and how long after it is ready.
 pub const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// How often a client asks for its character until the server answers.
 pub const ASK_EVERY: Duration = Duration::from_secs(3);
+
+/// A read the server queued for a player's request: who asked, under which name, whether
+/// it is the player's first this visit, and where the answer comes.
+struct Lookup {
+    id: u8,
+    name: String,
+    first: bool,
+    answer: Mutex<Receiver<nvf_store::Loaded>>,
+}
+
 /// Both sides' state (module notes).
 #[derive(Default)]
 pub struct Kept {
-    /// The server's database (a connection is not shared between threads: Bevy's resources
-    /// are).
-    store: Option<std::sync::Mutex<nvf_store::Store>>,
+    /// The server's database, on its thread.
+    store: Option<nvf_store::StoreThread>,
     store_tried: bool,
-    /// The server: players whose kept character was sent, by id.
+    /// The server: players whose request was answered (or is being read), by id.
     answered: std::collections::BTreeSet<u8>,
+    /// The server: reads under way.
+    lookups: Vec<Lookup>,
     /// Parts heard, by sender (`nvf_coop::parts`: limited in count, size and inflation).
     parts: nvf_coop::parts::Reassembly,
     /// Heard, for [`keep_characters`].
@@ -53,6 +72,8 @@ pub struct Kept {
     /// The client: the kept character could not be put on; this run sends none, so the
     /// kept one is not replaced by a fresh one.
     broken: bool,
+    /// The client: its character went as it left.
+    sent_leaving: bool,
 }
 
 /// The database's path: `server.sqlite3` in the home this game runs with.
@@ -71,6 +92,78 @@ fn parts(to: u8, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
 /// character is kept under it [design: the review of 2026-11-27; accounts, A1, end it].
 pub const DEFAULT_NAME: &str = "Courier";
 
+/// A character as the database keeps it: its inventory taken out as rows (one per
+/// inventory group: form, count and what sets the group apart), level and XP beside it,
+/// the rest as JSON (§16.2).
+pub fn split_items(mut player: fnv_game::coop::CoopPlayer) -> nvf_store::CharacterRow {
+    let items = player
+        .actor
+        .inventory
+        .take()
+        .map(|inv| {
+            inv.groups()
+                .map(|(form, e, count)| nvf_store::ItemRow { form: form.0, count, condition: e.condition, owner: e.owner.map(|o| o.0), equipped: e.equipped, mods: e.mods, live: e.live })
+                .collect()
+        })
+        .unwrap_or_default();
+    nvf_store::CharacterRow {
+        level: i64::from(player.character.level.unwrap_or(0)),
+        xp: player.character.xp,
+        state: serde_json::to_vec(&player).unwrap_or_default(),
+        items,
+    }
+}
+
+/// A kept character as a client takes it: its items put back in its inventory. A row
+/// kept before items were rows (schema 1) has its inventory in its state, which stands.
+pub fn join_items(row: &nvf_store::CharacterRow) -> Result<fnv_game::coop::CoopPlayer, String> {
+    let mut player: fnv_game::coop::CoopPlayer = serde_json::from_slice(&row.state).map_err(|e| e.to_string())?;
+    if player.actor.inventory.is_none() {
+        let mut inv = fnv_sim::Inventory::new();
+        for i in &row.items {
+            let extra = fnv_sim::inventory::Extra { condition: i.condition, owner: i.owner.map(FormId), equipped: i.equipped, mods: i.mods, live: i.live };
+            inv.add_extra(FormId(i.form), i.count, extra);
+        }
+        player.actor.inventory = Some(inv);
+    }
+    Ok(player)
+}
+
+/// The server's database, opened once, on its thread.
+fn open_store(k: &mut Kept) {
+    if k.store_tried {
+        return;
+    }
+    k.store_tried = true;
+    match store_path().map(|p| (nvf_store::Store::open(&p), p)) {
+        Some((Ok(s), p)) => {
+            info!("characters: the server's database is {} ({} characters kept), written on a thread of its own", p.display(), s.characters().map_or(0, |c| c.len()));
+            k.store = Some(nvf_store::StoreThread::spawn(s));
+        }
+        Some((Err(e), p)) => error!("characters: the server's database {} could not be opened: {e}", p.display()),
+        None => error!("characters: no home folder for the server's database"),
+    }
+}
+
+/// This client's character, copied in the played world (`nvf_play::script::with_world`:
+/// outside it the runtime holds a stand-in with no player), as parts for the server.
+fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut nvf_play::sim::SimState>) -> Vec<net::Progress> {
+    let copy = sim.and_then(|sim| nvf_play::script::with_world(rt, sim, |rt| fnv_game::coop::CoopPlayer::copy_of_player(&rt.game, 2)));
+    let Some(p) = copy else {
+        warn!("characters: this player's character could not be copied");
+        return Vec::new();
+    };
+    let bytes = serde_json::to_vec(&p).unwrap_or_default();
+    k.serial = k.serial.wrapping_add(1);
+    info!("characters: this player's character sent to the server ({} bytes before packing)", bytes.len());
+    parts(0, k.serial, &bytes)
+}
+
+/// This game is a client of an online server (its host's state carries `GHOST`).
+fn server_client(coop: &Coop) -> bool {
+    coop.link.as_ref().is_some_and(|l| !l.is_host()) && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & net::more_flag::GHOST != 0)
+}
+
 /// Each frame (module notes).
 pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
     let coop = &mut *coop;
@@ -84,20 +177,15 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
     let mut out: Vec<net::Progress> = Vec::new();
     if server && host {
         let k = &mut coop.characters;
-        if !k.store_tried {
-            k.store_tried = true;
-            match store_path().map(|p| (nvf_store::Store::open(&p), p)) {
-                Some((Ok(s), p)) => {
-                    info!("characters: the server's database is {} ({} characters kept)", p.display(), s.characters().map_or(0, |c| c.len()));
-                    k.store = Some(std::sync::Mutex::new(s));
-                }
-                Some((Err(e), p)) => error!("characters: the server's database {} could not be opened: {e}", p.display()),
-                None => error!("characters: no home folder for the server's database"),
-            }
+        open_store(k);
+        let Some(store) = k.store.as_ref() else { return };
+        for e in store.errors() {
+            error!("characters: the database: {e}");
         }
-        // A player that left asks again when it comes back; its parts are dropped.
+        // A player that left asks again when it comes back; its parts and reads are dropped.
         k.answered.retain(|id| coop.peers.contains_key(id));
         k.parts.retain(|id| coop.peers.contains_key(&id));
+        k.lookups.retain(|l| coop.peers.contains_key(&l.id));
         // A name two players here share keeps no character for either (the second would
         // take or overwrite the first's).
         let names: Vec<(u8, String)> = coop.peers.iter().map(|(o, q)| (*o, q.name.clone())).collect();
@@ -108,59 +196,84 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             // A player asks for its kept character.
             if total == 0 {
                 let name = coop.peers.get(&id).map(|q| q.name.clone()).unwrap_or_default();
-                let Some(mut store) = k.store.as_ref().and_then(|m| m.lock().ok()) else { continue };
-                if name.is_empty() {
+                if name.is_empty() || k.lookups.iter().any(|l| l.id == id) {
                     continue;
                 }
                 if name.eq_ignore_ascii_case(DEFAULT_NAME) || shared_name(id, &name) {
                     if k.answered.insert(id) {
                         warn!("characters: player {id} is named {name:?}, the default or another player's here: no character is kept for it");
-                        let _ = store.audit("refused", &name, "default or shared name");
+                        store.audit("refused", &name, "default or shared name");
                     }
                     out.push(net::Progress::CharacterPart { to: id, serial: 0, index: 0, total: 0, bytes: Vec::new() });
                     continue;
                 }
                 let first = k.answered.insert(id);
-                match store.load_character(&name) {
-                    Ok(Some(bytes)) => {
-                        info!("characters: {name} (player {id}) comes back: {} bytes", bytes.len());
-                        if first {
-                            let _ = store.audit("join", &name, "kept character sent");
-                        }
-                        k.serial = k.serial.wrapping_add(1);
-                        out.extend(parts(id, k.serial, &bytes));
-                    }
-                    Ok(None) => {
-                        info!("characters: {name} (player {id}) is new here: no character kept");
-                        if first {
-                            let _ = store.audit("join", &name, "new character");
-                        }
-                        out.push(net::Progress::CharacterPart { to: id, serial: 0, index: 0, total: 0, bytes: Vec::new() });
-                    }
-                    Err(e) => error!("characters: {name}'s character could not be read: {e}"),
-                }
+                let answer = Mutex::new(store.load_character(&name));
+                k.lookups.push(Lookup { id, name, first, answer });
                 continue;
             }
             let Some(whole) = k.parts.take(id, serial, index, total, bytes) else { continue };
             let name = coop.peers.get(&id).map(|q| q.name.clone()).unwrap_or_default();
-            if name.eq_ignore_ascii_case(DEFAULT_NAME) || shared_name(id, &name) {
+            if name.is_empty() || name.eq_ignore_ascii_case(DEFAULT_NAME) || shared_name(id, &name) {
                 continue;
             }
             // Kept only when it reads back as a character.
-            let ok = serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole).is_ok();
-            match (ok, name.is_empty(), k.store.as_ref().and_then(|m| m.lock().ok())) {
-                (true, false, Some(mut store)) => match store.save_character(&name, &whole) {
-                    Ok(()) => {
-                        info!("characters: {name}'s character kept ({} bytes)", whole.len());
-                        let _ = store.audit("save", &name, &format!("{} bytes", whole.len()));
-                    }
-                    Err(e) => error!("characters: {name}'s character could not be kept: {e}"),
-                },
-                (false, _, _) => warn!("characters: player {id} sent a character that does not read back: not kept"),
-                _ => {}
+            match serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole) {
+                Ok(player) => {
+                    let row = split_items(player);
+                    info!("characters: {name}'s character kept ({} bytes, {} item rows, level {}, {} XP)", row.state.len(), row.items.len(), row.level, row.xp);
+                    store.audit("save", &name, &format!("{} bytes, {} item rows", row.state.len(), row.items.len()));
+                    store.save_character(&name, row);
+                }
+                Err(_) => warn!("characters: player {id} sent a character that does not read back: not kept"),
             }
         }
-    } else if !host && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & net::more_flag::GHOST != 0) {
+        // Reads that came back: each player's kept character, or none.
+        let mut done = Vec::new();
+        for (i, l) in k.lookups.iter().enumerate() {
+            let answer = match l.answer.lock() {
+                Ok(r) => r.try_recv(),
+                Err(_) => Err(TryRecvError::Disconnected),
+            };
+            let row = match answer {
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => {
+                    error!("characters: {}'s character was not read: the database's thread is gone", l.name);
+                    done.push(i);
+                    continue;
+                }
+                Ok(Err(e)) => {
+                    error!("characters: {}'s character could not be read: {e}", l.name);
+                    done.push(i);
+                    continue;
+                }
+                Ok(Ok(row)) => row,
+            };
+            done.push(i);
+            match row.map(|r| join_items(&r).map(|p| (p, r.items.len()))) {
+                Some(Ok((player, rows))) => {
+                    let bytes = serde_json::to_vec(&player).unwrap_or_default();
+                    info!("characters: {} (player {}) comes back: {} bytes, {rows} item rows", l.name, l.id, bytes.len());
+                    if l.first {
+                        store.audit("join", &l.name, "kept character sent");
+                    }
+                    k.serial = k.serial.wrapping_add(1);
+                    out.extend(parts(l.id, k.serial, &bytes));
+                }
+                Some(Err(e)) => error!("characters: {}'s kept character does not read: {e}; none sent", l.name),
+                None => {
+                    info!("characters: {} (player {}) is new here: no character kept", l.name, l.id);
+                    if l.first {
+                        store.audit("join", &l.name, "new character");
+                    }
+                    out.push(net::Progress::CharacterPart { to: l.id, serial: 0, index: 0, total: 0, bytes: Vec::new() });
+                }
+            }
+        }
+        for i in done.into_iter().rev() {
+            k.lookups.remove(i);
+        }
+    } else if !host && server_client(coop) {
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
         let me = link.id();
         let k = &mut coop.characters;
@@ -204,25 +317,52 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 Some(t) => t.elapsed() >= SAVE_EVERY,
                 None => ready.elapsed() >= Duration::from_secs(5),
             };
-            if due {
-                // In the played world (`nvf_play::script::with_world`): outside it the
-                // runtime holds a stand-in with no player.
-                let copy = sim.as_deref_mut().and_then(|sim| nvf_play::script::with_world(rt, sim, |rt| fnv_game::coop::CoopPlayer::copy_of_player(&rt.game, 2)));
-                if copy.is_none() {
-                    warn!("characters: this player's character could not be copied");
-                }
-                if let Some(p) = copy {
-                    let bytes = serde_json::to_vec(&p).unwrap_or_default();
-                    k.serial = k.serial.wrapping_add(1);
-                    info!("characters: this player's character sent to the server ({} bytes before packing)", bytes.len());
-                    out.extend(parts(0, k.serial, &bytes));
-                }
+            if due && !k.sent_leaving {
+                out.extend(own_parts(k, rt, sim.as_deref_mut()));
                 k.sent = Some(Instant::now());
             }
         }
     }
     for what in out {
         link.send_progress(what);
+    }
+}
+
+/// A client leaving its server (the game quits, or goes to the main menu) sends its
+/// character at once, before the link is gone; the server commits what it queued (module
+/// notes).
+pub fn send_on_leaving(
+    mut coop: ResMut<Coop>,
+    (mut to_menu, mut exit): (MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<AppExit>),
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut sim: Option<ResMut<nvf_play::sim::SimState>>,
+) {
+    let why = match (to_menu.read().last(), exit.read().last()) {
+        (Some(_), _) => "to the main menu",
+        (_, Some(_)) => "the game quits",
+        _ => return,
+    };
+    let coop = &mut *coop;
+    if let (true, Some(store)) = (super::server(), coop.characters.store.as_ref()) {
+        info!("characters: the server stops ({why}): what is queued is committed");
+        store.flush();
+        return;
+    }
+    if !server_client(coop) {
+        return;
+    }
+    let k = &mut coop.characters;
+    if k.ready.is_none() || k.broken || k.sent_leaving {
+        return;
+    }
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    info!("characters: leaving the server ({why}): this player's character goes now");
+    let out = own_parts(k, rt, sim.as_deref_mut());
+    k.sent_leaving = true;
+    if let Some(link) = coop.link.as_ref() {
+        for what in out {
+            link.send_progress(what);
+        }
     }
 }
 
@@ -243,5 +383,33 @@ mod tests {
             }
         }
         assert_eq!(whole.as_deref(), Some(&bytes[..]));
+    }
+
+    /// A character's items go out as rows and come back as the same inventory groups,
+    /// worn, damaged and modded ones apart; one kept before rows keeps its own.
+    #[test]
+    fn a_characters_items_are_rows_and_come_back_as_they_were() {
+        let mut inv = fnv_sim::Inventory::new();
+        inv.add(FormId(0x0000_000F), 250);
+        inv.add_extra(FormId(0x0000_0E3D), 1, fnv_sim::inventory::Extra { condition: Some(0.4), equipped: true, mods: 2, ..Default::default() });
+        inv.add_extra(FormId(0x0000_0E3D), 2, fnv_sim::inventory::Extra { condition: Some(1.0), ..Default::default() });
+        let mut player: fnv_game::coop::CoopPlayer = serde_json::from_value(serde_json::json!({
+            "slot": 2,
+            "actor": { "base": "0x00000007", "cell": null, "pos": [0.0, 0.0, 0.0], "rot": [0.0, 0.0, 0.0], "enabled": true, "deleted": false, "count": 1, "open": false },
+            "character": {},
+        }))
+        .unwrap();
+        player.character.level = Some(4);
+        player.character.xp = 812.0;
+        player.actor.inventory = Some(inv.clone());
+        let row = split_items(player.clone());
+        assert_eq!((row.level, row.xp, row.items.len()), (4, 812.0, 3));
+        assert!(!String::from_utf8_lossy(&row.state).contains("inventory\":{"), "the state keeps no items");
+        let back = join_items(&row).unwrap();
+        assert_eq!(back.actor.inventory.as_ref().map(|i| i.groups().collect::<Vec<_>>()), Some(inv.groups().collect()));
+        assert_eq!(back, player);
+        // Schema 1's row: its items in its state, no rows.
+        let old = nvf_store::CharacterRow { state: serde_json::to_vec(&player).unwrap(), level: 0, xp: 0.0, items: Vec::new() };
+        assert_eq!(join_items(&old).unwrap(), player);
     }
 }

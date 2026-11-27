@@ -28,8 +28,8 @@
 //!   (`Game::guest_own_refs`), as the original runs it for the player who paid: the fade,
 //!   the controls, and the stage that heals or cures the guest. The host's doctor is not
 //!   told; the host's game is untouched.
-//! - What these scripts change of the guest's items and spells is the guest's own, not
-//!   the host's story (`crate::coop_story`): the caps it paid stay paid and a cure stays
+//! - What these scripts change of the guest's items and spells is the guest's own: the
+//!   caps it paid stay paid and a cure stays
 //!   cured in its own save (`Game::guest_service`). So do a cashier's chips.
 
 use crate::data::{GameData, UnitId};

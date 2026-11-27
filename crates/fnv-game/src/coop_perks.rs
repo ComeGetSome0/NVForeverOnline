@@ -264,8 +264,7 @@ pub fn sync_party_perks(g: &mut Game, mirrored: &mut Vec<FormId>, want: &[FormId
     (given, taken)
 }
 
-/// Give the player `perk` as another player's companion gives it (item 67), recorded as
-/// the session's story so the player's own save never keeps it (`crate::coop_story`). False when
+/// Give the player `perk` as another player's companion gives it (item 67). False when
 /// the player had it already (then it is not this game's to take back).
 pub fn mirror_perk(g: &mut Game, perk: FormId) -> bool {
     if has(g, perk) {

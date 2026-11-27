@@ -960,7 +960,7 @@ pub struct PlayerState {
     /// (`crate::caravan`).
     #[serde(skip_serializing_if = "crate::caravan::CaravanState::is_empty", default)]
     pub caravan: crate::caravan::CaravanState,
-    /// The character's stable ID (`crate::coop_joint::CharacterId`); 0 in older saves
+    /// The character's stable ID; 0 in older saves
     /// until their first load.
     #[serde(skip_serializing_if = "is_zero_u64", default)]
     pub character_id: u64,
@@ -1858,8 +1858,7 @@ pub struct Game<'a> {
     /// here, as a world reference's script otherwise does not on a guest.
     pub guest_own_refs: BTreeMap<FormId, f32>,
     /// A co-op guest's: inside a script of its own dialogue line or of a reference in
-    /// [`Game::guest_own_refs`], whose changes to the player are the guest's own, not the
-    /// host's story (`crate::coop_story`).
+    /// [`Game::guest_own_refs`], whose changes to the player are the guest's own.
     pub guest_service: u32,
     /// The doctors of the load order, found once (`crate::coop_services`).
     pub(crate) coop_services: std::sync::OnceLock<crate::coop_services::Services>,

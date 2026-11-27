@@ -19,8 +19,8 @@
 //! companion gives it any more, when that player is no longer heard, or when this one
 //! leaves the session. A player that joins while another has a companion gets its perk
 //! with that player's first message. A perk the player had of its own is not touched, and
-//! a lent perk is never sent on. They are the session's: no player's own save keeps them
-//! (`fnv_game::coop_story`; the host's save too, `crate::save`).
+//! a lent perk is never sent on. Since story co-op was removed (online-server.md §19) a
+//! save no longer takes them off: a save made while one is lent keeps it.
 //!
 //! Message: Charisma, Ferocious Loyalty (0/1), the number of companion perks, each
 //! perk's FormID (4 bytes, little-endian; host and guests load the same plugins).

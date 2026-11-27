@@ -9,8 +9,7 @@
 //! - **A guest whose host ended the lobby** ([`guest_leaves`]), told so or after
 //!   `nvf_coop::net::GRACE` without a word (the host's game stopped or the connection is
 //!   gone): this game autosaves first. The save is the guest's own game with its
-//!   character as it is now, without what the host's story gave or took
-//!   (`nvf_play::save::SoloBase`, `fnv_game::coop_story`). Then it goes to the main menu,
+//!   character as it is now (`nvf_play::save::SoloBase`). Then it goes to the main menu,
 //!   where a message box says [`ENDED_TEXT`] ([`tell_ended`]). Continue loads that save.
 //!   The same words for a host that was lost [design: the owner's line, to be worded
 //!   separately later if wanted].

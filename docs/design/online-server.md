@@ -408,7 +408,7 @@ Each phase is shippable alone and has its own issue and branch.
 | P4 | Player cap from the server, `u16` ids, per-area interest, sent by what each player sees (§21.4) | 16, then 50 bots on one server; bandwidth and frame time recorded |
 | P5a | The player layer (§5.4) in AI, detection, combat and crime | Those systems name `PLAYER_REF` only where the list allows; solo, co-op and server smoke scenarios pass |
 | P5b | Subjects (§5.1, §5.4), per-character progression, personal quests (§6.2) | A sample daily that each of two players takes and finishes on their own; `0x14` on the server is the subject |
-| P6 | Authority (§9.3), a check on every client message (§21.5), PvP and safe zones (§9.5) | Forged hits and speeds are refused; PvP applies both sides' perks and Damage Threshold; no hit lands in a safe zone; a shot is checked with lag compensation (§18.2) |
+| P6 | Authority (§9.3), a check on every client message (§21.5), each part of a character and an item marked stored, sent to its owner or to all who see it, and changeable by its client or not (§21.2), PvP and safe zones (§9.5) | Forged hits and speeds are refused; a client's change to a part not its to change is refused and logged; PvP applies both sides' perks and Damage Threshold; no hit lands in a safe zone; a shot is checked with lag compensation (§18.2) |
 | P7 | The database (§16), written in batches off the frame, characters as the server's own entities (§21.1, §21.3); shared containers (§18.1); death, loot drop, spawn points (§11.1); characters on the server (§5.3); timescale (§11) | A killed player's body holds everything; they respawn at a chosen point; a character made on the server is there after a restart, and after a killed server process; no item is doubled or lost by a trade or a loot cut off by a crash; two players taking one item: one gets it, the other is told it is gone |
 | P8 | Physics in every area, areas ticked apart (§10); the own player predicted and reconciled (§18.2) | `far_combat` unused on the server; 150 bots on one server at a steady frame time; a client sending a forged position is pulled back |
 | P9 | Code mods' server hooks | After `code-mods.md` M1-M3 |
@@ -558,6 +558,21 @@ joined under the same name and was given the kept character, 160 XP; the tests
 pass.] Not yet: characters by account (A1; the name is the key); a character sent as a
 player leaves (every minute until then); the server's own inventories (§16.2 `items`),
 shared containers (§18.1), death and loot drop, spawn points, timescale.
+
+**P7, second step built 2026-11-27 (same branch).** Writes off the frame and items as
+rows. `nvf_store::StoreThread`: the server queues its reads and writes; a thread of their
+own takes what is queued (up to 1024) and runs it as one transaction in the order queued,
+so a read sees every write before it, and answers the reads once committed; quitting
+commits what is queued (a flush; dropping the thread does the same). Schema 2: the
+characters' level and XP as columns, and `items` (§16.2: owner kind and owner, form, count,
+condition, the item's owner, worn, mods, live), one row per inventory group; a character
+is kept as its row and its items in one transaction, its state JSON without the
+inventory, and put together again when it is sent (nvforever `coop::characters`,
+`split_items`, `join_items`); a row of schema 1 keeps its inventory in its state until
+next saved. A client sends its character once more as it leaves (the game quits or goes
+to the main menu), so the last minute is not lost. Not yet: the client's copy still
+decides the items (a server that holds inventories, takes and puts asked of it, comes with
+shared containers, §18.1); death and loot drop, spawn points, timescale.
 
 **Review fixes, 2026-11-28.** A read-only review of the branch (6617ba2..fc7314d) found,
 and this fixed: a conversation view over one datagram (1500 bytes read) never arrived,
@@ -960,8 +975,9 @@ only; no `docs` folder]. What it does and what this design takes from it:
 2. **Properties carry their replication** [observed: `Properties.h`, a property is
    `Persistent` (written to the database), `Synced` or `PublicSync` (to its owner, or to
    everyone who sees it), `ModifiableByClient`, `ServerOnly`]. What is stored, whom it is
-   sent to and what a client may change follow from the flags. Taken: §16.2's tables get
-   a column of the same three questions for each part of a character and an item, and
+   sent to and what a client may change follow from the flags. Taken (P6): §16.2's
+   tables get a column of the same three questions for each part of a character and an
+   item, and
    P6's checks refuse a client's change to anything it may not change. Today each kind of
    change has a message of its own (`PlayerChange`, `OnlineReward`, `TalkView`…).
 3. **The database is documents, changes written in batches** [observed: `DataBase.h`,

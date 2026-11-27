@@ -1,5 +1,6 @@
 //! An online server's database (private fork, docs/design/online-server.md §16, phase
-//! P7): one SQLite file in the server's home, reached only through [`Store`].
+//! P7): one SQLite file in the server's home, reached only through [`Store`] and its
+//! thread, [`StoreThread`].
 //!
 //! - **Opened** with write-ahead logging and `synchronous = NORMAL` (a commit survives the
 //!   process being killed; a power cut may lose the last commits, never corrupt the file)
@@ -8,20 +9,27 @@
 //!   transaction ([`MIGRATIONS`]); a file of a newer version than this build knows is
 //!   refused rather than changed.
 //! - **Characters** ([`Store::save_character`], [`Store::load_character`]): one row per
-//!   character, by name (case-insensitive), its state as the engine's own bytes (the
-//!   co-op player record, compressed) [design: §16.2's columns come with accounts, A1, and
-//!   with the server's own inventories; the blob is the character until then].
+//!   character, by name (case-insensitive): its level and XP as columns, the rest of its
+//!   state as the engine's own bytes (the co-op player record without its inventory), and
+//!   its items as rows of `items` (§16.2), one per stack, owner the character. Saving
+//!   replaces the row and its items in one transaction.
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
+//! - **Off the frame** ([`StoreThread`], §16.1, FOnline's lesson §21.3): the server hands
+//!   its writes and reads to a thread of their own, which takes what is queued and runs it
+//!   as one transaction, in the order queued, so a read sees every write queued before it.
 //!
 //! No game data is kept: FormIDs and what players did (§16.4).
 
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Mutex;
 
 pub use rusqlite::Error;
 
 /// The schema, one step per version: step `i` takes the file from version `i` to `i + 1`.
-pub const MIGRATIONS: &[&str] = &["
+pub const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE characters (
         name     TEXT PRIMARY KEY COLLATE NOCASE,
         state    BLOB NOT NULL,
@@ -35,12 +43,61 @@ pub const MIGRATIONS: &[&str] = &["
         who     TEXT NOT NULL,
         detail  TEXT NOT NULL
     );
-"];
+",
+    // 2 (P7, second step): level and XP as columns, items as rows. A version 1 row keeps
+    // its items in its state until it is next saved.
+    "
+    ALTER TABLE characters ADD COLUMN level INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE characters ADD COLUMN xp REAL NOT NULL DEFAULT 0;
+    CREATE TABLE items (
+        id          INTEGER PRIMARY KEY,
+        owner_kind  TEXT NOT NULL,
+        owner       TEXT NOT NULL COLLATE NOCASE,
+        form        INTEGER NOT NULL,
+        count       INTEGER NOT NULL,
+        condition   REAL,
+        item_owner  INTEGER,
+        equipped    INTEGER NOT NULL DEFAULT 0,
+        mods        INTEGER NOT NULL DEFAULT 0,
+        live        INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX items_by_owner ON items (owner_kind, owner);
+",
+];
+
+/// `items.owner_kind` of a character's own items.
+pub const OWNER_CHARACTER: &str = "character";
 
 /// Seconds since 1970 (UTC).
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
+
+/// One stack of items: `count` of form `form`, and what sets it apart from others of the
+/// form (the engine's inventory group: condition as a fraction, the owner's FormID, worn,
+/// a weapon's mods, a planted live explosive).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ItemRow {
+    pub form: u32,
+    pub count: i32,
+    pub condition: Option<f32>,
+    pub owner: Option<u32>,
+    pub equipped: bool,
+    pub mods: u8,
+    pub live: bool,
+}
+
+/// A character as kept: its state (the engine's bytes), level and XP, and its items.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterRow {
+    pub state: Vec<u8>,
+    pub level: i64,
+    pub xp: f64,
+    pub items: Vec<ItemRow>,
+}
+
+/// The answer to a [`Op::LoadCharacter`]: the character, none kept, or the error.
+pub type Loaded = Result<Option<CharacterRow>, String>;
 
 /// An online server's database (module notes).
 pub struct Store {
@@ -80,21 +137,17 @@ impl Store {
         self.db.pragma_query_value(None, "user_version", |r| r.get(0))
     }
 
-    /// Keep character `name`'s state (a new row, or the row replaced), in one transaction.
-    pub fn save_character(&mut self, name: &str, state: &[u8]) -> Result<(), Error> {
-        let t = now();
+    /// Keep character `name` (a new row, or the row and its items replaced), in one
+    /// transaction.
+    pub fn save_character(&mut self, name: &str, row: &CharacterRow) -> Result<(), Error> {
         let tx = self.db.transaction()?;
-        tx.execute(
-            "INSERT INTO characters (name, state, created, updated) VALUES (?1, ?2, ?3, ?3)
-             ON CONFLICT(name) DO UPDATE SET state = excluded.state, updated = excluded.updated",
-            params![name, state, t],
-        )?;
+        save_character_in(&tx, name, row)?;
         tx.commit()
     }
 
-    /// Character `name`'s state, if one is kept.
-    pub fn load_character(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
-        self.db.query_row("SELECT state FROM characters WHERE name = ?1", params![name], |r| r.get(0)).optional()
+    /// Character `name`, if one is kept.
+    pub fn load_character(&self, name: &str) -> Result<Option<CharacterRow>, Error> {
+        load_character_in(&self.db, name)
     }
 
     /// The names of the characters kept, by name.
@@ -106,8 +159,7 @@ impl Store {
 
     /// Append to the audit log.
     pub fn audit(&mut self, kind: &str, who: &str, detail: &str) -> Result<(), Error> {
-        self.db.execute("INSERT INTO audit (at, kind, who, detail) VALUES (?1, ?2, ?3, ?4)", params![now(), kind, who, detail])?;
-        Ok(())
+        audit_in(&self.db, kind, who, detail)
     }
 
     /// The last `n` audit entries, newest first: (kind, who, detail).
@@ -116,40 +168,235 @@ impl Store {
         let rows = st.query_map(params![n as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect()
     }
+
+    /// Run `ops` in one transaction, in order (a read sees the writes before it); each
+    /// op's error is reported on its own and the others still go. Readers and flushes are
+    /// answered once the transaction is committed (or with the commit's error).
+    pub fn apply(&mut self, ops: Vec<Op>) -> Vec<String> {
+        let mut errors = Vec::new();
+        let mut answers: Vec<(Sender<Loaded>, Loaded)> = Vec::new();
+        let mut flushes: Vec<Sender<()>> = Vec::new();
+        let tx = match self.db.transaction() {
+            Ok(tx) => tx,
+            Err(e) => {
+                errors.push(format!("a batch could not begin: {e}"));
+                for op in ops {
+                    match op {
+                        Op::LoadCharacter { reply, .. } => drop(reply.send(Err(e.to_string()))),
+                        Op::Flush(done) => drop(done.send(())),
+                        _ => {}
+                    }
+                }
+                return errors;
+            }
+        };
+        for op in ops {
+            match op {
+                Op::SaveCharacter { name, row } => {
+                    if let Err(e) = save_character_in(&tx, &name, &row) {
+                        errors.push(format!("{name}'s character could not be kept: {e}"));
+                    }
+                }
+                Op::Audit { kind, who, detail } => {
+                    if let Err(e) = audit_in(&tx, &kind, &who, &detail) {
+                        errors.push(format!("the audit entry {kind} of {who} could not be kept: {e}"));
+                    }
+                }
+                Op::LoadCharacter { name, reply } => answers.push((reply, load_character_in(&tx, &name).map_err(|e| e.to_string()))),
+                Op::Flush(done) => flushes.push(done),
+            }
+        }
+        let committed = tx.commit();
+        if let Err(e) = &committed {
+            errors.push(format!("a batch could not be committed: {e}"));
+        }
+        for (reply, answer) in answers {
+            let answer = match &committed {
+                Ok(()) => answer,
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = reply.send(answer);
+        }
+        for done in flushes {
+            let _ = done.send(());
+        }
+        errors
+    }
+}
+
+fn save_character_in(db: &Connection, name: &str, row: &CharacterRow) -> Result<(), Error> {
+    db.execute(
+        "INSERT INTO characters (name, state, created, updated, level, xp) VALUES (?1, ?2, ?3, ?3, ?4, ?5)
+         ON CONFLICT(name) DO UPDATE SET state = excluded.state, updated = excluded.updated, level = excluded.level, xp = excluded.xp",
+        params![name, row.state, now(), row.level, row.xp],
+    )?;
+    db.execute("DELETE FROM items WHERE owner_kind = ?1 AND owner = ?2", params![OWNER_CHARACTER, name])?;
+    let mut st = db.prepare_cached("INSERT INTO items (owner_kind, owner, form, count, condition, item_owner, equipped, mods, live) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
+    for i in &row.items {
+        st.execute(params![OWNER_CHARACTER, name, i.form, i.count, i.condition, i.owner, i.equipped, i.mods, i.live])?;
+    }
+    Ok(())
+}
+
+fn load_character_in(db: &Connection, name: &str) -> Result<Option<CharacterRow>, Error> {
+    let Some((state, level, xp)) = db.query_row("SELECT state, level, xp FROM characters WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()? else {
+        return Ok(None);
+    };
+    let mut st = db.prepare_cached("SELECT form, count, condition, item_owner, equipped, mods, live FROM items WHERE owner_kind = ?1 AND owner = ?2 ORDER BY id")?;
+    let items = st
+        .query_map(params![OWNER_CHARACTER, name], |r| Ok(ItemRow { form: r.get(0)?, count: r.get(1)?, condition: r.get(2)?, owner: r.get(3)?, equipped: r.get(4)?, mods: r.get(5)?, live: r.get(6)? }))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(CharacterRow { state, level, xp, items }))
+}
+
+fn audit_in(db: &Connection, kind: &str, who: &str, detail: &str) -> Result<(), Error> {
+    db.execute("INSERT INTO audit (at, kind, who, detail) VALUES (?1, ?2, ?3, ?4)", params![now(), kind, who, detail])?;
+    Ok(())
+}
+
+/// What [`StoreThread`] is asked to do.
+pub enum Op {
+    SaveCharacter { name: String, row: CharacterRow },
+    Audit { kind: String, who: String, detail: String },
+    /// Answered on `reply` once its batch is committed.
+    LoadCharacter { name: String, reply: Sender<Loaded> },
+    /// Answered once everything queued before it is committed.
+    Flush(Sender<()>),
+}
+
+/// The most ops one batch takes [design: a frame's worth for 150 players, §16.1].
+pub const BATCH_MAX: usize = 1024;
+
+/// A [`Store`] on a thread of its own (module notes). Dropping it commits what is queued
+/// and ends the thread.
+pub struct StoreThread {
+    ops: Option<Sender<Op>>,
+    errors: Mutex<Receiver<String>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StoreThread {
+    pub fn spawn(mut store: Store) -> StoreThread {
+        let (ops, queue) = channel::<Op>();
+        let (report, errors) = channel::<String>();
+        let thread = std::thread::Builder::new()
+            .name("nvf-store".into())
+            .spawn(move || {
+                while let Ok(first) = queue.recv() {
+                    let mut batch = vec![first];
+                    while batch.len() < BATCH_MAX {
+                        match queue.try_recv() {
+                            Ok(op) => batch.push(op),
+                            Err(_) => break,
+                        }
+                    }
+                    for e in store.apply(batch) {
+                        let _ = report.send(e);
+                    }
+                }
+            })
+            .ok();
+        StoreThread { ops: Some(ops), errors: Mutex::new(errors), thread }
+    }
+
+    fn send(&self, op: Op) {
+        if let Some(ops) = &self.ops {
+            let _ = ops.send(op);
+        }
+    }
+
+    pub fn save_character(&self, name: &str, row: CharacterRow) {
+        self.send(Op::SaveCharacter { name: name.to_string(), row });
+    }
+
+    pub fn audit(&self, kind: &str, who: &str, detail: &str) {
+        self.send(Op::Audit { kind: kind.to_string(), who: who.to_string(), detail: detail.to_string() });
+    }
+
+    /// Character `name`, answered on the receiver once read (after every write queued
+    /// before it).
+    pub fn load_character(&self, name: &str) -> Receiver<Loaded> {
+        let (reply, answer) = channel();
+        self.send(Op::LoadCharacter { name: name.to_string(), reply });
+        answer
+    }
+
+    /// Wait until everything queued so far is committed.
+    pub fn flush(&self) {
+        let (done, wait) = channel();
+        self.send(Op::Flush(done));
+        let _ = wait.recv();
+    }
+
+    /// The errors the thread met since last asked.
+    pub fn errors(&self) -> Vec<String> {
+        self.errors.lock().map(|r| r.try_iter().collect()).unwrap_or_default()
+    }
+}
+
+impl Drop for StoreThread {
+    fn drop(&mut self) {
+        self.ops = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn row(state: &[u8], items: Vec<ItemRow>) -> CharacterRow {
+        CharacterRow { state: state.to_vec(), level: 3, xp: 450.0, items }
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nvf-store-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
-    fn a_character_is_kept_by_name_ignoring_case_and_replaced() {
+    fn a_character_is_kept_by_name_ignoring_case_and_replaced_with_its_items() {
         let mut s = Store::in_memory().unwrap();
         assert_eq!(s.version().unwrap(), MIGRATIONS.len() as i64);
         assert_eq!(s.load_character("Courier").unwrap(), None);
-        s.save_character("Courier", b"one").unwrap();
-        assert_eq!(s.load_character("courier").unwrap().as_deref(), Some(&b"one"[..]));
-        s.save_character("COURIER", b"two").unwrap();
-        assert_eq!(s.load_character("Courier").unwrap().as_deref(), Some(&b"two"[..]));
+        let pistol = ItemRow { form: 0x0000_0E3D, count: 1, condition: Some(0.5), owner: None, equipped: true, mods: 3, live: false };
+        let caps = ItemRow { form: 0x0000_000F, count: 120, ..Default::default() };
+        s.save_character("Courier", &row(b"one", vec![pistol.clone(), caps.clone()])).unwrap();
+        assert_eq!(s.load_character("courier").unwrap(), Some(row(b"one", vec![pistol, caps.clone()])));
+        s.save_character("COURIER", &row(b"two", vec![caps.clone()])).unwrap();
+        assert_eq!(s.load_character("Courier").unwrap(), Some(row(b"two", vec![caps])));
         assert_eq!(s.characters().unwrap(), vec!["Courier".to_string()]);
     }
 
     #[test]
     fn a_file_survives_reopening_and_keeps_its_schema() {
-        let dir = std::env::temp_dir().join(format!("nvf-store-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = temp("reopen");
         let path = dir.join("server.sqlite3");
-        let _ = std::fs::remove_file(&path);
         {
             let mut s = Store::open(&path).unwrap();
-            s.save_character("Benny", b"checkered").unwrap();
+            s.save_character("Benny", &row(b"checkered", vec![ItemRow { form: 0x0015_9E04, count: 1, ..Default::default() }])).unwrap();
             s.audit("join", "Benny", "from 127.0.0.1").unwrap();
         }
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.load_character("benny").unwrap().as_deref(), Some(&b"checkered"[..]));
+        assert_eq!(s.load_character("benny").unwrap().map(|r| (r.state, r.items.len())), Some((b"checkered".to_vec(), 1)));
         assert_eq!(s.recent_audit(5).unwrap(), vec![("join".to_string(), "Benny".to_string(), "from 127.0.0.1".to_string())]);
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_1_file_is_brought_up_keeping_its_characters() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        db.execute("INSERT INTO characters (name, state, created, updated) VALUES ('Benny', x'01', 0, 0)", []).unwrap();
+        let s = Store::with(db).unwrap();
+        assert_eq!(s.version().unwrap(), 2);
+        assert_eq!(s.load_character("Benny").unwrap(), Some(CharacterRow { state: vec![1], level: 0, xp: 0.0, items: Vec::new() }));
     }
 
     #[test]
@@ -157,5 +404,43 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.pragma_update(None, "user_version", 99).unwrap();
         assert!(Store::with(db).is_err());
+    }
+
+    #[test]
+    fn the_thread_reads_what_was_queued_before_and_commits_before_it_ends() {
+        let dir = temp("thread");
+        let path = dir.join("server.sqlite3");
+        {
+            let t = StoreThread::spawn(Store::open(&path).unwrap());
+            for i in 0..50 {
+                t.save_character("Benny", row(format!("v{i}").as_bytes(), vec![ItemRow { form: 0x0F, count: i, ..Default::default() }]));
+                t.audit("save", "Benny", &format!("{i}"));
+            }
+            // Queued after the writes: sees the last.
+            let last = t.load_character("benny").recv().unwrap().unwrap().unwrap();
+            assert_eq!((last.state, last.items[0].count), (b"v49".to_vec(), 49));
+            assert_eq!(t.load_character("Nobody").recv().unwrap(), Ok(None));
+            t.save_character("Cass", row(b"whiskey", Vec::new()));
+            assert!(t.errors().is_empty());
+        }
+        // Dropped: what was queued is in the file.
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.load_character("Cass").unwrap().map(|r| r.state), Some(b"whiskey".to_vec()));
+        assert_eq!(s.recent_audit(100).unwrap().len(), 50);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_flush_waits_for_what_is_queued() {
+        let dir = temp("flush");
+        let path = dir.join("server.sqlite3");
+        let t = StoreThread::spawn(Store::open(&path).unwrap());
+        t.save_character("Veronica", row(b"scribe", Vec::new()));
+        t.flush();
+        // Another connection sees it: committed, not only queued.
+        assert!(Store::open(&path).unwrap().load_character("Veronica").unwrap().is_some());
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

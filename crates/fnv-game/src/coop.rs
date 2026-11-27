@@ -218,8 +218,7 @@ pub struct Character {
     pub power_armor: bool,
     #[serde(skip_serializing_if = "crate::caravan::CaravanState::is_empty", default)]
     pub caravan: crate::caravan::CaravanState,
-    /// The character's stable ID and its claimed quest stages (`crate::coop_joint`):
-    /// they travel with the character into its own save.
+    /// The character's stable ID: it travels with the character into its own save.
     #[serde(skip_serializing_if = "crate::game::is_zero_u64", default)]
     pub character_id: u64,
 }
