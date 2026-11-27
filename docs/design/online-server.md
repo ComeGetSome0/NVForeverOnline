@@ -598,6 +598,29 @@ in the view (a taken weapon is whole), locked and owned containers' rules, a men
 waits for the server's contents, refilling, players' bodies (§11.1), two players' takes
 at once tried live (the server's rule is the order it reads them).
 
+**P7, fourth step built 2026-11-27 (same branch): death and spawn points (§11.1).**
+nvforever `coop::life`, reliable item kind 7 (`nvf_coop::repl::Life`, protocol 146). On a
+server's client nobody is down and nobody revives: a player that dies tells the server
+where it fell, the server places its body there, a container of its own world
+(`NVDuffleBagContainerEmpty`, FalloutNV.esm CONT 0x000FE2F6, "Duffle Bag": no contents, no
+script, no refill; [design] it stands for the body until one is drawn), which reaches the
+others by replication as any reference the server makes; the client puts everything it
+carried in it as stash puts (the Pip-Boy, other non-playable items and quest items stay
+with it). The body is a shared container (the third step's rules) and goes after
+`--corpse-minutes` (30) with what is left. After 5 s the dead player presses Activate; the
+server sends it to the spawn point of `--spawn-points <file>` nearest where it fell in the
+same space (else the list's first, else the server's own place) with `--start-kit <file>`,
+and it stands up there with its level, perks, skills and quests. Each death and respawn is
+in `audit`. [observed 2026-11-27: Dead1 given 50 caps and T-45d power armour by the console
+died beside the server's player; its body 0xFF000002 held both, was drawn on the other
+client (`meshes\clutter\junk\dufflebag.nif`), and Looter opened it there, took both and
+put a cap back; Dead1 came back at the schoolhouse (the list's one point, the locker
+0x0010AC56) with the kit's 25 caps and no armour; with `--corpse-minutes 0.25` a body went
+after 15 s with its stack, and with no list the player came back at the server's place.]
+Not yet: choosing the spawn point, the first-join list, the body drawn as the character's
+corpse, bodies kept over a server restart (they are run-time references, which the
+database does not keep), timescale.
+
 **Review fixes, 2026-11-28.** A read-only review of the branch (6617ba2..fc7314d) found,
 and this fixed: a conversation view over one datagram (1500 bytes read) never arrived,
 and was sent again every frame (`Line::remaining` changes): views now go in compressed

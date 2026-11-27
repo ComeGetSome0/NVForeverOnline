@@ -24,6 +24,8 @@ pub mod kind {
     pub const LOOSE: u8 = 5;
     /// Both ways: an online server's shared containers ([`Stash`]).
     pub const STASH: u8 = 6;
+    /// Both ways: a player's death and respawn on an online server ([`Life`]).
+    pub const LIFE: u8 = 7;
 }
 
 /// The components of a reference (§6.1).
@@ -573,6 +575,84 @@ pub fn stash_pages(container: u32, serial: u32, items: &[(u32, i32)]) -> Vec<Sta
     chunks.into_iter().enumerate().map(|(i, c)| Stash::View { container, serial, page: i as u16, pages, items: c.to_vec() }).collect()
 }
 
+/// A player's death and respawn on an online server (docs/design/online-server.md §11.1,
+/// D5): its body is a container where it fell, with everything it carried; it comes back at
+/// a spawn point with the server's starting kit.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Life {
+    /// Client to server: this player died here (cell, feet, heading in radians).
+    Fell { cell: u32, pos: [f32; 3], yaw: f32 },
+    /// Server to client: its body is `container`; the client puts what it carried in it
+    /// ([`Stash::Put`]).
+    Body { container: u32 },
+    /// Client to server: the player asks to come back.
+    Respawn,
+    /// Server to client: come back here (an exterior's worldspace, or 0 and an interior
+    /// cell), with `kit` (form, count; at most [`KIT_MAX`]).
+    SpawnAt { world: u32, interior: u32, pos: [f32; 3], yaw: f32, kit: Vec<(u32, i32)> },
+}
+
+/// Stacks a [`Life::SpawnAt`] kit carries at most.
+pub const KIT_MAX: usize = 64;
+
+pub fn pack_life(m: &Life) -> Vec<u8> {
+    let mut b = vec![kind::LIFE];
+    let mut u = |v: u32| b.extend_from_slice(&v.to_le_bytes());
+    match m {
+        Life::Fell { cell, pos, yaw } => {
+            u(0);
+            u(*cell);
+            for v in pos.iter().chain(std::iter::once(yaw)) {
+                u(v.to_bits());
+            }
+        }
+        Life::Body { container } => {
+            u(1);
+            u(*container);
+        }
+        Life::Respawn => u(2),
+        Life::SpawnAt { world, interior, pos, yaw, kit } => {
+            u(3);
+            u(*world);
+            u(*interior);
+            for v in pos.iter().chain(std::iter::once(yaw)) {
+                u(v.to_bits());
+            }
+            let kit = &kit[..kit.len().min(KIT_MAX)];
+            u(kit.len() as u32);
+            for (item, count) in kit {
+                u(*item);
+                u(*count as u32);
+            }
+        }
+    }
+    b
+}
+
+pub fn unpack_life(item: &[u8]) -> Option<Life> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::LIFE {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let m = match r.u32()? {
+        0 => Life::Fell { cell: r.u32()?, pos: [r.f32()?, r.f32()?, r.f32()?], yaw: r.f32()? },
+        1 => Life::Body { container: r.u32()? },
+        2 => Life::Respawn,
+        3 => {
+            let (world, interior, pos, yaw) = (r.u32()?, r.u32()?, [r.f32()?, r.f32()?, r.f32()?], r.f32()?);
+            let n = r.u32()? as usize;
+            if n > KIT_MAX {
+                return None;
+            }
+            let kit = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
+            Life::SpawnAt { world, interior, pos, yaw, kit }
+        }
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
 /// A visible side effect of a host script (§7), played by each guest.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -964,6 +1044,22 @@ mod tests {
         assert_eq!(back, items);
         assert!(pack_stash(&pages[0]).len() < 1100, "a page fits a reliable frame");
         assert_eq!(stash_pages(9, 4, &[]).len(), 1);
+    }
+
+    #[test]
+    fn every_life_message_round_trips() {
+        let all = [
+            Life::Fell { cell: 0x000D_AEBB, pos: [-71608.0, 2048.0, 8377.4], yaw: 1.5 },
+            Life::Body { container: 0xFF00_0123 },
+            Life::Respawn,
+            Life::SpawnAt { world: 0, interior: 0x0010_8F39, pos: [1148.0, -1820.0, 3336.0], yaw: 0.0, kit: vec![(0x0F, 25), (0x0001_5169, 2)] },
+        ];
+        for m in all {
+            let b = pack_life(&m);
+            assert_eq!(unpack_life(&b), Some(m));
+            assert_eq!(unpack_life(&b[..b.len() - 1]), None);
+            assert!(unpack_stash(&b).is_none() && unpack_loose(&b).is_none());
+        }
     }
 
     #[test]

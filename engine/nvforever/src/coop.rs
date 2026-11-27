@@ -182,6 +182,7 @@ use std::time::Duration;
 mod campfires;
 mod characters;
 mod stash;
+pub mod life;
 mod replication;
 mod areas;
 pub(crate) use areas::private_mb;
@@ -428,6 +429,7 @@ impl Plugin for CoopPlugin {
             progress_in: Vec::new(),
             characters: Default::default(),
             stash: Default::default(),
+            life: Default::default(),
             talk_serial: 0,
             talk_in: Default::default(),
             campfires: Default::default(),
@@ -460,6 +462,9 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, characters::keep_characters.after(progress))
             // An online server's shared containers (`stash`), after the stream is read.
             .add_systems(Update, stash::share_containers.after(replication::replicate))
+            // An online server's deaths and respawns (`life`): a dead player's things go
+            // to its body before the stash's moves are read.
+            .add_systems(Update, life::lives.after(replication::replicate).before(stash::share_containers))
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate), replication::grass_fire_out.before(replication::replicate), replication::grass_fire_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
@@ -671,6 +676,8 @@ pub(crate) struct Coop {
     characters: characters::Kept,
     /// An online server's shared containers ([`stash`]).
     stash: stash::Stashes,
+    /// An online server's deaths and respawns ([`life`]).
+    life: life::Lives,
     /// An online server's conversation views in parts (`nvf_coop::parts`): the serial of
     /// the last sent, and the parts heard.
     talk_serial: u32,
@@ -4059,6 +4066,33 @@ fn downed_body(
         }
     }
     let pressed = input.just_pressed(nvf_play::bindings::Control::Activate);
+    // On an online server nobody is down: a dead player's things are left in its body and
+    // it comes back at a spawn point (`life`); nobody revives another.
+    if characters::server_client(coop) {
+        coop.revive_offer = None;
+        if !g.is_dead(FormId::PLAYER_REF) {
+            coop.downed_at = None;
+            coop.told_respawn = false;
+            return;
+        }
+        let since = *coop.downed_at.get_or_insert_with(|| {
+            info!("co-op: you died: what you carried is left where you fell; in {} seconds you can respawn", life::RESPAWN_AFTER);
+            now
+        });
+        if now - since < life::RESPAWN_AFTER {
+            *shown = Some(nvf_play::coop_downed::Downed::Waiting { seconds: (life::RESPAWN_AFTER - (now - since)).ceil().max(1.0) as u32 });
+            return;
+        }
+        if !coop.told_respawn {
+            coop.told_respawn = true;
+            info!("co-op: you can respawn");
+        }
+        *shown = Some(nvf_play::coop_downed::Downed::Ready { by: None });
+        if pressed && coop.life.ask_respawn() {
+            say("Respawning".into());
+        }
+        return;
+    }
     // This player.
     if g.is_dead(FormId::PLAYER_REF) {
         let feet = player.feet;

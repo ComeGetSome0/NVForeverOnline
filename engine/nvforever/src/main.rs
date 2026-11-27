@@ -703,6 +703,19 @@ struct Args {
     /// comments.
     #[arg(long, requires = "server")]
     personal_quests: Option<std::path::PathBuf>,
+    /// Online server (online-server.md §11.1, phase P7): where a dead player can come
+    /// back, one reference a line (an XMarker's Editor ID or hex FormID, or any placed
+    /// reference), `#` for comments; the nearest to where it fell is taken. Without it,
+    /// the server's own place.
+    #[arg(long, requires = "server")]
+    spawn_points: Option<std::path::PathBuf>,
+    /// Online server: what a player comes back with after dying, `<form> <count>` a line
+    /// (Editor ID or hex FormID), `#` for comments. Without it, nothing.
+    #[arg(long, requires = "server")]
+    start_kit: Option<std::path::PathBuf>,
+    /// Online server: how long a dead player's body (with what is left in it) stays.
+    #[arg(long, requires = "server", default_value_t = 30.0)]
+    corpse_minutes: f32,
     /// Split screen (split.rs): once in the world, host (or, with `--join`, pass player 2
     /// through to that host), take the top half of the screen and start player 2's game on
     /// the bottom half. A guest's load restarts it with both (`handoff`).
@@ -1440,6 +1453,12 @@ fn main() -> AppExit {
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
     // Co-op replication: the official masters' quests are the host's story.
     coop::set_story_plugins(&args.plugins, &MASTERS);
+    if args.server {
+        if let Err(e) = coop::life::set_settings(args.spawn_points.as_deref(), args.start_kit.as_deref(), args.corpse_minutes) {
+            error!("online server: {e}");
+            std::process::exit(2);
+        }
+    }
     // An online server's `quests = own` (online-server.md §4): the masters' quests do not
     // run, but for the keep list's.
     if let Some(path) = args.personal_quests.as_ref().filter(|_| args.server) {
