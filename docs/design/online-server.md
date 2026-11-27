@@ -966,8 +966,27 @@ a log-in to "cass" with a wrong password was refused ("wrong name or password");
 logged in from a new home and had the 20 caps; a client with no account was told nothing
 is kept; the password was in none of the server's or the clients' logs nor in the database
 file.] Not yet: the log-in screen and a kept log-in token (§17.2's client side), invite
-codes and closed registration, refused words, several characters an account (D8) and
-making the character on the server (§17.3).
+codes and closed registration, refused words, several characters an account (D8).
+
+**A1, third step built 2026-11-28 (same branch): the character made and checked (§17.3).**
+`fnv_game::chargen::Sheet` (look, name, the seven attributes, tags, traits) and
+`Sheet::check`, the menus' own rules: each attribute 1 to 10 adding up to 40, three different
+taggable skills, at most the load order's `iTraitMenuMaxNumTraits` different traits of its
+own, a name, and a playable adult race (the actor records' `playable` and not `child`).
+Protocol 151: `Account::SheetPart` (the sheet as JSON in `nvf_coop::parts`) and
+`Account::SheetAnswer`. nvforever `coop::creation`: a client logged in to an account the
+server keeps no character for opens the race menu (the character creator, 1036), the name
+(1051), the S.P.E.C.I.A.L. (1074), the tag skills (1048) and the traits (1084) one after
+another, sends the sheet and waits; refused, it is told why and the menus open again. The
+server takes a sheet only from a player making a character, checks it, and only then keeps
+the player's character (`characters::Kept::made_here`) and brings it to the first-join point
+with the kit; each sheet is in `audit`. Test aid `NVF_COOP_TEST_SHEET=<JSON>`. [observed
+2026-11-28: Forge's sheet of ten in every attribute was refused ("the attributes add up to
+70, not 40") and nothing of it kept; Maker's (6, 6, 6, 6, 6, 5, 5; Medicine, Guns, Speech;
+"Maker Six") was taken, and Maker logging in from a new home had Strength 6 and Luck 5; the
+five menus opened in turn (closed by the test aid).] Not yet: a later save of the character
+checked against its sheet (P6: the server holds the character), a character's name unique
+on the server, several characters an account, the log-in screen (§17.2's client side).
 
 ## 18. Containers and prediction
 

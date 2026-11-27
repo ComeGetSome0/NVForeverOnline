@@ -78,12 +78,43 @@ pub struct Kept {
     kept_containers: Option<Vec<(String, Vec<nvf_store::ItemRow>)>>,
     /// The server: players with no character kept here, for `coop::life`'s first join.
     new_here: Vec<u8>,
+    /// The server: players whose character may be kept (one came back, or its sheet was
+    /// taken), and those making one (`coop::creation`).
+    keeps: std::collections::BTreeSet<u8>,
+    making: std::collections::BTreeSet<u8>,
+    /// The client: the server keeps no character for its account: one is made first
+    /// (`coop::creation`).
+    to_make: bool,
 }
 
 impl Kept {
     /// The server's database, once open.
     pub(super) fn store(&self) -> Option<&nvf_store::StoreThread> {
         self.store.as_ref()
+    }
+
+    /// The server: whether player `id` is making a character (its sheet is wanted).
+    pub(super) fn waits_for_sheet(&self, id: u8) -> bool {
+        self.making.contains(&id)
+    }
+
+    /// The server: player `id`'s sheet was taken: its character is kept from now on, and
+    /// it starts at the first-join point (`coop::life`).
+    pub(super) fn made_here(&mut self, id: u8) {
+        self.making.remove(&id);
+        self.keeps.insert(id);
+        self.new_here.push(id);
+    }
+
+    /// The client: a character is to be made before anything is kept.
+    pub(super) fn to_make(&self) -> bool {
+        self.to_make
+    }
+
+    /// The client: the server took the new character: it is kept from now on.
+    pub(super) fn made(&mut self) {
+        self.to_make = false;
+        self.ready = Some(Instant::now());
     }
 
     /// The players new here since last asked (`coop::life`).
@@ -212,6 +243,8 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         k.answered.retain(|id| coop.peers.contains_key(id));
         k.parts.retain(|id| coop.peers.contains_key(&id));
         k.lookups.retain(|l| coop.peers.contains_key(&l.id));
+        k.keeps.retain(|id| coop.peers.contains_key(id));
+        k.making.retain(|id| coop.peers.contains_key(id));
         // Characters players sent, and their requests. A character is its account's and goes
         // by its name (`coop::accounts`, one session an account): a player logged in to
         // none keeps nothing.
@@ -234,6 +267,10 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 continue;
             }
             let Some(whole) = k.parts.take(id, serial, index, total, bytes) else { continue };
+            // Only a character that came back, or whose sheet the server took.
+            if !k.keeps.contains(&id) {
+                continue;
+            }
             // Kept only when it reads back as a character.
             match serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole) {
                 Ok(player) => {
@@ -269,6 +306,7 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             done.push(i);
             match row.map(|r| join_items(&r).map(|p| (p, r.items.len()))) {
                 Some(Ok((player, rows))) => {
+                    k.keeps.insert(l.id);
                     let bytes = serde_json::to_vec(&player).unwrap_or_default();
                     info!("characters: {} (player {}) comes back: {} bytes, {rows} item rows", l.name, l.id, bytes.len());
                     if l.first {
@@ -279,10 +317,8 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 }
                 Some(Err(e)) => error!("characters: {}'s kept character does not read: {e}; none sent", l.name),
                 None => {
-                    info!("characters: {} (player {}) is new here: no character kept", l.name, l.id);
-                    if l.first {
-                        k.new_here.push(l.id);
-                    }
+                    info!("characters: {} (player {}) is new here: no character kept; it makes one", l.name, l.id);
+                    k.making.insert(l.id);
                     if l.first {
                         store.audit("join", &l.name, "new character");
                     }
@@ -299,12 +335,13 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         let k = &mut coop.characters;
         for (_, what) in heard {
             let net::Progress::CharacterPart { to, serial, index, total, bytes } = what else { continue };
-            if Some(to) != me || k.ready.is_some() || k.broken {
+            if Some(to) != me || k.ready.is_some() || k.broken || k.to_make {
                 continue;
             }
             if total == 0 {
-                info!("characters: the server keeps no character for this player: this one is kept from now on");
-                k.ready = Some(Instant::now());
+                // A character is made first, and the server checks it (`coop::creation`).
+                info!("characters: the server keeps no character for this account: one is made first");
+                k.to_make = true;
                 continue;
             }
             let Some(whole) = k.parts.take(0, serial, index, total, bytes) else { continue };
@@ -327,7 +364,7 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             }
         }
         // Ask for this player's kept character until the server answers.
-        if k.ready.is_none() && !k.broken && k.asked.is_none_or(|t| t.elapsed() >= ASK_EVERY) {
+        if k.ready.is_none() && !k.broken && !k.to_make && k.asked.is_none_or(|t| t.elapsed() >= ASK_EVERY) {
             k.asked = Some(Instant::now());
             out.push(net::Progress::CharacterPart { to: 0, serial: 0, index: 0, total: 0, bytes: Vec::new() });
         }

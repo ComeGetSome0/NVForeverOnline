@@ -111,8 +111,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// `Stash::Refused`'s reason, `Life::Body`'s spawn points and `Life::Respawn`'s choice.
 /// 149 (A1, the encrypted link): every packet after a Noise handshake sealed
 /// (`crate::secure`, online-server.md §17.1); a game of 148 hears nothing of a 149 one.
-/// 150 (A1, accounts): reliable item kind 8, `crate::repl::Account`.
-pub const VERSION: u8 = 150;
+/// 150 (A1, accounts): reliable item kind 8, `crate::repl::Account`. 151: its new
+/// character's sheet and the server's answer (§17.3).
+pub const VERSION: u8 = 151;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

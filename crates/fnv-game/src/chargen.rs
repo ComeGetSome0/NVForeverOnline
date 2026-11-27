@@ -497,6 +497,96 @@ pub fn requirement_line(g: &Game, perk: FormId) -> String {
     line.trim_end().to_string()
 }
 
+// ---- A whole sheet, for a server to check -------------------------------------------------
+
+/// A new character as its player made it in the menus, sent to an online server to be
+/// checked by the menus' own rules (docs/design/online-server.md §17.3): look, name, the
+/// seven attributes, the tagged skills and the traits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sheet {
+    pub look: Option<Look>,
+    pub name: String,
+    pub special: [i32; 7],
+    pub tags: Vec<u16>,
+    pub traits: Vec<FormId>,
+}
+
+impl Sheet {
+    /// The player's sheet as the game holds it now (after the menus' Done).
+    pub fn of_player(g: &mut Game) -> Sheet {
+        let traits = TraitSheet::of_player(g);
+        let chosen = traits.traits.iter().copied().filter(|t| g.player.perks.contains_key(t)).collect();
+        Sheet {
+            look: g.player.look.clone(),
+            name: g.player.name.clone().unwrap_or_default(),
+            special: SpecialSheet::of_player(g).values,
+            tags: g.player.tag_skills.iter().copied().filter(|c| SKILLS.contains(c)).collect(),
+            traits: chosen,
+        }
+    }
+
+    /// Why this sheet breaks the menus' rules, if it does: the attributes 1 to 10 adding up
+    /// to [`SPECIAL_POINTS`], [`TAG_COUNT`] different skills of `skills`, at most
+    /// `max_traits` different traits of `traits`, a name, and (`race_ok`) a playable race.
+    pub fn check(&self, skills: &[u16], traits: &[FormId], max_traits: usize, race_ok: bool) -> Result<(), String> {
+        if let Some(v) = self.special.iter().find(|v| !(SPECIAL_MIN..=SPECIAL_MAX).contains(*v)) {
+            return Err(format!("an attribute at {v}, outside {SPECIAL_MIN} to {SPECIAL_MAX}"));
+        }
+        let sum: i32 = self.special.iter().sum();
+        if sum != SPECIAL_POINTS {
+            return Err(format!("the attributes add up to {sum}, not {SPECIAL_POINTS}"));
+        }
+        let tags: BTreeSet<u16> = self.tags.iter().copied().collect();
+        if tags.len() != self.tags.len() || tags.len() != TAG_COUNT {
+            return Err(format!("{} skills tagged, not {TAG_COUNT} different ones", self.tags.len()));
+        }
+        if let Some(t) = self.tags.iter().find(|t| !skills.contains(t)) {
+            return Err(format!("skill {t} cannot be tagged"));
+        }
+        let chosen: BTreeSet<FormId> = self.traits.iter().copied().collect();
+        if chosen.len() != self.traits.len() || chosen.len() > max_traits {
+            return Err(format!("{} traits, at most {max_traits} different ones", self.traits.len()));
+        }
+        if let Some(t) = self.traits.iter().find(|t| !traits.contains(t)) {
+            return Err(format!("{t} is no trait to take"));
+        }
+        if !name_acceptable(&self.name) || self.name.trim().chars().count() > NAME_MAX_CHARS {
+            return Err("no name, or one too long".into());
+        }
+        if !race_ok {
+            return Err("not a playable race".into());
+        }
+        Ok(())
+    }
+
+    /// [`Sheet::check`] by the rules of `g`'s load order (its skills and traits);
+    /// `race_ok` says whether the look's race is playable (its records are the engine's).
+    pub fn check_in(&self, g: &mut Game, race_ok: bool) -> Result<(), String> {
+        let skills = TagSheet::of_player(g).skills;
+        let traits = TraitSheet::of_player(g);
+        self.check(&skills, &traits.traits, traits.max, race_ok)
+    }
+
+    /// Put the sheet on the player (a test aid's sheet, or one a server gave).
+    pub fn apply(&self, g: &mut Game) {
+        if let Some(l) = &self.look {
+            apply_look(g, l.clone());
+        }
+        apply_name(g, &self.name);
+        SpecialSheet::new(self.special).apply(g);
+        g.player.tag_skills.retain(|c| !SKILLS.contains(c));
+        g.player.tag_skills.extend(self.tags.iter().copied());
+        let all = TraitSheet::of_player(g).traits;
+        for t in all {
+            if self.traits.contains(&t) {
+                g.player.perks.entry(t).or_insert(1);
+            } else {
+                g.player.perks.remove(&t);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,5 +702,27 @@ mod tests {
         assert_eq!(clean_name_to(&"x".repeat(40), NAME_LONG_CHARS).len(), 40);
         assert!(!name_acceptable("   "));
         assert!(name_acceptable(" Six "));
+    }
+
+    #[test]
+    fn a_sheet_is_checked_by_the_menus_rules() {
+        let skills = [32, 37, 41, 42, 43];
+        let traits = [FormId(0x0001_0001), FormId(0x0001_0002), FormId(0x0001_0003)];
+        let good = Sheet { look: None, name: "Six".into(), special: [6, 6, 6, 6, 6, 5, 5], tags: vec![37, 41, 43], traits: vec![FormId(0x0001_0001)] };
+        assert_eq!(good.check(&skills, &traits, 2, true), Ok(()));
+        let bad = |f: &dyn Fn(&mut Sheet)| {
+            let mut s = good.clone();
+            f(&mut s);
+            s.check(&skills, &traits, 2, true).unwrap_err()
+        };
+        assert!(bad(&|s| s.special = [10; 7]).contains("add up to 70"), "a forged sheet: ten in everything");
+        assert!(bad(&|s| s.special = [11, 5, 5, 5, 5, 5, 4]).contains("outside"));
+        assert!(bad(&|s| s.tags = vec![37, 41]).contains("2 skills"));
+        assert!(bad(&|s| s.tags = vec![37, 37, 41]).contains("different"));
+        assert!(bad(&|s| s.tags = vec![37, 41, 33]).contains("cannot be tagged"));
+        assert!(bad(&|s| s.traits = traits.to_vec()).contains("at most 2"));
+        assert!(bad(&|s| s.traits = vec![FormId(0x0009_9999)]).contains("no trait"));
+        assert!(bad(&|s| s.name = "  ".into()).contains("name"));
+        assert!(good.check(&skills, &traits, 2, false).unwrap_err().contains("race"));
     }
 }

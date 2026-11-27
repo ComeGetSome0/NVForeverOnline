@@ -696,6 +696,11 @@ pub enum Account {
     /// Server to client: logged in to `name` (its case as kept), or `why` not (`name`
     /// empty), in words to show.
     Answer { name: String, why: String },
+    /// Client to server: part `index` of `total` of the new character's sheet (`serial`;
+    /// `fnv_game::chargen::Sheet` as JSON, packed by `crate::parts`), §17.3.
+    SheetPart { serial: u32, index: u16, total: u16, bytes: Vec<u8> },
+    /// Server to client: the sheet is taken (`why` empty), or why not.
+    SheetAnswer { why: String },
 }
 
 /// The longest name, password and answer an [`Account`] message carries (bytes).
@@ -724,6 +729,19 @@ pub fn pack_account(m: &Account) -> Vec<u8> {
             text(&mut b, name);
             text(&mut b, why);
         }
+        Account::SheetPart { serial, index, total, bytes } => {
+            b.push(3);
+            b.extend_from_slice(&serial.to_le_bytes());
+            b.extend_from_slice(&index.to_le_bytes());
+            b.extend_from_slice(&total.to_le_bytes());
+            let n = bytes.len().min(u16::MAX as usize);
+            b.extend_from_slice(&(n as u16).to_le_bytes());
+            b.extend_from_slice(&bytes[..n]);
+        }
+        Account::SheetAnswer { why } => {
+            b.push(4);
+            text(&mut b, why);
+        }
     }
     b
 }
@@ -735,18 +753,27 @@ pub fn unpack_account(item: &[u8]) -> Option<Account> {
     }
     let mut r = Reader(rest);
     let tag = r.u8()?;
-    let mut text = || -> Option<String> {
+    fn text(r: &mut Reader) -> Option<String> {
         let n = r.u8()? as usize;
         if n > ACCOUNT_TEXT_MAX {
             return None;
         }
         String::from_utf8(r.take(n)?.to_vec()).ok()
-    };
-    let (a, b) = (text()?, text()?);
+    }
     let m = match tag {
-        0 => Account::Register { name: a, password: b },
-        1 => Account::LogIn { name: a, password: b },
-        2 => Account::Answer { name: a, why: b },
+        0..=2 => {
+            let (a, b) = (text(&mut r)?, text(&mut r)?);
+            match tag {
+                0 => Account::Register { name: a, password: b },
+                1 => Account::LogIn { name: a, password: b },
+                _ => Account::Answer { name: a, why: b },
+            }
+        }
+        3 => {
+            let (serial, index, total, n) = (r.u32()?, r.u16()?, r.u16()?, r.u16()? as usize);
+            Account::SheetPart { serial, index, total, bytes: r.take(n)?.to_vec() }
+        }
+        4 => Account::SheetAnswer { why: text(&mut r)? },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -1153,6 +1180,9 @@ mod tests {
             Account::LogIn { name: "cass".into(), password: "whiskey-sour".into() },
             Account::Answer { name: "Cass".into(), why: String::new() },
             Account::Answer { name: String::new(), why: "wrong name or password".into() },
+            Account::SheetPart { serial: 3, index: 1, total: 2, bytes: vec![1, 2, 3] },
+            Account::SheetAnswer { why: String::new() },
+            Account::SheetAnswer { why: "the attributes add up to 70, not 40".into() },
         ];
         for m in all {
             let b = pack_account(&m);

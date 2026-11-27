@@ -182,6 +182,7 @@ use std::time::Duration;
 mod campfires;
 mod characters;
 pub mod accounts;
+mod creation;
 mod keys;
 mod stash;
 pub mod life;
@@ -434,6 +435,7 @@ impl Plugin for CoopPlugin {
             stash: Default::default(),
             key_refused: Default::default(),
             accounts: Default::default(),
+            creation: Default::default(),
             life: Default::default(),
             snapshot: Default::default(),
             talk_serial: 0,
@@ -468,6 +470,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, characters::keep_characters.after(progress))
             // An online server's accounts (`accounts`): a log-in before a character is kept.
             .add_systems(Update, accounts::accounts.after(replication::replicate).before(characters::keep_characters))
+            // A new character made in the menus and checked by the server (`creation`).
+            .add_systems(Update, creation::make_characters.after(accounts::accounts).before(characters::keep_characters))
             // An online server's shared containers (`stash`), after the stream is read.
             .add_systems(Update, stash::share_containers.after(replication::replicate))
             // An online server's deaths and respawns (`life`): a dead player's things go
@@ -707,6 +711,8 @@ pub(crate) struct Coop {
     key_refused: std::collections::BTreeSet<std::net::SocketAddr>,
     /// An online server's accounts ([`accounts`]).
     accounts: accounts::Accounts,
+    /// An online server's new characters ([`creation`]).
+    creation: creation::Creation,
     /// An online server's deaths and respawns ([`life`]).
     life: life::Lives,
     /// An online server's world snapshots ([`snapshot`]).

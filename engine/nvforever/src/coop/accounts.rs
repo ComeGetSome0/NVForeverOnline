@@ -84,6 +84,8 @@ pub struct Accounts {
     told: std::collections::BTreeSet<u8>,
     /// The client: its log-in was sent (since the last welcome) and its answer.
     sent: bool,
+    /// New characters' sheets and their answers heard, for `coop::creation`.
+    sheets: Vec<(u8, Account)>,
     pub answered: Option<Result<String, String>>,
 }
 
@@ -98,6 +100,11 @@ impl Accounts {
     pub(super) fn welcomed_again(&mut self) {
         self.sent = false;
         self.answered = None;
+    }
+
+    /// The sheets heard since last asked (`coop::creation`).
+    pub(super) fn take_sheets(&mut self) -> Vec<(u8, Account)> {
+        std::mem::take(&mut self.sheets)
     }
 
     /// Whether player `id` should be told it needs an account (the first time only).
@@ -123,7 +130,8 @@ fn fail(map: &mut BTreeMap<String, (u32, Instant)>, key: &str, now: Instant) {
 /// Each frame (module notes).
 pub fn accounts(mut coop: ResMut<Coop>, mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>) {
     let coop = &mut *coop;
-    let heard = std::mem::take(&mut coop.repl.account_in);
+    let (sheets, heard): (Vec<_>, Vec<_>) = std::mem::take(&mut coop.repl.account_in).into_iter().partition(|(_, m)| matches!(m, Account::SheetPart { .. } | Account::SheetAnswer { .. }));
+    coop.accounts.sheets.extend(sheets);
     let Some(link) = coop.link.as_ref() else {
         coop.accounts = Accounts::default();
         return;
@@ -175,7 +183,7 @@ pub fn accounts(mut coop: ResMut<Coop>, mut corner: Option<ResMut<nvf_play::corn
                     let answer = if register { store.register(&name, &password) } else { store.log_in(&name, &password) };
                     st.pending.push(Pending { id, register, name, answer: Mutex::new(answer) });
                 }
-                Account::Answer { .. } => {}
+                _ => {}
             }
         }
         // Checks that came back.
