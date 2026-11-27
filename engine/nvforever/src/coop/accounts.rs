@@ -2,11 +2,13 @@
 //! A1): a player logs in (or registers) before the server keeps its character, which then
 //! belongs to the account and goes by its name (`coop::characters`).
 //!
-//! - **The client** names its account on the command line (`--account`, `--register` to
-//!   make it) and its password in `NVF_ACCOUNT_PASSWORD`, never on the command line (a
-//!   restarted game's command line goes to the log). Once the server has welcomed it, it
-//!   sends `nvf_coop::repl::Account::LogIn` (or `Register`) on the encrypted link, again
-//!   after a server that started again welcomes it anew.
+//! - **The client** logs in with the account its log-in screen takes
+//!   (`nvf_play::account_screen`, shown once the server has welcomed it and again after a
+//!   refusal), or the one the command line names (`--account`, `--register` to make it,
+//!   the password in `NVF_ACCOUNT_PASSWORD`, never on the command line: a restarted game's
+//!   command line goes to the log). It sends `nvf_coop::repl::Account::LogIn` (or
+//!   `Register`) on the encrypted link, again after a server that started again welcomes
+//!   it anew.
 //! - **The server** answers once the store's thread has checked it (Argon2id, off the
 //!   frame): the account's name as kept, or why not. One session per account. Limits
 //!   [design: §17.2's "a few registrations per address per hour, and a pause after failed
@@ -82,8 +84,11 @@ pub struct Accounts {
     fails_from: BTreeMap<IpAddr, (u32, Instant)>,
     /// The server: players told they need an account (once each).
     told: std::collections::BTreeSet<u8>,
-    /// The client: its log-in was sent (since the last welcome) and its answer.
+    /// The client: its log-in was sent (since the last welcome) and its answer; the
+    /// account it logs in with (the command line's, else the log-in screen's).
     sent: bool,
+    creds: Option<Client>,
+    creds_read: bool,
     /// New characters' sheets and their answers heard, for `coop::creation`.
     sheets: Vec<(u8, Account)>,
     pub answered: Option<Result<String, String>>,
@@ -128,7 +133,13 @@ fn fail(map: &mut BTreeMap<String, (u32, Instant)>, key: &str, now: Instant) {
 }
 
 /// Each frame (module notes).
-pub fn accounts(mut coop: ResMut<Coop>, mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>) {
+pub fn accounts(
+    mut coop: ResMut<Coop>,
+    mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
+    mut screen: Option<ResMut<nvf_play::account_screen::AccountScreen>>,
+    mut submits: MessageReader<nvf_play::account_screen::AccountSubmit>,
+) {
+    let submitted: Vec<nvf_play::account_screen::AccountSubmit> = submits.read().cloned().collect();
     let coop = &mut *coop;
     let (sheets, heard): (Vec<_>, Vec<_>) = std::mem::take(&mut coop.repl.account_in).into_iter().partition(|(_, m)| matches!(m, Account::SheetPart { .. } | Account::SheetAnswer { .. }));
     coop.accounts.sheets.extend(sheets);
@@ -235,19 +246,28 @@ pub fn accounts(mut coop: ResMut<Coop>, mut corner: Option<ResMut<nvf_play::corn
         }
     } else if !link.is_host() && super::characters::server_client(coop) {
         let st = &mut coop.accounts;
-        let client = CLIENT.get().cloned().flatten();
-        if !st.sent && link.id().is_some() {
-            st.sent = true;
-            match &client {
+        if !st.creds_read {
+            st.creds_read = true;
+            st.creds = CLIENT.get().cloned().flatten();
+        }
+        // The log-in screen's choice.
+        if let Some(s) = submitted.into_iter().last() {
+            st.creds = Some(Client { name: s.name, password: s.password, register: s.register });
+            st.sent = false;
+        }
+        if !st.sent && link.id().is_some() && st.answered.as_ref().is_none_or(|a| a.is_err()) {
+            match &st.creds {
                 Some(c) => {
+                    st.sent = true;
                     info!("accounts: {} account {} on the server", if c.register { "registering" } else { "logging in to" }, c.name);
                     let m = if c.register { Account::Register { name: c.name.clone(), password: c.password.clone() } } else { Account::LogIn { name: c.name.clone(), password: c.password.clone() } };
                     link.send_reliable(None, repl::pack_account(&m));
                 }
+                // No account named: the log-in screen asks for one.
                 None => {
-                    warn!("accounts: this server keeps characters by account, and this game has none (--account and NVF_ACCOUNT_PASSWORD): nothing is kept");
-                    if let Some(c) = corner.as_deref_mut() {
-                        c.push("No account: this server keeps nothing of your character".into());
+                    if let Some(s) = screen.as_deref_mut().filter(|s| !s.is_open()) {
+                        info!("accounts: this server keeps characters by account: the log-in screen asks for one");
+                        s.show(None);
                     }
                 }
             }
@@ -259,7 +279,19 @@ pub fn accounts(mut coop: ResMut<Coop>, mut corner: Option<ResMut<nvf_play::corn
                 if let Some(c) = corner.as_deref_mut() {
                     c.push(line.into());
                 }
-                st.answered = Some(if name.is_empty() { Err(why) } else { Ok(name) });
+                if name.is_empty() {
+                    // Asked again, with the server's words.
+                    st.creds = None;
+                    if let Some(s) = screen.as_deref_mut() {
+                        s.show(Some(why.clone()));
+                    }
+                    st.answered = Some(Err(why));
+                } else {
+                    if let Some(s) = screen.as_deref_mut() {
+                        s.hide();
+                    }
+                    st.answered = Some(Ok(name));
+                }
             }
         }
     }

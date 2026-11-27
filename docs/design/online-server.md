@@ -986,7 +986,23 @@ with the kit; each sheet is in `audit`. Test aid `NVF_COOP_TEST_SHEET=<JSON>`. [
 "Maker Six") was taken, and Maker logging in from a new home had Strength 6 and Luck 5; the
 five menus opened in turn (closed by the test aid).] Not yet: a later save of the character
 checked against its sheet (P6: the server holds the character), a character's name unique
-on the server, several characters an account, the log-in screen (§17.2's client side).
+on the server, several characters an account.
+
+**A1, fourth step built 2026-11-28 (same branch): the log-in screen (§17.2).**
+`nvf_play::account_screen`, shown over the world once a server has welcomed a player whose
+game names no account (no `--account`), and again after a refused log-in or registration
+with the server's words under it: the account's name, the password as stars (and again, to
+make an account), Log in / Make the account, a switch between the two, Leave the server
+(the main menu). The form checks the name's rules, the password's length and the two
+passwords before it sends anything (`AccountSubmit`, to `coop::accounts`); a refusal keeps
+the name and clears the passwords. While it is up no game control reads a key
+(`KeyboardCapture`, `crate::pause`). Test aid `NVF_PLAY_TEST_ACCOUNT`. [observed 2026-11-28:
+a client with no account was shown the form, made Screen1 through it and the five menus,
+and was kept; a second client typed a wrong password, was refused under the form ("wrong
+name or password", the name kept, the password cleared), typed the right one and got the
+character back; the password was in no log.] Not yet: a log-in kept on the player's PC (a
+long-lived token, §17.2's "if the player ticks it"), the mouse on the form while the game
+holds the cursor.
 
 ## 18. Containers and prediction
 
