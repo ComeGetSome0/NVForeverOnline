@@ -1,0 +1,206 @@
+//! An online server checks what its players do before it takes it (private fork,
+//! docs/design/online-server.md §9.3, §21.5, phase P6): a hit that fails is dropped, a
+//! move faster than a player can run is not taken; each refusal is logged (at most once a
+//! second a player and kind, with a count).
+//!
+//! - **Hits** a client's game sent for its player ([`Authority::check_hit`]): the weapon is
+//!   a weapon of the load order and the one the player is seen holding (a thrown weapon
+//!   or a mine may have left the hand), the target is within its reach (melee) or range
+//!   (a gun), the hits come no faster than the weapon fires (its shots a second times its
+//!   projectiles, with a margin), and the damage is not above what the weapon can deal
+//!   (its damage and critical damage with a margin for skills, perks, ammunition and
+//!   sneak criticals).
+//! - **Moves** ([`Authority::check_move`]): in the same space, a player's speed over a
+//!   sample is not above [`MAX_SPEED`]; a single jump of more than [`TELEPORT`] units is a
+//!   door's or a fast travel's and is taken. A move refused leaves the player's actor on
+//!   the server where it last was right (its hits and reach are judged from there).
+//!
+//! Not yet [design, P6's later steps and P8]: a refused move pulled back on the client
+//! and kept from the other players (it still reaches them through the host), the server's
+//! own inventories, PvP and safe zones, lag compensation. Test aid
+//! `NVF_COOP_TEST_FORGE=damage:<times>|speed:<units a second>` makes a client's game forge
+//! its hits or its moves, for the checks. Log: `authority: ...`.
+
+use bevy::prelude::*;
+use fnv_sim::FormId;
+use nvf_coop::net::Place;
+use std::collections::{BTreeMap, VecDeque};
+
+/// The fastest a player may move, game units a second [design: a sprinting player with
+/// speed perks and chems stays under it; the original's run is a few hundred units a
+/// second].
+pub const MAX_SPEED: f32 = 1200.0;
+/// A jump farther than this in one sample is a door's or a fast travel's (units).
+pub const TELEPORT: f32 = 4000.0;
+/// How much a hit may be above the weapon's damage and critical damage, for skills,
+/// perks, ammunition and sneak criticals [design: generous; it stops a forged hit, not a
+/// rounding].
+const DAMAGE_MARGIN: f32 = 6.0;
+const DAMAGE_FLOOR: f32 = 50.0;
+/// A melee hit's reach margin and a gun's range floor (units).
+const REACH_MARGIN: f32 = 300.0;
+const GUN_RANGE: f32 = 12000.0;
+
+/// The forging test aid (module notes).
+pub const FORGE_ENV: &str = "NVF_COOP_TEST_FORGE";
+
+/// The forging test aid's numbers: (damage times, speed).
+pub fn forged() -> (Option<f32>, Option<f32>) {
+    let Ok(v) = std::env::var(FORGE_ENV) else { return (None, None) };
+    let mut out = (None, None);
+    for part in v.split(',') {
+        match part.split_once(':') {
+            Some(("damage", n)) => out.0 = n.trim().parse().ok(),
+            Some(("speed", n)) => out.1 = n.trim().parse().ok(),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A player's last right move: where, when.
+#[derive(Clone, Copy)]
+struct Move {
+    place: Place,
+    feet: [f32; 3],
+    at: f32,
+}
+
+/// The server's checks (module notes).
+#[derive(Default)]
+pub struct Authority {
+    /// Each player's hits in the last second (when), and its last right move.
+    hits: BTreeMap<u8, VecDeque<f32>>,
+    moves: BTreeMap<u8, Move>,
+    /// Refusals by player and kind: how many, and when last logged.
+    refused: BTreeMap<(u8, &'static str), (u32, f32)>,
+}
+
+impl Authority {
+    /// Forget players that left.
+    pub(super) fn keep(&mut self, here: impl Fn(u8) -> bool) {
+        self.hits.retain(|id, _| here(*id));
+        self.moves.retain(|id, _| here(*id));
+        self.refused.retain(|(id, _), _| here(*id));
+    }
+
+    /// Log a refusal (once a second a player and kind, with how many since).
+    fn refuse(&mut self, id: u8, kind: &'static str, why: &str, now: f32) {
+        let e = self.refused.entry((id, kind)).or_insert((0, f32::MIN));
+        e.0 += 1;
+        if now - e.1 >= 1.0 {
+            warn!("authority: player {}'s {kind} refused ({} so far): {why}", id + 1, e.0);
+            e.1 = now;
+        }
+    }
+
+    /// Whether player `id`'s hit `h` (sent by its game; `by` its actor here, `shown` the
+    /// weapon its state shows in hand, 0 for none) may be taken (module notes).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_hit(&mut self, c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, id: u8, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, now: f32) -> bool {
+        match judge_hit(c, world, by, shown, h, self.hits.entry(id).or_default(), now) {
+            Ok(()) => true,
+            Err(why) => {
+                self.refuse(id, "hit", &why, now);
+                false
+            }
+        }
+    }
+
+    /// Whether player `id`'s move to `feet` in `place` at `now` may be taken (module
+    /// notes); a refused one leaves its actor where it last was right.
+    pub(super) fn check_move(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32) -> bool {
+        let last = self.moves.get(&id).copied();
+        let ok = match last {
+            None => true,
+            Some(m) if m.place != place => true,
+            Some(m) => {
+                let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
+                let dt = (now - m.at).max(1e-3);
+                d >= TELEPORT || d <= MAX_SPEED * dt + 50.0
+            }
+        };
+        if ok {
+            self.moves.insert(id, Move { place, feet, at: now });
+        } else if let Some(m) = last {
+            let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
+            self.refuse(id, "move", &format!("{d:.0} units in {:.2} s, faster than {MAX_SPEED}", now - m.at), now);
+        }
+        ok
+    }
+}
+
+/// [`Authority::check_hit`]'s rules; `times` the player's recent hits.
+fn judge_hit(c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, times: &mut VecDeque<f32>, now: f32) -> Result<(), String> {
+    let weapon = h.weapon.or(c.fists_id());
+    let Some(ws) = weapon.and_then(|w| c.forms.weapons.get(&w)) else {
+        return Err(format!("{:?} is no weapon", h.weapon));
+    };
+    let anim = ws.anim_type.as_deref().unwrap_or("");
+    let thrown = anim.contains("Thrown") || anim.contains("Mine");
+    let melee = anim.contains("Melee") || anim.contains("HandToHand") || h.weapon.is_none();
+    // The weapon in hand (a thrown weapon or a mine may have left it).
+    let in_hand = Some(shown).filter(|&s| s != 0).map(FormId).or(c.fists_id());
+    if !thrown && weapon != in_hand {
+        return Err(format!("hit with {weapon:?}, holding {in_hand:?}"));
+    }
+    // Damage.
+    if !h.dealt.is_finite() || h.dealt < 0.0 {
+        return Err(format!("damage {}", h.dealt));
+    }
+    let most = (ws.base_damage.max(0) as f32 + ws.crit_damage as f32) * DAMAGE_MARGIN + DAMAGE_FLOOR;
+    if h.dealt > most {
+        return Err(format!("{:.0} damage, more than {most:.0} for {weapon:?}", h.dealt));
+    }
+    // Reach or range, from where its actor is here.
+    let at = |r: FormId| world.peek(r).and_then(|s| Some((s.cell?, s.pos))).or_else(|| world.placed.get(r).and_then(|p| Some((p.cell?, p.pos))));
+    let space = |c: FormId| world.placed.world_of(c).unwrap_or(c);
+    match (at(by), at(h.target)) {
+        (Some((c1, p1)), Some((c2, p2))) if space(c1) == space(c2) => {
+            let d = (p1[0] - p2[0]).hypot(p1[1] - p2[1]).hypot(p1[2] - p2[2]);
+            let reach = if melee { fnv_combat::damage::melee_reach(&c.rules, ws, 1.0) + REACH_MARGIN } else { (ws.max_range * 2.0).max(GUN_RANGE) };
+            if d > reach {
+                return Err(format!("{} is {d:.0} units away, beyond {reach:.0}", h.target));
+            }
+        }
+        (Some(_), Some(_)) => return Err(format!("{} is in another space", h.target)),
+        _ => return Err(format!("{} is not here", h.target)),
+    }
+    // Rate: shots a second times projectiles, with a margin.
+    while times.front().is_some_and(|t| now - t > 1.0) {
+        times.pop_front();
+    }
+    let shots = if ws.automatic && ws.fire_rate > 0.0 { ws.fire_rate } else if ws.attack_shots_per_sec > 0.0 { ws.attack_shots_per_sec } else { 3.0 };
+    let most = shots * ws.projectile_count.max(1) as f32 * 2.0 + 3.0;
+    if times.len() as f32 >= most {
+        return Err(format!("{} hits in a second, more than {most:.0}", times.len() + 1));
+    }
+    times.push_back(now);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_is_taken_a_rush_refused_a_door_taken() {
+        let mut a = Authority::default();
+        let p = Place::Exterior(1);
+        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0));
+        assert!(a.check_move(0, p, [300.0, 0.0, 0.0], 1.0), "a run");
+        assert!(!a.check_move(0, p, [2300.0, 0.0, 0.0], 2.0), "2000 units in a second");
+        // Refused: judged from the last right place.
+        assert!(a.check_move(0, p, [700.0, 0.0, 0.0], 3.0));
+        assert!(a.check_move(0, p, [90_000.0, 0.0, 0.0], 3.1), "a fast travel's jump");
+        assert!(a.check_move(0, Place::Interior(7), [5.0, 5.0, 0.0], 3.2), "another place");
+    }
+
+    #[test]
+    fn the_forging_aid_reads_its_numbers() {
+        std::env::set_var(FORGE_ENV, "damage:50,speed:3000");
+        assert_eq!(forged(), (Some(50.0), Some(3000.0)));
+        std::env::remove_var(FORGE_ENV);
+        assert_eq!(forged(), (None, None));
+    }
+}

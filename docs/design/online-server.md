@@ -1004,6 +1004,31 @@ character back; the password was in no log.] Not yet: a log-in kept on the playe
 long-lived token, §17.2's "if the player ticks it"), the mouse on the form while the game
 holds the cursor.
 
+## 24. Built: P6
+
+**P6, first step built 2026-11-28 (same branch): hits and moves checked (§9.3).** nvforever
+`coop::authority`. A hit a client's game sent for its player is taken only when its weapon
+is a weapon of the load order and the one the player's state shows in hand (a thrown weapon
+or a mine may have left it), the target is within its melee reach plus 300 units or within
+a gun's range (twice its maximum, at least 12 000 units) of the player's actor on the
+server, the hits come no faster than twice the weapon's shots a second times its
+projectiles (plus 3), and the damage is no more than six times its damage and critical
+damage plus 50 [design: generous, against a forged hit]. A move in the same space faster
+than 1200 units a second is not taken (a jump of more than 4000 units is a door's or a fast
+travel's): the player's actor stays where it last was right, and its hits are judged from
+there. Refusals are logged once a second a player and kind, with a count. Test aid
+`NVF_COOP_TEST_FORGE=damage:<times>|speed:<units a second>`. The join takes any address
+(`localhost`, a PC's name, a domain) and says a failed join on the screen; the server's own
+PC makes accounts without the hourly limit. [observed 2026-11-28: three clients shot Chet
+with a 10mm pistol: an honest one's hits (15.9) were taken; one forging ×500 was refused
+("7938 damage, more than 314"); one forging 3000 units a second was refused its moves
+("3139 units in 0.02 s, faster than 1200"), and its hits from where the server held it
+("75789 units away"); `localhost:28018` joined; `nosuchhost-xyz` was said on the screen.]
+Not yet: a refused move pulled back on the client and kept from the others (P8), the
+server's own inventories, PvP with both sides' perks and safe zones (§9.5), lag
+compensation (§18.2), the parts of a character marked (§21.2).
+
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

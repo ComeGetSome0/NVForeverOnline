@@ -14,7 +14,7 @@
 //!   [design: §17.2's "a few registrations per address per hour, and a pause after failed
 //!   log-ins"]: [`REGISTER_PER_HOUR`] registrations per address an hour; after
 //!   [`FAILS_BEFORE_PAUSE`] failed log-ins of an account or from an address, [`PAUSE`] of
-//!   refusals. Each registration, log-in and refusal is in the audit, never the password.
+//!   refusals; the server's own PC (a loopback address) makes accounts unlimited. Each registration, log-in and refusal is in the audit, never the password.
 //!
 //! Not yet [design, A1's later steps]: a log-in screen, a kept log-in token, invite codes
 //! and closed registration (`server.toml`), refused words in names, several characters an
@@ -175,7 +175,8 @@ pub fn accounts(
                         continue;
                     }
                     if register {
-                        let made = from.map(|a| st.registered.entry(a).or_default());
+                        // The server's own PC (loopback) is not limited: its owner tests there.
+                        let made = from.filter(|a| !a.is_loopback()).map(|a| st.registered.entry(a).or_default());
                         if let Some(times) = made {
                             times.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
                             if times.len() >= REGISTER_PER_HOUR {

@@ -181,6 +181,7 @@ use std::time::Duration;
 
 mod campfires;
 mod characters;
+mod authority;
 pub mod accounts;
 mod creation;
 mod keys;
@@ -436,6 +437,7 @@ impl Plugin for CoopPlugin {
             key_refused: Default::default(),
             accounts: Default::default(),
             creation: Default::default(),
+            authority: Default::default(),
             life: Default::default(),
             snapshot: Default::default(),
             talk_serial: 0,
@@ -537,13 +539,14 @@ fn host_session(port: u16, local: bool) -> Option<Link> {
 
 /// A guest's session with the host a code or an address names.
 fn guest_session(at: &str, name: &str) -> Result<Link, String> {
+    // A lobby code, else an address: an IP, `localhost`, a PC's name or a domain, with or
+    // without its port.
     let (candidates, key) = match Lobby::decode(at) {
         Some(l) => (l.candidates(reach::local_ip()), l.key()),
-        None if at.contains('.') || at.contains(':') => (resolve(at).into_iter().collect(), 0),
-        None => (Vec::new(), 0),
+        None => (resolve(at.trim()).into_iter().collect(), 0),
     };
     if candidates.is_empty() {
-        return Err("That is not a lobby code: check it with the host.".into());
+        return Err(format!("Cannot find {:?}: it is neither a lobby code nor an address this PC can reach.", at.trim()));
     }
     // The token is kept in the home too, so a game started again by hand (after a crash)
     // is the same player to the host, not a second one beside its frozen self.
@@ -713,6 +716,8 @@ pub(crate) struct Coop {
     accounts: accounts::Accounts,
     /// An online server's new characters ([`creation`]).
     creation: creation::Creation,
+    /// An online server's checks of its players' hits and moves ([`authority`]).
+    authority: authority::Authority,
     /// An online server's deaths and respawns ([`life`]).
     life: life::Lives,
     /// An online server's world snapshots ([`snapshot`]).
@@ -1091,6 +1096,7 @@ fn lobby(
     mut titled: Local<Option<String>>,
     (tables, script, _progress): LobbyReads,
     handoff: Option<Res<crate::handoff::Handoff>>,
+    mut told_failure: Local<Option<String>>,
 ) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
@@ -1220,6 +1226,21 @@ fn lobby(
             };
             coop.joining = Joining::Failed(why.into());
         }
+    }
+    // A join that failed is said on the screen too, not only on the lobby screen (a join
+    // from the command line has none), once each reason.
+    match &coop.joining {
+        // Told once the HUD's corner is there to say it (a join from the command line fails
+        // before the world is up).
+        Joining::Failed(why) if told_failure.as_deref() != Some(why.as_str()) => {
+            if let Some(c) = corner.as_deref_mut() {
+                warn!("co-op: could not join: {why}");
+                c.push(format!("Could not join: {why}").into());
+                *told_failure = Some(why.clone());
+            }
+        }
+        Joining::Failed(_) => {}
+        _ => *told_failure = None,
     }
     let hosting = match (&coop.code, coop.is_host(), coop.reaching.is_some()) {
         (Some(code), true, _) => Hosting::Open { code: code.clone(), note: coop.note.clone() },
@@ -1843,6 +1864,11 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
         s = PlayerState::at(s.place, s.feet, s.yaw);
         s.more = nvf_coop::net::more_flag::GHOST | nvf_coop::net::more_flag::NO_TRAVEL;
     }
+    // Test aid: a forged speed, for the server's checks (`authority`).
+    if let (false, (_, Some(v))) = (server(), authority::forged()) {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        s.feet[0] += v * START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
+    }
     link.set_state(s);
     // The link sends it again only when it changes (and every LOOK_EVERY).
     let rt = doing.script.as_deref().and_then(|s| s.rt.as_ref());
@@ -2008,7 +2034,7 @@ fn take_events(
     mut remote_hits: MessageWriter<RemoteHit>,
     (mut sim, mut script, _quest_lines): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::quest_messages::QuestMessages>>),
     (mut opened, real, mut tables, mut anims_out, mut anims_in): (MessageReader<LockOpened>, Res<Time<Real>>, Option<ResMut<Tables>>, MessageReader<crate::consume_anims::SendAnim>, MessageWriter<crate::consume_anims::PeerAnim>),
-    (solo, mut knock, creator): (Option<Res<nvf_play::save::SoloBase>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>),
+    (solo, mut knock, creator, combat): (Option<Res<nvf_play::save::SoloBase>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
 ) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
@@ -2225,6 +2251,16 @@ fn take_events(
                     }
                     // Friendly Fire off (item 122): a guest's hit on the host or on another
                     // player hurts nobody.
+                    // An online server checks the hit first (`authority`): its weapon, damage,
+                    // reach and rate.
+                    if server() {
+                        let shown = coop.peers.get(&id).and_then(|p| p.samples.back()).map_or(0, |&(_, s)| s.weapon);
+                        if let (Some(c), Some(sim)) = (combat.as_deref(), sim.as_deref()) {
+                            if !coop.authority.check_hit(c, &sim.world, id, by, shown, &h, now) {
+                                continue;
+                            }
+                        }
+                    }
                     let on_player = h.target == FormId::PLAYER_REF || coop.peers.values().any(|p| p.actor == Some(h.target));
                     if on_player && !coop.friendly_fire {
                         info!("co-op: player {}'s hit on player {} dropped: friendly fire is off", id + 1, h.target);
@@ -2680,6 +2716,8 @@ fn stand_ins(
     let here = place_of(&loc);
     let now = time.elapsed_secs();
     let cell = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
+    let present: Vec<u8> = coop.peers.keys().copied().collect();
+    coop.authority.keep(|id| present.contains(&id));
     for (&id, p) in coop.peers.iter_mut() {
         let (Some((place, feet, yaw, _)), Some(&(_, newest))) = (p.pose(now - DELAY), p.samples.back()) else { continue };
         let r = match p.actor {
@@ -2713,7 +2751,10 @@ fn stand_ins(
             // Outdoors: the grid cell under its feet (far away in the host's worldspace too).
             Place::Exterior(w) => sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&fnv_world::cell_of(feet[0], feet[1]))).copied().or(if place == here { cell } else { None }),
         };
-        if let Ok(s) = sim.world.get(r) {
+        // An online server takes no move faster than a player runs (`authority`): its actor
+        // stays where it last was right.
+        let taken = !server() || coop.authority.check_move(id, place, feet, now);
+        if let Ok(s) = sim.world.get(r).map_err(|_| ()).and_then(|s| if taken { Ok(s) } else { Err(()) }) {
             s.pos = feet;
             s.rot = [0.0, 0.0, yaw];
             s.cell = own_cell.or(cell);
@@ -3309,7 +3350,12 @@ fn follow_npcs(
         g.coop_host_name = host_name;
     }
     if let (Some(out), Some(link)) = (stats.relay.as_mut(), coop.link.as_ref()) {
-        for h in out.drain(..) {
+        let (forge, _) = authority::forged();
+        for mut h in out.drain(..) {
+            // Test aid: a forged hit, for the server's checks (`authority`).
+            if let Some(m) = forge {
+                h.dealt *= m;
+            }
             info!("co-op: the host gets this game's hit on {} for {:.1}", h.target, h.dealt);
             link.send_hit(encode_hit(&h));
         }
