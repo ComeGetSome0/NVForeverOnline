@@ -42,6 +42,10 @@ pub const SETTLE: f32 = 1.5;
 /// rounding].
 const DAMAGE_MARGIN: f32 = 6.0;
 const DAMAGE_FLOOR: f32 = 50.0;
+/// The most a body part multiplies a hit by, and the most DT or DR the attacker's side
+/// may take off a target [design: generous; the load order's are a few and tens].
+const PART_MULT_MAX: f32 = 10.0;
+const ARMOUR_TAKEN_MAX: f32 = 200.0;
 /// A melee hit's reach margin and a gun's range floor (units).
 const REACH_MARGIN: f32 = 300.0;
 const GUN_RANGE: f32 = 12000.0;
@@ -160,6 +164,16 @@ fn judge_hit(c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, by: FormI
     let most = (ws.base_damage.max(0) as f32 + ws.crit_damage as f32) * DAMAGE_MARGIN + DAMAGE_FLOOR;
     if h.dealt > most {
         return Err(format!("{:.0} damage, more than {most:.0} for {weapon:?}", h.dealt));
+    }
+    // Its armour step: no more before armour than the damage could be, a body part's
+    // multiplier and the armour the attacker's side takes away within reason.
+    if let Some(a) = &h.armour {
+        if a.raw * a.part_mult.max(1.0) > most || a.floor_base > most || !(0.0..=PART_MULT_MAX).contains(&a.part_mult) {
+            return Err(format!("{:.0} before armour (×{:.1}), more than {most:.0} for {weapon:?}", a.raw, a.part_mult));
+        }
+        if !(0.0..=ARMOUR_TAKEN_MAX).contains(&a.dt_ignored) || a.dt_mod.add < -ARMOUR_TAKEN_MAX || a.dr_mod.add < -ARMOUR_TAKEN_MAX || a.dt_mod.mul < 0.0 || a.dr_mod.mul < 0.0 {
+            return Err(format!("armour taken away: {} DT ignored, DT {:?}, DR {:?}", a.dt_ignored, a.dt_mod, a.dr_mod));
+        }
     }
     // Reach or range, from where its actor is here.
     let at = |r: FormId| world.peek(r).and_then(|s| Some((s.cell?, s.pos))).or_else(|| world.placed.get(r).and_then(|p| Some((p.cell?, p.pos))));

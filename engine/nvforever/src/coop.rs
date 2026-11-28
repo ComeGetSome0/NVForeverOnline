@@ -4461,6 +4461,16 @@ fn encode_hit(h: &RelayedHit) -> Vec<u8> {
         }
         None => b.push(0),
     }
+    match h.armour {
+        Some(a) => {
+            b.push(1);
+            for v in [a.raw, a.floor_base, a.part_mult, a.dt_mod.mul, a.dt_mod.add, a.dr_mod.mul, a.dr_mod.add, a.dt_ignored] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.push(a.ignores_armour as u8 | (a.resisted as u8) << 1 | (a.miss as u8) << 2);
+        }
+        None => b.push(0),
+    }
     b
 }
 
@@ -4495,7 +4505,33 @@ fn decode_hit(b: &[u8]) -> Option<RelayedHit> {
         }
         _ => return None,
     };
-    (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb })
+    let armour = match rd.u8()? {
+        0 => None,
+        1 => {
+            let mut v = [0.0f32; 8];
+            for x in &mut v {
+                *x = f32::from_bits(rd.u32()?);
+            }
+            if !v.iter().all(|x| x.is_finite()) {
+                return None;
+            }
+            let flags = rd.u8()?;
+            use fnv_combat::damage::{Affine, ArmourIn};
+            Some(ArmourIn {
+                raw: v[0],
+                floor_base: v[1],
+                part_mult: v[2],
+                dt_mod: Affine { mul: v[3], add: v[4] },
+                dr_mod: Affine { mul: v[5], add: v[6] },
+                dt_ignored: v[7],
+                ignores_armour: flags & 1 != 0,
+                resisted: flags & 2 != 0,
+                miss: flags & 4 != 0,
+            })
+        }
+        _ => return None,
+    };
+    (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb, armour })
 }
 
 /// Make a drawn puppet do what its player's newest state says (module notes). A new
@@ -5013,9 +5049,21 @@ mod tests {
     #[test]
     fn a_hit_round_trips_and_fits_a_packet() {
         let limb = fnv_game::combat::LimbHit { condition: 27, health_percent: 15.5, damage: 33.25, points: true };
+        use fnv_combat::damage::{Affine, ArmourIn};
+        let armour = ArmourIn {
+            raw: 40.5,
+            floor_base: 23.0,
+            part_mult: 2.0,
+            dt_mod: Affine { mul: 1.0, add: -15.0 },
+            dr_mod: Affine { mul: 2.0, add: 0.0 },
+            dt_ignored: 10.0,
+            ignores_armour: false,
+            resisted: true,
+            miss: false,
+        };
         for h in [
-            RelayedHit { target: FormId(0x0010_4C3A), dealt: 12.5, weapon: Some(FormId(0x0E3778)), location: 2, critical: true, limb: Some(limb) },
-            RelayedHit { target: FormId(7), dealt: 0.0, weapon: None, location: -1, critical: false, limb: None },
+            RelayedHit { target: FormId(0x0010_4C3A), dealt: 12.5, weapon: Some(FormId(0x0E3778)), location: 2, critical: true, limb: Some(limb), armour: Some(armour) },
+            RelayedHit { target: FormId(7), dealt: 0.0, weapon: None, location: -1, critical: false, limb: None, armour: None },
         ] {
             let b = encode_hit(&h);
             assert!(b.len() <= net::HIT_MAX);

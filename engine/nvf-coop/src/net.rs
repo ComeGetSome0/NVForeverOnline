@@ -113,8 +113,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// (`crate::secure`, online-server.md §17.1); a game of 148 hears nothing of a 149 one.
 /// 150 (A1, accounts): reliable item kind 8, `crate::repl::Account`. 151: its new
 /// character's sheet and the server's answer (§17.3). 152 (P6, safe zones): reliable item
-/// kind 9, a notice for a player's screen (`crate::repl::pack_notice`).
-pub const VERSION: u8 = 152;
+/// kind 9, a notice for a player's screen (`crate::repl::pack_notice`). 153 (P6, PvP
+/// armour): a hit carries the attacker's side of its armour step, for the target's game.
+pub const VERSION: u8 = 153;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -257,7 +258,7 @@ pub const LEVEL_EVERY: Duration = Duration::from_secs(2);
 /// guest joins.
 pub const NAMES_EVERY: Duration = Duration::from_secs(2);
 /// The most a hit takes (the game's own encoding, [`Session::send_hit`]).
-pub const HIT_MAX: usize = 64;
+pub const HIT_MAX: usize = 96;
 /// Each hit is sent this many times (the host takes it once, by its id).
 const HIT_COPIES: usize = 3;
 /// A goodbye is sent this many times ([`Session::bye`]) [design: as [`HIT_COPIES`]].

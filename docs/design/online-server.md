@@ -1045,10 +1045,33 @@ Goodsprings" on joining, and the shooter's two pistol hits on the other were dro
 ("dropped in the safe zone Goodsprings", 2 so far) where without the zone they landed;
 with 6000 units, a client moved 20 000 units away was told it left and, moved back, that it
 entered again; a line naming no reference was left out.] Not yet: a trigger box's own
-volume (a sphere stands for it), zones placed in the editor (T1). Still to do in P6: a
-refused move pulled back on the client and kept from the others (P8), the server's own
-inventories, PvP with the target's armour and both sides' perks, lag compensation (§18.2),
-the parts of a character marked (§21.2).
+volume (a sphere stands for it), zones placed in the editor (T1).
+
+**P6, third step built 2026-11-28 (same branch): PvP with both sides' armour and perks
+(§9.5).** A player's game works its hit out against the other player's puppet, which wears
+nothing there, and the target's game took its DT and DR off the finished damage: the
+attacker's ammunition (an armour-piercing round's DT Mod, a DR Mod), the DT its perks
+ignore, a weapon that ignores armour, the target's own DT perks and energy or fire
+resistance were lost, and DT came off after the body part's multiplier (a head shot's ×2)
+instead of before it. Now the hit carries the attacker's side of the armour step
+(`fnv_combat::damage::ArmourIn`: the damage before armour, what the floor is a share of, the
+body part's multiplier, the ammunition's DT Mod and DR Mod folded to `× mul + add`, the DT
+ignored, and the weapon's flags; protocol 153, a hit up to 96 bytes), the server passes it
+on, and the target's game runs the same armour step as any hit (`through_armour`, shared
+with `damage::hit`) with its own worn armour, DT and DR, resistances, Companion Nerve and
+"Modify Damage Threshold (defender)" perks. A unit test checks that a hit worked out
+against an unarmoured stand-in and put through a target's armour deals what the whole hit
+against that target deals (ammunition, head shots, Companion Nerve, a child, a weapon
+ignoring armour, an energy weapon). The server refuses a hit whose damage before armour is
+above what the weapon can deal, a body part multiplier above 10, or more than 200 points of
+DT or DR taken away. A far fight's hits (no armour step) take the old way. [observed
+2026-11-28: a 10mm pistol head shot from one client on another wearing Metal Armor: "15.8
+before armour (×2), DT 15.0, 6.3 dealt" (the floor: a fifth of 15.8, ×2), where before
+the armour came off 31.6 (16.6 dealt).] Not yet: a puppet's block (a target blocking the
+blow from the front, which the attacker's game decides) is not in the armour step. Still to
+do in P6: a refused move pulled back on the client and kept from the others (P8), the
+server's own inventories, lag compensation (§18.2), the parts of a character marked
+(§21.2).
 
 
 ## 18. Containers and prediction

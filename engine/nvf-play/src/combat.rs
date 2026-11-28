@@ -919,6 +919,10 @@ pub struct RelayedHit {
     pub location: i32,
     pub critical: bool,
     pub limb: Option<fnv_game::combat::LimbHit>,
+    /// The hit before the target's armour, with what the attacker's side does to it: the
+    /// target's own game applies its armour and perks (`damage::through_armour`, an online
+    /// server's players). `None`: `dealt` takes the old way (DT and DR off it).
+    pub armour: Option<damage::ArmourIn>,
 }
 
 /// [`RelayedHit::location`] of a shot on a placed object that is not an actor (a hit
@@ -942,6 +946,9 @@ pub struct CombatStats {
     /// A co-op host's: hits on the other players' actors (`fnv_game::Game::coop_actors`),
     /// each with who dealt it, for their own games to take; they do nothing here.
     pub coop_hits: Vec<(Option<FormId>, RelayedHit)>,
+    /// The armour step's attacker side of the hit about to be applied
+    /// ([`RelayedHit::armour`]), taken by the next hit applied (`hit_actor`).
+    pub relay_armour: Option<damage::ArmourIn>,
     /// The player's shots that rolled for their ammo's spent item (a case, hull or
     /// drained cell), and the items given, by item.
     pub spent_rolls: u32,
@@ -4670,10 +4677,25 @@ fn remote_hits(
         }
         let info = HitInfo { attacker: Some(by), weapon: hit.weapon, location: hit.location, critical: hit.critical, limb: hit.limb, ..HitInfo::default() };
         let mut dealt = hit.dealt;
-        // A hit on this player in the host's world, dealt against an actor that wears
-        // nothing there: this player's armour takes its part here, as an explosion's
-        // damage meets it (`fly`).
-        if let (FormId::PLAYER_REF, Some(c)) = (hit.target, combat.as_deref()) {
+        // A hit on this player with the attacker's side of its armour step (another
+        // player's on an online server): this player's armour, resistances and perks
+        // take their part here, as the whole hit would have (`damage::through_armour`).
+        if let (FormId::PLAYER_REF, Some(c), Some(a)) = (hit.target, combat.as_deref(), hit.armour.as_ref()) {
+            let (dt, dr) = target_armor(c, script.as_deref_mut(), &mut sim, FormId::PLAYER_REF);
+            let w = hit.weapon.and_then(|w| c.forms.weapons.get(&w));
+            let resist = w.map_or(0.0, |w| target_resist(script.as_deref_mut(), &mut sim, FormId::PLAYER_REF, w));
+            let nerve = companion_nerve(script.as_deref_mut(), &mut sim, FormId::PLAYER_REF);
+            let (_, tp) = match hit.weapon {
+                Some(w) => hit_perks(script.as_deref_mut(), &mut sim, by, w, Some(FormId::PLAYER_REF)),
+                None => Default::default(),
+            };
+            let (dt_v, dr_v, d) = damage::through_armour(&c.rules, &c.tuning, a, &Target { dt, dr, resist, nerve, ..Target::default() }, &tp);
+            info!("combat: another player's hit on this player: {:.1} before armour (body part ×{:.1}), DT {dt_v:.1}, DR {dr_v:.0} %, {d:.1} dealt", a.raw, a.part_mult);
+            dealt = d;
+        } else if let (FormId::PLAYER_REF, Some(c)) = (hit.target, combat.as_deref()) {
+            // Without it (a far fight's), dealt against an actor that wears nothing
+            // there: this player's armour takes its part here, as an explosion's damage
+            // meets it (`fly`).
             let (dt, dr) = target_armor(c, script.as_deref_mut(), &mut sim, FormId::PLAYER_REF);
             // The other players' Companion Nerve raises them as a companion's
             // (`fnv_game::coop_perks`, damage.rs: DT and DR × (1 + nerve)).
@@ -4681,6 +4703,9 @@ fn remote_hits(
             let (dt, dr) = (dt * (1.0 + nerve), dr * (1.0 + nerve));
             dealt = (dealt - dt).max(dealt * c.tuning.dt_floor) * (1.0 - dr.clamp(0.0, c.rules.max_armor_rating) / 100.0);
         }
+        // Passed on (an online server's hit on another player's actor): its armour step
+        // goes with it.
+        stats.relay_armour = hit.armour;
         apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &[], false, None);
     }
 }
@@ -4761,10 +4786,11 @@ fn hit_actor(
     blast: &[LimbHit],
 ) -> Option<(HitResult, Option<ActorHit>)> {
     let mine = info.attacker == Some(FormId::PLAYER_REF);
+    let armour = stats.relay_armour.take();
     if target != FormId::PLAYER_REF {
         if let Some(out) = stats.relay.as_mut() {
             if mine {
-                out.push(RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb });
+                out.push(RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour });
             }
             return None;
         }
@@ -4785,7 +4811,7 @@ fn hit_actor(
     }
     // Another player's: their game takes it, with their own armour (`remote_hits`).
     if rt.game.is_coop_actor(target) {
-        stats.coop_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb }));
+        stats.coop_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour }));
         return Some((HitResult { dealt: dealt as f64, immune: true, ..HitResult::default() }, None));
     }
     // The hit's effects go on before its damage (`hit_effects`).
@@ -5283,6 +5309,7 @@ fn melee(
             items.extend(vats_special.and_then(|s| s.effect));
             note_hit_point(script.as_deref_mut(), target, hit.point);
             note_armour(script.as_deref_mut(), target, &d);
+            stats.relay_armour = Some(d.armour_in);
             let r = apply_hit(script.as_deref_mut(), &mut sim, target, d.dealt, info, &mut stats, &mut feedback, hud.as_deref_mut(), &mut messages, &items, guard_broken, crit_effect(c, Some(id)));
             armour_lines(script.as_deref_mut(), Some(FormId::PLAYER_REF), target, &d, c.tuning.dt_floor);
             spread_hit_areas(script.as_deref_mut(), &mut sim, &mut stats, target, &items, info.attacker);
@@ -5710,6 +5737,7 @@ fn actor_attacks(
         let items = hit_items(c, script.as_deref_mut(), &mut sim, &mut stats, b.attacker, b.weapon, b.anim);
         note_hit_point(script.as_deref_mut(), b.target, b.point);
         note_armour(script.as_deref_mut(), b.target, &d);
+        stats.relay_armour = Some(d.armour_in);
         let r = apply_hit(script.as_deref_mut(), &mut sim, b.target, d.dealt, info, &mut stats, &mut feedback, hud.as_deref_mut(), &mut messages, &items, guard_broken, crit_effect(c, b.weapon));
         armour_lines(script.as_deref_mut(), Some(b.attacker), b.target, &d, c.tuning.dt_floor);
         // A killing blow (or one on a corpse) may dismember the part it lands on, by the
@@ -6646,7 +6674,7 @@ fn fly(
                     if let Some(out) = stats.relay.as_mut() {
                         let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, None);
                         let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);
-                        out.push(RelayedHit { target: r, dealt: d.dealt, weapon: Some(id), location: OBJECT_LOCATION, critical: false, limb: None });
+                        out.push(RelayedHit { target: r, dealt: d.dealt, weapon: Some(id), location: OBJECT_LOCATION, critical: false, limb: None, armour: None });
                         let impulse = vec::scale(p.dir, p.force * OBJECT_PUSH * phys.world.params.units_per_metre);
                         phys.world.push_ref(obj as u32, p.point, impulse, OBJECT_PUSH_MAX_SPEED);
                         continue;
@@ -6741,6 +6769,7 @@ fn fly(
         let items = hit_items(c, script.as_deref_mut(), &mut sim, &mut stats, shooter, Some(id), None);
         note_hit_point(script.as_deref_mut(), target, p.point);
         note_armour(script.as_deref_mut(), target, &d);
+        stats.relay_armour = Some(d.armour_in);
         let r = apply_hit(script.as_deref_mut(), &mut sim, target, d.dealt, info, &mut stats, &mut feedback, hud.as_deref_mut(), &mut messages, &items, false, crit_effect(c, Some(id)));
         armour_lines(script.as_deref_mut(), Some(shooter), target, &d, c.tuning.dt_floor);
         spread_hit_areas(script.as_deref_mut(), &mut sim, &mut stats, target, &items, info.attacker);

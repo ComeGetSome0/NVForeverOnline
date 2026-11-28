@@ -1880,3 +1880,48 @@ fn ammo_use_zero_spends_no_round_and_never_reloads() {
         assert_eq!(c.magazine, magazine);
     }
 }
+
+/// A hit worked out against an unarmoured stand-in, then put through the real target's
+/// armour in the target's own game (`through_armour`, an online server's players), deals
+/// what the hit worked out against that target at once deals.
+#[test]
+fn armour_applied_in_the_targets_game_matches_the_whole_hit() {
+    let w = gun(30);
+    let ap = effect("DT Mod", "Subtract", 15.0);
+    let hp = effect("DR Mod", "Multiply", 2.0);
+    let dmg = effect("Damage Mod", "Multiply", 1.75);
+    let both = effect("DT Mod", "Multiply", 3.0);
+    let targets = [
+        Target { dt: 12.0, ..Target::default() },
+        Target { dt: 25.0, dr: 20.0, ..Target::default() },
+        Target { dt: 4.0, dr: 10.0, nerve: 0.4, ..Target::default() },
+        Target { dt: 40.0, ..Target::default() },
+        Target { dt: 10.0, child: true, ..Target::default() },
+    ];
+    let effect_sets: [&[&AmmoEffect]; 4] = [&[], &[&ap], &[&hp, &dmg], &[&ap, &both]];
+    let head = HitPart { damage_mult: 2.0, head: true };
+    for t in &targets {
+        for effects in effect_sets {
+            for part in [HitPart::default(), head.clone()] {
+                for roll in [0.99, 0.0] {
+                    let whole = hit(&w, 1, &skilled(), t, effects, part.clone(), roll);
+                    let stand_in = hit(&w, 1, &skilled(), &Target::default(), effects, part.clone(), roll);
+                    let (dt, dr, dealt) = damage::through_armour(&Rules::defaults(), &CombatTuning::default(), &stand_in.armour_in, t, &NoPerks);
+                    assert!(close(dealt, whole.dealt) && close(dt, whole.dt) && close(dr, whole.dr), "{t:?} {effects:?} {part:?}: {dealt} {dt} {dr} vs {whole:?}");
+                }
+            }
+        }
+    }
+    // A weapon that ignores armour, and one whose damage type has its own resistance.
+    let mut pierce = gun(30);
+    pierce.flags.push("Ignores Normal Weapon Resistance".into());
+    let mut laser = gun(30);
+    laser.resist = Some("Energy Resistance".into());
+    let t = Target { dt: 20.0, dr: 15.0, resist: 30.0, ..Target::default() };
+    for w in [pierce, laser] {
+        let whole = hit(&w, 1, &skilled(), &t, &[], HitPart::default(), 0.99);
+        let stand_in = hit(&w, 1, &skilled(), &Target::default(), &[], HitPart::default(), 0.99);
+        let (_, _, dealt) = damage::through_armour(&Rules::defaults(), &CombatTuning::default(), &stand_in.armour_in, &t, &NoPerks);
+        assert!(close(dealt, whole.dealt), "{dealt} vs {whole:?}");
+    }
+}

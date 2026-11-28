@@ -281,6 +281,98 @@ pub struct Damage {
     /// A hit worth nothing before perks counts as a miss: no critical, no hit effects
     /// [documented: Weapon Damage Formula notes].
     pub miss: bool,
+    /// The attacker's side of the armour step, for a target whose own game takes its
+    /// armour ([`through_armour`]). Not part of any report.
+    #[serde(skip)]
+    pub armour_in: ArmourIn,
+}
+
+/// What an ammunition's effects of one kind ("DT Mod", "DR Mod") do to a value, folded
+/// into `value × mul + add` ([`apply_effects`] in one step).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Affine {
+    pub mul: f32,
+    pub add: f32,
+}
+
+impl Default for Affine {
+    fn default() -> Self {
+        Affine { mul: 1.0, add: 0.0 }
+    }
+}
+
+impl Affine {
+    pub fn of(effects: &[&AmmoEffect], kind: &str) -> Affine {
+        effects.iter().filter(|e| e.kind.as_deref() == Some(kind)).fold(Affine::default(), |f, e| match e.operation.as_deref() {
+            Some("Add") => Affine { add: f.add + e.value, ..f },
+            Some("Multiply") => Affine { mul: f.mul * e.value, add: f.add * e.value },
+            Some("Subtract") => Affine { add: f.add - e.value, ..f },
+            _ => f,
+        })
+    }
+
+    pub fn apply(self, v: f32) -> f32 {
+        v * self.mul + self.add
+    }
+}
+
+/// The attacker's side of a hit's armour step ([`hit`]): the damage before armour and
+/// what the attacker's weapon, ammunition and perks do to the target's armour. With it,
+/// the target's own game applies its armour and perks ([`through_armour`]): an online
+/// server's player hit by another, whose DT, DR and perks only its own game knows
+/// [design: docs/design/online-server.md §9.5].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ArmourIn {
+    /// [`Damage::raw`].
+    pub raw: f32,
+    /// What the floor is a share of: the damage before the ammunition's Damage Mod.
+    pub floor_base: f32,
+    /// [`Damage::part_mult`].
+    pub part_mult: f32,
+    /// The ammunition's DT Mod and DR Mod.
+    pub dt_mod: Affine,
+    pub dr_mod: Affine,
+    /// The DT the attacker's perks ignore ("Modify Damage Threshold (attacker)").
+    pub dt_ignored: f32,
+    /// The weapon's "Ignores Normal Weapon Resistance".
+    pub ignores_armour: bool,
+    /// The weapon's damage type names a resistance other than DR ([`resistance_of`]).
+    pub resisted: bool,
+    /// [`Damage::miss`].
+    pub miss: bool,
+}
+
+/// The armour step of [`hit`]: (DT, DR, health damage dealt).
+fn armour_step(r: &Rules, t: &CombatTuning, a: &ArmourIn, target: &Target, target_perks: &dyn PerkHooks, dt_mod: &dyn Fn(f32) -> f32, dr_mod: &dyn Fn(f32) -> f32) -> (f32, f32, f32) {
+    // Companion Nerve: "+5% to their … armor" per point of the player's Charisma
+    // [documented: Fallout Wiki, Charisma (Fallout: New Vegas)]; read as the target's DT
+    // and DR before ammo effects and perks [hypothesis].
+    let armour = 1.0 + target.nerve.max(0.0);
+    let dt = if a.ignores_armour {
+        0.0
+    } else {
+        // The target's own DT with its perks, less what the attacker's perks ignore
+        // [hypothesis: in this order].
+        (target_perks.dt_defender(dt_mod(target.dt * armour)) - a.dt_ignored).max(0.0)
+    };
+    // DR cuts every weapon's hit, a laser's and a plasma rifle's too [observed, §4].
+    let dr = if a.ignores_armour { 0.0 } else { dr_mod(target.dr * armour).clamp(0.0, r.max_armor_rating) };
+    // A damage type other than DR: the target's value of that resistance cuts the hit as
+    // well, under the same cap (docs/spec-notes/weapon-data-fields.md §3) [hypothesis].
+    let resist = if a.ignores_armour || !a.resisted { 0.0 } else { target.resist.clamp(0.0, r.max_armor_rating) };
+    // DT subtracts, DR scales what is left; the hit never deals less than the floor's
+    // share of its damage before the ammunition's Damage Mod, and DR does not cut the
+    // floor; the body part's multiplier comes last, on what armour let through
+    // [observed 2026-11-21, docs/spec-notes/damage-armour.md §1-2].
+    let through = (a.raw - dt) * (1.0 - dr / 100.0) * (1.0 - resist / 100.0);
+    let dealt = if target.child || a.miss { 0.0 } else { through.max(a.floor_base * t.dt_floor) * a.part_mult };
+    (dt, dr, dealt)
+}
+
+/// [`hit`]'s armour step in the target's own game, from the attacker's side of it
+/// ([`ArmourIn`]): (DT, DR, health damage dealt).
+pub fn through_armour(r: &Rules, t: &CombatTuning, a: &ArmourIn, target: &Target, target_perks: &dyn PerkHooks) -> (f32, f32, f32) {
+    armour_step(r, t, a, target, target_perks, &|v| a.dt_mod.apply(v), &|v| a.dr_mod.apply(v))
 }
 
 impl Damage {
@@ -387,30 +479,19 @@ pub fn hit(
     let before_ammo = plain * sneak_mult + crit_bonus;
     let raw = apply_effects(before_ammo, h.ammo_effects, "Damage Mod").max(0.0);
 
-    let ignores_armour = w.flags.iter().any(|f| f == "Ignores Normal Weapon Resistance");
-    // Companion Nerve: "+5% to their … armor" per point of the player's Charisma
-    // [documented: Fallout Wiki, Charisma (Fallout: New Vegas)]; read as the target's DT
-    // and DR before ammo effects and perks [hypothesis].
-    let armour = 1.0 + target.nerve.max(0.0);
-    let dt = if ignores_armour {
-        0.0
-    } else {
-        // The target's own DT with its perks, less what the attacker's perks ignore
-        // [hypothesis: in this order].
-        (target_perks.dt_defender(apply_effects(target.dt * armour, h.ammo_effects, "DT Mod")) - attacker_perks.dt_attacker(0.0)).max(0.0)
+    let armour_in = ArmourIn {
+        raw,
+        floor_base: before_ammo,
+        part_mult,
+        dt_mod: Affine::of(h.ammo_effects, "DT Mod"),
+        dr_mod: Affine::of(h.ammo_effects, "DR Mod"),
+        dt_ignored: attacker_perks.dt_attacker(0.0),
+        ignores_armour: w.flags.iter().any(|f| f == "Ignores Normal Weapon Resistance"),
+        resisted: resistance_of(w).is_some(),
+        miss,
     };
-    // DR cuts every weapon's hit, a laser's and a plasma rifle's too [observed, §4].
-    let dr = if ignores_armour { 0.0 } else { apply_effects(target.dr * armour, h.ammo_effects, "DR Mod").clamp(0.0, r.max_armor_rating) };
-    // A damage type other than DR: the target's value of that resistance cuts the hit as
-    // well, under the same cap (docs/spec-notes/weapon-data-fields.md §3) [hypothesis].
-    let resist = if ignores_armour || resistance_of(w).is_none() { 0.0 } else { target.resist.clamp(0.0, r.max_armor_rating) };
-    // DT subtracts, DR scales what is left; the hit never deals less than the floor's
-    // share of its damage before the ammunition's Damage Mod, and DR does not cut the
-    // floor; the body part's multiplier comes last, on what armour let through
-    // [observed 2026-11-21, docs/spec-notes/damage-armour.md §1-2].
-    let through = (raw - dt) * (1.0 - dr / 100.0) * (1.0 - resist / 100.0);
-    let dealt = if target.child || miss { 0.0 } else { through.max(before_ammo * t.dt_floor) * part_mult };
-    Damage { kind, base, modified, sneak_mult, part_mult, crit_chance, critical, crit_bonus, raw, dt, dr, dealt, miss }
+    let (dt, dr, dealt) = armour_step(r, t, &armour_in, target, target_perks, &|v| apply_effects(v, h.ammo_effects, "DT Mod"), &|v| apply_effects(v, h.ammo_effects, "DR Mod"));
+    Damage { kind, base, modified, sneak_mult, part_mult, crit_chance, critical, crit_bonus, raw, dt, dr, dealt, miss, armour_in }
 }
 
 /// Melee reach in game units: `fCombatDistance` × the actor's scale × the weapon's Reach
