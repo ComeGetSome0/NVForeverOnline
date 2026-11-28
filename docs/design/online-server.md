@@ -1024,9 +1024,13 @@ with a 10mm pistol: an honest one's hits (15.9) were taken; one forging ×500 wa
 ("7938 damage, more than 314"); one forging 3000 units a second was refused its moves
 ("3139 units in 0.02 s, faster than 1200"), and its hits from where the server held it
 ("75789 units away"); `localhost:28018` joined; `nosuchhost-xyz` was said on the screen.]
-Not yet: a refused move pulled back on the client and kept from the others (P8), the
-server's own inventories, PvP with both sides' perks and safe zones (§9.5), lag
-compensation (§18.2), the parts of a character marked (§21.2).
+PvP: `--pvp on|off`, on by default on a server (D6, §9.5; co-op's Friendly Fire is off by
+default and had stayed off there: the owner's test of 2026-11-28 found players' hits on
+each other dropped). [observed 2026-11-28: with PvP on, a client's two pistol hits on
+another client were taken (31.6 each) and reached that client's game.] Not yet: a refused
+move pulled back on the client and kept from the others (P8), the server's own inventories,
+PvP with both sides' perks and safe zones (§9.5), lag compensation (§18.2), the parts of a
+character marked (§21.2).
 
 
 ## 18. Containers and prediction
