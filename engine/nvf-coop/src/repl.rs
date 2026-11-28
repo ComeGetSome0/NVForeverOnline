@@ -781,6 +781,10 @@ pub fn unpack_account(item: &[u8]) -> Option<Account> {
     r.0.is_empty().then_some(m)
 }
 
+/// [`Effect::Rules`]'s `unlocked`: doors' locks open for anyone; containers' too.
+pub const UNLOCK_DOORS: u8 = 1;
+pub const UNLOCK_CONTAINERS: u8 = 2;
+
 /// The longest notice (bytes).
 pub const NOTICE_MAX: usize = 200;
 
@@ -813,8 +817,10 @@ pub enum Effect {
     /// Doors and fast travel move only the one who used them.
     Summon { interior: u32, world: u32, pos: [f32; 3], yaw: f32 },
     /// The session's rules the host set in the lobby: whether players can hurt each
-    /// other (item 122). Sent when they change and when a guest's stream starts.
-    Rules { friendly_fire: bool },
+    /// other (item 122), and which locks open for anyone (an online server's `--unlock`:
+    /// [`UNLOCK_DOORS`], [`UNLOCK_CONTAINERS`]). Sent when they change and when a guest's
+    /// stream starts.
+    Rules { friendly_fire: bool, unlocked: u8 },
     /// A script played animation group `group` (the bytecode's code) on reference `on`
     /// with start flag `flag`. `settled`: what the host's scripts last asked of it before
     /// this guest's stream started, shown as a draw shows it, not played anew.
@@ -867,9 +873,10 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                     rec.extend_from_slice(&v.to_le_bytes());
                 }
             }
-            Effect::Rules { friendly_fire } => {
+            Effect::Rules { friendly_fire, unlocked } => {
                 rec.push(3);
                 rec.push(u8::from(*friendly_fire));
+                rec.push(*unlocked);
             }
             Effect::Anim { on, group, flag, settled } => {
                 rec.push(4);
@@ -939,7 +946,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             0 => Effect::Sound { sound: r.u32()?, at_ref: r.u32()?, pos: [r.f32()?, r.f32()?, r.f32()?] },
             1 => Effect::Music { music: r.u32()? },
             2 => Effect::Summon { interior: r.u32()?, world: r.u32()?, pos: [r.f32()?, r.f32()?, r.f32()?], yaw: r.f32()? },
-            3 => Effect::Rules { friendly_fire: r.u8()? != 0 },
+            3 => Effect::Rules { friendly_fire: r.u8()? != 0, unlocked: r.u8()? },
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
             // 6: a host's checkpoint, story co-op's (removed, protocol 144).
@@ -1314,8 +1321,8 @@ mod tests {
             Effect::Music { music: 0x77 },
             Effect::Summon { interior: 0, world: 0xDA726, pos: [-1.5, 2.25, 300.0], yaw: 1.25 },
             Effect::Summon { interior: 0x1234, world: 0, pos: [0.0; 3], yaw: 0.0 },
-            Effect::Rules { friendly_fire: true },
-            Effect::Rules { friendly_fire: false },
+            Effect::Rules { friendly_fire: true, unlocked: UNLOCK_DOORS },
+            Effect::Rules { friendly_fire: false, unlocked: 0 },
             Effect::Anim { on: 0x0008_D36C, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },

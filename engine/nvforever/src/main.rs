@@ -746,6 +746,10 @@ struct Args {
     /// placed reference, 500 units by default), `#` for comments.
     #[arg(long, requires = "server")]
     safe_zones: Option<std::path::PathBuf>,
+    /// Online server: which locks open for anyone, without a key or a lockpick: `doors`
+    /// (the default), `all` (containers too) or `none`.
+    #[arg(long, requires = "server", value_parser = ["doors", "all", "none"], default_value = "doors")]
+    unlock: String,
     /// Split screen (split.rs): once in the world, host (or, with `--join`, pass player 2
     /// through to that host), take the top half of the screen and start player 2's game on
     /// the bottom half. A guest's load restarts it with both (`handoff`).
@@ -1489,6 +1493,8 @@ fn main() -> AppExit {
         // PvP is on on a server unless it says otherwise (co-op's Friendly Fire is off).
         std::env::set_var(coop::FRIENDLY_FIRE_ENV, if args.pvp == "on" { "1" } else { "0" });
         eprintln!("server: PvP {}", args.pvp);
+        std::env::set_var(coop::UNLOCK_ENV, &args.unlock);
+        eprintln!("server: locks open for anyone: {}", args.unlock);
         coop::snapshot::set_minutes(args.snapshot_minutes.max(1.0));
         if let Err(e) = coop::life::set_settings(args.spawn_points.as_deref(), args.first_join.as_deref(), args.start_kit.as_deref(), args.corpse_minutes) {
             error!("online server: {e}");

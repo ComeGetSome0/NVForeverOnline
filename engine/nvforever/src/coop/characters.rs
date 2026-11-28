@@ -78,6 +78,9 @@ pub struct Kept {
     kept_containers: Option<Vec<(String, Vec<nvf_store::ItemRow>)>>,
     /// The server: players with no character kept here, for `coop::life`'s first join.
     new_here: Vec<u8>,
+    /// The server: players whose kept character came back, with where it was last (cell,
+    /// feet, yaw), for `coop::life` to put them there.
+    returning: Vec<(u8, FormId, [f32; 3], f32)>,
     /// The server: players whose character may be kept (one came back, or its sheet was
     /// taken), and those making one (`coop::creation`).
     keeps: std::collections::BTreeSet<u8>,
@@ -120,6 +123,11 @@ impl Kept {
     /// The players new here since last asked (`coop::life`).
     pub(super) fn take_new_here(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.new_here)
+    }
+
+    /// The players back since last asked, with where they were (`coop::life`).
+    pub(super) fn take_returning(&mut self) -> Vec<(u8, FormId, [f32; 3], f32)> {
+        std::mem::take(&mut self.returning)
     }
 
     /// The containers the database keeps (once, after it opened).
@@ -273,7 +281,13 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             }
             // Kept only when it reads back as a character.
             match serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole) {
-                Ok(player) => {
+                Ok(mut player) => {
+                    // Where it is, as the server holds its actor (`coop::authority`), not
+                    // as its game says: where it comes back.
+                    let held = coop.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
+                    if let Some((cell, pos, rot)) = held {
+                        (player.actor.cell, player.actor.pos, player.actor.rot) = (Some(cell), pos, rot);
+                    }
                     let row = nvf_store::CharacterRow { account: Some(name.clone()), ..split_items(player) };
                     info!("characters: {name}'s character kept ({} bytes, {} item rows, level {}, {} XP)", row.state.len(), row.items.len(), row.level, row.xp);
                     store.audit("save", &name, &format!("{} bytes, {} item rows", row.state.len(), row.items.len()));
@@ -307,6 +321,10 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             match row.map(|r| join_items(&r).map(|p| (p, r.items.len()))) {
                 Some(Ok((player, rows))) => {
                     k.keeps.insert(l.id);
+                    // Back where it was when it was last kept (its first answer this visit).
+                    if let (true, Some(cell)) = (l.first, player.actor.cell) {
+                        k.returning.push((l.id, cell, player.actor.pos, player.actor.rot[2]));
+                    }
                     let bytes = serde_json::to_vec(&player).unwrap_or_default();
                     info!("characters: {} (player {}) comes back: {} bytes, {rows} item rows", l.name, l.id, bytes.len());
                     if l.first {

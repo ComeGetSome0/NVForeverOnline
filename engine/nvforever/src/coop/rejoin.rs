@@ -102,6 +102,13 @@ pub(super) fn rejoin_host(
     let Some(host) = coop.host else { return };
     trip.done = true;
     coop.join_trip = false;
+    // An online server put this player where it is (`coop::life`): not moved again (the
+    // owner's online test of 2026-11-28: a player back in the saloon was taken out to the
+    // server's ghost).
+    if coop.life.placed {
+        info!("co-op: joined: the server placed this player: not moved beside the host");
+        return;
+    }
     let mine = loc.as_deref().map(place_of).zip(player.as_deref().map(|p| p.feet));
     if !rejoin && already_near(mine, host.place, host.feet) {
         info!("co-op: joined: already beside the host at {:?}: not moved", host.place);

@@ -112,11 +112,13 @@ pub(super) struct Repl {
     pub account_in: Vec<(u8, repl::Account)>,
     /// A client's: the server's words for this player's screen (`coop::zones`).
     pub notice_in: Vec<String>,
+    /// A client's: loose items this player picked up this frame (`nvf_play::activate::PickedUp`).
+    pub picked: Vec<u32>,
     /// A guest's: where the host's script moved the host's player (interior cell or 0,
     /// worldspace, feet, yaw): this guest goes there too (`coop::leash`).
     pub summon: Option<(u32, u32, [f32; 3], f32)>,
     /// The host's: the friendly-fire rule as last sent to the guests (`None`: send it).
-    rules_sent: Option<bool>,
+    rules_sent: Option<(bool, u8)>,
     /// The host's: guests whose stream started again, to be told the animation group
     /// each reference was last asked to play (a rocket bay a script opened before they
     /// joined stays open for them).
@@ -283,6 +285,16 @@ fn average(v: &[f32]) -> f32 {
     }
 }
 
+/// An online game (a server, or one of its clients): the loose items in the world are
+/// one world's, the server's, not each player's (online-server.md D10; the owner's
+/// online test of 2026-11-28: an item one player took stayed for the others). Set each
+/// frame by [`replicate`]; the same on every side of a session.
+static ONLINE_LOOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn online_loot() -> bool {
+    ONLINE_LOOT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The values of reference `r` that every game must agree on (no actor's Look, Life or
 /// Anim: those come from the drawn actors): from its state, or its placement when it has
 /// none. `None` for a reference neither has.
@@ -300,14 +312,16 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
         Some(s) => (s.enabled(), s.deleted()),
         None => (!placed.is_some_and(|p| p.initially_disabled()), false),
     };
-    // A player's dropped item is made first on a guest that has not got it (module notes).
-    let shared = item && r.is_dynamic() && st.is_some_and(|s| s.player_drop);
+    // A player's dropped item is made first on a guest that has not got it (module notes);
+    // online, any item the server made (an NPC's dropped weapon, a script's).
+    let online = online_loot();
+    let shared = item && r.is_dynamic() && st.is_some_and(|s| s.player_drop || (online && r.0 < GUEST_CREATED));
     if let (true, Some(s)) = (shared, st) {
         out.push(Value::Item { base: base.0, count: s.count, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot });
     }
     // A loose item one player took is still there for the others (per-player loot), but
     // not one a player dropped.
-    out.push(Value::Enabled { enabled, deleted: deleted && (!item || shared) });
+    out.push(Value::Enabled { enabled, deleted: deleted && (!item || shared || online) });
     if !actor {
         let (cell, pos, rot, scale) = match st {
             Some(s) => (s.cell, s.pos, s.rot, s.scale),
@@ -370,10 +384,13 @@ pub(super) fn replicate(
     player: Option<Res<Player>>,
     (grab, mut phys, mut repose, mut changed): (Option<Res<nvf_play::grab::GrabState>>, Option<ResMut<nvf_play::phys::PhysState>>, MessageWriter<nvf_play::RefRepose>, MessageWriter<nvf_play::RefChanged>),
     solo: Option<Res<nvf_play::save::SoloBase>>,
+    mut picked: MessageReader<nvf_play::activate::PickedUp>,
 ) {
     let started = Instant::now();
     let now = time.elapsed_secs();
     let coop = &mut *coop;
+    ONLINE_LOOT.store(super::server() || super::characters::server_client(coop), std::sync::atomic::Ordering::Relaxed);
+    coop.repl.picked.extend(picked.read().map(|p| p.reference));
     let Some(link) = coop.link.as_ref() else {
         if let Some(s) = sim.as_deref_mut() {
             s.world.set_tracking(false);
@@ -495,6 +512,8 @@ fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: O
 
 /// The host's side; the references a guest's carry moved (their collision follows).
 fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, now: f32) -> Vec<u32> {
+    // Which locks open for anyone, as the rules say (kept over a world loaded anew).
+    sim.world.set_unlocked(coop.unlocked & repl::UNLOCK_DOORS != 0, coop.unlocked & repl::UNLOCK_CONTAINERS != 0);
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
@@ -564,10 +583,10 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             })
             .collect();
         // The lobby's rules (item 122): when they change, and again for a stream started anew.
-        if r.rules_sent != Some(coop.friendly_fire) {
-            r.rules_sent = Some(coop.friendly_fire);
-            info!("replication: the rules go to the guests: friendly fire {}", if coop.friendly_fire { "on" } else { "off" });
-            effects.push(Effect::Rules { friendly_fire: coop.friendly_fire });
+        if r.rules_sent != Some((coop.friendly_fire, coop.unlocked)) {
+            r.rules_sent = Some((coop.friendly_fire, coop.unlocked));
+            info!("replication: the rules go to the guests: friendly fire {}, locks open for anyone: {}", if coop.friendly_fire { "on" } else { "off" }, super::unlocked_name(coop.unlocked));
+            effects.push(Effect::Rules { friendly_fire: coop.friendly_fire, unlocked: coop.unlocked });
         }
         // The body parts gone on the host (item 176).
         effects.append(&mut r.dismembered);
@@ -834,6 +853,8 @@ fn snapshot_lag(floor: &mut Option<i64>, here_ms: u32, host_ms: u32) -> f32 {
 
 #[allow(clippy::too_many_arguments)]
 fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
+    // Which locks open for anyone, as the rules say (kept over a world loaded anew).
+    sim.world.set_unlocked(coop.unlocked & repl::UNLOCK_DOORS != 0, coop.unlocked & repl::UNLOCK_CONTAINERS != 0);
     // The references whose place changed here (their collision follows).
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
@@ -970,11 +991,12 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                         r.sync_done = Some(serial);
                                     }
                                 }
-                                Effect::Rules { friendly_fire } => {
-                                    if coop.friendly_fire != friendly_fire {
-                                        info!("replication: the host's rules: friendly fire {}", if friendly_fire { "on" } else { "off" });
+                                Effect::Rules { friendly_fire, unlocked } => {
+                                    if (coop.friendly_fire, coop.unlocked) != (friendly_fire, unlocked) {
+                                        info!("replication: the host's rules: friendly fire {}, locks open for anyone: {}", if friendly_fire { "on" } else { "off" }, super::unlocked_name(unlocked));
                                     }
                                     coop.friendly_fire = friendly_fire;
+                                    coop.unlocked = unlocked;
                                 }
                             }
                         }
@@ -1054,8 +1076,8 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
             let was = (st.enabled(), st.deleted());
             let _ = w.set_enabled(rf, *enabled);
             // A loose item this player took stays taken here (per-player loot); a player's
-            // dropped item is the host's world's.
-            if !item || shared {
+            // dropped item is the host's world's, and online every item is.
+            if !item || shared || online_loot() {
                 let _ = w.set_deleted(rf, *deleted);
             }
             w.peek(rf).is_some_and(|s| (s.enabled(), s.deleted()) != was)
@@ -1176,7 +1198,13 @@ fn host_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, id: 
         },
         Loose::Took { reference } => {
             let rf = FormId(reference);
-            let lying = sim.world.peek(rf).filter(|s| s.player_drop).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled()));
+            // Online, any loose item of the world (one the plugins placed too): it is read in
+            // (`get`: not yet changed, it has no state of its own).
+            let online = online_loot() && sim.world.forms.item(sim.world.peek(rf).map(|s| s.base).or_else(|| sim.world.placed.get(rf).map(|p| p.base)).unwrap_or(FormId(0))).is_some();
+            if online {
+                let _ = sim.world.get(rf);
+            }
+            let lying = sim.world.peek(rf).filter(|s| s.player_drop || online).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled()));
             r.loose += 1;
             match lying {
                 Some((_, count, true)) => {
@@ -1236,6 +1264,16 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
 /// A guest: its own drops that came to rest go to the host, and its pickups of the
 /// players' dropped items are asked of it (module notes).
 fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: Option<&nvf_play::phys::PhysState>, now: f32) {
+    // Online: every loose item this player took from the world is asked of the server,
+    // which takes it from every player's world or, taken already, has it given back.
+    for k in std::mem::take(&mut r.picked) {
+        if !online_loot() || r.shared.contains_key(&k) || k >= GUEST_CREATED {
+            continue;
+        }
+        r.loose += 1;
+        info!("replication: this player took {} {k:#010X} from the world: asked of the server", sim.ref_name(None, k).unwrap_or("?"));
+        link.send_reliable(None, repl::pack_loose(&Loose::Took { reference: k }));
+    }
     type Mine = (FormId, u32, i32, u32, [f32; 3], [f32; 3]);
     let mine: Vec<Mine> = sim
         .world
@@ -1630,7 +1668,7 @@ mod tests {
         assert!(same_summon(&at(0x1555FD, 0, 0.0), &at(0x1555FD, 0, 30.0)));
         assert!(!same_summon(&at(0x1555FD, 0, 0.0), &at(0x1555FD, 0, 300.0)), "farther than a step");
         assert!(!same_summon(&at(0x1555FD, 0, 0.0), &at(0, 0xDA726, 0.0)), "another place");
-        assert!(!same_summon(&at(0x1555FD, 0, 0.0), &Effect::Rules { friendly_fire: true }));
+        assert!(!same_summon(&at(0x1555FD, 0, 0.0), &Effect::Rules { friendly_fire: true, unlocked: 0 }));
     }
 
     /// The same move again within a moment is the same trip, taken or not (s182: 13 moves

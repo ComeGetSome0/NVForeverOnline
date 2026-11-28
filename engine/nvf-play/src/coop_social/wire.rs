@@ -78,6 +78,9 @@ impl CaravanMove {
 pub const STOCK_PAGE: usize = 120;
 /// The most caravan cards one deck message carries.
 pub const DECK_MAX: usize = 250;
+/// [`Msg::Shots`]: the shots one message carries at most (28 bytes each, under the
+/// wire's table limit).
+pub const SHOTS_MAX: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -101,6 +104,10 @@ pub enum Msg {
     /// To every player: the sender's game set off this explosion (EXPL) at `point` (whole
     /// game units), so every game draws and hears it (playtest 119 item 162).
     Blast { nonce: u16, explosion: u32, point: [i32; 3] },
+    /// To every player: the sender's game fired these shots (the projectile, from the
+    /// muzzle to where each ended, whole game units), for every game to draw (the owner's
+    /// online test of 2026-11-28).
+    Shots { nonce: u16, shots: Vec<(u32, [i32; 3], [i32; 3])> },
     /// Trade: send me what you carry.
     TradeBrowse { nonce: u16 },
     /// Trade: what the sender carries (item, count), page `page` of `pages`.
@@ -140,6 +147,7 @@ impl Msg {
             | Msg::DuelOver { nonce, .. }
             | Msg::Thrown { nonce, .. }
             | Msg::Blast { nonce, .. }
+            | Msg::Shots { nonce, .. }
             | Msg::TradeBrowse { nonce }
             | Msg::TradeStock { nonce, .. }
             | Msg::TradeRequest { nonce, .. }
@@ -166,6 +174,16 @@ impl Msg {
             Msg::DuelOver { nonce, winner } => w.u8(13).u16(*nonce).u8(*winner),
             Msg::Thrown { nonce, velocity } => w.u8(14).u16(*nonce).u32(velocity[0] as u32).u32(velocity[1] as u32).u32(velocity[2] as u32),
             Msg::Blast { nonce, explosion, point } => w.u8(15).u16(*nonce).u32(*explosion).u32(point[0] as u32).u32(point[1] as u32).u32(point[2] as u32),
+            Msg::Shots { nonce, shots } => {
+                w.u8(16).u16(*nonce).u8(shots.len().min(SHOTS_MAX) as u8);
+                for (proj, from, to) in shots.iter().take(SHOTS_MAX) {
+                    w.u32(*proj);
+                    for v in from.iter().chain(to) {
+                        w.u32(*v as u32);
+                    }
+                }
+                &mut w
+            }
             Msg::TradeBrowse { nonce } => w.u8(20).u16(*nonce),
             Msg::TradeStock { nonce, page, pages, items } => {
                 w.u8(21).u16(*nonce).u8(*page).u8(*pages).u8(items.len().min(STOCK_PAGE) as u8);
@@ -207,6 +225,19 @@ impl Msg {
             13 => Msg::DuelOver { nonce, winner: r.u8()? },
             14 => Msg::Thrown { nonce, velocity: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
             15 => Msg::Blast { nonce, explosion: r.u32()?, point: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
+            16 => {
+                let n = (r.u8()? as usize).min(SHOTS_MAX);
+                let mut shots = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let proj = r.u32()?;
+                    let mut v = [0i32; 6];
+                    for x in &mut v {
+                        *x = r.u32()? as i32;
+                    }
+                    shots.push((proj, [v[0], v[1], v[2]], [v[3], v[4], v[5]]));
+                }
+                Msg::Shots { nonce, shots }
+            }
             20 => Msg::TradeBrowse { nonce },
             21 => {
                 let (page, pages, n) = (r.u8()?, r.u8()?, r.u8()? as usize);
@@ -255,6 +286,7 @@ mod tests {
             Msg::DuelOver { nonce: 1, winner: 255 },
             Msg::Thrown { nonce: 1, velocity: [-226, 226, 180] },
             Msg::Blast { nonce: 0, explosion: 0x0010_E2A0, point: [-69_000, 2_446, -8_700] },
+            Msg::Shots { nonce: 0, shots: vec![(0x0001_A0AF, [-69_000, 2_446, -8_700], [-68_000, 2_500, -8_690]), (0x0002_0001, [1, 2, 3], [4, 5, 6])] },
             Msg::TradeBrowse { nonce: 2 },
             Msg::TradeStock { nonce: 2, page: 0, pages: 2, items: vec![(0x0001_5169, 3), (0xF, 1)] },
             Msg::TradeRequest { nonce: 2, item: 0x0001_5169, count: 2 },

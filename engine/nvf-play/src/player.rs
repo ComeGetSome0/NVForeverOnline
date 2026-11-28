@@ -591,7 +591,7 @@ fn grab_cursor(
     look: Option<Res<crate::dialogue::FreeLook>>,
     over_lock: Option<Res<crate::lockpick::PointerOverLock>>,
     free_cam: Option<Res<crate::free_cam::FreeCam>>,
-    (intro, view, creator, panel, talk, tweaks, vats, photo): (
+    (intro, view, creator, panel, talk, tweaks, vats, photo, account): (
         Option<Res<crate::intro::Intro>>,
         Option<Res<ViewDriven>>,
         Option<Res<crate::creator::CreatorMenu>>,
@@ -600,6 +600,7 @@ fn grab_cursor(
         Option<Res<crate::tweaks::TweakSettings>>,
         Option<Res<crate::vats_mode::VatsMode>>,
         Option<Res<crate::photo_mode::PhotoMode>>,
+        Option<Res<crate::account_screen::AccountScreen>>,
     ),
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut wanted_before: Local<Option<(bool, bool)>>,
@@ -616,7 +617,10 @@ fn grab_cursor(
     // Also while an actor speaks in a conversation (free look, `crate::dialogue`), and
     // kept through a loading screen: the player is back in the world after it.
     // And while the console's free camera flies, also when it holds the world.
-    let creating = creator.is_some_and(|c| c.is_open());
+    // An online server's log-in form too (`crate::account_screen`): its fields and buttons
+    // are clicked, and the view does not turn behind it (the owner's online test of
+    // 2026-11-28).
+    let creating = creator.is_some_and(|c| c.is_open()) || account.is_some_and(|a| a.is_open());
     // The Pip-Boy open live in co-op (`crate::menu::LiveMenu`) shows the pointer as a menu does.
     let live_menu = live.is_some_and(|l| l.open);
     // Photo mode turns its camera with the mouse, also while it holds the world.
@@ -633,7 +637,7 @@ fn grab_cursor(
         let why = if sleeping {
             " (the controller has the controls)"
         } else if creating {
-            " (the character creator)"
+            " (the character creator or the log-in form)"
         } else if film && intro.is_some_and(|i| i.playing_script_film()) {
             " (a film)"
         } else if film {

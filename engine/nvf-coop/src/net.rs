@@ -115,7 +115,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// character's sheet and the server's answer (§17.3). 152 (P6, safe zones): reliable item
 /// kind 9, a notice for a player's screen (`crate::repl::pack_notice`). 153 (P6, PvP
 /// armour): a hit carries the attacker's side of its armour step, for the target's game.
-pub const VERSION: u8 = 153;
+/// 154 (online test fixes): the rules carry which locks open for anyone (`--unlock`); a
+/// player's state its health (the bar over its head).
+pub const VERSION: u8 = 154;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -355,7 +357,13 @@ pub struct PlayerState {
     pub more: u8,
     /// The emote the player plays (queue item 137), for the others to draw on its puppet.
     pub emote: EmoteState,
+    /// Its health in percent of its full value, for the bar over its head on the others'
+    /// screens; [`HEALTH_UNKNOWN`] when its game does not say.
+    pub health: u8,
 }
+
+/// [`PlayerState::health`] not known.
+pub const HEALTH_UNKNOWN: u8 = 255;
 
 /// An emote as it goes to the others: which (`id` 0 for none, else the emote's number
 /// plus one, `nvf_play::emotes`), which of its clips (`variant`), its phase ([`emote`]),
@@ -397,7 +405,7 @@ pub mod more_flag {
 impl PlayerState {
     /// A state with nothing in hand and nothing worn.
     pub fn at(place: Place, feet: [f32; 3], yaw: f32) -> Self {
-        Self { place, feet, yaw, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, attack_kind: 0, reloads: 0, worn: [0; MAX_WORN], worn_len: 0, pipboy: 0, furniture: 0, more: 0, emote: EmoteState { id: 0, variant: 0, phase: 0, step: 0, t: 0.0 } }
+        Self { place, feet, yaw, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, attack_kind: 0, reloads: 0, worn: [0; MAX_WORN], worn_len: 0, pipboy: 0, furniture: 0, more: 0, emote: EmoteState { id: 0, variant: 0, phase: 0, step: 0, t: 0.0 }, health: HEALTH_UNKNOWN }
     }
 
     pub fn has(&self, f: u8) -> bool {
@@ -2668,6 +2676,7 @@ fn encode(msg: &Msg) -> Vec<u8> {
             let e = &state.emote;
             b.extend_from_slice(&[e.id, e.variant, e.phase, e.step]);
             b.extend_from_slice(&e.t.to_le_bytes());
+            b.push(state.health);
         }
         Msg::Bye { id } => b.extend_from_slice(&[5, *id]),
         Msg::Npcs { seq, npcs } => {
@@ -2996,6 +3005,7 @@ fn decode(b: &[u8]) -> Option<Msg> {
             if !state.emote.t.is_finite() {
                 return None;
             }
+            state.health = r.u8()?;
             Msg::State { id, seq, state }
         }
         5 => Msg::Bye { id: r.u8()? },
@@ -3253,6 +3263,7 @@ mod tests {
                     furniture: 0x0011_C601,
                     more: more_flag::SWIMMING,
                     emote: EmoteState { id: 5, variant: 1, phase: emote::STAY, step: 2, t: 3.25 },
+                    health: 37,
                     ..state(4.0)
                 },
             },

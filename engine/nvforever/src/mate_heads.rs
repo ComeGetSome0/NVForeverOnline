@@ -85,7 +85,7 @@ mod tests {
     use nvf_play::coop_social::Mate;
 
     fn mate(reference: u32, here: bool, lost: bool) -> Mate {
-        Mate { id: 1, name: "Host".into(), reference, here, feet: [100.0, 200.0, 0.0], yaw: 0.0, down: false, body: None, lost, weapon: 0, attacks: 0, sights: false, pitch: 0.0 }
+        Mate { id: 1, name: "Host".into(), reference, here, feet: [100.0, 200.0, 0.0], yaw: 0.0, down: false, body: None, lost, weapon: 0, attacks: 0, sights: false, pitch: 0.0, health: 100 }
     }
 
     #[test]

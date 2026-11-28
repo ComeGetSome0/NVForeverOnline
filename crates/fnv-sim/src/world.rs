@@ -609,6 +609,10 @@ pub struct World<'a> {
     /// Pick Locks Even With Key tweak and Shift are on (NVForever's tweaks,
     /// docs/design/tweaks.md); not saved.
     player_ignores_keys: bool,
+    /// Locks that open for anyone (an online server's `--unlock`, docs/design/
+    /// online-server.md §9.6): doors', and containers' too; not saved.
+    unlocked_doors: bool,
+    unlocked_containers: bool,
     /// Encounter zones entered and their levels (`crate::zones`).
     pub(crate) zone_levels: BTreeMap<FormId, u16>,
     /// SetZoneRespawns: zone → whether it respawns, over its "Never Resets" flag.
@@ -690,6 +694,8 @@ impl<'a> World<'a> {
             power_armor_training: false,
             player_equips_broken: false,
             player_ignores_keys: false,
+            unlocked_doors: false,
+            unlocked_containers: false,
             zone_levels: BTreeMap::new(),
             zone_respawns: BTreeMap::new(),
             ref_levels: BTreeMap::new(),
@@ -811,6 +817,12 @@ impl<'a> World<'a> {
     /// Whether the player's carried key is left unused on a lock ([`World::activate`]).
     pub fn set_player_ignores_keys(&mut self, on: bool) {
         self.player_ignores_keys = on;
+    }
+
+    /// Whether every door's lock, and every container's, opens when activated, as if
+    /// unlocked ([`World::activate`]; an online server's choice) [design].
+    pub fn set_unlocked(&mut self, doors: bool, containers: bool) {
+        (self.unlocked_doors, self.unlocked_containers) = (doors, containers);
     }
 
     pub fn power_armor_training(&self) -> bool {
@@ -2724,11 +2736,17 @@ impl<'a> World<'a> {
         if matches!(base.data, BaseData::Door(_) | BaseData::Container(_)) {
             if let Some(l) = self.lock_of(target).filter(|l| l.locked) {
                 let skip_key = actor == FormId::PLAYER_REF && self.player_ignores_keys;
+                let open_to_all = match &base.data {
+                    BaseData::Door(_) => self.unlocked_doors,
+                    _ => self.unlocked_containers,
+                };
                 match l.key.filter(|&k| !skip_key && self.inventory(actor).is_ok_and(|inv| inv.count(k) > 0)) {
                     Some(k) => {
                         self.unlock(target)?;
                         unlocked_with = Some(k);
                     }
+                    // Opens for anyone (an online server's choice): as if it was not locked.
+                    None if open_to_all => self.unlock(target)?,
                     None => return Ok(done(Outcome::Locked { level: l.level }, None)),
                 }
             }

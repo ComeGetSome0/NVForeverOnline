@@ -101,6 +101,9 @@ pub struct Mate {
     pub attacks: u16,
     pub sights: bool,
     pub pitch: f32,
+    /// Its health in percent (`nvf_coop::net::HEALTH_UNKNOWN`, 255: not known), for the bar
+    /// over its head (`crate::world_marks`).
+    pub health: u8,
 }
 
 /// The co-op session as the wheel needs it.
@@ -180,6 +183,8 @@ pub struct Social {
     /// Explosions other players' games set off: (EXPL, point), for this game's combat to
     /// draw ([`blasts`]).
     pub blasts: Vec<(u32, [f32; 3])>,
+    /// Shots heard (projectile, from, to), for [`blasts`] to hand to the combat.
+    pub shots: Vec<(u32, [f32; 3], [f32; 3])>,
     /// Attacks begun by this player as last seen (`combat::WeaponAnim::attacks`).
     attacks: Option<u32>,
     /// Caps to give back (buys the other could not honour), and sales to carry out
@@ -906,6 +911,9 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
             Msg::Blast { explosion, point, .. } => {
                 s.blasts.push((explosion, point.map(|v| v as f32)));
             }
+            Msg::Shots { shots, .. } => {
+                s.shots.extend(shots.into_iter().map(|(p, a, b)| (p, a.map(|v| v as f32), b.map(|v| v as f32))));
+            }
             Msg::Thrown { velocity, .. } => {
                 let velocity = velocity.map(|v| v as f32);
                 info!("co-op social: player {} was thrown at ({:.0}, {:.0}, {:.0}) units/s in its own game", from + 1, velocity[0], velocity[1], velocity[2]);
@@ -1116,13 +1124,35 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
     };
     let mine = std::mem::take(&mut combat.sent_booms);
     let heard = std::mem::take(&mut social.blasts);
+    let shots = std::mem::take(&mut combat.sent_shots);
+    let shots_heard = std::mem::take(&mut social.shots);
     let Some(me) = tables.me.filter(|_| tables.on) else { return };
     for (explosion, point) in heard {
         combat.remote_booms.push((FormId(explosion), point));
     }
+    if !shots_heard.is_empty() {
+        *sent += 1;
+        if *sent <= 20 || sent.is_power_of_two() {
+            info!("co-op social: {} shot(s) of another game drawn here", shots_heard.len());
+        }
+    }
+    combat.remote_shots.extend(shots_heard.into_iter().map(|(p, a, b)| (FormId(p), a, b)));
     let others: Vec<u8> = mates.mates.iter().map(|m| m.id).filter(|&id| id != me).collect();
     if others.is_empty() {
         return;
+    }
+    // This frame's shots, in one message to each other player.
+    if !shots.is_empty() {
+        *sent += 1;
+        if *sent <= 20 || sent.is_power_of_two() {
+            info!("co-op social: this game's {} shot(s) go to {} other player(s) ({} sends)", shots.len(), others.len(), *sent);
+        }
+        for chunk in shots.chunks(wire::SHOTS_MAX) {
+            let m = Msg::Shots { nonce: 0, shots: chunk.iter().map(|(p, a, b)| (p.0, a.map(|v| v.round() as i32), b.map(|v| v.round() as i32))).collect() };
+            for &to in &others {
+                tables.send(u32::from(to), game::SOCIAL, m.encode());
+            }
+        }
     }
     for (explosion, point) in mine {
         *sent += 1;
@@ -1393,7 +1423,7 @@ mod tests {
     fn wheel_app(device: crate::bindings::InputDevice) -> (App, Entity) {
         use crate::flashlight::{menu_key, Flashlight, MenuKeyHold};
         let (mut app, pad) = crate::pad::device::tests::playing_app(device);
-        let mate = Mate { id: 1, name: "Doug".into(), reference: 0, here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false, weapon: 0, attacks: 0, sights: false, pitch: 0.0 };
+        let mate = Mate { id: 1, name: "Doug".into(), reference: 0, here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false, weapon: 0, attacks: 0, sights: false, pitch: 0.0, health: 100 };
         app.init_resource::<Social>().init_resource::<Tables>().init_resource::<AccumulatedMouseMotion>()
             .insert_resource(SocialMates { me: Some(0), interior: false, mates: vec![mate] })
             .init_resource::<Flashlight>().init_resource::<MenuKeyHold>()

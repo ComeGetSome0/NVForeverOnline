@@ -1305,6 +1305,16 @@ pub struct Combat {
     /// objects here, their damage that game's [playtest 119 item 162: the other players
     /// saw and heard none of them].
     pub remote_booms: Vec<(FormId, V3)>,
+    /// The shots this game fired (the player's; on a co-op host, its NPCs' too, when
+    /// [`Combat::share_npc_shots`]), for the other players' games to draw (`coop_social`
+    /// sends them; at most [`SENT_SHOTS_MAX`] wait): the projectile, from the muzzle to where
+    /// it ended (the owner's online test of 2026-11-28: no one saw the others' shots).
+    pub sent_shots: Vec<(FormId, V3, V3)>,
+    /// Another game's shots: drawn as they fly ([`Ghost`]), their hits that game's.
+    pub remote_shots: Vec<(FormId, V3, V3)>,
+    /// A co-op host's: its NPCs' shots go to the guests too (nvforever `coop` sets it).
+    pub share_npc_shots: bool,
+    remote_shot_serial: u64,
     /// The explosions Meltdown gives off, for the No Self Meltdown Damage tweak [design: docs/design/tweaks.md].
     meltdowns: HashSet<FormId>,
     /// Debris of destroyed objects for the engine to throw (nvforever `dismember.rs`).
@@ -2754,6 +2764,10 @@ pub(crate) fn init_combat(mut commands: Commands, d: Res<PlayWorld>) {
         boom: Vec::new(),
         sent_booms: Vec::new(),
         remote_booms: Vec::new(),
+        sent_shots: Vec::new(),
+        remote_shots: Vec::new(),
+        share_npc_shots: false,
+        remote_shot_serial: 0,
         meltdowns: HashSet::new(),
         debris: Vec::new(),
         cycle: None,
@@ -5367,6 +5381,12 @@ const VATS_BLOW_PAST: f32 = 32.0;
 
 /// Explosions set off per frame at most (chains of destructibles) [design].
 const MAX_EXPLOSIONS_PER_FRAME: u32 = 64;
+/// The shots that wait to go to the other players ([`Combat::sent_shots`]); more are
+/// left out (a minigun's frame).
+pub const SENT_SHOTS_MAX: usize = 24;
+/// The ids of [`Ghost`]s drawn for another game's shots (the high bit: never a shot of
+/// this game's).
+const REMOTE_SHOT_IDS: u64 = 1 << 63;
 /// This game's explosions kept for the other co-op players at most (out of co-op nobody
 /// takes them: the oldest are kept, the rest dropped).
 pub const SENT_BOOMS_MAX: usize = 32;
@@ -6026,6 +6046,14 @@ fn fly(
     (c.vats_blast.toward, c.vats_blast.off) = (0, 0);
     // (Another player's explosions are drawn at the end even with nothing of this game's
     // in flight: item 162, the guest drew none of the host's grenades.)
+    // Another game's shots, drawn from its muzzle to where they ended (`sent_shots`).
+    for (proj, from, to) in std::mem::take(&mut c.remote_shots) {
+        let Some(p) = c.forms.projectiles.get(&proj) else { continue };
+        let beam = matches!(p.kind.as_deref(), Some("Beam") | Some("Continuous Beam"));
+        c.remote_shot_serial += 1;
+        let id = REMOTE_SHOT_IDS | c.remote_shot_serial;
+        c.ghosts.push(Ghost { id, proj, rref: None, owner: FormId(0), from, to, speed: p.speed.max(1.0), travelled: 0.0, beam, left: p.fade_duration, fade: p.fade_duration, fresh: true, follow: false });
+    }
     if c.flying.is_empty() && c.pending.is_empty() && c.boom.is_empty() && c.ghosts.is_empty() && c.remote_booms.is_empty() {
         if !visuals.flying.is_empty() {
             visuals.flying.clear();
@@ -6164,6 +6192,9 @@ fn fly(
                         if at_once && f.shown {
                             c.ghosts.push(ghost(point));
                         }
+                        if at_once && (owner == FormId::PLAYER_REF || c.share_npc_shots) && c.sent_shots.len() < SENT_SHOTS_MAX {
+                            c.sent_shots.push((proj, seen_before, point));
+                        }
                     }
                     // A harmless shot sets nothing off [design].
                     ProjEvent::Explode { explosion, point, normal } if !f.by.harmless => c.boom.push((explosion, point, Some(Cause::of(&f.by)), normal)),
@@ -6184,6 +6215,9 @@ fn fly(
                         }
                         if at_once && f.shown {
                             c.ghosts.push(ghost(point));
+                        }
+                        if at_once && (owner == FormId::PLAYER_REF || c.share_npc_shots) && c.sent_shots.len() < SENT_SHOTS_MAX {
+                            c.sent_shots.push((proj, seen_before, point));
                         }
                     }
                 }
@@ -7924,6 +7958,10 @@ mod tests {
                 rules: Rules::defaults(),
                 sent_booms: Vec::new(),
                 remote_booms: Vec::new(),
+                sent_shots: Vec::new(),
+                remote_shots: Vec::new(),
+                share_npc_shots: false,
+                remote_shot_serial: 0,
                 lock: Default::default(),
                 tuning: CombatTuning::default(),
                 blood_rng: SplitMix(6),
@@ -8151,6 +8189,10 @@ mod tests {
                 rules: Rules::defaults(),
                 sent_booms: Vec::new(),
                 remote_booms: Vec::new(),
+                sent_shots: Vec::new(),
+                remote_shots: Vec::new(),
+                share_npc_shots: false,
+                remote_shot_serial: 0,
                 lock: Default::default(),
                 tuning: CombatTuning::default(),
                 blood_rng: SplitMix(6),

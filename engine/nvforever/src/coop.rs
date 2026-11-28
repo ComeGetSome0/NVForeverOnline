@@ -241,6 +241,27 @@ const CLOCK_SLACK: f32 = 0.05;
 const RESPAWN_AFTER: f32 = 60.0;
 /// Env var (a test aid): `1` starts a session with Friendly Fire on.
 pub const FRIENDLY_FIRE_ENV: &str = "NVF_COOP_FRIENDLY_FIRE";
+/// An online server's `--unlock` (main): `doors`, `all` or `none`.
+pub const UNLOCK_ENV: &str = "NVF_COOP_UNLOCK";
+
+/// [`UNLOCK_ENV`] read: which locks open for anyone (none unless set).
+fn unlocked_of_env() -> u8 {
+    match std::env::var(UNLOCK_ENV).as_deref() {
+        Ok("doors") => nvf_coop::repl::UNLOCK_DOORS,
+        Ok("all") => nvf_coop::repl::UNLOCK_DOORS | nvf_coop::repl::UNLOCK_CONTAINERS,
+        _ => 0,
+    }
+}
+
+/// The words for [`Coop::unlocked`] in the log.
+fn unlocked_name(u: u8) -> &'static str {
+    match (u & nvf_coop::repl::UNLOCK_DOORS != 0, u & nvf_coop::repl::UNLOCK_CONTAINERS != 0) {
+        (false, false) => "none",
+        (true, false) => "doors",
+        (false, true) => "containers",
+        (true, true) => "doors and containers",
+    }
+}
 /// Another player up within this distance (same place) can come and revive a downed one;
 /// farther, a downed guest loads its last save (owner, item 129 Q5) [design].
 const ALONE_NEAR: f32 = 8192.0;
@@ -410,6 +431,7 @@ impl Plugin for CoopPlugin {
             told_respawn: false,
             alone_down: false,
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
+            unlocked: unlocked_of_env(),
             revive_offer: None,
             revived_by: None,
             strays: Vec::new(),
@@ -663,6 +685,9 @@ pub(crate) struct Coop {
     /// (`replication`); off, players' hits on each other (and their companions') are
     /// dropped by the host, which passes every such hit on (duels still work).
     pub(crate) friendly_fire: bool,
+    /// Which locks open for anyone (`nvf_coop::repl::UNLOCK_DOORS`, `UNLOCK_CONTAINERS`;
+    /// an online server's `--unlock`, the host's rules on a guest).
+    pub(crate) unlocked: u8,
     /// The downed player this one was last told it can revive.
     revive_offer: Option<u8>,
     /// Revived by this player (name), shown on the black until it lifts.
@@ -1464,7 +1489,7 @@ fn social_mates(coop: Res<Coop>, loc: Option<Res<Location>>, mut mates: ResMut<n
                         if s.more & nvf_coop::net::more_flag::GHOST != 0 {
                             return None;
                         }
-                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(id), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch })
+                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(id), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health })
                     })
                     .collect(),
             }
@@ -1702,6 +1727,8 @@ struct Doing<'w> {
     emote: Option<Res<'w, crate::emote_play::LocalEmote>>,
     /// A slot machine's idle this player plays (`crate::slots_seat`), in the emote's place.
     slot_idle: Option<Res<'w, crate::slots_seat::SlotIdle>>,
+    /// The HUD's health, for the bar over this player's head on the others' screens.
+    hud: Option<Res<'w, nvf_play::hud::HudView>>,
 }
 
 /// The others' Pip-Boys for this game: each puppet's check (`crate::pipboy_check`), where
@@ -1818,6 +1845,7 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
         info!("co-op: sent: this player's body {}", if lying { "lies" } else { "gets up" });
     }
     s.flags = flags;
+    s.health = doing.hud.as_ref().filter(|h| h.health.is_finite()).map_or(nvf_coop::net::HEALTH_UNKNOWN, |h| (h.health.clamp(0.0, 1.0) * 100.0).round() as u8);
     if doing.phys.as_ref().and_then(|p| p.player.as_ref()).is_some_and(|c| c.swimming) {
         s.more |= nvf_coop::net::more_flag::SWIMMING;
     }
@@ -2925,16 +2953,30 @@ fn share_npcs(
     // not draw (`areas`): where its AI has them (item 109).
     {
         let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
-        for (r, base, space, feet, heading, walking) in undrawn {
+        for (r, base, space, feet, mut heading, walking) in undrawn {
             let dead = game.is_some_and(|g| g.is_dead(FormId(r)));
             let level = actor_world.as_deref().map_or(fnv_sim::zones::LevelAt::plain(0), |w| w.level(r));
             let mut flags = if walking { npc_flag::MOVING } else { 0 };
             flags |= if dead { npc_flag::DEAD } else { 0 };
             flags |= if knocked(r) { npc_flag::KNOCKED } else { 0 };
-            flags |= if fighters.weapon(r).is_some() && fighters.pitch(r).is_some() { npc_flag::AIMING } else { 0 };
-            // One fighting a guest away from the host (`far_combat`): its weapon out.
-            let far = coop.far.fighters.get(&r);
-            flags |= if far.is_some_and(|f| f.weapon.is_some()) { npc_flag::AIMING } else { 0 };
+            flags |= if fighters.weapon(r).is_some() && fighters.pitch(r).is_some() { npc_flag::AIMING | npc_flag::DRAWN } else { 0 };
+            // One fighting a guest away from the host (`far_combat`): its weapon out and
+            // drawn, turned to the player it fights and aiming at its chest, so a guest
+            // draws it fighting and plays each of its attacks (the owner's online test of
+            // 2026-11-28: NPCs near the players never drew their weapons).
+            let far = coop.far.fighters.get(&r).filter(|_| !dead);
+            let mut pitch = 0.0;
+            if let Some(f) = far {
+                flags |= npc_flag::DRAWN | if f.weapon.is_some() { npc_flag::AIMING } else { 0 };
+                if let Some(t) = coop.peers.get(&f.target_player).and_then(|p| p.samples.back()).map(|&(_, s)| s.feet) {
+                    let (dx, dy, dz) = (t[0] - feet[0], t[1] - feet[1], t[2] - feet[2]);
+                    let flat = dx.hypot(dy);
+                    if flat > 1.0 {
+                        heading = dx.atan2(dy);
+                        pitch = dz.atan2(flat);
+                    }
+                }
+            }
             // On the furniture its AI has it on: the crucified at Nipton stay on their
             // crosses on a guest while the host is in the general store (item 204: sent
             // as none, they were taken off and put back on at once when it came out).
@@ -2944,7 +2986,7 @@ fn share_npcs(
                 reference: r,
                 feet,
                 heading,
-                pitch: 0.0,
+                pitch,
                 flags,
                 weapon: fighters.weapon(r).or(far.and_then(|f| f.weapon)).map_or(0, |w| w.0),
                 attacks: coop.npc_attacks.get(&r).copied().unwrap_or(0),

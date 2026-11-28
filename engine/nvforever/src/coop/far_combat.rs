@@ -61,6 +61,12 @@ const LINE_UP: f32 = 60.0;
 /// How far the land must rise over the line to stop it, game units [engineering choice].
 const LAND_CLEAR: f32 = 16.0;
 
+/// A far fight's drawn shot (`far_fights`): from this high over the shooter's feet, to
+/// this high over the player's, and a miss this far to the side at most (units) [design].
+const SHOT_EYE: f32 = 110.0;
+const SHOT_CHEST: f32 = 90.0;
+const MISS_BY: f32 = 120.0;
+
 /// One far actor's fight.
 #[derive(Debug, Clone, Default)]
 pub(super) struct FarFighter {
@@ -132,12 +138,12 @@ pub(super) fn far_fights(
     mut coop: ResMut<Coop>,
     streamer: Res<Streamer>,
     (mut script, residents, world, sim): (Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<Residents>>, Option<Res<WorldData>>, Option<Res<nvf_play::sim::SimState>>),
-    (combat, mut stats): (Option<Res<Combat>>, ResMut<CombatStats>),
+    (combat, mut stats): (Option<ResMut<Combat>>, ResMut<CombatStats>),
 ) {
     let coop = &mut *coop;
     let hosting = coop.link.as_ref().is_some_and(|l| l.is_host());
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
-    let (Some(game), Some(residents), Some(world), Some(sim), Some(combat), true) = (game, residents, world, sim, combat, hosting) else {
+    let (Some(game), Some(residents), Some(world), Some(sim), Some(mut combat), true) = (game, residents, world, sim, combat, hosting) else {
         if !coop.far.fighters.is_empty() {
             coop.far = FarFights::default();
         }
@@ -163,6 +169,7 @@ pub(super) fn far_fights(
     let undrawn = if guests.is_empty() { Vec::new() } else { residents.simulated_undrawn(&world, &streamer) };
     let far = &mut coop.far;
     let mut still = HashSet::new();
+    let mut shots: Vec<(FormId, [f32; 3], [f32; 3])> = Vec::new();
     for (r, _, space, feet, _, _) in undrawn {
         let me = FormId(r);
         if game.is_dead(me) {
@@ -247,6 +254,20 @@ pub(super) fn far_fights(
         }
         *coop.npc_attacks.entry(r).or_default() = coop.npc_attacks.get(&r).copied().unwrap_or(0).wrapping_add(1);
         let lands = !f.gun || crate::npc_combat::next_unit(&mut far.rng) < hit_chance(d, gun_range);
+        // A gun's shot, for the guests to draw (`nvf_play::combat::Combat::sent_shots`): from
+        // its eyes to the player's chest, or past it when it misses.
+        if let (true, Some(proj)) = (f.gun, ws.and_then(|w| w.projectile)) {
+            let from = [feet[0], feet[1], feet[2] + SHOT_EYE];
+            let mut to = [tfeet[0], tfeet[1], tfeet[2] + SHOT_CHEST];
+            if !lands {
+                let side = (crate::npc_combat::next_unit(&mut far.rng) - 0.5) * 2.0 * MISS_BY;
+                let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+                let flat = dx.hypot(dy).max(1.0);
+                // Past the player, to one side, as far again.
+                to = [to[0] + dx - dy / flat * side, to[1] + dy + dx / flat * side, to[2] + (crate::npc_combat::next_unit(&mut far.rng) - 0.5) * MISS_BY];
+            }
+            shots.push((proj, from, to));
+        }
         if !lands {
             far.misses += 1;
             continue;
@@ -260,6 +281,11 @@ pub(super) fn far_fights(
         stats.coop_hits.push((Some(me), RelayedHit { target, dealt, weapon: f.weapon, location: 0, critical: false, limb: None, armour: None }));
     }
     // Fights that ended (its target gone, it dead or out of the area): the AI holds again.
+    if !shots.is_empty() {
+        combat.share_npc_shots = true;
+        let room = nvf_play::combat::SENT_SHOTS_MAX.saturating_sub(combat.sent_shots.len());
+        combat.sent_shots.extend(shots.into_iter().take(room));
+    }
     for r in far.fighters.keys().copied().filter(|r| !still.contains(r)).collect::<Vec<_>>() {
         far.fighters.remove(&r);
         game.awareness.engage.remove(&FormId(r));

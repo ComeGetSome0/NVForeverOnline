@@ -1535,7 +1535,10 @@ impl Residents {
                         Space::World(ws) => crate::actor_feet::land_height_in(world, ws, w.feet[0], w.feet[1]),
                         Space::Interior(_) => None,
                     };
-                    (r.actor.0, r.base, w.space, crate::actor_feet::on_the_land(w.feet, land), w.heading, a.activity == Activity::Travelling && w.moving)
+                    // Walking whatever it does (a sandbox's wander, a far fight's approach
+                    // too, not only a trip): a guest plays its walk (the owner's online test
+                    // of 2026-11-28: NPCs slid standing).
+                    (r.actor.0, r.base, w.space, crate::actor_feet::on_the_land(w.feet, land), w.heading, w.moving)
                 })
             })
             .collect()
@@ -3205,7 +3208,7 @@ impl Core {
     /// the drawn body moved, so a guest heard the host's NPCs from where its own game
     /// last had them, often thousands of units off: "only when standing very close",
     /// Swanick not at all; owner playtest].
-    fn follow(&mut self, game: &mut Game, remote: &HashMap<u32, RemotePose>, mut phys: Option<&mut PhysState>, blocks: Option<&mut ActorBlocks>, now: f32) {
+    fn follow(&mut self, game: &mut Game, remote: &HashMap<u32, RemotePose>, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, now: f32) {
         self.join(game);
         for (&id, pose) in remote {
             let Some(a) = self.ai.agents.get_mut(&FormId(id)) else { continue };
@@ -3240,7 +3243,14 @@ impl Core {
                 p.remove_npc(id);
             }
         }
-        self.note(game, blocks, &HashSet::new(), now);
+        self.note(game, blocks.as_deref_mut(), &HashSet::new(), now);
+        // The host's actors stand where the host has them: in this player's way there, not
+        // pushed aside here, where nothing would take the push (the owner's online test of
+        // 2026-11-28: players walked through NPCs, whose blocks had been pushed off them).
+        if let Some(b) = blocks {
+            b.standing.clear();
+            b.pushes.clear();
+        }
     }
 
     /// The actors a game places ([`Core::scripted`]) put where it has them, as a co-op

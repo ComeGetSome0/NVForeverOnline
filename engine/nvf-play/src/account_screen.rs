@@ -12,6 +12,9 @@
 //!   the field chosen; Enter takes the button chosen (in a field: the form's first
 //!   button); Escape leaves the server (the main menu). While it is up no game control
 //!   reads a key (`crate::bindings::KeyboardCapture`, set by `crate::pause`).
+//! - **The mouse**: the pointer is free while it is up (`crate::player`'s grab, as the
+//!   character creator's), the view does not turn; a click on a field types there, on a
+//!   button takes it.
 //!
 //! The words are NVForever's own. Test aid `NVF_PLAY_TEST_ACCOUNT="<seconds>:<action>,..."`
 //! (real seconds): `name=<text>`, `password=<text>`, `again=<text>`, `register` (to the
@@ -197,10 +200,11 @@ fn input(
     let mut chosen = None;
     for (p, act) in &buttons {
         if let Some(i) = list.iter().position(|a| a == act) {
-            match p {
-                PointerState::Hovered => screen.selected = i,
-                PointerState::Pressed => chosen = Some(*act),
-                PointerState::None => {}
+            // A click chooses; the pointer passing over a line does not move the typing
+            // from the field chosen (the owner's online test of 2026-11-28).
+            if *p == PointerState::Pressed {
+                chosen = Some(*act);
+                screen.selected = i;
             }
         }
     }

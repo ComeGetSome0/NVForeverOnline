@@ -151,6 +151,8 @@ fn units(v: f32) -> String {
 pub enum MarkKind {
     NameTag,
     Ping,
+    /// A health bar over an NPC ([`OverheadHealth`]).
+    Health,
 }
 
 /// A ping as it goes between the games: the place (worldspace, interior 0 for none), the
@@ -235,7 +237,27 @@ struct Shown {
     focus: bool,
     /// A name tag's distance fade: its strength and size (1 for pings, [`tag_fade`]).
     fade: (f32, f32),
+    /// Its health bar's fill, percent (a player's tag, an NPC's bar).
+    health: Option<u8>,
 }
+
+/// The health bars over the NPCs near this player in a co-op or online game (the owner's
+/// online test, 2026-11-28): each drawn actor's reference, the top of its head (its feet
+/// and [`HEAD_HEIGHT`], game space) and its health in percent, nearest first, at most
+/// [`BARS_MAX`], out to the name tags' far distance; the dead and the other players'
+/// puppets (their name tags carry theirs) have none. Read every [`BARS_EVERY`] seconds.
+#[derive(Resource, Default, Debug)]
+pub struct OverheadHealth {
+    pub actors: Vec<(u32, [f32; 3], u8)>,
+    next: f32,
+}
+
+/// [`OverheadHealth`]'s count and pace.
+pub const BARS_MAX: usize = 12;
+pub const BARS_EVERY: f32 = 0.25;
+/// A health bar's size (logical pixels) and the gap under a name (pixels).
+const BAR_SIZE: Vec2 = Vec2::new(64.0, 6.0);
+const BAR_GAP: f32 = 3.0;
 
 /// A mark's root node on the screen.
 #[derive(Component)]
@@ -252,8 +274,9 @@ impl Plugin for WorldMarksPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<NameTags>().init_resource::<HiddenTags>().init_resource::<Pings>().add_systems(Update, ping_input.in_set(PlaySet::Input).after(crate::control::read_controls)).add_systems(
             Update,
-            (take_pings, ping_sound, draw, trace_tags).chain().in_set(PlaySet::Ui),
+            (take_pings, ping_sound, overhead_health, draw, trace_tags).chain().in_set(PlaySet::Ui),
         );
+        app.init_resource::<OverheadHealth>();
         add_setting(
             app,
             Setting {
@@ -454,7 +477,7 @@ type TagParams<'w> = (Res<'w, NameTags>, Res<'w, HiddenTags>, Option<Res<'w, cra
 fn draw(
     mut commands: Commands,
     (tags, hidden, drink, stage): TagParams,
-    pings: Res<Pings>,
+    (pings, bars): (Res<Pings>, Res<OverheadHealth>),
     mates: Res<SocialMates>,
     heads: Res<crate::emotes::MateHeads>,
     loc: Option<Res<Location>>,
@@ -501,7 +524,17 @@ fn draw(
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
                 }
-                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade }, s));
+                let health = Some(m.health).filter(|&h| h <= 100);
+                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health }, s));
+            }
+            // The NPCs' bars.
+            for &(_, top, health) in &bars.actors {
+                let Some(fade) = tag_fade(space::to_bevy(top).distance(eye), tags.near, tags.far) else { continue };
+                let Some((s, true)) = tag_point(cam, ct, size, top) else { continue };
+                if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
+                    continue;
+                }
+                want.push((Shown { kind: MarkKind::Health, label: String::new(), distance: None, focus: focus(s), fade, health: Some(health) }, s));
             }
         }
         for p in pings.0.iter().filter(|p| p.msg.here(loc)) {
@@ -510,7 +543,7 @@ fn draw(
             let Some((s, _)) = on_screen(cam, ct, size, at) else { continue };
             let s = Vec2::new(s.x.clamp(EDGE.x, 1.0 - EDGE.x), s.y.clamp(EDGE.y, 1.0 - EDGE.y));
             let feet = (space::to_bevy(at).distance(eye) / UNITS_PER_FOOT).round() as i64;
-            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0) }, s));
+            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0), health: None }, s));
         }
     }
     let bc = crate::interface::bc_supported(formats.as_deref());
@@ -577,13 +610,74 @@ fn draw(
                     }
                 }
             }
-            for text in shown.distance.iter().chain(std::iter::once(&shown.label)) {
+            // The health bar, under the name (or alone, an NPC's): its frame, faint, and
+            // its fill, in the HUD's colour.
+            if let Some(h) = shown.health {
+                top -= BAR_SIZE.y + BAR_GAP;
+                p.spawn((at(-BAR_SIZE.x / 2.0, top, BAR_SIZE.x, BAR_SIZE.y), BackgroundColor(amber(255.0).with_alpha(alpha * 0.25))));
+                let fill = BAR_SIZE.x * f32::from(h.min(100)) / 100.0;
+                p.spawn((at(-BAR_SIZE.x / 2.0, top, fill, BAR_SIZE.y), BackgroundColor(color)));
+            }
+            for text in shown.distance.iter().chain(std::iter::once(&shown.label)).filter(|t| !t.trim().is_empty()) {
                 let Some(line) = kit.face.font.lines(text.trim(), None).into_iter().next() else { continue };
                 top -= line_h;
                 set_line(p, &kit.face, &line, -line.width / 2.0, top + base, color);
             }
         });
     }
+}
+
+/// [`OverheadHealth`] read again (module notes): in a co-op or online game, with the name
+/// tags on.
+#[allow(clippy::too_many_arguments)]
+fn overhead_health(
+    time: Res<Time>,
+    tags: Res<NameTags>,
+    mates: Res<SocialMates>,
+    mut bars: ResMut<OverheadHealth>,
+    mut script: Option<ResMut<crate::script::ScriptState>>,
+    sim: Option<ResMut<SimState>>,
+    drawn: Query<&crate::RefVisual, (With<crate::hitvol::ActorBoundsCandidate>, Without<crate::DrawOnly>)>,
+) {
+    let now = time.elapsed_secs();
+    if now < bars.next {
+        return;
+    }
+    bars.next = now + BARS_EVERY;
+    let (Some(mut sim), Some(rt), true, true) = (sim, script.as_deref_mut().and_then(|s| s.rt.as_mut()), tags.on, mates.me.is_some()) else {
+        bars.actors.clear();
+        return;
+    };
+    let Some(me) = sim.world.peek(fnv_sim::FormId::PLAYER_REF).map(|s| s.pos) else { return };
+    let mut refs: Vec<u32> = drawn.iter().map(|r| r.0).collect();
+    refs.sort_unstable();
+    refs.dedup();
+    let far = tags.far;
+    let found = crate::script::with_world(rt, &mut sim, |rt| {
+        let g = &mut rt.game;
+        let mut v: Vec<(u32, [f32; 3], u8, f32)> = refs
+            .iter()
+            .filter(|&&r| r != fnv_sim::FormId::PLAYER_REF.0 && !crate::hitvol::is_player_puppet(r) && !mates.mates.iter().any(|m| m.reference == r))
+            .filter_map(|&r| {
+                let id = fnv_sim::FormId(r);
+                if g.is_dead(id) || g.is_coop_actor(id) {
+                    return None;
+                }
+                let feet = g.world.peek(id)?.pos;
+                let d = ((feet[0] - me[0]).powi(2) + (feet[1] - me[1]).powi(2) + (feet[2] - me[2]).powi(2)).sqrt();
+                if d > far {
+                    return None;
+                }
+                let max = g.max_health(id);
+                let health = fnv_game::functions::actor_health(g, id).ok()?;
+                (max > 0.0).then(|| (r, [feet[0], feet[1], feet[2] + HEAD_HEIGHT], ((health / max).clamp(0.0, 1.0) * 100.0).round() as u8, d))
+            })
+            .collect();
+        v.sort_by(|a, b| a.3.total_cmp(&b.3));
+        v.truncate(BARS_MAX);
+        v
+    });
+    bars.actors = found.into_iter().map(|(r, top, h, _)| (r, top, h)).collect();
 }
 
 /// A mark's box about its point (logical pixels): the arrow (pings) with its tip on the
@@ -600,7 +694,11 @@ fn mark_box(kit: &Kit, shown: &Shown) -> Rect {
             half = 7.0 * std::f32::consts::SQRT_2;
         }
     }
-    for text in shown.distance.iter().chain(std::iter::once(&shown.label)) {
+    if shown.health.is_some() {
+        top -= BAR_SIZE.y + BAR_GAP;
+        half = half.max(BAR_SIZE.x / 2.0);
+    }
+    for text in shown.distance.iter().chain(std::iter::once(&shown.label)).filter(|t| !t.trim().is_empty()) {
         let Some(line) = kit.face.font.lines(text.trim(), None).into_iter().next() else { continue };
         top -= line_h;
         half = half.max(line.width / 2.0);

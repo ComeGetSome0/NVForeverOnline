@@ -1074,6 +1074,49 @@ server's own inventories, lag compensation (§18.2), the parts of a character ma
 (§21.2).
 
 
+### 24.1 The owner's online test of 2026-11-28
+
+The owner played the test build 3f142cd (a server, two clients) and listed what was
+wrong; [design] what was done about each (protocol 154):
+
+1. **Locked doors**: `--unlock doors|all|none` (doors by default): those locks open for
+   anyone, as if unlocked (`fnv_sim::World::set_unlocked`); the server's rules carry it to
+   the clients (`Effect::Rules::unlocked`), set each frame so a world loaded anew keeps it.
+2. **NPCs without animations** near the clients: the server simulates them without
+   drawing them (`coop::areas`) and sent them as walking only on a trip; now whenever its
+   AI moves them (residents' `simulated_undrawn`).
+3. **NPCs that do not shoot**: a far fight's fighter (`far_combat`) went with its weapon
+   holstered (no `DRAWN`) and its heading its walker's: now drawn and aiming, turned to the
+   player it fights with the pitch to its chest, so a client plays its attacks and the
+   shots of 4. The real fight there (drawn, with physics) is P8's.
+4. **Shots not seen**: each game's shots (the player's; on the host its NPCs', a far
+   fight's from the shooter's eyes to the player's chest or past it) go to the others as
+   `coop_social::wire::Msg::Shots` (the projectile, from the muzzle to where it ended, at
+   most 24 a message) and are drawn there as a visual-only shot (`combat::Ghost`); their
+   hits stay the shooter's game's.
+5. **Health bars over heads**: under each other player's name tag (its health in its state,
+   `PlayerState::health`, from its HUD) and over the 12 nearest drawn NPCs out to the name
+   tags' far distance (`world_marks::OverheadHealth`), in a co-op or online game with the
+   name tags on.
+6. **Items on the ground** were per-player loot (story co-op's): online (a server, its
+   clients) they are the server's: a client's pickup of any loose item is asked of the
+   server (`Loose::Took`), which takes it from every world or, gone already, has it given
+   back; items the server makes (an NPC's dropped weapon) reach the clients.
+7. **Positions**: the server keeps where it holds each player's actor with its character on
+   each save, and puts a player who comes back there (`Life::SpawnAt`); co-op's trip
+   beside the host is not made then (`coop::rejoin`).
+8. **The character creation menus**: not reproduced yet (the owner's words: controls and
+   view); asked for what goes wrong.
+9. **Collisions**: the other players' bodies are in each other's way again (not one that is
+   down, for a revive), and a client's NPCs stand where the server has them, not pushed off
+   their blocks (`residents::Core::follow`).
+
+[observed 2026-11-28: the rules reached both clients ("locks open for anyone: doors"); a
+client took a shot glass in the Prospector Saloon and the server took it from every world
+("gone for every player"); its shot was drawn on the other client ("1 shot(s) of another
+game drawn here"); the other client's screen showed bars over three NPCs; a client that
+logged in again was put back in the saloon by the server ("comes back where it was").]
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

@@ -602,6 +602,24 @@ fn doors_teleport_or_toggle() {
     assert_eq!(w.activate(p, id(CHAIR_REF)).unwrap().outcome, Outcome::Activated);
 }
 
+/// An online server's `--unlock`: a locked door, or container, opens for anyone without
+/// its key, as if it was not locked.
+#[test]
+fn locks_open_for_anyone_when_the_server_says() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let p = FormId::PLAYER_REF;
+    w.lock(id(PLAIN_DOOR), Some(25)).unwrap();
+    w.set_unlocked(true, false);
+    assert!(matches!(w.activate(p, id(PLAIN_DOOR)).unwrap().outcome, Outcome::DoorToggled { .. }), "a door opens");
+    assert_eq!(w.activate(p, id(SAFE_REF)).unwrap().outcome, Outcome::Locked { level: 50 }, "doors only: a container stays locked");
+    w.set_unlocked(true, true);
+    assert_eq!(w.activate(p, id(SAFE_REF)).unwrap().outcome, Outcome::OpenedContainer { container: id(SAFE_REF) }, "containers too");
+    w.set_unlocked(false, false);
+    w.lock(id(PLAIN_DOOR), Some(25)).unwrap();
+    assert_eq!(w.activate(p, id(PLAIN_DOOR)).unwrap().outcome, Outcome::Locked { level: 25 }, "off again");
+}
+
 /// A stand-in for the physics placement `fnvtool sim run` supplies.
 struct Lift;
 

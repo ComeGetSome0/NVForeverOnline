@@ -22,6 +22,7 @@
 //! seconds): at each time the newest item the player dropped (`NVF_PLAY_TEST_DROP`), of
 //! that item if one is named, is picked up as E on it would (`ActivateNext`), whatever the
 //! crosshair is on: a pick-up in either view, for its clip (nvforever `consume_anims.rs`).
+//! `<seconds>:ref=<reference FormID hex>` picks up that reference of the world instead.
 //!
 //! Test aid: `NVF_PLAY_TEST_ACTIVATE=<seconds>[,<seconds>...]` presses E at those times
 //! on the world aids' clock (`crate::pause::WorldAidClock`; unattended in-game checks).
@@ -799,7 +800,7 @@ impl AutoActivate {
 
 /// `NVF_PLAY_TEST_PICKUP`: (world aid seconds, the item or any), soonest first.
 #[derive(Resource, Default)]
-pub(crate) struct AutoPickup(Vec<(f32, Option<u32>)>);
+pub(crate) struct AutoPickup(Vec<(f32, Option<u32>, bool)>);
 
 impl AutoPickup {
     fn from_env() -> AutoPickup {
@@ -807,9 +808,11 @@ impl AutoPickup {
         let mut out = Vec::new();
         for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let (t, item) = part.split_once(':').map_or((part, None), |(t, i)| (t, Some(i)));
+            let reference = item.is_some_and(|i| i.trim().starts_with("ref="));
+            let item = item.map(|i| i.trim().trim_start_matches("ref="));
             match (t.trim().parse::<f32>(), item.map(|i| u32::from_str_radix(i.trim().trim_start_matches("0x"), 16))) {
-                (Ok(t), None) => out.push((t, None)),
-                (Ok(t), Some(Ok(i))) => out.push((t, Some(i))),
+                (Ok(t), None) => out.push((t, None, false)),
+                (Ok(t), Some(Ok(i))) => out.push((t, Some(i), reference)),
                 _ => warn!("NVF_PLAY_TEST_PICKUP: {part:?}: expected <seconds>[:<item FormID hex>]"),
             }
         }
@@ -822,8 +825,13 @@ impl AutoPickup {
 /// `NVF_PLAY_TEST_PICKUP`: the newest dropped item (of that base) goes to `ActivateNext`.
 fn pickup_aid(aid_time: crate::pause::AidTime, mut aid: ResMut<AutoPickup>, sim: Res<SimState>, mut next: ResMut<ActivateNext>) {
     let Some(now) = aid_time.world_secs() else { return };
-    while aid.0.first().is_some_and(|(t, _)| *t <= now) {
-        let (_, item) = aid.0.remove(0);
+    while aid.0.first().is_some_and(|(t, _, _)| *t <= now) {
+        let (_, item, reference) = aid.0.remove(0);
+        if let (true, Some(r)) = (reference, item) {
+            info!("test aid NVF_PLAY_TEST_PICKUP: picks up the world's {r:08X}");
+            next.0 = Some(r);
+            continue;
+        }
         let found = sim.world.created().filter(|(_, s)| !s.deleted() && s.enabled() && item.is_none_or(|i| s.base.0 == i)).filter(|(_, s)| sim.forms.get(s.base).is_some_and(|b| matches!(b.data, BaseData::Item(_)))).map(|(id, _)| id).last();
         match found {
             Some(id) => {

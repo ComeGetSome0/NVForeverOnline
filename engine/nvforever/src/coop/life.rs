@@ -117,6 +117,10 @@ fn point_line(l: &str) -> (&str, Option<&str>) {
 /// Both sides' state (module notes).
 #[derive(Default)]
 pub struct Lives {
+    /// The client: the server put this player somewhere this visit (a first join, a
+    /// return to where it was, a respawn): co-op's trip beside the host is not made
+    /// (`coop::rejoin`).
+    pub(super) placed: bool,
     /// The server: bodies (reference, its player's name, when made), and each dead
     /// player's spawn points, nearest where it fell first (by id).
     bodies: Vec<(FormId, String, f32)>,
@@ -247,6 +251,15 @@ pub fn lives(
                 link.send_reliable(Some(id), repl::pack_life(&m));
             }
         }
+        // Characters that came back go back where they were.
+        for (id, cell, pos, yaw) in coop.characters.take_returning() {
+            let (w, interior) = match sim.world.placed.world_of(cell) {
+                Some(w) => (w.0, 0),
+                None => (0, cell.0),
+            };
+            info!("life: {} comes back where it was: {cell} at ({:.0}, {:.0}, {:.0})", name(id), pos[0], pos[1], pos[2]);
+            link.send_reliable(Some(id), repl::pack_life(&Life::SpawnAt { world: w, interior, pos, yaw, kit: Vec::new() }));
+        }
         for (id, m) in heard {
             match m {
                 Life::Fell { cell, pos, yaw } => {
@@ -340,6 +353,7 @@ pub fn lives(
                         let _ = sim.world.add_item(FormId::PLAYER_REF, FormId(*item), *n);
                     }
                     travel.write(TravelRequest(Travel { world: (world != 0).then_some(world), interior: (interior != 0).then_some(interior), feet: pos, heading_deg: yaw.to_degrees(), pitch_deg: None }));
+                    st.placed = true;
                     info!("life: this player {} ({}) with {} stacks of the starting kit", if dead { "comes back" } else { "starts" }, if interior != 0 { format!("interior {interior:#010X}") } else { format!("worldspace {world:#010X}") }, kit.len());
                     if let (true, Some(c)) = (dead, corner.as_deref_mut()) {
                         c.push("You respawned".into());
