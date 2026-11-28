@@ -275,6 +275,7 @@ fn ensure_body(phys: &mut PhysState, unstuck: &mut HashMap<u32, Unstuck>, refusa
     // In an online server's other player's interior: a body in that interior's space (P8).
     let interior = match space {
         Space::Interior(c) if phys.extra_interiors.contains_key(&c) => Some(c),
+        Space::World(w) if phys.extra_worlds.contains_key(&w) => Some(w),
         _ => None,
     };
     if !phys.add_npc_in(id, feet, interior) {
@@ -524,6 +525,7 @@ fn in_loaded_space(walker: &Walker, phys: &PhysState) -> bool {
     match (walker.space, phys.space) {
         // An online server's other players' interiors, loaded in spaces of their own (P8).
         (Space::Interior(c), _) if phys.extra_interiors.contains_key(&c) => true,
+        (Space::World(w), _) if phys.extra_worlds.contains_key(&w) => true,
         (Space::Interior(c), nvf_play::phys::cells::Space::Interior(i)) => c == i,
         (Space::World(w), nvf_play::phys::cells::Space::Exterior) => w == phys.worldspace,
         _ => false,
@@ -534,6 +536,10 @@ fn in_loaded_space(walker: &Walker, phys: &PhysState) -> bool {
 fn ready_for(walker: &Walker, phys: &PhysState) -> bool {
     match walker.space {
         Space::Interior(c) if phys.extra_interiors.contains_key(&c) => phys.cells.contains_key(&nvf_play::phys::cells::PhysCell::Interior(c)),
+        Space::World(w) if phys.extra_worlds.contains_key(&w) => {
+            let (x, y) = fnv_world::cell_of(walker.feet[0], walker.feet[1]);
+            phys.cells.contains_key(&nvf_play::phys::cells::PhysCell::World(w, x, y))
+        }
         _ => phys.ready_at(walker.feet),
     }
 }
@@ -3672,6 +3678,9 @@ fn drawn(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -
     match (space, streamer.interior) {
         // An online server's other players' interiors, drawn beside its own place (P8).
         (Space::Interior(c), _) if streamer.extra_interiors.contains_key(&c) => true,
+        // An online server's players in other worldspaces: their squares' actors are drawn
+        // there (no cell is drawn, its collision is in a space of its own, P8).
+        (Space::World(w), _) if w != world.world && crate::coop::server() && streamer.coop_areas.iter().any(|a| a.space == Space::World(w) && a.cells.contains(&fnv_world::cell_of(feet[0], feet[1]))) => true,
         (Space::Interior(c), Some(i)) => c == i,
         (Space::World(w), None) => w == world.world && streamer.loaded.contains_key(&fnv_world::cell_of(feet[0], feet[1])),
         _ => false,

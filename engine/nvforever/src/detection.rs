@@ -447,12 +447,16 @@ impl SightFilters {
 /// `PhysState::extra_interiors`), else 0.
 fn space_of(phys: Option<&PhysState>, sim: Option<&SimState>, r: u32) -> u8 {
     let (Some(phys), Some(sim)) = (phys, sim) else { return 0 };
-    if phys.extra_interiors.is_empty() {
+    if phys.extra_interiors.is_empty() && phys.extra_worlds.is_empty() {
         return 0;
     }
     let id = FormId(r);
     let cell = sim.world.peek(id).and_then(|s| s.cell).or_else(|| sim.world.placed.get(id).and_then(|p| p.cell));
-    cell.and_then(|c| phys.extra_interiors.get(&c.0)).copied().unwrap_or(0)
+    let Some(c) = cell else { return 0 };
+    if let Some(&t) = phys.extra_interiors.get(&c.0) {
+        return t;
+    }
+    sim.world.placed.world_of(c).and_then(|w| phys.extra_worlds.get(&w.0)).map_or(0, |e| e.0)
 }
 
 /// [`clear_sight`] on read-only queries, so many can run at once ([`clear_sights`]);

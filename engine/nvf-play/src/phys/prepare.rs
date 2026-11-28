@@ -321,7 +321,7 @@ pub fn cell(src: &Source, job: &Job) -> Prepared {
     let d = &src.d;
     let mut out =
         Prepared { cell: job.cell, surface: None, terrain: None, refs: Vec::with_capacity(job.refs.len()), times: LoadTimes::default() };
-    if let (PhysCell::Exterior(x, y), Some(land)) = (job.cell, job.land) {
+    if let (PhysCell::Exterior(x, y) | PhysCell::World(_, x, y), Some(land)) = (job.cell, job.land) {
         let t = Instant::now();
         let mut ids = job.lands;
         ids[1][1] = Some(land);

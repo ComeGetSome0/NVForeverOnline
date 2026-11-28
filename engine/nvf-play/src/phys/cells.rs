@@ -10,6 +10,9 @@ use fnv_world::cell_of;
 
 /// Exterior squares loaded around the player's square in each direction.
 pub const RADIUS: i32 = 1;
+/// Squares of another worldspace loaded around each of its players there (P8): 5 x 5, the
+/// squares whose actors the server draws there (nvforever `coop::areas`).
+pub const WORLD_RADIUS: i32 = 2;
 /// Extra squares a loaded cell may lag behind before it is dropped.
 pub const HYSTERESIS: i32 = 1;
 
@@ -21,6 +24,9 @@ pub enum PhysCell {
     Exterior(i32, i32),
     /// An interior cell (FormID).
     Interior(u32),
+    /// A grid square of another worldspace than the one being played (its FormID), in
+    /// a physics space of its own: an online server's players there (P8).
+    World(u32, i32, i32),
 }
 
 /// Where the player is: the worldspace or an interior cell.
@@ -66,20 +72,37 @@ pub struct Plan {
 }
 
 pub fn plan(space: Space, loaded: &[PhysCell], feet: [f32; 3]) -> Plan {
-    plan_with(space, loaded, feet, &[], &[])
+    plan_with(space, loaded, feet, &[], &[], &[])
 }
 
 /// [`plan`] with more exterior centres (grid squares) kept loaded as the player's is, in
 /// the same worldspace, and more interiors kept loaded (in spaces of their own,
 /// `fnv_phys::PhysWorld::set_ref_space`): an online server's players (nvforever
 /// `coop::areas`, P8). Inside, the interior, and those interiors.
-pub fn plan_with(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i32)], interiors: &[u32]) -> Plan {
+pub fn plan_with(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i32)], interiors: &[u32], worlds: &[(u32, Vec<(i32, i32)>)]) -> Plan {
     let mut p = plan_one(space, loaded, feet, extra);
-    p.unload.retain(|c| !matches!(c, PhysCell::Interior(i) if interiors.contains(i)));
-    for &i in interiors {
-        let c = PhysCell::Interior(i);
+    // Another worldspace's square stays while one of its players is within reach of it.
+    let kept = |ws: u32, c: (i32, i32), reach: i32| worlds.iter().filter(|(w, _)| *w == ws).flat_map(|(_, cs)| cs.iter()).any(|&e| ring(c, e) <= reach);
+    p.unload.retain(|c| match *c {
+        PhysCell::Interior(i) => !interiors.contains(&i),
+        PhysCell::World(ws, x, y) => !kept(ws, (x, y), WORLD_RADIUS + HYSTERESIS),
+        PhysCell::Exterior(..) => true,
+    });
+    let mut push = |c: PhysCell| {
         if !loaded.contains(&c) && !p.load.contains(&c) {
             p.load.push(c);
+        }
+    };
+    for &i in interiors {
+        push(PhysCell::Interior(i));
+    }
+    for (ws, centres) in worlds {
+        for &(cx, cy) in centres {
+            for dy in -WORLD_RADIUS..=WORLD_RADIUS {
+                for dx in -WORLD_RADIUS..=WORLD_RADIUS {
+                    push(PhysCell::World(*ws, cx + dx, cy + dy));
+                }
+            }
         }
     }
     p
@@ -98,7 +121,7 @@ fn plan_one(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i3
                 .copied()
                 .filter(|&c| match c {
                     PhysCell::Exterior(x, y) => std::iter::once(centre).chain(extra.iter().copied()).all(|e| ring((x, y), e) > RADIUS + HYSTERESIS),
-                    PhysCell::Interior(_) => true,
+                    PhysCell::Interior(_) | PhysCell::World(..) => true,
                 })
                 .collect();
             let mut load: Vec<PhysCell> = Vec::new();
@@ -119,21 +142,31 @@ mod tests {
 
     #[test]
     fn more_centres_keep_their_squares_loaded_too() {
-        let p = plan_with(Space::Exterior, &[PhysCell::Exterior(10, 10), PhysCell::Exterior(40, 40)], at(0, 0), &[(10, 10)], &[]);
+        let p = plan_with(Space::Exterior, &[PhysCell::Exterior(10, 10), PhysCell::Exterior(40, 40)], at(0, 0), &[(10, 10)], &[], &[]);
         assert_eq!(p.unload, vec![PhysCell::Exterior(40, 40)], "far from every centre");
         assert_eq!(p.load.len(), 9 + 8, "the player's 3x3, the other's but the one in");
         assert_eq!(p.load[0], PhysCell::Exterior(0, 0), "the player's own first");
         assert!(p.load.contains(&PhysCell::Exterior(11, 11)));
-        assert_eq!(plan_with(Space::Interior(7), &[], at(0, 0), &[(10, 10)], &[]).load, vec![PhysCell::Interior(7)], "inside: the interior only");
+        assert_eq!(plan_with(Space::Interior(7), &[], at(0, 0), &[(10, 10)], &[], &[]).load, vec![PhysCell::Interior(7)], "inside: the interior only");
     }
 
     #[test]
     fn other_interiors_stay_loaded_beside_the_space() {
-        let p = plan_with(Space::Exterior, &[PhysCell::Interior(5), PhysCell::Interior(6)], at(0, 0), &[], &[5, 9]);
+        let p = plan_with(Space::Exterior, &[PhysCell::Interior(5), PhysCell::Interior(6)], at(0, 0), &[], &[5, 9], &[]);
         assert_eq!(p.unload, vec![PhysCell::Interior(6)], "one no player is in goes");
         assert!(p.load.contains(&PhysCell::Interior(9)) && !p.load.contains(&PhysCell::Interior(5)));
-        let p = plan_with(Space::Interior(7), &[PhysCell::Interior(5)], at(0, 0), &[], &[5]);
+        let p = plan_with(Space::Interior(7), &[PhysCell::Interior(5)], at(0, 0), &[], &[5], &[]);
         assert!(p.unload.is_empty() && p.load == vec![PhysCell::Interior(7)]);
+    }
+
+    #[test]
+    fn another_worldspaces_squares_stay_round_its_players() {
+        let strip = 0x0010_0000;
+        let loaded = [PhysCell::World(strip, 0, 0), PhysCell::World(strip, 9, 9), PhysCell::World(7, 0, 0)];
+        let p = plan_with(Space::Exterior, &loaded, at(30, 30), &[], &[], &[(strip, vec![(1, 0)])]);
+        assert!(p.unload.contains(&PhysCell::World(strip, 9, 9)) && p.unload.contains(&PhysCell::World(7, 0, 0)), "far, or no player's worldspace");
+        assert!(!p.unload.contains(&PhysCell::World(strip, 0, 0)));
+        assert_eq!(p.load.iter().filter(|c| matches!(c, PhysCell::World(..))).count(), 24, "the 5 x 5 but the one in");
     }
 
     fn at(gx: i32, gy: i32) -> [f32; 3] {

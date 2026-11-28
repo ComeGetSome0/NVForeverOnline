@@ -58,6 +58,7 @@ pub(super) fn coop_areas(
         if let Some(p) = phys.as_deref_mut().filter(|p| !p.extra_centres.is_empty() || !p.extra_interiors.is_empty()) {
             p.extra_centres.clear();
             p.extra_interiors.clear();
+            p.extra_worlds.clear();
         }
         return;
     };
@@ -128,7 +129,7 @@ pub(super) fn coop_areas(
             if p.extra_interiors.contains_key(&c) {
                 continue;
             }
-            match (1..=MAX_SPACES).find(|t| !p.extra_interiors.values().any(|u| u == t)) {
+            match (1..=MAX_SPACES).find(|t| !p.extra_interiors.values().any(|u| u == t) && !p.extra_worlds.values().any(|e| e.0 == *t)) {
                 Some(t) => {
                     info!("co-op areas: the server's physics holds interior {c:#010X} in space {t}");
                     p.extra_interiors.insert(c, t);
@@ -138,6 +139,37 @@ pub(super) fn coop_areas(
         }
         if p.extra_interiors.len() < before {
             info!("co-op areas: the server's physics holds {} player interior(s)", p.extra_interiors.len());
+        }
+        // Its players in other worldspaces, each worldspace a space of its own (P8), with
+        // their squares: tags from the same pool as the interiors'.
+        let mut worlds: BTreeMap<u32, Vec<(i32, i32)>> = BTreeMap::new();
+        if server() && p.space == nvf_play::phys::cells::Space::Exterior {
+            for (_, place, c) in &coop.areas.last {
+                if let Place::Exterior(w) = place {
+                    if *w != p.worldspace {
+                        worlds.entry(*w).or_default().push(*c);
+                    }
+                }
+            }
+        }
+        let before = p.extra_worlds.len();
+        p.extra_worlds.retain(|w, _| worlds.contains_key(w));
+        for (w, centres) in worlds {
+            if let Some(e) = p.extra_worlds.get_mut(&w) {
+                e.1 = centres;
+                continue;
+            }
+            let used = |t: u8| p.extra_interiors.values().any(|u| *u == t) || p.extra_worlds.values().any(|e| e.0 == t);
+            match (1..=MAX_SPACES).find(|t| !used(*t)) {
+                Some(t) => {
+                    info!("co-op areas: the server's physics holds worldspace {w:#010X} in space {t}");
+                    p.extra_worlds.insert(w, (t, centres));
+                }
+                None => warn!("co-op areas: no space left for worldspace {w:#010X}: its actors stay simulated undrawn"),
+            }
+        }
+        if p.extra_worlds.len() < before {
+            info!("co-op areas: the server's physics holds {} other worldspace(s)", p.extra_worlds.len());
         }
     }
     if streamer.coop_areas != areas {

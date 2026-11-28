@@ -95,6 +95,12 @@ pub struct PhysState {
     /// More interiors kept loaded, each in a space of its own (its tag, 1 and up;
     /// `fnv_phys::PhysWorld::set_ref_space`): an online server's players' (P8).
     pub extra_interiors: BTreeMap<u32, u8>,
+    /// Other worldspaces than the one played, each in a space of its own (its tag), with
+    /// the squares of its players there: an online server's (P8).
+    pub extra_worlds: BTreeMap<u32, (u8, Vec<(i32, i32)>)>,
+    /// Another worldspace's persistent references by grid square, read once a worldspace
+    /// ([`PhysState::extra_worlds`]).
+    other_persistent: std::sync::Mutex<HashMap<u32, Arc<PersistentByGrid>>>,
     /// Loaded cells.
     pub cells: BTreeMap<PhysCell, LoadedCell>,
     /// The cell of every reference of the loaded cells, in the world or not (so a
@@ -240,6 +246,8 @@ impl Default for PhysState {
             space: Space::Exterior,
             extra_centres: Vec::new(),
             extra_interiors: BTreeMap::new(),
+            extra_worlds: BTreeMap::new(),
+            other_persistent: Default::default(),
             cells: BTreeMap::new(),
             ref_cell: HashMap::new(),
             created: BTreeMap::new(),
@@ -1069,6 +1077,7 @@ impl PhysState {
     fn space_of_cell(&self, cell: PhysCell) -> u8 {
         match cell {
             PhysCell::Interior(i) => self.extra_interiors.get(&i).copied().unwrap_or(0),
+            PhysCell::World(w, ..) => self.extra_worlds.get(&w).map_or(0, |e| e.0),
             PhysCell::Exterior(..) => 0,
         }
     }
@@ -1081,9 +1090,13 @@ impl PhysState {
                 (ws.and_then(|w| w.grid.get(&(x, y))).and_then(|id| d.index.cells.get(id)), self.persistent_by_grid.get(&(x, y)))
             }
             PhysCell::Interior(id) => (d.index.cells.get(&id), None),
+            PhysCell::World(w, x, y) => (d.index.worldspaces.get(&w).and_then(|ws| ws.grid.get(&(x, y))).and_then(|id| d.index.cells.get(id)), None),
         };
         let mut refs: Vec<u32> = record.map(|c| c.refs.clone()).unwrap_or_default();
         refs.extend(persistent.into_iter().flatten());
+        if let PhysCell::World(w, x, y) = cell {
+            refs.extend(self.persistent_of(d, w).get(&(x, y)).into_iter().flatten());
+        }
         // References placed in other squares whose bounds reach into this one (#2795).
         if let PhysCell::Exterior(x, y) = cell {
             refs.extend(self.reach.reaching((x, y)));
@@ -1091,7 +1104,7 @@ impl PhysState {
         refs.sort_unstable();
         refs.dedup();
         let land = match cell {
-            PhysCell::Exterior(..) => record.and_then(|c| c.land),
+            PhysCell::Exterior(..) | PhysCell::World(..) => record.and_then(|c| c.land),
             PhysCell::Interior(_) => None,
         };
         // The neighbours' LAND, which a smoothed surface reads along its edges (#2149).
@@ -1100,10 +1113,33 @@ impl PhysState {
                 let ws = d.index.worldspaces.get(&self.worldspace);
                 fnv_world::land_surface::land_ids((x, y), |g| ws.and_then(|w| w.grid.get(&g)).and_then(|id| d.index.cells.get(id)).and_then(|c| c.land))
             }
+            PhysCell::World(w, x, y) if land.is_some() => {
+                let ws = d.index.worldspaces.get(&w);
+                fnv_world::land_surface::land_ids((x, y), |g| ws.and_then(|w| w.grid.get(&g)).and_then(|id| d.index.cells.get(id)).and_then(|c| c.land))
+            }
             _ => Default::default(),
         };
         let models = refs.iter().filter_map(|r| self.destruction_models.get(r).map(|m| (*r, m.clone()))).collect();
         Job { cell, refs, land, lands, surface: crate::smooth_terrain::spec(), poses: Vec::new(), scales: Vec::new(), models }
+    }
+
+    /// Worldspace `w`'s persistent references by grid square, read once
+    /// ([`PhysState::extra_worlds`]).
+    fn persistent_of(&self, d: &PlayData, w: u32) -> Arc<PersistentByGrid> {
+        let mut kept = self.other_persistent.lock().unwrap_or_else(|e| e.into_inner());
+        kept.entry(w)
+            .or_insert_with(|| {
+                let mut by: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+                if let Some(pc) = d.index.worldspaces.get(&w).and_then(|ws| ws.persistent_cell).and_then(|c| d.index.cells.get(&c)) {
+                    for &r in &pc.refs {
+                        if let Some(p) = d.index.placement(d.lo, d.schema, r) {
+                            by.entry(cell_of(p.position[0], p.position[1])).or_default().push(r);
+                        }
+                    }
+                }
+                Arc::new(by)
+            })
+            .clone()
     }
 
     fn source(&self, ctx: &LoadCtx) -> Source {
@@ -1150,7 +1186,8 @@ impl PhysState {
             self.world.set_water(water_area(cell), surface);
         }
         if let Some(t) = terrain {
-            self.world.insert_terrain(t);
+            let space = self.space_of_cell(cell);
+            self.world.insert_terrain_in(t, space);
         }
         let mut ids = Vec::with_capacity(refs.len());
         let mut with_collision = 0;
@@ -1320,9 +1357,16 @@ impl PhysState {
         }
         let Some(c) = self.cells.remove(&cell) else { return };
         self.forget_standing_near(cell);
-        self.world.set_water(water_area(cell), None);
-        if let PhysCell::Exterior(x, y) = cell {
-            self.world.remove_terrain((x, y));
+        match cell {
+            PhysCell::Exterior(x, y) => {
+                self.world.set_water(water_area(cell), None);
+                self.world.remove_terrain((x, y));
+            }
+            PhysCell::World(_, x, y) => {
+                let space = self.space_of_cell(cell);
+                self.world.remove_terrain_in((x, y), space);
+            }
+            PhysCell::Interior(_) => self.world.set_water(water_area(cell), None),
         }
         for r in c.refs {
             // Still held by another loaded square (#2795): its collision stays, owned by
@@ -1836,10 +1880,16 @@ impl PhysState {
         if self.npcs.contains_key(&id) {
             return true;
         }
-        let space = interior.and_then(|i| self.extra_interiors.get(&i).copied()).unwrap_or(0);
-        let ready = match interior.filter(|_| space != 0) {
-            Some(i) => self.cells.contains_key(&PhysCell::Interior(i)),
-            None => self.ready_at(feet),
+        // `interior` is an extra interior's FormID, or an extra worldspace's.
+        let world = interior.filter(|w| self.extra_worlds.contains_key(w));
+        let space = interior.and_then(|i| self.extra_interiors.get(&i).copied().or_else(|| self.extra_worlds.get(&i).map(|e| e.0))).unwrap_or(0);
+        let ready = match (interior.filter(|_| space != 0), world) {
+            (Some(w), Some(_)) => {
+                let (x, y) = cell_of(feet[0], feet[1]);
+                self.cells.contains_key(&PhysCell::World(w, x, y))
+            }
+            (Some(i), None) => self.cells.contains_key(&PhysCell::Interior(i)),
+            (None, _) => self.ready_at(feet),
         };
         if !ready {
             return false;
@@ -1927,6 +1977,7 @@ impl PhysState {
                 (gx - x).abs() > 1 || (gy - y).abs() > 1
             }),
             PhysCell::Interior(_) => self.standing.clear(),
+            PhysCell::World(..) => {}
         }
     }
 
@@ -2021,7 +2072,8 @@ impl PhysState {
         let mut known: Vec<PhysCell> = self.cells.keys().copied().collect();
         known.extend(self.loader.pending());
         let interiors: Vec<u32> = self.extra_interiors.keys().copied().collect();
-        let plan = cells::plan_with(self.space, &known, feet, &self.extra_centres, &interiors);
+        let worlds: Vec<(u32, Vec<(i32, i32)>)> = self.extra_worlds.iter().map(|(w, (_, c))| (*w, c.clone())).collect();
+        let plan = cells::plan_with(self.space, &known, feet, &self.extra_centres, &interiors, &worlds);
         for c in plan.unload {
             self.unload(c);
         }
@@ -2114,11 +2166,14 @@ impl PhysState {
 /// is not physics' concern.
 const PNAM_USE_MAP_DATA: u16 = 1 << 2;
 
+/// A worldspace's persistent references by grid square.
+type PersistentByGrid = HashMap<(i32, i32), Vec<u32>>;
+
 /// The water area of a physics cell.
 fn water_area(cell: PhysCell) -> WaterArea {
     match cell {
         PhysCell::Exterior(x, y) => WaterArea::Exterior(x, y),
-        PhysCell::Interior(_) => WaterArea::Interior,
+        PhysCell::Interior(_) | PhysCell::World(..) => WaterArea::Interior,
     }
 }
 

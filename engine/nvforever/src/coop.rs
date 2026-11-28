@@ -2561,7 +2561,7 @@ fn draw(
     let base = coop.base;
     // An online server draws its players' interiors beside its own place (P8,
     // `world::Streamer::extra_interiors`): the players there have their bodies there too.
-    let held: Vec<Place> = if server() { coop.areas.last.iter().map(|(_, pl, _)| *pl).filter(|pl| matches!(pl, Place::Interior(_)) && *pl != here).collect() } else { Vec::new() };
+    let held: Vec<Place> = if server() { coop.areas.last.iter().map(|(_, pl, _)| *pl).filter(|pl| *pl != here).collect() } else { Vec::new() };
     for (&id, p) in coop.peers.iter_mut() {
         if p.failed {
             continue;

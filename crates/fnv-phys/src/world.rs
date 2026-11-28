@@ -433,6 +433,9 @@ pub struct PhysWorld {
     /// Metres per game unit (rapier's internal length unit).
     pub(crate) k: f32,
     terrain: BTreeMap<(i32, i32), ColliderHandle>,
+    /// Terrain of other worldspaces, each in its space ([`PhysWorld::insert_terrain_in`]):
+    /// an online server's players elsewhere (P8). Their grids overlap the played one's.
+    other_terrain: BTreeMap<(u8, i32, i32), ColliderHandle>,
     pub(crate) refs: BTreeMap<u32, Vec<RigidBodyHandle>>,
     /// The node each body of a reference hangs on, in `refs`' order (`crate::script`).
     pub(crate) ref_nodes: BTreeMap<u32, Vec<Option<String>>>,
@@ -544,6 +547,7 @@ impl PhysWorld {
             spaces: HashMap::new(),
             actor_spaces: HashMap::new(),
             terrain: BTreeMap::new(),
+            other_terrain: BTreeMap::new(),
             refs: BTreeMap::new(),
             ref_nodes: BTreeMap::new(),
             keyframed: BTreeMap::new(),
@@ -655,6 +659,36 @@ impl PhysWorld {
         self.terrain.insert(grid, h);
         self.fit_prediction();
         self.mark_dirty(DirtyBy::Bodies);
+    }
+
+    /// [`PhysWorld::insert_terrain`] in space `space` (0: the played worldspace's), for
+    /// another worldspace's square ([`PhysWorld::set_ref_space`]).
+    pub fn insert_terrain_in(&mut self, t: PreparedTerrain, space: u8) {
+        if space == 0 {
+            self.insert_terrain(t);
+            return;
+        }
+        let grid = t.grid;
+        self.remove_terrain_in(grid, space);
+        let c = t.collider.user_data(Owner::Terrain { x: grid.0, y: grid.1 }.encode()).contact_skin(TERRAIN_SHELL * self.k);
+        let h = self.w.insert_collider(c, None);
+        self.other_terrain.insert((space, grid.0, grid.1), h);
+        self.set_collider_space(h, space);
+        self.fit_prediction();
+        self.mark_dirty(DirtyBy::Bodies);
+    }
+
+    /// [`PhysWorld::remove_terrain`] in space `space`.
+    pub fn remove_terrain_in(&mut self, grid: (i32, i32), space: u8) -> bool {
+        if space == 0 {
+            return self.remove_terrain(grid);
+        }
+        let Some(h) = self.other_terrain.remove(&(space, grid.0, grid.1)) else { return false };
+        self.w.remove_collider(h);
+        self.spaces.remove(&h);
+        self.fit_prediction();
+        self.mark_dirty(DirtyBy::Bodies);
+        true
     }
 
     pub fn remove_terrain(&mut self, grid: (i32, i32)) -> bool {
@@ -1446,6 +1480,7 @@ impl PhysWorld {
             spaces: self.spaces.clone(),
             actor_spaces: self.actor_spaces.clone(),
             terrain: self.terrain.clone(),
+            other_terrain: self.other_terrain.clone(),
             refs: self.refs.clone(),
             ref_nodes: self.ref_nodes.clone(),
             keyframed: self.keyframed.clone(),

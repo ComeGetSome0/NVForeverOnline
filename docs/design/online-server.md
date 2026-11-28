@@ -1171,8 +1171,26 @@ the players' interiors loaded. [observed 2026-11-28: a client in 3CBoatRentals w
 server's ghost stood in Goodsprings: the server held the interior in space 1 and drew it;
 its two giant rats saw the client ("Normal → Combat: detects Player FF000000"), played
 their attack clips and bit it (15.9 each), the client took the hits.] Not yet: a player's
-own shots and blows are judged by its own game (the server checks them, P6); the Strip
-and the DLC worldspaces; an interior's water and lights on the server.
+own shots and blows are judged by its own game (the server checks them, P6); an
+interior's water and lights on the server.
+
+**P8, third step built 2026-11-29 (same branch): the players in other worldspaces.**
+[design] A worldspace other than the server's own (the Strip, Freeside, a DLC's) where
+players are gets a physics space too, from the same pool of 30 (`coop::areas`,
+`PhysState::extra_worlds`): its squares are physics cells of their own
+(`cells::PhysCell::World(worldspace, x, y)`), 5 x 5 round each of its players there
+(`cells::WORLD_RADIUS`), their references (the cell's and the worldspace's persistent ones,
+read once a worldspace) and their terrain (`PhysWorld::insert_terrain_in`, kept apart from
+the played worldspace's squares of the same grid) in that space. No cell is drawn there
+(the streamer draws one worldspace); the actors of those squares are drawn
+(`residents::drawn`) with bodies in that space, the players there too, and detection
+gives them that space (`detection::space_of`). Not yet: references of a neighbouring
+square that reach into one (`ReachIndex`, the played worldspace's only), a worldspace's
+water. A unit test keeps another worldspace's squares round its players and drops the
+rest. [observed 2026-11-29: a client in Freeside (FreesideWorld) shot a King: the server
+held Freeside in space 1, the Kings' patrol leader came to his ally's help, took cover and
+a flank place among three gunmen and fired his 10mm submachine gun; the client took the
+hits (7.3, 14.6), and two more Kings'.]
 
 ## 18. Containers and prediction
 
