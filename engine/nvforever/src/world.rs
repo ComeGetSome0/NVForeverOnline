@@ -283,6 +283,9 @@ pub struct Streamer {
     /// (`coop::replication`). Not drawn here; their residents run in the high process as
     /// those drawn do (`residents::simulated`).
     pub coop_areas: Vec<fnv_ai::LoadedArea>,
+    /// An online server's players' interiors drawn beside its own place, each its one
+    /// cell (P8; `coop::areas`): their actors are drawn and fight there.
+    pub extra_interiors: HashMap<u32, Entity>,
     /// Door travels so far ([`travel`]): what drew the place left must go (the full-detail
     /// ring, full_detail.rs, clears itself when it changes).
     pub travels: u64,
@@ -435,6 +438,30 @@ pub fn stream(
     // Before the start square is in, and behind a loading screen, the budgets are whole.
     let paced = streamer.settled && !behind_screen;
     despawn_dying_up_to(&mut commands, &mut streamer.dying, &children, if paced { pace.count(DESPAWN_PER_FRAME) } else { DESPAWN_PER_FRAME });
+    // An online server draws its players' interiors beside its own place (P8): each its one
+    // cell, at its own coordinates (they overlap this place's; nobody sees the server's
+    // window), its collision in a space of its own (`nvf_play::phys`).
+    let want_inside: Vec<u32> = if crate::coop::server() {
+        streamer.coop_areas.iter().filter_map(|a| match a.space { fnv_nav::Space::Interior(c) if Some(c) != streamer.interior => Some(c), _ => None }).collect()
+    } else {
+        Vec::new()
+    };
+    let gone: Vec<u32> = streamer.extra_interiors.keys().copied().filter(|c| !want_inside.contains(c)).collect();
+    for c in gone {
+        if let Some(e) = streamer.extra_interiors.remove(&c) {
+            info!("world: an online server's player's interior {c:08X} no longer drawn");
+            retire(&mut commands, &mut streamer.dying, e);
+        }
+    }
+    for c in want_inside {
+        if !streamer.extra_interiors.contains_key(&c) {
+            let s = &mut *streamer;
+            let e = load_cell(&mut commands, &world, CellKey::Interior(c), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors, s);
+            commands.entity(root).add_child(e);
+            streamer.extra_interiors.insert(c, e);
+            info!("world: an online server's player's interior {c:08X} drawn beside this place");
+        }
+    }
     if let Some(id) = streamer.interior {
         if streamer.loaded.is_empty() {
             let t0 = std::time::Instant::now();

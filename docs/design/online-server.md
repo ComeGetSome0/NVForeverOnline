@@ -1143,11 +1143,36 @@ server's ghost: the server drew them ("drawn here again"), they played their att
 there (lunges, "hit at 0.70 s") and hit the client (26.1 each), with no hit from
 `far_combat` ("0 hits"); before, the same NPCs were "simulated undrawn". Two Powder
 Gangers there saw the client and came at it, and do not attack a solo player there
-either.] Not yet: interiors and other worldspaces around players (they overlap the
-server's own coordinates: collision by space, §10's option b), each player's frame cost
+either.] Not yet: other worldspaces around players (DLC worldspaces, the Strip: their
+coordinates overlap the server's own: a step like the interiors' below), each player's frame cost
 measured with bots (the done-when's 150), the server without a window (it still draws
 what it loads), areas ticked apart on threads, the player's movement predicted and
 reconciled (§18.2).
+
+**P8, second step built 2026-11-28 (same branch): the players' interiors, in physics spaces
+of their own.** [design] An interior's coordinates overlap the Mojave's and every other
+interior's, so the server's one physics world keeps spaces apart (`fnv_phys`): each
+collider has a space (0, the played one, unless set: `PhysWorld::set_ref_space`,
+`set_actor_space`, which also takes an actor's hit volumes and ragdoll made later);
+colliders of two spaces never touch (the contact filter, rapier's pair hook beside the
+ragdolls' rules) and a query sees one space (`Filter::space`, 0 by default, so every
+system that knows nothing of spaces sees the played one as before); a character moves
+against its own space only (`Character::space`). On the server, each player's interior
+other than its own place gets a space (1 to 30, kept while held, `coop::areas`,
+`PhysState::extra_interiors`): its collision is loaded and tagged
+(`cells::plan_with`, `PhysState::insert`), its cell drawn beside the server's place
+(`world::Streamer::extra_interiors`), its NPCs drawn with bodies in that space
+(`residents::ensure_body`, `PhysState::add_npc_in`), the players there drawn too
+(`coop::draw`); detection measures pairs within one space only and casts its lines of
+sight there (`detection::Person::space`), and an NPC's shot flies in its shooter's space
+(`combat::Flying::space`, `PhysView::space`). Unit tests: a ray sees its own space's floor
+only; a box of space 2 falls through space 0's floor onto its own; the physics plan keeps
+the players' interiors loaded. [observed 2026-11-28: a client in 3CBoatRentals while the
+server's ghost stood in Goodsprings: the server held the interior in space 1 and drew it;
+its two giant rats saw the client ("Normal → Combat: detects Player FF000000"), played
+their attack clips and bit it (15.9 each), the client took the hits.] Not yet: a player's
+own shots and blows are judged by its own game (the server checks them, P6); the Strip
+and the DLC worldspaces; an interior's water and lights on the server.
 
 ## 18. Containers and prediction
 

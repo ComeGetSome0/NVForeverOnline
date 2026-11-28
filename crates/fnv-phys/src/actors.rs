@@ -168,6 +168,7 @@ impl PhysWorld {
                 (true, Some(pose)) => self.w.insert_collider(co.position(pose), None),
                 _ => self.w.insert_collider(co, Some(body)),
             };
+            self.put_in_actor_space(form_id, h);
             cols.push((h, part, half, radius));
         }
         if let Some(a) = self.actors.get_mut(&form_id) {

@@ -133,6 +133,7 @@ fn setup() -> (App, Entity, EmptyData) {
         model_overrides: HashMap::new(),
         travels: 0,
         coop_areas: Vec::new(),
+        extra_interiors: Default::default(),
     };
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = EmptyData(std::env::temp_dir().join(format!(

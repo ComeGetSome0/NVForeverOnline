@@ -205,10 +205,16 @@ pub(crate) struct RagdollHooks<'a> {
     pub of_body: &'a HashMap<RigidBodyHandle, (u32, u16)>,
     /// References that pass through one actor's ragdoll ([`PhysWorld::set_ref_passes_ragdoll`]).
     pub passes: &'a HashMap<u32, u32>,
+    /// Colliders' spaces ([`PhysWorld::set_ref_space`]): two of different spaces never meet.
+    pub spaces: &'a HashMap<ColliderHandle, u8>,
 }
 
 impl PhysicsHooks for RagdollHooks<'_> {
     fn filter_contact_pair(&self, c: &PairFilterContext) -> Option<SolverFlags> {
+        let space = |h: ColliderHandle| self.spaces.get(&h).copied().unwrap_or(0);
+        if space(c.collider1) != space(c.collider2) {
+            return None;
+        }
         let rag = |b: Option<RigidBodyHandle>| b.and_then(|h| self.of_body.get(&h)).copied();
         let owner = |h: ColliderHandle| c.colliders.get(h).and_then(|co| Owner::decode(co.user_data));
         // Gore pieces (`crate::gore`) meet the world and each other only.
@@ -458,7 +464,8 @@ impl PhysWorld {
                     .restitution(0.0)
                     .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
                     .user_data(owner);
-                self.w.insert_collider(c, Some(body));
+                let h = self.w.insert_collider(c, Some(body));
+                self.put_in_actor_space(form_id, h);
             }
             if !at_rest && !held {
                 self.set_mass(body, o.mass);
@@ -955,10 +962,15 @@ impl PhysWorld {
 
     /// Step with the ragdolls' contact filter.
     pub(crate) fn step_world(&mut self) {
-        if self.ragdolls.is_empty() && self.gore.is_empty() {
+        // Spaces of colliders gone are forgotten.
+        if !self.spaces.is_empty() {
+            let cols = &self.w.colliders;
+            self.spaces.retain(|h, _| cols.contains(*h));
+        }
+        if self.ragdolls.is_empty() && self.gore.is_empty() && self.spaces.is_empty() {
             self.w.step();
         } else {
-            let hooks = RagdollHooks { ragdolls: &self.ragdolls, of_body: &self.ragdoll_of, passes: &self.passes_ragdoll };
+            let hooks = RagdollHooks { ragdolls: &self.ragdolls, of_body: &self.ragdoll_of, passes: &self.passes_ragdoll, spaces: &self.spaces };
             self.w.step_with_events(&hooks, &());
         }
     }

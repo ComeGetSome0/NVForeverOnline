@@ -268,11 +268,16 @@ impl SkipRefusals {
 /// episode, so what the actor's last one found stuck and refused goes with it (a stuck rule
 /// starts afresh at its next walk). A body made to coast or be carried is walked on later
 /// without passing through here again.
-fn ensure_body(phys: &mut PhysState, unstuck: &mut HashMap<u32, Unstuck>, refusals: &mut SkipRefusals, id: u32, feet: [f32; 3]) -> bool {
+fn ensure_body(phys: &mut PhysState, unstuck: &mut HashMap<u32, Unstuck>, refusals: &mut SkipRefusals, id: u32, feet: [f32; 3], space: Space) -> bool {
     if phys.npcs.contains_key(&id) {
         return true;
     }
-    if !phys.add_npc(id, feet) {
+    // In an online server's other player's interior: a body in that interior's space (P8).
+    let interior = match space {
+        Space::Interior(c) if phys.extra_interiors.contains_key(&c) => Some(c),
+        _ => None,
+    };
+    if !phys.add_npc_in(id, feet, interior) {
         return false;
     }
     unstuck.remove(&id);
@@ -517,9 +522,19 @@ struct Coasting {
 /// Whether `walker` is in the space whose collision `phys` has loaded.
 fn in_loaded_space(walker: &Walker, phys: &PhysState) -> bool {
     match (walker.space, phys.space) {
+        // An online server's other players' interiors, loaded in spaces of their own (P8).
+        (Space::Interior(c), _) if phys.extra_interiors.contains_key(&c) => true,
         (Space::Interior(c), nvf_play::phys::cells::Space::Interior(i)) => c == i,
         (Space::World(w), nvf_play::phys::cells::Space::Exterior) => w == phys.worldspace,
         _ => false,
+    }
+}
+
+/// Whether `walker`'s cell is loaded ([`PhysState::ready_at`]; an extra interior, P8).
+fn ready_for(walker: &Walker, phys: &PhysState) -> bool {
+    match walker.space {
+        Space::Interior(c) if phys.extra_interiors.contains_key(&c) => phys.cells.contains_key(&nvf_play::phys::cells::PhysCell::Interior(c)),
+        _ => phys.ready_at(walker.feet),
     }
 }
 
@@ -575,7 +590,7 @@ impl Mover for PhysMover<'_> {
             phys.remove_npc(id);
             return None;
         }
-        if !ensure_body(phys, self.unstuck, self.refusals, id, walker.feet) {
+        if !ensure_body(phys, self.unstuck, self.refusals, id, walker.feet, walker.space) {
             return None;
         }
         let feet = phys.npcs[&id].ch.feet;
@@ -819,11 +834,11 @@ impl Mover for PhysMover<'_> {
             return false;
         }
         let Some(phys) = self.phys.as_deref_mut() else { return false };
-        if !in_loaded_space(walker, phys) || !phys.ready_at(walker.feet) {
+        if !in_loaded_space(walker, phys) || !ready_for(walker, phys) {
             phys.remove_npc(id);
             return false;
         }
-        if !ensure_body(phys, self.unstuck, self.refusals, id, walker.feet) {
+        if !ensure_body(phys, self.unstuck, self.refusals, id, walker.feet, walker.space) {
             return false;
         }
         let feet = phys.npcs[&id].ch.feet;
@@ -2712,7 +2727,7 @@ impl Core {
         }
         for (id, by) in travel {
             let carried = self.ai.agents.get(&FormId(id)).filter(|_| !game.extra.get(&FormId(id)).is_some_and(|e| e.dead || e.restrained || e.out_cold())).is_some_and(|a| {
-                in_loaded_space(&a.walker, phys) && phys.ready_at(a.walker.feet) && ensure_body(phys, &mut self.unstuck, &mut self.skip_refusals, id, a.walker.feet)
+                in_loaded_space(&a.walker, phys) && ready_for(&a.walker, phys) && ensure_body(phys, &mut self.unstuck, &mut self.skip_refusals, id, a.walker.feet, a.walker.space)
             });
             let Some(b) = phys.npcs.get_mut(&id).filter(|_| carried && dt > 0.0) else {
                 self.carries[1] += 1;
@@ -3655,6 +3670,8 @@ fn simulated(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3
 
 fn drawn(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
     match (space, streamer.interior) {
+        // An online server's other players' interiors, drawn beside its own place (P8).
+        (Space::Interior(c), _) if streamer.extra_interiors.contains_key(&c) => true,
         (Space::Interior(c), Some(i)) => c == i,
         (Space::World(w), None) => w == world.world && streamer.loaded.contains_key(&fnv_world::cell_of(feet[0], feet[1])),
         _ => false,

@@ -92,6 +92,9 @@ pub struct PhysState {
     /// More exterior grid squares whose 3x3 stays loaded, as the player's does, in the
     /// worldspace being played: an online server's players' (nvforever `coop::areas`, P8).
     pub extra_centres: Vec<(i32, i32)>,
+    /// More interiors kept loaded, each in a space of its own (its tag, 1 and up;
+    /// `fnv_phys::PhysWorld::set_ref_space`): an online server's players' (P8).
+    pub extra_interiors: BTreeMap<u32, u8>,
     /// Loaded cells.
     pub cells: BTreeMap<PhysCell, LoadedCell>,
     /// The cell of every reference of the loaded cells, in the world or not (so a
@@ -236,6 +239,7 @@ impl Default for PhysState {
             worldspace: 0,
             space: Space::Exterior,
             extra_centres: Vec::new(),
+            extra_interiors: BTreeMap::new(),
             cells: BTreeMap::new(),
             ref_cell: HashMap::new(),
             created: BTreeMap::new(),
@@ -935,7 +939,12 @@ impl PhysState {
     }
 
     fn ground_under(&mut self, at: [f32; 3], down: f32, exclude: Option<fnv_phys::Key>, no_dynamic: bool) -> Option<GroundUnder> {
-        let mut filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), no_dynamic, ..Default::default() };
+        // In a character's own space (an online server's other players' interiors, P8).
+        let space = match exclude {
+            Some(fnv_phys::Key::Character(id)) => self.npcs.get(&id).map_or(0, |b| b.ch.space),
+            _ => 0,
+        };
+        let mut filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), no_dynamic, space, ..Default::default() };
         filter.exclude.extend(self.npcs.values().map(|b| b.ch.key()).chain(exclude));
         let hit = self.ray(at, [0.0, 0.0, -1.0], down, filter)?;
         Some(GroundUnder { bare: hit.point[2], drawn: self.drawn_over(&hit), shell: hit.shell })
@@ -1047,8 +1056,21 @@ impl PhysState {
     /// What stands under `at`, from `up` above it to `down` below, ignoring the layers
     /// the character passes through and actor hit volumes.
     pub fn ground_below(&mut self, at: [f32; 3], up: f32, down: f32) -> Option<RayHit> {
-        let filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), ..Default::default() };
+        self.ground_below_in(at, up, down, 0)
+    }
+
+    /// [`PhysState::ground_below`] in space `space` (`fnv_phys::Filter::space`).
+    pub fn ground_below_in(&mut self, at: [f32; 3], up: f32, down: f32, space: u8) -> Option<RayHit> {
+        let filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), space, ..Default::default() };
         self.ray([at[0], at[1], at[2] + up], [0.0, 0.0, -1.0], up + down, filter)
+    }
+
+    /// The space of an extra interior's cell, 0 for any other (`extra_interiors`).
+    fn space_of_cell(&self, cell: PhysCell) -> u8 {
+        match cell {
+            PhysCell::Interior(i) => self.extra_interiors.get(&i).copied().unwrap_or(0),
+            PhysCell::Exterior(..) => 0,
+        }
     }
 
     /// What preparing a cell reads.
@@ -1161,6 +1183,13 @@ impl PhysState {
             ids.push(r);
         }
         let n = ids.len();
+        // An extra interior's references meet only its own space's (`extra_interiors`).
+        let space = self.space_of_cell(cell);
+        if space != 0 {
+            for &r in &ids {
+                self.world.set_ref_space(r, space);
+            }
+        }
         self.cells.insert(cell, LoadedCell { refs: ids, surface });
         let insert_ms = ms_since(t0);
         self.stats.times.add(&times);
@@ -1798,16 +1827,29 @@ impl PhysState {
     /// collision around `feet` is not loaded or nothing is under them. The character
     /// passes through actor hit volumes (its own included).
     pub fn add_npc(&mut self, id: u32, feet: [f32; 3]) -> bool {
+        self.add_npc_in(id, feet, None)
+    }
+
+    /// [`PhysState::add_npc`] for an actor in `interior`, one of [`PhysState::extra_interiors`]
+    /// (its body in that interior's space), or in the played space (`None`).
+    pub fn add_npc_in(&mut self, id: u32, feet: [f32; 3], interior: Option<u32>) -> bool {
         if self.npcs.contains_key(&id) {
             return true;
         }
-        if !self.ready_at(feet) {
+        let space = interior.and_then(|i| self.extra_interiors.get(&i).copied()).unwrap_or(0);
+        let ready = match interior.filter(|_| space != 0) {
+            Some(i) => self.cells.contains_key(&PhysCell::Interior(i)),
+            None => self.ready_at(feet),
+        };
+        if !ready {
             return false;
         }
-        let Some(hit) = self.ground_below(feet, 48.0, 400.0) else { return false };
+        let Some(hit) = self.ground_below_in(feet, 48.0, 400.0, space) else { return false };
         let params = npc_params(self.actor_heights.get(&id).copied());
         let start = [feet[0], feet[1], hit.point[2] + params.rest_gap(hit.shell)];
         let mut ch = self.world.add_character(id, params, start);
+        ch.space = space;
+        self.world.set_actor_space(id, space);
         ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
         // A stuck actor's move is not swept again every step (`fnv_phys` `Held`, issue #1797).
         ch.hold_when_stuck = true;
@@ -1978,7 +2020,8 @@ impl PhysState {
     pub fn stream(&mut self, ctx: &LoadCtx, feet: [f32; 3], budget: usize) {
         let mut known: Vec<PhysCell> = self.cells.keys().copied().collect();
         known.extend(self.loader.pending());
-        let plan = cells::plan_with(self.space, &known, feet, &self.extra_centres);
+        let interiors: Vec<u32> = self.extra_interiors.keys().copied().collect();
+        let plan = cells::plan_with(self.space, &known, feet, &self.extra_centres, &interiors);
         for c in plan.unload {
             self.unload(c);
         }

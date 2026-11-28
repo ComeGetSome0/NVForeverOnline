@@ -66,13 +66,26 @@ pub struct Plan {
 }
 
 pub fn plan(space: Space, loaded: &[PhysCell], feet: [f32; 3]) -> Plan {
-    plan_with(space, loaded, feet, &[])
+    plan_with(space, loaded, feet, &[], &[])
 }
 
 /// [`plan`] with more exterior centres (grid squares) kept loaded as the player's is, in
-/// the same worldspace: an online server's players (nvforever `coop::areas`, P8). Inside,
-/// only the interior.
-pub fn plan_with(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i32)]) -> Plan {
+/// the same worldspace, and more interiors kept loaded (in spaces of their own,
+/// `fnv_phys::PhysWorld::set_ref_space`): an online server's players (nvforever
+/// `coop::areas`, P8). Inside, the interior, and those interiors.
+pub fn plan_with(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i32)], interiors: &[u32]) -> Plan {
+    let mut p = plan_one(space, loaded, feet, extra);
+    p.unload.retain(|c| !matches!(c, PhysCell::Interior(i) if interiors.contains(i)));
+    for &i in interiors {
+        let c = PhysCell::Interior(i);
+        if !loaded.contains(&c) && !p.load.contains(&c) {
+            p.load.push(c);
+        }
+    }
+    p
+}
+
+fn plan_one(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i32)]) -> Plan {
     match space {
         Space::Interior(id) => Plan {
             unload: loaded.iter().copied().filter(|&c| c != PhysCell::Interior(id)).collect(),
@@ -106,12 +119,21 @@ mod tests {
 
     #[test]
     fn more_centres_keep_their_squares_loaded_too() {
-        let p = plan_with(Space::Exterior, &[PhysCell::Exterior(10, 10), PhysCell::Exterior(40, 40)], at(0, 0), &[(10, 10)]);
+        let p = plan_with(Space::Exterior, &[PhysCell::Exterior(10, 10), PhysCell::Exterior(40, 40)], at(0, 0), &[(10, 10)], &[]);
         assert_eq!(p.unload, vec![PhysCell::Exterior(40, 40)], "far from every centre");
         assert_eq!(p.load.len(), 9 + 8, "the player's 3x3, the other's but the one in");
         assert_eq!(p.load[0], PhysCell::Exterior(0, 0), "the player's own first");
         assert!(p.load.contains(&PhysCell::Exterior(11, 11)));
-        assert_eq!(plan_with(Space::Interior(7), &[], at(0, 0), &[(10, 10)]).load, vec![PhysCell::Interior(7)], "inside: the interior only");
+        assert_eq!(plan_with(Space::Interior(7), &[], at(0, 0), &[(10, 10)], &[]).load, vec![PhysCell::Interior(7)], "inside: the interior only");
+    }
+
+    #[test]
+    fn other_interiors_stay_loaded_beside_the_space() {
+        let p = plan_with(Space::Exterior, &[PhysCell::Interior(5), PhysCell::Interior(6)], at(0, 0), &[], &[5, 9]);
+        assert_eq!(p.unload, vec![PhysCell::Interior(6)], "one no player is in goes");
+        assert!(p.load.contains(&PhysCell::Interior(9)) && !p.load.contains(&PhysCell::Interior(5)));
+        let p = plan_with(Space::Interior(7), &[PhysCell::Interior(5)], at(0, 0), &[], &[5]);
+        assert!(p.unload.is_empty() && p.load == vec![PhysCell::Interior(7)]);
     }
 
     fn at(gx: i32, gy: i32) -> [f32; 3] {

@@ -1118,6 +1118,8 @@ struct Flying {
     ended_at: Option<V3>,
     /// The gas clouds it has passed through, each hit once (`crate::gas_traps`, #2687).
     gassed: Vec<FormId>,
+    /// Its physics space ([`PhysView::space`], P8).
+    space: u8,
 }
 
 /// A hit waiting for its delivery time (hitscan: distance ÷ speed).
@@ -3150,6 +3152,9 @@ struct PhysView<'a> {
     /// While set, the only actor a ray can strike ([`ActorFire::sure`]): every other
     /// actor's hit volume is passed. Set round the step of such a shot.
     only: std::cell::Cell<Option<ActorId>>,
+    /// The physics space its rays are in: 0, or an online server's other player's
+    /// interior's (P8, `PhysState::extra_interiors`). Set round the step of a shot.
+    space: std::cell::Cell<u8>,
 }
 
 impl PhysView<'_> {
@@ -3171,7 +3176,7 @@ impl CombatWorld for PhysView<'_> {
         // walls and the plain Transparent layer (`layers::shot_ignores`; #2340): they
         // splash going into water (`water_surface`, `ProjEvent::Splash`) and fly on. A
         // melee view's rays stop on Transparent (`PhysView::for_melee`).
-        let mut f = Filter { exclude_layers: self.passes, ..Default::default() };
+        let mut f = Filter { exclude_layers: self.passes, space: self.space.get(), ..Default::default() };
         // Another actor's shot can hit the player's character; the player's own and
         // the rest (blasts, picks) pass it, as before.
         let other_shoots = ignore.iter().any(|&a| a != PLAYER);
@@ -3347,7 +3352,7 @@ fn view<'p>(phys: &'p mut PhysState, script: Option<&ScriptState>, sim: Option<&
     let mut aims: HashMap<ActorId, Vec<V3>> = actors.iter().map(|&(id, ..)| (id, phys.world.actor_part_centers(id as u32))).filter(|(_, v)| !v.is_empty()).collect();
     aims.extend(corpses.iter().map(|&(id, ..)| (id, phys.world.ragdoll_body_centers(id as u32))).filter(|(_, v)| !v.is_empty()));
     phys.world.update_queries();
-    PhysView { q: phys.world.queries(), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, aims, ghosts, passes: layers::shot_ignores(), only: std::cell::Cell::new(None) }
+    PhysView { q: phys.world.queries(), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, aims, ghosts, passes: layers::shot_ignores(), only: std::cell::Cell::new(None), space: std::cell::Cell::new(0) }
 }
 
 /// An actor's current value as the formulas read it (within its range: S.P.E.C.I.A.L.
@@ -4208,7 +4213,7 @@ pub(crate) fn fire(
                     let from_muzzle = anim.muzzle.is_some() && leaving.seen.at(leaving.origin, 0.0) != eye;
                     let by = By { actor: FormId::PLAYER_REF, weapon: id, ammo: c.ammo, harmless: false, sure: None, vats: vats_shot.is_some(), sneaking: control.sneak };
                     let vats_aim = vats_shot.filter(|_| p.explosion.is_some() && !p.mine);
-                    c.flying.push(Flying { p, vats_aim, nearest: f32::INFINITY, told_off: false, id: c.next_visual, proj, shown, dir, from_muzzle, origin: leaving.origin, seen: leaving.seen, tracer, projectiles_per_shot: chain.projectiles_per_shot, force, by, rref: None, registered: false, speed_mult: 1.0, ended_at: None, gassed: Vec::new() });
+                    c.flying.push(Flying { p, vats_aim, nearest: f32::INFINITY, told_off: false, id: c.next_visual, proj, shown, dir, from_muzzle, origin: leaving.origin, seen: leaving.seen, tracer, projectiles_per_shot: chain.projectiles_per_shot, force, by, rref: None, registered: false, speed_mult: 1.0, ended_at: None, gassed: Vec::new(), space: 0 });
                 }
                 let seen_from = leaving.seen.at(leaving.origin, 0.0);
                 // The flash itself is the renderer's (`ShotFired`); the test aid marks
@@ -5565,8 +5570,11 @@ fn actor_attacks(
         stats.actor_shots += 1;
         let range = projectile.map_or(0.0, |p| p.range);
         let reach = if range > 0.0 { range } else { AIM_REACH };
+        // In the shooter's physics space (P8: an online server's other players' interiors).
+        let shot_space = phys.npcs.get(&s.shooter.0).map_or(0, |b| b.ch.space);
         let leaving = {
             let world = view(&mut phys, script.as_deref(), Some(&sim));
+            world.space.set(shot_space);
             shot::leaving(&world, s.origin, s.aim, s.muzzle, reach, Some(own), false)
         };
         let seen_from = leaving.seen.at(leaving.origin, 0.0);
@@ -5621,7 +5629,7 @@ fn actor_attacks(
             let tracer = rolled || (shown && instant(&p));
             let dir = vec::normalize(p.vel);
             c.next_visual += 1;
-            c.flying.push(Flying { p, vats_aim: None, nearest: f32::INFINITY, told_off: false, id: c.next_visual, proj, shown, dir, from_muzzle: s.muzzle.is_some(), origin: leaving.origin, seen: leaving.seen, tracer, projectiles_per_shot: chain.projectiles_per_shot, force, by, rref: None, registered: false, speed_mult: 1.0, ended_at: None, gassed: Vec::new() });
+            c.flying.push(Flying { p, vats_aim: None, nearest: f32::INFINITY, told_off: false, id: c.next_visual, proj, shown, dir, from_muzzle: s.muzzle.is_some(), origin: leaving.origin, seen: leaving.seen, tracer, projectiles_per_shot: chain.projectiles_per_shot, force, by, rref: None, registered: false, speed_mult: 1.0, ended_at: None, gassed: Vec::new(), space: shot_space });
             if let Some(flying) = c.flying.last() {
                 grenade_probe.accepted(probe_request, s, &flying.p, flying.proj, flying.id);
                 if let Some(probe) = launch_probe.as_deref_mut() { probe.inserted(s, scripted, flying, &sim.world); }
@@ -6101,8 +6109,10 @@ fn fly(
             let touched_before = f.p.first_contact.is_some();
             let first = f.p.age == 0.0;
             world.only.set(f.by.sure.map(|t| if t == FormId::PLAYER_REF { PLAYER } else { t.0 as ActorId }));
+            world.space.set(f.space);
             let events = f.p.step(&world, dt);
             world.only.set(None);
+            world.space.set(0);
             // Its way this frame, from the muzzle on the first, to where it stopped.
             if !gas.is_empty() && !f.by.harmless {
                 let to = events

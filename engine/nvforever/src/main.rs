@@ -2271,6 +2271,7 @@ fn main() -> AppExit {
         waiting: Vec::new(),
         model_overrides: Default::default(),
         coop_areas: Vec::new(),
+        extra_interiors: Default::default(),
         travels: 0,
     })
     .insert_resource(world)

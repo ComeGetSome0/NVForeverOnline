@@ -459,6 +459,15 @@ pub struct PhysWorld {
     /// Contact shells (game units) of reference colliders that have one
     /// (`CollisionObject::shell` times the reference's scale).
     shells: HashMap<ColliderHandle, f32>,
+    /// Each collider's space when it is not the played one (0): an online server's other
+    /// players' interiors, whose coordinates overlap the played space's (see
+    /// [`PhysWorld::set_ref_space`]). Colliders of different spaces never touch (the
+    /// contact filter, `crate::ragdoll::RagdollHooks`) and a query sees one space only
+    /// ([`Filter::space`]).
+    pub(crate) spaces: HashMap<ColliderHandle, u8>,
+    /// Each actor's space when it is not the played one ([`PhysWorld::set_actor_space`]):
+    /// its colliders made later (hit volumes, a ragdoll) go there too.
+    pub(crate) actor_spaces: HashMap<u32, u8>,
     /// Colliders changed since the broad phase was last updated.
     dirty: bool,
     /// Which [`DirtyBy`] marked it since the last refresh or step (a bit each;
@@ -532,6 +541,8 @@ impl PhysWorld {
             params,
             w,
             k,
+            spaces: HashMap::new(),
+            actor_spaces: HashMap::new(),
             terrain: BTreeMap::new(),
             refs: BTreeMap::new(),
             ref_nodes: BTreeMap::new(),
@@ -565,6 +576,72 @@ impl PhysWorld {
     /// Add (or replace) the terrain of the exterior cell at `grid` from its LAND heights.
     pub fn add_terrain(&mut self, grid: (i32, i32), heights: &[f32]) {
         self.insert_terrain(PreparedTerrain::build(self.k, grid, heights));
+    }
+
+    /// Put every collider of reference `form_id` in space `space` (0: the played space,
+    /// the default). Spaces apart are for an online server's players in other interiors
+    /// than the server's own place: their coordinates overlap, so their colliders must
+    /// meet only their own space's (P8, docs/design/online-server.md §25).
+    pub fn set_ref_space(&mut self, form_id: u32, space: u8) {
+        let bodies = self.refs.get(&form_id).cloned().unwrap_or_default();
+        for b in bodies {
+            self.set_body_space(b, space);
+        }
+    }
+
+    /// Put every collider of actor `form_id` in space `space`: its character's capsule,
+    /// its hit volumes and body parts, its ragdoll ([`PhysWorld::set_ref_space`]), those
+    /// made later too.
+    pub fn set_actor_space(&mut self, form_id: u32, space: u8) {
+        if space == 0 {
+            self.actor_spaces.remove(&form_id);
+        } else {
+            self.actor_spaces.insert(form_id, space);
+        }
+        let mine: Vec<ColliderHandle> = self
+            .w
+            .colliders
+            .iter()
+            .filter(|(_, c)| match Owner::decode(c.user_data) {
+                Some(Owner::Character { id, .. }) => id == form_id,
+                Some(Owner::Actor { form_id: f, .. }) => f == form_id,
+                _ => false,
+            })
+            .map(|(h, _)| h)
+            .collect();
+        for c in mine {
+            self.set_collider_space(c, space);
+        }
+    }
+
+    pub(crate) fn set_body_space(&mut self, b: RigidBodyHandle, space: u8) {
+        let cs: Vec<ColliderHandle> = self.w.bodies.get(b).map(|b| b.colliders().to_vec()).unwrap_or_default();
+        for c in cs {
+            self.set_collider_space(c, space);
+        }
+    }
+
+    pub(crate) fn set_collider_space(&mut self, c: ColliderHandle, space: u8) {
+        if space == 0 {
+            self.spaces.remove(&c);
+            return;
+        }
+        self.spaces.insert(c, space);
+        if let Some(co) = self.w.colliders.get_mut(c) {
+            co.set_active_hooks(co.active_hooks() | ActiveHooks::FILTER_CONTACT_PAIRS);
+        }
+    }
+
+    /// A new collider of actor `form_id` into its space, if it has one apart.
+    pub(crate) fn put_in_actor_space(&mut self, form_id: u32, c: ColliderHandle) {
+        if let Some(&s) = self.actor_spaces.get(&form_id) {
+            self.set_collider_space(c, s);
+        }
+    }
+
+    /// The space of collider `c` ([`PhysWorld::set_ref_space`]).
+    pub fn space_of(&self, c: ColliderHandle) -> u8 {
+        self.spaces.get(&c).copied().unwrap_or(0)
     }
 
     /// Add (or replace) terrain built by [`PreparedTerrain::new`]: the same result as
@@ -1366,6 +1443,8 @@ impl PhysWorld {
                 ccd_solver: CCDSolver::new(),
             },
             k: self.k,
+            spaces: self.spaces.clone(),
+            actor_spaces: self.actor_spaces.clone(),
             terrain: self.terrain.clone(),
             refs: self.refs.clone(),
             ref_nodes: self.ref_nodes.clone(),
@@ -1515,6 +1594,8 @@ pub struct Filter {
     pub no_actors: bool,
     /// Ignore reference colliders on these Havok layers (`crate::layers`).
     pub exclude_layers: crate::layers::LayerSet,
+    /// The space looked in (0: the played one; [`PhysWorld::set_ref_space`]).
+    pub space: u8,
 }
 
 impl Filter {
@@ -1579,7 +1660,8 @@ impl Queries<'_> {
 
     fn with_filter<R>(&self, filter: &Filter, f: impl FnOnce(QueryFilter) -> R) -> R {
         let w = &self.world.w;
-        let pred = |_: ColliderHandle, c: &Collider| filter.accepts(c, &w.bodies);
+        let spaces = &self.world.spaces;
+        let pred = |h: ColliderHandle, c: &Collider| spaces.get(&h).copied().unwrap_or(0) == filter.space && filter.accepts(c, &w.bodies);
         f(QueryFilter::default().exclude_sensors().predicate(&pred))
     }
 
@@ -1774,3 +1856,7 @@ fn probe(shape: &Shape, at: &Iso, k: f32) -> Result<(Pose, SharedShape), Convert
 #[cfg(test)]
 #[path = "world_query_motion_tests.rs"]
 mod query_motion_tests;
+
+#[cfg(test)]
+#[path = "world_spaces_tests.rs"]
+mod spaces_tests;

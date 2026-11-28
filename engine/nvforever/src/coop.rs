@@ -2559,6 +2559,9 @@ fn draw(
     let dt = time.delta_secs().min(0.1);
     let mut stats = crate::actors::ActorStats::default();
     let base = coop.base;
+    // An online server draws its players' interiors beside its own place (P8,
+    // `world::Streamer::extra_interiors`): the players there have their bodies there too.
+    let held: Vec<Place> = if server() { coop.areas.last.iter().map(|(_, pl, _)| *pl).filter(|pl| matches!(pl, Place::Interior(_)) && *pl != here).collect() } else { Vec::new() };
     for (&id, p) in coop.peers.iter_mut() {
         if p.failed {
             continue;
@@ -2584,11 +2587,11 @@ fn draw(
         if p.root.is_some_and(|e| roots.get(e).is_err()) {
             p.root = None;
             p.undraw();
-        } else if p.drawn_in.is_some_and(|d| d != here || d != place) {
+        } else if p.drawn_in.is_some_and(|d| d != place || (d != here && !held.contains(&d))) {
             p.undraw();
         }
         // An online server's own player has no body (`net::more_flag::GHOST`).
-        let visible = place == here && newest.more & nvf_coop::net::more_flag::GHOST == 0;
+        let visible = (place == here || held.contains(&place)) && newest.more & nvf_coop::net::more_flag::GHOST == 0;
         // Not here: no body of it here either (one spawned but not yet found as its root
         // would stay frozen where it was).
         if !visible && (p.spawned || p.root.is_some()) {
@@ -2613,7 +2616,7 @@ fn draw(
             p.root = None;
         }
         if visible && p.spawned {
-            p.drawn_in = Some(here);
+            p.drawn_in = Some(place);
         }
         let Some(e) = p.root.filter(|_| visible) else {
             fighters.set_puppet(reference, None);

@@ -130,7 +130,7 @@ use nvf_play::player::{MoveIntent, Player, EYE_HEIGHT};
 use nvf_play::script::{with_world, ScriptState};
 use nvf_play::sim::SimState;
 use nvf_play::{Location, PlayerCamera};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use nvf_play::flashlight::Flashlight;
 
 /// The game's Pip-Boy light, PipboyLight640: the light the base effect PipLight
@@ -276,6 +276,9 @@ impl LandCache {
 /// An actor taking part in a measurement.
 struct Person {
     id: u32,
+    /// Its physics space: 0, or an online server's other player's interior's (P8,
+    /// `PhysState::extra_interiors`). Only those of one space measure each other.
+    space: u8,
     label: String,
     feet: [f32; 3],
     eyes: [f32; 3],
@@ -431,6 +434,25 @@ impl SightFilters {
         let statics = Filter { no_actors: true, ..walk.clone() };
         SightFilters { walk, statics }
     }
+
+    /// The same in physics space `space` (P8).
+    fn in_space(mut self, space: u8) -> SightFilters {
+        self.walk.space = space;
+        self.statics.space = space;
+        self
+    }
+}
+
+/// Actor `r`'s physics space: an online server's other player's interior's (P8,
+/// `PhysState::extra_interiors`), else 0.
+fn space_of(phys: Option<&PhysState>, sim: Option<&SimState>, r: u32) -> u8 {
+    let (Some(phys), Some(sim)) = (phys, sim) else { return 0 };
+    if phys.extra_interiors.is_empty() {
+        return 0;
+    }
+    let id = FormId(r);
+    let cell = sim.world.peek(id).and_then(|s| s.cell).or_else(|| sim.world.placed.get(id).and_then(|p| p.cell));
+    cell.and_then(|c| phys.extra_interiors.get(&c.0)).copied().unwrap_or(0)
 }
 
 /// [`clear_sight`] on read-only queries, so many can run at once ([`clear_sights`]);
@@ -530,17 +552,23 @@ const HOSTILITY_CHUNK: usize = 256;
 /// [`clear_sight`] for every (from, to) of `rays`, in order; the rays are cast on the
 /// compute pool at once (the queries are read-only). A 50-a-side battle asked some
 /// 20,000 lines of sight a measurement [observed: CPU profile, 2026-10-23].
-fn clear_sights(phys: &mut PhysState, rays: &[([f32; 3], [f32; 3])], counts: &mut SightCounts) -> Vec<bool> {
-    let filters = SightFilters::of(phys);
+fn clear_sights(phys: &mut PhysState, rays: &[([f32; 3], [f32; 3], u8)], counts: &mut SightCounts) -> Vec<bool> {
+    // One set of filters a space the rays are in (P8: an online server's other players'
+    // interiors).
+    let mut filters: BTreeMap<u8, SightFilters> = BTreeMap::new();
+    for &(_, _, s) in rays {
+        filters.entry(s).or_insert_with(|| SightFilters::of(phys).in_space(s));
+    }
     let q = phys.world.queries();
     let check = sight_check();
-    let one = |chunk: &[([f32; 3], [f32; 3])]| {
+    let one = |chunk: &[([f32; 3], [f32; 3], u8)]| {
         let (mut cast, mut old_cast, mut differ) = (0, 0, 0);
         let out: Vec<bool> = chunk
             .iter()
-            .map(|&(a, b)| {
-                let clear = clear_sight_in(&q, &filters, a, b, &mut cast);
-                if check && clear_sight_walk(&q, &filters, a, b, &mut old_cast) != clear {
+            .map(|&(a, b, s)| {
+                let filters = &filters[&s];
+                let clear = clear_sight_in(&q, filters, a, b, &mut cast);
+                if check && clear_sight_walk(&q, filters, a, b, &mut old_cast) != clear {
                     differ += 1;
                 }
                 clear
@@ -607,25 +635,31 @@ fn segment_key(a: [f32; 3], b: [f32; 3]) -> ([u32; 3], [u32; 3]) {
 /// collision world's solid shapes block a line whichever end it is cast from
 /// [hypothesis: parry's ray casts hit triangles from both sides and solid shapes from
 /// inside; checked with `NVF_PLAY_TEST_SIGHT_CHECK`].
-fn sights(phys: Option<&mut PhysState>, land: &mut LandCache, world: Option<&WorldData>, exterior: bool, asks: &[([f32; 3], [[f32; 3]; 2])], counts: &mut SightCounts) -> Vec<bool> {
+/// A line of sight's two points ([`segment_key`]) and its physics space.
+type SpaceSegment = (([u32; 3], [u32; 3]), u8);
+
+#[allow(clippy::too_many_arguments)]
+fn sights(phys: Option<&mut PhysState>, land: &mut LandCache, world: Option<&WorldData>, exterior: bool, asks: &[([f32; 3], [[f32; 3]; 2])], spaces: &[u8], counts: &mut SightCounts) -> Vec<bool> {
     let Some(phys) = phys else { return vec![true; asks.len()] };
     let mut seen = vec![false; asks.len()];
     // The answers of the lines cast so far, by their two points.
-    let mut known: HashMap<([u32; 3], [u32; 3]), bool> = HashMap::new();
+    let mut known: HashMap<SpaceSegment, bool> = HashMap::new();
     let check = sight_check();
     for k in 0..2 {
         let mut rays = Vec::new();
-        let mut index: HashMap<([u32; 3], [u32; 3]), usize> = HashMap::new();
+        let mut index: HashMap<SpaceSegment, usize> = HashMap::new();
         let mut cast = Vec::new();
         let mut shared = Vec::new();
         for i in 0..asks.len() {
             let (from, to) = (asks[i].0, asks[i].1[k]);
+            let space = spaces.get(i).copied().unwrap_or(0);
             if seen[i] {
                 continue;
             }
-            if phys.ready_at(from) && phys.ready_at(to) {
+            // An actor in another player's interior stands in loaded collision (P8).
+            if space != 0 || (phys.ready_at(from) && phys.ready_at(to)) {
                 counts.asked += 1;
-                let key = segment_key(from, to);
+                let key = (segment_key(from, to), space);
                 if let Some(&clear) = known.get(&key) {
                     seen[i] = clear;
                     counts.shared += 1;
@@ -635,7 +669,7 @@ fn sights(phys: Option<&mut PhysState>, land: &mut LandCache, world: Option<&Wor
                 let n = rays.len();
                 let r = *index.entry(key).or_insert(n);
                 if r == n {
-                    rays.push((from, to));
+                    rays.push((from, to, space));
                 } else {
                     counts.shared += 1;
                     shared.push(i);
@@ -661,7 +695,7 @@ fn sights(phys: Option<&mut PhysState>, land: &mut LandCache, world: Option<&Wor
         }
         if check && !shared.is_empty() {
             // The shared answers against a ray of the asker's own.
-            let own: Vec<_> = shared.iter().map(|&i| (asks[i].0, asks[i].1[k])).collect();
+            let own: Vec<_> = shared.iter().map(|&i| (asks[i].0, asks[i].1[k], spaces.get(i).copied().unwrap_or(0))).collect();
             let mut spare = SightCounts::default();
             for (&i, clear) in shared.iter().zip(clear_sights(phys, &own, &mut spare)) {
                 counts.shared_differs += usize::from(clear != seen[i]);
@@ -902,6 +936,7 @@ fn measure(
     });
     people.push(Person {
         id: FormId::PLAYER_REF.0,
+        space: 0,
         label: "the player".into(),
         feet: player.feet,
         eyes: player.eye(),
@@ -936,8 +971,10 @@ fn measure(
         let edid = name.and_then(|n| n.as_str().split_whitespace().nth(2)).unwrap_or("");
         let label = format!("{edid} {:08X}", rig.reference).trim().to_string();
         let eyes = eyes_of(phys.as_deref(), rig.reference, feet, EYE_HEIGHT * scale);
+        let space = space_of(phys.as_deref(), Some(&*sim), rig.reference);
         people.push(Person {
             id: rig.reference,
+            space,
             label,
             feet,
             eyes,
@@ -985,10 +1022,10 @@ fn measure(
     if let Some(d) = sun {
         // Who stands in the loaded collision is lit when nothing is between it and the
         // sun; the rest count as lit.
-        let loaded: Vec<usize> = (0..people.len()).filter(|&i| phys.as_deref().is_some_and(|ph| ph.ready_at(people[i].feet))).collect();
+        let loaded: Vec<usize> = (0..people.len()).filter(|&i| people[i].space == 0 && phys.as_deref().is_some_and(|ph| ph.ready_at(people[i].feet))).collect();
         let rays: Vec<_> = loaded.iter().map(|&i| {
             let chest = people[i].chest();
-            (chest, std::array::from_fn(|k| chest[k] + d[k] * SUN_REACH))
+            (chest, std::array::from_fn(|k| chest[k] + d[k] * SUN_REACH), 0u8)
         }).collect();
         if let Some(ph) = phys.as_deref_mut() {
             for (&i, lit) in loaded.iter().zip(clear_sights(ph, &rays, &mut state.stats.sight)) {
@@ -1103,7 +1140,7 @@ fn measure(
         // pairs, every drawn actor at any distance, took the round's sight budget from the
         // NPCs around the server's players (P8).
         let ghost_blind = g.online_server;
-        let ordered: Vec<(usize, usize)> = ordered.filter(|&(i, j)| !(j == 0 && player_unseen) && !(i == 0 && ghost_blind) && !ai_off[i]).collect();
+        let ordered: Vec<(usize, usize)> = ordered.filter(|&(i, j)| !(j == 0 && player_unseen) && !(i == 0 && ghost_blind) && !ai_off[i] && people[i].space == people[j].space).collect();
         // Who would attack whom, for every pair an NPC measures, worked out at once on the
         // compute pool and kept for the round (`Game::round_hostility`): nothing the pairs
         // do below changes what it reads, so each pair gets the answer it would have
@@ -1175,7 +1212,8 @@ fn measure(
             }
             budget = budget.saturating_sub(cast.len());
             let asks: Vec<_> = cast.iter().map(|&(_, from, _, chest, eyes)| (from, [chest, eyes])).collect();
-            for (&(k, from, key, chest, eyes), clear) in cast.iter().zip(sights(phys.as_deref_mut(), land, world, exterior, &asks, &mut counts)) {
+            let spaces: Vec<u8> = cast.iter().map(|&(k, ..)| people[ordered[k].0].space).collect();
+            for (&(k, from, key, chest, eyes), clear) in cast.iter().zip(sights(phys.as_deref_mut(), land, world, exterior, &asks, &spaces, &mut counts)) {
                 answers[k] = clear;
                 kept_now.insert(key, KeptSight { from, chest, eyes, clear, cast: true, age: 0 });
             }
@@ -1194,7 +1232,7 @@ fn measure(
         let mut camera_sight = vec![false; ordered.len()];
         look(camera_asks, &mut camera_sight);
         // The bodies the camera sees: player.GetLineOfSight on a dead actor (#3232).
-        let seen = bodies_seen(people[0].camera, &bodies, |asks| sights(phys.as_deref_mut(), land, world, exterior, asks, &mut counts));
+        let seen = bodies_seen(people[0].camera, &bodies, |asks| sights(phys.as_deref_mut(), land, world, exterior, asks, &vec![0; asks.len()], &mut counts));
         g.set_camera_sights(seen);
         for (k, &(i, j)) in ordered.iter().enumerate() {
             let (d, t) = (&people[i], &people[j]);
@@ -1271,7 +1309,8 @@ fn measure(
             }
         }
         let asks: Vec<_> = hearers.iter().map(|&(e, i, _)| (people[i].eyes, [evs[e].at, evs[e].at])).collect();
-        let heard_sight = sights(phys.take(), land, world, exterior, &asks, &mut counts);
+        let spaces: Vec<u8> = hearers.iter().map(|&(_, i, _)| people[i].space).collect();
+        let heard_sight = sights(phys.take(), land, world, exterior, &asks, &spaces, &mut counts);
         events += evs.len();
         for (&(e, i, dist), clear) in hearers.iter().zip(heard_sight) {
             let (ev, d) = (evs[e], &people[i]);

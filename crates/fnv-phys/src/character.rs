@@ -16,6 +16,7 @@ use rapier3d::control::{CharacterAutostep, CharacterCollision, CharacterLength, 
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher, ShapeCastOptions};
 use rapier3d::prelude::*;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct CharacterParams {
@@ -195,6 +196,9 @@ pub struct Character {
     /// Reference colliders on these layers do not block the character; default
     /// [`crate::layers::character_ignores`] [hypothesis].
     pub ignore_layers: crate::layers::LayerSet,
+    /// The space it moves in: it meets only that space's colliders
+    /// ([`crate::PhysWorld::set_ref_space`]; 0, the played space, by default).
+    pub space: u8,
     /// Gap kept from the support (the controller's offset), from the last support found
     /// ([`CharacterParams::rest_gap`]).
     pub gap: f32,
@@ -413,6 +417,7 @@ impl PhysWorld {
             hold_when_stuck: false,
             held: None,
             held_steps: 0,
+            space: 0,
         };
         let body =
             self.insert_body(RigidBodyBuilder::kinematic_position_based().translation(c.center(self.k)).user_data(owner.encode()));
@@ -556,7 +561,7 @@ impl PhysWorld {
         let k = self.k;
         let ignore = c.ignore_layers;
         let passes = c.passes_characters;
-        let solid = solid_for(ignore, passes);
+        let solid = solid_for(ignore, passes, c.space, &self.spaces);
         let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid);
         let walkable = c.params.max_slope_deg.to_radians().cos();
 
@@ -835,7 +840,7 @@ impl PhysWorld {
                 body.is_none_or(|b| !b.is_dynamic() || b.mass() <= PUSH_MAX_MASS)
             });
         }
-        let push = Push { kcc, dt, ignore, passes, collisions: if c.params.push_mass > 0.0 { collisions } else { Vec::new() } };
+        let push = Push { kcc, dt, ignore, passes, space: c.space, collisions: if c.params.push_mass > 0.0 { collisions } else { Vec::new() } };
         // Downward speed where the feet met the ground, for a landing. The speed at the
         // step's end comes up to a step's gravity (g·dt) after the touchdown, and where a
         // step's end falls in rapier's grounded band depends on the step, so both differed
@@ -964,7 +969,7 @@ impl PhysWorld {
         c.air_time = 0.0;
         c.since_landing = c.since_landing.map(|t| t + dt).filter(|&t| ((t * 60.0).round() as usize) < air::LANDING_SPEEDS.len());
         c.held_steps += 1;
-        let push = Push { kcc: c.controller(self.k), dt, ignore: c.ignore_layers, passes: c.passes_characters, collisions: Vec::new() };
+        let push = Push { kcc: c.controller(self.k), dt, ignore: c.ignore_layers, passes: c.passes_characters, space: c.space, collisions: Vec::new() };
         let step = CharacterStep { feet: c.feet, grounded: true, sliding: false, landed_speed: None, gap: c.gap, swimming: false, touched };
         Some((step, push))
     }
@@ -974,7 +979,7 @@ impl PhysWorld {
     /// impulses, and the character goes to its new place at the next step.
     pub fn apply_move(&mut self, c: &Character, push: Push) {
         if !push.collisions.is_empty() {
-            let solid = solid_for(push.ignore, push.passes);
+            let solid = solid_for(push.ignore, push.passes, push.space, &self.spaces);
             let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid);
             let w = &mut self.w;
             let mut q = w.broad_phase.as_query_pipeline_mut(
@@ -998,18 +1003,23 @@ pub struct Push {
     dt: f32,
     ignore: crate::layers::LayerSet,
     passes: bool,
+    space: u8,
     collisions: Vec<CharacterCollision>,
 }
 
 /// What a character collides with: placed objects not on the layers it ignores, other
 /// characters unless it passes through them; never actor hit volumes (shots only,
 /// combat.md §5.2).
-fn solid_for(ignore: crate::layers::LayerSet, passes: bool) -> impl Fn(ColliderHandle, &Collider) -> bool {
-    move |_: ColliderHandle, co: &Collider| match Owner::decode(co.user_data) {
-        Some(Owner::Ref { layer, .. }) => !ignore.contains(layer),
-        Some(Owner::Actor { .. }) => false,
-        Some(Owner::Character { .. }) => !passes,
-        _ => true,
+/// Only its own space's ([`Character::space`]).
+fn solid_for(ignore: crate::layers::LayerSet, passes: bool, space: u8, spaces: &HashMap<ColliderHandle, u8>) -> impl Fn(ColliderHandle, &Collider) -> bool + '_ {
+    move |h: ColliderHandle, co: &Collider| {
+        spaces.get(&h).copied().unwrap_or(0) == space
+            && match Owner::decode(co.user_data) {
+                Some(Owner::Ref { layer, .. }) => !ignore.contains(layer),
+                Some(Owner::Actor { .. }) => false,
+                Some(Owner::Character { .. }) => !passes,
+                _ => true,
+            }
     }
 }
 

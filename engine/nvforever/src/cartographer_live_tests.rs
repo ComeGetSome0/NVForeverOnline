@@ -419,6 +419,7 @@ fn test_streamer(interior: Option<u32>) -> Streamer {
         model_overrides: default(),
         travels: 0,
         coop_areas: Vec::new(),
+        extra_interiors: Default::default(),
     }
 }
 

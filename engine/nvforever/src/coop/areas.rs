@@ -24,6 +24,8 @@ use std::collections::BTreeSet;
 /// Exterior cells simulated each way from a guest's cell (5 x 5, the script cells of
 /// `Game::cells_around`).
 const AROUND: i32 = 2;
+/// The most interiors an online server holds apart (physics spaces, `fnv_phys`).
+const MAX_SPACES: u8 = 30;
 /// How often the areas' cost is logged, seconds.
 const LOG_EVERY: f32 = 10.0;
 
@@ -31,7 +33,7 @@ const LOG_EVERY: f32 = 10.0;
 #[derive(Default)]
 pub(super) struct Areas {
     /// Each guest away from the host: its place and centre cell (exterior grid).
-    last: Vec<(u8, Place, (i32, i32))>,
+    pub(super) last: Vec<(u8, Place, (i32, i32))>,
     last_log: f32,
     frames: u32,
     frame_secs: f32,
@@ -53,8 +55,9 @@ pub(super) fn coop_areas(
         if !streamer.coop_areas.is_empty() {
             streamer.coop_areas.clear();
         }
-        if let Some(p) = phys.as_deref_mut().filter(|p| !p.extra_centres.is_empty()) {
+        if let Some(p) = phys.as_deref_mut().filter(|p| !p.extra_centres.is_empty() || !p.extra_interiors.is_empty()) {
             p.extra_centres.clear();
+            p.extra_interiors.clear();
         }
         return;
     };
@@ -111,6 +114,30 @@ pub(super) fn coop_areas(
         if p.extra_centres != centres {
             info!("co-op areas: the server's physics holds {} player area(s) besides its own", centres.len());
             p.extra_centres = centres;
+        }
+        // Its players' interiors, each in a space of its own (P8): a tag kept while the
+        // interior is held, the lowest free one for a new one.
+        let inside: Vec<u32> = if server() {
+            coop.areas.last.iter().filter_map(|(_, place, _)| match place { Place::Interior(c) if p.space != nvf_play::phys::cells::Space::Interior(*c) => Some(*c), _ => None }).collect()
+        } else {
+            Vec::new()
+        };
+        let before = p.extra_interiors.len();
+        p.extra_interiors.retain(|c, _| inside.contains(c));
+        for c in inside {
+            if p.extra_interiors.contains_key(&c) {
+                continue;
+            }
+            match (1..=MAX_SPACES).find(|t| !p.extra_interiors.values().any(|u| u == t)) {
+                Some(t) => {
+                    info!("co-op areas: the server's physics holds interior {c:#010X} in space {t}");
+                    p.extra_interiors.insert(c, t);
+                }
+                None => warn!("co-op areas: no space left for interior {c:#010X}: its actors stay simulated undrawn"),
+            }
+        }
+        if p.extra_interiors.len() < before {
+            info!("co-op areas: the server's physics holds {} player interior(s)", p.extra_interiors.len());
         }
     }
     if streamer.coop_areas != areas {
