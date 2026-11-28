@@ -89,6 +89,9 @@ pub struct PhysState {
     pub worldspace: u32,
     /// The worldspace or the interior being played.
     pub space: Space,
+    /// More exterior grid squares whose 3x3 stays loaded, as the player's does, in the
+    /// worldspace being played: an online server's players' (nvforever `coop::areas`, P8).
+    pub extra_centres: Vec<(i32, i32)>,
     /// Loaded cells.
     pub cells: BTreeMap<PhysCell, LoadedCell>,
     /// The cell of every reference of the loaded cells, in the world or not (so a
@@ -232,6 +235,7 @@ impl Default for PhysState {
             npcs: BTreeMap::new(),
             worldspace: 0,
             space: Space::Exterior,
+            extra_centres: Vec::new(),
             cells: BTreeMap::new(),
             ref_cell: HashMap::new(),
             created: BTreeMap::new(),
@@ -1974,7 +1978,7 @@ impl PhysState {
     pub fn stream(&mut self, ctx: &LoadCtx, feet: [f32; 3], budget: usize) {
         let mut known: Vec<PhysCell> = self.cells.keys().copied().collect();
         known.extend(self.loader.pending());
-        let plan = cells::plan(self.space, &known, feet);
+        let plan = cells::plan_with(self.space, &known, feet, &self.extra_centres);
         for c in plan.unload {
             self.unload(c);
         }

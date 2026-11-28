@@ -1117,6 +1117,38 @@ client took a shot glass in the Prospector Saloon and the server took it from ev
 game drawn here"); the other client's screen showed bars over three NPCs; a client that
 logged in again was put back in the saloon by the server ("comes back where it was").]
 
+## 25. Built: P8
+
+**P8, first step built 2026-11-28 (same branch): the real world around each player
+outdoors, and refused moves pulled back.** [design]
+
+- **Areas drawn with physics.** The server's physics keeps each player's 3 x 3 squares
+  loaded as it keeps its own player's (`PhysState::extra_centres`, `cells::plan_with`),
+  and its streamer draws them and reads them ahead (`world::server_centres`, the read-ahead
+  over several centres, `ReadAhead::also`), for the players outdoors in the server's own
+  worldspace (one coordinate frame: nothing overlaps). Their actors there are drawn: rigs,
+  bodies, locomotion, the real `npc_combat` and attack clips; `far_combat` is left to the
+  actors beyond (it takes undrawn ones only). `coop::areas` keeps such a player's area on a
+  server instead of dropping it once drawn.
+- **NPCs fight the players there.** An NPC's measurement of a player's actor was dropped
+  by the neutral-beyond-the-aggro-radius rule, which spared only `PLAYER_REF`
+  (`Game::neutral_out_of_reach` now spares every player, `is_any_player`); and the
+  server's ghost no longer measures anyone (its pairs took the round's sight budget).
+- **Pulled back.** A player whose moves the server refuses for 0.75 s on end is put back
+  where it last moved right, on its own screen too (`Life::SpawnAt`, a notice), at most
+  once in 2 s (`Authority::pull_backs`).
+
+[observed 2026-11-28: a client sent to three bark scorpions 50 000 units from the
+server's ghost: the server drew them ("drawn here again"), they played their attack clips
+there (lunges, "hit at 0.70 s") and hit the client (26.1 each), with no hit from
+`far_combat` ("0 hits"); before, the same NPCs were "simulated undrawn". Two Powder
+Gangers there saw the client and came at it, and do not attack a solo player there
+either.] Not yet: interiors and other worldspaces around players (they overlap the
+server's own coordinates: collision by space, §10's option b), each player's frame cost
+measured with bots (the done-when's 150), the server without a window (it still draws
+what it loads), areas ticked apart on threads, the player's movement predicted and
+reconciled (§18.2).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

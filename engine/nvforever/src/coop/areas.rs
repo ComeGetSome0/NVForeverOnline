@@ -44,6 +44,7 @@ pub(super) fn coop_areas(
     mut coop: ResMut<Coop>,
     mut streamer: ResMut<Streamer>,
     (mut script, residents, world, loc): (Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<Residents>>, Option<Res<WorldData>>, Option<Res<Location>>),
+    mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
 ) {
     let coop = &mut *coop;
     let hosting = coop.link.as_ref().is_some_and(|l| l.is_host());
@@ -51,6 +52,9 @@ pub(super) fn coop_areas(
     let (Some(game), Some(world), Some(loc), true) = (game, world, loc, hosting) else {
         if !streamer.coop_areas.is_empty() {
             streamer.coop_areas.clear();
+        }
+        if let Some(p) = phys.as_deref_mut().filter(|p| !p.extra_centres.is_empty()) {
+            p.extra_centres.clear();
         }
         return;
     };
@@ -70,8 +74,10 @@ pub(super) fn coop_areas(
                 cells.insert(FormId(c));
             }
             Place::Exterior(w) => {
-                // In the host's drawn cells: simulated there already.
-                if here == s.place && w == world.world && streamer.interior.is_none() && streamer.loaded.contains_key(&centre) {
+                // In the host's drawn cells: simulated there already. Not on an online
+                // server, which draws its players' own squares (`world::server_centres`,
+                // P8): that would take the area away as soon as it is drawn.
+                if !server() && here == s.place && w == world.world && streamer.interior.is_none() && streamer.loaded.contains_key(&centre) {
                     continue;
                 }
                 let around = (-AROUND..=AROUND).flat_map(|dx| (-AROUND..=AROUND).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect();
@@ -93,6 +99,19 @@ pub(super) fn coop_areas(
             info!("co-op areas: player {} is back in the host's area (or gone)", id + 1);
         }
         coop.areas.last = now_list;
+    }
+    // An online server's physics holds its players' squares outdoors in its worldspace too
+    // (P8): their actors get bodies and the real combat there, not `far_combat`'s.
+    if let Some(p) = phys.as_deref_mut() {
+        let centres: Vec<(i32, i32)> = if server() && p.space == nvf_play::phys::cells::Space::Exterior {
+            coop.areas.last.iter().filter_map(|(_, place, c)| matches!(place, Place::Exterior(w) if *w == p.worldspace).then_some(*c)).collect()
+        } else {
+            Vec::new()
+        };
+        if p.extra_centres != centres {
+            info!("co-op areas: the server's physics holds {} player area(s) besides its own", centres.len());
+            p.extra_centres = centres;
+        }
     }
     if streamer.coop_areas != areas {
         streamer.coop_areas = areas;

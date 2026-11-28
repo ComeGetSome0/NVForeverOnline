@@ -66,6 +66,13 @@ pub struct Plan {
 }
 
 pub fn plan(space: Space, loaded: &[PhysCell], feet: [f32; 3]) -> Plan {
+    plan_with(space, loaded, feet, &[])
+}
+
+/// [`plan`] with more exterior centres (grid squares) kept loaded as the player's is, in
+/// the same worldspace: an online server's players (nvforever `coop::areas`, P8). Inside,
+/// only the interior.
+pub fn plan_with(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i32)]) -> Plan {
     match space {
         Space::Interior(id) => Plan {
             unload: loaded.iter().copied().filter(|&c| c != PhysCell::Interior(id)).collect(),
@@ -77,15 +84,16 @@ pub fn plan(space: Space, loaded: &[PhysCell], feet: [f32; 3]) -> Plan {
                 .iter()
                 .copied()
                 .filter(|&c| match c {
-                    PhysCell::Exterior(x, y) => ring((x, y), centre) > RADIUS + HYSTERESIS,
+                    PhysCell::Exterior(x, y) => std::iter::once(centre).chain(extra.iter().copied()).all(|e| ring((x, y), e) > RADIUS + HYSTERESIS),
                     PhysCell::Interior(_) => true,
                 })
                 .collect();
-            let load = wanted(centre)
-                .into_iter()
-                .map(|(x, y)| PhysCell::Exterior(x, y))
-                .filter(|c| !loaded.contains(c))
-                .collect();
+            let mut load: Vec<PhysCell> = Vec::new();
+            for c in std::iter::once(centre).chain(extra.iter().copied()).flat_map(wanted).map(|(x, y)| PhysCell::Exterior(x, y)) {
+                if !loaded.contains(&c) && !load.contains(&c) {
+                    load.push(c);
+                }
+            }
             Plan { unload, load }
         }
     }
@@ -95,6 +103,16 @@ pub fn plan(space: Space, loaded: &[PhysCell], feet: [f32; 3]) -> Plan {
 mod tests {
     use super::*;
     use fnv_world::CELL_SIZE;
+
+    #[test]
+    fn more_centres_keep_their_squares_loaded_too() {
+        let p = plan_with(Space::Exterior, &[PhysCell::Exterior(10, 10), PhysCell::Exterior(40, 40)], at(0, 0), &[(10, 10)]);
+        assert_eq!(p.unload, vec![PhysCell::Exterior(40, 40)], "far from every centre");
+        assert_eq!(p.load.len(), 9 + 8, "the player's 3x3, the other's but the one in");
+        assert_eq!(p.load[0], PhysCell::Exterior(0, 0), "the player's own first");
+        assert!(p.load.contains(&PhysCell::Exterior(11, 11)));
+        assert_eq!(plan_with(Space::Interior(7), &[], at(0, 0), &[(10, 10)]).load, vec![PhysCell::Interior(7)], "inside: the interior only");
+    }
 
     fn at(gx: i32, gy: i32) -> [f32; 3] {
         [(gx as f32 + 0.5) * CELL_SIZE, (gy as f32 + 0.5) * CELL_SIZE, 0.0]

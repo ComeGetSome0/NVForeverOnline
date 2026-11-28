@@ -1033,10 +1033,12 @@ impl Game<'_> {
     /// troopers 2,800 units off, which the owner never saw in the original; the radius
     /// is the one distance the records give such an actor; observer checks 144 and 163].
     /// The player is left to the aggro radius rules ([`Game::aggro_tick`]) and the
-    /// on-sight rule as before.
+    /// on-sight rule as before, and so is every player of a co-op game or an online server
+    /// (their actors, [`Game::is_any_player`]): an online server's NPCs never measured its
+    /// clients, whose faction enmity is the player's (the owner's P8, 2026-11-28).
     pub(crate) fn neutral_out_of_reach(&mut self, detector: FormId, target: FormId, at: [f32; 3]) -> bool {
         // A fight once begun goes on wherever the target runs [design].
-        if target == FormId::PLAYER_REF || detector == FormId::PLAYER_REF || self.awareness.state(detector) == State::Combat {
+        if self.is_any_player(target) || detector == FormId::PLAYER_REF || self.awareness.state(detector) == State::Combat {
             return false;
         }
         if self.awareness.forced.contains(&(detector, target)) || self.provocations.holds(detector, target) {

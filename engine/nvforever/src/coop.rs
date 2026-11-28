@@ -2807,6 +2807,22 @@ fn stand_ins(
         x.ai_off = true;
         x.force_sneak = newest.has(flag::SNEAKING);
     }
+    // A player whose moves the server keeps refusing is put back where it last was right,
+    // on its own screen too (`authority`, P8): its game would go on from where the server
+    // does not hold it.
+    if server() {
+        for (id, place, feet) in coop.authority.pull_backs(now) {
+            let Some(link) = coop.link.as_ref() else { break };
+            let yaw = coop.peers.get(&id).and_then(|p| p.samples.back()).map_or(0.0, |&(_, s)| s.yaw);
+            let (world, interior) = match place {
+                Place::Exterior(w) => (w, 0),
+                Place::Interior(c) => (0, c),
+            };
+            warn!("authority: player {} pulled back to where it last moved right: {place:?} ({:.0}, {:.0}, {:.0})", id + 1, feet[0], feet[1], feet[2]);
+            link.send_reliable(Some(id), nvf_coop::repl::pack_life(&nvf_coop::repl::Life::SpawnAt { world, interior, pos: feet, yaw, kit: Vec::new() }));
+            link.send_reliable(Some(id), nvf_coop::repl::pack_notice("The server moved you back: that move was too fast."));
+        }
+    }
 }
 
 /// A host's NPCs as it draws them, for the guests (module notes).

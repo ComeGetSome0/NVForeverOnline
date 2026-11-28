@@ -455,9 +455,22 @@ pub fn stream(
     let centre = streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y));
     streamer.centre = Some(centre);
     let r = streamer.radius;
-    let want: HashSet<(i32, i32)> =
+    let mut want: HashSet<(i32, i32)> =
         (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect();
-    let steps = |c: &(i32, i32)| (c.0 - centre.0).abs().max((c.1 - centre.1).abs());
+    // An online server draws its players' surroundings in this worldspace too, so their
+    // actors have rigs and bodies and fight for real there (P8; `coop::areas`); they are
+    // read ahead as its own are.
+    let extra = server_centres(&streamer, world.world);
+    if streamer.ahead.also != extra {
+        streamer.ahead.also.clone_from(&extra);
+    }
+    want.extend(extra.iter().flat_map(|e| (-SERVER_RADIUS..=SERVER_RADIUS).flat_map(move |dx| (-SERVER_RADIUS..=SERVER_RADIUS).map(move |dy| (e.0 + dx, e.1 + dy)))));
+    let main_steps = |c: &(i32, i32)| (c.0 - centre.0).abs().max((c.1 - centre.1).abs());
+    // How far beyond what is wanted a cell is: 0 when wanted (by any centre).
+    let steps = |c: &(i32, i32)| {
+        let extra_over = extra.iter().map(|e| (c.0 - e.0).abs().max((c.1 - e.1).abs()) - SERVER_RADIUS + r).min().unwrap_or(i32::MAX);
+        main_steps(c).min(extra_over)
+    };
 
     // Unload with one cell of hysteresis, fading out first (fade.rs). A cell still being
     // spawned is dropped at once: it has not been shown.
@@ -848,6 +861,10 @@ pub struct ReadAhead {
     waiting: HashMap<(i32, i32), f64>,
     /// The start's cells read ahead on the read pool ([`start_pool_prep`]).
     start: StartPrep,
+    /// More centres read ahead as the area's own, the same ring each way: an online
+    /// server's players' squares ([`server_centres`], P8). Their cells are kept as the
+    /// centre's are.
+    also: Vec<(i32, i32)>,
 }
 
 /// How the start's cells came in ([`start_pool_prep`]), for the line logged when they are
@@ -922,6 +939,28 @@ fn loaded_models(_: &LoadOrder, _: &Placement, base: &BaseObject) -> bool {
 }
 
 /// Start reading ahead the cells within `ring` steps of `centre` that are not drawn or
+/// The centres an online server draws besides its own player's (P8): its players' squares
+/// outdoors in `world` (`Streamer::coop_areas`, set by `coop::areas`); none elsewhere.
+fn server_centres(streamer: &Streamer, world: u32) -> Vec<(i32, i32)> {
+    if !crate::coop::server() {
+        return Vec::new();
+    }
+    streamer
+        .coop_areas
+        .iter()
+        .filter(|a| a.space == fnv_nav::Space::World(world))
+        .filter_map(|a| {
+            let (lo, hi) = (a.cells.first()?, a.cells.last()?);
+            let ys = a.cells.iter().map(|c| c.1);
+            let (ylo, yhi) = (ys.clone().min()?, ys.max()?);
+            Some(((lo.0 + hi.0) / 2, (ylo + yhi) / 2))
+        })
+        .collect()
+}
+
+/// Exterior cells drawn each way from an online server's player ([`server_centres`]): 3 x 3.
+const SERVER_RADIUS: i32 = 1;
+
 /// read yet; take in the readings done and send their models to be prepared; forget
 /// cells far beyond the ring.
 fn read_ahead(world: &WorldData, streamer: &mut Streamer, centre: (i32, i32), ring: i32, tile: f32, models: &mut ModelCtx) {
@@ -952,9 +991,10 @@ pub(crate) fn read_ahead_cells(world: &WorldData, ahead: &mut ReadAhead, area: A
     let AheadArea { centre, inner, ring, start, deadline } = area;
     let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
     if ahead.world != world.world {
-        *ahead = ReadAhead { world: world.world, ..default() };
+        *ahead = ReadAhead { world: world.world, also: std::mem::take(&mut ahead.also), ..default() };
     }
-    let steps = |c: &(i32, i32)| (c.0 - centre.0).abs().max((c.1 - centre.1).abs());
+    let also = ahead.also.clone();
+    let steps = |c: &(i32, i32)| std::iter::once(centre).chain(also.iter().copied()).map(|e| (c.0 - e.0).abs().max((c.1 - e.1).abs())).min().unwrap_or(0);
     ahead.listing.retain(|c, _| steps(c) <= ring + 1);
     // [design] #3082: what a cell left behind was read ahead for (its landscape, the
     // smoothed surface and every quadrant's meshes, all CPU data, no asset handles) is
@@ -967,9 +1007,10 @@ pub(crate) fn read_ahead_cells(world: &WorldData, ahead: &mut ReadAhead, area: A
         nvf_assets::read_pool::read_pool().spawn(async move { drop(left) }).detach();
     }
     ahead.waiting.retain(|c, _| steps(c) <= ring);
-    for dx in (-ring..=ring).filter(|_| start) {
+    let centres: Vec<(i32, i32)> = std::iter::once(centre).chain(also.iter().copied()).collect();
+    for (e, dx) in centres.iter().flat_map(|e| (-ring..=ring).map(move |dx| (*e, dx))).filter(|_| start) {
         for dy in -ring..=ring {
-            let c = (centre.0 + dx, centre.1 + dy);
+            let c = (e.0 + dx, e.1 + dy);
             if steps(&c) < inner || skip(&c) || ahead.listing.contains_key(&c) || ahead.listed.contains_key(&c) || late() {
                 continue;
             }

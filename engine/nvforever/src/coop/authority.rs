@@ -14,7 +14,9 @@
 //!   sample is not above [`MAX_SPEED`]; a single jump of more than [`TELEPORT`] units is a
 //!   door's or a fast travel's and is taken, and so is every move for [`SETTLE`] seconds
 //!   after it (the player's body settling where it landed). A move refused leaves the player's actor on
-//!   the server where it last was right (its hits and reach are judged from there).
+//!   the server where it last was right (its hits and reach are judged from there), and
+//!   refused for [`PULL_AFTER`] seconds on end, the player is put back there on its own
+//!   screen too ([`Authority::pull_backs`], P8), with a notice.
 //!
 //! Not yet [design, P6's later steps and P8]: a refused move pulled back on the client
 //! and kept from the other players (it still reaches them through the host), the server's
@@ -37,6 +39,10 @@ pub const TELEPORT: f32 = 4000.0;
 /// what it landed in, or falling to the ground, is faster than a run; a jump is taken
 /// anyway].
 pub const SETTLE: f32 = 1.5;
+/// A player whose moves are refused this long on end is put back where it last was right
+/// (P8: its game is told, `Life::SpawnAt`), at most once in [`PULL_EVERY`] [design].
+pub const PULL_AFTER: f32 = 0.75;
+pub const PULL_EVERY: f32 = 2.0;
 /// How much a hit may be above the weapon's damage and critical damage, for skills,
 /// perks, ammunition and sneak criticals [design: generous; it stops a forged hit, not a
 /// rounding].
@@ -83,6 +89,8 @@ pub struct Authority {
     /// Each player's hits in the last second (when), and its last right move.
     hits: BTreeMap<u8, VecDeque<f32>>,
     moves: BTreeMap<u8, Move>,
+    /// Players whose moves are being refused: since when, and when last pulled back.
+    held: BTreeMap<u8, (f32, f32)>,
     /// Refusals by player and kind: how many, and when last logged.
     refused: BTreeMap<(u8, &'static str), (u32, f32)>,
 }
@@ -92,6 +100,7 @@ impl Authority {
     pub(super) fn keep(&mut self, here: impl Fn(u8) -> bool) {
         self.hits.retain(|id, _| here(*id));
         self.moves.retain(|id, _| here(*id));
+        self.held.retain(|id, _| here(*id));
         self.refused.retain(|(id, _), _| here(*id));
     }
 
@@ -135,11 +144,36 @@ impl Authority {
         if ok {
             let settle_until = if jump { now + SETTLE } else { last.map_or(0.0, |m| m.settle_until) };
             self.moves.insert(id, Move { place, feet, at: now, settle_until });
+            if let Some(h) = self.held.get_mut(&id) {
+                h.0 = f32::MAX;
+            }
         } else if let Some(m) = last {
+            let h = self.held.entry(id).or_insert((now, f32::MIN));
+            if h.0 == f32::MAX {
+                h.0 = now;
+            }
             let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
             self.refuse(id, "move", &format!("{d:.0} units in {:.2} s, faster than {MAX_SPEED}", now - m.at), now);
         }
         ok
+    }
+}
+
+impl Authority {
+    /// The players to pull back (module notes, P8): moves refused for [`PULL_AFTER`] seconds
+    /// on end, at most once every [`PULL_EVERY`]: where each last was right (its place and
+    /// feet), where the server holds its actor.
+    pub(super) fn pull_backs(&mut self, now: f32) -> Vec<(u8, Place, [f32; 3])> {
+        let mut out = Vec::new();
+        for (&id, h) in self.held.iter_mut() {
+            if h.0 != f32::MAX && now - h.0 >= PULL_AFTER && now - h.1 >= PULL_EVERY {
+                if let Some(m) = self.moves.get(&id) {
+                    out.push((id, m.place, m.feet));
+                    *h = (f32::MAX, now);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -220,6 +254,24 @@ mod tests {
         // Settling after the jump: taken for SETTLE seconds, then judged again.
         assert!(a.check_move(0, Place::Interior(7), [400.0, 5.0, 0.0], 3.25), "pushed out where it landed");
         assert!(!a.check_move(0, Place::Interior(7), [3400.0, 5.0, 0.0], 5.0), "a rush once settled");
+    }
+
+    #[test]
+    fn a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while() {
+        let mut a = Authority::default();
+        let p = Place::Exterior(1);
+        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0));
+        assert!(a.check_move(0, p, [100.0, 0.0, 0.0], 2.0));
+        // Rushing on from 2.0: refused, and pulled back once it has been refused long enough.
+        assert!(!a.check_move(0, p, [3000.0, 0.0, 0.0], 2.1));
+        assert!(a.pull_backs(2.5).is_empty(), "not yet");
+        assert!(!a.check_move(0, p, [3200.0, 0.0, 0.0], 2.9));
+        assert_eq!(a.pull_backs(2.9), vec![(0, p, [100.0, 0.0, 0.0])]);
+        assert!(!a.check_move(0, p, [3400.0, 0.0, 0.0], 3.8));
+        assert!(a.pull_backs(4.0).is_empty(), "not again so soon");
+        // Back where it was right: taken, and nothing to pull.
+        assert!(a.check_move(0, p, [110.0, 0.0, 0.0], 5.0));
+        assert!(a.pull_backs(9.0).is_empty());
     }
 
     #[test]

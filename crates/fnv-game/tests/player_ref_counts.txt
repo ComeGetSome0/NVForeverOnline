@@ -18,7 +18,7 @@ crates/fnv-game/src/appearance.rs 8
 crates/fnv-game/src/area_effects.rs 2
 crates/fnv-game/src/armwrestle_table.rs 1
 crates/fnv-game/src/ash_piles.rs 2
-crates/fnv-game/src/awareness.rs 27
+crates/fnv-game/src/awareness.rs 26
 crates/fnv-game/src/base_functions_tests.rs 3
 crates/fnv-game/src/books.rs 2
 crates/fnv-game/src/breath.rs 1
