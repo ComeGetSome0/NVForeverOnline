@@ -1027,10 +1027,28 @@ with a 10mm pistol: an honest one's hits (15.9) were taken; one forging ×500 wa
 PvP: `--pvp on|off`, on by default on a server (D6, §9.5; co-op's Friendly Fire is off by
 default and had stayed off there: the owner's test of 2026-11-28 found players' hits on
 each other dropped). [observed 2026-11-28: with PvP on, a client's two pistol hits on
-another client were taken (31.6 each) and reached that client's game.] Not yet: a refused
-move pulled back on the client and kept from the others (P8), the server's own inventories,
-PvP with both sides' perks and safe zones (§9.5), lag compensation (§18.2), the parts of a
-character marked (§21.2).
+another client were taken (31.6 each) and reached that client's game.]
+
+**P6, second step built 2026-11-28 (same branch): safe zones (§9.5).** nvforever
+`coop::zones`, `--safe-zones <file>`, a zone a line: `cell:<EditorID> [name]` (a whole cell)
+or `<reference> [radius] [name]` (a sphere round a placed reference, 500 units by default,
+by Editor ID or hex FormID); a line naming nothing is left out with a warning. A player's
+hit on another player is dropped when the attacker or the target stands in a zone (logged
+once a second, with a count); NPCs' hits and players' hits on NPCs land as before. The
+server tells a player entering or leaving a zone on its screen (a corner message), through a
+new reliable item, a notice (kind 9, protocol 152, at most 200 bytes, the words the
+server's). A move after a jump (a door, a fast travel, a script's move) is taken for 1.5
+seconds, the body settling where it landed (pushed out of what it landed in, falling to the
+ground): before, those moves were refused for a second or two. [observed 2026-11-28: a zone
+of 20 000 units round the Goodsprings mailbox: both clients were told "Safe zone:
+Goodsprings" on joining, and the shooter's two pistol hits on the other were dropped
+("dropped in the safe zone Goodsprings", 2 so far) where without the zone they landed;
+with 6000 units, a client moved 20 000 units away was told it left and, moved back, that it
+entered again; a line naming no reference was left out.] Not yet: a trigger box's own
+volume (a sphere stands for it), zones placed in the editor (T1). Still to do in P6: a
+refused move pulled back on the client and kept from the others (P8), the server's own
+inventories, PvP with the target's armour and both sides' perks, lag compensation (§18.2),
+the parts of a character marked (§21.2).
 
 
 ## 18. Containers and prediction

@@ -188,6 +188,7 @@ mod keys;
 mod stash;
 pub mod life;
 pub mod snapshot;
+pub mod zones;
 mod replication;
 mod areas;
 pub(crate) use areas::private_mb;
@@ -438,6 +439,7 @@ impl Plugin for CoopPlugin {
             accounts: Default::default(),
             creation: Default::default(),
             authority: Default::default(),
+            zones: Default::default(),
             life: Default::default(),
             snapshot: Default::default(),
             talk_serial: 0,
@@ -481,6 +483,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, life::lives.after(replication::replicate).before(stash::share_containers))
             // An online server's world kept in its database (`snapshot`).
             .add_systems(Update, snapshot::take_snapshots)
+            // An online server's safe zones (`zones`): who entered or left one.
+            .add_systems(Update, zones::safe_zones.after(replication::replicate))
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate), replication::grass_fire_out.before(replication::replicate), replication::grass_fire_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
@@ -718,6 +722,8 @@ pub(crate) struct Coop {
     creation: creation::Creation,
     /// An online server's checks of its players' hits and moves ([`authority`]).
     authority: authority::Authority,
+    /// An online server's safe zones ([`zones`]).
+    zones: zones::Zones,
     /// An online server's deaths and respawns ([`life`]).
     life: life::Lives,
     /// An online server's world snapshots ([`snapshot`]).
@@ -2265,6 +2271,12 @@ fn take_events(
                     if on_player && !coop.friendly_fire {
                         info!("co-op: player {}'s hit on player {} dropped: friendly fire is off", id + 1, h.target);
                         continue;
+                    }
+                    // No player hurts another in a safe zone (`zones`).
+                    if let (true, true, Some(sim)) = (on_player, server(), sim.as_deref()) {
+                        if coop.zones.zone_of_hit(&sim.world, by, h.target, now).is_some() {
+                            continue;
+                        }
                     }
                     info!("co-op: player {} ({by}) hit {} for {:.1}", id + 1, h.target, h.dealt);
                     remote_hits.write(RemoteHit { by, hit: h });

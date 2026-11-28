@@ -12,12 +12,13 @@
 //!   sneak criticals).
 //! - **Moves** ([`Authority::check_move`]): in the same space, a player's speed over a
 //!   sample is not above [`MAX_SPEED`]; a single jump of more than [`TELEPORT`] units is a
-//!   door's or a fast travel's and is taken. A move refused leaves the player's actor on
+//!   door's or a fast travel's and is taken, and so is every move for [`SETTLE`] seconds
+//!   after it (the player's body settling where it landed). A move refused leaves the player's actor on
 //!   the server where it last was right (its hits and reach are judged from there).
 //!
 //! Not yet [design, P6's later steps and P8]: a refused move pulled back on the client
 //! and kept from the other players (it still reaches them through the host), the server's
-//! own inventories, PvP and safe zones, lag compensation. Test aid
+//! own inventories, lag compensation. Test aid
 //! `NVF_COOP_TEST_FORGE=damage:<times>|speed:<units a second>` makes a client's game forge
 //! its hits or its moves, for the checks. Log: `authority: ...`.
 
@@ -32,6 +33,10 @@ use std::collections::{BTreeMap, VecDeque};
 pub const MAX_SPEED: f32 = 1200.0;
 /// A jump farther than this in one sample is a door's or a fast travel's (units).
 pub const TELEPORT: f32 = 4000.0;
+/// Seconds after such a jump in which any move is taken [design: the body pushed out of
+/// what it landed in, or falling to the ground, is faster than a run; a jump is taken
+/// anyway].
+pub const SETTLE: f32 = 1.5;
 /// How much a hit may be above the weapon's damage and critical damage, for skills,
 /// perks, ammunition and sneak criticals [design: generous; it stops a forged hit, not a
 /// rounding].
@@ -64,6 +69,8 @@ struct Move {
     place: Place,
     feet: [f32; 3],
     at: f32,
+    /// Moves are taken until then: it came after a jump (or a change of space).
+    settle_until: f32,
 }
 
 /// The server's checks (module notes).
@@ -111,17 +118,19 @@ impl Authority {
     /// notes); a refused one leaves its actor where it last was right.
     pub(super) fn check_move(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32) -> bool {
         let last = self.moves.get(&id).copied();
-        let ok = match last {
-            None => true,
-            Some(m) if m.place != place => true,
+        // (taken, a jump)
+        let (ok, jump) = match last {
+            None => (true, true),
+            Some(m) if m.place != place => (true, true),
             Some(m) => {
                 let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
                 let dt = (now - m.at).max(1e-3);
-                d >= TELEPORT || d <= MAX_SPEED * dt + 50.0
+                (d >= TELEPORT || now < m.settle_until || d <= MAX_SPEED * dt + 50.0, d >= TELEPORT)
             }
         };
         if ok {
-            self.moves.insert(id, Move { place, feet, at: now });
+            let settle_until = if jump { now + SETTLE } else { last.map_or(0.0, |m| m.settle_until) };
+            self.moves.insert(id, Move { place, feet, at: now, settle_until });
         } else if let Some(m) = last {
             let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
             self.refuse(id, "move", &format!("{d:.0} units in {:.2} s, faster than {MAX_SPEED}", now - m.at), now);
@@ -194,6 +203,9 @@ mod tests {
         assert!(a.check_move(0, p, [700.0, 0.0, 0.0], 3.0));
         assert!(a.check_move(0, p, [90_000.0, 0.0, 0.0], 3.1), "a fast travel's jump");
         assert!(a.check_move(0, Place::Interior(7), [5.0, 5.0, 0.0], 3.2), "another place");
+        // Settling after the jump: taken for SETTLE seconds, then judged again.
+        assert!(a.check_move(0, Place::Interior(7), [400.0, 5.0, 0.0], 3.25), "pushed out where it landed");
+        assert!(!a.check_move(0, Place::Interior(7), [3400.0, 5.0, 0.0], 5.0), "a rush once settled");
     }
 
     #[test]

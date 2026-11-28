@@ -28,6 +28,8 @@ pub mod kind {
     pub const LIFE: u8 = 7;
     /// Both ways: an online server's accounts ([`Account`]).
     pub const ACCOUNT: u8 = 8;
+    /// Server to client: words for the player's screen ([`pack_notice`]).
+    pub const NOTICE: u8 = 9;
 }
 
 /// The components of a reference (§6.1).
@@ -779,6 +781,26 @@ pub fn unpack_account(item: &[u8]) -> Option<Account> {
     r.0.is_empty().then_some(m)
 }
 
+/// The longest notice (bytes).
+pub const NOTICE_MAX: usize = 200;
+
+/// An online server's words for one player's screen (entering a safe zone, ...).
+pub fn pack_notice(text: &str) -> Vec<u8> {
+    let t = &text.as_bytes()[..text.len().min(NOTICE_MAX)];
+    let mut b = vec![kind::NOTICE, t.len() as u8];
+    b.extend_from_slice(t);
+    b
+}
+
+pub fn unpack_notice(item: &[u8]) -> Option<String> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::NOTICE {
+        return None;
+    }
+    let (&n, text) = rest.split_first()?;
+    (text.len() == n as usize && text.len() <= NOTICE_MAX).then(|| String::from_utf8_lossy(text).into_owned())
+}
+
 /// A visible side effect of a host script (§7), played by each guest.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -1171,6 +1193,15 @@ mod tests {
         assert_eq!(back, items);
         assert!(pack_stash(&pages[0]).len() < 1100, "a page fits a reliable frame");
         assert_eq!(stash_pages(9, 4, &[]).len(), 1);
+    }
+
+    #[test]
+    fn a_notice_round_trips_and_a_long_one_is_cut() {
+        let b = pack_notice("Safe zone: Goodsprings");
+        assert_eq!(unpack_notice(&b).as_deref(), Some("Safe zone: Goodsprings"));
+        assert_eq!(unpack_notice(&b[..b.len() - 1]), None);
+        assert_eq!(unpack_notice(&pack_notice(&"x".repeat(500))).map(|t| t.len()), Some(NOTICE_MAX));
+        assert!(unpack_account(&b).is_none());
     }
 
     #[test]

@@ -741,6 +741,11 @@ struct Args {
     /// (co-op's Friendly Fire, which is off by default there).
     #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
     pvp: String,
+    /// Online server (online-server.md §9.5): where no player can hurt another, a line
+    /// each: `cell:<EditorID> [name]`, or `<reference> [radius] [name]` (a sphere round a
+    /// placed reference, 500 units by default), `#` for comments.
+    #[arg(long, requires = "server")]
+    safe_zones: Option<std::path::PathBuf>,
     /// Split screen (split.rs): once in the world, host (or, with `--join`, pass player 2
     /// through to that host), take the top half of the screen and start player 2's game on
     /// the bottom half. A guest's load restarts it with both (`handoff`).
@@ -1486,6 +1491,10 @@ fn main() -> AppExit {
         eprintln!("server: PvP {}", args.pvp);
         coop::snapshot::set_minutes(args.snapshot_minutes.max(1.0));
         if let Err(e) = coop::life::set_settings(args.spawn_points.as_deref(), args.first_join.as_deref(), args.start_kit.as_deref(), args.corpse_minutes) {
+            error!("online server: {e}");
+            std::process::exit(2);
+        }
+        if let Err(e) = coop::zones::set_file(args.safe_zones.as_deref()) {
             error!("online server: {e}");
             std::process::exit(2);
         }

@@ -112,8 +112,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 149 (A1, the encrypted link): every packet after a Noise handshake sealed
 /// (`crate::secure`, online-server.md §17.1); a game of 148 hears nothing of a 149 one.
 /// 150 (A1, accounts): reliable item kind 8, `crate::repl::Account`. 151: its new
-/// character's sheet and the server's answer (§17.3).
-pub const VERSION: u8 = 151;
+/// character's sheet and the server's answer (§17.3). 152 (P6, safe zones): reliable item
+/// kind 9, a notice for a player's screen (`crate::repl::pack_notice`).
+pub const VERSION: u8 = 152;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

@@ -110,6 +110,8 @@ pub(super) struct Repl {
     pub life_in: Vec<(u8, repl::Life)>,
     /// An online server's accounts' messages heard, by sender (`coop::accounts`).
     pub account_in: Vec<(u8, repl::Account)>,
+    /// A client's: the server's words for this player's screen (`coop::zones`).
+    pub notice_in: Vec<String>,
     /// A guest's: where the host's script moved the host's player (interior cell or 0,
     /// worldspace, feet, yaw): this guest goes there too (`coop::leash`).
     pub summon: Option<(u32, u32, [f32; 3], f32)>,
@@ -927,6 +929,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     r.life_in.push((0, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
                     r.account_in.push((0, m));
+                } else if let Some(n) = repl::unpack_notice(&item) {
+                    r.notice_in.push(n);
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // Played as this game's own scripts' would be (the sound at the
                     // reference, which this game has too).
