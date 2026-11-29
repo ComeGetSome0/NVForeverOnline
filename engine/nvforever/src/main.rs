@@ -738,6 +738,12 @@ struct Args {
     /// (the TimeScale global; the original's default is 30). Real time by default.
     #[arg(long, requires = "server", default_value_t = 1.0, value_parser = positive_scale)]
     timescale: f32,
+    /// Online server (online-server.md §20, phase G): no player of its own. Its 0x14 is
+    /// taken out of the world (disabled: no actor sees, fights or meets it) and a shared
+    /// script's `player` with no subject names nobody (the call skipped, counted in the
+    /// log). Its camera still sets where the world loads round the start place.
+    #[arg(long, requires = "server")]
+    no_ghost: bool,
     /// Online server (online-server.md §9.5, D6): whether players can hurt each other
     /// (co-op's Friendly Fire, which is off by default there).
     #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
@@ -1487,6 +1493,7 @@ fn main() -> AppExit {
     coop::accounts::set_client(args.account.as_deref(), args.register);
     if args.server {
         coop::set_server_timescale(args.timescale);
+        coop::set_no_ghost(args.no_ghost);
         // PvP is on on a server unless it says otherwise (co-op's Friendly Fire is off).
         std::env::set_var(coop::FRIENDLY_FIRE_ENV, if args.pvp == "on" { "1" } else { "0" });
         eprintln!("server: PvP {}", args.pvp);

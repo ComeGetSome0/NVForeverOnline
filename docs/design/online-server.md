@@ -1349,6 +1349,15 @@ container with the same item still in the inventory is one item, not two. Not ye
 server's own inventories (bartering and crafting still run in the client's game, whose
 copy decides what it gained there).
 
+**G, a server with no player of its own: first step (2026-11-30).** `--no-ghost` takes the
+server's 0x14 out of the world (disabled: no actor sees, fights or meets it) and makes a
+shared script's `player` with no subject name nobody (`Game::no_player`,
+`Game::as_subject`: the empty reference, a call on it skipped; counted, the count logged
+every minute it grows). Two of G's done-when hold with it; left: cells loaded round the
+players only (the server's camera still sets where the world loads round its start
+place: `world::stream`, the physics' own ring and the script cells, as §20's map says)
+and then the ghost's entity and its `Player` gone. Off by default until measured.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

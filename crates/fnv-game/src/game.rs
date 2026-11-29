@@ -1887,6 +1887,12 @@ pub struct Game<'a> {
     /// This game is an online server (nvforever `--server`): `IsOnlineServer`, and the
     /// players are the stand-ins only (`crate::online_fns`).
     pub online_server: bool,
+    /// An online server with no player of its own (nvforever `--no-ghost`, online-server.md
+    /// §20, phase G): `player` with no subject names nobody ([`Game::as_subject`]).
+    pub no_player: bool,
+    /// How many times a script named `player` with no subject on such a server
+    /// ([`Game::no_player`]): nobody, the call skipped.
+    pub player_named_nobody: std::sync::atomic::AtomicU64,
     /// Shared quests' participants (`crate::online_fns`), by quest.
     pub online_participants: BTreeMap<FormId, std::collections::BTreeSet<FormId>>,
     /// Rewards for other players queued by `RewardParticipants`, for the engine to send.
@@ -3037,6 +3043,8 @@ impl<'a> Game<'a> {
             quest_gate: None,
             online_services: false,
             online_server: false,
+            no_player: false,
+            player_named_nobody: std::sync::atomic::AtomicU64::new(0),
             online_participants: BTreeMap::new(),
             online_rewards: Vec::new(),
             player_changes: Vec::new(),

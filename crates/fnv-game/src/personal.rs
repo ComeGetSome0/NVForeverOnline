@@ -106,10 +106,16 @@ impl Game<'_> {
     }
 
     /// The subject's actor for a reference a script names: `0x14` while a subject is
-    /// set, else the reference itself.
+    /// set, else the reference itself; on a server with no player of its own
+    /// ([`Game::no_player`]) `0x14` with no subject names nobody (the empty reference: a
+    /// call on it is skipped), counted in [`Game::player_named_nobody`].
     pub fn as_subject(&self, r: FormId) -> FormId {
         match self.subject {
             Some(s) if r == FormId::PLAYER_REF => s,
+            None if r == FormId::PLAYER_REF && self.no_player => {
+                self.player_named_nobody.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                FormId(0)
+            }
             _ => r,
         }
     }

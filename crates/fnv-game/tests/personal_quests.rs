@@ -100,6 +100,19 @@ fn with_a_subject_player_is_its_actor() {
     assert_eq!(inner, (XVal::Ref(B.0), XVal::Ref(A.0)));
 }
 
+/// On a server with no player of its own (phase G, `--no-ghost`) a script's `player` with
+/// no subject names nobody, counted; with a subject it is still the subject's actor.
+#[test]
+fn with_no_player_of_its_own_player_names_nobody() {
+    let f = fixture();
+    let mut g = server(&f);
+    g.no_player = true;
+    let me = |g: &mut Game| query(g, "ref r\nset r to player\nSetFunctionValue r");
+    assert_eq!(me(&mut g), XVal::Ref(0));
+    assert!(g.player_named_nobody.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+    assert_eq!(g.with_subject(B, me), XVal::Ref(B.0));
+}
+
 /// What a script run for a subject gives or takes (XP, karma, items) goes to that
 /// player's game (`fnv_game::online_fns::PlayerChange`), not to the server's own player;
 /// the player's game takes it.

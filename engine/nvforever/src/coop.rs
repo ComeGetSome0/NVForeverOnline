@@ -500,6 +500,23 @@ pub fn set_server_timescale(scale: f32) {
     let _ = SERVER_TIMESCALE.set(scale);
 }
 
+/// An online server with no player of its own (`--no-ghost`, phase G; [`server_ghost`]).
+static NO_GHOST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Note `--no-ghost` (main, at start).
+pub fn set_no_ghost(on: bool) {
+    let _ = NO_GHOST.set(on);
+}
+
+/// Whether this online server has no player of its own (`--no-ghost`).
+pub fn no_ghost() -> bool {
+    server() && NO_GHOST.get().copied().unwrap_or(false)
+}
+
+/// How often a server with no player of its own says how many times scripts named
+/// `player` with no subject (seconds).
+const NOBODY_EVERY: f32 = 60.0;
+
 pub fn set_story_plugins(plugins: &[String], masters: &[&str]) {
     let story = plugins.iter().enumerate().filter(|(_, p)| masters.iter().any(|m| m.eq_ignore_ascii_case(p))).map(|(i, _)| i as u8).collect();
     let _ = STORY_PLUGINS.set(story);
@@ -2166,7 +2183,14 @@ fn take_events(
 /// A player of an online server (its host's state carries `net::more_flag::GHOST`) is
 /// offered the masters' service lines though their quests are barred there
 /// (`fnv_game::Game::online_services`, online-server.md §4, D2).
-fn server_ghost(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut told: Local<bool>) {
+fn server_ghost(
+    coop: Res<Coop>,
+    time: Res<Time>,
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut sim: Option<ResMut<nvf_play::sim::SimState>>,
+    mut told: Local<bool>,
+    mut nobody: Local<(f32, u64)>,
+) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     // The server's clock runs at its `--timescale` (online-server.md §11, D4).
     if let (true, Some(sim)) = (server(), sim.as_deref_mut()) {
@@ -2190,6 +2214,25 @@ fn server_ghost(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::Scr
     }
     // `IsOnlineServer`, and the players are the stand-ins only (`fnv_game::online_fns`).
     rt.game.online_server = true;
+    // No player of its own (`--no-ghost`, phase G): its 0x14 out of the world, and a
+    // shared script's `player` with no subject names nobody.
+    if no_ghost() {
+        if !rt.game.no_player {
+            rt.game.no_player = true;
+            info!("online server: no player of its own (--no-ghost): 0x14 is out of the world, and a shared script's player names nobody");
+        }
+        if let Some(sim) = sim.as_deref_mut() {
+            if sim.world.is_enabled(FormId::PLAYER_REF).unwrap_or(false) {
+                let _ = sim.world.set_enabled(FormId::PLAYER_REF, false);
+            }
+        }
+        let now = time.elapsed_secs();
+        let n = rt.game.player_named_nobody.load(std::sync::atomic::Ordering::Relaxed);
+        if n != nobody.1 && now - nobody.0 >= NOBODY_EVERY {
+            info!("online server: scripts named player with no subject {} times so far: nobody, the calls skipped", n);
+            *nobody = (now, n);
+        }
+    }
     if !rt.game.toggles.detection_off {
         rt.game.toggles.detection_off = true;
         if !std::mem::replace(&mut *told, true) {
