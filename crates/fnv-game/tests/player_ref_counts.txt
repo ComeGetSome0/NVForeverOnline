@@ -135,7 +135,6 @@ crates/fnv-game/src/runner.rs 31
 crates/fnv-game/src/services.rs 1
 crates/fnv-game/src/softlock.rs 4
 crates/fnv-game/src/sound.rs 1
-crates/fnv-game/src/split_premade.rs 3
 crates/fnv-game/src/style_weapon.rs 1
 crates/fnv-game/src/sweep.rs 3
 crates/fnv-game/src/terminal.rs 4

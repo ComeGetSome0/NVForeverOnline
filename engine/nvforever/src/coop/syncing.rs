@@ -1,15 +1,12 @@
 //! The syncing screen (queue item 186, the owner's addition of 2026-11-10) [design].
 //!
-//! A guest that has just joined, or has come back by loading a save after going down,
-//! sees a black screen with the Swift Learner picture and "Syncing..."
+//! A guest that has just joined sees a black screen with the Swift Learner picture and "Syncing..."
 //! (`nvf_play::coop_downed::SyncingScreen`) until its game holds the host's world as it is
-//! now, so it never sees what its own save had there (an NPC the host's story had
-//! disabled still standing, NPCs where its save left them). Not on ordinary loads.
+//! now, so it never sees what its own world had there (an NPC the server's scripts had
+//! disabled still standing, NPCs where its own game left them).
 //!
-//! - **When.** The first time this run is welcomed by a host, when this run was not
-//!   started by a load (`--handoff`), or when the load that started it set
-//!   [`nvf_play::coop_progress::SYNC_ENV`]: a guest's join with a save from the main
-//!   menu, the all-down reload and the alone-down load.
+//! - **When.** The first time this run is welcomed by its server (a guest loads no save:
+//!   a run that joins, also one the main menu's Join Server started, syncs).
 //! - **The hand-shake.** Once its loading screen is down and it has stood in its place
 //!   for [`ASK_AFTER`] (its place has gone to the host with its state), the guest asks
 //!   the host (`Effect::Sync`, done false). The host sends that guest its whole area
@@ -74,12 +71,6 @@ fn ready(now: f32, answered: Option<f32>, presence: bool, host_here_since: Optio
         }
 }
 
-/// Whether this run syncs when first welcomed (pure): a run not started by a load, or one
-/// a load marked.
-fn due(marked: bool, handoff_run: bool) -> bool {
-    marked || !handoff_run
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn syncing(
     time: Res<Time>,
@@ -89,15 +80,8 @@ pub(super) fn syncing(
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
     mut screen: ResMut<SyncingScreen>,
     mut st: Local<Sync>,
-    mut marked: Local<Option<bool>>,
 ) {
     let now = time.elapsed_secs();
-    // Read once, and taken out of the environment so a later ordinary load does not hold it.
-    let marked = *marked.get_or_insert_with(|| {
-        let on = std::env::var_os(nvf_play::coop_progress::SYNC_ENV).is_some();
-        std::env::remove_var(nvf_play::coop_progress::SYNC_ENV);
-        on
-    });
     let coop = &mut *coop;
     let welcomed = coop.is_guest() && coop.link.as_ref().and_then(|l| l.id()).is_some();
     if !st.decided {
@@ -105,12 +89,7 @@ pub(super) fn syncing(
             return;
         }
         st.decided = true;
-        let handoff_run = std::env::args().any(|a| a == "--handoff");
-        if !due(marked, handoff_run) {
-            info!("co-op: syncing: this run came from an ordinary load: no syncing screen");
-            return;
-        }
-        info!("co-op: syncing: {}: the syncing screen holds until this game has the host's world", if marked { "a join or a load after going down" } else { "a first join" });
+        info!("co-op: syncing: a first join: the syncing screen holds until this game has the host's world");
         st.up = true;
         st.since = now;
     }
@@ -185,13 +164,6 @@ pub(super) fn syncing(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_first_joins_and_marked_loads_sync() {
-        assert!(due(false, false), "a run started by hand that joins");
-        assert!(due(true, true), "a join with a save, or a load after going down");
-        assert!(!due(false, true), "an ordinary load");
-    }
 
     #[test]
     fn the_screen_waits_for_the_answer_the_list_and_the_hold() {

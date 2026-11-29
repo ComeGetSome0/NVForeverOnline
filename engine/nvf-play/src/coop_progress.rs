@@ -18,12 +18,6 @@ use crate::script::ScriptState;
 use bevy::prelude::*;
 use fnv_sim::FormId;
 
-/// Set when a game restarts by a load to take its new run beside the host (nvforever
-/// `coop::rejoin`, item 152).
-pub const REJOIN_ENV: &str = "NVF_COOP_REJOIN_HOST";
-/// Set when a guest joins with a save from the main menu: its new run shows the syncing
-/// screen (nvforever `coop::syncing`, item 186).
-pub const SYNC_ENV: &str = "NVF_COOP_SYNC_SCREEN";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Role {

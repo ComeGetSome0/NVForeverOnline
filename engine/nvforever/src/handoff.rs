@@ -329,7 +329,7 @@ fn ready_file() -> PathBuf {
 pub fn leave(
     mut commands: Commands,
     (mut asked, mut to_menu, mut refused, mut joins): (MessageReader<LoadRequest>, MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<nvf_play::save::LoadRefused>, MessageReader<nvf_play::lobby::JoinRun>),
-    (writes, hold, script): (Res<SaveWrites>, Option<Res<crate::coop::HoldLeave>>, Option<Res<nvf_play::script::ScriptState>>),
+    (writes, script): (Res<SaveWrites>, Option<Res<nvf_play::script::ScriptState>>),
     mut handoff: ResMut<Handoff>,
     (mut cover, mut uncover, mut exit): (MessageWriter<CoverRequest>, MessageWriter<Uncover>, MessageWriter<AppExit>),
     location: Res<nvf_play::Location>,
@@ -366,8 +366,6 @@ pub fn leave(
         Leaving::No => {}
         Leaving::HandedOver => *h = Leaving::HandedOver,
         Leaving::Asked(r) if writes.busy() => *h = Leaving::Asked(r),
-        // A co-op guest going to the main menu saves its own game first (`crate::coop`).
-        Leaving::Asked(None) if hold.as_deref().is_some_and(|h| h.holds()) => *h = Leaving::Asked(None),
         Leaving::Asked(r) => {
             cover.write(CoverRequest { to: r.as_ref().and_then(|r| destination_of(r, *location)) });
             *h = Leaving::Covered(r, 0);

@@ -168,7 +168,6 @@ mod areas;
 pub(crate) use areas::private_mb;
 mod far_combat;
 mod leave;
-pub use leave::HoldLeave;
 mod revive;
 mod rejoin;
 mod syncing;
@@ -236,9 +235,6 @@ fn unlocked_name(u: u8) -> &'static str {
         (true, true) => "doors and containers",
     }
 }
-/// Another player up within this distance (same place) can come and revive a downed one;
-/// farther, a downed guest loads its last save (owner, item 129 Q5) [design].
-const ALONE_NEAR: f32 = 8192.0;
 /// A puppet holds its aim this long after an attack, aimed or not (seconds).
 const AIM_AFTER_ATTACK: f32 = 1.5;
 /// Where a guest keeps its token while it runs.
@@ -384,7 +380,6 @@ impl Plugin for CoopPlugin {
             join_trip: false,
             downed_at: None,
             told_respawn: false,
-            alone_down: false,
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
             unlocked: unlocked_of_env(),
             revive_offer: None,
@@ -427,7 +422,6 @@ impl Plugin for CoopPlugin {
             sent_npcs: HashMap::new(),
             repl_hud: None,
             ended: false,
-            leaving: Default::default(),
             parting: false,
         };
         // The main menu's run after the server was left neither hosts nor joins, whatever
@@ -468,7 +462,6 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
             // On the slide marker before the camera is placed, so the frame shows its view.
-            .init_resource::<HoldLeave>()
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
             .add_systems(Last, leave::host_ends)
             .add_systems(Last, characters::send_on_leaving.before(leave::host_ends))
@@ -601,9 +594,6 @@ pub(crate) struct Coop {
     /// can respawn.
     downed_at: Option<f32>,
     told_respawn: bool,
-    /// Down with no other player up near ([`ALONE_NEAR`]): a guest loads its last save
-    /// (`nvf_play::coop_progress`, item 129).
-    alone_down: bool,
     /// The lobby's Friendly Fire rule (item 122): set by the host, sent to the guests
     /// (`replication`); off, players' hits on each other (and their companions') are
     /// dropped by the host, which passes every such hit on (duels still work).
@@ -693,9 +683,7 @@ pub(crate) struct Coop {
     /// A guest's: the host ended the lobby (told, or gone too long), not yet acted on
     /// ([`leave::guest_leaves`]).
     ended: bool,
-    /// A guest's way out while it autosaves ([`leave`]).
-    leaving: leave::Leaving,
-    /// A guest's way out is done (autosaved, the link stopped) and the main menu is on its
+    /// A guest's way out is done (the link stopped) and the main menu is on its
     /// way: this game still stands in the host's world until then ([`follow_npcs`]).
     parting: bool,
 }
@@ -2966,7 +2954,7 @@ fn follow_npcs(
     // Before, the link's end made it its own world at once, and its player and the host's
     // ambushers standing in a trigger volume ran the trigger's quest script there (Tops
     // ambush: VMQTops objective 20 set on the guest's game, two-window check 2026-11-09).
-    let parting = (coop.ended || !matches!(coop.leaving, leave::Leaving::No) || coop.parting) && !at_main_menu(main_menu.as_deref());
+    let parting = (coop.ended || coop.parting) && !at_main_menu(main_menu.as_deref());
     if !guest && parting && coop.ai_was_off.is_some() {
         return;
     }
@@ -4002,14 +3990,6 @@ fn downed_body(
     // This player.
     if g.is_dead(FormId::PLAYER_REF) {
         let feet = player.feet;
-        let alone = !coop.peers.iter().any(|(_, p)| {
-            // An online server's own player revives nobody (`net::more_flag::GHOST`).
-            !p.lost && p.samples.back().is_some_and(|&(_, q)| !q.has(flag::DOWN) && q.more & nvf_coop::net::more_flag::GHOST == 0 && q.place == here && (q.feet[0] - feet[0]).hypot(q.feet[1] - feet[1]) <= ALONE_NEAR)
-        });
-        if alone != coop.alone_down {
-            coop.alone_down = alone;
-            info!("co-op: down {}", if alone { "with no other player near: a guest goes back to its last save" } else { "with another player near enough to revive" });
-        }
         let since = *coop.downed_at.get_or_insert_with(|| {
             info!("co-op: you are down: another player can revive you with a Stimpak; in {RESPAWN_AFTER:.0} seconds you can respawn");
             now
@@ -4054,7 +4034,6 @@ fn downed_body(
     }
     coop.downed_at = None;
     coop.told_respawn = false;
-    coop.alone_down = false;
     // A downed player aimed at where the body lies: the crosshair's "Revive" rollover
     // (`nvf_play::coop_social::target`); Activate revives them with a Stimpak.
     let aimed = target.0.as_ref().filter(|t| matches!(t.action, nvf_play::activate::outcome::Action::Revive { .. })).map(|t| t.form_id);

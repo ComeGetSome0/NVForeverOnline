@@ -1,28 +1,14 @@
-//! Beside the host on joining, and back beside it after everyone was down (overnight item
-//! 152, 2026-11-10; owner bug 2026-11-15) [design].
+//! Beside the server's start place on joining, when the server put the player nowhere
+//! itself (overnight item 152, 2026-11-10; owner bug 2026-11-15) [design].
 //!
-//! **Joining.** Any save joins any save, and only the character carries over (owner,
-//! 2026-11-15: guests "must load into the host's world at the host's location"; a guest
-//! whose save was in another worldspace or interior woke up there). So each time this
-//! run is welcomed by a host, the guest is taken beside the host once, under the syncing
-//! screen (`super::syncing` holds its ask until the trip is done), as soon as its own game
-//! is kept and the host has stood in its place for [`HOST_SETTLED`]. A guest already
-//! within [`ALREADY_NEAR`] of the host in its place stays where it is. Its own game stays
-//! where it left it (`nvf_play::save::SoloBase`): a save made while visiting loads back
-//! there.
+//! **Joining.** Each time this run is welcomed by a server that placed it nowhere
+//! (`coop::life`: no first-join point, no kept place), the player is taken beside the
+//! server's own (the ghost, at the server's start place) once, under the syncing screen
+//! (`super::syncing` holds its ask until the trip is done), as soon as it is marked a
+//! guest (`nvf_play::save::SoloBase`) and the host has stood in its place for
+//! [`HOST_SETTLED`]. A player already within [`ALREADY_NEAR`] of it stays where it is.
 //!
-//! When every player is down, each guest loads its own last shared save
-//! (`nvf_play::coop_progress`, [`nvf_play::coop_progress::REJOIN_ENV`] set) and its new run
-//! joins the host's again. A guest's save is its own game where it left it (its Mojave
-//! spot, `nvf_play::save::SoloBase`), and the replication build's free roam moves a guest
-//! to the host only when the host's script moves the host (`super::leash`), so before
-//! this the guest woke up at its own save's spot, far from the party (Goodsprings, Doc
-//! Mitchell's, playtest 119). Now that run takes the guest beside the host once: as soon
-//! as this game is kept as the guest's own, the host is heard, and the host has stood in
-//! its place for [`HOST_SETTLED`] seconds (its own reload's loading screen is over).
-//!
-//! Log: `co-op: joined: beside the host at …`, `co-op: joined: already beside the host`,
-//! `co-op: back after everyone was down: beside the host at …`.
+//! Log: `co-op: joined: beside the host at …`, `co-op: joined: already beside the host`.
 
 use super::{at_main_menu, place_of, Coop};
 use bevy::prelude::*;
@@ -49,11 +35,9 @@ fn already_near(mine: Option<(Place, [f32; 3])>, host: Place, host_feet: [f32; 3
     mine.is_some_and(|(p, f)| p == host && (f[0] - host_feet[0]).hypot(f[1] - host_feet[1]) <= ALREADY_NEAR)
 }
 
-/// What the joining trip keeps: whether this link was taken beside the host, and whether
-/// this run follows an all-down reload (read once).
+/// What the joining trip keeps: whether this link was taken beside the host.
 #[derive(Default)]
 pub(super) struct Trip {
-    rejoin: Option<bool>,
     done: bool,
 }
 
@@ -70,16 +54,6 @@ pub(super) fn rejoin_host(
     mut travel: MessageWriter<TravelRequest>,
     mut trip: Local<Trip>,
 ) {
-    // Read once, and taken out of the environment so a later load of this run does not
-    // say so again.
-    let rejoin = *trip.rejoin.get_or_insert_with(|| {
-        let on = std::env::var_os(nvf_play::coop_progress::REJOIN_ENV).is_some();
-        std::env::remove_var(nvf_play::coop_progress::REJOIN_ENV);
-        if on {
-            info!("co-op: this run follows an all-down reload: the guest goes beside the host once it is heard");
-        }
-        on
-    });
     // Each new link (a join, or a join again after leaving) makes one trip.
     let welcomed = coop.is_guest() && coop.link.as_ref().and_then(|l| l.id()).is_some();
     if !welcomed {
@@ -110,7 +84,7 @@ pub(super) fn rejoin_host(
         return;
     }
     let mine = loc.as_deref().map(place_of).zip(player.as_deref().map(|p| p.feet));
-    if !rejoin && already_near(mine, host.place, host.feet) {
+    if already_near(mine, host.place, host.feet) {
         info!("co-op: joined: already beside the host at {:?}: not moved", host.place);
         return;
     }
@@ -121,11 +95,7 @@ pub(super) fn rejoin_host(
         Place::Exterior(w) => (Some(w), None),
     };
     let from = mine.map_or_else(|| "nowhere yet".to_string(), |(p, f)| format!("{p:?} ({:.0}, {:.0}, {:.0})", f[0], f[1], f[2]));
-    if rejoin {
-        info!("co-op: back after everyone was down: beside the host at {:?} {feet:?} (from {from})", host.place);
-    } else {
-        info!("co-op: joined: beside the host at {:?} {feet:?} (from its own save's place, {from})", host.place);
-    }
+    info!("co-op: joined: beside the host at {:?} {feet:?} (from {from})", host.place);
     travel.write(TravelRequest(Travel { world, interior, feet, heading_deg: host.yaw.to_degrees(), pitch_deg: None }));
     coop.last_leash = Some(now);
 }

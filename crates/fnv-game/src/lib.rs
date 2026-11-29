@@ -79,7 +79,6 @@ mod base_functions_tests;
 pub mod companion_wheel;
 pub mod coop;
 pub mod coop_perks;
-pub mod split_premade;
 pub mod coop_kills;
 pub mod coop_services;
 pub mod player_voice;
