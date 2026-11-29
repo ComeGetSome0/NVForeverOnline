@@ -3,11 +3,8 @@
 //! lobby codes, `reach` how the host's router is asked to let friends in, `steam` how
 //! Steam's relays let them in instead; the game side is `engine/nvforever/src/coop.rs`.
 
-pub mod code;
 pub mod net;
 pub mod parts;
-pub mod reach;
 pub mod rel;
 pub mod repl;
 pub mod secure;
-pub mod steam;

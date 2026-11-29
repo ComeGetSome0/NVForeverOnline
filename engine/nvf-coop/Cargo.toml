@@ -1,6 +1,6 @@
 [package]
 name = "nvf-coop"
-description = "Co-op prototype (private fork): the UDP link between a host's game and its guests'"
+description = "Online (private fork): the UDP link between an online server and its players' games"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,13 +10,6 @@ publish = false
 # keeps guests on the host's leash.
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-# The host's router opens the lobby's port (UPnP IGD; reach.rs); its blocking API. MIT.
-igd-next = { version = "0.18.0", default-features = false, features = ["io_sync"] }
-# Steam's relays (Spacewar, app 480): a guest anywhere reaches a host behind any router,
-# with no port to open. Optional at run time: without Steam the link is plain UDP. MIT/Apache.
-steamworks = "0.13.1"
-# Steam's notes reach the game's log (Bevy's LogPlugin takes `log` records).
-log = "0.4"
 # The link's encryption (online-server.md §17.1): the Noise protocol, its NX pattern with
 # X25519, ChaCha20-Poly1305 and BLAKE2s, all pure Rust. Apache-2.0/MIT.
 snow = "0.10"

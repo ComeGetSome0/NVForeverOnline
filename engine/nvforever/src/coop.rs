@@ -173,7 +173,7 @@ mod rejoin;
 mod syncing;
 
 /// The port `--join` uses when the address names none (and a code without a port means).
-pub const DEFAULT_PORT: u16 = nvf_coop::code::DEFAULT_PORT;
+pub const DEFAULT_PORT: u16 = nvf_coop::net::DEFAULT_PORT;
 
 /// This run is an online server (`--server`, docs/design/online-server.md §3, phase P1):
 /// it hosts with nobody at it. Set once, before the app is built.
@@ -528,7 +528,7 @@ fn guest_session(at: &str, name: &str) -> Result<Link, String> {
             warn!("co-op: cannot keep the session token in {}: {e}", f.display());
         }
     }
-    match Session::join(&candidates, 0, name, token) {
+    match Session::join(&candidates, name, token) {
         Ok(mut s) => {
             // A host joined before must have the key it had (`keys`).
             for c in &candidates {

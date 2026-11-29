@@ -1,6 +1,5 @@
-//! The co-op wire: one UDP socket (and Steam, [`crate::steam`], when the game has it), a
-//! host and up to [`MAX_GUESTS`] guests. A peer over Steam has a stand-in address
-//! ([`crate::steam::addr`]): everything here is the same for it.
+//! The online wire: one UDP socket, a host (an online server) and up to [`MAX_GUESTS`]
+//! guests (its players).
 //!
 //! The host is the hub: each game sends its own player's [`PlayerState`] to the host
 //! [`SEND_HZ`] times a second, and the host passes every guest's state on to the other
@@ -43,17 +42,6 @@
 //! thread, so heartbeats keep going while the game's frame is stalled loading a cell; the
 //! game only hands it its newest state and takes the events.
 //!
-//! **Split screen, local and online** (plan split-screen.md §10.1). A host for split
-//! screen only listens on this PC's loopback ([`Session::host_local`]): no router port, no
-//! firewall prompt; [`Session::open_to_all`] opens it to every network on the same port
-//! later, keeping its guests. A guest can take games behind it ([`Session::open_relay`]:
-//! split screen's player 2 on the same PC): it passes their packets to its host and back
-//! inside [`Msg::Relayed`] on a sub-channel each, and the host knows each such game as a
-//! guest of its own by a stand-in address ([`relay_addr`]: the guest's address and the
-//! sub-channel), with its own id, counting toward [`MAX_GUESTS`]. The wrapper goes the way
-//! any packet to that guest goes, so it works over UDP and Steam alike. When the guest
-//! leaves, the host drops the games behind it, and the guest tells them the host is gone.
-//!
 //! Packets are little-endian: the magic `NVCO`, the protocol version, a kind byte, then
 //! the kind's fields. A packet that does not parse is dropped.
 //!
@@ -61,18 +49,15 @@
 //! (`crate::secure`, online-server.md §17.1): a guest asks each address it would say Hello
 //! to, the host answers with its long-lived key ([`Session::set_identity`]), which the
 //! guest checks against the one it pinned ([`Session::pin_host`], [`Event::HostKey`],
-//! [`Event::HostKeyChanged`]). A game behind a guest handshakes with the host through it,
-//! and the guest's own link seals the wrapper again. Nothing is taken in the clear but the
-//! handshake and the guest's goodbye to the games behind it.
+//! [`Event::HostKeyChanged`]). Nothing is taken in the clear but the handshake.
 
 use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher};
 use std::io::ErrorKind;
-use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
+use std::net::{SocketAddr, UdpSocket};
 
 use crate::rel::{Frame, Reliable};
 use crate::repl::ActorPose;
-use crate::steam::Steam;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,7 +102,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// armour): a hit carries the attacker's side of its armour step, for the target's game.
 /// 154 (online test fixes): the rules carry which locks open for anyone (`--unlock`); a
 /// player's state its health (the bar over its head). 155: an NPC's state its health too.
-pub const VERSION: u8 = 155;
+/// 156 (player-hosted co-op and split screen removed, 2026-11-29): Hello carries no lobby
+/// key, and message kind 27 (a game behind a guest) is no longer sent or read.
+pub const VERSION: u8 = 156;
+/// The UDP port an online server serves on unless told another.
+pub const DEFAULT_PORT: u16 = 47_960;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -481,9 +470,7 @@ impl AnimWire {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Msg {
-    /// `lobby` is the code's [`crate::code::Lobby::key`] (0 for a guest that came by
-    /// address): a host answers only its own, as a guest asks its whole network.
-    Hello { token: u64, lobby: u32, name: String },
+    Hello { token: u64, name: String },
     Welcome { id: u8 },
     Full,
     /// The host does not know the sender: say Hello again.
@@ -544,39 +531,6 @@ enum Msg {
     /// `ms`: the host's clock when the round went (its session's milliseconds), so a
     /// guest can tell how late each round is.
     Actors { seq: u32, ms: u32, poses: Vec<ActorPose> },
-    /// A packet of a game behind a guest (split screen's player 2 behind player 1, plan
-    /// split-screen.md §10.1) on sub-channel `sub`: guest to host, a packet that game sent
-    /// the guest; host to guest, one for that game. `bytes` is the whole packet.
-    Relayed { sub: u8, bytes: Vec<u8> },
-}
-
-/// Games a guest relays at most ([`Session::open_relay`]); a new one past this takes the
-/// sub-channel heard from least lately (player 2's game restarting to load).
-pub const RELAY_GAMES: usize = 4;
-/// The first 64 bits of a relayed game's stand-in address on the host
-/// (`fd52:656c:6179::/64`, private IPv6, unlike Steam's, [`crate::steam::addr`]); the rest
-/// is its place in the host's list of relayed games.
-const RELAY_PREFIX: u64 = 0xFD52_656C_6179_0000;
-
-/// The stand-in address of the host's relayed game `i` ([`Session::relays`]).
-fn relay_addr(i: usize) -> SocketAddr {
-    SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from((u128::from(RELAY_PREFIX) << 64) | i as u128), 0, 0, 0))
-}
-
-/// The place in the host's list of relayed games that `addr` stands in for, if it is one.
-fn relay_index(addr: SocketAddr) -> Option<usize> {
-    match addr {
-        SocketAddr::V6(a) if (u128::from(*a.ip()) >> 64) as u64 == RELAY_PREFIX => usize::try_from(u128::from(*a.ip()) & u128::from(u64::MAX)).ok(),
-        _ => None,
-    }
-}
-
-/// A guest's relay for the games behind it ([`Session::open_relay`]): a socket on this
-/// PC's loopback, and each game heard there (its address, when last heard), by
-/// sub-channel.
-struct RelayIn {
-    sock: UdpSocket,
-    games: Vec<(SocketAddr, Instant)>,
 }
 
 /// Shared progression (co-op progression, [`Session::send_progress`]). Each is sent
@@ -833,13 +787,11 @@ impl Peer {
 enum Role {
     Host,
     Guest {
-        /// Where the host may be (its lobby code's address, this PC, the network's
-        /// broadcast addresses); Hello goes to each until the host answers, from whatever
-        /// address it has, and that one is `host`.
+        /// Where the host may be (the addresses its name resolves to); Hello goes to each
+        /// until the host answers, from whatever address it has, and that one is `host`.
         candidates: Vec<SocketAddr>,
         host: Option<SocketAddr>,
         token: u64,
-        lobby: u32,
         name: String,
         id: Option<u8>,
         last_heard: Instant,
@@ -864,8 +816,6 @@ struct Paged {
 /// One side of the link, ticked by [`Link`]'s thread (or by hand in tests).
 pub struct Session {
     sock: UdpSocket,
-    /// Steam, for peers with a stand-in address ([`Session::over_steam`]).
-    steam: Option<&'static Steam>,
     role: Role,
     /// The host's guests, or the other peers a guest has heard of (the host among them).
     peers: Vec<Peer>,
@@ -874,8 +824,6 @@ pub struct Session {
     last_send: Option<Instant>,
     look: Option<Vec<u8>>,
     last_look: Option<Instant>,
-    /// A host's lobby key, once it has a code: Hellos for another lobby are not answered.
-    lobby: Option<u32>,
     /// A host's NPCs to send, the last time they went and the round's number.
     npcs: Vec<NpcState>,
     last_npcs: Option<Instant>,
@@ -928,11 +876,6 @@ pub struct Session {
     heard: HashMap<SocketAddr, u64>,
     /// When this session began (the clock of [`Msg::Actors`]).
     started: Instant,
-    /// The host's games behind its guests ([`Msg::Relayed`]): each one's guest's address
-    /// and sub-channel; its place here is its stand-in address ([`relay_addr`]).
-    relays: Vec<(SocketAddr, u8)>,
-    /// A guest's relay for the games behind it.
-    relay: Option<RelayIn>,
     /// The encrypted links, by address (`crate::secure`).
     secure: RefCell<crate::secure::Links>,
 }
@@ -941,154 +884,6 @@ impl Session {
     /// Host on `port` (all interfaces; 0 picks a free one).
     pub fn host(port: u16) -> std::io::Result<Self> {
         Self::with(UdpSocket::bind(("0.0.0.0", port))?, Role::Host)
-    }
-
-    /// Host for games on this PC only (127.0.0.1; 0 picks a free port): split screen's
-    /// player 2. Nothing outside can reach it, so Windows asks nothing of its firewall and
-    /// no router port is needed; [`Session::open_to_all`] opens it later.
-    pub fn host_local(port: u16) -> std::io::Result<Self> {
-        Self::with(UdpSocket::bind(("127.0.0.1", port))?, Role::Host)
-    }
-
-    /// Whether this session listens on this PC's loopback only ([`Session::host_local`]).
-    pub fn local_only(&self) -> bool {
-        self.sock.local_addr().is_ok_and(|a| a.ip().is_loopback())
-    }
-
-    /// A host for this PC only opens to every network, on the same port: the guests
-    /// already in keep their places (they send to the same address and port, and the host
-    /// knows them by it). The loopback socket is let go first, then the port is bound on
-    /// every address; a packet that comes in between is lost, as any can be. If the port
-    /// cannot be bound so, the host stays on this PC only.
-    pub fn open_to_all(&mut self) -> std::io::Result<()> {
-        if !self.local_only() {
-            return Ok(());
-        }
-        let port = self.sock.local_addr()?.port();
-        let stand_in = UdpSocket::bind(("127.0.0.1", 0))?;
-        drop(std::mem::replace(&mut self.sock, stand_in));
-        match UdpSocket::bind(("0.0.0.0", port)) {
-            Ok(sock) => {
-                sock.set_nonblocking(true)?;
-                self.sock = sock;
-                Ok(())
-            }
-            Err(e) => {
-                if let Ok(back) = UdpSocket::bind(("127.0.0.1", port)) {
-                    let _ = back.set_nonblocking(true);
-                    self.sock = back;
-                }
-                Err(e)
-            }
-        }
-    }
-
-    /// A host that opened to every network ([`Session::open_to_all`]) goes back to this PC
-    /// only, on the same port: every guest on another PC (and the games behind it) is told
-    /// the lobby ended, as the host's own goodbye tells it, and is dropped; the guests on
-    /// this PC (split screen's player 2) keep their places. Steam is let go too. The ids
-    /// dropped. If the port cannot be bound on the loopback again, the host stays open.
-    pub fn close_to_others(&mut self) -> std::io::Result<Vec<u8>> {
-        if !self.is_host() || self.local_only() {
-            return Ok(Vec::new());
-        }
-        let port = self.sock.local_addr()?.port();
-        let here = |a: Option<SocketAddr>| a.is_some_and(|a| a.ip().is_loopback());
-        let away: Vec<(u8, SocketAddr)> = self.peers.iter().filter(|p| !here(p.addr)).filter_map(|p| Some((p.id, p.addr?))).collect();
-        let host_bye = encode(&Msg::Bye { id: 0 });
-        for i in 0..BYE_COPIES {
-            if i > 0 {
-                std::thread::sleep(BYE_GAP);
-            }
-            for (_, addr) in &away {
-                match relay_index(*addr) {
-                    // A game behind a guest on another PC: through that guest (`sock_send`).
-                    Some(_) => self.sock_send(&Msg::Bye { id: 0 }, *addr),
-                    None => send_raw(&self.sock, self.steam, &host_bye, *addr),
-                }
-            }
-        }
-        let mut dropped = Vec::new();
-        for (id, addr) in away {
-            // A game behind a guest dropped already went with it.
-            if !self.peers.iter().any(|p| p.id == id) {
-                dropped.push(id);
-                continue;
-            }
-            self.peers.retain(|p| p.id != id);
-            self.relay_bye(id);
-            self.events.push(Event::Left(id));
-            self.drop_relayed_via(addr);
-            dropped.push(id);
-        }
-        // Peers with no address yet (still saying hello) are not this PC's either.
-        let unknown: Vec<u8> = self.peers.iter().filter(|p| p.addr.is_none()).map(|p| p.id).collect();
-        for id in unknown {
-            self.peers.retain(|p| p.id != id);
-            self.events.push(Event::Left(id));
-            dropped.push(id);
-        }
-        let stand_in = UdpSocket::bind(("127.0.0.1", 0))?;
-        let open = std::mem::replace(&mut self.sock, stand_in);
-        drop(open);
-        match UdpSocket::bind(("127.0.0.1", port)) {
-            Ok(sock) => {
-                sock.set_nonblocking(true)?;
-                self.sock = sock;
-                self.steam = None;
-                Ok(dropped)
-            }
-            Err(e) => {
-                if let Ok(back) = UdpSocket::bind(("0.0.0.0", port)) {
-                    let _ = back.set_nonblocking(true);
-                    self.sock = back;
-                }
-                Err(e)
-            }
-        }
-    }
-
-    /// Talk over Steam too from now on (a host for this PC only that opens to all), or not.
-    pub fn set_steam(&mut self, steam: Option<&'static Steam>) {
-        self.steam = steam;
-    }
-
-    /// A guest takes games behind it (split screen's player 2, plan split-screen.md
-    /// §10.1): they join this guest's host through this PC's loopback port `port` (0 picks
-    /// a free one), which is returned; the same one again if already open.
-    pub fn open_relay(&mut self, port: u16) -> std::io::Result<u16> {
-        if self.is_host() {
-            return Err(std::io::Error::other("a host takes its own guests"));
-        }
-        if let Some(r) = &self.relay {
-            return r.sock.local_addr().map(|a| a.port());
-        }
-        let sock = UdpSocket::bind(("127.0.0.1", port))?;
-        sock.set_nonblocking(true)?;
-        let port = sock.local_addr()?.port();
-        self.relay = Some(RelayIn { sock, games: Vec::new() });
-        Ok(port)
-    }
-
-    /// The loopback port a guest relays on ([`Session::open_relay`]), while it does.
-    pub fn relay_port(&self) -> Option<u16> {
-        self.relay.as_ref().and_then(|r| r.sock.local_addr().ok()).map(|a| a.port())
-    }
-
-    /// A guest's host is now at `to` (split screen's player 2, when the game it joins
-    /// through came back from a load's restart on another port): Hello goes there at once,
-    /// with this guest's token, so the host knows it again. Nothing for a host, nor when
-    /// `to` is the host already. True when the host moved.
-    pub fn move_host(&mut self, to: SocketAddr) -> bool {
-        let Role::Guest { candidates, host, last_hello, asked, gone, .. } = &mut self.role else { return false };
-        if *host == Some(to) || (host.is_none() && candidates.as_slice() == [to]) || *gone {
-            return false;
-        }
-        *candidates = vec![to];
-        *host = Some(to);
-        *asked = true;
-        *last_hello = None;
-        true
     }
 
     /// This game's long-lived key pair, a host's: its guests pin its public key. A new one
@@ -1107,26 +902,20 @@ impl Session {
         self.secure.borrow().public().to_vec()
     }
 
-    /// The address player `id` is heard from (the host's): for a game behind a guest, the
-    /// guest's (its own is a stand-in).
+    /// The address player `id` is heard from (the host's).
     pub fn peer_addr(&self, id: u8) -> Option<SocketAddr> {
-        let a = self.peers.iter().find(|p| p.id == id)?.addr?;
-        match relay_index(a) {
-            Some(i) => self.relays.get(i).map(|(via, _)| *via),
-            None => Some(a),
-        }
+        self.peers.iter().find(|p| p.id == id)?.addr
     }
 
-    /// Join the host at the first of `candidates` that answers; `lobby` is the code's key
-    /// (0 for none), `name` is shown to the others. `token` names this guest to the host
-    /// across dropouts and restarts ([`new_token`] for a new one).
-    pub fn join(candidates: &[SocketAddr], lobby: u32, name: &str, token: u64) -> std::io::Result<Self> {
+    /// Join the host at the first of `candidates` that answers; `name` is shown to the
+    /// others. `token` names this guest to the host across dropouts and restarts
+    /// ([`new_token`] for a new one).
+    pub fn join(candidates: &[SocketAddr], name: &str, token: u64) -> std::io::Result<Self> {
         let any = if candidates.iter().all(|c| c.is_ipv6()) && !candidates.is_empty() { "[::]:0" } else { "0.0.0.0:0" };
         let role = Role::Guest {
             candidates: candidates.to_vec(),
             host: None,
             token,
-            lobby,
             name: truncate(name),
             id: None,
             last_heard: Instant::now(),
@@ -1135,25 +924,14 @@ impl Session {
             asked: false,
             gone: false,
         };
-        // A host on this PC only (split screen's player 2): this PC's loopback, which asks
-        // nothing of the firewall.
+        // A server on this PC: this PC's loopback, which asks nothing of the firewall.
         let any = if !candidates.is_empty() && candidates.iter().all(|c| c.ip().is_loopback()) { if candidates[0].is_ipv6() { "[::1]:0" } else { "127.0.0.1:0" } } else { any };
-        let sock = UdpSocket::bind(any)?;
-        // A host on the guest's own network is asked by broadcast.
-        let _ = sock.set_broadcast(true);
-        Self::with(sock, role)
+        Self::with(UdpSocket::bind(any)?, role)
     }
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
         sock.set_nonblocking(true)?;
-        Ok(Self { sock, steam: None, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, lobby: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, level: None, last_level: None, own_name: String::new(), last_names: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), relays: Vec::new(), relay: None, secure: RefCell::new(crate::secure::Links::new(crate::secure::Identity::generate())) })
-    }
-
-    /// Also talk over Steam: a host is reached through it by a Steam code, a guest reaches
-    /// one.
-    pub fn over_steam(mut self, steam: &'static Steam) -> Self {
-        self.steam = Some(steam);
-        self
+        Ok(Self { sock, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, level: None, last_level: None, own_name: String::new(), last_names: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), secure: RefCell::new(crate::secure::Links::new(crate::secure::Identity::generate())) })
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -1427,12 +1205,6 @@ impl Session {
         }
     }
 
-    /// A host's lobby key ([`crate::code::Lobby::key`]): from now on only Hellos with it
-    /// (or with none) are answered.
-    pub fn set_lobby(&mut self, key: u32) {
-        self.lobby = Some(key);
-    }
-
     pub fn is_host(&self) -> bool {
         matches!(self.role, Role::Host)
     }
@@ -1516,9 +1288,8 @@ impl Session {
     /// a guest has no answer, and mark quiet peers lost or gone.
     pub fn tick(&mut self, now: Instant) {
         self.receive(now);
-        self.relay_up(now);
         self.check_peers(now);
-        if let Role::Guest { candidates, host, token, lobby, name, id, last_heard, last_hello, host_lost, asked, gone } = &mut self.role {
+        if let Role::Guest { candidates, host, token, name, id, last_heard, last_hello, host_lost, asked, gone } = &mut self.role {
             if *gone {
                 return;
             }
@@ -1530,15 +1301,14 @@ impl Session {
             if silent >= GRACE {
                 *gone = true;
                 self.events.push(Event::HostGone);
-                self.relay_host_gone();
                 return;
             }
             // Hello until welcomed, and again while the host is lost or asks who this is:
             // the host may have dropped this address, or restarted and forgotten everyone.
             if (id.is_none() || *host_lost || *asked) && last_hello.is_none_or(|t| now - t >= HELLO_EVERY) {
                 *asked = false;
-                let hello = Msg::Hello { token: *token, lobby: *lobby, name: name.clone() };
-                // Until one answers, every address the code gave; then that one. Sealed once
+                let hello = Msg::Hello { token: *token, name: name.clone() };
+                // Until one answers, every address the name gave; then that one. Sealed once
                 // the link with it is ready; until then the handshake is asked (again).
                 let to: Vec<SocketAddr> = host.iter().chain(candidates.iter().filter(|_| host.is_none())).copied().collect();
                 *last_hello = Some(now);
@@ -1547,7 +1317,7 @@ impl Session {
                         self.sock_send(&hello, to);
                     } else {
                         let ask = self.secure.borrow_mut().hello(to, VERSION);
-                        send_raw(&self.sock, self.steam, &ask, to);
+                        let _ = self.sock.send_to(&ask, to);
                     }
                 }
             }
@@ -1697,104 +1467,10 @@ impl Session {
         self.send_sealed(bytes, to);
     }
 
-    /// A packet of the encryption layer (sealed, or the handshake's) to `to`: a game behind
-    /// a guest gets it wrapped, through that guest's own link, the way any packet to it
-    /// goes (UDP or Steam).
+    /// A packet of the encryption layer (sealed, or the handshake's) to `to`.
     fn send_sealed(&self, bytes: Vec<u8>, to: SocketAddr) {
         *self.sent.borrow_mut().entry(to).or_default() += bytes.len() as u64 + UDP_OVERHEAD;
-        match relay_index(to) {
-            Some(i) => {
-                if let Some(&(via, sub)) = self.relays.get(i) {
-                    let outer = encode(&Msg::Relayed { sub, bytes });
-                    if let Some(sealed) = self.secure.borrow_mut().seal(via, VERSION, &outer) {
-                        send_raw(&self.sock, self.steam, &sealed, via);
-                    }
-                }
-            }
-            None => send_raw(&self.sock, self.steam, &bytes, to),
-        }
-    }
-
-    /// A guest: what the games behind it sent, to the host, each on its sub-channel
-    /// ([`Msg::Relayed`]); dropped until the host has welcomed this guest.
-    fn relay_up(&mut self, now: Instant) {
-        let Some(r) = self.relay.as_mut() else { return };
-        let host = match &self.role {
-            Role::Guest { host: Some(h), id: Some(_), gone: false, .. } => Some(*h),
-            _ => None,
-        };
-        let mut buf = [0u8; 1500];
-        let mut out = Vec::new();
-        loop {
-            let (n, from) = match r.sock.recv_from(&mut buf) {
-                Ok(x) => x,
-                Err(e) if e.kind() == ErrorKind::ConnectionReset => continue,
-                Err(_) => break,
-            };
-            let sub = match r.games.iter().position(|(a, _)| *a == from) {
-                Some(i) => i,
-                None if r.games.len() < RELAY_GAMES => {
-                    r.games.push((from, now));
-                    r.games.len() - 1
-                }
-                None => r.games.iter().enumerate().min_by_key(|(_, (_, t))| *t).map_or(0, |(i, _)| i),
-            };
-            r.games[sub] = (from, now);
-            if host.is_some() {
-                out.push(Msg::Relayed { sub: sub as u8, bytes: buf[..n].to_vec() });
-            }
-        }
-        if let Some(h) = host {
-            for m in out {
-                self.sock_send(&m, h);
-            }
-        }
-    }
-
-    /// A guest: the host's packet for a game behind it, passed on.
-    fn relay_down(&self, sub: u8, bytes: &[u8]) {
-        if let Some(r) = &self.relay {
-            if let Some((to, _)) = r.games.get(sub as usize) {
-                let _ = r.sock.send_to(bytes, *to);
-            }
-        }
-    }
-
-    /// A guest whose host is gone (or that leaves): the games behind it are told so, as
-    /// the host's own goodbye would tell them.
-    fn relay_host_gone(&self) {
-        if let Some(r) = &self.relay {
-            let bye = encode(&Msg::Bye { id: 0 });
-            for (to, _) in &r.games {
-                let _ = r.sock.send_to(&bye, to);
-            }
-        }
-    }
-
-    /// The host: a packet from a game behind guest `from`, taken as from that game's
-    /// stand-in address. Only from a guest this host knows, and never a relay in a relay.
-    fn relayed_up(&mut self, sub: u8, bytes: &[u8], from: SocketAddr, now: Instant) {
-        if relay_index(from).is_some() || !self.peers.iter().any(|p| p.addr == Some(from)) {
-            return;
-        }
-        let i = match self.relays.iter().position(|r| *r == (from, sub)) {
-            Some(i) => i,
-            None => {
-                self.relays.push((from, sub));
-                self.relays.len() - 1
-            }
-        };
-        self.handle(bytes, relay_addr(i), now);
-    }
-
-    /// The host: the guests behind guest `via` (it left), dropped with it.
-    fn drop_relayed_via(&mut self, via: SocketAddr) {
-        let behind: Vec<u8> = self.peers.iter().filter(|p| p.addr.and_then(relay_index).and_then(|i| self.relays.get(i)).is_some_and(|(v, _)| *v == via)).map(|p| p.id).collect();
-        for id in behind {
-            self.peers.retain(|p| p.id != id);
-            self.relay_bye(id);
-            self.events.push(Event::Left(id));
-        }
+        let _ = self.sock.send_to(&bytes, to);
     }
 
     fn receive(&mut self, now: Instant) {
@@ -1810,25 +1486,11 @@ impl Session {
             };
             self.handle(&buf[..n], from, now);
         }
-        let mut steam = Vec::new();
-        if let Some(s) = self.steam {
-            s.receive(&mut steam);
-        }
-        for (bytes, from) in steam {
-            self.handle(&bytes, from, now);
-        }
     }
 
     fn handle(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) {
         *self.heard.entry(from).or_default() += bytes.len() as u64 + UDP_OVERHEAD;
         if !crate::secure::is_layer(bytes) {
-            // In the clear only the guest's goodbye to the games behind it (it has no link
-            // with them: they handshake with the host through it).
-            if let (Some(Msg::Bye { id: 0 }), Role::Guest { host: Some(h), .. }) = (decode(bytes), &self.role) {
-                if *h == from {
-                    self.guest_handle(Msg::Bye { id: 0 }, from, now);
-                }
-            }
             return;
         }
         let host = self.is_host();
@@ -1852,14 +1514,14 @@ impl Session {
                     *asked = true;
                 }
             }
-            // A host on the guest's network that heard its broadcast: asked on its own.
+            // The host answering from another of its addresses: asked on its own.
             Opened::Unasked => {
                 if let Role::Guest { candidates, host: None, .. } = &mut self.role {
                     if !candidates.contains(&from) {
                         candidates.push(from);
                     }
                     let hello = self.secure.borrow_mut().hello(from, VERSION);
-                    send_raw(&self.sock, self.steam, &hello, from);
+                    let _ = self.sock.send_to(&hello, from);
                 }
             }
             Opened::Nothing => {}
@@ -1868,18 +1530,7 @@ impl Session {
 
     /// A plain packet (opened from a sealed one) from `from`.
     fn handle_plain(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) {
-        let msg = match decode(bytes) {
-            Some(Msg::Relayed { sub, bytes }) => {
-                if self.is_host() {
-                    self.relayed_up(sub, &bytes, from, now);
-                } else if matches!(&self.role, Role::Guest { host: Some(h), gone: false, .. } if *h == from) {
-                    self.relay_down(sub, &bytes);
-                }
-                return;
-            }
-            msg => msg,
-        };
-        if let Some(msg) = msg {
+        if let Some(msg) = decode(bytes) {
             if self.is_host() {
                 self.host_handle(msg, from, now);
             } else {
@@ -1890,11 +1541,7 @@ impl Session {
 
     fn host_handle(&mut self, msg: Msg, from: SocketAddr, now: Instant) {
         match msg {
-            Msg::Hello { token, lobby, name } => {
-                // Another lobby's guest asking around its network.
-                if lobby != 0 && self.lobby.is_some_and(|k| k != lobby) {
-                    return;
-                }
+            Msg::Hello { token, name } => {
                 // A known token is a guest coming back, from wherever it now is.
                 if let Some(p) = self.peers.iter_mut().find(|p| p.token == token) {
                     p.addr = Some(from);
@@ -1983,7 +1630,6 @@ impl Session {
                     let id = self.peers.remove(i).id;
                     self.relay_bye(id);
                     self.events.push(Event::Left(id));
-                    self.drop_relayed_via(from);
                 }
             }
             Msg::Hit { id: hit_id, hit } => {
@@ -2082,7 +1728,7 @@ impl Session {
                     self.events.push(Event::Reliable { id, item });
                 }
             }
-            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Level(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::Relayed { .. } => {}
+            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Level(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } => {}
         }
     }
 
@@ -2108,9 +1754,7 @@ impl Session {
 
     fn guest_handle(&mut self, msg: Msg, from: SocketAddr, now: Instant) {
         let Role::Guest { host, id, last_heard, last_hello, host_lost, asked, gone, .. } = &mut self.role else { return };
-        // Before an answer, whoever answers the Hello is the host (a broadcast's answer
-        // comes from the host's own address; a host answers only its own lobby's key);
-        // then only it.
+        // Before an answer, whoever answers the Hello is the host; then only it.
         let known = match host {
             Some(h) => *h == from,
             None => true,
@@ -2195,7 +1839,6 @@ impl Session {
                     self.events.push(Event::Left(p.id));
                 }
                 self.events.push(Event::HostGone);
-                self.relay_host_gone();
             }
             Msg::Bye { id: peer } => {
                 if let Some(i) = self.peers.iter().position(|p| p.id == peer) {
@@ -2307,8 +1950,8 @@ impl Session {
                     self.events.push(Event::Progress { id: player, what });
                 }
             }
-            // A guest's request, for the host only; a relayed packet is taken in `handle`.
-            Msg::Hello { .. } | Msg::Ping | Msg::Campfire { .. } | Msg::Relayed { .. } => {}
+            // A guest's request, for the host only.
+            Msg::Hello { .. } | Msg::Ping | Msg::Campfire { .. } => {}
         }
     }
 
@@ -2333,13 +1976,9 @@ impl Session {
             }
         }
         for id in gone {
-            let via = self.peers.iter().find(|p| p.id == id).and_then(|p| p.addr);
             self.peers.retain(|p| p.id != id);
             self.relay_bye(id);
             self.events.push(Event::Left(id));
-            if let Some(via) = via.filter(|_| self.is_host()) {
-                self.drop_relayed_via(via);
-            }
         }
     }
 
@@ -2356,11 +1995,6 @@ impl Session {
                 Role::Host => self.relay_bye(0),
                 Role::Guest { host: Some(host), id: Some(id), gone: false, .. } => {
                     self.sock_send(&Msg::Bye { id: *id }, *host);
-                    self.relay_host_gone();
-                }
-                Role::Guest { gone: false, .. } => {
-                    self.relay_host_gone();
-                    return;
                 }
                 Role::Guest { .. } => return,
             }
@@ -2416,50 +2050,12 @@ impl Link {
         self.with(|s| s.local_addr())
     }
 
-    /// [`Session::local_only`].
-    pub fn local_only(&self) -> bool {
-        self.with(|s| s.local_only())
-    }
-
-    /// [`Session::open_to_all`], then over Steam too when the game has it.
-    pub fn open_to_all(&self, steam: Option<&'static Steam>) -> std::io::Result<()> {
-        self.with(|s| {
-            s.open_to_all()?;
-            s.set_steam(steam);
-            Ok(())
-        })
-    }
-
-    /// [`Session::close_to_others`].
-    pub fn close_to_others(&self) -> std::io::Result<Vec<u8>> {
-        self.with(|s| s.close_to_others())
-    }
-
-    /// [`Session::open_relay`].
-    pub fn open_relay(&self, port: u16) -> std::io::Result<u16> {
-        self.with(|s| s.open_relay(port))
-    }
-
-    /// [`Session::relay_port`].
-    pub fn relay_port(&self) -> Option<u16> {
-        self.with(|s| s.relay_port())
-    }
-
-    /// [`Session::move_host`].
-    pub fn move_host(&self, to: SocketAddr) -> bool {
-        self.with(|s| s.move_host(to))
-    }
-
     pub fn set_state(&self, state: PlayerState) {
         self.with(|s| s.set_state(state));
     }
 
     pub fn set_look(&self, look: Vec<u8>) {
         self.with(|s| s.set_look(look));
-    }
-
-    pub fn set_lobby(&self, key: u32) {
-        self.with(|s| s.set_lobby(key));
     }
 
     pub fn set_npcs(&self, npcs: Vec<NpcState>) {
@@ -2580,21 +2176,6 @@ impl Drop for Link {
 }
 
 /// `a` is newer than `b`, allowing for the counter wrapping.
-/// Send `bytes` to `to`: over Steam for a stand-in address (dropped without Steam), else
-/// over UDP.
-fn send_raw(sock: &UdpSocket, steam: Option<&Steam>, bytes: &[u8], to: SocketAddr) {
-    match crate::steam::peer(to) {
-        Some(id) => {
-            if let Some(s) = steam {
-                s.send(id, bytes);
-            }
-        }
-        None => {
-            let _ = sock.send_to(bytes, to);
-        }
-    }
-}
-
 fn newer(a: u32, b: u32) -> bool {
     a != b && a.wrapping_sub(b) < u32::MAX / 2
 }
@@ -2627,10 +2208,9 @@ fn encode(msg: &Msg) -> Vec<u8> {
     b.extend_from_slice(&MAGIC);
     b.push(VERSION);
     match msg {
-        Msg::Hello { token, lobby, name } => {
+        Msg::Hello { token, name } => {
             b.push(1);
             b.extend_from_slice(&token.to_le_bytes());
-            b.extend_from_slice(&lobby.to_le_bytes());
             b.push(name.len() as u8);
             b.extend_from_slice(name.as_bytes());
         }
@@ -2800,10 +2380,6 @@ fn encode(msg: &Msg) -> Vec<u8> {
             b.extend_from_slice(&seq.to_le_bytes());
             put_progress(&mut b, what);
         }
-        Msg::Relayed { sub, bytes } => {
-            b.extend_from_slice(&[27, *sub]);
-            b.extend_from_slice(bytes);
-        }
         Msg::Rel { epoch, frame } => {
             b.push(30);
             b.extend_from_slice(&epoch.to_le_bytes());
@@ -2939,12 +2515,11 @@ fn decode(b: &[u8]) -> Option<Msg> {
     let msg = match kind {
         1 => {
             let token = r.u64()?;
-            let lobby = r.u32()?;
             let len = r.u8()? as usize;
             if len > NAME_MAX {
                 return None;
             }
-            Msg::Hello { token, lobby, name: String::from_utf8_lossy(r.take(len)?).into_owned() }
+            Msg::Hello { token, name: String::from_utf8_lossy(r.take(len)?).into_owned() }
         }
         2 => Msg::Welcome { id: r.u8()? },
         30 => {
@@ -3082,11 +2657,6 @@ fn decode(b: &[u8]) -> Option<Msg> {
         }
         13 => Msg::Clock(ClockView { year: r.f32()?, month: r.f32()?, day: r.f32()?, hour: r.f32()?, days_passed: r.f32()?, scale: r.f32().unwrap_or(0.0) }),
         26 => Msg::Level(LevelView { level: r.u16()?, xp: r.u32()? }),
-        27 => {
-            let sub = r.u8()?;
-            let bytes = r.take(r.0.len())?.to_vec();
-            Msg::Relayed { sub, bytes }
-        }
         17 => {
             let seq = r.u32()?;
             let n = r.u8()? as usize;
@@ -3197,7 +2767,7 @@ mod tests {
     #[test]
     fn messages_round_trip() {
         for msg in [
-            Msg::Hello { token: 0xDEAD_BEEF_0123, lobby: 0x1234_5678, name: "Courier".into() },
+            Msg::Hello { token: 0xDEAD_BEEF_0123, name: "Courier".into() },
             Msg::Welcome { id: 2 },
             Msg::Names { names: vec![(0, "Alpha".into()), (2, "Bravo".into()), (3, String::new())] },
             Msg::Full,
@@ -3210,8 +2780,6 @@ mod tests {
             Msg::Level(LevelView { level: 20, xp: 23_900 }),
             Msg::Level(LevelView { level: u16::MAX, xp: u32::MAX }),
             Msg::Level(LevelView::default()),
-            Msg::Relayed { sub: 2, bytes: encode(&Msg::Hello { token: 7, lobby: 0, name: "Player 2".into() }) },
-            Msg::Relayed { sub: 0, bytes: Vec::new() },
             Msg::Revive { target: 2, by: 0, perks: revive_perk::CURE_RADS },
             Msg::Presence { list: LIST_ENABLED, serial: 7, page: 0, pages: 1, refs: Vec::new() },
             Msg::Presence { list: LIST_OPEN, serial: 8, page: 2, pages: 3, refs: vec![(0x0010_A202, true), (0x0016_8A92, false)] },
@@ -3300,175 +2868,6 @@ mod tests {
         assert!(!newer(4, 5));
     }
 
-    /// Split screen only (plan split-screen.md §10.1): a host for this PC listens on the
-    /// loopback, its guest joins from the loopback, and opening it to all keeps the port and
-    /// the guest, whose states still come.
-    #[test]
-    fn a_local_host_opens_to_all_keeping_its_guest() {
-        let mut host = Session::host_local(0).unwrap();
-        assert!(host.local_only());
-        let port = host.local_addr().unwrap().port();
-        assert!(host.local_addr().unwrap().ip().is_loopback());
-        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        let mut p2 = Session::join(&[addr], 0, "Player 2", new_token()).unwrap();
-        assert!(p2.local_addr().unwrap().ip().is_loopback(), "a guest of this PC binds the loopback too");
-        let (mut clock, step) = (Instant::now(), Duration::from_millis(20));
-        p2.set_state(state(1.0));
-        run(&mut [&mut host, &mut p2], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::State { id: 1, .. })));
-        host.open_to_all().unwrap();
-        assert!(!host.local_only());
-        assert_eq!(host.local_addr().unwrap(), SocketAddr::from(([0, 0, 0, 0], port)), "same port, every address");
-        host.open_to_all().unwrap();
-        p2.set_state(state(2.0));
-        let seen = run(&mut [&mut host, &mut p2], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::State { id: 1, state } if state.feet[0] == 2.0)));
-        assert!(!seen[0].iter().any(|e| matches!(e, Event::Left(_) | Event::Joined { .. })), "player 2 kept its place");
-        assert!(!seen[1].iter().any(|e| matches!(e, Event::HostGone | Event::HostLost)));
-        // Close Lobby while split: back to this PC only, the same port, player 2 still in.
-        assert_eq!(host.close_to_others().unwrap(), Vec::<u8>::new(), "no one on another PC");
-        assert!(host.local_only());
-        assert_eq!(host.local_addr().unwrap(), addr, "same port, the loopback");
-        assert_eq!(host.close_to_others().unwrap(), Vec::<u8>::new(), "already this PC's only");
-        p2.set_state(state(3.0));
-        let seen = run(&mut [&mut host, &mut p2], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::State { id: 1, state } if state.feet[0] == 3.0)));
-        assert!(!seen[0].iter().any(|e| matches!(e, Event::Left(_))), "player 2 stays");
-        assert!(!seen[1].iter().any(|e| matches!(e, Event::HostGone | Event::HostLost)), "player 2 is not told the lobby ended");
-    }
-
-    /// Split screen's player 2 behind a guest (plan split-screen.md §10.1): it joins the
-    /// guest's host through the guest, gets an id and a place of its own, hears the host
-    /// (the host's level is its catch-up target), the host and the guest hear it, and when
-    /// the guest leaves, the host drops it and it hears the host is gone.
-    #[test]
-    fn a_game_behind_a_guest_joins_its_host_through_it() {
-        let (mut host, mut guests, _) = host_and(1);
-        let mut p1 = guests.remove(0);
-        let (mut clock, step) = (Instant::now(), Duration::from_millis(20));
-        p1.set_state(state(1.0));
-        run(&mut [&mut host, &mut p1], &mut clock, step, |seen| seen[1].contains(&Event::Welcomed(1)));
-        let relay = p1.open_relay(0).unwrap();
-        assert_eq!(p1.open_relay(0).unwrap(), relay, "open once");
-        assert_eq!(p1.relay_port(), Some(relay));
-        assert!(host.open_relay(0).is_err(), "a host takes its own guests");
-        let mut p2 = Session::join(&[SocketAddr::from(([127, 0, 0, 1], relay))], 0, "Player 2", new_token()).unwrap();
-        p2.set_state(state(5.0));
-        let level = LevelView { level: 20, xp: 23_900 };
-        host.set_level(level);
-        let seen = run(&mut [&mut host, &mut p1, &mut p2], &mut clock, step, |seen| {
-            seen[2].contains(&Event::Welcomed(2))
-                && seen[2].contains(&Event::Level(level))
-                && seen[0].iter().any(|e| matches!(e, Event::State { id: 2, .. }))
-                && seen[1].iter().any(|e| matches!(e, Event::State { id: 2, .. }))
-                && seen[2].iter().any(|e| matches!(e, Event::State { id: 1, .. }))
-        });
-        assert!(seen[0].iter().any(|e| matches!(e, Event::Joined { id: 2, name } if name == "Player 2")));
-        assert_eq!(host.peers.len(), 2, "player 2 is a guest of the host's own");
-        assert_eq!(host.relays.len(), 1);
-        // Player 1 leaves (its link's goodbye, `Link`'s drop): player 2 drops too.
-        p1.bye();
-        drop(p1);
-        let seen = run(&mut [&mut host, &mut p2], &mut clock, step, |seen| seen[0].contains(&Event::Left(1)) && seen[0].contains(&Event::Left(2)) && seen[1].contains(&Event::HostGone));
-        assert!(host.peers.is_empty(), "{seen:?}");
-    }
-
-    /// The guest a game joins through restarts for a load (gone without a goodbye) and
-    /// relays on another port: told the new port (split screen's `p1.txt`), the game
-    /// behind it says Hello there and the host knows it again, same id, through the new
-    /// run.
-    #[test]
-    fn a_game_behind_a_guest_follows_it_to_a_new_relay_port() {
-        let host = Session::host(0).unwrap();
-        let at = SocketAddr::from(([127, 0, 0, 1], host.local_addr().unwrap().port()));
-        let mut host = host;
-        let token = new_token();
-        let mut p1 = Session::join(&[at], 0, "Player B", token).unwrap();
-        let (mut clock, step) = (Instant::now(), Duration::from_millis(20));
-        p1.set_state(state(1.0));
-        let relay = p1.open_relay(0).unwrap();
-        let mut p2 = Session::join(&[SocketAddr::from(([127, 0, 0, 1], relay))], 0, "Player 2", new_token()).unwrap();
-        p2.set_state(state(5.0));
-        run(&mut [&mut host, &mut p1, &mut p2], &mut clock, step, |seen| seen[2].contains(&Event::Welcomed(2)));
-        // The load's restart: the old run ends at once (no goodbye), and the new run cannot
-        // have the old port (held here), so it relays on another.
-        drop(p1);
-        let held = UdpSocket::bind(("127.0.0.1", relay)).ok();
-        let mut p1 = Session::join(&[at], 0, "Player B", token).unwrap();
-        p1.set_state(state(1.0));
-        let moved = p1.open_relay(relay).or_else(|_| p1.open_relay(0)).unwrap();
-        assert!(held.is_none() || moved != relay);
-        let to = SocketAddr::from(([127, 0, 0, 1], moved));
-        assert!(p2.move_host(to));
-        assert!(!p2.move_host(to), "moved once");
-        assert!(!host.move_host(to), "a host has no host to move");
-        let seen = run(&mut [&mut host, &mut p1, &mut p2], &mut clock, step, |seen| {
-            seen[1].contains(&Event::Welcomed(1)) && seen[0].iter().any(|e| matches!(e, Event::State { id: 2, .. })) && seen[2].iter().any(|e| matches!(e, Event::State { id: 1, .. }))
-        });
-        assert!(!seen[2].iter().any(|e| matches!(e, Event::HostGone | Event::Welcomed(_))), "player 2 kept its place: {seen:?}");
-        assert_eq!(host.peers.len(), 2, "the same two guests: {seen:?}");
-    }
-
-    /// A game behind a guest counts toward the lobby's 6 players: with the host and
-    /// [`MAX_GUESTS`] guests in, it is refused.
-    #[test]
-    fn a_game_behind_a_guest_counts_toward_the_cap() {
-        let (mut host, mut guests, _) = host_and(MAX_GUESTS);
-        let (mut clock, step) = (Instant::now(), Duration::from_millis(20));
-        {
-            let mut all: Vec<&mut Session> = std::iter::once(&mut host).chain(guests.iter_mut()).collect();
-            run(&mut all, &mut clock, step, |seen| seen.iter().skip(1).all(|s| s.iter().any(|e| matches!(e, Event::Welcomed(_)))));
-        }
-        let relay = guests[0].open_relay(0).unwrap();
-        let mut p2 = Session::join(&[SocketAddr::from(([127, 0, 0, 1], relay))], 0, "Player 2", new_token()).unwrap();
-        let mut all: Vec<&mut Session> = std::iter::once(&mut host).chain(guests.iter_mut()).chain(std::iter::once(&mut p2)).collect();
-        let seen = run(&mut all, &mut clock, step, |seen| seen[MAX_GUESTS + 1].contains(&Event::Refused));
-        assert!(!seen[MAX_GUESTS + 1].iter().any(|e| matches!(e, Event::Welcomed(_))));
-        assert_eq!(host.peers.len(), MAX_GUESTS);
-    }
-
-    /// A relayed game's stand-in address: its place in the host's list, never taken for a
-    /// Steam peer's; the wrapper goes to its guest's own address, a Steam stand-in as well
-    /// as a UDP one, so a guest on Steam relays the same way.
-    #[test]
-    fn relay_addresses_stand_apart_from_steams() {
-        for i in [0, 1, 7, 255] {
-            assert_eq!(relay_index(relay_addr(i)), Some(i));
-            assert_eq!(crate::steam::peer(relay_addr(i)), None);
-        }
-        let steam_guest = crate::steam::addr(crate::steam::steam_id(12_345));
-        assert_eq!(relay_index(steam_guest), None);
-        assert_eq!(relay_index(SocketAddr::from(([127, 0, 0, 1], 47_960))), None);
-        // The host's list: a game behind a guest on Steam and one behind a guest on UDP.
-        let mut host = Session::host_local(0).unwrap();
-        let udp_guest = SocketAddr::from(([192, 168, 1, 20], 50_000));
-        let now = Instant::now();
-        host.peers.push(Peer { addr: Some(steam_guest), ..Peer::new(1, now) });
-        host.peers.push(Peer { addr: Some(udp_guest), ..Peer::new(2, now) });
-        // Each game behind a guest handshakes with the host (its stand-in address there is
-        // the relay's: the first relay is the Steam guest's, the second the UDP guest's) and
-        // says Hello sealed.
-        let plain = encode(&Msg::Hello { token: 9, lobby: 0, name: "Player 2".into() });
-        let at_host = SocketAddr::from(([127, 0, 0, 1], 47_960));
-        let sealed: Vec<Vec<u8>> = (0..2)
-            .map(|i| {
-                let mut game = crate::secure::Links::new(crate::secure::Identity::generate());
-                let ask = game.hello(at_host, VERSION);
-                let crate::secure::Opened::Reply(answer) = host.secure.borrow_mut().open(relay_addr(i), VERSION, &ask, true) else { panic!("no answer") };
-                assert!(matches!(game.open(at_host, VERSION, &answer, false), crate::secure::Opened::Ready(_)));
-                game.seal(at_host, VERSION, &plain).unwrap()
-            })
-            .collect();
-        host.relayed_up(0, &sealed[0], steam_guest, now);
-        host.relayed_up(0, &sealed[1], udp_guest, now);
-        host.relayed_up(1, &sealed[0], relay_addr(0), now);
-        let unknown = SocketAddr::from(([10, 0, 0, 9], 1));
-        host.relayed_up(0, &sealed[0], unknown, now);
-        assert_eq!(host.relays, vec![(steam_guest, 0), (udp_guest, 0)], "known guests only, no relay in a relay");
-        assert_eq!(crate::steam::peer(host.relays[0].0), Some(crate::steam::steam_id(12_345)), "sent over Steam (send_raw)");
-        // The first Hello got an id and a place; the second, the same token, took it over.
-        assert_eq!(host.peers.iter().filter(|p| p.addr.and_then(relay_index).is_some()).count(), 1);
-        host.drop_relayed_via(udp_guest);
-        assert!(host.peers.iter().all(|p| p.addr.and_then(relay_index).is_none()));
-    }
-
     /// Ticks every session with a shared fake clock until `done` holds (real sockets on
     /// this machine, so packets take a moment to arrive).
     fn run(sessions: &mut [&mut Session], clock: &mut Instant, step: Duration, mut done: impl FnMut(&[Vec<Event>]) -> bool) -> Vec<Vec<Event>> {
@@ -3490,7 +2889,7 @@ mod tests {
     fn host_and(n: usize) -> (Session, Vec<Session>, SocketAddr) {
         let host = Session::host(0).unwrap();
         let addr: SocketAddr = format!("127.0.0.1:{}", host.local_addr().unwrap().port()).parse().unwrap();
-        let guests = (0..n).map(|i| Session::join(&[addr], 0, &format!("G{i}"), new_token()).unwrap()).collect();
+        let guests = (0..n).map(|i| Session::join(&[addr], &format!("G{i}"), new_token()).unwrap()).collect();
         (host, guests, addr)
     }
 
@@ -3820,21 +3219,6 @@ mod tests {
         assert!(host.table.is_none(), "left is not a game");
     }
 
-    /// A guest asking its network by broadcast is answered only by its own lobby's host.
-    #[test]
-    fn a_host_answers_only_its_own_lobby() {
-        let mut other = Session::host(0).unwrap();
-        other.set_lobby(7);
-        let mut mine = Session::host(0).unwrap();
-        mine.set_lobby(9);
-        let at = |s: &Session| -> SocketAddr { format!("127.0.0.1:{}", s.local_addr().unwrap().port()).parse().unwrap() };
-        let mut a = Session::join(&[at(&other), at(&mine)], 9, "A", new_token()).unwrap();
-        let mut clock = Instant::now();
-        run(&mut [&mut other, &mut mine, &mut a], &mut clock, Duration::from_millis(10), |seen| seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
-        let Role::Guest { host: chosen, .. } = &a.role else { unreachable!() };
-        assert_eq!(*chosen, Some(at(&mine)));
-        assert!(other.peers.is_empty());
-    }
 
     /// A code's first address may lead nowhere (the host's local address, seen from
     /// outside its network): the guest joins through the one that answers.
@@ -3844,7 +3228,7 @@ mod tests {
         let port = host.local_addr().unwrap().port();
         let dead: SocketAddr = "127.0.0.1:9".parse().unwrap();
         let live: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        let mut a = Session::join(&[dead, live], 0, "A", new_token()).unwrap();
+        let mut a = Session::join(&[dead, live], "A", new_token()).unwrap();
         let mut clock = Instant::now();
         run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
         let Role::Guest { host: chosen, .. } = &a.role else { unreachable!() };
@@ -3856,11 +3240,13 @@ mod tests {
     /// set right by the host asking who its Pings are from: it is never lost.
     #[test]
     fn a_waiting_guest_on_two_addresses_is_not_lost() {
-        let Some(lan) = crate::reach::local_ip() else { return };
+        // This PC's own network address (a UDP "connect" sends nothing).
+        let lan = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9").and(s.local_addr()));
+        let Some(lan) = lan.ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified() && !ip.is_loopback()) else { return };
         let mut host = Session::host(0).unwrap();
         let port = host.local_addr().unwrap().port();
         let both: [SocketAddr; 2] = [format!("{lan}:{port}").parse().unwrap(), format!("127.0.0.1:{port}").parse().unwrap()];
-        let mut a = Session::join(&both, 0, "A", new_token()).unwrap();
+        let mut a = Session::join(&both, "A", new_token()).unwrap();
         let mut clock = Instant::now();
         let step = Duration::from_millis(50);
         run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
@@ -4009,7 +3395,7 @@ mod tests {
 
         // It comes back on a fresh socket with the same token.
         let Role::Guest { token, .. } = a.role else { unreachable!() };
-        let mut back = Session::join(&[addr], 0, "G0", token).unwrap();
+        let mut back = Session::join(&[addr], "G0", token).unwrap();
         drop(a);
         back.set_state(state(2.0));
         let seen = run(&mut [&mut host, &mut back], &mut clock, step, |seen| {
