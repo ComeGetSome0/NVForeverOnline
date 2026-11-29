@@ -1890,7 +1890,8 @@ fn main() -> AppExit {
     // Also for an interior start: LOD stays off inside and is switched on at the door out
     // (world::travel), with generated terrain for the start worldspace. Also with
     // --no-lod: the settings page can switch distant LOD on.
-    let lodgen = if args.no_lodgen {
+    // A headless game (an online server, a bot: P8) draws nothing far off either.
+    let lodgen = if args.no_lodgen || (args.server && !args.server_window) || args.headless {
         None
     } else {
         match lodgen_job(&args, &world, &game) {
@@ -2116,6 +2117,7 @@ fn main() -> AppExit {
         eprintln!("{}: headless (no window, no GPU){}", if args.server { "server" } else { "game" }, if args.server { "; --server-window keeps a hidden window" } else { "" });
         stray_commands::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         nvf_play::loading::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        nvf_assets::texture::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let window_plugin = if headless {
         WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, close_when_requested: false, ..default() }
@@ -2252,7 +2254,7 @@ fn main() -> AppExit {
         info!("lights: clustered on the CPU (GPU clustering made new buffers every frame)");
     })
     .add_plugins(grass::GrassPlugin(grass::GrassConfig {
-        enabled: !args.no_grass,
+        enabled: !args.no_grass && !headless,
         fade_start: args.grass_distance.max(0.0),
         fade_range: args.grass_fade_range.max(0.0),
         light: (grass_light[0].max(0.0), grass_light[1].max(0.0)),
@@ -2272,7 +2274,7 @@ fn main() -> AppExit {
     .insert_resource(sky_state)
     .insert_resource(screen_modifiers)
     .insert_resource(fly::AutoFly(args.auto_fly))
-    .insert_resource(lod::LodState::new(&world, lod_settings(&args), !args.no_lod && interior.is_none(), lodgen).with_origin(lod_origin))
+    .insert_resource(lod::LodState::new(&world, lod_settings(&args), !args.no_lod && !headless && interior.is_none(), lodgen).with_origin(lod_origin))
     // What each object block holds by cell (#3014, the distant objects read it).
     .init_resource::<lod::BlockContents>()
     .insert_resource(TerrainSettings { tile: args.terrain_tile })

@@ -779,6 +779,12 @@ impl CellSpawn {
     /// loaded whole grows it here.
     #[allow(clippy::too_many_arguments)]
     fn start(&mut self, commands: &mut Commands, world: &WorldData, models: &mut ModelCtx, terrain: &mut TerrainMaterials, grass: &mut crate::grass::GrassCtx, over_frames: bool, stop: impl Fn() -> bool) -> bool {
+        // A headless server draws nothing: no terrain mesh, no grass (its collision is the
+        // physics' own, its land heights the world data's; P8).
+        if crate::stray_commands::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+            self.start = None;
+            return true;
+        }
         let steps = start_in_steps();
         let apart = over_frames && crate::stream_pace::on_read_threads();
         while let Some(start) = self.start.take() {

@@ -109,13 +109,48 @@ pub fn probe(
 
 /// The landscape height at game (x, y) in worldspace `world` (FormID), whichever one is
 /// drawn here (a co-op host simulates actors in its guests' worldspaces too).
+///
+/// Each cell's heights are read from its LAND record once and kept ([`LAND_KEPT`] cells):
+/// read again for every undrawn resident every frame they cost an online server's frame
+/// about 5 ms with five players away (P8's profile, `coop::share_npcs`).
 pub(crate) fn land_height_in(data: &WorldData, world: u32, x: f32, y: f32) -> Option<f32> {
     let g = fnv_world::cell_of(x, y);
-    let cell = data.index.worldspaces.get(&world).and_then(|w| w.grid.get(&g)).and_then(|c| data.index.cells.get(c))?;
-    let land = fnv_world::land::load_land(data.lo, data.schema, cell.land?, fnv_world::land::LandParts::HEIGHTS)?;
+    let key = (world, g.0, g.1);
+    let kept = LAND_HEIGHTS.lock().ok().and_then(|m| m.get(&key).cloned());
+    let heights = match kept {
+        Some(h) => h?,
+        None => {
+            let read = data
+                .index
+                .worldspaces
+                .get(&world)
+                .and_then(|w| w.grid.get(&g))
+                .and_then(|c| data.index.cells.get(c))
+                .and_then(|cell| fnv_world::land::load_land(data.lo, data.schema, cell.land?, fnv_world::land::LandParts::HEIGHTS))
+                .and_then(|land| land.heights)
+                .map(std::sync::Arc::new);
+            if let Ok(mut m) = LAND_HEIGHTS.lock() {
+                if m.len() >= LAND_KEPT {
+                    m.clear();
+                }
+                m.insert(key, read.clone());
+            }
+            read?
+        }
+    };
     let (ox, oy) = (g.0 as f32 * fnv_world::CELL_SIZE, g.1 as f32 * fnv_world::CELL_SIZE);
-    Some(fnv_world::grass::height_at(land.heights.as_ref()?, x - ox, y - oy))
+    Some(fnv_world::grass::height_at(&heights, x - ox, y - oy))
 }
+
+/// How many cells' land heights [`land_height_in`] keeps before it forgets them all: the
+/// players' surroundings, a few hundred cells at most [engineering choice; about 4 KB a
+/// cell].
+const LAND_KEPT: usize = 512;
+
+/// The cells' land heights [`land_height_in`] has read, by (worldspace, cell x, cell y);
+/// `None` for a cell with no land. The data files do not change while the game runs.
+type KeptHeights = std::collections::HashMap<(u32, i32, i32), Option<std::sync::Arc<Vec<f32>>>>;
+static LAND_HEIGHTS: std::sync::LazyLock<std::sync::Mutex<KeptHeights>> = std::sync::LazyLock::new(Default::default);
 
 /// How far below the land an undrawn actor's feet may be before they are put on it, game
 /// units [engineering choice: a little more than the land mesh's own error].

@@ -1262,6 +1262,26 @@ is not yet threads' business (§10): the next steps are a simulation-only load o
 player's area (collision and skeletons, no models or textures to draw), render-only
 systems off on a headless server, and `share_npcs`' cost.
 
+**P8, simulation-only areas on a headless server (2026-11-29).** A headless server
+(`--server` without `--server-window`, `--headless`) now draws nothing of what it loads:
+each texture it asks for is a 1×1 placeholder, read from no archive
+(`nvf_assets::texture::HEADLESS`); a cell's land mesh and grass are not built
+(`CellSpawn::start`, whose collision comes from the land's heights apart, `phys`); distant
+land, generated distant land (lodgen) and grass are off. Its models are still spawned:
+their skeletons, animations and the entities scripts and doors act on are the world it
+simulates. And `share_npcs`' cost was the land under each resident it simulates away from
+its own place and does not draw: `actor_feet::land_height_in` decoded the cell's LAND
+record again for every such resident every frame; it keeps each cell's heights now (512
+cells, forgotten all at once past that). [observed 2026-11-29, the same machine and test, 5
+bots: the server's processor time a frame while their areas came in down from 30-110 ms to
+18-28 ms, steady 4-5 ms; `coop::share_npcs` from 6-7 ms of wall time to about 1 ms;
+`water::distant_water` gone; memory up to 2.8 GB instead of 3.7; NPCs still fought the bots
+(116 and 57 hits taken by the scorpions' and the rats' bots).] What the loading windows
+still spend is the models' entities: their scene spawns, material specialisation, visibility
+and transform propagation (render-side systems the server still runs); a server that spawns
+its models' skeletons and collision without their meshes is the next saving, after which
+threads (§10).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

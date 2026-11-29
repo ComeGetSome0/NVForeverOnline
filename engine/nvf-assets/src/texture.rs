@@ -74,6 +74,27 @@ impl From<Image> for DecodedTexture {
 
 type CachedTextures = HashMap<(String, TextureUsage), Option<(Handle<Image>, bool)>>;
 
+/// A headless game (an online server without a window or a GPU, nvforever `main.rs`, P8):
+/// no texture file is read or decoded; every texture is one plain pixel. Nothing draws
+/// them; a material, a mesh and its skeleton are made as before.
+pub static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn headless() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`HEADLESS`]'s texture: one white pixel.
+fn headless_texture() -> DecodedTexture {
+    let image = Image::new_fill(
+        Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        &[255, 255, 255, 255],
+        TextureFormat::Rgba8Unorm,
+        bevy::asset::RenderAssetUsages::default(),
+    );
+    DecodedTexture { image, lacks_alpha: false, srgb_code: false, source: None }
+}
+
 /// Loaded textures by (VFS path, usage); `None` remembers a failure.
 /// Each loaded handle retains its source's alpha classification.
 #[derive(Resource, Default)]
@@ -190,6 +211,9 @@ fn worker_texture_key(
     }
     let usage = key.1;
     workers.load_once(key, images, |key_path| {
+        if headless() {
+            return Ok(headless_texture());
+        }
         let (path, cube) = split_cube(key_path);
         let bytes = data.read(path).ok_or_else(|| "not in any archive".to_string())?;
         let mut decoded = decode(&bytes, cube, usage, bc_supported)?;
@@ -970,10 +994,11 @@ impl TextureCache {
         let read_span = bevy::log::info_span!("texture::read").entered();
         // The file behind the key: a cube map's key is its path with [`CUBE_KEY`] added.
         let (file, cube) = split_cube(&path);
-        let read = self.ahead.remove(file).map(|(bytes, _)| bytes).or_else(|| data.read(file));
+        let read = if headless() { None } else { self.ahead.remove(file).map(|(bytes, _)| bytes).or_else(|| data.read(file)) };
         drop(read_span);
         let decode_span = bevy::log::info_span!("texture::decode").entered();
         let result = match read {
+            None if headless() => Ok(headless_texture()),
             None => Err("not in any archive".to_string()),
             Some(bytes) => decode(&bytes, cube, usage, bc),
         };
