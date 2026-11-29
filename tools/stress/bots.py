@@ -7,7 +7,9 @@ reads them. Each bot (`nvforever --play --headless --join`) goes to its own spot
 moveto) and walks about (test aid move keys); the server's own log lines `co-op areas: ...
 host frame avg X ms ...; private memory M MB` are gathered and summed up. hz: the server's
 frames a second (NVF_SERVER_HZ; 0 = unpaced, what a frame costs). The bots run on the same
-machine: their share of the CPU is in the server's numbers.
+machine: their share of the CPU is in the server's numbers. With NVF_BOTS_PROFILE=<seconds>
+the server alone writes the in-engine span profile (NVF_PLAY_TEST_PROFILE; a build with
+`--features profile`), its `profile:` lines printed at the end.
 """
 import os
 import re
@@ -42,12 +44,17 @@ def main():
     hz = sys.argv[4] if len(sys.argv) > 4 else "60"
     os.makedirs(out, exist_ok=True)
     port = "28060"
-    env = dict(os.environ, NVF_REPORTS="0", NVF_SERVER_HZ=hz)
+    # The bots at 20 frames a second (NVF_BOTS_HZ): each is a whole game on the same
+    # machine, and faster they would take the server's processor time (P8's profile).
+    env = dict(os.environ, NVF_REPORTS="0", NVF_SERVER_HZ=os.environ.get("NVF_BOTS_HZ", "20"))
     sh = os.path.join(out, "server")
     os.makedirs(sh, exist_ok=True)
+    senv = dict(env, NVFOREVER_HOME=sh, NVF_SERVER_HZ=hz)
+    if os.environ.get("NVF_BOTS_PROFILE"):
+        senv["NVF_PLAY_TEST_PROFILE"] = os.environ["NVF_BOTS_PROFILE"]
     server = subprocess.Popen(
         [EXE, "--data", DATA, "--play", "--server", "--host", port, "--cell", "Goodsprings", "--hour", "12", "--run-seconds", str(secs + 40)],
-        cwd=sh, env=dict(env, NVFOREVER_HOME=sh), stdout=open(os.path.join(sh, "out.txt"), "wb"), stderr=subprocess.STDOUT)
+        cwd=sh, env=senv, stdout=open(os.path.join(sh, "out.txt"), "wb"), stderr=subprocess.STDOUT)
     time.sleep(14)
     bots = []
     for i in range(n):
@@ -77,6 +84,12 @@ def main():
     for line in lines:
         if "panicked" in line or "headless:" in line:
             print("server:", line.strip()[:200])
+    cpu = [float(m.group(1)) for line in lines for m in [re.search(r"profile: [\d.]+ s, \d+ frames, frame mean [\d.]+ ms, cpu ([\d.]+) ms a frame", line)] if m]
+    if cpu:
+        print(f"server cpu per frame (profile windows): {', '.join(f'{c:.1f}' for c in cpu)} ms")
+    for line in lines:
+        if "profile:" in line and os.environ.get("NVF_BOTS_PROFILE_LINES"):
+            print("server", line.strip()[line.find("profile:"):][:1500])
     for i in range(n):
         name = SPOTS[i % len(SPOTS)][0]
         bl = lines_of(os.path.join(out, f"bot{i + 1}-{name}", "out.txt"))

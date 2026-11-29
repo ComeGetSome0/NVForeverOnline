@@ -1243,6 +1243,25 @@ per area is the next measurement (`tools/profile`), then where threads help (§1
 shots "struck FE00C001", both shooters' muzzle flashes at their weapons' muzzles; Chet's
 bar over his head showed about 55% after the hits.]
 
+**P8, the server's frame profiled (2026-11-29).** With the in-engine span profile
+(`--features profile`, `NVF_BOTS_PROFILE` in `tools/stress/bots.py`, which also paces the
+bots at 20 frames a second now: unpaced, each took a core from the server). [observed
+2026-11-29, one 12-thread machine, the bots on it: the server's own processor time a frame,
+once its players' areas were in: about 1.5 ms with no bot, 2.5-3 ms with 3 busy areas (a
+fight outdoors, one in an interior, Freeside), 4-6 ms with 5; its wall-clock frame was 10-
+30 ms and more, the rest waiting on a machine the bots shared. While a player's new area
+came in, 15-45 s at 50-110 ms of processor time a frame: its cells drawn, their models and
+textures read (`world::stream`, `texture::read`), a headless server's distant water
+(`water::distant_water`, up to 10 ms). In the steady frames, the NPCs' characters'
+physics (`phys::tick`: planning, shape casts, ground checks, 2-7 ms of wall time), the
+NPCs' states for the guests (`coop::share_npcs`, 3-11 ms of wall time; their health had
+been read every frame for every NPC: now 4 times a second), the AI (`ai::think`,
+`residents::drive`) and the scripts, and render-side systems a headless server still runs
+(material specialisation, light visibility, transform propagation).] So the frame's cost
+is not yet threads' business (§10): the next steps are a simulation-only load of a
+player's area (collision and skeletons, no models or textures to draw), render-only
+systems off on a headless server, and `share_npcs`' cost.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

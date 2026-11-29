@@ -2842,6 +2842,9 @@ fn npc_health_heard(coop: Res<Coop>, heard: Option<ResMut<nvf_play::world_marks:
     }
 }
 
+/// How often a host reads its NPCs' health again for the guests' bars ([`share_npcs`]).
+const HEALTH_EVERY: f32 = 0.25;
+
 /// A host's NPCs as it draws them, for the guests (module notes).
 #[allow(clippy::type_complexity)]
 fn share_npcs(
@@ -2849,7 +2852,7 @@ fn share_npcs(
     actors: Query<(&RefVisual, &Transform, Option<&Locomotion>, Option<&WeaponHold>, Has<Dying>, &InheritedVisibility, Option<&crate::furniture::OnFurniture>, Option<&crate::outfits::Dressed>), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
     fighters: Res<Fighters>,
     mut attacks: MessageReader<PlayAttack>,
-    (mut told, mut sent_at): (Local<usize>, Local<HashMap<u32, [f32; 3]>>),
+    (mut told, mut sent_at, mut health_at): (Local<usize>, Local<HashMap<u32, [f32; 3]>>, Local<(f32, HashMap<u32, u8>)>),
     (mut sim, actor_world, time): (Option<ResMut<nvf_play::sim::SimState>>, Option<Res<ActorWorld>>, Res<Time>),
     (residents, streamer, world, mut script): (Option<Res<Residents>>, Res<Streamer>, Option<Res<WorldData>>, Option<ResMut<nvf_play::script::ScriptState>>),
 ) {
@@ -3099,16 +3102,28 @@ fn share_npcs(
     // Each one's health as this world has it, for the bars over their heads on the guests'
     // screens: a guest's copy takes no damage (the owner's test of 2026-11-29: the bars
     // stayed full).
-    if let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
-        nvf_play::script::with_world(rt, sim, |rt| {
-            for n in npcs.iter_mut() {
-                let id = FormId(n.reference);
-                let max = rt.game.max_health(id);
-                if let (true, Ok(h)) = (max > 0.0, fnv_game::functions::actor_health(&mut rt.game, id)) {
-                    n.health = ((h / max).clamp(0.0, 1.0) * 100.0).round() as u8;
+    // Read again [`HEALTH_EVERY`] seconds apart, kept between (P8's profile: read every
+    // frame for every NPC it cost the server's frame a few milliseconds).
+    let now_secs = time.elapsed_secs();
+    if now_secs >= health_at.0 {
+        health_at.0 = now_secs + HEALTH_EVERY;
+        health_at.1.clear();
+        if let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
+            nvf_play::script::with_world(rt, sim, |rt| {
+                for n in npcs.iter() {
+                    let id = FormId(n.reference);
+                    let max = rt.game.max_health(id);
+                    if let (true, Ok(h)) = (max > 0.0, fnv_game::functions::actor_health(&mut rt.game, id)) {
+                        health_at.1.insert(n.reference, ((h / max).clamp(0.0, 1.0) * 100.0).round() as u8);
+                    }
                 }
-            }
-        });
+            });
+        }
+    }
+    for n in npcs.iter_mut() {
+        if let Some(&h) = health_at.1.get(&n.reference) {
+            n.health = h;
+        }
     }
     // The replication build sends them on its compact stream (`replication`).
     coop.repl.host_npcs = npcs;
