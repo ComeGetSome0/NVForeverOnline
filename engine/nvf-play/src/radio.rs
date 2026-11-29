@@ -101,7 +101,7 @@ use crate::music::Space;
 use crate::pause::Paused;
 use crate::player::Player;
 use crate::script::{with_world, ScriptState};
-use crate::sfx::{distance_gain, heard_distance, heard_gain, static_gain, Panned, SecondListener, Sfx, SfxSettings, SoundAt};
+use crate::sfx::{distance_gain, heard_distance, heard_gain, static_gain, Panned, Sfx, SfxSettings, SoundAt};
 use crate::sim::SimState;
 use crate::voice::VoiceState;
 use crate::{Location, PlayState, PlayWorld};
@@ -609,8 +609,8 @@ pub fn by_template(template: &Sound, distance: f32) -> f32 {
 
 /// [`by_template`] for a radio at `at`, heard by the nearer listener: the player's
 /// `eye` or split screen's player 2 (`crate::sfx::heard_gain`).
-fn heard_by_template(template: &Sound, eye: [f32; 3], second: Option<&SecondListener>, at: [f32; 3]) -> f32 {
-    heard_gain(template, eye, second, at).sqrt() * static_gain(template)
+fn heard_by_template(template: &Sound, eye: [f32; 3], at: [f32; 3]) -> f32 {
+    heard_gain(template, eye, at).sqrt() * static_gain(template)
 }
 
 fn name(places: &RadioPlaces, station: u32) -> String {
@@ -856,9 +856,8 @@ fn play(
     // The sinks held with the radios: not those fading out after a stop (audio_out).
     (sinks, mut placed): (Query<&AudioSink, (With<RadioEntity>, Without<Retiring>)>, Query<&mut SoundAt, With<RadioEntity>>),
     (mut shared, mates): (Option<ResMut<crate::coop_audio::SharedAudio>>, Option<Res<crate::coop_social::SocialMates>>),
-    (tweaks, second): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<SecondListener>>),
+    tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
-    let second = second.as_deref();
     // The player's tweak turns the radio down in a conversation [design: docs/design/tweaks.md].
     let talk = if *state.get() == PlayState::Dialogue { tweaks.as_ref().map_or(1.0, |t| t.dialogue_radio_volume) } else { 1.0 };
     let (Some(places), Some(sfx), Some(player), Some(data)) = (places, sfx, player, data) else { return };
@@ -972,7 +971,7 @@ fn play(
     let receivers = if settings.play && table.is_none() { places.receivers.get(&space).map_or(&[][..], Vec::as_slice) } else { &[] };
     for r in receivers {
         let t = template(&places, &sfx, r.station, Some(r.base));
-        let d = heard_distance(eye, second, r.position);
+        let d = heard_distance(eye, r.position);
         let playing = radio.playing.contains_key(&r.ref_id);
         if d >= t.max_distance * if playing { LEAVE } else { 1.0 } {
             continue;
@@ -989,7 +988,7 @@ fn play(
         if !on || !sim.world.is_enabled(id).unwrap_or(!r.initially_disabled) || !places.station_ref.contains_key(&r.station) {
             continue;
         }
-        heard.push((r.ref_id, r.station, heard_by_template(&t, eye, second, r.position), false, Some(r.position)));
+        heard.push((r.ref_id, r.station, heard_by_template(&t, eye, r.position), false, Some(r.position)));
     }
     if settings.play && table.is_none() {
         for (&actor, &station_ref) in &rt.game.radio.npc_radios {
@@ -1001,14 +1000,14 @@ fn play(
                 _ => false,
             };
             let t = template(&places, &sfx, base, None);
-            let d = heard_distance(eye, second, s.pos);
+            let d = heard_distance(eye, s.pos);
             if !here || !s.enabled() || d >= t.max_distance {
                 continue;
             }
             if radio.npc_heard.insert(actor.0) {
                 info!("radio: {actor} plays {} (SetNPCRadio)", name(&places, base));
             }
-            heard.push((actor.0, base, heard_by_template(&t, eye, second, s.pos), false, Some(s.pos)));
+            heard.push((actor.0, base, heard_by_template(&t, eye, s.pos), false, Some(s.pos)));
         }
         if let (Some((_, base)), Some(share)) = (pip_station, pip_share) {
             heard.push((PIPBOY, base, 1.0 - share, true, None));
@@ -1023,7 +1022,7 @@ fn play(
                     continue;
                 }
                 let at = [mate.feet[0], mate.feet[1], mate.feet[2] + crate::coop_audio::PIPBOY_HEIGHT];
-                let gain = crate::coop_audio::pipboy_gain(heard_distance(eye, second, at));
+                let gain = crate::coop_audio::pipboy_gain(heard_distance(eye, at));
                 if gain > 0.0 {
                     heard.push((MATE_PIPBOY - u32::from(mate.id), base, gain, false, Some(at)));
                 }
@@ -1317,7 +1316,7 @@ fn play(
         let entity = match w.at {
             // Panned where the receiver or actor is (`crate::sfx`).
             Some(at) => {
-                let at = SoundAt::new(at, Some(&player), second);
+                let at = SoundAt::new(at, Some(&player));
                 let handle = panned.add(Panned::new(sound, at.pan.clone()));
                 commands.spawn((AudioPlayer::<Panned<RadioSound>>(handle), PlaybackSettings::DESPAWN, at, RadioEntity, SoundCategory::Radio)).id()
             }

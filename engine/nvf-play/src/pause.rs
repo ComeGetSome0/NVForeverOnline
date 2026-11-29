@@ -220,8 +220,7 @@
 //! mouse wheel on the settings page or the Controls tab),
 //! `keep` and `revert` (the keep question's answers),
 //! `quit` (the question), `delete`, `yes` and `no` (the load page's delete question),
-//! `mods` (the Mods page, when the column has its entry: [`ModsEntry`]), `split` (split
-//! screen's entry, Add Player 2 or End Split Screen, `crate::split_screen`),
+//! `mods` (the Mods page, when the column has its entry: [`ModsEntry`]),
 //! `shot` (a screenshot `pause_<page>.png` in the working folder); on the settings page
 //! `heading-down`, `heading-up` (Page Down, Page Up), `tab-down`, `tab-up` (Tab, F1),
 //! `rail` (F6), `left`, `right` (the arrow keys), `pad:<button>` (`pad:RB`, `pad:D-Pad
@@ -838,10 +837,6 @@ enum Entry {
     Load,
     /// Co-op (private fork): the host's lobby screen, `crate::lobby`.
     Lobby,
-    /// Split screen (private fork, `crate::split_screen`): start it, in player 1's game.
-    AddPlayer2,
-    /// Split screen: end it (player 2's game closes).
-    EndSplit,
     /// Back to the world in photo mode (`crate::photo_mode`), the way a controller opens it
     /// [design, owner request 2026-11-09].
     Photo,
@@ -858,18 +853,12 @@ enum Entry {
 /// entry when `mods` ([`ModsEntry`]).
 #[cfg(test)]
 fn entries(mods: bool, console: bool) -> Vec<Entry> {
-    entries_with(mods, console, None)
+    entries_with(mods, console)
 }
 
-/// [`entries`], with split screen's entry after Lobby when `split` says it has one
-/// (`crate::split_screen::SplitScreen::entry`: on, End Split Screen; off, Add Player 2).
-fn entries_with(mods: bool, console: bool, split: Option<bool>) -> Vec<Entry> {
+/// [`entries`]: the column's entries.
+fn entries_with(mods: bool, console: bool) -> Vec<Entry> {
     let mut v = vec![Entry::Continue, Entry::Save, Entry::Load, Entry::Lobby];
-    match split {
-        Some(true) => v.push(Entry::EndSplit),
-        Some(false) => v.push(Entry::AddPlayer2),
-        None => {}
-    }
     // Photo Mode (Entry::Photo) is left out of the 0.8.1 co-op ship: its own PR after it.
     v.push(Entry::Settings);
     if console {
@@ -889,8 +878,6 @@ impl Entry {
             Entry::Save => "Save",
             Entry::Load => "Load",
             Entry::Lobby => "Lobby",
-            Entry::AddPlayer2 => crate::split_screen::ADD_LABEL,
-            Entry::EndSplit => crate::split_screen::END_LABEL,
             Entry::Photo => "Photo Mode",
             Entry::Settings => "Settings",
             Entry::Console => CONSOLE_LABEL,
@@ -1042,10 +1029,6 @@ const WHEEL_PIXELS: f32 = 20.0;
 /// wide as the room allows, and the list is never wider than [`OPTIONS_MAX`] (a wide view
 /// centres it in the room) [design: #2377].
 const LEFT_MARGIN: f32 = 60.0;
-/// The band's margin from the view's left edge where the column is not drawn beside the
-/// page (a side-by-side half, [`Drawn::no_column`]): half of [`LEFT_MARGIN`], the rest
-/// going to the labels [design: the split-screen UI check, 2026-11-20].
-const NARROW_LEFT_MARGIN: f32 = 30.0;
 const OPTIONS_MAX: f32 = 1300.0;
 /// The row the in-row places below were laid out in: the list's width before #2377. Each
 /// place is kept as its distance from the row's right end ([`RowX`]), so a row of this width
@@ -1563,10 +1546,6 @@ struct Drawn {
     delete_ask: Option<usize>,
     /// The view's width in interface units (960 high), rounded.
     view_w: u32,
-    /// The settings page in a view that holds no room for the column beside it (a
-    /// side-by-side half, `crate::interface::menu_fills`): the column is not drawn and the
-    /// rail stands at its place ([`settings_rail_right`]).
-    no_column: bool,
     /// The language's count of changes (`fnv_util::words::generation`): a new language
     /// draws the page again in it.
     language: u32,
@@ -2019,7 +1998,7 @@ fn spawn_page(commands: &mut Commands, d: &Drawn, look: &PauseLook, settings: &[
             let top = (page_h() - d.column.len() as f32 * ITEM) / 2.0;
             let on_column = d.page == Page::Main && d.confirm.is_none();
             let lit = d.page_entry();
-            for (i, (label, ok)) in d.column.iter().enumerate().filter(|_| !d.no_column) {
+            for (i, (label, ok)) in d.column.iter().enumerate() {
                 let shade = if (on_column && *ok) || (!on_column && i == lit) { Shade::Bright } else { Shade::Dim };
                 right_entry(root, &f.title, tr_str(label), from_right(RIGHT, top + i as f32 * ITEM, COLUMN - 5.0, ITEM), COLUMN - 5.0, shade, on_column && i == d.main_selected, PauseButton::Column(i), glyphs);
             }
@@ -2538,7 +2517,7 @@ fn rail_column(root: &mut ChildSpawnerCommands, f: &Faces, d: &Drawn, glyphs: &c
         } else {
             BoxLook::None
         };
-        right_entry_look(root, &f.title, name, from_right(settings_rail_right(f, &d.column, d.no_column), OPTIONS_TOP + i as f32 * ITEM, w, ITEM), w, shade, look, PauseButton::Rail(*item), glyphs);
+        right_entry_look(root, &f.title, name, from_right(rail_right(f, &d.column), OPTIONS_TOP + i as f32 * ITEM, w, ITEM), w, shade, look, PauseButton::Rail(*item), glyphs);
     }
 }
 
@@ -2593,23 +2572,10 @@ fn rail_right<S: AsRef<str>>(f: &Faces, column: &[(S, bool)]) -> f32 {
     SUB_RIGHT.max(RIGHT + (widest + 2.0 * ENTRY_BOX_PAD).min(COLUMN - 5.0))
 }
 
-/// The settings page's rail's right edge: [`rail_right`] beside the column, or the column's
-/// place ([`RIGHT`]) where the column is not drawn ([`Drawn::no_column`]): in a side-by-side
-/// half the list takes the column's room, so its labels show whole [design: the split-screen
-/// UI check, 2026-11-20, `shots-ui2\settings-side-by-side.png`: "Split Screen La..."].
-fn settings_rail_right<S: AsRef<str>>(f: &Faces, column: &[(S, bool)], no_column: bool) -> f32 {
-    if no_column {
-        RIGHT
-    } else {
-        rail_right(f, column)
-    }
-}
-
 /// The settings list's place for page `d` ([`ListBox::of`]), its value cell fitted to the
 /// widest label and list words the page lists ([`ListBox::fitting`]).
 fn page_list_box(d: &Drawn, f: &Faces, settings: &[Setting]) -> ListBox {
-    let margin = if d.no_column { NARROW_LEFT_MARGIN } else { LEFT_MARGIN };
-    let lb = ListBox::within(d.view_w as f32, settings_rail_right(f, &d.column, d.no_column) + rail_width(f, &d.rail, d.device.1), margin);
+    let lb = ListBox::within(d.view_w as f32, rail_right(f, &d.column) + rail_width(f, &d.rail, d.device.1), LEFT_MARGIN);
     let (label_w, value_w) = page_widths(d, settings, |t| f.entry.font.width(t));
     lb.fitting(label_w, value_w)
 }
@@ -3853,14 +3819,13 @@ fn choose(
         Option<ResMut<crate::lobby::LobbyScreen>>,
         Option<Res<crate::settings_view::HiddenRows>>,
     ),
-    (meters, pointed, mut tab_store, tweaks, mut report, mut photo_ask, mut split, mut capture): (
+    (meters, pointed, mut tab_store, tweaks, mut report, mut photo_ask, mut capture): (
         Query<(&PauseButton, &RelativeCursorPosition)>,
         Query<(&PointerState, &PauseButton)>,
         Option<ResMut<SettingsTabStore>>,
         Option<Res<crate::tweaks::TweakSettings>>,
         Option<ResMut<ReportEntry>>,
         Option<ResMut<crate::photo_mode::PhotoRequest>>,
-        Option<ResMut<crate::split_screen::SplitScreen>>,
         Option<ResMut<crate::pad::capture::PadCapture>>,
     ),
 ) {
@@ -3887,7 +3852,7 @@ fn choose(
     // pages come from here, and going back shows it again.
     let under_main = main_menu.as_ref().is_some_and(|m| m.open);
     let mods = mods.is_some_and(|m| m.0);
-    let entries = entries_with(mods, console_entry, crate::split_screen::SplitScreen::entry(split.as_deref()));
+    let entries = entries_with(mods, console_entry);
     // The Mods page goes when its entry does (the mod's tiles were unloaded).
     if *page == Page::Mods && !mods {
         info!("pause menu: no mod page any more, back to the column");
@@ -4644,9 +4609,6 @@ fn choose(
                 take = Some(Entry::Mods);
             } else if act("lobby") {
                 take = Some(Entry::Lobby);
-            } else if act("split") {
-                // Test aid: split screen's entry, whichever it is now.
-                take = entries.iter().copied().find(|e| matches!(e, Entry::AddPlayer2 | Entry::EndSplit));
             } else if act("photo") {
                 take = Some(Entry::Photo);
             } else if keys.just_pressed(KeyCode::Escape) {
@@ -4661,7 +4623,7 @@ fn choose(
             // Any other choice while a resume waits ends the wait; the graphics change stays
             // latched, so the next Continue waits again [design: graphics_resume.rs]. Photo
             // Mode resumes as Continue does, so it rides a wait already under way.
-            if take.is_some_and(|e| !matches!(e, Entry::Continue | Entry::Photo | Entry::AddPlayer2 | Entry::EndSplit)) && resume.pending() {
+            if take.is_some_and(|e| !matches!(e, Entry::Continue | Entry::Photo)) && resume.pending() {
                 commands.queue(cancel_resume);
             }
             match take {
@@ -4702,18 +4664,6 @@ fn choose(
                     Some(l) => l.open(crate::lobby::Mode::Host),
                     None => warn!("pause menu: co-op is not in this build"),
                 },
-                // Split screen starts or ends with the game going on (nvforever split.rs).
-                Some(e @ (Entry::AddPlayer2 | Entry::EndSplit)) => {
-                    if let Some(s) = split.as_mut() {
-                        let start = e == Entry::AddPlayer2;
-                        info!("pause menu: {}", e.label());
-                        s.ask = Some(start);
-                        menu.status.line = if start { "Starting split screen...".into() } else { "Ending split screen...".into() };
-                    }
-                    if !resume.pending() {
-                        commands.queue(request_resume);
-                    }
-                }
                 Some(Entry::Console) => {
                     info!("pause menu: console (tweak)");
                     commands.queue(|w: &mut World| {
@@ -5497,11 +5447,10 @@ fn drawn_now(world: &mut World) -> Drawn {
         under_main: main.is_some(),
         mod_window: page == Page::Mods && world.get_resource::<crate::tiles::mods::ModsPage>().is_some_and(|m| m.mcm_open),
         column: main.unwrap_or_else(|| {
-            let split = crate::split_screen::SplitScreen::entry(world.get_resource::<crate::split_screen::SplitScreen>());
             let tweaks = world.get_resource::<crate::tweaks::TweakSettings>();
             let console_on = tweaks.is_some_and(|t| t.help_is_console);
             let console_label = tweaks.map_or(CONSOLE_LABEL, crate::tweaks::TweakSettings::console_label);
-            entries_with(world.get_resource::<ModsEntry>().is_some_and(|m| m.0), console_on, split)
+            entries_with(world.get_resource::<ModsEntry>().is_some_and(|m| m.0), console_on)
                 .iter()
                 .map(|e| (e.label_with(console_label), true))
                 .collect()
@@ -5526,7 +5475,6 @@ fn drawn_now(world: &mut World) -> Drawn {
         lists,
         looks,
         dropdown: view.dropdown.filter(|_| matches!(page, Page::Settings { .. })),
-        no_column: matches!(page, Page::Settings { .. }) && crate::interface::menu_fills(),
         keep,
         delete_ask: view.delete_ask.filter(|_| matches!(page, Page::Load { .. })),
         mod_back: page == Page::Mods && world.get_resource::<ModsOwnBack>().is_some_and(|b| b.0),
@@ -6800,73 +6748,6 @@ mod tests {
         assert_eq!((view.rail_hover, view.scope), (None, SettingsScope::Tab("Gameplay")));
     }
 
-    /// The settings page in a side-by-side half (8:9, the page across the half at its split
-    /// menu scale, the column not drawn and the rail at its place): every row's label in
-    /// `SECTIONS` (as docs/settings-reference.md and the Controls tab name them, Title Case
-    /// as the page shows them) and every category's words show whole in the menus' sharp
-    /// letters, with the value cell fitted to the tab's widest label and a list's words as
-    /// wide as the widest the Display tab shows ("Display 1 (2560X1440)"); and the words of
-    /// every value kind keep their room. The split-screen UI check of 2026-11-20 cut "Split
-    /// Screen Layout", "Upscaling and Anti-Aliasing" and others there. The Tweaks tab's rows
-    /// (#1892, not in the reference) are left out: some are cut at 16:9 too.
-    #[test]
-    fn no_label_in_sections_is_cut_in_a_side_by_side_half() {
-        let m = crate::vector_font::metrics().expect("the menus' font reads");
-        let f = Faces::plain().sharp(m, Handle::default());
-        let width = |t: &str| f.entry.font.width(t);
-        let title = |t: &str| f.title.font.width(t);
-        let (hud, menu) = crate::interface::split_ui_factors(Vec2::new(1280.0, 1440.0));
-        let (_, menu, fills) = crate::interface::split_scales(1.0, 1.0, Some((hud, menu)));
-        assert!(fills, "a side-by-side half's page fills it and drops the column");
-        let half_w = 960.0 * (8.0 / 9.0) / menu;
-        let rail = [RailItem::Search, RailItem::Changed].into_iter().chain(crate::settings_layout::TAB_ORDER.iter().map(|t| RailItem::Tab(t))).collect::<Vec<_>>();
-        let column: Vec<_> = entries_with(false, false, Some(true)).iter().map(|e| (e.label(), true)).collect();
-        let rail_left = settings_rail_right(&f, &column, true) + rail_width(&f, &rail, false);
-        assert!((ListBox::within(half_w, rail_left, NARROW_LEFT_MARGIN).band().0 + half_w / 2.0 - NARROW_LEFT_MARGIN).abs() < 0.01, "the band from the narrow margin");
-        assert!(rail_left < rail_right(&f, &column) + rail_width(&f, &rail, false), "the list takes the column's room");
-        // The labels by tab.
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/settings-reference.md")).unwrap();
-        let mut tabs: Vec<(String, Vec<String>)> = Vec::new();
-        for line in text.lines() {
-            if let Some(h) = line.strip_prefix("## ") {
-                let tab = h.split('›').next().unwrap_or_default().trim().to_string();
-                if tabs.last().is_none_or(|(t, _)| *t != tab) {
-                    tabs.push((tab, Vec::new()));
-                }
-            } else if let Some((_, label)) = line.strip_prefix("### `").and_then(|h| h.split_once("`: ")) {
-                tabs.last_mut().expect("a tab before its rows").1.push(on_page(label));
-            }
-        }
-        let controls = [DEVICE_ROW, AUTOMATIC_INPUT_ROW, INVERT_ROW, SENSITIVITY_ROWS[0], SENSITIVITY_ROWS[1], VERTICAL_ROW, AIM_ROW, RUMBLE_ROW].into_iter().chain(crate::bindings::GAME_CONTROLS.iter().map(|(c, _, _)| crate::bindings::label(*c))).map(on_page);
-        tabs.push(("Controls (its own rows)".to_string(), controls.collect()));
-        assert!(tabs.iter().map(|(_, l)| l.len()).sum::<usize>() > 100 && tabs.iter().any(|(_, l)| l.contains(&"Split Screen Layout".to_string())), "{tabs:?}");
-        let widest_value = width("Display 1 (2560X1440)");
-        for (tab, labels) in &tabs {
-            let widest = labels.iter().map(|l| width(l)).fold(0.0, f32::max);
-            let lb = ListBox::within(half_w, rail_left, NARROW_LEFT_MARGIN).fitting(widest, widest_value);
-            let x = lb.row();
-            for label in labels {
-                for (kind, value) in [(ValueKind::List(widest_value), "Display 1 (2560X1440)"), (ValueKind::Slider(width("100%")), "100%"), (ValueKind::Centred(width("OFF")), "OFF"), (ValueKind::Binding(width("E")), "E")] {
-                    let p = row_parts(x, kind);
-                    let (l, v) = fit_row(width, &p, label, value);
-                    assert_eq!((l.as_str(), v.as_str()), (label.as_str(), value), "{tab}: {kind:?} in a list {} wide, label room {}, value cell {}", lb.width, p.label_room(), x.cell_width());
-                    assert!(p.label.0 + width(label) + LABEL_GAP <= p.value.0 + 0.01 && p.value.1 <= lb.width + 0.01, "{tab}: {label:?} {p:?}");
-                }
-            }
-            // A slider keeps its meter, a list its box round its words.
-            let p = row_parts(x, ValueKind::Slider(width("100%")));
-            assert!(p.meter.1 >= METER_MIN && p.value.0 + METER_ARROW.x <= p.meter.0 && p.meter.0 + p.meter.1 <= p.right_arrow, "{tab}: {p:?}");
-        }
-        // Every category's words in its whole line (the count at its end while chosen).
-        let x = 12.0 + HEADING_ARROW.x + 12.0;
-        let lb = ListBox::within(half_w, rail_left, NARROW_LEFT_MARGIN);
-        for s in crate::settings_layout::SECTIONS {
-            for words in [s.placement.heading, s.placement.subgroup].into_iter().flatten().map(on_page) {
-                assert!(title(&words) <= heading_room(lb, x, title, 99), "{words:?}: {} wide, room {}", title(&words), heading_room(lb, x, title, 99));
-            }
-        }
-    }
-
     /// The value cell narrows from its left edge only as far as a label needs, never past a
     /// list's words or a slider's least meter; its right end and the values' places right of
     /// it stay; an open list's dropdown keeps a full cell's width ending where the cell does.
@@ -6892,76 +6773,26 @@ mod tests {
         assert!((p.meter.1 - METER_MIN).abs() < 0.01 && p.meter.0 + p.meter.1 <= p.right_arrow, "{p:?}");
     }
 
-    /// In a side-by-side half the settings page does not draw the column (its room is the
-    /// list's) and the rail stands at the column's place, clear of the view's right edge;
-    /// beside it (a full view) the column is drawn with the page's entry lit.
-    #[test]
-    fn a_side_by_side_half_gives_the_columns_room_to_the_settings_list() {
-        let columns = |no_column: bool| {
-            let mut app = App::new();
-            app.init_resource::<Assets<Image>>().init_resource::<crate::pad::PadGlyphs>().init_resource::<LoadList>();
-            let drawn = Drawn { page: Page::Settings { selected: None }, column: entries_with(false, false, Some(true)).iter().map(|e| (e.label().into(), true)).collect(), rail: vec![RailItem::Search, RailItem::Tab("Display")], device: ("Keyboard and Mouse", false), view_w: 1376, no_column, ..default() };
-            app.world_mut().run_system_cached_with(|In(d): In<Drawn>, mut commands: Commands, list: Res<LoadList>, glyphs: Res<crate::pad::PadGlyphs>| spawn_page(&mut commands, &d, &PauseLook::plain(), &[], &list, &glyphs), drawn).unwrap();
-            let world = app.world_mut();
-            let mut q = world.query::<&PauseButton>();
-            let all: Vec<PauseButton> = q.iter(world).copied().collect();
-            assert!(all.contains(&PauseButton::Rail(RailItem::Tab("Display"))) && all.contains(&PauseButton::Back));
-            all.iter().filter(|b| matches!(b, PauseButton::Column(_))).count()
-        };
-        assert_eq!(columns(true), 0);
-        assert!(columns(false) >= 5);
-        let f = Faces::plain();
-        let column: Vec<_> = entries_with(false, false, Some(true)).iter().map(|e| (e.label(), true)).collect();
-        assert_eq!(settings_rail_right(&f, &column, true), RIGHT);
-        assert_eq!(settings_rail_right(&f, &column, false), rail_right(&f, &column));
-    }
-
-    /// The settings page's rail keeps clear of the column's widest entry (End Split Screen
-    /// ran into NVF Features, the split-screen UI check of 2026-11-20), the list keeps clear
-    /// of the rail in every view the page is laid out for, and in a side-by-side half (8:9,
-    /// the page across the half at its split menu scale) the list keeps at least the room
-    /// it has in a 4:3 view without split screen.
+    /// The settings page's rail keeps clear of the column's widest entry, and the list keeps
+    /// clear of the rail in every view the page is laid out for.
     #[test]
     fn the_rail_keeps_clear_of_the_columns_widest_entry() {
         let f = Faces::plain();
-        let column = |split| entries_with(false, false, split).iter().map(|e| (e.label(), true)).collect::<Vec<_>>();
+        let column: Vec<_> = entries_with(false, false).iter().map(|e| (e.label(), true)).collect();
         let tabs_w = SUB_WIDTH.max(f.title.font.width("NVF Features") + 20.0);
-        let label_room = |view_w: f32, split| ListBox::of(view_w, rail_right(&f, &column(split)) + tabs_w).row().value_left() - 10.0;
-        let (hud, menu) = crate::interface::split_ui_factors(Vec2::new(1280.0, 1440.0));
-        let (_, menu, _) = crate::interface::split_scales(1.0, 1.0, Some((hud, menu)));
-        let half_w = 960.0 * (8.0 / 9.0) / menu;
-        for split in [None, Some(false), Some(true)] {
-            let column = column(split);
-            let right = rail_right(&f, &column);
-            for (label, _) in &column {
-                // The entry's box ends where the rail's starts at the nearest.
-                let entry_left = RIGHT + (f.title.font.width(label) + 2.0 * ENTRY_BOX_PAD).min(COLUMN - 5.0);
-                assert!(entry_left <= right + 0.01, "{label:?}: its box to {entry_left}, the rail from {right}");
-            }
-            for view_w in VIEW_WIDTHS.into_iter().chain([half_w]) {
-                let lb = ListBox::of(view_w, right + tabs_w);
-                let (band_left, band_w) = lb.band();
-                assert!(view_w / 2.0 + band_left + band_w + TABS_GAP <= view_w - right - tabs_w + 0.01, "{split:?} {view_w}: the band runs under the rail");
-            }
-            assert!(label_room(half_w, split) >= label_room(1280.0, None) - 0.01, "{split:?}: a side-by-side half's label room {} < 4:3's {}", label_room(half_w, split), label_room(1280.0, None));
+        let right = rail_right(&f, &column);
+        for (label, _) in &column {
+            // The entry's box ends where the rail's starts at the nearest.
+            let entry_left = RIGHT + (f.title.font.width(label) + 2.0 * ENTRY_BOX_PAD).min(COLUMN - 5.0);
+            assert!(entry_left <= right + 0.01, "{label:?}: its box to {entry_left}, the rail from {right}");
+        }
+        for view_w in VIEW_WIDTHS {
+            let lb = ListBox::of(view_w, right + tabs_w);
+            let (band_left, band_w) = lb.band();
+            assert!(view_w / 2.0 + band_left + band_w + TABS_GAP <= view_w - right - tabs_w + 0.01, "{view_w}: the band runs under the rail");
         }
         // Without a long entry the rail stays where it was.
-        assert_eq!(rail_right(&f, &column(None)), SUB_RIGHT);
-    }
-
-    #[test]
-    fn split_screens_entry_follows_lobby_in_player_1s_game_only() {
-        use crate::split_screen::SplitScreen;
-        let labels = |split| entries_with(false, false, split).iter().map(|e| e.label()).collect::<Vec<_>>();
-        assert_eq!(labels(Some(false)), ["Continue", "Save", "Load", "Lobby", "Add Player 2", "Settings", "Quit"]);
-        assert_eq!(labels(Some(true)), ["Continue", "Save", "Load", "Lobby", "End Split Screen", "Settings", "Quit"]);
-        assert_eq!(labels(None), labels(None).iter().filter(|l| !l.contains("Split") && !l.contains("Player 2")).copied().collect::<Vec<_>>());
-        // No resource (player 2's game, or a build without it): no entry; a guest in
-        // another's lobby can't start it, but can end it.
-        assert_eq!(SplitScreen::entry(None), None);
-        assert_eq!(SplitScreen::entry(Some(&SplitScreen { available: true, ..Default::default() })), Some(false));
-        assert_eq!(SplitScreen::entry(Some(&SplitScreen { available: false, ..Default::default() })), None);
-        assert_eq!(SplitScreen::entry(Some(&SplitScreen { available: false, on: true, ..Default::default() })), Some(true));
+        assert_eq!(right, SUB_RIGHT);
     }
 
     #[test]

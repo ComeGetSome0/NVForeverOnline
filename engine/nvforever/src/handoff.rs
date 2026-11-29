@@ -725,21 +725,17 @@ fn settle(h: &mut Hidden, up: bool, now: Instant) -> Option<bool> {
 /// ([`lower_cover`]) [engineering choice: one for the window's first picture, one for
 /// Windows to put it on the screen, one to spare].
 const COVER_FRAMES_UNDER: u32 = 3;
-/// The cover goes this long after the new run's window shows, whatever split screen's
-/// backdrop is doing [engineering choice: a backdrop that cannot be made never holds it].
+/// The cover goes this long after the new run's window shows [engineering choice].
 const COVER_MAX_SECS: f64 = 3.0;
 
 /// The new run's side: the cover over the change of program ([`cover`]) goes once this
 /// run's window shows, has drawn its own screen for [`COVER_FRAMES_UNDER`] frames and
-/// has a picture in it ([`cover::drawn`]), and, as player 1 of split screen, once its
-/// window is on its half (`crate::split::p1_at_half`) with the black backdrop up under it;
-/// at most [`COVER_MAX_SECS`] after the window shows.
+/// has a picture in it ([`cover::drawn`]); at most [`COVER_MAX_SECS`] after the window
+/// shows.
 pub fn lower_cover(windows: Query<(&Window, &bevy::window::RawHandleWrapper), With<PrimaryWindow>>, mut since: Local<Option<(u32, Instant)>>, mut raised: Local<bool>, _main_thread: NonSendMarker) {
     let Ok((window, handle)) = windows.single() else { return };
     if !cover::is_up() {
-        // Counted again for the next cover: split screen's end held the screen 111 s after
-        // the load's cover went, and went at once on the count left from it [observed: the
-        // check of 2026-11-22, item 215].
+        // Counted again for the next cover.
         *since = None;
         *raised = false;
         return;
@@ -747,37 +743,24 @@ pub fn lower_cover(windows: Query<(&Window, &bevy::window::RawHandleWrapper), Wi
     if !window.visible {
         return;
     }
-    // Split screen's end on the way to the main menu (`cover::up_over_screen`): counted
-    // from the end, at this window's own size.
-    if cover::till_split_ends() && std::env::var_os("NVF_SPLIT_P1").is_some() {
-        *since = None;
-        return;
-    }
     let mine = match handle.get_window_handle() {
         wgpu::rwh::RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
         _ => None,
     };
     if since.is_none() {
-        // Split screen's player 1 keeps its own stack, topmost (`crate::split::backdrop`).
-        if let (Some(mine), None) = (mine, std::env::var_os("NVF_SPLIT_P1")) {
+        if let Some(mine) = mine {
             cover::raise(mine);
         }
     }
     let (frames, at) = since.get_or_insert((0, Instant::now()));
     *frames += 1;
-    // Split screen's player 1: its window on its half, drawn there, with the backdrop under.
-    let split_ready = std::env::var_os("NVF_SPLIT_P1").is_none() || (crate::split::backdrop::ready() && crate::split::p1_at_half());
     let waited = at.elapsed().as_secs_f64();
     // Its own picture on the screen under the cover ([`cover::drawn`]), read only once the
     // rest holds (a copy of the window each frame).
-    let drawn = *frames >= COVER_FRAMES_UNDER && split_ready && mine.is_none_or(cover::drawn);
+    let drawn = *frames >= COVER_FRAMES_UNDER && mine.is_none_or(cover::drawn);
     // And in front: what the cover leaves is this window, not another program
-    // ([`cover::in_front`]); raised again, harder, while it is not. Split screen's player 1
-    // is topmost, its stack kept by `crate::split::backdrop`.
-    // Player 2's window too: player 1's game keeps it in its stack, in the topmost band, and
-    // the hard raise (through the band and out) took it out of it, under the black backdrop
-    // for a frame [observed: the full-screen check of 2026-11-22].
-    let in_front = !drawn || std::env::var_os("NVF_SPLIT_P1").is_some() || std::env::var_os(crate::split::P2_ENV).is_some() || mine.is_none_or(cover::in_front);
+    // ([`cover::in_front`]); raised again, harder, while it is not.
+    let in_front = !drawn || mine.is_none_or(cover::in_front);
     if drawn && !in_front {
         if let Some(mine) = mine {
             cover::raise_hard(mine);
@@ -851,10 +834,7 @@ pub fn reveal(
             h.shown = Some(0);
         }
         Some(0) => {
-            // Player 2's window in split screen never takes the focus (split.rs).
-            if std::env::var_os(crate::split::P2_ENV).is_none() {
-                window.focused = true;
-            }
+            window.focused = true;
             h.shown = Some(1);
         }
         Some(_) if !h.told => {

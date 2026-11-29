@@ -528,7 +528,7 @@ impl App {
         }
     }
 
-    /// Play Co-Op: the co-op build at its main menu (Host, Join, Split Screen), in its own
+    /// Play Co-Op: the co-op build at its main menu (Join), in its own
     /// home beside the game's ([`launch::coop_home`]), which is given the game folder set here.
     fn start_coop(&mut self, ctx: &egui::Context) {
         if !self.edits.is_empty() {
@@ -568,11 +568,11 @@ impl App {
     /// with, which are other authors' and so are not in this package.
     fn coop_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Co-op");
-        ui.label(RichText::new("NVForever-MP, the co-op build: play the Mojave with friends online (host or join), or two players on one PC in split screen. It runs on the game and its DLC alone, with its own saves, settings and mods folder.").color(WEAK));
+        ui.label(RichText::new("NVForever-MP, the co-op build: play the Mojave with friends on an online server. It runs on the game and its DLC alone, with its own saves, settings and mods folder.").color(WEAK));
         ui.add_space(8.0);
         let running = self.child.is_some();
         ui.add_enabled_ui(self.coop_exe.is_some() && !running, |ui| {
-            if big_button(ui, "Play Co-Op", "host, join or split screen", true).clicked() {
+            if big_button(ui, "Play Co-Op", "join an online server", true).clicked() {
                 self.start_coop(ui.ctx());
             }
         });
@@ -855,7 +855,7 @@ impl App {
                                 self.start(ctx, s);
                             }
                         }
-                        if self.coop_exe.is_some() && !running && big_button(ui, "Play Co-Op", "host, join or split screen", false).clicked() {
+                        if self.coop_exe.is_some() && !running && big_button(ui, "Play Co-Op", "join an online server", false).clicked() {
                             self.start_coop(ctx);
                         }
                         if self.newest.is_some() && !running && big_button(ui, "Main menu", "load or start a game", false).clicked() {

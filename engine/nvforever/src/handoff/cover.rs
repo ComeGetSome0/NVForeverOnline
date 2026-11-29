@@ -1,5 +1,5 @@
 //! The new run's cover over the change of program (module notes of `crate::handoff`): no
-//! gap and no visible switch between the two runs [owner 2026-11-22, a split-screen load:
+//! gap and no visible switch between the two runs [owner 2026-11-22, a load:
 //! "the closing of the program should be masked now. instead of the program closing and
 //! seeing desktop, it should close and show the loading screen hang for a second", then
 //! "there should be no gap or visible switch between programs"].
@@ -16,25 +16,19 @@
 //! - **No GPU.** A plain Win32 window on a thread of its own, painted from a GDI copy of
 //!   the screen, so the two runs still never have a GPU device each (item 132).
 //! - **Down.** Once the new run's window is shown, has drawn its own screen for a few
-//!   frames and has a picture in it ([`drawn`]; in split screen, on its half with player
-//!   1's black backdrop up under it), the cover goes ([`down`],
+//!   frames and has a picture in it ([`drawn`]), the cover goes ([`down`],
 //!   `crate::handoff::lower_cover`): the new screen is there under it, so the picture stops
 //!   and the screen goes on, with nothing between.
-//! - **Over split screen's stack.** Player 1's game keeps its windows' order every frame
-//!   (`crate::split::backdrop`); while the cover is up it is the top of that order
-//!   ([`hwnd`]).
 //! - **What it leaves.** Before it goes, the new run's window is put at the top of the
 //!   windows that are not topmost ([`raise`]), where the old window was, so the cover never
 //!   goes to show another program.
 //!
 //! The cover belongs to the new run's process: if that run dies, the cover goes with it.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 /// The cover's window while it is up (0: none).
 static COVER: AtomicIsize = AtomicIsize::new(0);
-/// Set by [`up_over_screen`]: the cover waits for split screen to end before it may go.
-static TILL_SPLIT_ENDS: AtomicBool = AtomicBool::new(false);
 
 /// Whether the cover is up.
 pub fn is_up() -> bool {
@@ -47,51 +41,18 @@ pub fn up_over(pid: u32) -> Result<String, String> {
     imp::up_over(pid)
 }
 
-/// Puts a cover up over the whole monitor of `window` (this run's), holding what is on
-/// the screen now, for split screen's end on the way to the main menu: player 2's game
-/// quit and its window went before player 1's window was back at its own size, and the
-/// black backdrop showed over both halves for about 0.1 s [observed: the check of
-/// 2026-11-22, item 215, cover6 15.91-15.97 s]. It stays while split screen is on and goes
-/// like a load's cover (`crate::handoff::lower_cover`) once this window has drawn at its
-/// own size and is in front.
-pub fn up_over_screen(window: isize) -> Result<String, String> {
-    let r = imp::up_over_screen(window);
-    if r.is_ok() {
-        TILL_SPLIT_ENDS.store(true, Ordering::Relaxed);
-    }
-    r
-}
-
-/// The screen as it is, held only till this window has its picture on its place
-/// (`crate::handoff::lower_cover`): split screen's start, as the window leaves full screen
-/// for its half.
-pub fn up_over_screen_till_drawn(window: isize) -> Result<String, String> {
-    imp::up_over_screen(window)
-}
-
-/// Whether the cover is [`up_over_screen`]'s, held while split screen is still on.
-pub fn till_split_ends() -> bool {
-    TILL_SPLIT_ENDS.load(Ordering::Relaxed)
-}
-
 /// Takes the cover down.
 pub fn down() {
-    TILL_SPLIT_ENDS.store(false, Ordering::Relaxed);
     let h = COVER.swap(0, Ordering::Relaxed);
     if h != 0 {
         imp::close(h);
     }
 }
 
-/// The cover's window while it is up (split screen's stack keeps it on top).
-pub fn hwnd() -> Option<isize> {
-    Some(COVER.load(Ordering::Relaxed)).filter(|&h| h != 0)
-}
-
 /// Whether `window` (this run's) has a picture in it: what Windows holds of its inside,
 /// read even under the cover, is not all black. Frames counted were not enough: the window's
-/// first picture at its split-screen half reached the screen 0.8 s after it showed, black
-/// where the cover had been [observed: the check of 2026-11-22, item 215].
+/// first picture reached the screen 0.8 s after it showed, black where the cover had been
+/// [observed: the check of 2026-11-22, item 215].
 pub fn drawn(window: isize) -> bool {
     imp::drawn(window)
 }
@@ -269,21 +230,6 @@ mod imp {
         put_up(r)
     }
 
-    pub fn up_over_screen(window: isize) -> Result<String, String> {
-        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-        // SAFETY: only asks about this run's window's monitor.
-        let r = unsafe {
-            let m = MonitorFromWindow(window as HWND, MONITOR_DEFAULTTONEAREST);
-            let mut info: MONITORINFO = std::mem::zeroed();
-            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            if m.is_null() || GetMonitorInfoW(m, &mut info) == 0 {
-                return Err("its monitor is not known".into());
-            }
-            info.rcMonitor
-        };
-        put_up(r)
-    }
-
     fn put_up(r: RECT) -> Result<String, String> {
         if super::is_up() {
             return Err("a cover is up already".into());
@@ -452,9 +398,6 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     pub fn up_over(_pid: u32) -> Result<String, String> {
-        Err("not made on this system".into())
-    }
-    pub fn up_over_screen(_window: isize) -> Result<String, String> {
         Err("not made on this system".into())
     }
     pub fn close(_h: isize) {}

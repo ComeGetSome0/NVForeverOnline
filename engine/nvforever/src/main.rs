@@ -159,9 +159,6 @@ mod lodgen;
 mod nav;
 // Co-op prototype (private fork): --host / --join.
 mod coop;
-mod split;
-// Split screen's XP catch-up for player 2 (split_xp.rs).
-mod split_xp;
 // B42 Inject / Interact item animations, seen by co-op players too (consume_anims.rs).
 mod consume_anims;
 // The drinking contest's win shot: one camera on the dancing winner, lit (drink_stage.rs).
@@ -695,7 +692,7 @@ struct Args {
     /// --host's port (47960 by default) with nobody at this game. The window stays hidden;
     /// this game's own player is a ghost at the start place (--cell, --load), unseen,
     /// unhurt and drawn by no one, where players join and respawn. Sound and music off.
-    #[arg(long, requires = "play", conflicts_with_all = ["join", "split", "split_p2"])]
+    #[arg(long, requires = "play", conflicts_with = "join")]
     server: bool,
     /// Online server (online-server.md §4, phase P2): which quests run. `own` (the default)
     /// runs no quest of the official masters but those --keep-quests lists; `all` runs every
@@ -759,15 +756,6 @@ struct Args {
     /// (the default), `all` (containers too) or `none`.
     #[arg(long, requires = "server", value_parser = ["doors", "all", "none"], default_value = "doors")]
     unlock: String,
-    /// Split screen (split.rs): once in the world, host (or, with `--join`, pass player 2
-    /// through to that host), take the top half of the screen and start player 2's game on
-    /// the bottom half. A guest's load restarts it with both (`handoff`).
-    #[arg(long, requires = "play", conflicts_with = "split_p2")]
-    split: bool,
-    /// Split screen: this game is player 2's, started by player 1's (`--split`); the
-    /// session folder in player 1's home.
-    #[arg(long, requires = "play")]
-    split_p2: Option<std::path::PathBuf>,
     /// With --play: the physics rate for this run, over the settings page's Physics rate:
     /// fixed steps a second, a whole number from 60 to 160, or `fps` for Match FPS: the
     /// game's frame rate, up to what the display's pace allows (`display`, its old name, is
@@ -1241,10 +1229,7 @@ static COMMAND_LINE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new
 
 /// This run's arguments after the program name, as acted on (`COMMAND_LINE`).
 fn command_line() -> Vec<String> {
-    let mut line = COMMAND_LINE.get().map_or_else(|| std::env::args().skip(1).collect(), |a| a[1..].to_vec());
-    // Split screen turned on or off since the start goes with a load's new run (split.rs).
-    split::with_split_arg(&mut line);
-    line
+    COMMAND_LINE.get().map_or_else(|| std::env::args().skip(1).collect(), |a| a[1..].to_vec())
 }
 
 /// Bevy's task pools. Test aid `NVF_PLAY_TEST_ASYNC_THREADS=<n>` sets the async compute
@@ -1995,9 +1980,6 @@ fn main() -> AppExit {
     heap_stats::mark("furniture");
     let nav_state = if trips.is_empty() && !args.show_navmesh && residents.is_none() {
         None
-    } else if args.split_p2.is_some() && trips.is_empty() && !args.show_navmesh {
-        // Split screen's player 2: a co-op guest whose actors the host walks (nav.rs).
-        Some(nav::NavState::without_graph())
     } else {
         match nav::NavState::build(&world, &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
             Ok(n) => Some(n),
@@ -2133,16 +2115,6 @@ fn main() -> AppExit {
                 // Taking over a load: shown once its loading screen is up (handoff.rs).
                 // An online server's stays hidden (coop.rs `server`).
                 visible: args.handoff.is_none() && !args.server,
-                // Player 2's window in split screen never takes the focus (split.rs).
-                focused: args.split_p2.is_none(),
-                // ... and is borderless from the start: a frame taken off later shows the
-                // window again, which on Windows activates it [documented: winit 0.30
-                // `WindowFlags::apply_diff`, `SW_SHOW` after the first `SW_SHOWNOACTIVATE`].
-                decorations: args.split_p2.is_none(),
-                // ... and has no taskbar button of its own: the two halves are one game
-                // on the taskbar, player 1's [design: the owner's list of 2026-11-21,
-                // "on the taskbar it says there's two windows open"].
-                skip_taskbar: args.split_p2.is_some(),
                 // Measuring frame times: not held to the display's refresh, unless
                 // `NVF_FRAME_TIMES_VSYNC=1` holds it there (measuring what a heavy
                 // effect costs the GPU without running it flat out: fire_volume.rs "Cost").
@@ -2541,8 +2513,6 @@ fn main() -> AppExit {
             app.add_plugins(actor_twins::ActorTwinsPlugin);
             // Co-op (private fork): idle until a lobby is opened or joined.
             app.add_plugins(coop::CoopPlugin(coop::Config { host: args.host, join: args.join.clone(), name: args.coop_name.clone(), base: args.coop_base }));
-            app.add_plugins(split::SplitPlugin(split::SplitArgs { start: args.split, p2: args.split_p2.clone() }));
-            app.add_plugins(split_xp::SplitXpPlugin);
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).
@@ -2826,10 +2796,7 @@ fn main() -> AppExit {
         console_toggles::register(&mut app);
         app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
         handoff::add_end_now(&mut app);
-        // Every run: a load's new run lowers the old window's cover, and any run that ends
-        // split screen lowers the screen it held (`handoff::cover::up_over_screen`); a run
-        // started without `--handoff` kept that one up for good [observed: the End Split
-        // check of 2026-11-22, item 215].
+        // Every run: a load's new run lowers the old window's cover.
         app.add_systems(Last, handoff::lower_cover);
         if let Some(why) = load_failed {
             app.insert_resource(handoff::LoadFailed(why)).add_systems(Update, handoff::tell_load_failed);
@@ -3460,17 +3427,6 @@ mod tests {
         assert!(!parse(&["--play", "--cell", "Goodsprings"]).server);
         assert!(Args::try_parse_from(["nvforever", "--server", "--cell", "Goodsprings"]).is_err(), "needs --play");
         assert!(Args::try_parse_from(["nvforever", "--play", "--server", "--join", "127.0.0.1:27990"]).is_err());
-        assert!(Args::try_parse_from(["nvforever", "--play", "--server", "--split"]).is_err());
-    }
-
-    /// A guest in split screen (player 2 joins its host through it): a load's new run has
-    /// `--join` and `--split` both, and must start [the 19:23 three-window check: clap
-    /// refused the pair, so a guest's load could not start its new run].
-    #[test]
-    fn a_guest_in_split_screen_starts_again_with_join_and_split() {
-        let args = parse(&["--play", "--join", "127.0.0.1:47971", "--split", "--load", "x.nvfsave"]);
-        assert!(args.split && args.join.as_deref() == Some("127.0.0.1:47971"));
-        assert!(Args::try_parse_from(["nvforever", "--play", "--split", "--split-p2", "dir"]).is_err());
     }
 
     #[test]

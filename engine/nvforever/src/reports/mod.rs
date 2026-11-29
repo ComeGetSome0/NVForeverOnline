@@ -207,11 +207,6 @@ fn forced_off(developer_data: bool) -> Option<&'static str> {
     if std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run)) {
         return Some("a test aid drives this run");
     }
-    // Player 2's game of split screen: player 1's game reports the session (plan
-    // `split-screen.md` §6: player 2's game does no more than it must).
-    if std::env::var_os(crate::split::P2_ENV).is_some() {
-        return Some("player 2 of split screen (player 1's game reports)");
-    }
     developer_data.then_some("a developer or smoke run (--data)")
 }
 
