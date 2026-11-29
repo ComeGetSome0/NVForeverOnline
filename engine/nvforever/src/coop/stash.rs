@@ -174,6 +174,8 @@ pub fn share_containers(
                         changed.insert(container);
                         st.moves += 1;
                         moved.entry(container).or_default().entry(name(id)).or_default().push((item, if put { -done } else { done }));
+                        // The player's ledger (`characters`, no dupes).
+                        coop.characters.moved(id, item, if put { -done } else { done });
                         info!("stash: {} {} {done} of {} {} {}", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, sim.ref_name(None, container).unwrap_or("?"));
                         if let Some(store) = coop.characters.store() {
                             store.audit(if put { "put" } else { "take" }, &name(id), &format!("{done} of {item:#010X} {} {container:#010X}", if put { "in" } else { "from" }));

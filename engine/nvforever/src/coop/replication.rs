@@ -104,6 +104,9 @@ impl Repl {
 
 #[derive(Default)]
 pub(super) struct Repl {
+    /// An online server's items picked up from the ground by its players (player, form,
+    /// count), for their ledgers (`coop::characters`, no dupes).
+    pub picked_up: Vec<(u8, u32, i32)>,
     /// An online server's shared containers' messages heard, by sender (`coop::stash`).
     pub stash_in: Vec<(u8, repl::Stash)>,
     /// An online server's deaths and respawns heard, by sender (`coop::life`).
@@ -429,7 +432,11 @@ pub(super) fn replicate(
     // the host's to every guest.
     send_carry(coop, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
-        host_side(coop, sim, script.as_deref_mut(), actor_world.as_deref(), now)
+        let moved = host_side(coop, sim, script.as_deref_mut(), actor_world.as_deref(), now);
+        for (id, form, count) in std::mem::take(&mut coop.repl.picked_up) {
+            coop.characters.moved(id, form, count);
+        }
+        moved
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::SoloBase`,
         // coop.rs module notes): what the host's stream changes here (an NPC dressed as the
@@ -1224,8 +1231,9 @@ fn host_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, id: 
             let lying = sim.world.peek(rf).filter(|s| s.player_drop || online).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled()));
             r.loose += 1;
             match lying {
-                Some((_, count, true)) => {
+                Some((base, count, true)) => {
                     let _ = sim.world.set_deleted(rf, true);
+                    r.picked_up.push((id, base, count.max(1)));
                     info!("replication: player {} took {} x{count} {rf}: gone for every player", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
                 }
                 Some((base, count, false)) => {

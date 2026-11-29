@@ -1337,6 +1337,18 @@ residents simulated round the players are found with one index of every player's
 (`residents::AreaIndex`) rather than a walk over every area for each resident.
 Threads (§10) wait for the measurement with many bots: where the time goes then.
 
+**P6, lag compensation and no dupes through the server's moves (2026-11-30).** A hit's
+reach or range is judged against where its target stood over the last `LAG_BACK` (0.2 s,
+§18.2) as well as now: the server notes its NPCs' places each 50 ms
+(`Authority::note_npcs`), a player's come from its last states. And each player has a
+ledger (`characters::Ledger`): its item counts as last kept or sent, and the server's own
+moves of its items since (a put in or a take from a shared container, an item picked up
+from the ground). A character sent with more of an item the server took from it than
+the ledger leaves is kept with the excess taken off, logged and in the audit: a put in a
+container with the same item still in the inventory is one item, not two. Not yet: the
+server's own inventories (bartering and crafting still run in the client's game, whose
+copy decides what it gained there).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

@@ -21,9 +21,13 @@
 //!   refused for [`PULL_AFTER`] seconds on end, the player is put back there on its own
 //!   screen too ([`Authority::pull_backs`], P8), with a notice.
 //!
-//! Not yet [design, P6's later steps and P8]: a refused move pulled back on the client
-//! and kept from the other players (it still reaches them through the host), the server's
-//! own inventories, lag compensation. Test aid
+//! **Lag compensation** (§18.2, P6): a hit's reach or range is judged against where its
+//! target stood over the last [`LAG_BACK`] seconds as well as now (the NPCs' places noted
+//! each frame, [`Authority::note_npcs`]; a player's from its last states), so a shooter's
+//! hit on a target that moved since the shooter saw it is not refused for the distance.
+//!
+//! Not yet [design, P6's later steps]: a refused move kept from the other players (it
+//! still reaches them through the host), the server's own inventories. Test aid
 //! `NVF_COOP_TEST_FORGE=damage:<times>|speed:<units a second>` makes a client's game forge
 //! its hits or its moves, for the checks. Log: `authority: ...`.
 
@@ -67,6 +71,11 @@ const ARMOUR_TAKEN_MAX: f32 = 200.0;
 /// A melee hit's reach margin and a gun's range floor (units).
 const REACH_MARGIN: f32 = 300.0;
 const GUN_RANGE: f32 = 12000.0;
+/// How far back a hit's target is looked for (seconds) [design: §18.2, "at most 200 ms
+/// back (a setting)"].
+pub const LAG_BACK: f32 = 0.2;
+/// The NPCs' places are noted at most this often (seconds) for [`LAG_BACK`].
+const TRAIL_EVERY: f32 = 0.05;
 
 /// The forging test aid (module notes).
 pub const FORGE_ENV: &str = "NVF_COOP_TEST_FORGE";
@@ -105,6 +114,9 @@ pub struct Authority {
     held: BTreeMap<u8, (f32, f32)>,
     /// Refusals by player and kind: how many, and when last logged.
     refused: BTreeMap<(u8, &'static str), (u32, f32)>,
+    /// The NPCs' recent places (when, feet), for lag compensation, and when last noted.
+    trail: std::collections::HashMap<u32, VecDeque<(f32, [f32; 3])>>,
+    trail_at: f32,
 }
 
 impl Authority {
@@ -126,11 +138,34 @@ impl Authority {
         }
     }
 
+    /// The NPCs' places now (the server's NPC states), kept [`LAG_BACK`] for lag
+    /// compensation (module notes).
+    pub(super) fn note_npcs(&mut self, npcs: &[nvf_coop::net::NpcState], now: f32) {
+        if now - self.trail_at < TRAIL_EVERY {
+            return;
+        }
+        self.trail_at = now;
+        for n in npcs {
+            let t = self.trail.entry(n.reference).or_default();
+            t.push_back((now, n.feet));
+            while t.front().is_some_and(|(at, _)| now - at > LAG_BACK + TRAIL_EVERY) {
+                t.pop_front();
+            }
+        }
+        self.trail.retain(|_, t| t.back().is_some_and(|(at, _)| now - at <= LAG_BACK + TRAIL_EVERY));
+    }
+
+    /// Where NPC `r` stood over the last [`LAG_BACK`] seconds.
+    pub(super) fn past(&self, r: u32, now: f32) -> Vec<[f32; 3]> {
+        self.trail.get(&r).map_or_else(Vec::new, |t| t.iter().filter(|(at, _)| now - at <= LAG_BACK).map(|(_, p)| *p).collect())
+    }
+
     /// Whether player `id`'s hit `h` (sent by its game; `by` its actor here, `shown` the
-    /// weapon its state shows in hand, 0 for none) may be taken (module notes).
+    /// weapon its state shows in hand, 0 for none; `past` where its target stood over the
+    /// last [`LAG_BACK`]) may be taken (module notes).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_hit(&mut self, c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, id: u8, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, now: f32) -> bool {
-        match judge_hit(c, world, by, shown, h, self.hits.entry(id).or_default(), now) {
+    pub(super) fn check_hit(&mut self, c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, id: u8, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, past: &[[f32; 3]], now: f32) -> bool {
+        match judge_hit(c, world, by, shown, h, past, self.hits.entry(id).or_default(), now) {
             Ok(()) => true,
             Err(why) => {
                 self.refuse(id, "hit", &why, now);
@@ -219,7 +254,8 @@ pub(super) fn through_wall(phys: &mut nvf_play::phys::PhysState, space: u8, from
 }
 
 /// [`Authority::check_hit`]'s rules; `times` the player's recent hits.
-fn judge_hit(c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, times: &mut VecDeque<f32>, now: f32) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn judge_hit(c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, past: &[[f32; 3]], times: &mut VecDeque<f32>, now: f32) -> Result<(), String> {
     let weapon = h.weapon.or(c.fists_id());
     let Some(ws) = weapon.and_then(|w| c.forms.weapons.get(&w)) else {
         return Err(format!("{:?} is no weapon", h.weapon));
@@ -250,12 +286,14 @@ fn judge_hit(c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, by: FormI
             return Err(format!("armour taken away: {} DT ignored, DT {:?}, DR {:?}", a.dt_ignored, a.dt_mod, a.dr_mod));
         }
     }
-    // Reach or range, from where its actor is here.
+    // Reach or range, from where its actor is here, to where the target is or stood over
+    // the last LAG_BACK (lag compensation).
     let at = |r: FormId| world.peek(r).and_then(|s| Some((s.cell?, s.pos))).or_else(|| world.placed.get(r).and_then(|p| Some((p.cell?, p.pos))));
     let space = |c: FormId| world.placed.world_of(c).unwrap_or(c);
     match (at(by), at(h.target)) {
         (Some((c1, p1)), Some((c2, p2))) if space(c1) == space(c2) => {
-            let d = (p1[0] - p2[0]).hypot(p1[1] - p2[1]).hypot(p1[2] - p2[2]);
+            let dist = |p2: [f32; 3]| (p1[0] - p2[0]).hypot(p1[1] - p2[1]).hypot(p1[2] - p2[2]);
+            let d = past.iter().copied().map(dist).fold(dist(p2), f32::min);
             let reach = if melee { fnv_combat::damage::melee_reach(&c.rules, ws, 1.0) + REACH_MARGIN } else { (ws.max_range * 2.0).max(GUN_RANGE) };
             if d > reach {
                 return Err(format!("{} is {d:.0} units away, beyond {reach:.0}", h.target));
@@ -300,6 +338,22 @@ mod tests {
         assert_eq!(a.last(0), Some((Place::Interior(7), [400.0, 5.0, 0.0])), "held where it last was right");
         assert!(a.check_move(0, Place::Interior(8), [0.0, 0.0, 0.0], 5.3, true), "another place is a door's trip");
         assert!(a.check_move(0, Place::Interior(8), [100.0, 0.0, 0.0], 5.4, true), "settling after it");
+    }
+
+    /// Lag compensation: the NPCs' places of the last LAG_BACK seconds are kept, no older.
+    #[test]
+    fn an_npcs_recent_places_are_kept_for_a_hits_target() {
+        let mut a = Authority::default();
+        let npc = |x: f32| nvf_coop::net::NpcState { reference: 0x1234, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0, health: 100 };
+        for (i, t) in [0.0f32, 0.06, 0.12, 0.18, 0.24, 0.30].into_iter().enumerate() {
+            a.note_npcs(&[npc(i as f32 * 100.0)], t);
+        }
+        a.note_npcs(&[npc(999.0)], 0.31);
+        let past = a.past(0x1234, 0.30);
+        assert!(past.contains(&[200.0, 0.0, 0.0]) && past.contains(&[500.0, 0.0, 0.0]), "{past:?}");
+        assert!(!past.contains(&[0.0, 0.0, 0.0]), "older than LAG_BACK: {past:?}");
+        assert!(!past.contains(&[999.0, 0.0, 0.0]), "noted at most every TRAIL_EVERY");
+        assert!(a.past(0x9999, 0.30).is_empty());
     }
 
     #[test]

@@ -23,9 +23,17 @@
 //!   player here has, and a client that cannot put its kept character on sends none that
 //!   run (the review of 2026-11-27).
 //!
-//! Not yet [design, later P7 steps and A1]: characters by account (the player's name is
-//! the key until registration); the server's own inventories, from which a client's items
-//! would come (the rows are kept already; the client's copy still decides them).
+//! - **No dupes through the server's own moves** (P6): the server keeps each player's item
+//!   counts as last kept (or sent to it) and the moves it made of that player's items since
+//!   (`Kept::moved`: a put in or a take from a shared container, `coop::stash`; an item it
+//!   picked up from the ground, `replication`). A character sent with more of an item the
+//!   server took from it than that leaves (`clamp_to_ledger`) is kept with the excess taken
+//!   off, logged: a put in a container and the same item still in the inventory is one
+//!   item, not two.
+//!
+//! Not yet [design, P6's later steps]: the server's own inventories, from which every one
+//! of a client's items would come (bartering and crafting run in the client's game; its
+//! copy still decides what it gained).
 
 use super::Coop;
 use bevy::prelude::*;
@@ -88,9 +96,54 @@ pub struct Kept {
     /// The client: the server keeps no character for its account: one is made first
     /// (`coop::creation`).
     to_make: bool,
+    /// The server: each player's item counts as last kept or sent, and the server's own
+    /// moves of its items since (module notes, [`Kept::moved`]).
+    ledger: std::collections::BTreeMap<u8, Ledger>,
+}
+
+/// A player's items as the server last kept or sent them (form, count), and the server's
+/// own moves of them since (form, count: + in, - out).
+#[derive(Default, Clone, Debug, PartialEq)]
+pub(super) struct Ledger {
+    base: std::collections::BTreeMap<u32, i32>,
+    moves: std::collections::BTreeMap<u32, i32>,
+}
+
+impl Ledger {
+    fn of(inv: Option<&fnv_sim::Inventory>) -> Ledger {
+        let mut base = std::collections::BTreeMap::new();
+        for (form, _, count) in inv.into_iter().flat_map(|i| i.groups()) {
+            *base.entry(form.0).or_default() += count;
+        }
+        Ledger { base, moves: Default::default() }
+    }
+}
+
+/// What a character sent with `inv` may hold of each item the server took from the player
+/// since `ledger`'s counts (module notes): for each such item, its count then plus the
+/// server's moves since; the excess is taken off `inv`. Returns (form, taken off).
+pub(super) fn clamp_to_ledger(ledger: &Ledger, inv: &mut fnv_sim::Inventory) -> Vec<(u32, i32)> {
+    let mut off = Vec::new();
+    for (&form, &moved) in ledger.moves.iter().filter(|(_, m)| **m < 0) {
+        let allowed = (ledger.base.get(&form).copied().unwrap_or(0) + moved).max(0);
+        let has = inv.count(FormId(form));
+        if has > allowed {
+            let n = inv.remove(FormId(form), has - allowed);
+            off.push((form, n));
+        }
+    }
+    off
 }
 
 impl Kept {
+    /// The server moved `count` of player `id`'s item `form` (+ to it, - from it), for its
+    /// ledger (module notes).
+    pub(super) fn moved(&mut self, id: u8, form: u32, count: i32) {
+        if let Some(l) = self.ledger.get_mut(&id) {
+            *l.moves.entry(form).or_default() += count;
+        }
+    }
+
     /// The server's database, once open.
     pub(super) fn store(&self) -> Option<&nvf_store::StoreThread> {
         self.store.as_ref()
@@ -282,6 +335,15 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             // Kept only when it reads back as a character.
             match serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole) {
                 Ok(mut player) => {
+                    // No more of an item the server took from it than its ledger leaves
+                    // (module notes).
+                    if let (Some(l), Some(inv)) = (k.ledger.get(&id), player.actor.inventory.as_mut()) {
+                        for (form, n) in clamp_to_ledger(l, inv) {
+                            warn!("characters: {name}'s character holds {n} more of {form:#010X} than the server left it after its own moves: kept without them");
+                            store.audit("dupe", &name, &format!("{n} of {form:#010X} taken off"));
+                        }
+                    }
+                    k.ledger.insert(id, Ledger::of(player.actor.inventory.as_ref()));
                     // Where it is, as the server holds its actor (`coop::authority`), not
                     // as its game says: where it comes back.
                     let held = coop.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
@@ -321,6 +383,7 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             match row.map(|r| join_items(&r).map(|p| (p, r.items.len()))) {
                 Some(Ok((player, rows))) => {
                     k.keeps.insert(l.id);
+                    k.ledger.insert(l.id, Ledger::of(player.actor.inventory.as_ref()));
                     // Back where it was when it was last kept (its first answer this visit).
                     if let (true, Some(cell)) = (l.first, player.actor.cell) {
                         k.returning.push((l.id, cell, player.actor.pos, player.actor.rot[2]));
@@ -462,6 +525,24 @@ mod tests {
 
     /// A character's items go out as rows and come back as the same inventory groups,
     /// worn, damaged and modded ones apart; one kept before rows keeps its own.
+    /// A put in a container is one item, not two: a character sent with it still in its
+    /// inventory is kept without it; an item the server did not take is left alone.
+    #[test]
+    fn a_character_keeps_no_more_of_an_item_than_the_server_left_it() {
+        let mut inv = fnv_sim::Inventory::new();
+        inv.add(FormId(0x15169), 10);
+        inv.add(FormId(0x15168), 3);
+        let mut l = Ledger::of(Some(&inv));
+        // The server took 4 stimpaks into a container, gave 1 from another.
+        *l.moves.entry(0x15169).or_default() -= 4;
+        *l.moves.entry(0x15169).or_default() += 1;
+        // The client says it still has 10, and 5 of the other.
+        inv.add(FormId(0x15168), 2);
+        assert_eq!(clamp_to_ledger(&l, &mut inv), vec![(0x15169, 3)]);
+        assert_eq!(inv.count(FormId(0x15169)), 7);
+        assert_eq!(inv.count(FormId(0x15168)), 5, "not taken by the server: the client's word");
+    }
+
     #[test]
     fn a_characters_items_are_rows_and_come_back_as_they_were() {
         let mut inv = fnv_sim::Inventory::new();

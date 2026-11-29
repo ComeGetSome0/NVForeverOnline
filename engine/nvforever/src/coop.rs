@@ -2021,8 +2021,14 @@ fn take_events(
                     // reach and rate.
                     if server() {
                         let shown = coop.peers.get(&id).and_then(|p| p.samples.back()).map_or(0, |&(_, s)| s.weapon);
+                        // Where the target stood over the last moments (lag compensation):
+                        // a player's from its states, an NPC's as the server noted it.
+                        let past: Vec<[f32; 3]> = match coop.peers.values().find(|p| p.actor == Some(h.target)) {
+                            Some(p) => p.samples.iter().filter(|(t, _)| now - t <= authority::LAG_BACK).map(|(_, s)| s.feet).collect(),
+                            None => coop.authority.past(h.target.0, now),
+                        };
                         if let (Some(c), Some(sim)) = (combat.as_deref(), sim.as_deref()) {
-                            if !coop.authority.check_hit(c, &sim.world, id, by, shown, &h, now) {
+                            if !coop.authority.check_hit(c, &sim.world, id, by, shown, &h, &past, now) {
                                 continue;
                             }
                         }
@@ -2838,6 +2844,10 @@ fn share_npcs(
         if let Some(&h) = health_at.1.get(&n.reference) {
             n.health = h;
         }
+    }
+    // Their places, for lag compensation (`authority`).
+    if server() {
+        coop.authority.note_npcs(&npcs, now_secs);
     }
     // The replication build sends them on its compact stream (`replication`).
     coop.repl.host_npcs = npcs;
