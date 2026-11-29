@@ -184,7 +184,7 @@ pub struct Social {
     /// draw ([`blasts`]).
     pub blasts: Vec<(u32, [f32; 3])>,
     /// Shots heard (projectile, from, to), for [`blasts`] to hand to the combat.
-    pub shots: Vec<(u32, [f32; 3], [f32; 3])>,
+    pub shots: Vec<crate::combat::ShotCopy>,
     /// Attacks begun by this player as last seen (`combat::WeaponAnim::attacks`).
     attacks: Option<u32>,
     /// Caps to give back (buys the other could not honour), and sales to carry out
@@ -912,7 +912,12 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
                 s.blasts.push((explosion, point.map(|v| v as f32)));
             }
             Msg::Shots { shots, .. } => {
-                s.shots.extend(shots.into_iter().map(|(p, a, b)| (p, a.map(|v| v as f32), b.map(|v| v as f32))));
+                // The sender's own player's shots are its body's here.
+                let body = mates.get(from).map_or(0, |m| m.reference);
+                s.shots.extend(shots.into_iter().map(|(p, w, by, a, b)| {
+                    let by = if by == FormId::PLAYER_REF.0 { body } else { by };
+                    (FormId(p), FormId(w), FormId(by), a.map(|v| v as f32), b.map(|v| v as f32))
+                }));
             }
             Msg::Thrown { velocity, .. } => {
                 let velocity = velocity.map(|v| v as f32);
@@ -1117,7 +1122,7 @@ fn duel_step(
 /// Explosions between the players' games (playtest 119 item 162): the ones this game
 /// set off go to every other player; the ones heard go to this game's combat, which draws
 /// and hears them and pushes loose objects (the damage is the sender's game's).
-fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<SocialMates>, combat: Option<ResMut<crate::combat::Combat>>, mut sent: Local<u32>) {
+fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<SocialMates>, combat: Option<ResMut<crate::combat::Combat>>, mut fired: MessageWriter<crate::combat::ShotFired>, mut sent: Local<u32>) {
     let Some(mut combat) = combat else {
         social.blasts.clear();
         return;
@@ -1136,7 +1141,14 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
             info!("co-op social: {} shot(s) of another game drawn here", shots_heard.len());
         }
     }
-    combat.remote_shots.extend(shots_heard.into_iter().map(|(p, a, b)| (FormId(p), a, b)));
+    // Each one's muzzle flash on its shooter's body here, and heard, as a shot of this
+    // game's own (`crate::combat::ShotFired`).
+    for &(projectile, weapon, shooter, from, to) in &shots_heard {
+        let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-3);
+        fired.write(crate::combat::ShotFired { projectile, weapon, mods: 0, shooter, at: Some(from), dir: Some(d.map(|v| v / len)) });
+    }
+    combat.remote_shots.extend(shots_heard);
     let others: Vec<u8> = mates.mates.iter().map(|m| m.id).filter(|&id| id != me).collect();
     if others.is_empty() {
         return;
@@ -1148,7 +1160,7 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
             info!("co-op social: this game's {} shot(s) go to {} other player(s) ({} sends)", shots.len(), others.len(), *sent);
         }
         for chunk in shots.chunks(wire::SHOTS_MAX) {
-            let m = Msg::Shots { nonce: 0, shots: chunk.iter().map(|(p, a, b)| (p.0, a.map(|v| v.round() as i32), b.map(|v| v.round() as i32))).collect() };
+            let m = Msg::Shots { nonce: 0, shots: chunk.iter().map(|(p, w, by, a, b)| (p.0, w.0, by.0, a.map(|v| v.round() as i32), b.map(|v| v.round() as i32))).collect() };
             for &to in &others {
                 tables.send(u32::from(to), game::SOCIAL, m.encode());
             }

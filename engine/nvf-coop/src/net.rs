@@ -116,8 +116,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// kind 9, a notice for a player's screen (`crate::repl::pack_notice`). 153 (P6, PvP
 /// armour): a hit carries the attacker's side of its armour step, for the target's game.
 /// 154 (online test fixes): the rules carry which locks open for anyone (`--unlock`); a
-/// player's state its health (the bar over its head).
-pub const VERSION: u8 = 154;
+/// player's state its health (the bar over its head). 155: an NPC's state its health too.
+pub const VERSION: u8 = 155;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -198,6 +198,10 @@ pub struct NpcState {
     /// drawn and killed inside on the host, hung in the air over the Strip at the
     /// interior's coordinates on a guest outside, playtest 119 item 151].
     pub space: u32,
+    /// Its health in percent of its full value in the host's world ([`HEALTH_UNKNOWN`]:
+    /// not told), for the bar over its head on the guests' screens (a guest's copy takes no
+    /// damage of its own).
+    pub health: u8,
 }
 
 impl NpcState {
@@ -223,8 +227,8 @@ pub mod npc_flag {
     pub const KNOCKED: u8 = 128;
 }
 
-/// NPC states in one packet (45 bytes each: under 1200 bytes in all).
-pub const NPCS_PER_PACKET: usize = 26;
+/// NPC states in one packet (46 bytes each: under 1200 bytes in all).
+pub const NPCS_PER_PACKET: usize = 25;
 /// How often the host sends its NPCs.
 pub const NPC_HZ: u32 = 10;
 /// How often the host sends the lines its NPCs are saying (and at once when they change).
@@ -2696,6 +2700,7 @@ fn encode(msg: &Msg) -> Vec<u8> {
                 b.extend_from_slice(&((n.level & 0x7FFF) | if n.hostile { 0x8000 } else { 0 }).to_le_bytes());
                 b.push(n.rolls.min(127) | if n.all_levels { 128 } else { 0 });
                 b.extend_from_slice(&n.space.to_le_bytes());
+                b.push(n.health);
             }
         }
         Msg::Hit { id, hit } => {
@@ -3033,8 +3038,8 @@ fn decode(b: &[u8]) -> Option<Msg> {
                 if !feet.iter().chain([&heading, &pitch]).all(|v| v.is_finite()) {
                     return None;
                 }
-                let (flags, weapon, attacks, furniture, base, level, look, space) = (r.u8()?, r.u32()?, r.u8()?, r.u32()?, r.u32()?, r.u16()?, r.u8()?, r.u32()?);
-                npcs.push(NpcState { reference, feet, heading, pitch, flags, weapon, attacks, furniture, base, level: level & 0x7FFF, all_levels: look & 128 != 0, rolls: look & 127, hostile: level & 0x8000 != 0, space });
+                let (flags, weapon, attacks, furniture, base, level, look, space, health) = (r.u8()?, r.u32()?, r.u8()?, r.u32()?, r.u32()?, r.u16()?, r.u8()?, r.u32()?, r.u8()?);
+                npcs.push(NpcState { reference, feet, heading, pitch, flags, weapon, attacks, furniture, base, level: level & 0x7FFF, all_levels: look & 128 != 0, rolls: look & 127, hostile: level & 0x8000 != 0, space, health });
             }
             Msg::Npcs { seq, npcs }
         }
@@ -3241,8 +3246,8 @@ mod tests {
             Msg::Npcs {
                 seq: 12,
                 npcs: vec![
-                    NpcState { reference: 0x0010_4C3A, feet: [1.0, -2.5, 300.0], heading: 1.5, pitch: -0.2, flags: npc_flag::DRAWN | npc_flag::AIMING, weapon: 0x0E3778, attacks: 255, furniture: 0, base: 0x0010_4C39, level: 12, all_levels: true, rolls: 3, hostile: true, space: 0x0010_4C00 },
-                    NpcState { reference: 7, feet: [0.0; 3], heading: 0.0, pitch: 0.0, flags: npc_flag::DEAD | npc_flag::SEATED, weapon: 0, attacks: 0, furniture: 0x0010_C055, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0 },
+                    NpcState { reference: 0x0010_4C3A, feet: [1.0, -2.5, 300.0], heading: 1.5, pitch: -0.2, flags: npc_flag::DRAWN | npc_flag::AIMING, weapon: 0x0E3778, attacks: 255, furniture: 0, base: 0x0010_4C39, level: 12, all_levels: true, rolls: 3, hostile: true, space: 0x0010_4C00, health: HEALTH_UNKNOWN },
+                    NpcState { reference: 7, feet: [0.0; 3], heading: 0.0, pitch: 0.0, flags: npc_flag::DEAD | npc_flag::SEATED, weapon: 0, attacks: 0, furniture: 0x0010_C055, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0, health: HEALTH_UNKNOWN },
                 ],
             },
             Msg::State { id: 1, seq: 7, state: state(-12.5) },
@@ -3506,7 +3511,7 @@ mod tests {
             host.send_reliable(Some(ida), vec![7, i]);
         }
         host.send_reliable(None, vec![8]);
-        let pose = ActorPose { reference: 0x1234, feet: [10.0, 20.0, 30.0], heading: 1.0, pitch: 0.0, flags: 1, attacks: 0 };
+        let pose = ActorPose { reference: 0x1234, feet: [10.0, 20.0, 30.0], heading: 1.0, pitch: 0.0, flags: 1, attacks: 0, health: 100 };
         host.send_actors(ida, &[pose]);
         a.send_reliable(None, vec![9, 9]);
         let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| {
@@ -3881,7 +3886,7 @@ mod tests {
         let step = Duration::from_millis(10);
         run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
         // More than one packet's worth.
-        let npcs: Vec<NpcState> = (0..NPCS_PER_PACKET as u32 + 5).map(|i| NpcState { reference: 0x100 + i, feet: [i as f32, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0 }).collect();
+        let npcs: Vec<NpcState> = (0..NPCS_PER_PACKET as u32 + 5).map(|i| NpcState { reference: 0x100 + i, feet: [i as f32, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0, health: HEALTH_UNKNOWN }).collect();
         host.set_npcs(npcs.clone());
         let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().filter(|e| matches!(e, Event::Npcs(_))).count() >= 2);
         let mut heard: Vec<NpcState> = Vec::new();
@@ -4028,7 +4033,7 @@ mod tests {
         run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
         let id = a.id().unwrap();
         // The old host's streams, well along: reliable items, and many actor rounds.
-        let pose = |r: u32| ActorPose { reference: r, feet: [1.0, 2.0, 3.0], heading: 0.0, pitch: 0.0, flags: 0, attacks: 0 };
+        let pose = |r: u32| ActorPose { reference: r, feet: [1.0, 2.0, 3.0], heading: 0.0, pitch: 0.0, flags: 0, attacks: 0, health: 100 };
         for i in 0..30u8 {
             host.send_reliable(Some(id), vec![1, i]);
         }

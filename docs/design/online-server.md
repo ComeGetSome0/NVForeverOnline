@@ -1223,6 +1223,26 @@ frames a second the budget is 16.7 ms: 3 busy areas fill it, 5 double it. The bo
 games each, share the CPU, so these are upper figures.] What a frame spends its time on
 per area is the next measurement (`tools/profile`), then where threads help (§10).
 
+**The owner's test of 2026-11-29: two fixes.** [design]
+
+- **NPCs' health bars stayed full**: a guest's copy of an NPC takes no damage (its hits
+  are the server's), and the bar read the copy. Now each NPC's health in percent goes with
+  its state (`NpcState::health`, `repl::ActorPose::health`, a byte; protocol 155, 25 NPC
+  states a packet), the server reading its own world's (`coop::share_npcs`), and a guest's
+  bars read what it heard first (`world_marks::NpcHealthHeard`).
+- **The others' shots showed only their attack clip**: a shot's copy now carries its
+  weapon and who fired it (`combat::ShotCopy`, `wire::Msg::Shots`, 36 bytes a shot; the
+  sender's own player named by its body there), and each game draws, besides the
+  projectile, the muzzle flash on the shooter's body (`ShotFired`, as for its own shots)
+  and the impact where the shot ended, by what its own collision has there (blood on an
+  actor, the material's dust or sparks on the world; `combat::fly`). A host's NPCs' shots
+  from the real fights go too (P8's drawn areas; before, only `far_combat`'s did).
+
+[observed 2026-11-29: a client watched another shoot Chet in his store, Chet firing back:
+"another game's shot by 0xFE00C001 struck 00104C79 (organic): its impact here" and Chet's
+shots "struck FE00C001", both shooters' muzzle flashes at their weapons' muzzles; Chet's
+bar over his head showed about 55% after the hits.]
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

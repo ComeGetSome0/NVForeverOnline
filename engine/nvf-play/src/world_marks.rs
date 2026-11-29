@@ -252,6 +252,12 @@ pub struct OverheadHealth {
     next: f32,
 }
 
+/// A co-op guest's NPCs' health as the host's world has it, in percent, by reference
+/// (nvforever `coop::replication`, from the host's actor stream): a guest's own copy of
+/// an NPC takes no damage, so its bar is read here first.
+#[derive(Resource, Default, Debug)]
+pub struct NpcHealthHeard(pub std::collections::HashMap<u32, u8>);
+
 /// [`OverheadHealth`]'s count and pace.
 pub const BARS_MAX: usize = 12;
 pub const BARS_EVERY: f32 = 0.25;
@@ -276,7 +282,7 @@ impl Plugin for WorldMarksPlugin {
             Update,
             (take_pings, ping_sound, overhead_health, draw, trace_tags).chain().in_set(PlaySet::Ui),
         );
-        app.init_resource::<OverheadHealth>();
+        app.init_resource::<OverheadHealth>().init_resource::<NpcHealthHeard>();
         add_setting(
             app,
             Setting {
@@ -635,16 +641,29 @@ fn overhead_health(
     tags: Res<NameTags>,
     mates: Res<SocialMates>,
     mut bars: ResMut<OverheadHealth>,
+    heard: Res<NpcHealthHeard>,
     mut script: Option<ResMut<crate::script::ScriptState>>,
     sim: Option<ResMut<SimState>>,
     drawn: Query<&crate::RefVisual, (With<crate::hitvol::ActorBoundsCandidate>, Without<crate::DrawOnly>)>,
+    mut told: Local<Vec<(u8, u8)>>,
 ) {
     let now = time.elapsed_secs();
     if now < bars.next {
         return;
     }
+    // The other players' health as their states tell it (their bars), when it changes.
+    let mine: Vec<(u8, u8)> = mates.mates.iter().map(|m| (m.id, m.health)).collect();
+    // Logged when a player comes or goes, or its health becomes told or untold.
+    let known = |v: &[(u8, u8)]| v.iter().map(|(id, h)| (*id, *h <= 100)).collect::<Vec<_>>();
+    if known(&told) != known(&mine) {
+        info!("world marks: the other players' health bars: {}", mine.iter().map(|(id, h)| format!("player {} {}", id + 1, if *h <= 100 { format!("{h}%") } else { "not told".into() })).collect::<Vec<_>>().join(", "));
+    }
+    *told = mine;
     bars.next = now + BARS_EVERY;
     let (Some(mut sim), Some(rt), true, true) = (sim, script.as_deref_mut().and_then(|s| s.rt.as_mut()), tags.on, mates.me.is_some()) else {
+        if !bars.actors.is_empty() {
+            info!("world marks: no health bars (name tags {}, in a co-op game {})", tags.on, mates.me.is_some());
+        }
         bars.actors.clear();
         return;
     };
@@ -668,16 +687,25 @@ fn overhead_health(
                 if d > far {
                     return None;
                 }
+                let top = [feet[0], feet[1], feet[2] + HEAD_HEIGHT];
+                // As the host's world has it, when it told (a co-op guest).
+                if let Some(&h) = heard.0.get(&r).filter(|h| **h <= 100) {
+                    return Some((r, top, h, d));
+                }
                 let max = g.max_health(id);
                 let health = fnv_game::functions::actor_health(g, id).ok()?;
-                (max > 0.0).then(|| (r, [feet[0], feet[1], feet[2] + HEAD_HEIGHT], ((health / max).clamp(0.0, 1.0) * 100.0).round() as u8, d))
+                (max > 0.0).then(|| (r, top, ((health / max).clamp(0.0, 1.0) * 100.0).round() as u8, d))
             })
             .collect();
         v.sort_by(|a, b| a.3.total_cmp(&b.3));
         v.truncate(BARS_MAX);
         v
     });
-    bars.actors = found.into_iter().map(|(r, top, h, _)| (r, top, h)).collect();
+    let now_bars: Vec<(u32, [f32; 3], u8)> = found.into_iter().map(|(r, top, h, _)| (r, top, h)).collect();
+    if now_bars.len() != bars.actors.len() {
+        info!("world marks: health bars over {} NPC(s): {}", now_bars.len(), now_bars.iter().map(|(r, _, h)| format!("{r:08X} {h}%")).collect::<Vec<_>>().join(", "));
+    }
+    bars.actors = now_bars;
 }
 
 /// A mark's box about its point (logical pixels): the arrow (pings) with its tip on the

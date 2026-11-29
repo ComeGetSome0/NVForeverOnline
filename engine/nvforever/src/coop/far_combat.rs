@@ -149,6 +149,11 @@ pub(super) fn far_fights(
         }
         return;
     };
+    // A host's NPCs' shots go to the guests to draw, the real fights' too (P8: the drawn
+    // areas round the players; `nvf_play::combat::Combat::sent_shots`).
+    if !combat.share_npc_shots {
+        combat.share_npc_shots = true;
+    }
     let now = time.elapsed_secs();
     if now - coop.far.last_step < STEP {
         return;
@@ -169,7 +174,7 @@ pub(super) fn far_fights(
     let undrawn = if guests.is_empty() { Vec::new() } else { residents.simulated_undrawn(&world, &streamer) };
     let far = &mut coop.far;
     let mut still = HashSet::new();
-    let mut shots: Vec<(FormId, [f32; 3], [f32; 3])> = Vec::new();
+    let mut shots: Vec<nvf_play::combat::ShotCopy> = Vec::new();
     for (r, _, space, feet, _, _) in undrawn {
         let me = FormId(r);
         if game.is_dead(me) {
@@ -266,7 +271,7 @@ pub(super) fn far_fights(
                 // Past the player, to one side, as far again.
                 to = [to[0] + dx - dy / flat * side, to[1] + dy + dx / flat * side, to[2] + (crate::npc_combat::next_unit(&mut far.rng) - 0.5) * MISS_BY];
             }
-            shots.push((proj, from, to));
+            shots.push((proj, f.weapon.unwrap_or(FormId(0)), FormId(r), from, to));
         }
         if !lands {
             far.misses += 1;

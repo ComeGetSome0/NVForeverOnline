@@ -112,6 +112,9 @@ pub(super) struct Repl {
     pub account_in: Vec<(u8, repl::Account)>,
     /// A client's: the server's words for this player's screen (`coop::zones`).
     pub notice_in: Vec<String>,
+    /// A client's: its NPCs' health as the host's world has it (the actor stream), for
+    /// the bars over their heads (`nvf_play::world_marks::NpcHealthHeard`).
+    pub npc_health: HashMap<u32, u8>,
     /// A client's: loose items this player picked up this frame (`nvf_play::activate::PickedUp`).
     pub picked: Vec<u32>,
     /// A guest's: where the host's script moved the host's player (interior cell or 0,
@@ -817,7 +820,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         let mut poses = Vec::new();
         let eye = [feet[0], feet[1], feet[2] + 120.0];
         for n in &r.host_npcs {
-            let pose = ActorPose { reference: n.reference, feet: n.feet, heading: n.heading, pitch: n.pitch, flags: n.flags, attacks: n.attacks }.quantised();
+            let pose = ActorPose { reference: n.reference, feet: n.feet, heading: n.heading, pitch: n.pitch, flags: n.flags, attacks: n.attacks, health: n.health }.quantised();
             let d = (n.feet[0] - feet[0]).hypot(n.feet[1] - feet[1]);
             let hz = repl::pose_hz(d, repl::in_view(eye, yaw, n.feet));
             let go = match sent.get(&n.reference) {
@@ -1007,6 +1010,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                 r.lag.push(snapshot_lag(&mut r.lag_floor, here_ms, ms));
                 r.poses_heard += poses.len() as u64;
                 for p in poses {
+                    r.npc_health.insert(p.reference, p.health);
                     let s = r.slow.get(&p.reference).cloned().unwrap_or_default();
                     let flags = p.flags | if s.dead { npc_flag::DEAD } else { 0 };
                     let n = NpcState {
@@ -1024,6 +1028,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         rolls: s.rolls,
                         hostile: s.hostile,
                         space: s.space,
+                        health: p.health,
                     };
                     if super::traced(p.reference) {
                         info!("co-op trace: {:08X} pose heard at {now:.3}: ({:.0}, {:.0}, {:.0})", p.reference, n.feet[0], n.feet[1], n.feet[2]);

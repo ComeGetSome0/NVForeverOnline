@@ -1028,9 +1028,12 @@ pub struct ActorPose {
     pub flags: u8,
     /// Attacks begun (wrapping).
     pub attacks: u8,
+    /// Its health in percent (`net::HEALTH_UNKNOWN`: not told), for the bar over its head
+    /// on a guest's screen (a guest's copy takes no damage of its own).
+    pub health: u8,
 }
 
-pub const ACTOR_BYTES: usize = 18;
+pub const ACTOR_BYTES: usize = 19;
 /// Actor poses per packet (fits the 1200-byte budget with the header).
 pub const ACTORS_PER_PACKET: usize = 60;
 const QUARTER: f32 = 4.0;
@@ -1058,6 +1061,7 @@ impl ActorPose {
         b.push(((self.pitch / std::f32::consts::FRAC_PI_2).clamp(-1.0, 1.0) * 127.0).round() as i8 as u8);
         b.push(self.flags);
         b.push(self.attacks);
+        b.push(self.health);
     }
 
     pub fn read(r: &mut Reader) -> Option<ActorPose> {
@@ -1065,7 +1069,7 @@ impl ActorPose {
         let feet = [get_i24(r)?, get_i24(r)?, get_i24(r)?];
         let heading = f32::from(r.u16()?) / 65536.0 * std::f32::consts::TAU;
         let pitch = f32::from(r.u8()? as i8) / 127.0 * std::f32::consts::FRAC_PI_2;
-        Some(ActorPose { reference, feet, heading, pitch, flags: r.u8()?, attacks: r.u8()? })
+        Some(ActorPose { reference, feet, heading, pitch, flags: r.u8()?, attacks: r.u8()?, health: r.u8()? })
     }
 
     /// The same pose as the guest will draw it (quantised), to compare with the last sent.
@@ -1339,7 +1343,7 @@ mod tests {
 
     #[test]
     fn a_pose_is_18_bytes_and_close_enough() {
-        let p = ActorPose { reference: 0x0010_2030, feet: [-123_456.3, 98_765.6, -1_234.9], heading: 5.0, pitch: -0.4, flags: 0x15, attacks: 200 };
+        let p = ActorPose { reference: 0x0010_2030, feet: [-123_456.3, 98_765.6, -1_234.9], heading: 5.0, pitch: -0.4, flags: 0x15, attacks: 200, health: 42 };
         let mut b = Vec::new();
         p.write(&mut b);
         assert_eq!(b.len(), ACTOR_BYTES);

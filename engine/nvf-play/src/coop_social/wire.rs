@@ -78,7 +78,11 @@ impl CaravanMove {
 pub const STOCK_PAGE: usize = 120;
 /// The most caravan cards one deck message carries.
 pub const DECK_MAX: usize = 250;
-/// [`Msg::Shots`]: the shots one message carries at most (28 bytes each, under the
+/// A shot as [`Msg::Shots`] carries it: the projectile, the weapon, who fired it (0x14:
+/// the sender's own player), from, to (whole game units).
+pub type WireShot = (u32, u32, u32, [i32; 3], [i32; 3]);
+
+/// [`Msg::Shots`]: the shots one message carries at most (36 bytes each, under the
 /// wire's table limit).
 pub const SHOTS_MAX: usize = 24;
 
@@ -107,7 +111,7 @@ pub enum Msg {
     /// To every player: the sender's game fired these shots (the projectile, from the
     /// muzzle to where each ended, whole game units), for every game to draw (the owner's
     /// online test of 2026-11-28).
-    Shots { nonce: u16, shots: Vec<(u32, [i32; 3], [i32; 3])> },
+    Shots { nonce: u16, shots: Vec<WireShot> },
     /// Trade: send me what you carry.
     TradeBrowse { nonce: u16 },
     /// Trade: what the sender carries (item, count), page `page` of `pages`.
@@ -176,8 +180,8 @@ impl Msg {
             Msg::Blast { nonce, explosion, point } => w.u8(15).u16(*nonce).u32(*explosion).u32(point[0] as u32).u32(point[1] as u32).u32(point[2] as u32),
             Msg::Shots { nonce, shots } => {
                 w.u8(16).u16(*nonce).u8(shots.len().min(SHOTS_MAX) as u8);
-                for (proj, from, to) in shots.iter().take(SHOTS_MAX) {
-                    w.u32(*proj);
+                for (proj, weapon, shooter, from, to) in shots.iter().take(SHOTS_MAX) {
+                    w.u32(*proj).u32(*weapon).u32(*shooter);
                     for v in from.iter().chain(to) {
                         w.u32(*v as u32);
                     }
@@ -229,12 +233,12 @@ impl Msg {
                 let n = (r.u8()? as usize).min(SHOTS_MAX);
                 let mut shots = Vec::with_capacity(n);
                 for _ in 0..n {
-                    let proj = r.u32()?;
+                    let (proj, weapon, shooter) = (r.u32()?, r.u32()?, r.u32()?);
                     let mut v = [0i32; 6];
                     for x in &mut v {
                         *x = r.u32()? as i32;
                     }
-                    shots.push((proj, [v[0], v[1], v[2]], [v[3], v[4], v[5]]));
+                    shots.push((proj, weapon, shooter, [v[0], v[1], v[2]], [v[3], v[4], v[5]]));
                 }
                 Msg::Shots { nonce, shots }
             }
@@ -286,7 +290,7 @@ mod tests {
             Msg::DuelOver { nonce: 1, winner: 255 },
             Msg::Thrown { nonce: 1, velocity: [-226, 226, 180] },
             Msg::Blast { nonce: 0, explosion: 0x0010_E2A0, point: [-69_000, 2_446, -8_700] },
-            Msg::Shots { nonce: 0, shots: vec![(0x0001_A0AF, [-69_000, 2_446, -8_700], [-68_000, 2_500, -8_690]), (0x0002_0001, [1, 2, 3], [4, 5, 6])] },
+            Msg::Shots { nonce: 0, shots: vec![(0x0001_A0AF, 0x0000_434F, 0x14, [-69_000, 2_446, -8_700], [-68_000, 2_500, -8_690]), (0x0002_0001, 0x0000_0002, 0x000F_19D8, [1, 2, 3], [4, 5, 6])] },
             Msg::TradeBrowse { nonce: 2 },
             Msg::TradeStock { nonce: 2, page: 0, pages: 2, items: vec![(0x0001_5169, 3), (0xF, 1)] },
             Msg::TradeRequest { nonce: 2, item: 0x0001_5169, count: 2 },

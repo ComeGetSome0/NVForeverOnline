@@ -507,6 +507,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, snapshot::take_snapshots)
             // An online server's safe zones (`zones`): who entered or left one.
             .add_systems(Update, zones::safe_zones.after(replication::replicate))
+            // The host's NPCs' health, for the bars over their heads here (`world_marks`).
+            .add_systems(Update, npc_health_heard.after(replication::replicate))
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate), replication::grass_fire_out.before(replication::replicate), replication::grass_fire_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
@@ -2828,6 +2830,18 @@ fn stand_ins(
     }
 }
 
+/// A guest: the host's NPCs' health it heard, for `nvf_play::world_marks`'s bars.
+fn npc_health_heard(coop: Res<Coop>, heard: Option<ResMut<nvf_play::world_marks::NpcHealthHeard>>) {
+    let Some(mut heard) = heard else { return };
+    if coop.link.as_ref().is_some_and(|l| !l.is_host()) {
+        if heard.0 != coop.repl.npc_health {
+            heard.0.clone_from(&coop.repl.npc_health);
+        }
+    } else if !heard.0.is_empty() {
+        heard.0.clear();
+    }
+}
+
 /// A host's NPCs as it draws them, for the guests (module notes).
 #[allow(clippy::type_complexity)]
 fn share_npcs(
@@ -2961,6 +2975,8 @@ fn share_npcs(
                 })
                 .or_else(|| sim.as_deref().map(|s| space_of_ref(&s.world, FormId(r))))
                 .unwrap_or(0),
+            // Filled in below, as the host's world has it.
+            health: nvf_coop::net::HEALTH_UNKNOWN,
         });
         // What it is drawn wearing and holding: each game rolls carried items from its
         // own random numbers (item 71), so the guests dress their copies in this.
@@ -3018,6 +3034,7 @@ fn share_npcs(
                 space: match space {
                     fnv_nav::Space::Interior(c) | fnv_nav::Space::World(c) => c,
                 },
+                health: nvf_coop::net::HEALTH_UNKNOWN,
             });
         }
     }
@@ -3063,6 +3080,7 @@ fn share_npcs(
                 space: match space {
                     fnv_nav::Space::Interior(c) | fnv_nav::Space::World(c) => c,
                 },
+                health: nvf_coop::net::HEALTH_UNKNOWN,
             });
         }
     }
@@ -3077,6 +3095,20 @@ fn share_npcs(
     if npcs.len().abs_diff(*told) >= 5 || (*told == 0) != npcs.is_empty() {
         *told = npcs.len();
         info!("co-op: sending the guests {} NPCs", npcs.len());
+    }
+    // Each one's health as this world has it, for the bars over their heads on the guests'
+    // screens: a guest's copy takes no damage (the owner's test of 2026-11-29: the bars
+    // stayed full).
+    if let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
+        nvf_play::script::with_world(rt, sim, |rt| {
+            for n in npcs.iter_mut() {
+                let id = FormId(n.reference);
+                let max = rt.game.max_health(id);
+                if let (true, Ok(h)) = (max > 0.0, fnv_game::functions::actor_health(&mut rt.game, id)) {
+                    n.health = ((h / max).clamp(0.0, 1.0) * 100.0).round() as u8;
+                }
+            }
+        });
     }
     // The replication build sends them on its compact stream (`replication`).
     coop.repl.host_npcs = npcs;
@@ -4753,7 +4785,7 @@ mod tests {
     /// units on a guest (laptop ship run of s187-nipton).
     #[test]
     fn npc_states_heard_in_one_frame_are_blended_not_snapped() {
-        let state = |x: f32| net::NpcState { reference: 0x0013_49B6, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 7 };
+        let state = |x: f32| net::NpcState { reference: 0x0013_49B6, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 7, health: nvf_coop::net::HEALTH_UNKNOWN };
         let mut t = NpcTrack::default();
         t.heard(0.0, state(0.0));
         // The next round's state is late: it comes with the one after, in one frame.
@@ -4783,7 +4815,7 @@ mod tests {
     /// is never held still and put 131-166 units on (laptop deadhorse-look 74bac664).
     #[test]
     fn a_far_npc_sent_at_three_hz_runs_smoothly() {
-        let state = |x: f32| net::NpcState { reference: 0x0100_B824, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: npc_flag::MOVING, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 7 };
+        let state = |x: f32| net::NpcState { reference: 0x0100_B824, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: npc_flag::MOVING, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 7, health: nvf_coop::net::HEALTH_UNKNOWN };
         let run = 430.0;
         let top = run * NPC_RUN_ROOM;
         let mut t = NpcTrack::default();
@@ -4818,7 +4850,7 @@ mod tests {
     /// not held still (laptop deadhorse-look d7992be2: 22-65 unit steps every 0.35 s).
     #[test]
     fn an_npc_whose_poses_slow_down_runs_on_smoothly() {
-        let state = |x: f32| net::NpcState { reference: 0x0100_B824, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: npc_flag::MOVING, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 7 };
+        let state = |x: f32| net::NpcState { reference: 0x0100_B824, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: npc_flag::MOVING, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 7, health: nvf_coop::net::HEALTH_UNKNOWN };
         let run = 430.0;
         let mut t = NpcTrack::default();
         let (mut now, mut next_sent) = (0.0f32, 0.0f32);
@@ -4861,7 +4893,7 @@ mod tests {
 
     #[test]
     fn an_npc_moved_by_a_script_jumps_and_a_walking_one_is_blended() {
-        let state = |x: f32, space: u32| net::NpcState { reference: 0x0012_FCD2, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space };
+        let state = |x: f32, space: u32| net::NpcState { reference: 0x0012_FCD2, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space, health: nvf_coop::net::HEALTH_UNKNOWN };
         let track = |a: (f32, f32, u32), b: (f32, f32, u32)| NpcTrack { samples: [(a.0, state(a.1, a.2)), (b.0, state(b.1, b.2))].into(), ..NpcTrack::default() };
         // A walk: 30 units in a round, half way at half the time.
         let walk = track((0.0, 0.0, 7), (0.1, 30.0, 7));
@@ -5018,7 +5050,7 @@ mod tests {
         for r in [ALIVE, KILLED, GONE, UNPLACED] {
             g.extra.entry(FormId(r)).or_default().dead = true;
         }
-        let sample = |r: u32, flags: u8| net::NpcState { reference: r, feet: [10.0, 20.0, 30.0], heading: 0.0, pitch: 0.0, flags, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: true, space: 0 };
+        let sample = |r: u32, flags: u8| net::NpcState { reference: r, feet: [10.0, 20.0, 30.0], heading: 0.0, pitch: 0.0, flags, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: true, space: 0, health: nvf_coop::net::HEALTH_UNKNOWN };
         let mut npcs = HashMap::new();
         for (r, flags) in [(ALIVE, 0), (KILLED, npc_flag::DEAD), (GONE, 0)] {
             let mut t = NpcTrack::default();
