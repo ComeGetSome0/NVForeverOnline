@@ -750,6 +750,10 @@ struct Args {
     /// before P8's headless server, for a check that needs them.
     #[arg(long, requires = "server")]
     server_window: bool,
+    /// With --play: no window and no GPU, as an online server runs (a bot for the load
+    /// test, P8: driven by the test aids; nothing is drawn, nothing can be seen).
+    #[arg(long, requires = "play")]
+    headless: bool,
     /// Online server: which locks open for anyone, without a key or a lockpick: `doors`
     /// (the default), `all` (containers too) or `none`.
     #[arg(long, requires = "server", value_parser = ["doors", "all", "none"], default_value = "doors")]
@@ -2107,9 +2111,9 @@ fn main() -> AppExit {
     // `--server-window`): no frame is drawn, no texture is uploaded; the world, its physics,
     // its actors and their combat run as before, on a loop of its own at 60 frames a
     // second (docs/design/online-server.md §25).
-    let headless = args.server && !args.server_window;
+    let headless = (args.server && !args.server_window) || args.headless;
     if headless {
-        eprintln!("server: headless (no window, no GPU); --server-window keeps a hidden window");
+        eprintln!("{}: headless (no window, no GPU){}", if args.server { "server" } else { "game" }, if args.server { "; --server-window keeps a hidden window" } else { "" });
         stray_commands::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         nvf_play::loading::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -2203,7 +2207,11 @@ fn main() -> AppExit {
             .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
             .set(window_plugin);
     let plugins = if headless {
-        plugins.disable::<bevy::winit::WinitPlugin>().add(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::from_secs_f64(1.0 / 60.0)))
+        // `NVF_SERVER_HZ`: frames a second (60 by default; 0: as fast as it goes, for measuring
+        // what a frame costs, P8's load test).
+        let hz = std::env::var("NVF_SERVER_HZ").ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(60.0);
+        let wait = if hz > 0.0 { std::time::Duration::from_secs_f64(1.0 / hz) } else { std::time::Duration::ZERO };
+        plugins.disable::<bevy::winit::WinitPlugin>().add(bevy::app::ScheduleRunnerPlugin::run_loop(wait))
     } else {
         plugins
     };

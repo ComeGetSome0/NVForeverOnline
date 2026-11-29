@@ -1210,6 +1210,19 @@ as with the window (their attack clips, hits of 15.9 and 26.1).] Not yet: model 
 texture files are still read (the textures uploaded nowhere): a simulation-only load
 reading collision and skeletons alone would save more.
 
+**P8, the first load test (2026-11-29).** A game can run headless as a client too
+(`--headless` with `--play`): a bot, driven by the test aids. `tools/stress/bots.py`
+starts a headless server and up to 5 headless bots (`net::MAX_GUESTS`; P4 raises it), each
+sent to its own spot (a fight outdoors far from the server's ghost, a fight in an interior,
+Freeside, near Primm, the Goodsprings saloon) and walking about, and sums up the server's
+own frame and memory lines; `NVF_SERVER_HZ=0` runs the server unpaced, so its frame time is
+what a frame costs. [observed 2026-11-29, one machine of 12 threads, the bots on it too:
+no bot 6.9 ms (2.3 GB); 1 (a fight outdoors) 13.3 ms (3.1 GB); 3 (and a fight in an
+interior, Freeside) 18.4 ms, worst 20.8 (3.2 GB); 5 40.0 ms, worst 51.6 (3.7 GB). At 60
+frames a second the budget is 16.7 ms: 3 busy areas fill it, 5 double it. The bots, full
+games each, share the CPU, so these are upper figures.] What a frame spends its time on
+per area is the next measurement (`tools/profile`), then where threads help (§10).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
