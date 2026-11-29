@@ -2400,6 +2400,7 @@ fn stand_ins(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     (mut stats, main_menu, _data_state): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<Res<nvf_play::pipboy::data::DataState>>),
     social: Option<Res<nvf_play::coop_social::Social>>,
+    mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
 ) {
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let coop = &mut *coop;
@@ -2493,9 +2494,25 @@ fn stand_ins(
             // Outdoors: the grid cell under its feet (far away in the host's worldspace too).
             Place::Exterior(w) => sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&fnv_world::cell_of(feet[0], feet[1]))).copied().or(if place == here { cell } else { None }),
         };
-        // An online server takes no move faster than a player runs (`authority`): its actor
-        // stays where it last was right.
-        let taken = !server() || coop.authority.check_move(id, place, feet, now);
+        // An online server takes no move faster than a player runs, nor one through a wall
+        // of its own collision in the player's area (`authority`, P8): its actor stays
+        // where it last was right.
+        let walled = server()
+            && phys.as_deref_mut().is_some_and(|phys| {
+                let space = if place == here {
+                    Some(0)
+                } else {
+                    match place {
+                        Place::Interior(c) => phys.extra_interiors.get(&c).copied(),
+                        Place::Exterior(w) => phys.extra_worlds.get(&w).map(|e| e.0),
+                    }
+                };
+                match (space, coop.authority.last(id)) {
+                    (Some(space), Some((was, from))) if was == place => authority::through_wall(phys, space, from, feet),
+                    _ => false,
+                }
+            });
+        let taken = !server() || coop.authority.check_move(id, place, feet, now, walled);
         if let Ok(s) = sim.world.get(r).map_err(|_| ()).and_then(|s| if taken { Ok(s) } else { Err(()) }) {
             s.pos = feet;
             s.rot = [0.0, 0.0, yaw];

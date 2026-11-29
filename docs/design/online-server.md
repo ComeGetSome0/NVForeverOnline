@@ -1319,8 +1319,23 @@ the server's NPCs near it alone (`replication::npc_near`: its interior, or its w
 within `REACH`). The load test's light bots: `nvf-coop`'s `netbot` binary, many players on
 the wire with no game each (a headless game as a bot takes 2 GB), each walking a circle
 at its spot on a grid round Goodsprings. Protocol 157. Left for later: effects and NPC
-lines still go to every player; `far_combat` and `Residents::simulated_undrawn` loop over
-every player's area.
+lines still go to every player; `far_combat` loops over every player for each NPC it
+fights away.
+
+**P8, moves checked against walls; the areas looked up at once (2026-11-30).** A
+player's move the speed check takes is still refused when it goes through a wall of the
+server's own collision in that player's area (`authority::through_wall`: a ray at chest
+height from where the player last was right, in its area's physics space, against the
+solid layers alone, static, trees, invisible walls and collision boxes; doors, clutter
+and props left out, as the server's copies of those may stand otherwise; where the
+server has no collision loaded nothing is in the way). Refused for `PULL_AFTER` on end,
+the player is pulled back as for a rush (§24). This is the server's half of §18.2's
+prediction: a client still moves at once and sends where it is; the server checks it
+with its own physics and puts it back when it went where it cannot; inputs replayed
+from the server's answer are left until a client sends its inputs (§18.2). The
+residents simulated round the players are found with one index of every player's area
+(`residents::AreaIndex`) rather than a walk over every area for each resident.
+Threads (§10) wait for the measurement with many bots: where the time goes then.
 
 ## 18. Containers and prediction
 

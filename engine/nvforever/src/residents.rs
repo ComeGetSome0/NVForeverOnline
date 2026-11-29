@@ -1543,6 +1543,9 @@ impl Residents {
         if streamer.coop_areas.is_empty() {
             return Vec::new();
         }
+        // Every player's area at once (P4: with many players, a lookup each, not a walk
+        // over every area for every resident).
+        let areas = AreaIndex::of(&streamer.coop_areas);
         self.core
             .list
             .iter()
@@ -1550,7 +1553,7 @@ impl Residents {
             .filter_map(|r| {
                 let a = self.core.ai.agents.get(&r.actor)?;
                 let w = &a.walker;
-                (!drawn(world, streamer, w.space, w.feet) && streamer.coop_areas.iter().any(|c| c.holds(w.space, w.feet))).then(|| {
+                (areas.holds(w.space, w.feet) && !drawn(world, streamer, w.space, w.feet)).then(|| {
                     // Not under the land (`actor_feet::on_the_land`).
                     let land = match w.space {
                         Space::World(ws) => crate::actor_feet::land_height_in(world, ws, w.feet[0], w.feet[1]),
@@ -1563,6 +1566,43 @@ impl Residents {
                 })
             })
             .collect()
+    }
+}
+
+/// Every area of a list of loaded areas (and the areas they hold, `LoadedArea::also`) as
+/// one set of interiors and exterior cells, for a lookup each ([`Residents::simulated_undrawn`]).
+#[derive(Default)]
+struct AreaIndex {
+    interiors: HashSet<u32>,
+    cells: HashSet<(u32, (i32, i32))>,
+}
+
+impl AreaIndex {
+    fn of(areas: &[fnv_ai::LoadedArea]) -> AreaIndex {
+        let mut idx = AreaIndex::default();
+        fn add(idx: &mut AreaIndex, a: &fnv_ai::LoadedArea) {
+            match a.space {
+                Space::Interior(c) => {
+                    idx.interiors.insert(c);
+                }
+                Space::World(w) => idx.cells.extend(a.cells.iter().map(|&c| (w, c))),
+            }
+            for b in &a.also {
+                add(idx, b);
+            }
+        }
+        for a in areas {
+            add(&mut idx, a);
+        }
+        idx
+    }
+
+    /// As `LoadedArea::holds` over every area.
+    fn holds(&self, space: Space, feet: [f32; 3]) -> bool {
+        match space {
+            Space::Interior(c) => self.interiors.contains(&c),
+            Space::World(w) => self.cells.contains(&(w, fnv_world::cell_of(feet[0], feet[1]))),
+        }
     }
 }
 

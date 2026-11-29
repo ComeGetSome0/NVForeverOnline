@@ -11,9 +11,12 @@
 //!   (its damage and critical damage with a margin for skills, perks, ammunition and
 //!   sneak criticals).
 //! - **Moves** ([`Authority::check_move`]): in the same space, a player's speed over a
-//!   sample is not above [`MAX_SPEED`]; a single jump of more than [`TELEPORT`] units is a
-//!   door's or a fast travel's and is taken, and so is every move for [`SETTLE`] seconds
-//!   after it (the player's body settling where it landed). A move refused leaves the player's actor on
+//!   sample is not above [`MAX_SPEED`], and the move does not go through a wall of the
+//!   server's own collision (P8: [`through_wall`], a ray at chest height from where the
+//!   player last was right, in its area's physics space; doors, clutter and props left
+//!   out, as the server's copies of those may stand otherwise); a single jump of more than
+//!   [`TELEPORT`] units is a door's or a fast travel's and is taken, and so is every move
+//!   for [`SETTLE`] seconds after it (the player's body settling where it landed). A move refused leaves the player's actor on
 //!   the server where it last was right (its hits and reach are judged from there), and
 //!   refused for [`PULL_AFTER`] seconds on end, the player is put back there on its own
 //!   screen too ([`Authority::pull_backs`], P8), with a notice.
@@ -43,6 +46,15 @@ pub const SETTLE: f32 = 1.5;
 /// (P8: its game is told, `Life::SpawnAt`), at most once in [`PULL_EVERY`] [design].
 pub const PULL_AFTER: f32 = 0.75;
 pub const PULL_EVERY: f32 = 2.0;
+/// How high above the feet a move is checked against walls ([`through_wall`]): a
+/// player's chest, clear of steps and kerbs [design].
+const CHEST: f32 = 64.0;
+/// A wall closer than the move's length by less than this is the one the player stands
+/// against, not one it went through [design].
+const WALL_SLACK: f32 = 16.0;
+/// The collision layers that stop a player walking [design: the solid ones; doors
+/// (animated statics), clutter, props and the rest may stand otherwise on the server].
+const WALL_LAYERS: [u8; 4] = [fnv_phys::layers::STATIC, fnv_phys::layers::TREES, fnv_phys::layers::INVISIBLE_WALL, fnv_phys::layers::COLLISION_BOX];
 /// How much a hit may be above the weapon's damage and critical damage, for skills,
 /// perks, ammunition and sneak criticals [design: generous; it stops a forged hit, not a
 /// rounding].
@@ -129,16 +141,20 @@ impl Authority {
 
     /// Whether player `id`'s move to `feet` in `place` at `now` may be taken (module
     /// notes); a refused one leaves its actor where it last was right.
-    pub(super) fn check_move(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32) -> bool {
+    /// `walled`: whether the move goes through a wall from where the player last was
+    /// right ([`through_wall`], [`Authority::last`]).
+    pub(super) fn check_move(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32, walled: bool) -> bool {
         let last = self.moves.get(&id).copied();
-        // (taken, a jump)
-        let (ok, jump) = match last {
-            None => (true, true),
-            Some(m) if m.place != place => (true, true),
+        // (taken, a jump, why not)
+        let (ok, jump, why) = match last {
+            None => (true, true, ""),
+            Some(m) if m.place != place => (true, true, ""),
             Some(m) => {
                 let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
                 let dt = (now - m.at).max(1e-3);
-                (d >= TELEPORT || now < m.settle_until || d <= MAX_SPEED * dt + 50.0, d >= TELEPORT)
+                let free = d >= TELEPORT || now < m.settle_until;
+                let fast = d > MAX_SPEED * dt + 50.0;
+                (free || (!fast && !walled), d >= TELEPORT, if fast { "fast" } else { "wall" })
             }
         };
         if ok {
@@ -153,13 +169,19 @@ impl Authority {
                 h.0 = now;
             }
             let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
-            self.refuse(id, "move", &format!("{d:.0} units in {:.2} s, faster than {MAX_SPEED}", now - m.at), now);
+            let what = if why == "wall" { format!("{d:.0} units through a wall") } else { format!("{d:.0} units in {:.2} s, faster than {MAX_SPEED}", now - m.at) };
+            self.refuse(id, "move", &what, now);
         }
         ok
     }
 }
 
 impl Authority {
+    /// Where player `id` last was right (its place and feet), if anywhere yet.
+    pub(super) fn last(&self, id: u8) -> Option<(Place, [f32; 3])> {
+        self.moves.get(&id).map(|m| (m.place, m.feet))
+    }
+
     /// The players to pull back (module notes, P8): moves refused for [`PULL_AFTER`] seconds
     /// on end, at most once every [`PULL_EVERY`]: where each last was right (its place and
     /// feet), where the server holds its actor.
@@ -175,6 +197,25 @@ impl Authority {
         }
         out
     }
+}
+
+/// Whether a move from `from` to `to` goes through a wall of the server's collision in
+/// physics space `space` (module notes): a ray at [`CHEST`] height between them, against
+/// [`WALL_LAYERS`] alone, meets one short of the end by more than [`WALL_SLACK`]. Where
+/// the server has no collision loaded, nothing is in the way.
+pub(super) fn through_wall(phys: &mut nvf_play::phys::PhysState, space: u8, from: [f32; 3], to: [f32; 3]) -> bool {
+    let a = [from[0], from[1], from[2] + CHEST];
+    let b = [to[0], to[1], to[2] + CHEST];
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if len < WALL_SLACK {
+        return false;
+    }
+    let dir = [d[0] / len, d[1] / len, d[2] / len];
+    let others: Vec<u8> = (0..=u8::MAX).filter(|l| !WALL_LAYERS.contains(l)).collect();
+    let filter = fnv_phys::Filter { no_terrain: true, no_dynamic: true, no_actors: true, exclude_layers: fnv_phys::layers::LayerSet::from_layers(&others), space, ..Default::default() };
+    phys.world.update_queries();
+    phys.world.queries().ray(a, dir, len, &filter).is_some_and(|h| h.distance < len - WALL_SLACK)
 }
 
 /// [`Authority::check_hit`]'s rules; `times` the player's recent hits.
@@ -244,33 +285,38 @@ mod tests {
     fn a_run_is_taken_a_rush_refused_a_door_taken() {
         let mut a = Authority::default();
         let p = Place::Exterior(1);
-        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0));
-        assert!(a.check_move(0, p, [300.0, 0.0, 0.0], 1.0), "a run");
-        assert!(!a.check_move(0, p, [2300.0, 0.0, 0.0], 2.0), "2000 units in a second");
+        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false));
+        assert!(a.check_move(0, p, [300.0, 0.0, 0.0], 1.0, false), "a run");
+        assert!(!a.check_move(0, p, [2300.0, 0.0, 0.0], 2.0, false), "2000 units in a second");
         // Refused: judged from the last right place.
-        assert!(a.check_move(0, p, [700.0, 0.0, 0.0], 3.0));
-        assert!(a.check_move(0, p, [90_000.0, 0.0, 0.0], 3.1), "a fast travel's jump");
-        assert!(a.check_move(0, Place::Interior(7), [5.0, 5.0, 0.0], 3.2), "another place");
+        assert!(a.check_move(0, p, [700.0, 0.0, 0.0], 3.0, false));
+        assert!(a.check_move(0, p, [90_000.0, 0.0, 0.0], 3.1, false), "a fast travel's jump");
+        assert!(a.check_move(0, Place::Interior(7), [5.0, 5.0, 0.0], 3.2, false), "another place");
         // Settling after the jump: taken for SETTLE seconds, then judged again.
-        assert!(a.check_move(0, Place::Interior(7), [400.0, 5.0, 0.0], 3.25), "pushed out where it landed");
-        assert!(!a.check_move(0, Place::Interior(7), [3400.0, 5.0, 0.0], 5.0), "a rush once settled");
+        assert!(a.check_move(0, Place::Interior(7), [400.0, 5.0, 0.0], 3.25, false), "pushed out where it landed");
+        assert!(!a.check_move(0, Place::Interior(7), [3400.0, 5.0, 0.0], 5.0, false), "a rush once settled");
+        // Through a wall (P8): refused at a walking pace too, but not while settling.
+        assert!(!a.check_move(0, Place::Interior(7), [500.0, 5.0, 0.0], 5.2, true), "through a wall");
+        assert_eq!(a.last(0), Some((Place::Interior(7), [400.0, 5.0, 0.0])), "held where it last was right");
+        assert!(a.check_move(0, Place::Interior(8), [0.0, 0.0, 0.0], 5.3, true), "another place is a door's trip");
+        assert!(a.check_move(0, Place::Interior(8), [100.0, 0.0, 0.0], 5.4, true), "settling after it");
     }
 
     #[test]
     fn a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while() {
         let mut a = Authority::default();
         let p = Place::Exterior(1);
-        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0));
-        assert!(a.check_move(0, p, [100.0, 0.0, 0.0], 2.0));
+        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false));
+        assert!(a.check_move(0, p, [100.0, 0.0, 0.0], 2.0, false));
         // Rushing on from 2.0: refused, and pulled back once it has been refused long enough.
-        assert!(!a.check_move(0, p, [3000.0, 0.0, 0.0], 2.1));
+        assert!(!a.check_move(0, p, [3000.0, 0.0, 0.0], 2.1, false));
         assert!(a.pull_backs(2.5).is_empty(), "not yet");
-        assert!(!a.check_move(0, p, [3200.0, 0.0, 0.0], 2.9));
+        assert!(!a.check_move(0, p, [3200.0, 0.0, 0.0], 2.9, false));
         assert_eq!(a.pull_backs(2.9), vec![(0, p, [100.0, 0.0, 0.0])]);
-        assert!(!a.check_move(0, p, [3400.0, 0.0, 0.0], 3.8));
+        assert!(!a.check_move(0, p, [3400.0, 0.0, 0.0], 3.8, false));
         assert!(a.pull_backs(4.0).is_empty(), "not again so soon");
         // Back where it was right: taken, and nothing to pull.
-        assert!(a.check_move(0, p, [110.0, 0.0, 0.0], 5.0));
+        assert!(a.check_move(0, p, [110.0, 0.0, 0.0], 5.0, false));
         assert!(a.pull_backs(9.0).is_empty());
     }
 
