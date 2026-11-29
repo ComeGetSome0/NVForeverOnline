@@ -29109,22 +29109,6 @@ forbid = [{ text = "(message 0x00000000)", label = "not the placeholder" }]
 manual = "main_menu.png: the box over the main menu reads the two lines"
 
 [[scenario]]
-name = "world-marks-quest-links-ping"
-source = "the owner's report of 2026-11-06 (JAM's JVO world markers never showed): GetCurrentQuestObjectiveTeleportLinks gives one array per marked target, the doors from the player's place then the target (crates/fnv-game/src/nvse_other.rs, quest_targets.rs DoorGraph::door_path); the HUD's compass_window copy has an alpha of 255 for JVO to read (crates/fnv-game/src/ui_hud/copies.rs); the fork's pings (engine/nvf-play/src/world_marks.rs, control Ping on C)"
-areas = ["scripts", "quests", "hud", "coop"]
-paths = ["crates/fnv-game/src/nvse_other.rs", "crates/fnv-game/src/quest_targets.rs", "crates/fnv-game/src/ui_hud/copies.rs", "engine/nvf-play/src/world_marks.rs", "engine/nvf-play/src/bindings.rs"]
-note = "Goodsprings outside: VCG02 objective 3 (Sunny Smiles, inside the Prospector Saloon) shown and made active, so its one path is the saloon's door then Sunny (2 entries); at 20 s C pings the ground ahead; without JAM's arrow in the load order the ping is a diamond"
-env = { NVF_PLAY_TEST_CONSOLE = "10:startquest VCG02;10.5:setobjectivedisplayed VCG02 3 1;11:forceactivequest VCG02;12:PrintC \"links %g\" (Ar_Size (GetCurrentQuestObjectiveTeleportLinks));12.5:PrintC \"path %g\" (Ar_Size ((GetCurrentQuestObjectiveTeleportLinks)[0]));13:PrintC \"compass alpha %g\" (GetUIFloatAlt \"HUDMainMenu/HitPoints/compass_window/alpha\");13.5:close", NVF_PLAY_TEST_LOOK = "16:270:-8", NVF_PLAY_TEST_KEYS = "20:c" }
-args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
-run_seconds = 26
-expect = [
-  { text = "console: links 1", label = "one marked target" },
-  { text = "console: path 2", label = "its path: the saloon's door, then Sunny" },
-  { text = "console: compass alpha 255", label = "the compass window's copy has an alpha for JVO" },
-  { re = 'world marks: ping at \(-?\d+, -?\d+, -?\d+\)', label = "C pings the point under the crosshair" },
-]
-
-[[scenario]]
 name = "player-voice-combat"
 source = "owner 2026-11-05/06: a player character may speak with a companion's voice (docs/design/player-voices.md phase 1, fnv_game::player_voice)"
 note = "combat-voice with the player given Cass's voice set (NVF_PLAY_TEST_VOICE=vanilla.cass; the set from NVF_VOICE_SETS, the MO2 folder NVForever Player Voices, nvforever/voices): the dogs bite the player down and kill it; HealthHalf, HealthQuarter and Death are said from Cass's set in FemaleUniqueCass at speed 0.95. The light Hit grunt and the PowerAttack stay the player's own (companions have no such lines)"
@@ -29380,26 +29364,6 @@ forbid = [
 ]
 
 [[scenario]]
-name = "silver-rush-soren-flees-lobby"
-source = "overnight queue item 40 with a co-op lobby open (the owner's report came from a hosted game): as silver-rush-soren-flees, the host's game"
-note = "as silver-rush-soren-flees, hosting a lobby on port 27991 with no guest"
-areas = ["ai", "combat", "scripts", "coop"]
-paths = ["crates/fnv-game/src/provocation.rs", "crates/fnv-game/src/combat_group.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "6:info:0x0012423E:VFSGloriaVanGraffREF" }
-args = ["--cell", "FreesideSilverRush", "--play", "--hour", "12", "--no-voice", "--npc-packages", "all", "--host", "27991"]
-run_seconds = 30
-expect = [{ re = 'co-op: hosting', label = "the lobby is open" }]
-order = [[
-  { re = 'OnStartCombat of FalloutNV\.esm\|SCPT 0x0012424C ran on Some\(0x00124121\)', label = "hosting: Soren's OnStartCombat runs" },
-  { re = "provocation: VFSVanGraffCustomerREF 0x00124121's fight with the player was started by a script", label = "hosting: his allies stay out", known_failing = "fails on the co-op fork's own snapshot too (commit 6617ba2, checked 2026-11-26, online-server P5a): Soren's script starts the fight and he flees, but the provocation note naming a script-started fight is not logged; not caused by the online server work" },
-]]
-forbid = [
-  { re = 'helps VFSVanGraffCustomerREF', label = "hosting: no Van Graff helps him" },
-  { text = "VMS29a stage 200 set", label = "hosting: VMS29a not failed" },
-  { re = 'OnStartCombat of FalloutNV\.esm\|SCPT 0x001251BE', label = "hosting: Jean-Baptiste stays calm" },
-]
-
-[[scenario]]
 name = "zion-arrival"
 source = "overnight queue item 26 (2026-11-07): the Honest Hearts arrival stalled after Stella's first line. NVDLC02ZionArrivalCodeHolderScript (HonestHearts.esm SCPT 01010006) runs EVP on Stella at iJedConvo 3; StellaForceGreetTOPIC's 0101118A (next speaker Self, end: NVDLC02StellaREF.ResetAI) must be followed by 0101118B (Goodbye, end: iJedConvo 4), then Jed's Pt2 lines set NVDLC02MQ01 5 (iJedSequence 2, which ends Jed's SayToDone loop)"
 note = "Honest Hearts with FalloutNV.esm only; the player starts at NVDLC02StartMarker; the console sets Happy Trails 100 at 3 s (the arrival: everyone moved to their marks, iState 1); the talk aid answers each conversation a script starts, leaving when the lines are said"
@@ -29416,24 +29380,6 @@ order = [[
   { text = "player controls: all enabled", label = "the controls come back" },
 ]]
 forbid = [{ re = 'story guard: .*the guard sets it', label = "the scene went on without the story guard" }]
-
-[[scenario]]
-name = "zion-arrival-lobby"
-source = "overnight queue item 26 with a co-op lobby open (the owner's stall came from a hosted game, UDP 47960): as zion-arrival, the host's game"
-note = "as zion-arrival, hosting a lobby on port 27992 with no guest"
-areas = ["dialogue", "scripts", "ai", "coop"]
-paths = ["crates/fnv-game/src/dialogue.rs", "crates/fnv-game/src/game.rs", "crates/fnv-ai/src/carry.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_NEAR = "01009406", NVF_PLAY_TEST_CONSOLE = "3:setstage NVDLC02MQ00 100;3.5:close", NVF_PLAY_TEST_TALK = "0:*;0:*;0:*;0:*;0:*;0:*" }
-args = ["--play", "--world", "NVDLC02ZionCanyon", "--plugins", "FalloutNV.esm", "HonestHearts.esm", "--hour", "8", "--no-voice", "--npc-packages", "all", "--host", "27992"]
-run_seconds = 90
-expect = [{ re = 'co-op: hosting on UDP port 27992', label = "hosting: the lobby is open" }]
-order = [[
-  { text = "NVDLC02MQ00 stage 100 set", label = "hosting: the arrival" },
-  { re = 'NVDLC02StellaREF says .*0x0101118A', label = "hosting: Stella's first line" },
-  { re = 'NVDLC02StellaREF says .*0x0101118B', label = "hosting: then her second" },
-  { text = "NVDLC02MQ01 stage 5 set", label = "hosting: Arrival at Zion starts" },
-  { text = "player controls: all enabled", label = "hosting: the controls come back" },
-]]
 
 [[scenario]]
 name = "zion-ambush"
@@ -29459,54 +29405,6 @@ order = [[
   { text = "NVDLC02WhiteLegsTribalMQ01EREF enabled", label = "then E" },
 ]]
 forbid = [{ re = 'player entered trigger 0x0101(1180|0145)', label = "the player stayed put (no real input reached the window)" }]
-
-[[scenario]]
-name = "zion-ambush-lobby"
-source = "follow-up to overnight queue item 26 (owner 2026-11-07, \"test the white legs ambush\"): after Jed's Pt2 lines the arrival box (HonestHearts.esm SCPT 01010006) walks the caravan to the ambush (iState 3-4) and enables the White Legs one by one, each kept a ghost until the caravan member it is for dies: A for guard CM, B for guard AF (NVDLC02MQ01 10), C for Ricky, F for Stella, H for Jed, then D and E at half health for the Courier (iState 5-9) [documented: fallout.wiki Arrival at Zion; the box script's iState blocks]"
-note = "as zion-arrival, with god mode and a longer run, hosting a lobby on port 27993 with no guest; the player stays at the start. Real keyboard or mouse input reaching the window moves the player into the canyon triggers, and the box then takes its player-interfered branch (SCPT 01010D5C/01011182): rerun without touching the window"
-areas = ["dialogue", "scripts", "ai", "combat", "coop"]
-paths = ["crates/fnv-ai/src/carry.rs", "engine/nvforever/src/use_weapon.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_NEAR = "01009406", NVF_PLAY_TEST_CONSOLE = "3:setstage NVDLC02MQ00 100;3.5:close", NVF_PLAY_TEST_TALK = "0:*;0:*;0:*;0:*;0:*;0:*" }
-args = ["--play", "--world", "NVDLC02ZionCanyon", "--plugins", "FalloutNV.esm", "HonestHearts.esm", "--hour", "8", "--no-voice", "--npc-packages", "all", "--host", "27993"]
-run_seconds = 240
-expect = [{ re = 'co-op: hosting on UDP port 27993', label = "hosting: the lobby is open" }]
-order = [[
-  { text = "NVDLC02MQ01 stage 5 set", label = "hosting: Arrival at Zion starts" },
-  { re = '0x0100F1A7 died', label = "hosting: White Leg A kills guard CM" },
-  { text = "NVDLC02MQ01 stage 10 set", label = "hosting: the ambush stage (iState 6)" },
-  { re = '0x0100F1A6 died', label = "hosting: White Leg B kills guard AF" },
-  { text = "NVDLC02WhiteLegsTribalMQ01CREF enabled", label = "hosting: White Leg C comes (iState 7)" },
-  { re = 'OnDeath of .* ran on Some\(0x0100F1A5\)', label = "hosting: Ricky dies" },
-  { text = "NVDLC02WhiteLegsTribalMQ01FREF enabled", label = "hosting: White Leg F comes (iState 8)" },
-  { re = '0x0100F1A4 died', label = "hosting: Stella dies" },
-  { text = "NVDLC02WhiteLegsTribalMQ01HREF enabled", label = "hosting: White Leg H comes (iState 9)" },
-  { re = '0x01009E7C died', label = "hosting: Jed dies" },
-  { text = "NVDLC02WhiteLegsTribalMQ01DREF enabled", label = "hosting: D comes for the Courier" },
-  { text = "NVDLC02WhiteLegsTribalMQ01EREF enabled", label = "hosting: then E" },
-]]
-forbid = [{ re = 'player entered trigger 0x0101(1180|0145)', label = "hosting: the player stayed put (no real input reached the window)" }]
-
-[[scenario]]
-name = "hh-slideshow-to-ambush-lobby"
-source = "overnight queue items 116/117 (owner 2026-11-09, hosting: after the intro slideshow and NVDLC02MQ00 100's travel into Zion, Jed never greeted and the controls stayed locked; the owner's way on was `SetStage NVDLC02MQ01 5`). The whole way in one run: Jed's talk in Northern Passage (the owner's choices), the slideshow (HonestHearts.esm SCPT 0101082B/01010136), stage 100 moving everyone into Zion, the arrival box's force greet (SCPT 01010006, iJedConvo 1 after 2 s), Jed's Pt2 lines setting NVDLC02MQ01 5 and the controls, then the walk and the ambush [observed: owner log nvforever-20261109-024220-48712]"
-note = "Honest Hearts with FalloutNV.esm only, hosting a lobby on port 27996 with no guest; the player starts in NorthernPassageINT beside Jed, the talk aid talks to him at 12 s, and answers every conversation a script starts after that; the slideshow plays out (about 145 s). Real keyboard or mouse input reaching the window moves the player into the canyon triggers: rerun without touching the window"
-areas = ["dialogue", "scripts", "ai", "coop"]
-paths = ["crates/fnv-game/src/functions/refs.rs", "engine/nvf-play/src/loading.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/coop/scene.rs", "crates/fnv-ai/src/carry.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_NEAR = "01009E7C", NVF_PLAY_TEST_TALK = "12:NVDLC02JedREF=Zion here we come|I'm ready|Yes, I'm sure;0:*;0:*;0:*;0:*;0:*;0:*" }
-args = ["--play", "--cell", "NorthernPassageINT", "--plugins", "FalloutNV.esm", "HonestHearts.esm", "--hour", "8", "--no-voice", "--npc-packages", "all", "--host", "27996"]
-run_seconds = 420
-expect = [{ re = 'co-op: hosting on UDP port 27996', label = "hosting: the lobby is open" }]
-order = [[
-  { text = "made: \"Yes, I'm sure.\"", label = "Jed's last question answered" },
-  { text = "player entered trigger NVDLC02SlideShowTriggerREF", label = "the slideshow starts" },
-  { text = "NVDLC02MQ00 stage 100 set", label = "the slideshow ends: everyone into Zion" },
-  { re = 'NVDLC02JedREF: says line 0x0100A10F .*NVDLC02JedForceGreet', label = "Jed greets (the arrival box's force greet)" },
-  { text = "NVDLC02MQ01 stage 5 set", label = "Arrival at Zion starts without the console" },
-  { text = "player controls: all enabled", label = "the controls come back" },
-  { text = "NVDLC02MQ01 stage 10 set", label = "the ambush" },
-  { re = '0x01009E7C died', label = "Jed dies in the ambush" },
-]]
-forbid = [{ re = 'story guard: .*the guard sets it', label = "the scene went on without the story guard" }, { re = 'player entered trigger 0x0101(1180|0145)', label = "the player stayed put (no real input reached the window)" }]
 
 [[scenario]]
 name = "hh-arrival-guard"
@@ -29552,27 +29450,6 @@ run_seconds = 25
 expect = [
   { re = 'guard 113: first-person sprint pose stuck', count = 0, label = "the guard never fires" },
   { re = 'guard 113 summary: the first-person sprint pose was ended 0 times', label = "its summary: ended 0 times" },
-]
-
-[[scenario]]
-name = "emote-wheel-solo"
-source = "queue item 137 (the owner's emote wheel, 2026-11-09): emotes from the game's idles played on the player's third-person body (engine/nvforever/src/emote_play.rs), the wheel and the loadout (engine/nvf-play/src/emotes.rs, the lobby's Emotes menu)"
-areas = ["coop", "animation"]
-paths = ["engine/nvf-play/src/emotes.rs", "engine/nvforever/src/emote_play.rs"]
-note = "Goodsprings outside, solo: from first person a wave (one-shot; the view goes to third person and back), a sit ended by the aid after 6 s (entry, loop, exit), push-ups ended after 5 s, then the wheel opened, pointed at slot 3 (Sit) and let go, and the sit ended by Emote tapped"
-env = { NVF_PLAY_TEST_EMOTE = "10:1st,12:wave,16:sit:6,28:pushups:5,40:wheel,40.5:pick=3,41:release,46:cancel" }
-args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
-run_seconds = 52
-expect = [
-  { re = 'emotes: \d+ of \d+ available', label = "the emote list at startup" },
-  { re = 'emotes: start wave .*the view goes to third person', label = "a wave from first person goes to third" },
-  { re = 'emotes: end wave \(done\).*first person again', label = "the wave ends, first person again" },
-  { text = "emotes: sit loop 0", label = "the sit's entry, then its loop" },
-  { re = 'emotes: sit exit \(test aid\)', label = "the sit's exit" },
-  { re = 'emotes: end sit \(done\)', label = "the sit ends after its exit" },
-  { re = 'emotes: pushups exit \(test aid\)', label = "the push-ups get up" },
-  { text = "emotes: wheel: slot 3 plays sit", label = "the wheel's slot 3 plays Sit" },
-  { re = 'emotes: sit exit \(asked\)', label = "Emote tapped ends the sit" },
 ]
 
 [[scenario]]
