@@ -1282,6 +1282,20 @@ and transform propagation (render-side systems the server still runs); a server 
 its models' skeletons and collision without their meshes is the next saving, after which
 threads (§10).
 
+**P8, a headless server's shapes not drawn (2026-11-29).** Each shape a headless game
+spawns loses its mesh and material once its bounds are known (`headless_draw::strip`,
+after `VisibilitySystems::CalculateBounds`): the entity, its transform, its reference and
+its bounds stay, so scripts, animations and doors act on it as before, and collision is
+the physics' own, read from the models' data. Kept whole: the shapes an actor's bounds
+may come from (`ActorBoundsCandidate`: hit volumes and blocking are sized from them),
+skinned shapes, a held weapon's, and a shape with no reference. [observed 2026-11-29, the
+same 5-bot test: about 4,800 shapes stripped, about 4,900 meshes left (actors' and
+unreferenced); the server's processor time a frame steady 3.4-3.9 ms (was 4.4-4.9), the
+window after the areas came in 5.1 ms (was 17.8), the wall-clock frame 22 ms on average
+(was 34); material specialisation from 1.2-1.4 ms to about 0.5 ms; NPCs still fought the
+bots.] What a frame spends now is the game itself: the characters' physics, the AI, the
+scripts and transform propagation. Threads (§10) are next where those grow with players.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

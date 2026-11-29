@@ -98,6 +98,7 @@ mod frame_pace;
 mod frame_telemetry;
 mod blit_warm;
 mod handoff;
+mod headless_draw;
 mod distant_objects;
 mod full_detail;
 mod furniture;
@@ -2877,6 +2878,11 @@ fn main() -> AppExit {
         app.edit_schedule(Update, |s| {
             s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
         });
+    }
+    // A headless game's shapes are not drawn: their meshes and materials come off once their
+    // bounds are known (P8, `headless_draw`).
+    if headless {
+        app.init_resource::<headless_draw::Stripped>().add_systems(PostUpdate, headless_draw::strip.after(bevy::camera::visibility::VisibilitySystems::CalculateBounds));
     }
     heap_stats::mark("app built");
     app.add_systems(Last, heap_stats::log_system);
