@@ -91,7 +91,7 @@ pub enum Entry {
     Continue,
     New,
     Load,
-    /// Co-op (private fork): the join screen, `crate::lobby`.
+    /// Online (private fork): the join screen, `crate::lobby`.
     JoinLobby,
     Settings,
     Quit,
@@ -105,7 +105,7 @@ impl Entry {
             Entry::Continue => "Continue",
             Entry::New => "New Game",
             Entry::Load => "Load Game",
-            Entry::JoinLobby => "Join Lobby",
+            Entry::JoinLobby => "Join Server",
             Entry::Settings => "Settings",
             Entry::Quit => "Quit",
         }

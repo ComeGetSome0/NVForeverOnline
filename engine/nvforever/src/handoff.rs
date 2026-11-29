@@ -242,17 +242,12 @@ enum Leaving {
 /// What this run is doing, and why the load it was started for was refused
 /// (`nvf_play::save::LoadRefused`), for the new run.
 #[derive(Resource, Default)]
-pub struct Handoff(Leaving, Option<String>);
+pub struct Handoff(Leaving, Option<String>, Option<String>);
 
-impl Handoff {
-    /// The loading screen of a load (or of the way to the main menu) is up and a new run
-    /// takes over, or is about to start: what this run holds for others (the co-op host's
-    /// port, `crate::coop`) goes now. False again when the new run failed and this one
-    /// stays.
-    pub fn leaving(&self) -> bool {
-        matches!(self.0, Leaving::Covered(..) | Leaving::Waiting(_) | Leaving::HandedOver)
-    }
-}
+/// Where a game joining a server from the main menu starts (`nvf_play::lobby::JoinRun`):
+/// the server then puts the player where its character is [design: the test package's
+/// join.cmd starts there too].
+const JOIN_CELL: &str = "Goodsprings";
 
 /// The new run's arguments: this run's without those the save or the window decide
 /// (`keep`), and what to open.
@@ -333,7 +328,7 @@ fn ready_file() -> PathBuf {
 #[allow(clippy::too_many_arguments)]
 pub fn leave(
     mut commands: Commands,
-    (mut asked, mut to_menu, mut refused): (MessageReader<LoadRequest>, MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<nvf_play::save::LoadRefused>),
+    (mut asked, mut to_menu, mut refused, mut joins): (MessageReader<LoadRequest>, MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<nvf_play::save::LoadRefused>, MessageReader<nvf_play::lobby::JoinRun>),
     (writes, hold, script): (Res<SaveWrites>, Option<Res<crate::coop::HoldLeave>>, Option<Res<nvf_play::script::ScriptState>>),
     mut handoff: ResMut<Handoff>,
     (mut cover, mut uncover, mut exit): (MessageWriter<CoverRequest>, MessageWriter<Uncover>, MessageWriter<AppExit>),
@@ -344,7 +339,13 @@ pub fn leave(
 ) {
     let handoff = &mut *handoff;
     let why = refused.read().last().map(|r| r.0.clone());
-    let mut request = asked.read().last().cloned().map(Some).or(to_menu.read().last().map(|_| None)).or(why.is_some().then_some(None));
+    // The join screen's server (`nvf_play::lobby::JoinRun`): a new run in the world,
+    // joined to it, instead of the main menu's.
+    let join = joins.read().last().map(|j| j.0.clone());
+    let mut request = asked.read().last().cloned().map(Some).or(to_menu.read().last().map(|_| None)).or((why.is_some() || join.is_some()).then_some(None));
+    if join.is_some() {
+        handoff.2 = join;
+    }
     // An online server's player loads nothing: its character is the server's
     // (online-server.md §11).
     if let Some(Some(r)) = &request {
@@ -379,6 +380,11 @@ pub fn leave(
             let keep = crate::restart_args(&crate::command_line());
             let mut args = new_run_args(&keep, r.as_ref(), window.single().ok().map(|(e, w)| placement(w, e)), &file);
             args.extend(handoff.1.iter().map(|why| format!("--load-refused={why}")));
+            if let (None, Some(at)) = (r.as_ref(), handoff.2.as_ref()) {
+                if let Some(i) = args.iter().position(|a| a == "--menu") {
+                    args.splice(i..=i, ["--join".to_string(), at.clone(), "--cell".to_string(), JOIN_CELL.to_string()]);
+                }
+            }
             let started = std::env::current_exe()
                 .map_err(|e| format!("cannot find this program to start it again: {e}"))
                 .and_then(|exe| {
@@ -391,7 +397,12 @@ pub fn leave(
                 });
             match started {
                 Ok(child) => {
-                    info!("load: handing over to a new run with {}", r.as_ref().map_or("--menu".to_string(), |r| format!("--load {}", r.path.display())));
+                    let what = match (r.as_ref(), handoff.2.as_ref()) {
+                        (Some(r), _) => format!("--load {}", r.path.display()),
+                        (None, Some(at)) => format!("--join {at}"),
+                        (None, None) => "--menu".to_string(),
+                    };
+                    info!("load: handing over to a new run with {what}");
                     // What this run's caches hold goes at once: the new run's world
                     // waits for this process to end (`OldRun`), but its start overlaps.
                     commands.insert_resource(crate::memory_budget::flush_now());

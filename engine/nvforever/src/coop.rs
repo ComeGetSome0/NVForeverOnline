@@ -1,15 +1,8 @@
-//! Co-op prototype (private fork, not upstream). A lobby is opened from the pause menu
-//! (Lobby, Create Lobby) and joined from the main menu (Join Lobby, the code, a save);
-//! the screens are `nvf_play::lobby`. `--host <port>` and `--join <code or address>`
-//! do the same from the command line.
-//!
-//! **Lobby codes.** There is no server: the host's game is the lobby. Its code is the
-//! host's own address, 8 characters (`nvf_coop::code`); friends on the host's network
-//! find it by broadcast. Creating it asks the host's router to let friends in
-//! (`nvf_coop::reach`). A load restarts the game (main.rs
-//! `restart_args`): the lobby goes with it, in [`HOST_ENV`] and [`CODE_ENV`] for a host
-//! and [`JOIN_ENV`] for a guest, which is how a guest's chosen save comes into the host's
-//! game.
+//! The multiplayer game (private fork, not upstream): an online server (`--server`, the
+//! host, which plays no one: [`server`]) and its players, its guests, who join it from
+//! the main menu (Join Server, the server's address; the screens are `nvf_play::lobby`)
+//! or with `--join <address>`. A player's own game never hosts (the owner, 2026-11-29:
+//! the online server is the one multiplayer game).
 //!
 //! **The host's world.** The host runs the world: its NPCs are the only ones that think
 //! (packages, fights, deaths). It sends each NPC it draws (where, facing, weapon out,
@@ -125,17 +118,10 @@
 //! press Activate to stand up again beside another player (the nearest one up, else the
 //! host) instead.
 //!
-//! **Loading a save while hosting.** A load hands over to a new run of the game, which
-//! starts while this one still shows the loading screen (`crate::handoff`). The host
-//! lets go of its port then, without a goodbye ([`lobby`]), so the new run opens the lobby
-//! on it at once and the guests come back to it; if the new run fails, this one opens
-//! the lobby again.
-//!
 //! **Dropouts.** A player whose link goes quiet stays where it was last seen, frozen,
 //! while the link reconnects (net.rs); only a player who quit or stayed away past
 //! `net::GRACE` is removed. A guest's token is kept in [`TOKEN_ENV`] and in its home, so
-//! the game a load restarts (main.rs `restart_args`), or one started again after a
-//! crash, comes back as the same player.
+//! a game started again after a crash comes back as the same player.
 
 use crate::actors::ActorWorld;
 use crate::attack_anims::{Move, PlayAttack, Power, SwingPick};
@@ -152,24 +138,19 @@ use fnv_game::chargen::Look;
 use fnv_sim::FormId;
 use nvf_assets::actor::ActorParts;
 use nvf_assets::model::ModelCtx;
-use nvf_coop::code::{Host, Lobby};
-use nvf_coop::steam;
 use crate::locomotion::Dying;
 use crate::residents::{RemotePose, Residents};
 use nvf_coop::net::{self, attack, flag, npc_flag, Event, Link, NpcState, Place, PlayerState, Session};
 use nvf_play::lockpick::{LockOpened, OpenedBy};
 use nvf_play::combat::{ActorHit, CombatStats, RelayedHit, RemoteHit};
-use nvf_coop::reach::{self, Reach};
 use nvf_play::loading::{Loading, TravelRequest};
-use nvf_play::lobby::{Hosting, Joining, LobbyRequest, LobbyState};
+use nvf_play::lobby::{Joining, LobbyRequest, LobbyState};
 use nvf_play::coop_tables::Tables;
 use nvf_play::player::Player;
 use nvf_play::sfx::{PlaySound, Sfx};
 use nvf_play::{Location, PlayState, RefVisual, Travel};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::Mutex;
 use std::time::Duration;
 
 mod campfires;
@@ -260,20 +241,11 @@ fn unlocked_name(u: u8) -> &'static str {
 const ALONE_NEAR: f32 = 8192.0;
 /// A puppet holds its aim this long after an attack, aimed or not (seconds).
 const AIM_AFTER_ATTACK: f32 = 1.5;
-/// Where a guest keeps its token across the restarts loads cause.
+/// Where a guest keeps its token while it runs.
 pub const TOKEN_ENV: &str = "NVF_COOP_TOKEN";
 /// ... and in this file in its home, across games started by hand.
 const TOKEN_FILE: &str = "coop-token.txt";
-/// A host's lobby across the restarts loads cause: its port, and its code.
-pub const HOST_ENV: &str = "NVF_COOP_HOST";
-pub const CODE_ENV: &str = "NVF_COOP_CODE";
-/// A guest's host (its code or address) across them, and the guest's name.
-pub const JOIN_ENV: &str = "NVF_COOP_JOIN";
-pub const NAME_ENV: &str = "NVF_COOP_NAME";
-/// The code is written here in the home too, to be copied.
-const CODE_FILE: &str = "lobby-code.txt";
-/// A guest looking for its host gives up after this long without an answer (seconds; a
-/// Steam route can take a few to set up).
+/// A guest looking for its server gives up after this long without an answer (seconds).
 const FIND_FOR: f32 = 20.0;
 
 /// What the command line asked for.
@@ -388,7 +360,7 @@ impl Plugin for CoopPlugin {
     fn build(&self, app: &mut App) {
         let c = &self.0;
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-        let name = env(NAME_ENV).unwrap_or_else(|| c.name.clone());
+        let name = c.name.clone();
         let mut coop = Coop {
             link: None,
             base: c.base,
@@ -399,10 +371,6 @@ impl Plugin for CoopPlugin {
             left_lobby: false,
             last_leash: None,
             port: DEFAULT_PORT,
-            code: None,
-            note: None,
-            opened: false,
-            reaching: None,
             join_code: None,
             joining: Joining::Idle,
             finding_since: None,
@@ -440,7 +408,6 @@ impl Plugin for CoopPlugin {
             wear_heard: HashMap::new(),
             wear_taken: HashMap::new(),
             host_lines: None,
-            handed_off: false,
             progress_in: Vec::new(),
             characters: Default::default(),
             stash: Default::default(),
@@ -463,15 +430,15 @@ impl Plugin for CoopPlugin {
             leaving: Default::default(),
             parting: false,
         };
-        // The main menu's run after a lobby ended neither hosts nor joins, whatever the
-        // command line it was started with says (`leave`).
+        // The main menu's run after the server was left neither hosts nor joins, whatever
+        // the command line it was started with says (`leave`).
         let ended = env(leave::NO_LOBBY_ENV).is_some();
         std::env::remove_var(leave::NO_LOBBY_ENV);
         if ended {
-            info!("co-op: the lobby ended in the run before: not hosting or joining");
-        } else if let Some(port) = c.host.or_else(|| env(HOST_ENV).and_then(|p| p.trim().parse().ok())) {
+            info!("co-op: the server was left in the run before: not joining again");
+        } else if let Some(port) = c.host.filter(|_| server()) {
             coop.start_hosting(port);
-        } else if let Some(join) = c.join.clone().or_else(|| env(JOIN_ENV)) {
+        } else if let Some(join) = c.join.clone() {
             coop.start_joining(&join);
         }
         app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin, nvf_play::account_screen::AccountScreenPlugin))
@@ -537,7 +504,7 @@ fn host_session(port: u16) -> Option<Link> {
             Ok(mut s) => {
                 s.set_identity(keys::identity());
                 info!("co-op: hosting on UDP port {port}; this host's key is {}", nvf_coop::secure::fingerprint(&s.public_key()));
-                return Some(Link::new(with_steam(s)));
+                return Some(Link::new(s));
             }
             Err(e) if attempt == 39 => error!("co-op: cannot host on UDP port {port}: {e}"),
             Err(_) => std::thread::sleep(Duration::from_millis(250)),
@@ -546,16 +513,12 @@ fn host_session(port: u16) -> Option<Link> {
     None
 }
 
-/// A guest's session with the host a code or an address names.
+/// A guest's session with the server an address names: an IP, `localhost`, a PC's name
+/// or a domain, with or without its port.
 fn guest_session(at: &str, name: &str) -> Result<Link, String> {
-    // A lobby code, else an address: an IP, `localhost`, a PC's name or a domain, with or
-    // without its port.
-    let (candidates, key) = match Lobby::decode(at) {
-        Some(l) => (l.candidates(reach::local_ip()), l.key()),
-        None => (resolve(at.trim()).into_iter().collect(), 0),
-    };
+    let candidates: Vec<SocketAddr> = resolve(at.trim()).into_iter().collect();
     if candidates.is_empty() {
-        return Err(format!("Cannot find {:?}: it is neither a lobby code nor an address this PC can reach.", at.trim()));
+        return Err(format!("Cannot find {:?}: it is not an address this PC can reach.", at.trim()));
     }
     // The token is kept in the home too, so a game started again by hand (after a crash)
     // is the same player to the host, not a second one beside its frozen self.
@@ -566,17 +529,13 @@ fn guest_session(at: &str, name: &str) -> Result<Link, String> {
         .and_then(|t| parse(&t))
         .or_else(|| file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| parse(&t)))
         .unwrap_or_else(net::new_token);
-    // Inherited by the game a load restarts.
     std::env::set_var(TOKEN_ENV, format!("{token:016x}"));
     if let Some(f) = file {
         if let Err(e) = std::fs::create_dir_all(f.parent().unwrap_or(&f)).and_then(|()| std::fs::write(&f, format!("{token:016x}\n"))) {
             warn!("co-op: cannot keep the session token in {}: {e}", f.display());
         }
     }
-    if steam_code(at) && steam::steam().is_none() {
-        warn!("co-op: {at} is a Steam code and Steam is not running: only a host on this network can answer");
-    }
-    match Session::join(&candidates, key, name, token) {
+    match Session::join(&candidates, 0, name, token) {
         Ok(mut s) => {
             // A host joined before must have the key it had (`keys`).
             for c in &candidates {
@@ -585,23 +544,10 @@ fn guest_session(at: &str, name: &str) -> Result<Link, String> {
                 }
             }
             info!("co-op: joining {candidates:?} as {name}");
-            Ok(Link::new(with_steam(s)))
+            Ok(Link::new(s))
         }
         Err(e) => Err(format!("Cannot open a connection: {e}")),
     }
-}
-
-/// A session that also talks over Steam when this game has it.
-fn with_steam(s: Session) -> Session {
-    match steam::steam() {
-        Some(st) => s.over_steam(st),
-        None => s,
-    }
-}
-
-/// Whether `at` is a code for a host on Steam.
-fn steam_code(at: &str) -> bool {
-    Lobby::decode(at).is_some_and(|l| matches!(l.host, Host::Steam(_)))
 }
 
 fn resolve(at: &str) -> Option<SocketAddr> {
@@ -625,14 +571,9 @@ pub(crate) struct Coop {
     left_lobby: bool,
     /// When the last leash trip was asked for (seconds of `Time`).
     last_leash: Option<f32>,
-    /// Hosting: the port, the lobby's code once known and what to tell the host about it,
-    /// whether the router opened the port, and the router's answer while it is asked.
+    /// Hosting (an online server): the port.
     port: u16,
-    code: Option<String>,
-    note: Option<String>,
-    opened: bool,
-    reaching: Option<Mutex<Receiver<Reach>>>,
-    /// Joining: the code looked for, how the search goes, and since when it has looked
+    /// Joining: the address looked for, how the search goes, and since when it has looked
     /// (None: not yet timed; set on the first frame).
     join_code: Option<String>,
     joining: Joining,
@@ -713,8 +654,6 @@ pub(crate) struct Coop {
     wear_taken: HashMap<u32, Vec<u32>>,
     /// A guest's: the lines the host's NPCs are saying, and when they came.
     host_lines: Option<(f32, Vec<net::LineView>)>,
-    /// A host that let go of its port for a load's new run ([`lobby`]).
-    handed_off: bool,
     /// Shared progression heard, for [`progress`].
     progress_in: Vec<(u8, net::Progress)>,
     /// Characters kept by an online server ([`characters`]).
@@ -875,59 +814,19 @@ impl Coop {
 
     fn start_hosting(&mut self, port: u16) {
         let Some(link) = host_session(port) else {
-            self.note = Some(format!("Cannot open UDP port {port} on this PC: is another game using it?"));
+            error!("co-op: cannot open UDP port {port} on this PC: is another game using it?");
             return;
         };
         // The guests are told the host's name (`net::Msg::Names`).
         link.set_name(&self.name);
         self.link = Some(link);
         self.port = port;
-        std::env::set_var(HOST_ENV, port.to_string());
-        // After a restart the lobby's code is the one friends were given.
-        if let Some((code, lobby)) = std::env::var(CODE_ENV).ok().and_then(|c| Some((c.clone(), Lobby::decode(&c)?))).filter(|(_, l)| l.port == port) {
-            if let Some(link) = &self.link {
-                link.set_lobby(lobby.key());
-            }
-            self.code = Some(code);
-            return;
-        }
-        self.reach_out(port);
     }
 
-    /// The lobby's code: Steam's when the game has it, else the router asked to open
-    /// `port` (on a thread: it takes seconds).
-    fn reach_out(&mut self, port: u16) {
-        let (tx, rx) = mpsc::channel();
-        if let Some(st) = steam::steam() {
-            // Steam's relays let anyone in: no router to ask. Friends on this network still
-            // come by broadcast, to this port.
-            info!("co-op: hosting over Steam too (relays: {})", st.relays());
-            let local = reach::local_ip().unwrap_or(std::net::Ipv4Addr::LOCALHOST);
-            let _ = tx.send(Reach { lobby: Lobby::steam(st.account(), port), local, opened: true, note: None });
-        } else {
-            std::thread::Builder::new()
-                .name("coop-reach".into())
-                .spawn(move || {
-                    let _ = tx.send(reach::open(port));
-                })
-                .ok();
-        }
-        self.reaching = Some(Mutex::new(rx));
-    }
-
+    /// An online server stops serving (it quits): dropping the link says goodbye to the
+    /// guests.
     fn stop_hosting(&mut self, commands: &mut Commands, fighters: &mut Fighters) {
-        // Dropping the link says goodbye to the guests.
         self.link = None;
-        if self.opened && !self.code.as_deref().is_some_and(steam_code) {
-            let port = self.port;
-            std::thread::Builder::new().name("coop-reach".into()).spawn(move || reach::close(port)).ok();
-        }
-        self.code = None;
-        self.note = None;
-        self.opened = false;
-        self.reaching = None;
-        std::env::remove_var(HOST_ENV);
-        std::env::remove_var(CODE_ENV);
         self.forget_peers(commands, fighters);
     }
 
@@ -955,7 +854,6 @@ impl Coop {
         self.host = None;
         self.host_level = None;
         self.host_lost = false;
-        std::env::remove_var(JOIN_ENV);
         self.forget_peers(commands, fighters);
     }
 
@@ -986,7 +884,7 @@ fn at_main_menu(m: Option<&nvf_play::main_menu::MainMenu>) -> bool {
 /// What the lobby's list reads besides the link: the tables, the game, the share answers.
 type LobbyReads<'w> = (Option<Res<'w, Tables>>, Option<Res<'w, nvf_play::script::ScriptState>>, Option<Res<'w, nvf_play::coop_progress::CoopProgress>>);
 
-/// The lobby screens' asks, the router's answer, and what the screens show.
+/// The lobby screens' asks and what the screens show.
 #[allow(clippy::too_many_arguments)]
 fn lobby(
     mut commands: Commands,
@@ -995,14 +893,13 @@ fn lobby(
     mut asks: MessageReader<LobbyRequest>,
     mut state: ResMut<LobbyState>,
     mut fighters: ResMut<Fighters>,
-    mut loads: MessageWriter<nvf_play::save::LoadRequest>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
     windows: Query<&mut Window, With<PrimaryWindow>>,
     mut titled: Local<Option<String>>,
     (tables, script, _progress): LobbyReads,
-    handoff: Option<Res<crate::handoff::Handoff>>,
     mut told_failure: Local<Option<String>>,
+    (mut runs, mut join_run): (MessageWriter<nvf_play::lobby::JoinRun>, Local<bool>),
 ) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
@@ -1012,54 +909,21 @@ fn lobby(
             c.push(n.into());
         }
     };
-    // A load's new run takes over (module notes): it hosts on this port, so this run lets
-    // go of it now, without a goodbye (the guests wait for the host to come back), rather
-    // than holding it until the new run is up, which waits on it. If the new run failed,
-    // this one hosts again.
-    let leaving = handoff.as_deref().is_some_and(|h| h.leaving());
-    if leaving && coop.is_host() {
-        if let Some(link) = coop.link.take() {
-            info!("co-op: a new run takes over: port {} handed over to it", coop.port);
-            link.abandon();
-            coop.handed_off = true;
-        }
-    } else if !leaving && coop.handed_off {
-        coop.handed_off = false;
-        info!("co-op: the new run did not take over: hosting again");
-        coop.start_hosting(coop.port);
-    }
     for ask in asks.read() {
         match ask {
-            LobbyRequest::Create if coop.is_guest() => say("You are in another player's lobby: leave it to open your own".into()),
-            LobbyRequest::Create if coop.link.is_none() => coop.start_hosting(DEFAULT_PORT),
-            LobbyRequest::Create => {}
-            LobbyRequest::Close if coop.is_host() => {
-                coop.stop_hosting(&mut commands, &mut fighters);
-                say("Lobby closed".into());
-            }
-            LobbyRequest::Close => {}
-            // A guest leaves its host's lobby (dropping the link says goodbye) and plays on
-            // alone in its own world.
+            // A guest leaves its server (dropping the link says goodbye) and plays on alone
+            // in its own world.
             LobbyRequest::Leave if coop.is_guest() => {
                 coop.stop_joining(&mut commands, &mut fighters);
-                say("You left the lobby".into());
+                say("You left the server".into());
             }
             LobbyRequest::Leave => {}
-            LobbyRequest::FriendlyFire(on) if !coop.is_guest() => {
-                let on = *on;
-                coop.friendly_fire = on;
-                // Kept for the run a load starts (`crate::handoff`).
-                std::env::set_var(FRIENDLY_FIRE_ENV, if on { "1" } else { "0" });
-                say(format!("Friendly fire {}", if on { "on: players can hurt each other" } else { "off: players can't hurt each other" }));
-            }
-            LobbyRequest::FriendlyFire(_) => say("Only the host sets friendly fire".into()),
-            LobbyRequest::Find(code) => {
+            LobbyRequest::Find(at) => {
                 if coop.is_host() {
-                    say("Close your own lobby to join another".into());
                     continue;
                 }
                 coop.stop_joining(&mut commands, &mut fighters);
-                coop.start_joining(code);
+                coop.start_joining(at);
             }
             LobbyRequest::Cancel => {
                 if coop.is_guest() && at_main_menu(main_menu.as_deref()) {
@@ -1069,46 +933,7 @@ fn lobby(
                     coop.joining = Joining::Idle;
                 }
             }
-            LobbyRequest::Load { path, name } => {
-                let Some(code) = coop.join_code.clone().filter(|_| coop.is_guest()) else { continue };
-                // The game the load starts joins the same host, as the same player (the
-                // token is in TOKEN_ENV); this one leaves without a goodbye, so the host
-                // keeps its place.
-                std::env::set_var(JOIN_ENV, &code);
-                // A first join: the new run holds the syncing screen (item 186).
-                std::env::set_var(nvf_play::coop_progress::SYNC_ENV, "1");
-                if !name.trim().is_empty() {
-                    std::env::set_var(NAME_ENV, name.trim());
-                }
-                if let Some(link) = coop.link.take() {
-                    link.abandon();
-                }
-                info!("co-op: loading {} to join {code}", path.display());
-                loads.write(nvf_play::save::LoadRequest { path: path.clone() });
-            }
         }
-    }
-    // The router's answer: the lobby's code.
-    if let Some(r) = coop.reaching.as_ref().and_then(|rx| rx.lock().ok()?.try_recv().ok()) {
-        coop.reaching = None;
-        let code = r.lobby.encode();
-        info!("co-op: lobby code {code} (host {}, this network {}, port {}; open to the internet: {})", r.lobby.host, r.local, r.lobby.port, r.opened);
-        if let Some(link) = &coop.link {
-            link.set_lobby(r.lobby.key());
-        }
-        std::env::set_var(CODE_ENV, &code);
-        if let Some(f) = fnv_install::EngineHome::default_root().map(|h| h.join(CODE_FILE)) {
-            if let Err(e) = std::fs::write(&f, format!("{code}\n")) {
-                warn!("co-op: cannot write {}: {e}", f.display());
-            }
-        }
-        if let Some(n) = &r.note {
-            warn!("co-op: {n}");
-        }
-        say(format!("Lobby open: code {code}"));
-        coop.code = Some(code);
-        coop.note = r.note;
-        coop.opened = r.opened;
     }
     // A guest's search: answered, refused (events, `take_events`), or given up.
     if coop.joining == Joining::Finding {
@@ -1119,12 +944,18 @@ fn lobby(
         } else if now - since > FIND_FOR {
             coop.link = None;
             coop.left_lobby = true;
-            let why = if coop.join_code.as_deref().is_some_and(steam_code) && steam::steam().is_none() {
-                "This code goes through Steam: start Steam, then join again."
-            } else {
-                "No answer from the host: check the code, and that their lobby is open."
-            };
-            coop.joining = Joining::Failed(why.into());
+            coop.joining = Joining::Failed("No answer from the server: check its address, and that it is running.".into());
+        }
+    }
+    // Found from the main menu: the game starts again in the world, joined to it
+    // (`nvf_play::lobby::JoinRun`, `crate::handoff`); this run leaves without a goodbye,
+    // so the server keeps its place for the new run (the same token).
+    if coop.joining == Joining::Found && at_main_menu(main_menu.as_deref()) && !*join_run {
+        if let (Some(at), Some(link)) = (coop.join_code.clone(), coop.link.take()) {
+            link.abandon();
+            info!("co-op: the server at {at} answered: the game starts again joined to it");
+            runs.write(nvf_play::lobby::JoinRun(at));
+            *join_run = true;
         }
     }
     // A join that failed is said on the screen too, not only on the lobby screen (a join
@@ -1142,21 +973,18 @@ fn lobby(
         Joining::Failed(_) => {}
         _ => *told_failure = None,
     }
-    let hosting = match (&coop.code, coop.is_host(), coop.reaching.is_some()) {
-        (Some(code), true, _) => Hosting::Open { code: code.clone(), note: coop.note.clone() },
-        (_, true, true) => Hosting::Opening,
-        _ => Hosting::Off,
-    };
     let mut players = Vec::new();
     if coop.link.is_some() {
         // This player by its character's name, as the others call it (item 19).
         let me = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| coop.name.clone());
         let sharing = |_: Option<u8>| -> &'static str { "" };
-        players.push(if coop.is_host() { format!("{me} (host, you)") } else { format!("{me} (you){}", sharing(None)) });
+        players.push(format!("{me} (you){}", sharing(None)));
         for (&id, p) in &coop.peers {
             let n = format!("{}{}", label(id, &p.name), sharing(Some(id)));
-            // The host is player 0 (`nvf_coop`): marked on a guest's list.
-            let n = if id == 0 && n != "The host" { format!("{n} (host)") } else { n };
+            // The server's own player (0, `nvf_coop`) is no one: not listed.
+            if id == 0 && characters::server_client(coop) {
+                continue;
+            }
             // A player at a minigame table says so (the others' tables, module notes).
             let n = match tables.as_deref().and_then(|t| t.at_table(id)) {
                 Some(g) => format!("{n} (at {})", nvf_play::coop_tables::game::word(g)),
@@ -1165,13 +993,13 @@ fn lobby(
             players.push(if p.lost { format!("{n} (reconnecting)") } else { n });
         }
     }
-    state.set_if_neq(LobbyState { hosting, players, joining: coop.joining.clone(), guest: coop.is_guest(), friendly_fire: coop.friendly_fire });
+    state.set_if_neq(LobbyState { players, joining: coop.joining.clone(), guest: coop.is_guest() });
     // The window's title says what this game is in co-op.
     let what = match coop.link.as_ref().map(|l| (l.is_host(), l.id())) {
         None => "NVForever".to_string(),
-        Some((true, _)) => format!("NVForever co-op (host on port {})", coop.port),
-        Some((false, Some(id))) => format!("NVForever co-op (guest, player {})", id + 1),
-        Some((false, None)) => "NVForever co-op (joining)".into(),
+        Some((true, _)) => format!("NVForever server (port {})", coop.port),
+        Some((false, Some(id))) => format!("NVForever online (player {})", id + 1),
+        Some((false, None)) => "NVForever online (joining)".into(),
     };
     if titled.as_deref() != Some(what.as_str()) {
         set_title(&what, windows);

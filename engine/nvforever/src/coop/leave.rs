@@ -1,11 +1,8 @@
-//! Ending a lobby (queue items 90 and 81, owner 2026-11-07).
+//! Ending a game on a server (queue items 90 and 81, owner 2026-11-07).
 //!
-//! - **The host ends it** when it goes back to the main menu or quits the game, as well as
-//!   with the lobby screen's Close ([`host_ends`]): it says goodbye to every guest
+//! - **The server ends it** when it quits ([`host_ends`]): it says goodbye to every guest
 //!   (`nvf_coop::net`, the goodbye sent [`nvf_coop::net::BYE_COPIES`] times, as a hit is)
-//!   and stops serving. The run that brings up the main menu does not host again, so the
-//!   new-game world behind the menu (Doc Mitchell's house) never reaches a guest. Before,
-//!   the new run took the lobby over and the guests saw a default Courier there.
+//!   and stops serving.
 //! - **A guest whose host ended the lobby** ([`guest_leaves`]), told so or after
 //!   `nvf_coop::net::GRACE` without a word (the host's game stopped or the connection is
 //!   gone): this game autosaves first. The save is the guest's own game with its
@@ -61,7 +58,7 @@ impl HoldLeave {
     }
 }
 
-/// The host ends its lobby as it goes to the main menu or quits (module notes).
+/// The server ends the game as it quits (module notes).
 pub(super) fn host_ends(
     mut commands: Commands,
     mut coop: ResMut<Coop>,

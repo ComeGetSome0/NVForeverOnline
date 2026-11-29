@@ -1,21 +1,19 @@
-//! Co-op lobby screens (private fork, not upstream; the network side is nvforever
-//! `coop.rs`). The pause menu's Lobby entry opens the host's screen: Create Lobby, then
-//! the code to read out to friends and who has joined. The main menu's Join Lobby entry
-//! opens the guest's: the code typed in, Join, and once the host answers, the guest's
-//! saves to choose from; only saves past the opening (out of Doc Mitchell's house, not in
-//! character creation) can join.
+//! The online screens (private fork, not upstream; the network side is nvforever
+//! `coop.rs`). The main menu's Join Server entry opens the join screen: the server's
+//! address typed in, Join, and once the server answers the game starts again in the
+//! world joined to it ([`JoinRun`]), where the server puts this player's character (the
+//! log-in screen first, `crate::account_screen`).
 //!
-//! A guest in a session opens the same pause-menu entry and sees who is in the lobby, the
-//! host marked, with Leave Lobby instead of Create Lobby (queue item 82).
+//! The pause menu's Online entry ([`Mode::Host`]) shows who is on the server and Leave
+//! Server (queue item 82), and the Emotes menu.
 //!
 //! The screen is drawn over the menu that opened it and takes the keys while it is up
 //! ([`LobbyScreen::holds_input`]); it asks the network side for things with
 //! [`LobbyRequest`] and shows what [`LobbyState`] says.
 //!
 //! Test aid `NVF_PLAY_TEST_LOBBY="<seconds>:<action>,..."` (real seconds from the start):
-//! `code=<code>` types a code, `join`, `open` (the lobby as the pause menu opens it),
-//! `create`, `close`, `back`, `pick=<n>` (the n-th
-//! save that can join, from 0), `shot=<file>` (a screenshot); for the Emotes menu,
+//! `code=<address>` types an address, `join`, `open` (the screen as the pause menu opens
+//! it), `leave`, `back`, `shot=<file>` (a screenshot); for the Emotes menu,
 //! `emotes` (open it), `slot=<n>` (1-8: choose a slot), `equip=<emote>` (put the emote,
 //! by key, in the slot chosen), `empty` (empty it).
 //!
@@ -31,7 +29,6 @@ use bevy::image::CompressedImageFormatSupport;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use nvf_assets::GameData;
-use std::path::PathBuf;
 
 /// The screen's width and top, interface units.
 const WIDTH: f32 = 820.0;
@@ -39,17 +36,16 @@ const TOP: f32 = 150.0;
 const PAD: f32 = 24.0;
 /// Small print's line step.
 const STEP: f32 = 30.0;
-/// Saves shown at once.
-const SAVE_ROWS: usize = 8;
 /// Emotes and their categories' headings shown at once.
 const EMOTE_ROWS: usize = 10;
 /// Players a lobby takes: the host and `nvf_coop::net::MAX_GUESTS` guests (nvforever's
 /// co-op tests check the two agree).
 pub const LOBBY_PLAYERS: usize = 6;
-/// The longest code typed (12 characters and the dashes, with room for spaces).
-const MAX_TYPED: usize = 26;
+/// The longest address typed (a domain and its port).
+const MAX_TYPED: usize = 64;
 
-/// Which screen is up.
+/// Which screen is up: the pause menu's (who is on the server; the Emotes menu), or the
+/// main menu's join screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Host,
@@ -59,43 +55,27 @@ pub enum Mode {
 /// What the screen asks of the network side.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub enum LobbyRequest {
-    /// Open a lobby on this game.
-    Create,
-    /// Close it (guests are told the game ended).
-    Close,
-    /// A guest leaves its host's lobby.
+    /// A guest leaves its server.
     Leave,
-    /// The host sets Friendly Fire (item 122): whether players can hurt each other.
-    FriendlyFire(bool),
-    /// Look for the host of this code.
+    /// Join the server at this address.
     Find(String),
-    /// Stop looking (or leave the host found).
+    /// Stop looking (or leave the server found, at the main menu).
     Cancel,
-    /// Load this save and join the host found.
-    Load { path: PathBuf, name: String },
 }
 
-/// The host's lobby.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Hosting {
-    #[default]
-    Off,
-    /// The router is being asked to open the port.
-    Opening,
-    Open {
-        code: String,
-        /// Why friends outside this network may not get in, if anything.
-        note: Option<String>,
-    },
-}
+/// The join screen found its server from the main menu: the game starts again in the
+/// world with `--join` this address (nvforever `handoff`, as a load does), so the world
+/// behind the menu (the new game's opening) is never the one played online.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct JoinRun(pub String);
 
-/// A guest's search for its host.
+/// A guest's search for its server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Joining {
     #[default]
     Idle,
     Finding,
-    /// The host answered and keeps a place.
+    /// The server answered and keeps a place.
     Found,
     Failed(String),
 }
@@ -103,32 +83,18 @@ pub enum Joining {
 /// What the network side says (written by nvforever `coop.rs`).
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 pub struct LobbyState {
-    pub hosting: Hosting,
-    /// The players in the lobby, this game's first.
+    /// The players on the server, this game's first.
     pub players: Vec<String>,
     pub joining: Joining,
-    /// This game is a guest in another player's lobby.
+    /// This game is on a server.
     pub guest: bool,
-    /// Friendly Fire, as the host set it (item 122; off by default).
-    pub friendly_fire: bool,
 }
 
-/// A save on the guest's list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SaveRow {
-    path: PathBuf,
-    name: String,
-    line: String,
-    /// Past the opening: it can join.
-    ok: bool,
-}
-
-/// The screen: which is up, what is typed, the saves listed.
+/// The screen: which is up, what is typed.
 #[derive(Resource, Default)]
 pub struct LobbyScreen {
     mode: Option<Mode>,
     typed: String,
-    saves: Option<Vec<SaveRow>>,
     selected: usize,
     /// The frame count as of the screen's last run, and when it opened and closed: the
     /// keys of those frames were the menu's (or are the menu's again).
@@ -149,7 +115,6 @@ impl LobbyScreen {
         info!("lobby: {mode:?} screen");
         self.mode = Some(mode);
         self.selected = 0;
-        self.saves = None;
         self.emotes = None;
         self.opened = self.frame;
     }
@@ -181,14 +146,9 @@ struct LobbyRoot;
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
-    Create,
-    Close,
     Leave,
-    /// Friendly Fire on or off (the host's).
-    FriendlyFire,
     Join,
     Back,
-    Save(usize),
     /// Open the Emotes menu.
     Emotes,
     /// Choose a slot (0-based) of the loadout.
@@ -212,13 +172,14 @@ impl Plugin for LobbyPlugin {
                 }
             }
             aid.sort_by(|a, b| a.0.total_cmp(&b.0));
-            // Not for the game a chosen save starts (it inherits the environment).
+            // Not for a game a load starts (it inherits the environment).
             std::env::remove_var("NVF_PLAY_TEST_LOBBY");
         }
         app.init_resource::<LobbyScreen>()
             .init_resource::<LobbyState>()
             .insert_resource(LobbyAid(aid))
             .add_message::<LobbyRequest>()
+            .add_message::<JoinRun>()
             .add_systems(Update, (input, draw).chain().in_set(PlaySet::Ui));
     }
 }
@@ -233,20 +194,15 @@ fn acts(screen: &LobbyScreen, state: &LobbyState) -> Vec<Act> {
     match screen.mode {
         None => Vec::new(),
         Some(Mode::Host) if state.guest => vec![Act::Leave, Act::Emotes, Act::Back],
-        Some(Mode::Host) => match state.hosting {
-            Hosting::Off => vec![Act::Create, Act::FriendlyFire, Act::Emotes, Act::Back],
-            Hosting::Opening => vec![Act::Back],
-            Hosting::Open { .. } => vec![Act::Close, Act::FriendlyFire, Act::Emotes, Act::Back],
-        },
-        Some(Mode::Join) => match (&state.joining, &screen.saves) {
-            (Joining::Found, Some(saves)) => saves.iter().enumerate().filter(|(_, s)| s.ok).map(|(i, _)| Act::Save(i)).chain([Act::Back]).collect(),
-            (Joining::Finding | Joining::Found, _) => vec![Act::Back],
-            (Joining::Idle | Joining::Failed(_), _) => vec![Act::Join, Act::Back],
+        Some(Mode::Host) => vec![Act::Emotes, Act::Back],
+        Some(Mode::Join) => match &state.joining {
+            Joining::Finding | Joining::Found => vec![Act::Back],
+            Joining::Idle | Joining::Failed(_) => vec![Act::Join, Act::Back],
         },
     }
 }
 
-/// The code-typing step of the join screen.
+/// The address-typing step of the join screen.
 fn typing(screen: &LobbyScreen, state: &LobbyState) -> bool {
     screen.mode == Some(Mode::Join) && matches!(state.joining, Joining::Idle | Joining::Failed(_))
 }
@@ -263,8 +219,6 @@ fn input(
     mut typed: MessageReader<KeyboardInput>,
     buttons: Query<(&PointerState, &Act), Changed<PointerState>>,
     mut asks: MessageWriter<LobbyRequest>,
-    cfg: Option<Res<crate::save::SaveConfig>>,
-    sim: Option<Res<crate::sim::SimState>>,
     (mut loadout, book): (ResMut<crate::emotes::EmoteSlots>, Res<crate::emotes::EmoteBook>),
 ) {
     screen.frame = frames.map_or(screen.frame.wrapping_add(1), |f| f.0);
@@ -298,12 +252,6 @@ fn input(
                 screen.open(Mode::Join);
             }
             screen.typed = code.to_string();
-        } else if let Some(n) = a.strip_prefix("pick=").and_then(|n| n.parse::<usize>().ok()) {
-            let save = screen.saves.as_ref().and_then(|s| s.iter().enumerate().filter(|(_, s)| s.ok).nth(n)).map(|(i, _)| i);
-            match save {
-                Some(i) => take(&mut screen, &state, Act::Save(i), &mut asks, &mut loadout),
-                None => warn!("NVF_PLAY_TEST_LOBBY: no save {n} can join"),
-            }
         } else if let Some(n) = a.strip_prefix("slot=").and_then(|n| n.parse::<usize>().ok()).filter(|n| (1..=crate::emotes::SLOTS).contains(n)) {
             if screen.mode.is_none() {
                 screen.open(Mode::Host);
@@ -319,22 +267,14 @@ fn input(
         } else {
             let act = match a.as_str() {
                 "join" => Some(Act::Join),
-                // The pause menu's Co-op Lobby entry: the lobby as it stands.
+                // The pause menu's Online entry: the screen as it stands.
                 "open" => {
                     if screen.mode.is_none() {
                         screen.open(Mode::Host);
                     }
                     None
                 }
-                "create" => {
-                    if screen.mode.is_none() {
-                        screen.open(Mode::Host);
-                    }
-                    Some(Act::Create)
-                }
-                "close" => Some(Act::Close),
                 "leave" => Some(Act::Leave),
-                "friendly-fire" => Some(Act::FriendlyFire),
                 "back" => Some(Act::Back),
                 "emotes" => {
                     if screen.mode.is_none() {
@@ -356,25 +296,12 @@ fn input(
     if screen.mode.is_none() {
         return;
     }
-    // The saves, once the host is found.
-    if state.joining == Joining::Found && screen.saves.is_none() {
-        let intro = sim.as_deref().and_then(|s| s.refs.cell_by_edid("GSDocMitchellHouse")).map(|c| c.0);
-        let list = cfg.as_deref().and_then(|c| c.dir.as_deref()).map(fnv_save::list).unwrap_or_default();
-        let rows: Vec<SaveRow> = list
-            .into_iter()
-            .map(|(path, h)| {
-                let ok = past_opening(&path, &h, intro);
-                let place = if h.location.is_empty() { "Unknown place".to_string() } else { h.location.clone() };
-                let line = format!("{}, level {}, {place}{}", h.player_name, h.level, if ok { "" } else { " (still in the opening)" });
-                SaveRow { path, name: h.player_name.clone(), line, ok }
-            })
-            .collect();
-        info!("lobby: {} saves, {} past the opening", rows.len(), rows.iter().filter(|r| r.ok).count());
-        screen.saves = Some(rows);
-        screen.selected = 0;
-    }
-    if !matches!(state.joining, Joining::Found) && screen.saves.is_some() {
-        screen.saves = None;
+    // The server answered: the join screen goes (the game starts again joined to it,
+    // [`JoinRun`]).
+    if screen.mode == Some(Mode::Join) && state.joining == Joining::Found {
+        info!("lobby: on the server");
+        screen.close();
+        return;
     }
     // The frame it opened in, the keys were the menu's.
     if screen.frame <= screen.opened + 1 {
@@ -404,9 +331,9 @@ fn input(
                 Key::Enter => chosen = Some(Act::Join),
                 _ => {
                     if let Some(t) = k.text.as_deref() {
-                        for c in t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-') {
+                        for c in t.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':')) {
                             if screen.typed.len() < MAX_TYPED {
-                                screen.typed.push(c.to_ascii_uppercase());
+                                screen.typed.push(c);
                             }
                         }
                     }
@@ -465,26 +392,17 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
             screen.emotes = if back_to.is_some() { Some(None) } else { None };
             screen.selected = back_to.unwrap_or(0);
         }
-        Act::Create => {
-            asks.write(LobbyRequest::Create);
-        }
-        Act::Close => {
-            asks.write(LobbyRequest::Close);
-        }
         Act::Leave => {
             asks.write(LobbyRequest::Leave);
         }
-        Act::FriendlyFire => {
-            asks.write(LobbyRequest::FriendlyFire(!state.friendly_fire));
-        }
         Act::Join => {
-            let code = screen.typed.trim().to_string();
-            if !code.is_empty() {
-                asks.write(LobbyRequest::Find(code));
+            let at = screen.typed.trim().to_string();
+            if !at.is_empty() {
+                asks.write(LobbyRequest::Find(at));
             }
         }
         Act::Back => match (screen.mode, &state.joining) {
-            // Back from the search or the saves: to the code again.
+            // Back from the search: to the address again.
             (Some(Mode::Join), Joining::Finding | Joining::Found) => {
                 asks.write(LobbyRequest::Cancel);
                 screen.selected = 0;
@@ -495,24 +413,6 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
             }
             _ => screen.close(),
         },
-        Act::Save(i) => {
-            if let Some(s) = screen.saves.as_ref().and_then(|v| v.get(i)).filter(|s| s.ok) {
-                info!("lobby: joining with {}", s.path.display());
-                asks.write(LobbyRequest::Load { path: s.path.clone(), name: s.name.clone() });
-            }
-        }
-    }
-}
-
-/// A save past the opening: out of Doc Mitchell's house (`intro`, its cell) and not in
-/// character creation (SetInCharGen, saved only while on).
-fn past_opening(path: &std::path::Path, h: &fnv_save::SaveHeader, intro: Option<u32>) -> bool {
-    if intro.is_some_and(|c| h.place.interior == Some(c)) {
-        return false;
-    }
-    match fnv_save::read(path) {
-        Ok(f) => !f.body.windows(18).any(|w| w == b"\"in_chargen\":true"),
-        Err(_) => false,
     }
 }
 
@@ -521,23 +421,9 @@ fn past_opening(path: &std::path::Path, h: &fnv_save::SaveHeader, intro: Option<
 enum Piece {
     Title(String),
     Line(String, Shade),
-    Big(String),
     Field(String),
     Button(Act, String),
     Row(Act, String, Shade),
-}
-
-fn on_off(on: bool) -> &'static str {
-    if on {
-        "On"
-    } else {
-        "Off"
-    }
-}
-
-/// The host's Friendly Fire button [design: item 122, a lobby option; off by default].
-fn friendly_fire_label(on: bool) -> String {
-    format!("Friendly Fire: {}", on_off(on))
 }
 
 fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
@@ -551,66 +437,28 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
     match screen.mode {
         None => {}
         Some(Mode::Host) if state.guest => {
-            v.push(Title("Co-op Lobby".into()));
-            let host = state.players.iter().find_map(|p| p.strip_suffix(" (host)"));
-            v.push(Line(host.map_or_else(|| "You are in another player's lobby.".to_string(), |h| format!("You are in {h}'s lobby.")), Shade::Bright));
+            v.push(Title("Online".into()));
             players(&mut v, state);
-            v.push(Line(format!("Friendly fire: {} (the host's choice)", on_off(state.friendly_fire)), Shade::Dim));
-            v.push(Button(Act::Leave, "Leave Lobby".into()));
+            v.push(Button(Act::Leave, "Leave Server".into()));
             v.push(Button(Act::Emotes, "Emotes".into()));
         }
         Some(Mode::Host) => {
-            v.push(Title("Co-op Lobby".into()));
-            match &state.hosting {
-                Hosting::Off => {
-                    v.push(Line("Open a lobby on this game: friends join with its code, from their main menu's Join Lobby.".into(), Shade::Bright));
-                    v.push(Button(Act::Create, "Create Lobby".into()));
-                    v.push(Button(Act::FriendlyFire, friendly_fire_label(state.friendly_fire)));
-                    v.push(Button(Act::Emotes, "Emotes".into()));
-                }
-                Hosting::Opening => v.push(Line("Asking your router to let friends in...".into(), Shade::Bright)),
-                Hosting::Open { code, note } => {
-                    v.push(Line("Lobby code:".into(), Shade::Dim));
-                    v.push(Big(code.clone()));
-                    v.push(Line("Tell your friends this code. It is also in lobby-code.txt in the NVForever folder.".into(), Shade::Dim));
-                    if let Some(n) = note {
-                        v.push(Line(n.clone(), Shade::Bright));
-                    }
-                    players(&mut v, state);
-                    v.push(Button(Act::Close, "Close Lobby".into()));
-                    v.push(Button(Act::FriendlyFire, friendly_fire_label(state.friendly_fire)));
-                    v.push(Button(Act::Emotes, "Emotes".into()));
-                }
-            }
+            v.push(Title("Online".into()));
+            v.push(Line("Not on a server: join one from the main menu's Join Server.".into(), Shade::Bright));
+            v.push(Button(Act::Emotes, "Emotes".into()));
         }
         Some(Mode::Join) => {
-            v.push(Title("Join Lobby".into()));
-            match (&state.joining, &screen.saves) {
-                (Joining::Idle | Joining::Failed(_), _) => {
-                    v.push(Line("Type the host's lobby code:".into(), Shade::Bright));
+            v.push(Title("Join Server".into()));
+            match &state.joining {
+                Joining::Idle | Joining::Failed(_) => {
+                    v.push(Line("Type the server's address (an IP or a name; add :port if not 47960):".into(), Shade::Bright));
                     v.push(Field(screen.typed.clone()));
                     if let Joining::Failed(why) = &state.joining {
                         v.push(Line(why.clone(), Shade::Bright));
                     }
                     v.push(Button(Act::Join, "Join".into()));
                 }
-                (Joining::Finding, _) | (Joining::Found, None) => v.push(Line("Looking for the host...".into(), Shade::Bright)),
-                (Joining::Found, Some(saves)) => {
-                    v.push(Line("Found the host. Choose the save you play with:".into(), Shade::Bright));
-                    if !saves.iter().any(|s| s.ok) {
-                        v.push(Line("None of your saves is past Doc Mitchell's yet: play the opening first.".into(), Shade::Bright));
-                    }
-                    let list = acts(screen, state);
-                    // A window of the rows round the chosen one.
-                    let chosen_row = match list.get(screen.selected) {
-                        Some(Act::Save(i)) => *i,
-                        _ => 0,
-                    };
-                    let first = chosen_row.saturating_sub(SAVE_ROWS - 1).min(saves.len().saturating_sub(SAVE_ROWS));
-                    for (i, s) in saves.iter().enumerate().skip(first).take(SAVE_ROWS) {
-                        v.push(Row(Act::Save(i), s.line.clone(), if s.ok { Shade::Bright } else { Shade::Dim }));
-                    }
-                }
+                Joining::Finding | Joining::Found => v.push(Line("Connecting to the server...".into(), Shade::Bright)),
             }
         }
     }
@@ -663,9 +511,9 @@ fn emote_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, slot: Option<usize>) {
     }
 }
 
-/// Who is in the lobby, one a line (the host and this player marked by the network side).
+/// Who is on the server, one a line (this player marked by the network side).
 fn players(v: &mut Vec<Piece>, state: &LobbyState) {
-    v.push(Piece::Line(format!("Players ({} of {LOBBY_PLAYERS}):", state.players.len()), Shade::Dim));
+    v.push(Piece::Line(format!("Players ({} of {}):", state.players.len(), LOBBY_PLAYERS - 1), Shade::Dim));
     for p in &state.players {
         v.push(Piece::Line(format!("  {p}"), Shade::Bright));
     }
@@ -714,7 +562,6 @@ fn draw(
     let height = |p: &Piece| match p {
         Piece::Title(_) => ITEM + 8.0,
         Piece::Line(t, _) => f.small.font.lines(t, Some(inner)).len().max(1) as f32 * STEP + 6.0,
-        Piece::Big(_) => ITEM + 16.0,
         Piece::Field(_) | Piece::Button(..) => ITEM + 6.0,
         Piece::Row(..) => ITEM,
     };
@@ -744,10 +591,6 @@ fn draw(
                     }
                     Piece::Line(t, shade) => {
                         p.spawn(at(inner, h)).with_children(|n| wrapped(n, &f.small, t, inner, STEP, color(*shade)));
-                    }
-                    Piece::Big(t) => {
-                        let w = f.entry.font.width(t);
-                        p.spawn(at(inner, ITEM + 8.0)).with_children(|n| text(n, &f.entry, t, ((inner - w) / 2.0).max(0.0), ITEM * 0.8, color(Shade::Bright)));
                     }
                     Piece::Field(t) => {
                         let node = Node { border: UiRect::all(u(LINE)), ..at(inner, ITEM) };
@@ -783,56 +626,28 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_sees_the_players_and_can_leave_not_create() {
+    fn a_player_on_a_server_sees_the_players_and_can_leave() {
         let screen = opened(Mode::Host);
-        let state = LobbyState { players: vec!["Cass (you)".into(), "Veronica (host)".into()], guest: true, ..default() };
+        let state = LobbyState { players: vec!["Cass (you)".into(), "Veronica".into()], guest: true, ..default() };
         assert_eq!(acts(&screen, &state), vec![Act::Leave, Act::Emotes, Act::Back]);
         let p = pieces(&screen, &state);
-        assert!(p.contains(&Piece::Line("You are in Veronica's lobby.".into(), Shade::Bright)));
-        assert!(p.contains(&Piece::Line("  Cass (you)".into(), Shade::Bright)) && p.contains(&Piece::Line("  Veronica (host)".into(), Shade::Bright)));
-        assert!(p.contains(&Piece::Button(Act::Leave, "Leave Lobby".into())));
-        assert!(!p.iter().any(|x| matches!(x, Piece::Button(Act::Create | Act::Close, _))), "nothing of the host's");
-        // Left: the normal choice again.
-        assert!(p.contains(&Piece::Line("Friendly fire: Off (the host's choice)".into(), Shade::Dim)));
-        let alone = LobbyState::default();
-        assert_eq!(acts(&screen, &alone), vec![Act::Create, Act::FriendlyFire, Act::Emotes, Act::Back]);
+        assert!(p.contains(&Piece::Line("  Cass (you)".into(), Shade::Bright)) && p.contains(&Piece::Line("  Veronica".into(), Shade::Bright)));
+        assert!(p.contains(&Piece::Button(Act::Leave, "Leave Server".into())));
+        // Not on a server: the emotes alone.
+        assert_eq!(acts(&screen, &LobbyState::default()), vec![Act::Emotes, Act::Back]);
     }
 
     #[test]
-    fn the_host_lists_the_same_players_one_a_line() {
-        let screen = opened(Mode::Host);
-        let state = LobbyState { hosting: Hosting::Open { code: "ABCD-EFGH".into(), note: None }, players: vec!["Veronica (host, you)".into(), "Cass".into()], ..default() };
-        let p = pieces(&screen, &state);
-        assert!(p.contains(&Piece::Line("  Cass".into(), Shade::Bright)));
-        assert_eq!(acts(&screen, &state), vec![Act::Close, Act::FriendlyFire, Act::Emotes, Act::Back]);
-        assert!(p.contains(&Piece::Button(Act::FriendlyFire, "Friendly Fire: Off".into())));
-        let on = LobbyState { friendly_fire: true, ..state };
-        assert!(pieces(&screen, &on).contains(&Piece::Button(Act::FriendlyFire, "Friendly Fire: On".into())));
-    }
-
-    #[test]
-    fn a_full_lobby_of_six_lists_every_player_and_fits_the_screen() {
-        // The lobby takes the host and `nvf_coop::net::MAX_GUESTS` (5) guests.
-        let screen = opened(Mode::Host);
-        let names = ["Veronica (host, you)", "Cass", "Boone", "Arcade", "Lily", "Raul"];
-        let state = LobbyState { hosting: Hosting::Open { code: "ABCD-EFGH".into(), note: None }, players: names.iter().map(|n| n.to_string()).collect(), ..default() };
-        let p = pieces(&screen, &state);
-        for n in names {
-            assert!(p.contains(&Piece::Line(format!("  {n}"), Shade::Bright)), "{n} listed");
-        }
-        assert!(p.contains(&Piece::Line("Players (6 of 6):".into(), Shade::Dim)));
-        // The panel's height as `draw` measures it, a long line taken as three lines of
-        // small print (the font is not loaded here): it stays inside the 960-unit screen
-        // (at 540 px too, since interface units scale with the view's height).
-        let height = |p: &Piece| match p {
-            Piece::Title(_) => ITEM + 8.0,
-            Piece::Line(t, _) => (if t.len() > 50 { 3.0 } else { 1.0 }) * STEP + 6.0,
-            Piece::Big(_) => ITEM + 16.0,
-            Piece::Field(_) | Piece::Button(..) => ITEM + 6.0,
-            Piece::Row(..) => ITEM,
-        };
-        let total: f32 = p.iter().map(height).sum::<f32>() + 2.0 * PAD;
-        assert!(TOP + total <= 960.0, "the six-player lobby reaches {}", TOP + total);
+    fn the_join_screen_takes_an_address_and_waits_for_the_server() {
+        let mut screen = opened(Mode::Join);
+        screen.typed = "192.168.1.20:47961".into();
+        let idle = LobbyState::default();
+        assert_eq!(acts(&screen, &idle), vec![Act::Join, Act::Back]);
+        assert!(typing(&screen, &idle));
+        assert!(pieces(&screen, &idle).contains(&Piece::Field("192.168.1.20:47961".into())));
+        let finding = LobbyState { joining: Joining::Finding, ..default() };
+        assert_eq!(acts(&screen, &finding), vec![Act::Back]);
+        assert!(pieces(&screen, &finding).contains(&Piece::Line("Connecting to the server...".into(), Shade::Bright)));
     }
 
     #[test]

@@ -835,7 +835,7 @@ enum Entry {
     Continue,
     Save,
     Load,
-    /// Co-op (private fork): the host's lobby screen, `crate::lobby`.
+    /// Online (private fork): who is on the server, the Emotes menu: `crate::lobby`.
     Lobby,
     /// Back to the world in photo mode (`crate::photo_mode`), the way a controller opens it
     /// [design, owner request 2026-11-09].
@@ -877,7 +877,7 @@ impl Entry {
             Entry::Continue => "Continue",
             Entry::Save => "Save",
             Entry::Load => "Load",
-            Entry::Lobby => "Lobby",
+            Entry::Lobby => "Online",
             Entry::Photo => "Photo Mode",
             Entry::Settings => "Settings",
             Entry::Console => CONSOLE_LABEL,
@@ -5818,7 +5818,7 @@ mod tests {
     #[test]
     fn the_console_entry_stands_where_help_was() {
         let labels: Vec<&str> = super::entries(true, true).iter().map(|e| e.label()).collect();
-        assert_eq!(labels, ["Continue", "Save", "Load", "Lobby", "Settings", CONSOLE_LABEL, MODS_LABEL, "Quit"]);
+        assert_eq!(labels, ["Continue", "Save", "Load", "Online", "Settings", CONSOLE_LABEL, MODS_LABEL, "Quit"]);
         assert!(!super::entries(false, false).contains(&Entry::Console));
     }
 
@@ -6798,8 +6798,8 @@ mod tests {
     #[test]
     fn the_mods_entry_stands_before_quit_only_when_a_mod_added_one() {
         let labels = |mods| entries(mods, false).iter().map(|e| e.label()).collect::<Vec<_>>();
-        assert_eq!(labels(false), ["Continue", "Save", "Load", "Lobby", "Settings", "Quit"]);
-        assert_eq!(labels(true), ["Continue", "Save", "Load", "Lobby", "Settings", "Mods", "Quit"]);
+        assert_eq!(labels(false), ["Continue", "Save", "Load", "Online", "Settings", "Quit"]);
+        assert_eq!(labels(true), ["Continue", "Save", "Load", "Online", "Settings", "Mods", "Quit"]);
         assert!(Page::Mods.opened_by("Mods"));
         assert!(!Page::Mods.opened_by("Settings"));
         assert_eq!(Page::Mods.settings_row(), None);

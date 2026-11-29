@@ -665,12 +665,12 @@ struct Args {
     /// (Layer 4, nvf-play) instead of the free-fly camera.
     #[arg(long)]
     play: bool,
-    /// Co-op prototype (private fork, coop.rs): host a game for up to five guests on
-    /// this UDP port.
-    #[arg(long, requires = "play", conflicts_with = "join")]
+    /// Online server (coop.rs): the UDP port it serves on (47960 by default). Only with
+    /// `--server`: a player's own game never hosts.
+    #[arg(long, requires = "server", conflicts_with = "join")]
     host: Option<u16>,
-    /// Co-op prototype: join the game hosted at this address (`host:port`; the port
-    /// defaults to 47960). Guests are kept near the host (the leash).
+    /// Online: join the server at this address (`host:port`; the port defaults to
+    /// 47960).
     #[arg(long, requires = "play")]
     join: Option<String>,
     /// Co-op prototype: the name the other players see.
@@ -2921,7 +2921,7 @@ fn start_days(day: Option<f32>, sky_day: Option<f32>, plugins: Option<f32>) -> (
 /// values, in both the `--flag value` and `--flag=value` forms), for the run that takes
 /// over a load (handoff.rs).
 fn restart_args(args: &[String]) -> Vec<String> {
-    const VALUED: [&str; 13] = ["--load", "--load-refused", "--cell", "--pos", "--heading", "--pitch", "--hour", "--weather", "--world", "--eye-height", "--size", "--window-at", "--handoff"];
+    const VALUED: [&str; 14] = ["--load", "--load-refused", "--join", "--cell", "--pos", "--heading", "--pitch", "--hour", "--weather", "--world", "--eye-height", "--size", "--window-at", "--handoff"];
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -3427,6 +3427,8 @@ mod tests {
         assert!(!parse(&["--play", "--cell", "Goodsprings"]).server);
         assert!(Args::try_parse_from(["nvforever", "--server", "--cell", "Goodsprings"]).is_err(), "needs --play");
         assert!(Args::try_parse_from(["nvforever", "--play", "--server", "--join", "127.0.0.1:27990"]).is_err());
+        // A player's own game never hosts (2026-11-29): `--host` only with `--server`.
+        assert!(Args::try_parse_from(["nvforever", "--play", "--host", "27990"]).is_err());
     }
 
     #[test]
