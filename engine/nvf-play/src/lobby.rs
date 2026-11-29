@@ -38,9 +38,6 @@ const PAD: f32 = 24.0;
 const STEP: f32 = 30.0;
 /// Emotes and their categories' headings shown at once.
 const EMOTE_ROWS: usize = 10;
-/// Players a lobby takes: the host and `nvf_coop::net::MAX_GUESTS` guests (nvforever's
-/// co-op tests check the two agree).
-pub const LOBBY_PLAYERS: usize = 6;
 /// The longest address typed (a domain and its port).
 const MAX_TYPED: usize = 64;
 
@@ -513,7 +510,7 @@ fn emote_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, slot: Option<usize>) {
 
 /// Who is on the server, one a line (this player marked by the network side).
 fn players(v: &mut Vec<Piece>, state: &LobbyState) {
-    v.push(Piece::Line(format!("Players ({} of {}):", state.players.len(), LOBBY_PLAYERS - 1), Shade::Dim));
+    v.push(Piece::Line(format!("Players ({}):", state.players.len()), Shade::Dim));
     for p in &state.players {
         v.push(Piece::Line(format!("  {p}"), Shade::Bright));
     }

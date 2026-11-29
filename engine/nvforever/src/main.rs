@@ -688,6 +688,9 @@ struct Args {
     /// Sunny Smiles by default.
     #[arg(long, default_value = "0x104E84", value_parser = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| e.to_string()))]
     coop_base: u32,
+    /// Online server: the most players it takes (P4; 1 to 250).
+    #[arg(long, requires = "server", default_value_t = nvf_coop::net::DEFAULT_GUESTS)]
+    max_players: usize,
     /// Online server (private fork, docs/design/online-server.md, phase P1): host on
     /// --host's port (47960 by default) with nobody at this game. The window stays hidden;
     /// this game's own player is a ghost at the start place (--cell, --load), unseen,
@@ -2512,7 +2515,7 @@ fn main() -> AppExit {
             app.add_plugins(pose_watch::PoseWatchPlugin);
             app.add_plugins(actor_twins::ActorTwinsPlugin);
             // Co-op (private fork): idle until a lobby is opened or joined.
-            app.add_plugins(coop::CoopPlugin(coop::Config { host: args.host, join: args.join.clone(), name: args.coop_name.clone(), base: args.coop_base }));
+            app.add_plugins(coop::CoopPlugin(coop::Config { host: args.host, join: args.join.clone(), name: args.coop_name.clone(), base: args.coop_base, max_players: args.max_players }));
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).

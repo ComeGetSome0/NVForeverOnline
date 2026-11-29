@@ -362,6 +362,17 @@ fn is_authored(world: &fnv_sim::World, r: FormId, v: &Value) -> bool {
 }
 
 /// Whether reference `r` is in the area of a player at `place`, `feet`.
+/// Whether the host's NPC `n` is near a guest in `place` at `feet` (P4: each guest is sent
+/// the NPCs near it alone): in its interior, or in its worldspace within [`REACH`]. One
+/// whose space is not said is sent.
+fn npc_near(n: &nvf_coop::net::NpcState, place: Place, feet: [f32; 3]) -> bool {
+    match place {
+        _ if n.space == 0 => true,
+        Place::Interior(c) => n.space == c,
+        Place::Exterior(w) => n.space == w && (n.feet[0] - feet[0]).hypot(n.feet[1] - feet[1]) <= REACH,
+    }
+}
+
 fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> bool {
     let (cell, pos) = match world.peek(r) {
         Some(s) => (s.cell, s.pos),
@@ -775,8 +786,9 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 consider(FormId(f), &mut changes, true);
             }
         }
-        // The actors the host draws: Life and Anim each tick, Look on a sweep.
-        for n in &r.host_npcs {
+        // The actors the host draws near this guest (P4): Life and Anim each tick, Look on
+        // a sweep.
+        for n in r.host_npcs.iter().filter(|n| npc_near(n, place, feet)) {
             let rf = FormId(n.reference);
             let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead(rf) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
             if sweep || shadow.of(n.reference).all(|s| s.comp() != comp::LOOK) {
@@ -819,7 +831,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         let sent = r.poses.entry(id).or_default();
         let mut poses = Vec::new();
         let eye = [feet[0], feet[1], feet[2] + 120.0];
-        for n in &r.host_npcs {
+        for n in r.host_npcs.iter().filter(|n| npc_near(n, place, feet)) {
             let pose = ActorPose { reference: n.reference, feet: n.feet, heading: n.heading, pitch: n.pitch, flags: n.flags, attacks: n.attacks, health: n.health }.quantised();
             let d = (n.feet[0] - feet[0]).hypot(n.feet[1] - feet[1]);
             let hz = repl::pose_hz(d, repl::in_view(eye, yaw, n.feet));

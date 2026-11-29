@@ -1,5 +1,11 @@
-//! The online wire: one UDP socket, a host (an online server) and up to [`MAX_GUESTS`]
-//! guests (its players).
+//! The online wire: one UDP socket, a host (an online server) and up to its cap of guests
+//! (its players: [`Session::set_max_guests`], at most [`MAX_GUESTS`]).
+//!
+//! **Interest (online-server.md P4).** The host passes a guest's state, look and
+//! animations on only to the guests the game says hear it ([`Session::set_interest`]: the
+//! players near it); every guest hears the host. The host's list of names
+//! ([`Msg::Names`], in pages of [`NAMES_PAGE`]) is the roster: a guest keeps every player
+//! on it as present, so one it does not hear is not taken for lost.
 //!
 //! The host is the hub: each game sends its own player's [`PlayerState`] to the host
 //! [`SEND_HZ`] times a second, and the host passes every guest's state on to the other
@@ -104,10 +110,18 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// player's state its health (the bar over its head). 155: an NPC's state its health too.
 /// 156 (player-hosted co-op and split screen removed, 2026-11-29): Hello carries no lobby
 /// key, and message kind 27 (a game behind a guest) is no longer sent or read.
-pub const VERSION: u8 = 156;
+/// 157 (P4, more players): the names go in pages ([`NAMES_PAGE`]) and keep the players
+/// on them present; up to [`MAX_GUESTS`] guests.
+pub const VERSION: u8 = 157;
 /// The UDP port an online server serves on unless told another.
 pub const DEFAULT_PORT: u16 = 47_960;
-pub const MAX_GUESTS: usize = 5;
+/// The most guests a host can take: player ids are one byte, 0 the host's
+/// (online-server.md P4: the target is 150 players).
+pub const MAX_GUESTS: usize = 250;
+/// The guests a host takes unless told another number ([`Session::set_max_guests`]).
+pub const DEFAULT_GUESTS: usize = 150;
+/// Names in one [`Msg::Names`] packet (each at most [`NAME_MAX`] bytes and two more).
+pub const NAMES_PAGE: usize = 24;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
 pub const LOST_AFTER: Duration = Duration::from_secs(4);
@@ -126,7 +140,7 @@ const REL_PACKETS: usize = 4;
 
 /// Where a player is: an interior cell, or a worldspace (exterior), by FormID in the
 /// game's load order. Both games must run the same load order for the IDs to agree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
     Interior(u32),
     Exterior(u32),
@@ -396,6 +410,7 @@ pub mod more_flag {
 }
 
 impl PlayerState {
+
     /// A state with nothing in hand and nothing worn.
     pub fn at(place: Place, feet: [f32; 3], yaw: f32) -> Self {
         Self { place, feet, yaw, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, attack_kind: 0, reloads: 0, worn: [0; MAX_WORN], worn_len: 0, pipboy: 0, furniture: 0, more: 0, emote: EmoteState { id: 0, variant: 0, phase: 0, step: 0, t: 0.0 }, health: HEALTH_UNKNOWN }
@@ -842,6 +857,11 @@ pub struct Session {
     /// The host's own name, and when every player's names last went.
     own_name: String,
     last_names: Option<Instant>,
+    /// A host's cap of guests ([`Session::set_max_guests`]).
+    max_guests: usize,
+    /// A host's: which guests each guest hears ([`Session::set_interest`]); `None`, or a
+    /// guest not in it: every one.
+    interest: Option<HashMap<u8, Vec<u8>>>,
     /// The host's NPCs' lines, and the last sent (when, which); a guest's newest heard.
     lines: Vec<LineView>,
     last_lines: Option<(Instant, Vec<(u32, u32)>)>,
@@ -931,7 +951,7 @@ impl Session {
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
         sock.set_nonblocking(true)?;
-        Ok(Self { sock, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, level: None, last_level: None, own_name: String::new(), last_names: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), secure: RefCell::new(crate::secure::Links::new(crate::secure::Identity::generate())) })
+        Ok(Self { sock, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, level: None, last_level: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), secure: RefCell::new(crate::secure::Links::new(crate::secure::Identity::generate())) })
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -962,6 +982,28 @@ impl Session {
     /// and every [`LEVEL_EVERY`].
     pub fn set_level(&mut self, level: LevelView) {
         self.level = Some(level);
+    }
+
+    /// A host's cap of guests (1 to [`MAX_GUESTS`]); one more is told the game is full.
+    pub fn set_max_guests(&mut self, n: usize) {
+        self.max_guests = n.clamp(1, MAX_GUESTS);
+    }
+
+    /// A host's: which guests each guest hears (module notes): for each guest id, the
+    /// others whose state, look and animations go to it. A guest not in the map hears
+    /// every one.
+    pub fn set_interest(&mut self, interest: HashMap<u8, Vec<u8>>) {
+        self.interest = Some(interest);
+    }
+
+    /// Whether guest `to` hears guest `from` ([`Session::set_interest`]).
+    fn hears(&self, to: u8, from: u8) -> bool {
+        from == 0 || self.interest.as_ref().and_then(|m| m.get(&to)).is_none_or(|s| s.contains(&from))
+    }
+
+    /// The addresses of the guests that hear guest `from`, it aside.
+    fn hearers(&self, from: u8) -> Vec<SocketAddr> {
+        self.peers.iter().filter(|o| o.id != from && self.hears(o.id, from)).filter_map(|o| o.addr).collect()
     }
 
     /// The host's own name, for the guests ([`Msg::Names`]).
@@ -1372,10 +1414,12 @@ impl Session {
             }
         }
         if self.is_host() && !self.peers.is_empty() && self.last_names.is_none_or(|t| now - t >= NAMES_EVERY) {
-            let names = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().map(|p| (p.id, p.name.clone()))).collect();
-            let msg = Msg::Names { names };
-            for addr in self.peers.iter().filter_map(|p| p.addr) {
-                self.sock_send(&msg, addr);
+            let names: Vec<(u8, String)> = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().map(|p| (p.id, p.name.clone()))).collect();
+            for page in names.chunks(NAMES_PAGE) {
+                let msg = Msg::Names { names: page.to_vec() };
+                for addr in self.peers.iter().filter_map(|p| p.addr) {
+                    self.sock_send(&msg, addr);
+                }
             }
             self.last_names = Some(now);
         }
@@ -1564,7 +1608,8 @@ impl Session {
                     self.sock_send(&Msg::Welcome { id }, from);
                     return;
                 }
-                let Some(id) = (1..=MAX_GUESTS as u8).find(|i| self.peers.iter().all(|p| p.id != *i)) else {
+                let free = (1..=MAX_GUESTS as u8).find(|i| self.peers.iter().all(|p| p.id != *i));
+                let Some(id) = free.filter(|_| self.peers.len() < self.max_guests) else {
                     self.sock_send(&Msg::Full, from);
                     return;
                 };
@@ -1597,7 +1642,7 @@ impl Session {
                 }
                 p.last_seq = Some(seq);
                 let relay = Msg::State { id, seq, state };
-                for addr in self.peers.iter().filter(|o| o.id != id).filter_map(|o| o.addr) {
+                for addr in self.hearers(id) {
                     self.sock_send(&relay, addr);
                 }
                 self.events.push(Event::State { id, state });
@@ -1619,9 +1664,10 @@ impl Session {
                 if p.take_look(look.clone()) {
                     self.events.push(Event::Look { id, look: look.clone() });
                 }
-                // Each time (it comes again every LOOK_EVERY): a guest who joined since has it.
+                // Each time (it comes again every LOOK_EVERY): a guest who joined since, or
+                // came near since, has it.
                 let relay = Msg::Look { id, look };
-                for addr in self.peers.iter().filter(|o| o.id != id).filter_map(|o| o.addr) {
+                for addr in self.hearers(id) {
                     self.sock_send(&relay, addr);
                 }
             }
@@ -1693,8 +1739,7 @@ impl Session {
                     return;
                 }
                 let msg = Msg::Anim { id, seq, cue: cue.clone() };
-                let to: Vec<SocketAddr> = self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr).collect();
-                for addr in to {
+                for addr in self.hearers(id) {
                     for _ in 0..HIT_COPIES {
                         self.sock_send(&msg, addr);
                     }
@@ -1916,6 +1961,8 @@ impl Session {
                             self.peers.last_mut().unwrap()
                         }
                     };
+                    // On the host's roster: present, heard or not (module notes).
+                    p.last_heard = now;
                     if p.name != name {
                         p.name = name.clone();
                         self.events.push(Event::Named { id: peer, name });
@@ -2086,6 +2133,16 @@ impl Link {
         self.with(|s| s.set_name(name));
     }
 
+    /// [`Session::set_max_guests`].
+    pub fn set_max_guests(&self, n: usize) {
+        self.with(|s| s.set_max_guests(n));
+    }
+
+    /// [`Session::set_interest`].
+    pub fn set_interest(&self, interest: HashMap<u8, Vec<u8>>) {
+        self.with(|s| s.set_interest(interest));
+    }
+
     pub fn set_lines(&self, lines: Vec<LineView>) {
         self.with(|s| s.set_lines(lines));
     }
@@ -2219,7 +2276,7 @@ fn encode(msg: &Msg) -> Vec<u8> {
         Msg::Who => b.push(6),
         Msg::Ping => b.push(7),
         Msg::Names { names } => {
-            let names: Vec<_> = names.iter().take(MAX_GUESTS + 1).collect();
+            let names: Vec<_> = names.iter().take(NAMES_PAGE).collect();
             b.extend_from_slice(&[21, names.len() as u8]);
             for (id, name) in names {
                 let name = truncate(name);
@@ -2709,7 +2766,7 @@ fn decode(b: &[u8]) -> Option<Msg> {
         }
         21 => {
             let n = r.u8()? as usize;
-            if n > MAX_GUESTS + 1 {
+            if n > NAMES_PAGE {
                 return None;
             }
             let mut names = Vec::with_capacity(n);
@@ -2970,6 +3027,66 @@ mod tests {
         host.send_progress(hit.clone());
         let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| progress(&seen[1]).len() == 2 && progress(&seen[2]).len() == 2);
         assert_eq!(progress(&seen[1]), [Event::Progress { id: 0, what: credit }, Event::Progress { id: 0, what: hit }]);
+    }
+
+    /// A host takes as many guests as its cap says; one more is told the game is full.
+    #[test]
+    fn a_host_takes_guests_up_to_its_cap() {
+        let (mut host, mut guests, _) = host_and(2);
+        host.set_max_guests(1);
+        let (a, b) = guests.split_at_mut(1);
+        let (a, b) = (&mut a[0], &mut b[0]);
+        let mut clock = Instant::now();
+        let step = Duration::from_millis(10);
+        let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1..].iter().any(|s| s.iter().any(|e| matches!(e, Event::Welcomed(_)))) && seen[1..].iter().any(|s| s.contains(&Event::Refused)));
+        assert_eq!(seen[1..].iter().filter(|s| s.contains(&Event::Refused)).count(), 1);
+        assert_eq!(host.peers.len(), 1);
+    }
+
+    /// A guest that does not hear another (interest, P4) gets none of its states, and still
+    /// keeps it present by the host's roster of names: never lost.
+    #[test]
+    fn a_guest_not_hearing_another_keeps_it_present_by_the_roster() {
+        let (mut host, mut guests, _) = host_and(2);
+        let (a, b) = guests.split_at_mut(1);
+        let (a, b) = (&mut a[0], &mut b[0]);
+        let mut clock = Instant::now();
+        let step = Duration::from_millis(20);
+        run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
+        let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
+        host.set_interest(HashMap::from([(ida, vec![]), (idb, vec![ida])]));
+        let state = PlayerState::at(Place::Exterior(0x3C), [1.0, 2.0, 3.0], 0.0);
+        a.set_state(state);
+        b.set_state(state);
+        let mut heard = [false; 2];
+        let mut lost = [false; 2];
+        for _ in 0..400 {
+            clock += step;
+            for (i, s) in [&mut host, &mut *a, &mut *b].into_iter().enumerate() {
+                s.tick(clock);
+                for e in s.take_events() {
+                    match e {
+                        Event::State { id, .. } if i == 1 && id == idb => heard[0] = true,
+                        Event::State { id, .. } if i == 2 && id == ida => heard[1] = true,
+                        Event::Lost(id) if i > 0 && id != 0 => lost[i - 1] = true,
+                        _ => {}
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!heard[0], "the first guest hears nobody but the host");
+        assert!(heard[1], "the second hears the first");
+        assert!(!lost[0] && !lost[1], "the roster keeps both present: {lost:?}");
+    }
+
+    /// A page of names round-trips; a packet with more is refused.
+    #[test]
+    fn the_names_go_in_pages() {
+        let names: Vec<(u8, String)> = (0..NAMES_PAGE as u8).map(|i| (i, "N".repeat(NAME_MAX))).collect();
+        let bytes = encode(&Msg::Names { names: names.clone() });
+        assert!(bytes.len() < 1200, "{} bytes", bytes.len());
+        assert_eq!(decode(&bytes), Some(Msg::Names { names }));
     }
 
     /// Each guest learns the host's name and the other guest's, never its own.

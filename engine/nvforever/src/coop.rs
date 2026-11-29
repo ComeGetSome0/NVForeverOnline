@@ -197,6 +197,15 @@ pub fn server() -> bool {
 }
 /// How far behind the newest state the others are drawn, so there are two to blend.
 const DELAY: f32 = 0.1;
+/// A guest draws another player only while it hears it ([`share_interest`] on the
+/// server): one whose newest state is older than this (seconds) and not lost has gone
+/// out of hearing, and its body goes [design].
+const OUT_OF_HEARING: f32 = 2.0;
+/// An online server's players hear those within this distance (game units, the same
+/// place) [design: as far as the NPCs' changes reach a player, `replication::REACH`].
+pub(crate) const HEARING: f32 = 9000.0;
+/// How often an online server works out who hears whom (seconds).
+const HEARING_EVERY: f32 = 0.5;
 /// The puppets' references: plugin index FE, which no FNV load order uses.
 const PUPPET_REF: u32 = 0xFE00_C000;
 /// The record a player with a look is drawn from: the player's own, as this game draws
@@ -252,6 +261,8 @@ pub struct Config {
     pub name: String,
     /// The NPC (base FormID) the other players are drawn as.
     pub base: u32,
+    /// An online server's cap of players (`--max-players`, P4).
+    pub max_players: usize,
 }
 
 pub struct CoopPlugin(pub Config);
@@ -432,6 +443,10 @@ impl Plugin for CoopPlugin {
             info!("co-op: the server was left in the run before: not joining again");
         } else if let Some(port) = c.host.filter(|_| server()) {
             coop.start_hosting(port);
+            if let Some(link) = &coop.link {
+                link.set_max_guests(c.max_players);
+                info!("co-op: this server takes up to {} players", c.max_players.clamp(1, nvf_coop::net::MAX_GUESTS));
+            }
         } else if let Some(join) = c.join.clone() {
             coop.start_joining(&join);
         }
@@ -439,6 +454,8 @@ impl Plugin for CoopPlugin {
             .insert_resource(coop)
             .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing).chain(), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
             .add_systems(Update, peer_emotes.after(social_mates))
+            // An online server's players hear only those near them (P4, [`share_interest`]).
+            .add_systems(Update, share_interest.after(take_events))
             .add_systems(Update, server_ghost.before(nvf_play::PlaySet::Scripts))
             // An online server's characters (`characters`), after the link's progress.
             .add_systems(Update, characters::keep_characters.after(progress))
@@ -1098,6 +1115,36 @@ impl Peer {
         let moved = (0..3).map(|k| (b.feet[k] - a.feet[k]).powi(2)).sum::<f32>() > 0.25;
         Some((b.place, feet, a.yaw + turn * f, moved && !self.lost))
     }
+}
+
+/// An online server: which of its players hear which (P4): those in the same place within
+/// [`HEARING`] of each other, from their newest states, every [`HEARING_EVERY`]. The link
+/// passes a player's state, look and animations on only to those
+/// (`nvf_coop::net::Session::set_interest`).
+fn share_interest(time: Res<Time>, coop: Res<Coop>, mut at: Local<f32>) {
+    let Some(link) = coop.link.as_ref().filter(|l| l.is_host() && server()) else { return };
+    let now = time.elapsed_secs();
+    if now - *at < HEARING_EVERY {
+        return;
+    }
+    *at = now;
+    let players: Vec<(u8, Place, [f32; 3])> = coop.peers.iter().filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet))).collect();
+    link.set_interest(hearing(&players));
+}
+
+/// Who hears whom among `players` (id, place, feet): those in the same place within
+/// [`HEARING`] (pure, [`share_interest`]).
+pub(crate) fn hearing(players: &[(u8, Place, [f32; 3])]) -> HashMap<u8, Vec<u8>> {
+    let mut by_place: HashMap<Place, Vec<(u8, [f32; 3])>> = HashMap::new();
+    for &(id, place, feet) in players {
+        by_place.entry(place).or_default().push((id, feet));
+    }
+    let mut out = HashMap::new();
+    for &(id, place, feet) in players {
+        let near = by_place[&place].iter().filter(|(o, f)| *o != id && (f[0] - feet[0]).hypot(f[1] - feet[1]) <= HEARING).map(|(o, _)| *o).collect();
+        out.insert(id, near);
+    }
+    out
 }
 
 /// The minigame tables between this game and the link: who is on, who is near, this
@@ -2275,8 +2322,11 @@ fn draw(
         } else if p.drawn_in.is_some_and(|d| d != place || (d != here && !held.contains(&d))) {
             p.undraw();
         }
-        // An online server's own player has no body (`net::more_flag::GHOST`).
-        let visible = (place == here || held.contains(&place)) && newest.more & nvf_coop::net::more_flag::GHOST == 0;
+        // An online server's own player has no body (`net::more_flag::GHOST`); a player
+        // this game no longer hears (P4, gone out of hearing) has none either.
+        let heard_at = p.samples.back().map_or(now, |(t, _)| *t);
+        let in_hearing = server() || p.lost || now - heard_at < OUT_OF_HEARING;
+        let visible = (place == here || held.contains(&place)) && newest.more & nvf_coop::net::more_flag::GHOST == 0 && in_hearing;
         // Not here: no body of it here either (one spawned but not yet found as its root
         // would stay frozen where it was).
         if !visible && (p.spawned || p.root.is_some()) {
@@ -4355,6 +4405,21 @@ fn act(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An online server's players hear those near them in the same place, and nobody in
+    /// another place (P4).
+    #[test]
+    fn players_hear_those_near_them_in_their_place() {
+        let strip = Place::Exterior(0x0013_B308);
+        let mojave = Place::Exterior(0xDA726);
+        let saloon = Place::Interior(0x0001_0000);
+        let players = [(1, mojave, [0.0, 0.0, 0.0]), (2, mojave, [5000.0, 0.0, 0.0]), (3, mojave, [20000.0, 0.0, 0.0]), (4, strip, [0.0, 0.0, 0.0]), (5, saloon, [0.0, 0.0, 0.0])];
+        let h = hearing(&players);
+        assert_eq!(h[&1], vec![2]);
+        assert_eq!(h[&2], vec![1]);
+        assert!(h[&3].is_empty(), "too far");
+        assert!(h[&4].is_empty() && h[&5].is_empty(), "alone in their places");
+    }
 
     /// The host's wait, sleep or fast travel is time passed for a guest; drift, a clock
     /// set back and the first clock of a join are not.

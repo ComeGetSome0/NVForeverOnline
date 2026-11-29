@@ -1296,6 +1296,32 @@ window after the areas came in 5.1 ms (was 17.8), the wall-clock frame 22 ms on 
 bots.] What a frame spends now is the game itself: the characters' physics, the AI, the
 scripts and transform propagation. Threads (§10) are next where those grow with players.
 
+**Player-hosted co-op removed (2026-11-29/30).** The owner chose the online server as the
+one multiplayer game: split screen (`split.rs`, its half-screen interface, second
+listener, draw-distance profile and settings row), a player's own hosting (lobby codes,
+UPnP, Steam routes, the host's restarts across loads, a guest's save chosen to join,
+`--host` without `--server`), a guest's own game kept and saved while visiting, the
+all-down reload and the co-op smoke scenarios went. Joining is the main menu's Join
+Server (an address; the game starts again in the world joined to it, `JoinRun`) or
+`--join`. Protocol 156.
+
+**P4, more players (2026-11-30).** Player ids stay one byte [design: 150 players, the
+target, fit; ids of two bytes would change every message and the game's maps for room
+not needed yet]: a server takes up to `--max-players` (150 by default, at most 250,
+`nvf_coop::net::MAX_GUESTS`); one more is told it is full. The host's names go in pages
+(`NAMES_PAGE`, 24 a packet) and are the roster: a guest keeps every player on it present,
+heard or not. Interest: the server works out twice a second who hears whom
+(`coop::share_interest`: the same place within `HEARING`, 9000 units, as far as the NPCs'
+changes reach) and the link passes a player's state, look and animations on only to
+those (`Session::set_interest`); every player hears the server. A guest draws another
+player only while it hears it (`OUT_OF_HEARING`, 2 s). Each guest's replication sends
+the server's NPCs near it alone (`replication::npc_near`: its interior, or its worldspace
+within `REACH`). The load test's light bots: `nvf-coop`'s `netbot` binary, many players on
+the wire with no game each (a headless game as a bot takes 2 GB), each walking a circle
+at its spot on a grid round Goodsprings. Protocol 157. Left for later: effects and NPC
+lines still go to every player; `far_combat` and `Residents::simulated_undrawn` loop over
+every player's area.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

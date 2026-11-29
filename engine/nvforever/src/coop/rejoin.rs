@@ -116,7 +116,7 @@ pub(crate) fn beside_slot(feet: [f32; 3], yaw: f32, slot: u8) -> [f32; 3] {
         3 => (1.0, 1.0),
         4 => (-1.0, 1.0),
         5 => (0.0, 1.0),
-        // Not reached with `MAX_GUESTS` 5: further rows behind.
+        // More players: further rows behind.
         n => (if n.is_multiple_of(2) { -1.0 } else { 1.0 }, f32::from(n.div_ceil(3))),
     };
     let right = yaw + std::f32::consts::FRAC_PI_2;
