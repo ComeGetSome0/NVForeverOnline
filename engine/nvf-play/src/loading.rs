@@ -335,7 +335,7 @@ impl Loading {
     pub fn release_picture_hold(&mut self, drawn: bool, now: std::time::Instant) {
         let Some(since) = self.picture_hold else { return };
         let waited = now.duration_since(since).as_secs_f64();
-        if drawn || waited >= PICTURE_CAP_SECS {
+        if drawn || waited >= PICTURE_CAP_SECS || headless() {
             self.picture_hold = None;
             info!("loading screen: the world starts loading {waited:.2} s after the screen ({})", if drawn { "drawn" } else { "not drawn yet" });
         }
@@ -637,6 +637,15 @@ fn send(mut loading: ResMut<Loading>, mut travel: MessageWriter<Travel>, mut com
     }
 }
 
+/// A headless server (no window, no GPU; nvforever `main.rs`, P8): a loading screen waits
+/// for nothing that drawing alone needs (pipelines, the Pip-Boy warm-up, lamp shadows, the
+/// screen's own first frame).
+pub static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn headless() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What a loading screen still waits for (empty: nothing).
 fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::script::ScriptState>, start: bool) -> Vec<&'static str> {
     let mut out = Vec::new();
@@ -654,6 +663,9 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
     }
     if start && scripts.is_some_and(|s| s.loading() || s.pending_game_waiting()) {
         out.push("the scripts");
+    }
+    if headless() {
+        return out;
     }
     if loading.pipelines_busy {
         out.push(PIPELINES);

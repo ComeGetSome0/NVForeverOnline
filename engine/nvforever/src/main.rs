@@ -746,6 +746,10 @@ struct Args {
     /// placed reference, 500 units by default), `#` for comments.
     #[arg(long, requires = "server")]
     safe_zones: Option<std::path::PathBuf>,
+    /// Online server: keep the hidden window and the GPU (rendering what is loaded), as
+    /// before P8's headless server, for a check that needs them.
+    #[arg(long, requires = "server")]
+    server_window: bool,
     /// Online server: which locks open for anyone, without a key or a lockpick: `doors`
     /// (the default), `all` (containers too) or `none`.
     #[arg(long, requires = "server", value_parser = ["doors", "all", "none"], default_value = "doors")]
@@ -2099,8 +2103,57 @@ fn main() -> AppExit {
     if startup.loads_streamline() {
         app.add_plugins(dlss::DlssInitPlugin);
     }
-    app.add_plugins(
-        DefaultPlugins
+    // An online server runs without a window and without a GPU (P8, unless
+    // `--server-window`): no frame is drawn, no texture is uploaded; the world, its physics,
+    // its actors and their combat run as before, on a loop of its own at 60 frames a
+    // second (docs/design/online-server.md §25).
+    let headless = args.server && !args.server_window;
+    if headless {
+        eprintln!("server: headless (no window, no GPU); --server-window keeps a hidden window");
+        stray_commands::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        nvf_play::loading::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let window_plugin = if headless {
+        WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, close_when_requested: false, ..default() }
+    } else {
+        WindowPlugin {
+            // Scale factor 1 so screenshots are exactly --size pixels on any display.
+            primary_window: Some(Window {
+                title: if args.server { "NVForever server".into() } else { "NVForever".into() },
+                mode: args.window.mode(),
+                resolution: bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0),
+                position: args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At),
+                // Taking over a load: shown once its loading screen is up (handoff.rs).
+                // An online server's stays hidden (coop.rs `server`).
+                visible: args.handoff.is_none() && !args.server,
+                // Player 2's window in split screen never takes the focus (split.rs).
+                focused: args.split_p2.is_none(),
+                // ... and is borderless from the start: a frame taken off later shows the
+                // window again, which on Windows activates it [documented: winit 0.30
+                // `WindowFlags::apply_diff`, `SW_SHOW` after the first `SW_SHOWNOACTIVATE`].
+                decorations: args.split_p2.is_none(),
+                // ... and has no taskbar button of its own: the two halves are one game
+                // on the taskbar, player 1's [design: the owner's list of 2026-11-21,
+                // "on the taskbar it says there's two windows open"].
+                skip_taskbar: args.split_p2.is_some(),
+                // Measuring frame times: not held to the display's refresh, unless
+                // `NVF_FRAME_TIMES_VSYNC=1` holds it there (measuring what a heavy
+                // effect costs the GPU without running it flat out: fire_volume.rs "Cost").
+                present_mode: if args.log_frame_times.is_some() && std::env::var("NVF_FRAME_TIMES_VSYNC").as_deref() != Ok("1") { bevy::window::PresentMode::AutoNoVsync } else { default() },
+                // `NVF_SWAPCHAIN_LATENCY=<n>`: frames the swapchain may queue (images: n + 1;
+                // Bevy's 2 otherwise), for measuring frame generation's pacing.
+                desired_maximum_frame_latency: std::env::var("NVF_SWAPCHAIN_LATENCY").ok().and_then(|v| v.trim().parse::<u32>().ok()).and_then(std::num::NonZeroU32::new),
+                ..default()
+            }),
+            ..default()
+        }
+    };
+    let render_plugin = if headless {
+        bevy::render::RenderPlugin { render_creation: bevy::render::settings::WgpuSettings { backends: None, ..default() }.into(), ..default() }
+    } else {
+        dlss::render_plugin()
+    };
+    let plugins = DefaultPlugins
             // No wgpu memory budget threshold (`instance_memory_budget_thresholds`, queue
             // item 99). Its check judges an upload buffer against the small 256 MB
             // host-visible device-local heap a card without Resizable BAR has, where
@@ -2111,7 +2164,7 @@ fn main() -> AppExit {
             .set(task_pools(cpu_placed.pool_threads))
             // Bevy's own renderer plugin, with the GPU the DLSS loader checked asked for by
             // name when it pinned one (dlss/ "Adapter pin"); otherwise `RenderPlugin::default()`.
-            .set(dlss::render_plugin())
+            .set(render_plugin)
             .set(ImagePlugin {
                 default_sampler: ImageSamplerDescriptor {
                     address_mode_u: ImageAddressMode::Repeat,
@@ -2148,38 +2201,13 @@ fn main() -> AppExit {
             .disable::<bevy::input_focus::pointer_focus::PointerFocusPlugin>()
             // The console's lines go to the run log too (crash.rs).
             .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
-            .set(WindowPlugin {
-                // Scale factor 1 so screenshots are exactly --size pixels on any display.
-                primary_window: Some(Window {
-                    title: if args.server { "NVForever server".into() } else { "NVForever".into() },
-                    mode: args.window.mode(),
-                    resolution: bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0),
-                    position: args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At),
-                    // Taking over a load: shown once its loading screen is up (handoff.rs).
-                    // An online server's stays hidden (coop.rs `server`).
-                    visible: args.handoff.is_none() && !args.server,
-                    // Player 2's window in split screen never takes the focus (split.rs).
-                    focused: args.split_p2.is_none(),
-                    // ... and is borderless from the start: a frame taken off later shows the
-                    // window again, which on Windows activates it [documented: winit 0.30
-                    // `WindowFlags::apply_diff`, `SW_SHOW` after the first `SW_SHOWNOACTIVATE`].
-                    decorations: args.split_p2.is_none(),
-                    // ... and has no taskbar button of its own: the two halves are one game
-                    // on the taskbar, player 1's [design: the owner's list of 2026-11-21,
-                    // "on the taskbar it says there's two windows open"].
-                    skip_taskbar: args.split_p2.is_some(),
-                    // Measuring frame times: not held to the display's refresh, unless
-                    // `NVF_FRAME_TIMES_VSYNC=1` holds it there (measuring what a heavy
-                    // effect costs the GPU without running it flat out: fire_volume.rs "Cost").
-                    present_mode: if args.log_frame_times.is_some() && std::env::var("NVF_FRAME_TIMES_VSYNC").as_deref() != Ok("1") { bevy::window::PresentMode::AutoNoVsync } else { default() },
-                    // `NVF_SWAPCHAIN_LATENCY=<n>`: frames the swapchain may queue (images: n + 1;
-                    // Bevy's 2 otherwise), for measuring frame generation's pacing.
-                    desired_maximum_frame_latency: std::env::var("NVF_SWAPCHAIN_LATENCY").ok().and_then(|v| v.trim().parse::<u32>().ok()).and_then(std::num::NonZeroU32::new),
-                    ..default()
-                }),
-                ..default()
-            }),
-    )
+            .set(window_plugin);
+    let plugins = if headless {
+        plugins.disable::<bevy::winit::WinitPlugin>().add(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::from_secs_f64(1.0 / 60.0)))
+    } else {
+        plugins
+    };
+    app.add_plugins(plugins)
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))

@@ -1192,6 +1192,24 @@ held Freeside in space 1, the Kings' patrol leader came to his ally's help, took
 a flank place among three gunmen and fired his 10mm submachine gun; the client took the
 hits (7.3, 14.6), and two more Kings'.]
 
+**P8, fourth step built 2026-11-29 (same branch): the server without a window or a GPU.**
+[design] `--server` now runs headless (`--server-window` keeps the hidden window and the
+GPU, as before): no window (Bevy's window plugin without a primary window, its winit
+runner swapped for a loop of its own at 60 frames a second), no GPU device (the renderer
+asked for no backend, so no render world is made, no frame drawn, no texture uploaded).
+Entities, meshes and skeletons are still made as before (the actors' rigs, their bones
+and hit volumes, are what the real combat reads); only their drawing goes. A system that
+reads a resource only the renderer makes is not run on such a server, named once in the
+log (`stray_commands::HEADLESS`: so far a lighting cluster setting and the leave-to-menu
+handoff, neither the server's); a loading screen waits for nothing that drawing alone
+needs (`nvf_play::loading::HEADLESS`: pipelines, the Pip-Boy warm-up, lamp shadows, the
+screen's own first frame). [observed 2026-11-29: the server alone started in 3.8 s (7 s
+with its window and GPU) and kept 2.3 GB (3.2 GB), at a steady 60 frames a second; with a
+client, the giant rats of 3CBoatRentals and the bark scorpions far from the ghost fought it
+as with the window (their attack clips, hits of 15.9 and 26.1).] Not yet: model and
+texture files are still read (the textures uploaded nowhere): a simulation-only load
+reading collision and skeletons alone would save more.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

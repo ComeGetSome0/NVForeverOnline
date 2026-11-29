@@ -22,6 +22,9 @@ use std::sync::Mutex;
 /// Stray commands so far, and the first few distinct ones (`<kind> <name>: <error>`).
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static FIRST: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// A headless server: systems wanting the renderer's resources are skipped ([`handler`]).
+pub static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SKIPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Distinct stray commands kept for the exit line, and warnings logged at most.
 const KEEP: usize = 8;
 const WARN_MAX: usize = 50;
@@ -37,6 +40,18 @@ pub fn is_stray_entity(message: &str) -> bool {
 /// Bevy's default handling.
 pub fn handler(error: BevyError, ctx: ErrorContext) {
     let message = error.to_string();
+    // A headless server (no window, no GPU; main.rs): a system that reads a resource only
+    // the renderer makes is not run, named once (P8).
+    if HEADLESS.load(Ordering::Relaxed) && message.contains("failed validation") && message.contains("Resource does not exist") {
+        let name = ctx.name().to_string();
+        if let Ok(mut skipped) = SKIPPED.lock() {
+            if !skipped.contains(&name) {
+                info!("headless: {} {name} is not run: {}", ctx.kind(), message.lines().next().unwrap_or(""));
+                skipped.push(name);
+            }
+        }
+        return;
+    }
     if !is_stray_entity(&message) {
         match_severity(error, ctx);
         return;
