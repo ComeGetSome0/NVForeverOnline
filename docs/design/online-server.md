@@ -1358,6 +1358,17 @@ players only (the server's camera still sets where the world loads round its sta
 place: `world::stream`, the physics' own ring and the script cells, as §20's map says)
 and then the ghost's entity and its `Player` gone. Off by default until measured.
 
+**G, second step: the world round the players only (2026-11-30).** With `--no-ghost`,
+once the start's cells are in (`Streamer::settled`), the server draws and reads ahead no
+cells round its own place, only its players' squares (`world::stream`), and the cells
+loaded for the scripts are its players' only (`Game::set_no_player`: no own cells, the
+players' `coop_cells` loaded alone; a test in `personal_quests.rs`). So the start place's
+residents think, fight and run their scripts only while a player is there. What stays of
+the ghost: its entity and `Player` (about twenty systems read them), its physics' own
+3 x 3 ring of collision (so it stands, out of the world, on ground), and its place as
+the physics' space 0 and the stand-ins' first cell. Taking those out is a refactor for its
+own step, worth it only if a profile shows them [design].
+
 **P8, where 50 players apart spend the frame (2026-11-30).** The span profile with 50
 light bots on a grid four cells apart (50 areas, about 860 script cells) [observed]: a
 frame of 310-470 ms, of which `nav::find_path` 225-395 ms (75-85 %), inside `ai::think`;

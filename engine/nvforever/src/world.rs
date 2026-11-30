@@ -482,8 +482,11 @@ pub fn stream(
     let centre = streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y));
     streamer.centre = Some(centre);
     let r = streamer.radius;
+    // An online server with no player of its own (`--no-ghost`, phase G) draws round its
+    // players only, once its start is in: the place it started in is nobody's.
+    let own = !(crate::coop::no_ghost() && streamer.settled);
     let mut want: HashSet<(i32, i32)> =
-        (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect();
+        if own { (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect() } else { HashSet::new() };
     // An online server draws its players' surroundings in this worldspace too, so their
     // actors have rigs and bodies and fight for real there (P8; `coop::areas`); they are
     // read ahead as its own are.
@@ -492,7 +495,7 @@ pub fn stream(
         streamer.ahead.also.clone_from(&extra);
     }
     want.extend(extra.iter().flat_map(|e| (-SERVER_RADIUS..=SERVER_RADIUS).flat_map(move |dx| (-SERVER_RADIUS..=SERVER_RADIUS).map(move |dy| (e.0 + dx, e.1 + dy)))));
-    let main_steps = |c: &(i32, i32)| (c.0 - centre.0).abs().max((c.1 - centre.1).abs());
+    let main_steps = |c: &(i32, i32)| if own { (c.0 - centre.0).abs().max((c.1 - centre.1).abs()) } else { i32::MAX };
     // How far beyond what is wanted a cell is: 0 when wanted (by any centre).
     let steps = |c: &(i32, i32)| {
         let extra_over = extra.iter().map(|e| (c.0 - e.0).abs().max((c.1 - e.1).abs()) - SERVER_RADIUS + r).min().unwrap_or(i32::MAX);
@@ -542,7 +545,9 @@ pub fn stream(
     let tile = terrain.settings.tile;
     {
         let _span = info_span!("world::cell_read_ahead").entered();
-        read_ahead(&world, &mut streamer, centre, r + 1, tile, &mut models);
+        if own {
+            read_ahead(&world, &mut streamer, centre, r + 1, tile, &mut models);
+        }
     }
 
     // Before the start square is in (or behind a loading screen) cells are drawn whole in

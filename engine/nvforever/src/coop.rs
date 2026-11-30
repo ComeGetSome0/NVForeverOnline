@@ -2273,8 +2273,8 @@ fn server_ghost(
     // shared script's `player` with no subject names nobody.
     if no_ghost() {
         if !rt.game.no_player {
-            rt.game.no_player = true;
-            info!("online server: no player of its own (--no-ghost): 0x14 is out of the world, and a shared script's player names nobody");
+            rt.game.set_no_player();
+            info!("online server: no player of its own (--no-ghost): 0x14 is out of the world, a shared script's player names nobody, and only its players' cells are loaded and drawn");
         }
         if let Some(sim) = sim.as_deref_mut() {
             if sim.world.is_enabled(FormId::PLAYER_REF).unwrap_or(false) {

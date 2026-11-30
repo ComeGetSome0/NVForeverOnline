@@ -6720,7 +6720,20 @@ impl<'a> Game<'a> {
             if was_interior && placed.world_of(c).is_some() && !self.player.fast_travel.keep {
                 self.player.fast_travel.travel_disabled = false;
             }
-            self.own_cells = self.cells_around(c);
+            // An online server with no player of its own loads the cells round its
+            // players only ([`Game::set_no_player`]).
+            self.own_cells = if self.no_player { BTreeSet::new() } else { self.cells_around(c) };
+            self.load_with_coop();
+        }
+    }
+
+    /// An online server has no player of its own (nvforever `--no-ghost`, phase G):
+    /// `player` with no subject names nobody ([`Game::no_player`]), and the cells loaded
+    /// for the scripts are its players' only ([`Game::coop_cells`]), not those round 0x14.
+    pub fn set_no_player(&mut self) {
+        if !self.no_player {
+            self.no_player = true;
+            self.own_cells.clear();
             self.load_with_coop();
         }
     }
@@ -6731,7 +6744,7 @@ impl<'a> Game<'a> {
     pub fn set_coop_cells(&mut self, cells: BTreeSet<FormId>) {
         if cells != self.coop_cells {
             self.coop_cells = cells;
-            if !self.own_cells.is_empty() {
+            if !self.own_cells.is_empty() || self.no_player {
                 self.load_with_coop();
             }
         }

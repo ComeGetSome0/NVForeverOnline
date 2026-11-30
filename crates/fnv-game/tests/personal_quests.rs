@@ -113,6 +113,22 @@ fn with_no_player_of_its_own_player_names_nobody() {
     assert_eq!(g.with_subject(B, me), XVal::Ref(B.0));
 }
 
+/// Such a server loads the scripts' cells round its players only: none round 0x14's.
+#[test]
+fn with_no_player_of_its_own_only_the_players_cells_are_loaded() {
+    let f = fixture();
+    let mut g = server(&f);
+    let (start, theirs) = (FormId(0x0001_0001), FormId(0x0001_0002));
+    g.player_entered(Some(start));
+    assert!(g.loaded_cells.contains(&start));
+    g.set_no_player();
+    assert!(g.loaded_cells.is_empty(), "{:?}", g.loaded_cells);
+    g.set_coop_cells([theirs].into());
+    assert_eq!(g.loaded_cells.iter().copied().collect::<Vec<_>>(), vec![theirs]);
+    g.player_entered(Some(start));
+    assert!(!g.loaded_cells.contains(&start));
+}
+
 /// What a script run for a subject gives or takes (XP, karma, items) goes to that
 /// player's game (`fnv_game::online_fns::PlayerChange`), not to the server's own player;
 /// the player's game takes it.
