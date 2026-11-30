@@ -1,0 +1,265 @@
+//! An online server's chat (the fork; the owner, 2026-12-01: "a chat, to write to
+//! everyone, and in a radius round yourself"). The network side is nvforever's `coop::chat`
+//! (the server sends each line to whom it is for, with the sayer's name).
+//!
+//! - **Lines**: the newest at the bottom left, over the HUD, each shown [`SHOWN_SECS`]
+//!   then fading; all of the last [`KEPT_OPEN`] while the chat is open. Nearby lines are
+//!   white, everyone's amber, the server's green.
+//! - **Writing**: Y opens it (an online server's player, playing); Tab switches between
+//!   Nearby and Everyone; Enter sends (an empty line only closes); Escape closes;
+//!   Backspace takes the last character away. While it is open no game control reads a
+//!   key (`crate::bindings::KeyboardCapture`, set by `crate::pause`).
+//!
+//! The words are NVForever's own. Log: `chat: ...`.
+//!
+//! Test aid `NVF_PLAY_TEST_CHAT="<seconds>:<all|near>:<text>;..."` (real seconds): says
+//! each line at its time, as typed.
+
+use crate::interface::{bc_supported, u};
+use crate::start_menu::{text, Faces};
+use crate::PlaySet;
+use bevy::image::CompressedImageFormatSupport;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::prelude::*;
+use nvf_assets::GameData;
+use std::collections::VecDeque;
+
+/// How long a line shows after it came, seconds (its last [`FADE_SECS`] fading).
+pub const SHOWN_SECS: f32 = 12.0;
+const FADE_SECS: f32 = 2.0;
+/// Lines kept, and shown while the chat is open.
+const KEPT: usize = 60;
+const KEPT_OPEN: usize = 12;
+/// The longest line typed, characters.
+const TYPED_MAX: usize = 180;
+const LEFT: f32 = 24.0;
+const BOTTOM: f32 = 190.0;
+const LINE_H: f32 = 22.0;
+const WIDTH: f32 = 640.0;
+
+/// The channels (nvf-coop `repl::chat_channel`).
+pub const GLOBAL: u8 = 0;
+pub const NEAR: u8 = 1;
+
+/// The chat (module notes).
+#[derive(Resource)]
+pub struct ChatBox {
+    /// This game is an online server's player (set by nvforever each frame).
+    pub on: bool,
+    open: bool,
+    channel: u8,
+    typed: String,
+    /// Lines heard: when (this run's seconds), the channel, who, what.
+    lines: VecDeque<(f32, u8, String, String)>,
+    /// Lines said, for nvforever to send: (channel, text).
+    pub said: Vec<(u8, String)>,
+}
+
+impl Default for ChatBox {
+    fn default() -> ChatBox {
+        ChatBox { on: false, open: false, channel: NEAR, typed: String::new(), lines: VecDeque::new(), said: Vec::new() }
+    }
+}
+
+impl ChatBox {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// A line heard (nvforever `coop::chat`); `now` this run's seconds.
+    pub fn hear(&mut self, now: f32, channel: u8, from: String, text: String) {
+        info!("chat: [{}] {}: {text}", channel_name(channel), if from.is_empty() { "Server" } else { from.as_str() });
+        self.lines.push_back((now, channel, from, text));
+        while self.lines.len() > KEPT {
+            self.lines.pop_front();
+        }
+    }
+}
+
+fn channel_name(channel: u8) -> &'static str {
+    if channel == GLOBAL {
+        "Everyone"
+    } else {
+        "Nearby"
+    }
+}
+
+#[derive(Resource)]
+struct ChatLook(Faces);
+
+#[derive(Component)]
+struct ChatRoot;
+
+pub struct ChatPlugin;
+
+impl Plugin for ChatPlugin {
+    fn build(&self, app: &mut App) {
+        let mut aid: Vec<(f32, u8, String)> = std::env::var("NVF_PLAY_TEST_CHAT")
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|s| {
+                let mut p = s.splitn(3, ':');
+                let t: f32 = p.next()?.trim().parse().ok()?;
+                let channel = if p.next()?.trim() == "all" { GLOBAL } else { NEAR };
+                Some((t, channel, p.next()?.to_string()))
+            })
+            .collect();
+        aid.sort_by(|a, b| a.0.total_cmp(&b.0));
+        app.init_resource::<ChatBox>().insert_resource(ChatAid(aid)).add_systems(Update, (input, draw).chain().in_set(PlaySet::Ui));
+    }
+}
+
+/// The test aid's lines (module notes), soonest first.
+#[derive(Resource)]
+struct ChatAid(Vec<(f32, u8, String)>);
+
+fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, mut typed: MessageReader<KeyboardInput>, state: Res<State<crate::PlayState>>, real: Res<Time<Real>>, mut aid: ResMut<ChatAid>) {
+    let events: Vec<KeyboardInput> = typed.read().cloned().collect();
+    if !chat.on {
+        chat.open = false;
+        return;
+    }
+    let now = real.elapsed_secs();
+    while aid.0.first().is_some_and(|(t, ..)| *t <= now) {
+        let (_, channel, text) = aid.0.remove(0);
+        info!("test aid NVF_PLAY_TEST_CHAT: [{}] {text}", channel_name(channel));
+        chat.said.push((channel, text));
+    }
+    if !chat.open {
+        if *state.get() == crate::PlayState::Playing && keys.just_pressed(KeyCode::KeyY) {
+            chat.open = true;
+            chat.typed.clear();
+        }
+        return;
+    }
+    for k in events.iter().filter(|k| k.state.is_pressed()) {
+        match &k.logical_key {
+            Key::Enter => {
+                let line = chat.typed.trim().to_string();
+                if !line.is_empty() {
+                    let channel = chat.channel;
+                    chat.said.push((channel, line));
+                }
+                chat.typed.clear();
+                chat.open = false;
+                return;
+            }
+            Key::Escape => {
+                chat.typed.clear();
+                chat.open = false;
+                return;
+            }
+            Key::Tab => chat.channel = if chat.channel == GLOBAL { NEAR } else { GLOBAL },
+            Key::Backspace => {
+                chat.typed.pop();
+            }
+            _ => {
+                if let Some(t) = k.text.as_deref() {
+                    for c in t.chars().filter(|c| !c.is_control()) {
+                        if chat.typed.chars().count() < TYPED_MAX {
+                            chat.typed.push(c);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What is drawn: the lines shown (with their strength in tenths) and the typing line.
+type Drawn = (Vec<(String, u8, u8)>, Option<String>);
+
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    chat: Res<ChatBox>,
+    look: Option<Res<ChatLook>>,
+    data: Option<Res<GameData>>,
+    mut images: ResMut<Assets<Image>>,
+    formats: Option<Res<CompressedImageFormatSupport>>,
+    roots: Query<Entity, With<ChatRoot>>,
+    mut last: Local<Option<Drawn>>,
+) {
+    let now = time.elapsed_secs();
+    let shown: Vec<(String, u8, u8)> = if !chat.on {
+        Vec::new()
+    } else if chat.open {
+        chat.lines.iter().rev().take(KEPT_OPEN).rev().map(|(_, ch, from, t)| (line_text(*ch, from, t), *ch | if from.is_empty() { 2 } else { 0 }, 10)).collect()
+    } else {
+        chat.lines
+            .iter()
+            .filter(|(at, ..)| now - *at < SHOWN_SECS)
+            .map(|(at, ch, from, t)| {
+                let left = SHOWN_SECS - (now - *at);
+                let strength = (left / FADE_SECS).clamp(0.0, 1.0);
+                (line_text(*ch, from, t), *ch | if from.is_empty() { 2 } else { 0 }, (strength * 10.0).round() as u8)
+            })
+            .collect()
+    };
+    let typing = chat.open.then(|| format!("[{}] {}_", channel_name(chat.channel), chat.typed));
+    let key = (shown.clone(), typing.clone());
+    if last.as_ref() == Some(&key) {
+        return;
+    }
+    *last = Some(key);
+    for e in &roots {
+        commands.entity(e).despawn();
+    }
+    if shown.is_empty() && typing.is_none() {
+        return;
+    }
+    let Some(look) = look else {
+        let faces = Faces::load(data.as_deref(), &mut images, bc_supported(formats.as_deref()));
+        commands.insert_resource(ChatLook(faces));
+        *last = None;
+        return;
+    };
+    let f = &look.0;
+    let rows = shown.len() + usize::from(typing.is_some());
+    let height = rows as f32 * LINE_H + 8.0;
+    commands
+        .spawn((ChatRoot, Node { position_type: PositionType::Absolute, left: u(LEFT), bottom: u(BOTTOM), width: u(WIDTH), height: u(height), ..default() }, GlobalZIndex(70), Pickable::IGNORE, BackgroundColor(Color::BLACK.with_alpha(if chat.open { 0.45 } else { 0.0 }))))
+        .with_children(|p| {
+            let mut y = 4.0;
+            for (t, kind, strength) in &shown {
+                let a = f32::from(*strength) / 10.0;
+                let c = match (kind & 2 != 0, kind & 1) {
+                    (true, _) => Color::srgba(0.55, 1.0, 0.55, a),
+                    (false, 1) => Color::srgba(1.0, 1.0, 1.0, a),
+                    _ => Color::srgba(1.0, 0.75, 0.3, a),
+                };
+                p.spawn(Node { position_type: PositionType::Absolute, left: u(6.0), top: u(y), width: u(WIDTH - 12.0), height: u(LINE_H), ..default() }).with_children(|n| text(n, &f.small, t, 0.0, LINE_H * 0.8, c));
+                y += LINE_H;
+            }
+            if let Some(t) = &typing {
+                p.spawn(Node { position_type: PositionType::Absolute, left: u(6.0), top: u(y), width: u(WIDTH - 12.0), height: u(LINE_H), ..default() }).with_children(|n| text(n, &f.small, t, 0.0, LINE_H * 0.8, Color::WHITE));
+            }
+        });
+}
+
+/// A heard line as shown.
+fn line_text(channel: u8, from: &str, text: &str) -> String {
+    let who = if from.is_empty() { "Server" } else { from };
+    if channel == GLOBAL {
+        format!("[Everyone] {who}: {text}")
+    } else {
+        format!("{who}: {text}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_say_who_and_where() {
+        assert_eq!(line_text(GLOBAL, "Cass", "hi"), "[Everyone] Cass: hi");
+        assert_eq!(line_text(NEAR, "", "restart soon"), "Server: restart soon");
+        let mut c = ChatBox::default();
+        for i in 0..(KEPT + 5) {
+            c.hear(0.0, NEAR, "a".into(), i.to_string());
+        }
+        assert_eq!(c.lines.len(), KEPT);
+    }
+}

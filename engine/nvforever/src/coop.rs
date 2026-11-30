@@ -162,6 +162,7 @@ mod keys;
 mod stash;
 pub mod admin;
 mod trade;
+pub mod chat;
 pub mod life;
 pub mod snapshot;
 pub mod zones;
@@ -466,6 +467,7 @@ impl Plugin for CoopPlugin {
             creation: Default::default(),
             authority: Default::default(),
             predict: Default::default(),
+            chats: Default::default(),
             zones: Default::default(),
             life: Default::default(),
             snapshot: Default::default(),
@@ -496,7 +498,7 @@ impl Plugin for CoopPlugin {
         } else if let Some(join) = c.join.clone() {
             coop.start_joining(&join);
         }
-        app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin))
+        app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin, nvf_play::chat::ChatPlugin))
             .insert_resource(coop)
             .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing, syncing::arrive, syncing::join_flow).chain(), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
             .add_systems(Update, peer_emotes.after(social_mates))
@@ -516,6 +518,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, stash::share_containers.after(replication::replicate))
             // Barter and crafting the server makes (`trade`, §18.3).
             .add_systems(Update, trade::trades.after(replication::replicate))
+            // The chat (`chat`).
+            .add_systems(Update, chat::chat.after(replication::replicate))
             // An online server's deaths and respawns (`life`): a dead player's things go
             // to its body before the stash's moves are read.
             .add_systems(Update, life::lives.after(replication::replicate).before(stash::share_containers))
@@ -735,6 +739,8 @@ pub(crate) struct Coop {
     authority: authority::Authority,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
+    /// The chat (`chat`).
+    chats: chat::Chats,
     /// An online server's safe zones ([`zones`]).
     zones: zones::Zones,
     /// An online server's deaths and respawns ([`life`]).

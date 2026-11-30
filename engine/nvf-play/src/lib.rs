@@ -135,6 +135,7 @@ pub mod lobby;
 pub mod account_screen;
 pub mod special_window;
 pub mod joining;
+pub mod chat;
 pub mod loading_look;
 pub mod main_menu;
 pub mod menu_scale;

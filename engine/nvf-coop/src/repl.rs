@@ -32,6 +32,85 @@ pub mod kind {
     pub const NOTICE: u8 = 9;
     /// Both ways: a player's barter and crafting asked of an online server ([`Trade`]).
     pub const TRADE: u8 = 10;
+    /// Both ways: an online server's chat ([`Chat`]).
+    pub const CHAT: u8 = 11;
+}
+
+/// An online server's chat (the owner, 2026-12-01): a player says something to every
+/// player or to those near it; the server sends each line to whom it is for, with the
+/// sayer's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chat {
+    /// Client to server: say `text` on `channel` ([`chat_channel`]).
+    Say { channel: u8, text: String },
+    /// Server to client: `from` said `text` on `channel` (empty `from`: the server).
+    Line { channel: u8, from: String, text: String },
+}
+
+/// The chat's channels.
+pub mod chat_channel {
+    /// Every player on the server.
+    pub const GLOBAL: u8 = 0;
+    /// The players near the sayer.
+    pub const NEAR: u8 = 1;
+}
+
+/// The longest chat line, bytes (longer is cut at a character's edge).
+pub const CHAT_MAX: usize = 200;
+/// The longest name with a chat line, bytes.
+const CHAT_NAME_MAX: usize = 48;
+
+/// `s` cut to at most `max` bytes at a character's edge.
+fn cut(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+pub fn pack_chat(m: &Chat) -> Vec<u8> {
+    let mut b = vec![kind::CHAT];
+    let put = |b: &mut Vec<u8>, s: &str, max: usize| {
+        let s = cut(s, max);
+        b.push(s.len() as u8);
+        b.extend_from_slice(s.as_bytes());
+    };
+    match m {
+        Chat::Say { channel, text } => {
+            b.extend_from_slice(&[0, *channel]);
+            put(&mut b, text, CHAT_MAX);
+        }
+        Chat::Line { channel, from, text } => {
+            b.extend_from_slice(&[1, *channel]);
+            put(&mut b, from, CHAT_NAME_MAX);
+            put(&mut b, text, CHAT_MAX);
+        }
+    }
+    b
+}
+
+pub fn unpack_chat(item: &[u8]) -> Option<Chat> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::CHAT {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let (what, channel) = (r.u8()?, r.u8()?);
+    let text = |r: &mut Reader, max: usize| -> Option<String> {
+        let n = r.u8()? as usize;
+        (n <= max).then_some(())?;
+        Some(String::from_utf8_lossy(r.take(n)?).into_owned())
+    };
+    let m = match what {
+        0 => Chat::Say { channel, text: text(&mut r, CHAT_MAX)? },
+        1 => {
+            let from = text(&mut r, CHAT_NAME_MAX)?;
+            Chat::Line { channel, from, text: text(&mut r, CHAT_MAX)? }
+        }
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
 }
 
 /// A player's barter and crafting, run by an online server (online-server.md P6): the
@@ -1250,6 +1329,18 @@ pub fn fnv1a(b: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_lines_round_trip_and_are_cut_at_a_character() {
+        for m in [Chat::Say { channel: chat_channel::NEAR, text: "привет".into() }, Chat::Line { channel: chat_channel::GLOBAL, from: "Courier".into(), text: "hello".into() }] {
+            let b = pack_chat(&m);
+            assert_eq!(unpack_chat(&b), Some(m));
+            assert_eq!(unpack_chat(&b[..b.len() - 1]), None);
+        }
+        let long = "ж".repeat(150);
+        let Some(Chat::Say { text, .. }) = unpack_chat(&pack_chat(&Chat::Say { channel: 0, text: long })) else { panic!() };
+        assert_eq!(text.chars().count(), CHAT_MAX / 2);
+    }
 
     fn every_kind() -> Vec<Change> {
         vec![
