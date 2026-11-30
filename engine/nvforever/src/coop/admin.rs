@@ -119,7 +119,13 @@ fn form_named(game: &fnv_game::Game<'_>, name: &str) -> Option<FormId> {
 }
 
 /// What [`admin`] reads of what runs where ([`Active`]).
-type Running<'w> = (Option<Res<'w, crate::world::Streamer>>, Option<Res<'w, nvf_play::phys::PhysState>>, Option<Res<'w, crate::world::WorldData>>);
+type Running<'w> = (
+    Option<Res<'w, crate::world::Streamer>>,
+    Option<Res<'w, nvf_play::phys::PhysState>>,
+    Option<Res<'w, crate::world::WorldData>>,
+    Option<Res<'w, nvf_play::Location>>,
+    Option<Res<'w, nvf_play::player::Player>>,
+);
 
 /// Each frame on a server (module notes).
 #[allow(clippy::too_many_arguments)]
@@ -130,12 +136,13 @@ pub fn admin(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut exit: MessageWriter<AppExit>,
-    (streamer, phys, world): Running,
+    (streamer, phys, world, loc, player): Running,
 ) {
     if !super::server() {
         return;
     }
-    let active = Active { streamer: streamer.as_deref(), phys: phys.as_deref(), world: world.as_ref().map(|w| w.world) };
+    let start = start_place(sim.as_deref(), loc.as_deref(), player.as_deref());
+    let active = Active { streamer: streamer.as_deref(), phys: phys.as_deref(), world: world.as_ref().map(|w| w.world), start };
     let admin = &mut *admin;
     if !admin.started {
         admin.started = true;
@@ -368,6 +375,8 @@ pub struct Active<'a> {
     phys: Option<&'a nvf_play::phys::PhysState>,
     /// The worldspace the drawn squares are in.
     world: Option<u32>,
+    /// The server's start place ([`start_place`]).
+    start: Option<Spot>,
 }
 
 /// Whether a place runs: its cell for the scripts, its square drawn, its physics cell.
@@ -415,14 +424,17 @@ impl Active<'_> {
     }
 }
 
-/// The server's start place (0x14's, which is no player: online-server.md §20).
-fn start_place(sim: Option<&nvf_play::sim::SimState>) -> Option<Spot> {
-    let s = sim?.world.peek(FormId::PLAYER_REF)?;
-    let cell = s.cell?;
-    let placed = sim?.world.placed;
-    Some(match placed.world_of(cell) {
-        Some(w) => Spot { cell: Some(cell), outdoors: Some((w.0, fnv_world::cell_of(s.pos[0], s.pos[1]))), interior: None },
-        None => Spot { cell: Some(cell), outdoors: None, interior: Some(cell.0) },
+/// The server's start place (online-server.md §20): where the engine's player place
+/// (`Location`, `Player`) was put to start the world, which is no player's.
+fn start_place(sim: Option<&nvf_play::sim::SimState>, loc: Option<&nvf_play::Location>, player: Option<&nvf_play::player::Player>) -> Option<Spot> {
+    let (loc, player) = (loc?, player?);
+    Some(match loc.interior {
+        Some(c) => Spot { cell: Some(FormId(c)), outdoors: None, interior: Some(c) },
+        None => {
+            let sq = fnv_world::cell_of(player.feet[0], player.feet[1]);
+            let cell = sim.and_then(|sim| sim.world.placed.world_grid.get(&FormId(loc.world)).and_then(|g| g.get(&sq)).copied());
+            Spot { cell, outdoors: Some((loc.world, sq)), interior: None }
+        }
     })
 }
 
@@ -442,9 +454,19 @@ fn player_spot(sim: Option<&nvf_play::sim::SimState>, s: &nvf_coop::net::PlayerS
 fn cells_report(coop: &Coop, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, active: &Active) -> Vec<String> {
     let rt = script.and_then(|s| s.rt.as_ref());
     let name = |c: Option<FormId>| c.map_or_else(|| "no cell".to_string(), |c| rt.map_or_else(|| c.to_string(), |rt| rt.game.data.name(c)));
-    let npcs_in = |c: Option<FormId>| -> usize {
-        let (Some(sim), Some(rt), Some(c)) = (sim, rt, c) else { return 0 };
-        sim.refs.by_cell.get(&c).into_iter().flatten().filter(|&&id| sim.refs.get(id).and_then(|p| rt.game.data.sig(p.base)).is_some_and(|s| &s == b"NPC_" || &s == b"CREA") && !rt.game.extra.get(&id).is_some_and(|e| e.dead)).count()
+    // The living NPCs and creatures placed round a place: its 3 x 3 squares outdoors, its
+    // cell inside.
+    let npcs_round = |spot: Spot| -> usize {
+        let (Some(sim), Some(rt)) = (sim, rt) else { return 0 };
+        let cells: Vec<FormId> = match spot.outdoors {
+            Some((w, (x, y))) => (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy))).filter_map(|sq| sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&sq)).copied()).collect(),
+            None => spot.cell.into_iter().collect(),
+        };
+        cells
+            .iter()
+            .flat_map(|c| sim.refs.by_cell.get(c).into_iter().flatten())
+            .filter(|&&id| sim.refs.get(id).and_then(|p| rt.game.data.sig(p.base)).is_some_and(|s| &s == b"NPC_" || &s == b"CREA") && !rt.game.extra.get(&id).is_some_and(|e| e.dead))
+            .count()
     };
     let mut out = vec![format!(
         "running: {} script cells, {} drawn squares, {} physics cells",
@@ -455,9 +477,9 @@ fn cells_report(coop: &Coop, sim: Option<&nvf_play::sim::SimState>, script: Opti
     for (id, p) in &coop.peers {
         let Some((_, s)) = p.samples.back() else { continue };
         let spot = player_spot(sim, s);
-        out.push(format!("player {id} {}: {} {:?}: {}; {} NPCs placed in its cell", p.name, name(spot.cell), spot.outdoors.map(|o| o.1), active.of(spot, rt).text(), npcs_in(spot.cell)));
+        out.push(format!("player {id} {}: {} {:?}: {}; {} NPCs placed round it (3 x 3)", p.name, name(spot.cell), spot.outdoors.map(|o| o.1), active.of(spot, rt).text(), npcs_round(spot)));
     }
-    match start_place(sim) {
+    match active.start {
         Some(sp) => {
             let runs = active.of(sp, rt);
             let near = coop.peers.values().filter_map(|p| p.samples.back()).any(|(_, s)| {
@@ -526,7 +548,7 @@ fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>,
         "predict": super::predict::predicting(),
         "drawn_squares": active.streamer.map_or(0, |s| s.loaded.len()),
         "physics_cells": active.phys.map_or(0, |p| p.cells.len()),
-        "start_place_active": start_place(sim).is_some_and(|sp| active.of(sp, script.and_then(|s| s.rt.as_ref())).any()),
+        "start_place_active": active.start.is_some_and(|sp| active.of(sp, script.and_then(|s| s.rt.as_ref())).any()),
     })
     .to_string()
 }
