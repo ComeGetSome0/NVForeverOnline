@@ -171,7 +171,7 @@ pub(super) fn syncing(
 /// and the server's state of that place has come (or [`JOIN_PLACE_WAIT`] passed with no
 /// place from the server: it stays where its game started).
 pub(super) fn join_flow(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     coop: Res<Coop>,
     loading: Option<Res<Loading>>,
     mut joining: ResMut<nvf_play::joining::Joining>,
@@ -222,7 +222,8 @@ const JOIN_PLACE_WAIT: f32 = 6.0;
 /// interior showed its NPCs and items as this game's own data has them for a moment): the
 /// loading screen waits ([`nvf_play::loading::Loading::server_busy`]) until the server has
 /// sent this player's new area whole and answered (the syncing screen's hand-shake,
-/// `Effect::Sync`), at most [`ARRIVE_GIVE_UP`].
+/// `Effect::Sync`), at most [`ARRIVE_GIVE_UP`] (real seconds: the game's clock stands
+/// still behind a loading screen).
 #[derive(Default)]
 pub(super) struct Arrive {
     /// The place last synced (or played in).
@@ -245,7 +246,7 @@ const ARRIVE_GIVE_UP: f32 = 5.0;
 /// Serials of these asks start here, apart from the first join's.
 const ARRIVE_SERIALS: u32 = 1 << 20;
 
-pub(super) fn arrive(time: Res<Time>, coop: Res<Coop>, loading: Option<ResMut<Loading>>, loc: Option<Res<Location>>, mut st: Local<Arrive>) {
+pub(super) fn arrive(time: Res<Time<Real>>, coop: Res<Coop>, loading: Option<ResMut<Loading>>, loc: Option<Res<Location>>, mut st: Local<Arrive>) {
     let Some(mut loading) = loading else { return };
     let online = coop.is_guest() && super::host_is_server(&coop) && coop.link.as_ref().and_then(|l| l.id()).is_some();
     let here = loc.as_deref().map(place_of);

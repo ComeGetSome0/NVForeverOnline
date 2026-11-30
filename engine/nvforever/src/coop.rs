@@ -500,7 +500,7 @@ impl Plugin for CoopPlugin {
         }
         app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin, nvf_play::chat::ChatPlugin))
             .insert_resource(coop)
-            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing, syncing::arrive, syncing::join_flow).chain(), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
+            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing, syncing::join_flow).chain(), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
             .add_systems(Update, peer_emotes.after(social_mates))
             // An online server's players hear only those near them (P4, [`share_interest`]).
             .add_systems(Update, share_interest.after(take_events))
@@ -520,6 +520,9 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, trade::trades.after(replication::replicate))
             // The chat (`chat`).
             .add_systems(Update, chat::chat.after(replication::replicate))
+            // A trip's arrival on an online server: also while the loading screen holds the
+            // game (the frame's other co-op systems wait for it to end).
+            .add_systems(Update, syncing::arrive.after(replication::replicate))
             // An online server's deaths and respawns (`life`): a dead player's things go
             // to its body before the stash's moves are read.
             .add_systems(Update, life::lives.after(replication::replicate).before(stash::share_containers))
