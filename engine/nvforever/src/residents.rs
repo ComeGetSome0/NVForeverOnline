@@ -3869,8 +3869,8 @@ pub fn drive(
     let calm = if crate::coop::server() { *CALM.get_or_init(|| std::env::var("NVF_SERVER_CALM_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(SERVER_CALM_FRAMES)) } else { 0 };
     if res.core.ai.calm_frames != calm {
         res.core.ai.calm_frames = calm;
-        nvf_play::phys::NPCS_REST.store(crate::coop::server(), std::sync::atomic::Ordering::Relaxed);
-        info!("ai: calm actors (not alert, fighting, searching or talking) are updated one frame in {calm} (an online server's; 0 or 1: every frame); actors at rest are left out of the physics steps: {}", crate::coop::server());
+        nvf_play::phys::NPCS_REST.store(calm > 1, std::sync::atomic::Ordering::Relaxed);
+        info!("ai: calm actors (not alert, fighting, searching or talking) are updated one frame in {calm} (an online server's; 0 or 1: every frame); actors at rest are left out of the physics steps: {}", calm > 1);
     }
     // The game state: this module's, or the game being played (once its data is in).
     // Under the start's screen, the residents not handed to the AI yet, to draw.

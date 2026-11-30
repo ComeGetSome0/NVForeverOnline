@@ -2573,6 +2573,12 @@ fn stand_ins(
                 Ok(r) => {
                     rt.game.coop_actors.insert(r, p.name.clone());
                     info!("co-op: {} is {r} in this world", label(id, &p.name));
+                    // Test aid (a server's load test in calm places): its players are
+                    // ghosts, which no enemy detects or fights (SetGhost).
+                    if server() && std::env::var_os("NVF_SERVER_TEST_UNSEEN").is_some() {
+                        rt.game.extra.entry(r).or_default().ghost = true;
+                        info!("co-op: {} is a ghost (NVF_SERVER_TEST_UNSEEN): no enemy detects it", label(id, &p.name));
+                    }
                     // Its look and its puppet go under the new reference.
                     if let Some(w) = actor_world.as_deref() {
                         if let Ok(mut looks) = w.looks.lock() {
