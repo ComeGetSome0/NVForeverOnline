@@ -78,9 +78,12 @@ game binary, its own lock) against the same `deny.toml`; CI runs both (#1998). T
 adds BSD-2-Clause (`arrayref`), MIT-0 (`encase`) and ISC (`libloading`, `inotify`) to
 the allow-list. Two advisories are ignored with their reasons: RUSTSEC-2026-0192, `ttf-parser`
 unmaintained, which comes only through winit's Linux window decorations in Bevy 0.20
-(no upgrade available; look again at the next Bevy upgrade), and RUSTSEC-2024-0436, `paste`
-unmaintained, which comes only through `steamworks` 0.13 in `nvf-coop` (no upgrade
-available; look again at the next steamworks release).
+(no upgrade available; look again at the next Bevy upgrade), and RUSTSEC-2026-0620,
+`curve25519-dalek`'s AVX-512 backend, which comes through `snow` (the online link's Noise
+handshake in `nvf-coop`); that backend is built only on nightly with its cfg set, and the
+engine builds on stable (the owner's call, 2026-11-30; look again when `snow` takes a fixed
+release). `steamworks` and `igd-next` left `nvf-coop` with the lobby codes (2026-11-30), and
+with them RUSTSEC-2024-0436's ignore (`paste`).
 
 ## CI
 

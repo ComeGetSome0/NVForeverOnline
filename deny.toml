@@ -46,11 +46,13 @@ ignore = [
     # ab_glyph), which Bevy 0.20 pins; look again at the next Bevy upgrade
     # (docs/design/dependencies.md).
     { id = "RUSTSEC-2026-0192", reason = "unmaintained, via winit's sctk-adwaita in Bevy 0.20; no upgrade available" },
-    # paste is unmaintained (not a vulnerability), archived by its author. The engine
-    # gets it only through steamworks 0.13 (co-op's Steam lobbies, nvf-coop), whose
-    # latest release still uses it; look again at the next steamworks release
-    # (docs/design/dependencies.md).
-    { id = "RUSTSEC-2024-0436", reason = "unmaintained, via steamworks 0.13 in nvf-coop; no upgrade available" },
+    # curve25519-dalek's AVX-512 backend can compute a wrong scalar multiplication on an
+    # attacker-chosen point (all versions to 5.0.0). The engine gets it through snow, the
+    # online link's Noise handshake (nvf-coop secure.rs, X25519). The AVX-512 backend is
+    # built only on nightly with its cfg set; the engine builds on stable, where the
+    # serial or AVX2 backend runs, which the advisory says are not affected. Owner's call,
+    # 2026-11-30: ignored until snow takes a fixed release; look again then.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only (nightly, not built here), via snow in nvf-coop; owner's call 2026-11-30" },
 ]
 
 [bans]
