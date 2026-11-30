@@ -1369,6 +1369,32 @@ the ghost: its entity and `Player` (about twenty systems read them), its physics
 the physics' space 0 and the stand-ins' first cell. Taking those out is a refactor for its
 own step, worth it only if a profile shows them [design].
 
+**G done: no ghost, a start place (2026-11-30).** The owner gave up the ghost as an idea:
+"we have a server". There is no `--ghost` or `--no-ghost` and no settings key: a server
+has no player, always. What the engine still keeps (the player reference 0x14, `Player`
+and `Location`, which about twenty systems read) is on a server only its **start place**
+(`StartPlace`: `--cell`, `--load`), used to start the world, and nothing after:
+- **Cells** run round the connected players only: the drawn squares (`world::stream`,
+  the start's ring only until the start is in), the scripts' cells (`Game::set_no_player`),
+  the physics (`nvf_play::no_own_player`: `cells::plan_round_others`, no cell loaded under
+  0x14, its character held where it stands and no block for the actors, as when the
+  player sits on furniture), and so the AI's high process (the drawn squares and the
+  players' areas, `residents::process_levels`).
+- **Events** come from a player: a trigger is set off by a player's actor, the block run
+  with that player as the subject (`player` is its actor, `OnTriggerEnter player` is for
+  it; `script_trigger`); 0x14 sets off nothing. A shared script's `player` with no subject
+  is nobody (`Game::as_subject`). The compass's map-marker discovery runs for no one.
+- **No player, no place**: nothing falls back to the start place. A player respawning with
+  no spawn point comes back where it fell (`coop::life::spawn_at`); a player the server
+  placed nowhere on joining stays where its own game started it (`coop::rejoin`); a
+  client's own respawn is never "by the server" (`net::more_flag::SERVER`, the old
+  `GHOST` bit, now saying only that the state is a server's); a stand-in whose square has
+  no cell keeps the one it had.
+- **Seen**: the `cells` command lists each player's cell and the start place's, whether
+  each runs for the scripts, is drawn and has physics, and says `idle`, `runs: a player is
+  near it` or `RUNS WITH NO PLAYER NEAR IT` for the start place; the status line carries
+  `start_place_active` (the window: Start place running).
+
 **P8, where 50 players apart spend the frame (2026-11-30).** The span profile with 50
 light bots on a grid four cells apart (50 areas, about 860 script cells) [observed]: a
 frame of 310-470 ms, of which `nav::find_path` 225-395 ms (75-85 %), inside `ai::think`;
@@ -1456,7 +1482,8 @@ place of a console.
   (`net::Session::kick`).
 - **Status**: an `NVF-STATUS` line of JSON every second: uptime, frame time and rate,
   players (name, place in words, traffic each way), NPCs known, script cells, the game's
-  day and hour, memory, traffic, bots, and the experiments' switches.
+  day and hour, memory, traffic, bots, the drawn squares and physics cells, and whether
+  the start place runs.
 - **Window** (`crates/nvf-server`, `nvf-server.exe` beside `nvforever.exe`, egui as the
   launcher): starts the server with `server.ini` beside it (or the file named on its
   command line) and `home-server` beside that as its home, with no console of its own;

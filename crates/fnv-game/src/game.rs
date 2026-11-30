@@ -1887,7 +1887,7 @@ pub struct Game<'a> {
     /// This game is an online server (nvforever `--server`): `IsOnlineServer`, and the
     /// players are the stand-ins only (`crate::online_fns`).
     pub online_server: bool,
-    /// An online server with no player of its own (nvforever `--no-ghost`, online-server.md
+    /// An online server with no player of its own (nvforever `--server`, online-server.md
     /// §20, phase G): `player` with no subject names nobody ([`Game::as_subject`]).
     pub no_player: bool,
     /// How many times a script named `player` with no subject on such a server
@@ -6727,7 +6727,7 @@ impl<'a> Game<'a> {
         }
     }
 
-    /// An online server has no player of its own (nvforever `--no-ghost`, phase G):
+    /// An online server has no player of its own (nvforever `--server`, phase G):
     /// `player` with no subject names nobody ([`Game::no_player`]), and the cells loaded
     /// for the scripts are its players' only ([`Game::coop_cells`]), not those round 0x14.
     pub fn set_no_player(&mut self) {

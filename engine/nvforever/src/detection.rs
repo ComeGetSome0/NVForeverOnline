@@ -1140,7 +1140,7 @@ fn measure(
         g.begin_detection_round();
         let player_unseen = unseen() || g.toggles.detection_off;
         let ai_off: Vec<bool> = people.iter().enumerate().map(|(i, p)| i != 0 && g.ai_off(FormId(p.id))).collect();
-        // An online server's own player (its ghost) sees no one: nobody plays it, and its
+        // On an online server 0x14 is no player (its start place, §20) and sees no one: its
         // pairs, every drawn actor at any distance, took the round's sight budget from the
         // NPCs around the server's players (P8).
         let ghost_blind = g.online_server;

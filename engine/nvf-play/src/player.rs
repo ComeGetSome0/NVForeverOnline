@@ -1449,7 +1449,11 @@ fn step(
     // Measuring: the frame's time, always, for the physics rate's guard (`PhysRate`); with
     // `--log-frame-times` each step's time and the counts too, into `PhysLoad`.
     let mut meter = crate::phys_load::Meter::start(load.as_deref_mut(), rate.as_deref_mut());
-    if let Some(at) = seat.hold.filter(|_| phys.player.is_some()) {
+    // No player of its own (an online server, `crate::no_own_player`): its character is
+    // held where it stands, as by furniture, and is no block for the actors.
+    let nobody = crate::no_own_player();
+    let hold = seat.hold.or_else(|| nobody.then(|| phys.player.as_ref().map(|c| c.feet)).flatten());
+    if let Some(at) = hold.filter(|_| phys.player.is_some()) {
         // Held by furniture (`crate::furniture`): the world steps on, the character
         // stays where the furniture has it and collides with nothing. Movement asked
         // for by a test aid (the keys are read in `read_input`) asks to get up. A
@@ -1461,7 +1465,7 @@ fn step(
         }
         let p = &mut *phys;
         let n = p.stepper.advance(&p.world.params, time.delta_secs());
-        let body = p.player.as_ref().map(|c| (at, c.params.radius, c.params.height));
+        let body = p.player.as_ref().filter(|_| !nobody).map(|c| (at, c.params.radius, c.params.height));
         for _ in 0..n {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();

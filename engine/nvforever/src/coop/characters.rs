@@ -287,9 +287,9 @@ fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut 
     parts(0, k.serial, &bytes)
 }
 
-/// This game is a client of an online server (its host's state carries `GHOST`).
+/// This game is a client of an online server (its host's state carries `SERVER`).
 pub(super) fn server_client(coop: &Coop) -> bool {
-    coop.link.as_ref().is_some_and(|l| !l.is_host()) && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & net::more_flag::GHOST != 0)
+    coop.link.as_ref().is_some_and(|l| !l.is_host()) && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & net::more_flag::SERVER != 0)
 }
 
 /// Each frame (module notes).

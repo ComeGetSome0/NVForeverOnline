@@ -2127,7 +2127,9 @@ impl PhysState {
         known.extend(self.loader.pending());
         let interiors: Vec<u32> = self.extra_interiors.keys().copied().collect();
         let worlds: Vec<(u32, Vec<(i32, i32)>)> = self.extra_worlds.iter().map(|(w, (_, c))| (*w, c.clone())).collect();
-        let plan = cells::plan_with(self.space, &known, feet, &self.extra_centres, &interiors, &worlds);
+        // No player of its own: only its players' cells (`crate::no_own_player`).
+        let nobody = crate::no_own_player();
+        let plan = if nobody { cells::plan_round_others(self.space, &known, &self.extra_centres, &interiors, &worlds) } else { cells::plan_with(self.space, &known, feet, &self.extra_centres, &interiors, &worlds) };
         for c in plan.unload {
             self.unload(c);
         }
@@ -2140,7 +2142,7 @@ impl PhysState {
                 }
             }
         }
-        if !self.cells.contains_key(&own) {
+        if !nobody && !self.cells.contains_key(&own) {
             // The start, or the loader fell behind the player: never let the player stand
             // where there is no collision yet.
             if self.player.is_some() {

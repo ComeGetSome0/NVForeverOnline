@@ -7,7 +7,7 @@
 //! - A key is an option's name without its dashes (`max-players`, `timescale`); `port` is
 //!   `--host`'s. Only the keys in [`KEYS`] are taken; another is an error, so a typo is
 //!   not silently ignored.
-//! - A switch (`predict`, `no-ghost`) is on with `true`, `on`, `yes` or `1`, off with
+//! - A switch (`predict`) is on with `true`, `on`, `yes` or `1`, off with
 //!   `false`, `off`, `no`, `0` or nothing.
 //! - A file's path (`keep-quests`, `spawn-points`…) is relative to the settings file's
 //!   folder; `plugins` is a list split at spaces or commas; an empty value is left out.
@@ -48,7 +48,6 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("snapshot-minutes", "--snapshot-minutes", Kind::Value),
     ("corpse-minutes", "--corpse-minutes", Kind::Value),
     ("predict", "--predict", Kind::Switch),
-    ("no-ghost", "--no-ghost", Kind::Switch),
 ];
 
 /// The settings file the command line names (`--server-config <file>` or
@@ -159,7 +158,7 @@ mod tests {
 
     #[test]
     fn a_settings_file_adds_what_the_command_line_does_not_give() {
-        let text = "[server]\n# a comment\nport = 47961\nmax-players = 40\ntimescale = 30\npredict = on\nno-ghost = off\nplugins = FalloutNV.esm, DeadMoney.esm\nkeep-quests = server/keep-quests.txt\nsafe-zones =\n";
+        let text = "[server]\n# a comment\nport = 47961\nmax-players = 40\ntimescale = 30\npredict = on\nplugins = FalloutNV.esm, DeadMoney.esm\nkeep-quests = server/keep-quests.txt\nsafe-zones =\n";
         let dir = Path::new("C:/srv");
         let got = options(text, dir, &line(&["--server", "--max-players", "10"])).unwrap();
         let keep = dir.join("server/keep-quests.txt").display().to_string();

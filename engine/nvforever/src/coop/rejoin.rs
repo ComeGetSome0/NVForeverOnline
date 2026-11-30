@@ -1,9 +1,10 @@
 //! Beside the server's start place on joining, when the server put the player nowhere
 //! itself (overnight item 152, 2026-11-10; owner bug 2026-11-15) [design].
 //!
-//! **Joining.** Each time this run is welcomed by a server that placed it nowhere
-//! (`coop::life`: no first-join point, no kept place), the player is taken beside the
-//! server's own (the ghost, at the server's start place) once, under the syncing screen
+//! **Joining.** An online server's player is never brought to the server's start place,
+//! which is no player's (online-server.md §20): one the server placed nowhere stays where
+//! its own game started it. Otherwise (a host that plays), the player is taken beside the
+//! host once, under the syncing screen
 //! (`super::syncing` holds its ask until the trip is done), as soon as it is marked a
 //! guest (`nvf_play::save::SoloBase`) and the host has stood in its place for
 //! [`HOST_SETTLED`]. A player already within [`ALREADY_NEAR`] of it stays where it is.
@@ -81,6 +82,12 @@ pub(super) fn rejoin_host(
     // server's ghost).
     if coop.life.placed {
         info!("co-op: joined: the server placed this player: not moved beside the host");
+        return;
+    }
+    // An online server has no player to stand beside (online-server.md §20): one it placed
+    // nowhere (no first-join point, no kept place) stays where its own game started it.
+    if super::host_is_server(&coop) {
+        info!("co-op: joined: the server placed this player nowhere: it stays where this game started");
         return;
     }
     let mine = loc.as_deref().map(place_of).zip(player.as_deref().map(|p| p.feet));

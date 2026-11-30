@@ -118,6 +118,18 @@ pub fn own_player() -> bool {
     !ONLINE_SERVER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// An online server with no player of its own at all (nvforever's default, phase G,
+/// online-server.md §20): its 0x14 is out of the world, its physics character stands where
+/// it was put and collides with nothing (the world and the actors step on, as when the
+/// player is held by furniture), and no physics cells are loaded round it, only round the
+/// players ([`no_own_player`]).
+pub static NO_OWN_PLAYER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this game has no player of its own at all ([`NO_OWN_PLAYER`]).
+pub fn no_own_player() -> bool {
+    NO_OWN_PLAYER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Co-op lobby screens (private fork).
 pub mod lobby;
 pub mod account_screen;

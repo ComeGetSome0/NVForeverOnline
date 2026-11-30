@@ -283,9 +283,11 @@ impl App {
             ("Memory", format!("{} MB", self.stat("memory_mb"))),
             ("Sent", format!("{} KB/s", self.stat("kbs_out"))),
             ("Received", format!("{} KB/s", self.stat("kbs_in"))),
+            ("Drawn squares", self.stat("drawn_squares")),
+            ("Physics cells", self.stat("physics_cells")),
+            ("Start place running", self.stat("start_place_active")),
             ("Port", self.stat("port")),
             ("Predict", self.stat("predict")),
-            ("No ghost", self.stat("no_ghost")),
         ];
         egui::Grid::new("stats").num_columns(2).spacing([12.0, 4.0]).striped(true).show(ui, |ui| {
             for (k, v) in rows {

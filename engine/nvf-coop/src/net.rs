@@ -87,7 +87,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// it. 137 (the 0.8.1 co-op ship, 2026-11-23): split screen and shared progression without
 /// the co-op flashlight's light state, so neither a flashlight game nor 136 joins it. Message
 /// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-15, 17-19. 138 (online server, phase P1
-/// of docs/design/online-server.md): [`more_flag::GHOST`], the server's own player, which a
+/// of docs/design/online-server.md): [`more_flag::SERVER`], the server's state, which a
 /// 137 game would draw. 139 (online server P3): `Progress` tag 12, [`Progress::OnlineReward`].
 /// 140 (online server P5b): `Progress` tags 13-16, the server's conversations
 /// ([`Progress::TalkStart`] … [`Progress::TalkView`]). 141: tag 17,
@@ -433,10 +433,10 @@ pub mod more_flag {
     /// Somewhere no one may fast travel to this player: in a conversation or a scene that
     /// holds the controls, or with fast travel turned off by a script (queue item 134).
     pub const NO_TRAVEL: u8 = 4;
-    /// Nobody plays this player: it is an online server's own (`nvforever --server`,
-    /// docs/design/online-server.md §3). The others draw no body for it and list it on no
-    /// map; its place is still where a joining or respawning player is brought.
-    pub const GHOST: u8 = 8;
+    /// This state is an online server's (`nvforever --server`, docs/design/online-server.md
+    /// §20): no player, only the place its world was started at (its start place). The
+    /// others draw nothing for it, list it on no map and are brought nowhere by it.
+    pub const SERVER: u8 = 8;
     /// The server predicts its players' movement (its `--predict`, online-server.md
     /// §18.2): a player sends its steps (`Msg::Inputs`) and takes the server's answers.
     pub const PREDICT: u8 = 16;

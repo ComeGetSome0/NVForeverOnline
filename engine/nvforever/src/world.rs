@@ -482,9 +482,9 @@ pub fn stream(
     let centre = streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y));
     streamer.centre = Some(centre);
     let r = streamer.radius;
-    // An online server with no player of its own (`--no-ghost`, phase G) draws round its
-    // players only, once its start is in: the place it started in is nobody's.
-    let own = !(crate::coop::no_ghost() && streamer.settled);
+    // An online server has no player (phase G, §20): once its start is in it draws round
+    // its players only; its start place is nobody's.
+    let own = !(crate::coop::server() && streamer.settled);
     let mut want: HashSet<(i32, i32)> =
         if own { (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect() } else { HashSet::new() };
     // An online server draws its players' surroundings in this worldspace too, so their
@@ -505,7 +505,8 @@ pub fn stream(
     // Unload with one cell of hysteresis, fading out first (fade.rs). A cell still being
     // spawned is dropped at once: it has not been shown.
     let far: Vec<(i32, i32)> = streamer.loaded.keys().filter(|c| steps(c) > r + 1).copied().collect();
-    let fading = streamer.fade_secs > 0.0;
+    // A server draws nothing: a square no player wants goes at once (its actors with it).
+    let fading = streamer.fade_secs > 0.0 && !crate::coop::server();
     for c in far {
         if fading {
             streamer.fades.entry(c).or_insert(CellFade::new(1.0, true)).leaving = true;

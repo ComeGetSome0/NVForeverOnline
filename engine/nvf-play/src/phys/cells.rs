@@ -108,6 +108,25 @@ pub fn plan_with(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i3
     p
 }
 
+/// [`plan_with`] with no player of its own (an online server, `crate::no_own_player`): only
+/// the players' squares (`extra`, in the worldspace of `space`), interiors and other
+/// worldspaces' squares. An interior `space` stays as [`plan_with`] has it: the players in
+/// it are not among the others' interiors (one cell, no ring to save).
+pub fn plan_round_others(space: Space, loaded: &[PhysCell], extra: &[(i32, i32)], interiors: &[u32], worlds: &[(u32, Vec<(i32, i32)>)]) -> Plan {
+    if space != Space::Exterior {
+        return plan_with(space, loaded, [0.0; 3], &[], interiors, worlds);
+    }
+    // Each player's square as a centre of its own: the first stands in for the player's.
+    let Some((&first, rest)) = extra.split_first() else {
+        // Nobody outdoors here: every exterior square goes; the rest as `plan_with` has it.
+        let mut p = plan_with(Space::Interior(u32::MAX), loaded, [0.0; 3], &[], interiors, worlds);
+        p.load.retain(|c| *c != PhysCell::Interior(u32::MAX));
+        return p;
+    };
+    let at = [(first.0 as f32 + 0.5) * fnv_world::CELL_SIZE, (first.1 as f32 + 0.5) * fnv_world::CELL_SIZE, 0.0];
+    plan_with(Space::Exterior, loaded, at, rest, interiors, worlds)
+}
+
 fn plan_one(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i32)]) -> Plan {
     match space {
         Space::Interior(id) => Plan {
@@ -167,6 +186,17 @@ mod tests {
         assert!(p.unload.contains(&PhysCell::World(strip, 9, 9)) && p.unload.contains(&PhysCell::World(7, 0, 0)), "far, or no player's worldspace");
         assert!(!p.unload.contains(&PhysCell::World(strip, 0, 0)));
         assert_eq!(p.load.iter().filter(|c| matches!(c, PhysCell::World(..))).count(), 24, "the 5 x 5 but the one in");
+    }
+
+    #[test]
+    fn with_no_player_of_its_own_only_the_players_squares_stay() {
+        let loaded = [PhysCell::Exterior(0, 0), PhysCell::Exterior(10, 10), PhysCell::Interior(5)];
+        let p = plan_round_others(Space::Exterior, &loaded, &[(10, 10)], &[5], &[]);
+        assert_eq!(p.unload, vec![PhysCell::Exterior(0, 0)], "the server's own start square goes");
+        assert_eq!(p.load.len(), 8, "the player's 3 x 3 but the one in");
+        let p = plan_round_others(Space::Exterior, &loaded, &[], &[], &[]);
+        assert_eq!(p.unload.len(), 3, "nobody: everything goes");
+        assert!(p.load.is_empty());
     }
 
     fn at(gx: i32, gy: i32) -> [f32; 3] {

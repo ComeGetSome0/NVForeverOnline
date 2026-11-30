@@ -249,7 +249,9 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
     // Actors a script moved in from elsewhere.
     ids.extend(g.moved.iter().copied().filter(|r| placed.get(*r).is_some_and(|p| is_actor(&p.sig))));
     let npc = CharacterParams::default();
-    let mut out = vec![(FormId::PLAYER_REF, player)];
+    // No player of its own (an online server, `crate::no_own_player`): 0x14 is its start
+    // place, which sets off nothing; its players' actors do (below).
+    let mut out = if crate::no_own_player() { Vec::new() } else { vec![(FormId::PLAYER_REF, player)] };
     for r in ids {
         if !g.present(r) || g.extra.get(&r).is_some_and(|e| e.dead) || !g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)) {
             continue;
@@ -381,17 +383,28 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
     let g = &mut rt.game;
     let who = |g: &fnv_game::Game, a: FormId| if a == FormId::PLAYER_REF { "player".to_string() } else { g.data.name(a) };
     rt.triggers.entered += ch.entered.len() as u64;
+    // On an online server a player's actor sets a trigger off as that player: the subject
+    // of the block's run (`player` is its actor, and a block for `player` is for it), never
+    // the server's start place (`crate::no_own_player`, online-server.md §20).
+    let nobody = crate::no_own_player();
+    let fire = |g: &mut fnv_game::Game, t: FormId, a: FormId, ev: u16| {
+        if nobody && g.is_coop_actor(a) {
+            g.with_subject(a, |g| g.ref_event(t, ev, Some(Value::Ref(FormId::PLAYER_REF.0)), Some(FormId::PLAYER_REF)));
+        } else {
+            g.ref_event(t, ev, Some(Value::Ref(a.0)), Some(a));
+        }
+    };
     for &(t, a) in &ch.entered {
         // Another player entering a co-op random encounter's trigger is the player there
         // (`fnv_game::coop::COOP_ENCOUNTERS`, item 131).
-        let a = if g.is_coop_actor(a) && g.coop_encounter(t) {
+        let a = if !nobody && g.is_coop_actor(a) && g.coop_encounter(t) {
             bevy::log::info!("script: co-op player {} sets off the encounter trigger {} as the player", who(g, a), g.data.name(t));
             FormId::PLAYER_REF
         } else {
             a
         };
         bevy::log::info!("script: {} entered trigger {}", who(g, a), g.data.name(t));
-        g.ref_event(t, event::ON_TRIGGER_ENTER, Some(Value::Ref(a.0)), Some(a));
+        fire(g, t, a, event::ON_TRIGGER_ENTER);
     }
     // Each trigger's OnTrigger is its script's run for this frame, once however many
     // actors are inside (`Game::trigger_frame`: GetSecondsPassed counts from it).
@@ -406,13 +419,13 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
         if !ran.insert(t) {
             g.trigger_again(t);
         }
-        g.ref_event(t, event::ON_TRIGGER, Some(Value::Ref(a.0)), Some(a));
+        fire(g, t, a, event::ON_TRIGGER);
     }
     for &(t, a) in &ch.left {
         let loaded = g.cell_of(t).is_some_and(|c| g.loaded_cells.contains(&c));
         if leave_reported(a, g.present(t), loaded) {
             bevy::log::info!("script: {} left trigger {}", who(g, a), g.data.name(t));
-            g.ref_event(t, event::ON_TRIGGER_LEAVE, Some(Value::Ref(a.0)), Some(a));
+            fire(g, t, a, event::ON_TRIGGER_LEAVE);
         }
     }
     rt.triggers.inside = now;

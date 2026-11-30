@@ -125,6 +125,9 @@ pub struct Lives {
     /// player's spawn points, nearest where it fell first (by id).
     bodies: Vec<(FormId, String, f32)>,
     order: std::collections::BTreeMap<u8, Vec<FormId>>,
+    /// The server: where each dead player fell (cell, feet, heading), its place to come
+    /// back to with no spawn point.
+    fell_at: std::collections::BTreeMap<u8, (FormId, [f32; 3], f32)>,
     resolved: Option<Resolved>,
     /// The client: its death was told, its things went to its body, it asked to come
     /// back; the spawn points offered and the one chosen.
@@ -185,10 +188,12 @@ fn nearest_first(world: &fnv_sim::World<'_>, spawns: &[FormId], fell: Option<(u3
 }
 
 /// A [`Life::SpawnAt`] for `point` (or the server's own place), with `kit`.
-fn spawn_at(world: &fnv_sim::World<'_>, point: Option<FormId>, kit: &[(FormId, i32)]) -> Option<(Life, FormId)> {
+/// Where `point` is, else where the player fell (`fell`): never the server's start place
+/// (online-server.md §20: no player context, no place).
+fn spawn_at(world: &fnv_sim::World<'_>, point: Option<FormId>, fell: Option<(FormId, [f32; 3], f32)>, kit: &[(FormId, i32)]) -> Option<(Life, FormId)> {
     let (cell, pos, yaw) = match point {
         Some(r) => point_at(world, r)?,
-        None => world.peek(FormId::PLAYER_REF).and_then(|s| Some((s.cell?, s.pos, s.rot[2])))?,
+        None => fell?,
     };
     let (w, interior) = match world.placed.world_of(cell) {
         Some(w) => (w.0, 0),
@@ -246,7 +251,7 @@ pub fn lives(
         // Characters new here start at the first-join list's point.
         for id in coop.characters.take_new_here() {
             let Some(first) = res.first.first().copied() else { continue };
-            if let Some((m, cell)) = spawn_at(&sim.world, Some(first), &res.kit) {
+            if let Some((m, cell)) = spawn_at(&sim.world, Some(first), None, &res.kit) {
                 info!("life: {} is new here: it starts at {} ({cell}) with {} stacks", name(id), res.names.get(&first).map_or("?", String::as_str), res.kit.len());
                 link.send_reliable(Some(id), repl::pack_life(&m));
             }
@@ -263,6 +268,9 @@ pub fn lives(
         for (id, m) in heard {
             match m {
                 Life::Fell { cell, pos, yaw } => {
+                    if cell != 0 {
+                        st.fell_at.insert(id, (FormId(cell), pos, yaw));
+                    }
                     let order = nearest_first(&sim.world, &res.spawns, Some((cell, pos)));
                     let points: Vec<String> = order.iter().take(repl::POINTS_MAX).map(|r| res.names.get(r).map_or("?", String::as_str).chars().take(NAME_MAX).collect()).collect();
                     st.order.insert(id, order);
@@ -284,11 +292,11 @@ pub fn lives(
                 Life::Respawn { choice } => {
                     let order = st.order.get(&id).cloned().unwrap_or_else(|| nearest_first(&sim.world, &res.spawns, None));
                     let point = order.get(usize::from(choice)).or(order.first()).copied();
-                    let Some((m, cell)) = spawn_at(&sim.world, point, &res.kit) else {
-                        warn!("life: {} asks to come back, and there is nowhere to send it", name(id));
+                    let Some((m, cell)) = spawn_at(&sim.world, point, st.fell_at.get(&id).copied(), &res.kit) else {
+                        warn!("life: {} asks to come back, and there is no spawn point and no place it fell: nowhere to send it", name(id));
                         continue;
                     };
-                    let what = point.map_or_else(|| "the server's place".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
+                    let what = point.map_or_else(|| "where it fell (no spawn points)".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
                     info!("life: {} comes back at {what} ({cell}) with {} stacks", name(id), res.kit.len());
                     if let Some(store) = coop.characters.store() {
                         store.audit("respawn", &name(id), &format!("at {what} ({cell})"));

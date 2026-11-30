@@ -100,7 +100,7 @@ fn with_a_subject_player_is_its_actor() {
     assert_eq!(inner, (XVal::Ref(B.0), XVal::Ref(A.0)));
 }
 
-/// On a server with no player of its own (phase G, `--no-ghost`) a script's `player` with
+/// On a server with no player of its own (phase G, `--server`) a script's `player` with
 /// no subject names nobody, counted; with a subject it is still the subject's actor.
 #[test]
 fn with_no_player_of_its_own_player_names_nobody() {

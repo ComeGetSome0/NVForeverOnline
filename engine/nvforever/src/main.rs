@@ -692,10 +692,10 @@ struct Args {
     /// Online server: the most players it takes (P4; 1 to 250).
     #[arg(long, requires = "server", default_value_t = nvf_coop::net::DEFAULT_GUESTS)]
     max_players: usize,
-    /// Online server (private fork, docs/design/online-server.md, phase P1): host on
-    /// --host's port (47960 by default) with nobody at this game. The window stays hidden;
-    /// this game's own player is a ghost at the start place (--cell, --load), unseen,
-    /// unhurt and drawn by no one, where players join and respawn. Sound and music off.
+    /// Online server (private fork, docs/design/online-server.md): host on --host's port
+    /// (47960 by default) with nobody at this game: no player of its own (§20), no window,
+    /// no sound. The world starts at --cell (or --load), its start place, and then runs
+    /// round its players only.
     #[arg(long, requires = "play", conflicts_with = "join")]
     server: bool,
     /// Online server (online-server.md §4, phase P2): which quests run. `own` (the default)
@@ -739,12 +739,6 @@ struct Args {
     /// (the TimeScale global; the original's default is 30). Real time by default.
     #[arg(long, requires = "server", default_value_t = 1.0, value_parser = positive_scale)]
     timescale: f32,
-    /// Online server (online-server.md §20, phase G): no player of its own. Its 0x14 is
-    /// taken out of the world (disabled: no actor sees, fights or meets it) and a shared
-    /// script's `player` with no subject names nobody (the call skipped, counted in the
-    /// log). Its camera still sets where the world loads round the start place.
-    #[arg(long, requires = "server")]
-    no_ghost: bool,
     /// Online server (online-server.md §18.2): predict its players' movement: each sends
     /// its physics steps, the server runs them with its own controller and collision and
     /// answers where they put the player; a player the answer parts from takes it and runs
@@ -1514,7 +1508,6 @@ fn main() -> AppExit {
         let keep = std::env::var_os("NVF_SERVER_KEEP_PLAYER_SYSTEMS").is_some();
         nvf_play::ONLINE_SERVER.store(!keep, std::sync::atomic::Ordering::Relaxed);
         coop::set_server_timescale(args.timescale);
-        coop::set_no_ghost(args.no_ghost);
         coop::predict::set_predict(args.predict);
         // A path search gives up sooner on a server: its navmesh spans every player's area,
         // and one that finds no way expanded most of it (online-server.md §25, P8's profile).

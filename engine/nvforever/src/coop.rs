@@ -185,12 +185,10 @@ static SERVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// Make this run an online server ([`SERVER`]).
 pub fn set_server() {
     SERVER.store(true, std::sync::atomic::Ordering::Relaxed);
+    // No player of its own (phase G, online-server.md §20): `nvf_play::no_own_player`.
+    nvf_play::NO_OWN_PLAYER.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether this run is an online server ([`SERVER`]): its own player is a ghost
-/// ([`server_ghost`], `net::more_flag::GHOST`) and its window stays hidden.
-/// Whether this game's host is an online server: its player's state carries
-/// `net::more_flag::GHOST` ([`server_ghost`]).
 /// Whether this game's host is an online server that predicts its players' movement
 /// (`net::more_flag::PREDICT`, `predict`).
 fn host_predicts(coop: &Coop) -> bool {
@@ -230,10 +228,14 @@ fn predict_movement(mut commands: Commands, time: Res<Time>, mut coop: ResMut<Co
     }
 }
 
+/// Whether this game's host is an online server: its state carries
+/// `net::more_flag::SERVER` ([`server_setup`]).
 fn host_is_server(coop: &Coop) -> bool {
-    coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::GHOST != 0)
+    coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::SERVER != 0)
 }
 
+/// Whether this run is an online server ([`SERVER`]): no player of its own, no window
+/// (online-server.md §20, [`server_setup`]).
 pub fn server() -> bool {
     SERVER.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -503,7 +505,7 @@ impl Plugin for CoopPlugin {
             // A player's movement predicted and reconciled (`predict`, §18.2), before its
             // stand-in is put where the server holds it.
             .add_systems(Update, predict_movement.after(take_events).before(stand_ins))
-            .add_systems(Update, server_ghost.before(nvf_play::PlaySet::Scripts))
+            .add_systems(Update, server_setup.before(nvf_play::PlaySet::Scripts))
             // An online server's characters (`characters`), after the link's progress.
             .add_systems(Update, characters::keep_characters.after(progress))
             // An online server's accounts (`accounts`): a log-in before a character is kept.
@@ -550,19 +552,6 @@ static SERVER_TIMESCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
 /// Note the server's TimeScale (main, at start).
 pub fn set_server_timescale(scale: f32) {
     let _ = SERVER_TIMESCALE.set(scale);
-}
-
-/// An online server with no player of its own (`--no-ghost`, phase G; [`server_ghost`]).
-static NO_GHOST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
-/// Note `--no-ghost` (main, at start).
-pub fn set_no_ghost(on: bool) {
-    let _ = NO_GHOST.set(on);
-}
-
-/// Whether this online server has no player of its own (`--no-ghost`).
-pub fn no_ghost() -> bool {
-    server() && NO_GHOST.get().copied().unwrap_or(false)
 }
 
 /// How often a server with no player of its own says how many times scripts named
@@ -1287,9 +1276,9 @@ fn social_mates(coop: Res<Coop>, loc: Option<Res<Location>>, mut mates: ResMut<n
                     .iter()
                     .filter_map(|(&id, p)| {
                         let &(_, s) = p.samples.back()?;
-                        // An online server's own player is nobody to trade, duel or wave
-                        // with (`net::more_flag::GHOST`).
-                        if s.more & nvf_coop::net::more_flag::GHOST != 0 {
+                        // An online server is nobody to trade, duel or wave with
+                        // (`net::more_flag::SERVER`).
+                        if s.more & nvf_coop::net::more_flag::SERVER != 0 {
                             return None;
                         }
                         Some(Mate { id, name: label(id, &p.name), reference: p.reference(id), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health })
@@ -1577,8 +1566,8 @@ fn pipboy_share(
     let mut seen = Vec::new();
     for (&id, p) in &coop.peers {
         let Some(&(_, newest)) = p.samples.back() else { continue };
-        // An online server's own player is on no map (`net::more_flag::GHOST`).
-        if newest.more & nvf_coop::net::more_flag::GHOST != 0 {
+        // An online server is on no map (`net::more_flag::SERVER`).
+        if newest.more & nvf_coop::net::more_flag::SERVER != 0 {
             continue;
         }
         let check = Check::from_code(newest.pipboy);
@@ -1695,11 +1684,12 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
         s.reloads = a.reloads as u16;
         s.attack_kind = attack_kind(a.swing.as_deref());
     }
-    // The server's own player is nobody's: the others draw no body and list it on no map
-    // (online-server.md §3), and nothing it seems to do goes with it.
+    // A server has no player: its state says only that it is one, and its start place
+    // (online-server.md §20); the others draw nothing for it, list it on no map and are
+    // brought nowhere by it.
     if server() {
         s = PlayerState::at(s.place, s.feet, s.yaw);
-        s.more = nvf_coop::net::more_flag::GHOST | nvf_coop::net::more_flag::NO_TRAVEL;
+        s.more = nvf_coop::net::more_flag::SERVER | nvf_coop::net::more_flag::NO_TRAVEL;
         if predict::predicting() {
             s.more |= nvf_coop::net::more_flag::PREDICT;
         }
@@ -2234,16 +2224,19 @@ fn take_events(
     }
 }
 
-/// An online server's own player (online-server.md §3): nobody plays it, so the world
-/// leaves it alone. No actor detects it (`tdetect`'s switch, which leaves the players'
-/// stand-ins seen) and nothing hurts it (god mode, set with `--server` in main.rs). It
-/// stays where the run started: a joining player is brought beside it (`rejoin`), and a
-/// downed one respawns by it.
+/// An online server's game (online-server.md §20, phase G): it has no player. The game
+/// engine still keeps a player reference (0x14) and a place for it: on a server that is
+/// only the start place (`StartPlace`: where its world was started, `--cell`, `--load`),
+/// for starting the world. 0x14 is out of the world (disabled: no actor sees, fights or
+/// meets it; `tdetect`'s switch leaves the players' stand-ins seen), a shared script's
+/// `player` with no subject names nobody (`fnv_game::Game::no_player`), and no cells are
+/// loaded for it (`Game::set_no_player`, `world::stream`, `nvf_play::no_own_player`): the
+/// world runs round the players only. Its clock runs at `--timescale` (§11, D4).
 ///
-/// A player of an online server (its host's state carries `net::more_flag::GHOST`) is
+/// A player of an online server (its host's state carries `net::more_flag::SERVER`) is
 /// offered the masters' service lines though their quests are barred there
 /// (`fnv_game::Game::online_services`, online-server.md §4, D2).
-fn server_ghost(
+fn server_setup(
     coop: Res<Coop>,
     time: Res<Time>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
@@ -2274,12 +2267,12 @@ fn server_ghost(
     }
     // `IsOnlineServer`, and the players are the stand-ins only (`fnv_game::online_fns`).
     rt.game.online_server = true;
-    // No player of its own (`--no-ghost`, phase G): its 0x14 out of the world, and a
-    // shared script's `player` with no subject names nobody.
-    if no_ghost() {
+    // No player: 0x14 out of the world, a shared script's `player` with no subject names
+    // nobody, and no cells loaded for it.
+    {
         if !rt.game.no_player {
             rt.game.set_no_player();
-            info!("online server: no player of its own (--no-ghost): 0x14 is out of the world, a shared script's player names nobody, and only its players' cells are loaded and drawn");
+            info!("online server: no player of its own: 0x14 is out of the world, a shared script's player names nobody, and only its players' cells are loaded and drawn");
         }
         if let Some(sim) = sim.as_deref_mut() {
             if sim.world.is_enabled(FormId::PLAYER_REF).unwrap_or(false) {
@@ -2296,7 +2289,7 @@ fn server_ghost(
     if !rt.game.toggles.detection_off {
         rt.game.toggles.detection_off = true;
         if !std::mem::replace(&mut *told, true) {
-            info!("co-op: online server: its own player is a ghost (undetected, unhurt, drawn by no one)");
+            info!("online server: 0x14 is seen by no actor (tdetect): it is the start place, not a player");
         }
     }
 }
@@ -2431,11 +2424,11 @@ fn draw(
         } else if p.drawn_in.is_some_and(|d| d != place || (d != here && !held.contains(&d))) {
             p.undraw();
         }
-        // An online server's own player has no body (`net::more_flag::GHOST`); a player
-        // this game no longer hears (P4, gone out of hearing) has none either.
+        // An online server has no body (`net::more_flag::SERVER`); a player this game no
+        // longer hears (P4, gone out of hearing) has none either.
         let heard_at = p.samples.back().map_or(now, |(t, _)| *t);
         let in_hearing = server() || p.lost || now - heard_at < OUT_OF_HEARING;
-        let visible = (place == here || held.contains(&place)) && newest.more & nvf_coop::net::more_flag::GHOST == 0 && in_hearing;
+        let visible = (place == here || held.contains(&place)) && newest.more & nvf_coop::net::more_flag::SERVER == 0 && in_hearing;
         // Not here: no body of it here either (one spawned but not yet found as its root
         // would stay frozen where it was).
         if !visible && (p.spawned || p.root.is_some()) {
@@ -2607,7 +2600,8 @@ fn stand_ins(
         let own_cell = match place {
             Place::Interior(c) => Some(FormId(c)),
             // Outdoors: the grid cell under its feet (far away in the host's worldspace too).
-            Place::Exterior(w) => sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&fnv_world::cell_of(feet[0], feet[1]))).copied().or(if place == here { cell } else { None }),
+            // Never the server's start place's cell (online-server.md §20).
+            Place::Exterior(w) => sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&fnv_world::cell_of(feet[0], feet[1]))).copied().or(if place == here && !server() { cell } else { None }),
         };
         // An online server takes no move faster than a player runs, nor one through a wall
         // of its own collision in the player's area (`authority`, P8): its actor stays
@@ -2629,7 +2623,8 @@ fn stand_ins(
         if let Ok(s) = sim.world.get(r).map_err(|_| ()).and_then(|s| if taken { Ok(s) } else { Err(()) }) {
             s.pos = feet;
             s.rot = [0.0, 0.0, yaw];
-            s.cell = own_cell.or(cell);
+            // A server keeps the cell it had rather than take its start place's (§20).
+            s.cell = own_cell.or(if server() { s.cell } else { cell });
         }
         let _ = sim.world.set_enabled(r, (place == here || own_cell.is_some()) && !p.lost && !newest.has(flag::DOWN));
         if let Some(n) = rt.game.coop_actors.get_mut(&r).filter(|n| **n != p.name && !p.name.is_empty()) {
@@ -4182,17 +4177,16 @@ fn downed_body(
             *shown = Some(nvf_play::coop_downed::Downed::Waiting { seconds: (RESPAWN_AFTER - (now - since)).ceil().max(1.0) as u32 });
             return;
         }
-        // Beside the nearest player up, else anyone (the host first). On an online server
-        // its own player (`net::more_flag::GHOST`) is the spawn point, after every player
-        // up, and is not named.
+        // Beside the nearest player up, else anyone. An online server is no one to come
+        // back by (`net::more_flag::SERVER`: its start place is not a player's place).
         let dist = |q: &PlayerState| if q.place == here { (q.feet[0] - feet[0]).hypot(q.feet[1] - feet[1]) } else { f32::MAX / 2.0 };
-        let ghost = |q: &PlayerState| q.more & nvf_coop::net::more_flag::GHOST != 0;
         let target = coop
             .peers
             .iter()
             .filter_map(|(&id, p)| p.samples.back().map(|&(_, q)| (id, p, q)))
-            .min_by(|a, b| (a.2.has(flag::DOWN) || a.1.lost, ghost(&a.2), dist(&a.2), a.0).partial_cmp(&(b.2.has(flag::DOWN) || b.1.lost, ghost(&b.2), dist(&b.2), b.0)).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|(id, p, q)| (if ghost(&q) { String::new() } else { label(id, &p.name) }, q));
+            .filter(|(_, _, q)| q.more & nvf_coop::net::more_flag::SERVER == 0)
+            .min_by(|a, b| (a.2.has(flag::DOWN) || a.1.lost, dist(&a.2), a.0).partial_cmp(&(b.2.has(flag::DOWN) || b.1.lost, dist(&b.2), b.0)).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(id, p, q)| (label(id, &p.name), q));
         if !coop.told_respawn {
             coop.told_respawn = true;
             info!("co-op: you can respawn{}", target.as_ref().filter(|(n, _)| !n.is_empty()).map_or(String::new(), |(n, _)| format!(" by {n}")));

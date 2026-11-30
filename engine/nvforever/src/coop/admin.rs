@@ -89,6 +89,7 @@ const HELP: &str = "commands:
   spawn <form> [count] [at <player>]  an NPC, a creature or an item beside a player (the first one without `at`)
   run [on <player>] <script line>   a console line on the server's game (`player` is the player)
   time <hour>                       set the hour (0 to 24)
+  cells                             which cells run, each player's and the start place's
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
   bots stop                         the bots leave
   save                              keep the world in the database now
@@ -117,6 +118,9 @@ fn form_named(game: &fnv_game::Game<'_>, name: &str) -> Option<FormId> {
     game.data.by_edid(name)
 }
 
+/// What [`admin`] reads of what runs where ([`Active`]).
+type Running<'w> = (Option<Res<'w, crate::world::Streamer>>, Option<Res<'w, nvf_play::phys::PhysState>>, Option<Res<'w, crate::world::WorldData>>);
+
 /// Each frame on a server (module notes).
 #[allow(clippy::too_many_arguments)]
 pub fn admin(
@@ -126,10 +130,12 @@ pub fn admin(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut exit: MessageWriter<AppExit>,
+    (streamer, phys, world): Running,
 ) {
     if !super::server() {
         return;
     }
+    let active = Active { streamer: streamer.as_deref(), phys: phys.as_deref(), world: world.as_ref().map(|w| w.world) };
     let admin = &mut *admin;
     if !admin.started {
         admin.started = true;
@@ -159,6 +165,12 @@ pub fn admin(
             continue;
         }
         info!("admin: > {line}");
+        if line.eq_ignore_ascii_case("cells") {
+            for l in cells_report(coop, sim.as_deref(), script.as_deref(), &active) {
+                reply(l);
+            }
+            continue;
+        }
         match command(line, coop, admin, sim.as_deref_mut(), script.as_deref_mut()) {
             Ok(Some(Stop)) => {
                 reply("the server stops");
@@ -174,7 +186,7 @@ pub fn admin(
     if now - admin.last_status >= STATUS_EVERY {
         let secs = (now - admin.last_status).max(1e-3);
         admin.last_status = now;
-        let status = status(coop, admin, sim.as_deref(), script.as_deref(), now, secs);
+        let status = status(coop, admin, sim.as_deref(), script.as_deref(), now, secs, &active);
         println!("{STATUS} {status}");
         admin.frames = 0;
         admin.frame_secs = 0.0;
@@ -349,13 +361,128 @@ fn npcs_loaded(sim: Option<&nvf_play::sim::SimState>, rt: Option<&nvf_play::scri
         .count()
 }
 
+/// What runs where: the drawn squares, the physics cells and the scripts' cells
+/// (`cells`, the status line).
+pub struct Active<'a> {
+    streamer: Option<&'a crate::world::Streamer>,
+    phys: Option<&'a nvf_play::phys::PhysState>,
+    /// The worldspace the drawn squares are in.
+    world: Option<u32>,
+}
+
+/// Whether a place runs: its cell for the scripts, its square drawn, its physics cell.
+#[derive(Clone, Copy, Default)]
+struct Runs {
+    scripts: bool,
+    drawn: bool,
+    physics: bool,
+}
+
+impl Runs {
+    fn any(self) -> bool {
+        self.scripts || self.drawn || self.physics
+    }
+
+    fn text(self) -> String {
+        let yes = |b: bool| if b { "yes" } else { "no" };
+        format!("scripts {}, drawn {}, physics {}", yes(self.scripts), yes(self.drawn), yes(self.physics))
+    }
+}
+
+/// A place: its cell (for the scripts), and outdoors its worldspace and grid square.
+#[derive(Clone, Copy)]
+struct Spot {
+    cell: Option<FormId>,
+    outdoors: Option<(u32, (i32, i32))>,
+    interior: Option<u32>,
+}
+
+impl Active<'_> {
+    fn of(&self, at: Spot, rt: Option<&nvf_play::script::Runtime>) -> Runs {
+        let scripts = at.cell.is_some_and(|c| rt.is_some_and(|rt| rt.game.loaded_cells.contains(&c)));
+        let drawn = match (at.outdoors, at.interior) {
+            (Some((w, sq)), _) => self.world == Some(w) && self.streamer.is_some_and(|s| s.interior.is_none() && s.loaded.contains_key(&sq)),
+            (None, Some(c)) => self.streamer.is_some_and(|s| s.interior == Some(c) || s.extra_interiors.contains_key(&c)),
+            _ => false,
+        };
+        let physics = self.phys.is_some_and(|p| match (at.outdoors, at.interior) {
+            (Some((w, sq)), _) if Some(w) == self.world => p.cells.contains_key(&nvf_play::phys::cells::PhysCell::Exterior(sq.0, sq.1)),
+            (Some((w, sq)), _) => p.cells.contains_key(&nvf_play::phys::cells::PhysCell::World(w, sq.0, sq.1)),
+            (None, Some(c)) => p.cells.contains_key(&nvf_play::phys::cells::PhysCell::Interior(c)),
+            _ => false,
+        });
+        Runs { scripts, drawn, physics }
+    }
+}
+
+/// The server's start place (0x14's, which is no player: online-server.md §20).
+fn start_place(sim: Option<&nvf_play::sim::SimState>) -> Option<Spot> {
+    let s = sim?.world.peek(FormId::PLAYER_REF)?;
+    let cell = s.cell?;
+    let placed = sim?.world.placed;
+    Some(match placed.world_of(cell) {
+        Some(w) => Spot { cell: Some(cell), outdoors: Some((w.0, fnv_world::cell_of(s.pos[0], s.pos[1]))), interior: None },
+        None => Spot { cell: Some(cell), outdoors: None, interior: Some(cell.0) },
+    })
+}
+
+/// A player's place from its state.
+fn player_spot(sim: Option<&nvf_play::sim::SimState>, s: &nvf_coop::net::PlayerState) -> Spot {
+    match s.place {
+        nvf_coop::net::Place::Interior(c) => Spot { cell: Some(FormId(c)), outdoors: None, interior: Some(c) },
+        nvf_coop::net::Place::Exterior(w) => {
+            let sq = fnv_world::cell_of(s.feet[0], s.feet[1]);
+            let cell = sim.and_then(|sim| sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&sq)).copied());
+            Spot { cell, outdoors: Some((w, sq)), interior: None }
+        }
+    }
+}
+
+/// The `cells` command's lines (module notes).
+fn cells_report(coop: &Coop, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, active: &Active) -> Vec<String> {
+    let rt = script.and_then(|s| s.rt.as_ref());
+    let name = |c: Option<FormId>| c.map_or_else(|| "no cell".to_string(), |c| rt.map_or_else(|| c.to_string(), |rt| rt.game.data.name(c)));
+    let npcs_in = |c: Option<FormId>| -> usize {
+        let (Some(sim), Some(rt), Some(c)) = (sim, rt, c) else { return 0 };
+        sim.refs.by_cell.get(&c).into_iter().flatten().filter(|&&id| sim.refs.get(id).and_then(|p| rt.game.data.sig(p.base)).is_some_and(|s| &s == b"NPC_" || &s == b"CREA") && !rt.game.extra.get(&id).is_some_and(|e| e.dead)).count()
+    };
+    let mut out = vec![format!(
+        "running: {} script cells, {} drawn squares, {} physics cells",
+        rt.map_or(0, |rt| rt.game.loaded_cells.len()),
+        active.streamer.map_or(0, |s| s.loaded.len()),
+        active.phys.map_or(0, |p| p.cells.len())
+    )];
+    for (id, p) in &coop.peers {
+        let Some((_, s)) = p.samples.back() else { continue };
+        let spot = player_spot(sim, s);
+        out.push(format!("player {id} {}: {} {:?}: {}; {} NPCs placed in its cell", p.name, name(spot.cell), spot.outdoors.map(|o| o.1), active.of(spot, rt).text(), npcs_in(spot.cell)));
+    }
+    match start_place(sim) {
+        Some(sp) => {
+            let runs = active.of(sp, rt);
+            let near = coop.peers.values().filter_map(|p| p.samples.back()).any(|(_, s)| {
+                let ps = player_spot(sim, s);
+                ps.cell == sp.cell || matches!((ps.outdoors, sp.outdoors), (Some((w1, a)), Some((w2, b))) if w1 == w2 && (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= 2)
+            });
+            let why = match (runs.any(), near) {
+                (false, _) => "idle".to_string(),
+                (true, true) => "runs: a player is near it".to_string(),
+                (true, false) => "RUNS WITH NO PLAYER NEAR IT".to_string(),
+            };
+            out.push(format!("start place {} {:?}: {}; {why}", name(sp.cell), sp.outdoors.map(|o| o.1), runs.text()));
+        }
+        None => out.push("start place: none".into()),
+    }
+    out
+}
+
 /// `x` to one decimal (the status line's numbers).
 fn tenth(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
 /// The status line's JSON (module notes).
-fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32) -> String {
+fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32, active: &Active) -> String {
     let traffic: BTreeMap<u8, (u64, u64)> = coop.link.as_ref().map(|l| l.traffic().into_iter().map(|t| (t.id, (t.sent, t.heard))).collect()).unwrap_or_default();
     let mut players = Vec::new();
     let (mut up, mut down) = (0u64, 0u64);
@@ -397,7 +524,9 @@ fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>,
         "kbs_in": tenth(down as f64 / 1024.0 / f64::from(secs)),
         "bots": admin.bots.len(),
         "predict": super::predict::predicting(),
-        "no_ghost": super::no_ghost(),
+        "drawn_squares": active.streamer.map_or(0, |s| s.loaded.len()),
+        "physics_cells": active.phys.map_or(0, |p| p.cells.len()),
+        "start_place_active": start_place(sim).is_some_and(|sp| active.of(sp, script.and_then(|s| s.rt.as_ref())).any()),
     })
     .to_string()
 }
@@ -408,7 +537,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "bots", "save", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "bots", "save", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }
