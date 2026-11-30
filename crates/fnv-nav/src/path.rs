@@ -14,6 +14,21 @@ use std::collections::{BinaryHeap, HashMap};
 /// Path searches ([`NavGraph::find_path`]) since [`probe::enable`], for attributing
 /// their cost (diagnostics only: never read by the searches; a reader takes differences
 /// between two reads). Nothing is counted until it is enabled.
+/// The triangles a path's leg may expand unless told another number
+/// ([`PathParams::max_expanded`]): the game's own default.
+pub const SEARCH_CAP: usize = 400_000;
+
+/// The cap [`PathParams::default`] takes ([`set_search_cap`]).
+static DEFAULT_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(SEARCH_CAP);
+
+/// A lower cap for every path asked from now on with the default parameters: an online
+/// server, whose navmesh spans every player's area, where a search that finds no way
+/// expanded most of it (P8's profile with 50 players apart: 20-30 ms a search, 75-85 % of
+/// the frame) [design].
+pub fn set_search_cap(cap: usize) {
+    DEFAULT_CAP.store(cap.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub mod probe {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
@@ -123,7 +138,7 @@ impl Default for PathParams {
             avoid_cost: 1.0,
             water: true,
             door_cost: 256.0,
-            max_expanded: 400_000,
+            max_expanded: DEFAULT_CAP.load(std::sync::atomic::Ordering::Relaxed),
             open_locked: false,
             max_slope_deg: None,
             keys: Vec::new(),

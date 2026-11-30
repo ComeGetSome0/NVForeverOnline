@@ -1358,6 +1358,17 @@ players only (the server's camera still sets where the world loads round its sta
 place: `world::stream`, the physics' own ring and the script cells, as §20's map says)
 and then the ghost's entity and its `Player` gone. Off by default until measured.
 
+**P8, where 50 players apart spend the frame (2026-11-30).** The span profile with 50
+light bots on a grid four cells apart (50 areas, about 860 script cells) [observed]: a
+frame of 310-470 ms, of which `nav::find_path` 225-395 ms (75-85 %), inside `ai::think`;
+only 10-15 path searches a frame, each 20-30 ms: a search that finds no way expanded up
+to `max_expanded` (400,000 triangles a leg, up to 16 door routes) of a navmesh that spans
+every player's area. The characters' physics took about 20 ms, the scripts about 11.
+So threads were not the first answer: an online server now caps a path's leg at 40,000
+triangles (`fnv_nav::path::set_search_cap`, main.rs `SERVER_PATH_CAP`; a 5 x 5 cells
+area's navmesh is a few tens of thousands), and a search that finds no way gives up there.
+Solo and co-op keep 400,000.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
