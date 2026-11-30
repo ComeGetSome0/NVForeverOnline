@@ -1806,7 +1806,19 @@ fn move_npcs(
     let plan_span = info_span!("phys::npc_plan").entered();
     world.update_queries_for(fnv_phys::QueryConsumer::Npc);
     let reader = &*world;
-    let mut moving: Vec<(u32, &mut crate::phys::NpcBody, [f32; 2])> = npcs.iter_mut().zip(walking).map(|((&id, b), v)| (id, b, v)).collect();
+    // An online server's actors at rest are not stepped (`phys::NPCS_REST`).
+    let rest_on = crate::phys::NPCS_REST.load(std::sync::atomic::Ordering::Relaxed);
+    let mut moving: Vec<(u32, &mut crate::phys::NpcBody, [f32; 2])> = npcs
+        .iter_mut()
+        .zip(walking)
+        .filter_map(|((&id, b), v)| {
+            if rest_on && b.rest >= crate::phys::REST_STEPS && v == [0.0, 0.0] && !b.jump && b.ch.grounded {
+                b.prev_feet = b.ch.feet;
+                return None;
+            }
+            Some((id, b, v))
+        })
+        .collect();
     let plan = |b: &mut crate::phys::NpcBody, v: [f32; 2]| {
         b.prev_feet = b.ch.feet;
         let was_footing = crate::phys::step_lift::footing(&b.ch);
@@ -1820,9 +1832,11 @@ fn move_npcs(
     };
     drop(plan_span);
     let _apply = info_span!("phys::npc_apply").entered();
-    for ((id, b, _), (was_footing, s, push)) in moving.into_iter().zip(plans) {
+    for ((id, b, v), (was_footing, s, push)) in moving.into_iter().zip(plans) {
         world.apply_move(&b.ch, push);
         let (f, from) = (b.ch.feet, b.prev_feet);
+        let still = (f[0] - from[0]).hypot(f[1] - from[1]).hypot(f[2] - from[2]) < crate::phys::REST_MOVE;
+        b.rest = if still && v == [0.0, 0.0] && b.ch.grounded { b.rest.saturating_add(1) } else { 0 };
         b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), dt);
         if let Some(height) = falls.as_deref_mut().and_then(|f| f.step(id, b.prev_feet[2], &s)) {
             fell.write(crate::falls::Fell { actor: FormId(id), height, feet: s.feet });

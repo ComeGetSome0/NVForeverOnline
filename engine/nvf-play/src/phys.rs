@@ -429,7 +429,23 @@ pub struct NpcBody {
     pub sink: f32,
     /// Drawn above that after a step or a bump ([`step_lift::StepLift`]).
     pub lift: step_lift::StepLift,
+    /// Physics steps in a row it stood still on the ground, asked to go nowhere: at
+    /// [`REST_STEPS`] it is left out of the steps while [`NPCS_REST`] is on.
+    pub rest: u8,
 }
+
+/// An online server leaves its actors that stand still out of the physics steps
+/// (nvforever sets it; online-server.md §25): one on the ground, asked to go nowhere and
+/// not moved for [`REST_STEPS`] steps is not stepped until it is asked to move or jump
+/// [design, after the 50-player profile of 2026-11-30: every actor's move was planned at
+/// every step, standing or not].
+pub static NPCS_REST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Steps standing still before an actor rests ([`NPCS_REST`]).
+pub const REST_STEPS: u8 = 3;
+
+/// Moved less than this in a step, game units: standing still ([`NpcBody::rest`]).
+pub const REST_MOVE: f32 = 0.05;
 
 /// Why [`PhysState::npc_spot`] found no place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1941,7 +1957,7 @@ impl PhysState {
         ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
         // A stuck actor's move is not swept again every step (`fnv_phys` `Held`, issue #1797).
         ch.hold_when_stuck = true;
-        let mut b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default() };
+        let mut b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), rest: 0 };
         b.sink = drawn_sink(&b.ch, self.drawn_ground(&b.ch));
         self.npcs.insert(id, b);
         true

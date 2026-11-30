@@ -851,6 +851,23 @@ pub struct Ai {
     /// `Ai::plan` chose, any other at the calm walk until it is planned again, whatever
     /// gait it stood in before the save [design].
     stalled: BTreeMap<FormId, Stall>,
+    /// An online server's calm actors are updated one update in this many (0 or 1: every
+    /// update; set by the engine, docs/design/online-server.md §25): a high-process actor
+    /// that is calm ([`Ai::is_calm`]) waits its turn, each in a different update, and is
+    /// then updated for all the time owed.
+    pub calm_frames: u32,
+    /// The updates counted, for the calm actors' turns ([`Ai::calm_frames`]).
+    calm_frame: u32,
+    /// The time each calm actor is owed since its last update ([`Ai::calm_frames`]).
+    calm_owed: BTreeMap<FormId, f32>,
+    /// Calm actors' updates left out so far ([`Ai::calm_frames`]), for the log.
+    pub calm_skipped: u64,
+}
+
+/// Whether calm `actor` is updated in update `frame`, one in `every` ([`Ai::calm_frames`]):
+/// the actors' turns spread over the updates by their form ids.
+fn calm_turn(actor: FormId, frame: u32, every: u32) -> bool {
+    actor.0.wrapping_mul(0x9E37_79B1).wrapping_add(frame).is_multiple_of(every.max(1))
 }
 
 /// A walk standing at speeds of 0 ([`Ai::stalled`]): which of its actor's speeds it goes at
@@ -914,7 +931,7 @@ fn hdist(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
+        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new(), calm_frames: 0, calm_frame: 0, calm_owed: BTreeMap::new(), calm_skipped: 0 }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -1624,9 +1641,47 @@ impl Ai {
             game.walk_up_arrived(a);
         }
         let actors: Vec<FormId> = self.agents.keys().copied().filter(|a| self.low.get(a).is_none_or(|owed| quiet && owed.is_some())).collect();
+        if !self.calm_owed.is_empty() {
+            let agents = &self.agents;
+            self.calm_owed.retain(|a, _| agents.contains_key(a));
+        }
+        if !quiet {
+            self.calm_frame = self.calm_frame.wrapping_add(1);
+        }
         for actor in actors {
+            let Some(dt) = self.calm_dt(game, actor, dt, quiet) else { continue };
             self.step_actor(game, nav, actor, dt, open, quiet);
         }
+    }
+
+    /// Whether `actor` is calm, for [`Ai::calm_frames`]: nothing it does needs every update
+    /// (not alert, fighting or fleeing; not searching, talking, in a conversation with a
+    /// player, or coming into the loaded area) [design].
+    pub fn is_calm(&self, game: &Game, actor: FormId) -> bool {
+        let Some(a) = self.agents.get(&actor) else { return false };
+        game.awareness.state(actor) == fnv_game::awareness::State::Normal
+            && a.search.is_none()
+            && a.talk.is_none()
+            && a.chat.is_none()
+            && !self.coming.contains(&actor)
+            && game.dialogue.as_ref().is_none_or(|d| d.actor != actor)
+            && !game.coop_talking.contains(&actor)
+    }
+
+    /// The time `actor` is updated for now, or `None` when it waits ([`Ai::calm_frames`]):
+    /// a calm actor is updated in its turn, one update in `calm_frames`, for the time owed;
+    /// one no longer calm is updated at once, for what it is owed too.
+    fn calm_dt(&mut self, game: &Game, actor: FormId, dt: f32, quiet: bool) -> Option<f32> {
+        if quiet || self.calm_frames <= 1 || !self.is_calm(game, actor) {
+            return Some(dt + self.calm_owed.remove(&actor).unwrap_or(0.0));
+        }
+        let owed = self.calm_owed.entry(actor).or_insert(0.0);
+        *owed += dt;
+        if calm_turn(actor, self.calm_frame, self.calm_frames) {
+            return Some(std::mem::take(owed));
+        }
+        self.calm_skipped += 1;
+        None
     }
 
     /// One update of one actor (see [`Ai::step`]); the game is told what it does now

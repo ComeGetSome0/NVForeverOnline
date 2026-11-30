@@ -714,6 +714,7 @@ mod kill_cam_state_tests {
                 jump: false,
                 sink: 0.0,
                 lift: crate::phys::step_lift::StepLift::default(),
+                rest: 0,
             },
         );
         app.insert_resource(phys);

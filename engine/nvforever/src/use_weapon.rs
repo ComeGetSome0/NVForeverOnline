@@ -980,7 +980,7 @@ mod tests {
                         blocks.list.push(block);
                     } else {
                         let ch = phys.world.add_character(id, fnv_phys::CharacterParams::default(), at);
-                        phys.npcs.insert(id, NpcBody { ch, prev_feet: at, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default() });
+                        phys.npcs.insert(id, NpcBody { ch, prev_feet: at, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), rest: 0 });
                     }
                 }
                 let bodies = CombatBodies::new(Some(&phys), Some(&blocks));

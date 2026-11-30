@@ -89,6 +89,13 @@ const DEFAULT_FUNCTIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sche
 /// The game's periodic package choice, seconds [documented: GECK wiki; packages.md §3].
 const PACKAGE_INTERVAL: f64 = 10.0;
 
+/// An online server updates its calm actors one frame in this many (`fnv_ai::Ai::calm_frames`,
+/// online-server.md §25), each in its turn, for the time owed [design, after the
+/// 50-player profile of 2026-11-30: a limit in seconds left nothing out once the frames
+/// grew longer than it]. `NVF_SERVER_CALM_FRAMES` sets another (1: every frame), for
+/// measuring.
+const SERVER_CALM_FRAMES: u32 = 3;
+
 /// Actors drawn for the first time per frame at most (drawing one loads its parts).
 const SPAWNS_PER_FRAME: usize = 3;
 
@@ -3855,6 +3862,15 @@ pub fn drive(
             res.core.posed.clear();
             res.core.carried_off.clear();
         }
+    }
+    // An online server updates its calm actors less often ([`SERVER_CALM_FRAMES`]), and
+    // leaves its actors at rest out of the physics steps (`nvf_play::phys::NPCS_REST`).
+    static CALM: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let calm = if crate::coop::server() { *CALM.get_or_init(|| std::env::var("NVF_SERVER_CALM_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(SERVER_CALM_FRAMES)) } else { 0 };
+    if res.core.ai.calm_frames != calm {
+        res.core.ai.calm_frames = calm;
+        nvf_play::phys::NPCS_REST.store(crate::coop::server(), std::sync::atomic::Ordering::Relaxed);
+        info!("ai: calm actors (not alert, fighting, searching or talking) are updated one frame in {calm} (an online server's; 0 or 1: every frame); actors at rest are left out of the physics steps: {}", crate::coop::server());
     }
     // The game state: this module's, or the game being played (once its data is in).
     // Under the start's screen, the residents not handed to the AI yet, to draw.
