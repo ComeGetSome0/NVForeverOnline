@@ -1369,6 +1369,23 @@ triangles (`fnv_nav::path::set_search_cap`, main.rs `SERVER_PATH_CAP`; a 5 x 5 c
 area's navmesh is a few tens of thousands), and a search that finds no way gives up there.
 Solo and co-op keep 400,000.
 
+**§18.2, movement predicted and reconciled (2026-11-30, `--predict`).** A server started
+with `--predict` says so in its state (`more_flag::PREDICT`); its players keep each
+physics step's controller input and where it left the feet (`nvf_play::phys::MoveLog`),
+run their physics at 60 steps a second (the server's), and send the newest steps with each
+state (`Msg::Inputs`, kind 11, the twelve newest, so a lost packet loses none). The server
+runs them with the same controller in the player's area's physics space, on a character
+of its own for that player (`PhysState::remote`, apart from the NPCs), each asked speed
+held to `MAX_SPEED`, and holds the player's stand-in where it stands (`coop::predict`);
+every 0.1 s it answers with where the run put the player and up to which step
+(`Msg::MoveAck`, kind 24). A client whose own step of that number parts from the answer
+by more than 32 units takes the server's feet and runs its steps since again. A jump the
+steps do not explain (another place, more than `TELEPORT`) puts the server's character
+where the state says. A player that sends no steps (a bot, an older game) stands where its
+state says, checked as before. Left: a small difference pulled in over a few frames (it
+stands until the next answer), and the client's tweaks and perks that change its speed or
+jump, which the server does not know. Protocol 158.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

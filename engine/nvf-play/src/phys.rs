@@ -84,6 +84,12 @@ pub struct PhysState {
     /// Characters of actors another system walks (`nvforever`'s residents), by
     /// reference: each is moved by its velocity at every fixed step, with the player.
     pub npcs: BTreeMap<u32, NpcBody>,
+    /// The player's own movement steps, for an online server's prediction
+    /// ([`MoveLog`], online-server.md §18.2); kept only while [`MoveLog::on`].
+    pub move_log: MoveLog,
+    /// An online server's players' characters, run from their movement steps (§18.2,
+    /// nvforever `coop::predict`), by player id; not in [`PhysState::npcs`].
+    pub remote: BTreeMap<u8, Character>,
     /// The worldspace whose exterior cells and persistent references load outdoors
     /// (FormID; set with [`PhysState::set_world`]).
     pub worldspace: u32,
@@ -235,6 +241,36 @@ fn play_world() -> PhysWorld {
     w
 }
 
+/// The player's own movement steps, each physics step's controller input and where it
+/// left the feet, by step number (online-server.md §18.2): sent to an online server,
+/// which runs the same steps, and replayed from the server's answer when the two part.
+#[derive(Default)]
+pub struct MoveLog {
+    /// Kept only while on (a server's player that predicts).
+    pub on: bool,
+    /// The next step's number.
+    pub next: u32,
+    /// (number, input, feet after it), oldest first, at most [`MOVE_LOG_STEPS`].
+    pub steps: std::collections::VecDeque<(u32, fnv_phys::CharacterInput, [f32; 3])>,
+}
+
+/// Steps kept ([`MoveLog`]): four seconds at 60 a second, longer than an answer takes.
+pub const MOVE_LOG_STEPS: usize = 240;
+
+impl MoveLog {
+    /// A step run: its input and the feet after it.
+    pub fn push(&mut self, input: fnv_phys::CharacterInput, feet: [f32; 3]) {
+        if !self.on {
+            return;
+        }
+        self.steps.push_back((self.next, input, feet));
+        self.next = self.next.wrapping_add(1);
+        while self.steps.len() > MOVE_LOG_STEPS {
+            self.steps.pop_front();
+        }
+    }
+}
+
 impl Default for PhysState {
     fn default() -> Self {
         PhysState {
@@ -242,6 +278,8 @@ impl Default for PhysState {
             stepper: Stepper::default(),
             player: None,
             npcs: BTreeMap::new(),
+            move_log: MoveLog::default(),
+            remote: BTreeMap::new(),
             worldspace: 0,
             space: Space::Exterior,
             extra_centres: Vec::new(),
@@ -2108,6 +2146,15 @@ impl PhysState {
         self.loader.wait_all();
         while let Some(p) = self.loader.pop_ready() {
             self.insert(ctx, p);
+        }
+    }
+
+    /// The player's drawn feet start from where its character stands now, not from where
+    /// the last step left it (an online server's correction, nvforever `coop::predict`):
+    /// no blend across the jump.
+    pub fn drawn_from_here(&mut self) {
+        if let Some(c) = &self.player {
+            self.prev_feet = c.feet;
         }
     }
 

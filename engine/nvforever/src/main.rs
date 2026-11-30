@@ -744,6 +744,12 @@ struct Args {
     /// log). Its camera still sets where the world loads round the start place.
     #[arg(long, requires = "server")]
     no_ghost: bool,
+    /// Online server (online-server.md §18.2): predict its players' movement: each sends
+    /// its physics steps, the server runs them with its own controller and collision and
+    /// answers where they put the player; a player the answer parts from takes it and runs
+    /// its later steps again. Off: a player's state says where it is (checked).
+    #[arg(long, requires = "server")]
+    predict: bool,
     /// Online server (online-server.md §9.5, D6): whether players can hurt each other
     /// (co-op's Friendly Fire, which is off by default there).
     #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
@@ -1498,6 +1504,7 @@ fn main() -> AppExit {
     if args.server {
         coop::set_server_timescale(args.timescale);
         coop::set_no_ghost(args.no_ghost);
+        coop::predict::set_predict(args.predict);
         // A path search gives up sooner on a server: its navmesh spans every player's area,
         // and one that finds no way expanded most of it (online-server.md §25, P8's profile).
         fnv_nav::path::set_search_cap(SERVER_PATH_CAP);

@@ -171,6 +171,7 @@ mod leave;
 mod revive;
 mod rejoin;
 mod syncing;
+pub mod predict;
 
 /// The port `--join` uses when the address names none (and a code without a port means).
 pub const DEFAULT_PORT: u16 = nvf_coop::net::DEFAULT_PORT;
@@ -188,6 +189,45 @@ pub fn set_server() {
 /// ([`server_ghost`], `net::more_flag::GHOST`) and its window stays hidden.
 /// Whether this game's host is an online server: its player's state carries
 /// `net::more_flag::GHOST` ([`server_ghost`]).
+/// Whether this game's host is an online server that predicts its players' movement
+/// (`net::more_flag::PREDICT`, `predict`).
+fn host_predicts(coop: &Coop) -> bool {
+    coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::PREDICT != 0)
+}
+
+/// The physics space an online server holds place `place` in (`here` its own place):
+/// 0 for its own, an extra area's for a player's elsewhere, `None` where it has none.
+pub(crate) fn space_for(phys: &nvf_play::phys::PhysState, here: Place, place: Place) -> Option<u8> {
+    if place == here {
+        return Some(0);
+    }
+    match place {
+        Place::Interior(c) => phys.extra_interiors.get(&c).copied(),
+        Place::Exterior(w) => phys.extra_worlds.get(&w).map(|e| e.0),
+    }
+}
+
+/// Movement predicted and reconciled (`predict`, §18.2): the server's run of its players'
+/// steps, a client's steps sent and the server's answers taken. A predicting client's
+/// physics runs at the server's rate (`predict::RATE`).
+fn predict_movement(mut commands: Commands, time: Res<Time>, mut coop: ResMut<Coop>, mut phys: Option<ResMut<nvf_play::phys::PhysState>>, loc: Option<Res<Location>>, forced: Option<Res<nvf_play::phys_rate::ForcedRate>>) {
+    let Some(phys) = phys.as_deref_mut() else { return };
+    let now = time.elapsed_secs();
+    if server() {
+        if predict::predicting() {
+            let Some(here) = loc.as_deref().map(place_of) else { return };
+            predict::server(&mut coop, phys, now, |phys, place| space_for(phys, here, place));
+        }
+        return;
+    }
+    let predicts = host_predicts(&coop);
+    predict::client(&mut coop, phys, now, predicts);
+    if coop.predict.on && forced.is_none() {
+        commands.insert_resource(nvf_play::phys_rate::ForcedRate(nvf_play::phys_rate::RateChoice::Fixed(predict::RATE)));
+        info!("predict: this game's physics runs at {} steps a second, the server's", predict::RATE);
+    }
+}
+
 fn host_is_server(coop: &Coop) -> bool {
     coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::GHOST != 0)
 }
@@ -421,6 +461,7 @@ impl Plugin for CoopPlugin {
             accounts: Default::default(),
             creation: Default::default(),
             authority: Default::default(),
+            predict: Default::default(),
             zones: Default::default(),
             life: Default::default(),
             snapshot: Default::default(),
@@ -456,6 +497,9 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, peer_emotes.after(social_mates))
             // An online server's players hear only those near them (P4, [`share_interest`]).
             .add_systems(Update, share_interest.after(take_events))
+            // A player's movement predicted and reconciled (`predict`, §18.2), before its
+            // stand-in is put where the server holds it.
+            .add_systems(Update, predict_movement.after(take_events).before(stand_ins))
             .add_systems(Update, server_ghost.before(nvf_play::PlaySet::Scripts))
             // An online server's characters (`characters`), after the link's progress.
             .add_systems(Update, characters::keep_characters.after(progress))
@@ -692,6 +736,8 @@ pub(crate) struct Coop {
     creation: creation::Creation,
     /// An online server's checks of its players' hits and moves ([`authority`]).
     authority: authority::Authority,
+    /// Movement predicted and reconciled (`predict`, §18.2).
+    predict: predict::Predict,
     /// An online server's safe zones ([`zones`]).
     zones: zones::Zones,
     /// An online server's deaths and respawns ([`life`]).
@@ -1646,6 +1692,9 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     if server() {
         s = PlayerState::at(s.place, s.feet, s.yaw);
         s.more = nvf_coop::net::more_flag::GHOST | nvf_coop::net::more_flag::NO_TRAVEL;
+        if predict::predicting() {
+            s.more |= nvf_coop::net::more_flag::PREDICT;
+        }
     }
     // Test aid: a forged speed, for the server's checks (`authority`).
     if let (false, (_, Some(v))) = (server(), authority::forged()) {
@@ -2148,6 +2197,9 @@ fn take_events(
             }
             // For `progress` (crate::coop_progress).
             Event::Progress { id, what } => coop.progress_in.push((id, what)),
+            // For `predict` (§18.2).
+            Event::Inputs { id, first, frames } => coop.predict.heard(id, first, frames),
+            Event::MoveAck(ack) => coop.predict.acks.push(ack),
             // For `replication::replicate`.
             e @ (Event::Reliable { .. } | Event::RelReset { .. } | Event::Actors { .. }) => {
                 coop.repl.inbox.push(e)
@@ -2546,16 +2598,14 @@ fn stand_ins(
         // An online server takes no move faster than a player runs, nor one through a wall
         // of its own collision in the player's area (`authority`, P8): its actor stays
         // where it last was right.
+        // A predicting server holds the player where its own run of the player's steps
+        // put it (`predict`): no wall in that run's way.
+        let held = predict::held_feet(&coop.predict, phys.as_deref(), id);
+        let feet = held.unwrap_or(feet);
         let walled = server()
+            && held.is_none()
             && phys.as_deref_mut().is_some_and(|phys| {
-                let space = if place == here {
-                    Some(0)
-                } else {
-                    match place {
-                        Place::Interior(c) => phys.extra_interiors.get(&c).copied(),
-                        Place::Exterior(w) => phys.extra_worlds.get(&w).map(|e| e.0),
-                    }
-                };
+                let space = space_for(phys, here, place);
                 match (space, coop.authority.last(id)) {
                     (Some(space), Some((was, from))) if was == place => authority::through_wall(phys, space, from, feet),
                     _ => false,

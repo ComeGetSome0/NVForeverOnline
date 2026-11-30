@@ -1716,7 +1716,11 @@ fn step(
             let agility = stat_pace.as_deref().map_or(1.0, |p| p.1);
             c.params.jump_height = base.jump_height * t.crippled_leg_jump.powi(legs) * speed * agility;
         }
-        let s = p.world.move_character(c, CharacterInput { velocity: go, jump: intent.jump && i == 0, vertical: vz, view });
+        let asked = CharacterInput { velocity: go, jump: intent.jump && i == 0, vertical: vz, view };
+        let s = p.world.move_character(c, asked);
+        // Its step for an online server's prediction (`phys::MoveLog`, §18.2).
+        let feet_now = c.feet;
+        p.move_log.push(asked, feet_now);
         if inertia.ground() {
             // A landing lands into the inertia, not the game's landing speed profile; a
             // hard one takes speed out of it (Landing weight).

@@ -111,8 +111,38 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 156 (player-hosted co-op and split screen removed, 2026-11-29): Hello carries no lobby
 /// key, and message kind 27 (a game behind a guest) is no longer sent or read.
 /// 157 (P4, more players): the names go in pages ([`NAMES_PAGE`]) and keep the players
-/// on them present; up to [`MAX_GUESTS`] guests.
-pub const VERSION: u8 = 157;
+/// on them present; up to [`MAX_GUESTS`] guests. 158 (§18.2, prediction): message kinds
+/// 11 (a player's movement steps, [`InputFrame`]) and 24 (the server's answer,
+/// [`MoveAck`]).
+pub const VERSION: u8 = 158;
+
+/// One physics step of a player's own movement, as its controller was asked
+/// (online-server.md §18.2, a server's `--predict`): the server runs the same steps.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InputFrame {
+    /// Horizontal velocity asked (x, y), units/s.
+    pub velocity: [f32; 2],
+    /// Vertical velocity asked while swimming, units/s.
+    pub vertical: f32,
+    pub jump: bool,
+    /// The horizontal view direction (x, y), when known.
+    pub view: Option<[f32; 2]>,
+}
+
+/// Steps in one [`Msg::Inputs`]: the newest and those before them again, so a lost
+/// packet loses none (three a send at 60 steps a second and 20 sends).
+pub const INPUTS_MAX: usize = 12;
+
+/// The server's answer to a player's steps (§18.2): where its run of them put the player,
+/// up to step `seq`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoveAck {
+    pub seq: u32,
+    pub feet: [f32; 3],
+    pub vertical_speed: f32,
+    pub grounded: bool,
+    pub swimming: bool,
+}
 /// The UDP port an online server serves on unless told another.
 pub const DEFAULT_PORT: u16 = 47_960;
 /// The most guests a host can take: player ids are one byte, 0 the host's
@@ -407,6 +437,9 @@ pub mod more_flag {
     /// docs/design/online-server.md §3). The others draw no body for it and list it on no
     /// map; its place is still where a joining or respawning player is brought.
     pub const GHOST: u8 = 8;
+    /// The server predicts its players' movement (its `--predict`, online-server.md
+    /// §18.2): a player sends its steps (`Msg::Inputs`) and takes the server's answers.
+    pub const PREDICT: u8 = 16;
 }
 
 impl PlayerState {
@@ -546,6 +579,10 @@ enum Msg {
     /// `ms`: the host's clock when the round went (its session's milliseconds), so a
     /// guest can tell how late each round is.
     Actors { seq: u32, ms: u32, poses: Vec<ActorPose> },
+    /// A guest's movement steps from number `first` on (§18.2).
+    Inputs { first: u32, frames: Vec<InputFrame> },
+    /// The host's answer to a guest's steps.
+    MoveAck(MoveAck),
 }
 
 /// Shared progression (co-op progression, [`Session::send_progress`]). Each is sent
@@ -681,6 +718,10 @@ impl LineView {
 /// What [`Link::events`] reports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// A guest's movement steps (the host's, §18.2).
+    Inputs { id: u8, first: u32, frames: Vec<InputFrame> },
+    /// The host's answer to this guest's steps (a guest's, §18.2).
+    MoveAck(MoveAck),
     /// This guest was let in as peer `id` (guests only; again after the host restarted).
     Welcomed(u8),
     /// The host had no free slot (guests only).
@@ -1293,6 +1334,19 @@ impl Session {
     }
 
     /// The host's moving actors for guest `to`, sent now.
+    /// A guest's movement steps from number `first` on, to the host (§18.2).
+    pub fn send_inputs(&mut self, first: u32, frames: &[InputFrame]) {
+        let Role::Guest { host: Some(host), id: Some(_), .. } = self.role else { return };
+        let skip = frames.len().saturating_sub(INPUTS_MAX);
+        self.sock_send(&Msg::Inputs { first: first.wrapping_add(skip as u32), frames: frames[skip..].to_vec() }, host);
+    }
+
+    /// The host's answer to guest `to`'s steps (§18.2).
+    pub fn send_move_ack(&mut self, to: u8, ack: MoveAck) {
+        let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return };
+        self.sock_send(&Msg::MoveAck(ack), addr);
+    }
+
     pub fn send_actors(&mut self, to: u8, poses: &[ActorPose]) {
         let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return };
         self.actor_seq = self.actor_seq.wrapping_add(1);
@@ -1773,7 +1827,11 @@ impl Session {
                     self.events.push(Event::Reliable { id, item });
                 }
             }
-            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Level(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } => {}
+            Msg::Inputs { first, frames } => {
+                let Some(p) = self.peers.iter().find(|p| p.addr == Some(from)) else { return };
+                self.events.push(Event::Inputs { id: p.id, first, frames });
+            }
+            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Level(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) => {}
         }
     }
 
@@ -1998,7 +2056,8 @@ impl Session {
                 }
             }
             // A guest's request, for the host only.
-            Msg::Hello { .. } | Msg::Ping | Msg::Campfire { .. } => {}
+            Msg::MoveAck(ack) => self.events.push(Event::MoveAck(ack)),
+            Msg::Hello { .. } | Msg::Ping | Msg::Campfire { .. } | Msg::Inputs { .. } => {}
         }
     }
 
@@ -2187,6 +2246,16 @@ impl Link {
     /// [`Session::peer_addr`].
     pub fn peer_addr(&self, id: u8) -> Option<SocketAddr> {
         self.with(|s| s.peer_addr(id))
+    }
+
+    /// [`Session::send_inputs`].
+    pub fn send_inputs(&self, first: u32, frames: &[InputFrame]) {
+        self.with(|s| s.send_inputs(first, frames))
+    }
+
+    /// [`Session::send_move_ack`].
+    pub fn send_move_ack(&self, to: u8, ack: MoveAck) {
+        self.with(|s| s.send_move_ack(to, ack))
     }
 
     pub fn send_actors(&self, to: u8, poses: &[ActorPose]) {
@@ -2448,6 +2517,29 @@ fn encode(msg: &Msg) -> Vec<u8> {
                 b.extend_from_slice(item);
             }
         }
+        Msg::Inputs { first, frames } => {
+            b.push(11);
+            b.extend_from_slice(&first.to_le_bytes());
+            let frames: Vec<_> = frames.iter().take(INPUTS_MAX).collect();
+            b.push(frames.len() as u8);
+            for f in frames {
+                let q = |v: f32| (v.clamp(-32_000.0, 32_000.0).round() as i16).to_le_bytes();
+                b.extend_from_slice(&q(f.velocity[0]));
+                b.extend_from_slice(&q(f.velocity[1]));
+                b.extend_from_slice(&q(f.vertical));
+                b.push(u8::from(f.jump) | if f.view.is_some() { 2 } else { 0 });
+                let a = f.view.map_or(0.0, |v| v[1].atan2(v[0]).rem_euclid(std::f32::consts::TAU));
+                b.extend_from_slice(&((a / std::f32::consts::TAU * 65_535.0).round() as u16).to_le_bytes());
+            }
+        }
+        Msg::MoveAck(a) => {
+            b.push(24);
+            b.extend_from_slice(&a.seq.to_le_bytes());
+            for v in a.feet.iter().chain([&a.vertical_speed]) {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.push(u8::from(a.grounded) | if a.swimming { 2 } else { 0 });
+        }
         Msg::Actors { seq, ms, poses } => {
             b.push(31);
             b.extend_from_slice(&seq.to_le_bytes());
@@ -2605,6 +2697,31 @@ fn decode(b: &[u8]) -> Option<Msg> {
             let mut pr = crate::repl::Reader(bytes);
             let poses = (0..n).map(|_| ActorPose::read(&mut pr)).collect::<Option<Vec<_>>>()?;
             Msg::Actors { seq, ms, poses }
+        }
+        11 => {
+            let first = r.u32()?;
+            let count = r.u8()? as usize;
+            if count > INPUTS_MAX {
+                return None;
+            }
+            let mut frames = Vec::with_capacity(count);
+            for _ in 0..count {
+                let (vx, vy, vz) = (r.u16()? as i16, r.u16()? as i16, r.u16()? as i16);
+                let bits = r.u8()?;
+                let a = f32::from(r.u16()?) / 65_535.0 * std::f32::consts::TAU;
+                frames.push(InputFrame { velocity: [f32::from(vx), f32::from(vy)], vertical: f32::from(vz), jump: bits & 1 != 0, view: (bits & 2 != 0).then(|| [a.cos(), a.sin()]) });
+            }
+            Msg::Inputs { first, frames }
+        }
+        24 => {
+            let seq = r.u32()?;
+            let feet = [r.f32()?, r.f32()?, r.f32()?];
+            let vertical_speed = r.f32()?;
+            let bits = r.u8()?;
+            if !feet.iter().chain([&vertical_speed]).all(|v| v.is_finite()) {
+                return None;
+            }
+            Msg::MoveAck(MoveAck { seq, feet, vertical_speed, grounded: bits & 1 != 0, swimming: bits & 2 != 0 })
         }
         3 => Msg::Full,
         4 => {
@@ -2825,6 +2942,8 @@ mod tests {
     fn messages_round_trip() {
         for msg in [
             Msg::Hello { token: 0xDEAD_BEEF_0123, name: "Courier".into() },
+            Msg::Inputs { first: 77, frames: vec![InputFrame { velocity: [120.0, -240.0], vertical: 0.0, jump: true, view: Some([1.0, 0.0]) }, InputFrame::default()] },
+            Msg::MoveAck(MoveAck { seq: 78, feet: [1.5, -2.25, 300.0], vertical_speed: -9.5, grounded: true, swimming: false }),
             Msg::Welcome { id: 2 },
             Msg::Names { names: vec![(0, "Alpha".into()), (2, "Bravo".into()), (3, String::new())] },
             Msg::Full,
