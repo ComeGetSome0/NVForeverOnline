@@ -3605,7 +3605,7 @@ fn collect_search_keys(
     paused: Option<Res<Paused>>,
     page: Option<Res<Page>>,
     view: Option<Res<PauseView>>,
-    (form, account): (Option<Res<FormOver>>, Option<Res<crate::account_screen::AccountScreen>>),
+    (form, account, special): KeyForms,
     mut out: ResMut<SearchKeys>,
     mut capture: ResMut<crate::bindings::KeyboardCapture>,
 ) {
@@ -3615,8 +3615,12 @@ fn collect_search_keys(
     let modifiers = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     out.0 = if open { search_keys(&events, modifiers) } else { Vec::new() };
     // An online server's log-in form has the keys too (`crate::account_screen`).
-    capture.set_if_neq(crate::bindings::KeyboardCapture(open || form.is_some_and(|f| f.0) || account.is_some_and(|a| a.is_open())));
+    capture.set_if_neq(crate::bindings::KeyboardCapture(open || form.is_some_and(|f| f.0) || account.is_some_and(|a| a.is_open()) || special.is_some_and(|s| s.is_open())));
 }
+
+/// The forms that have the keyboard while up: the hand-report form, an online server's
+/// log-in form and its new character's S.P.E.C.I.A.L. window.
+type KeyForms<'w> = (Option<Res<'w, FormOver>>, Option<Res<'w, crate::account_screen::AccountScreen>>, Option<Res<'w, crate::special_window::SpecialWindow>>);
 
 /// A key the pause menu aid presses: its code, what it types and its text.
 fn aid_key(code: KeyCode, logical_key: Key, text: Option<&str>) -> KeyboardInput {

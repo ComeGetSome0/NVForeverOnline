@@ -443,6 +443,9 @@ impl ScriptState {
     pub fn locks(&self) -> ControlLocks {
         match self.rt.as_ref() {
             _ if self.before_opening() => ControlLocks::ALL,
+            // Joining an online server: nobody walks before the server has put the
+            // character in its place (`crate::joining`).
+            _ if crate::joining::joining() => ControlLocks::ALL,
             // The player is dead: nothing more to do [design] (`crate::combat`).
             Some(rt) if rt.game.is_dead(FormId::PLAYER_REF) => ControlLocks::ALL,
             // Knocked down: until the get-up clip is over (docs/spec-notes/unconscious.md

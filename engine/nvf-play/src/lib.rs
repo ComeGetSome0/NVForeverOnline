@@ -133,6 +133,8 @@ pub fn no_own_player() -> bool {
 /// Co-op lobby screens (private fork).
 pub mod lobby;
 pub mod account_screen;
+pub mod special_window;
+pub mod joining;
 pub mod loading_look;
 pub mod main_menu;
 pub mod menu_scale;

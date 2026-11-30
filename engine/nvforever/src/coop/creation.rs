@@ -4,7 +4,9 @@
 //! quest, and the server checks the sheet by the menus' rules before it keeps anything.
 //!
 //! - **The client** (`coop::characters` tells it none is kept) opens the race menu (the
-//!   character creator, 1036), the name (1051), the S.P.E.C.I.A.L. (1074), the tag skills
+//!   character creator, 1036, drawn in its studio: not in the world it has not joined
+//!   yet), the name (1051), a plain S.P.E.C.I.A.L. window (`nvf_play::special_window`,
+//!   in place of the Vigor Tester's menu 1074: the owner, 2026-12-01), the tag skills
 //!   (1048) and the traits (1084), each once the one before it closed; then it sends the
 //!   sheet (`fnv_game::chargen::Sheet`, in parts) and waits. Taken: its character is kept
 //!   from then on. Refused: it is told why and the menus open again.
@@ -74,6 +76,7 @@ pub fn make_characters(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
+    mut special: Option<ResMut<nvf_play::special_window::SpecialWindow>>,
 ) {
     let coop = &mut *coop;
     let heard = coop.accounts.take_sheets();
@@ -160,10 +163,42 @@ pub fn make_characters(
         }
         // The menus, one after another.
         if st.step < STEPS.len() {
+            // The S.P.E.C.I.A.L.: the plain window in place of the Vigor Tester's menu (the
+            // test aid's sheet says it: none is shown).
+            if STEPS[st.step] == menus::LOVE_TESTER {
+                let Some(w) = special.as_deref_mut() else {
+                    st.step += 1;
+                    return;
+                };
+                match (w.is_open(), st.opened) {
+                    (false, false) if std::env::var_os(SHEET_ENV).is_some() => st.step += 1,
+                    (false, false) => {
+                        let sheet = nvf_play::script::with_world(rt, sim, |rt| fnv_game::chargen::SpecialSheet::for_menu(&mut rt.game));
+                        w.open(sheet);
+                        st.opened = true;
+                    }
+                    (false, true) => {
+                        if let Some(s) = w.take_done() {
+                            nvf_play::script::with_world(rt, sim, |rt| s.apply(&mut rt.game));
+                            info!("creation: S.P.E.C.I.A.L. {:?}", s.values);
+                        }
+                        st.step += 1;
+                        st.opened = false;
+                    }
+                    _ => {}
+                }
+                return;
+            }
             match (rt.game.open_menu_code(), st.opened) {
                 (None, false) => {
                     if st.step == 0 {
                         info!("creation: the server keeps no character for this account: making one");
+                    }
+                    // The character creator in its studio, not in the world this player has
+                    // not joined yet (the owner, 2026-12-01: Goodsprings showed behind it).
+                    if STEPS[st.step] == menus::RACE {
+                        rt.game.race_menu = fnv_game::game::RaceMenu::Creator;
+                        rt.game.race_menu_studio = true;
                     }
                     rt.game.open_menu(STEPS[st.step]);
                     st.opened = true;

@@ -162,6 +162,62 @@ pub(super) fn syncing(
     }
 }
 
+/// Joining an online server as one flow (the owner, 2026-12-01: "log in, loading, make the
+/// character, walk a little, loading again, taken to the spawn"): from the welcome until
+/// the server has this character in its place, the world is not seen and nobody walks
+/// (`nvf_play::joining::Joining`). First the backdrop under the log-in form and the
+/// character's menus (the creator draws in its studio); once the character is ready, the
+/// syncing screen over everything, the trip to its place behind it, until it has arrived
+/// and the server's state of that place has come (or [`JOIN_PLACE_WAIT`] passed with no
+/// place from the server: it stays where its game started).
+pub(super) fn join_flow(
+    time: Res<Time>,
+    coop: Res<Coop>,
+    loading: Option<Res<Loading>>,
+    mut joining: ResMut<nvf_play::joining::Joining>,
+    mut screen: ResMut<SyncingScreen>,
+    mut st: Local<JoinFlow>,
+) {
+    let now = time.elapsed_secs();
+    let online = coop.is_guest() && coop.link.as_ref().and_then(|l| l.id()).is_some() && super::characters::server_client(&coop);
+    if !online || st.finished {
+        joining.set(nvf_play::joining::Phase::Playing);
+        if !online {
+            *st = JoinFlow::default();
+        }
+        return;
+    }
+    let logged = matches!(coop.accounts.answered, Some(Ok(_)));
+    let ready = logged && !coop.characters.to_make() && coop.characters.made_or_kept();
+    if !ready {
+        joining.set(nvf_play::joining::Phase::Backdrop);
+        st.ready_at = None;
+        return;
+    }
+    let since = *st.ready_at.get_or_insert(now);
+    joining.set(nvf_play::joining::Phase::Covered);
+    screen.0 = true;
+    let busy = loading.as_deref().is_some_and(|l| l.active() || l.server_busy);
+    let placed = coop.life.placed;
+    if (placed && !busy && now - since >= 0.5) || (!placed && now - since >= JOIN_PLACE_WAIT) {
+        info!("co-op: joining: {} after {:.1} s: playing", if placed { "in its place, the place's state here" } else { "no place from the server: where this game started" }, now - since);
+        st.finished = true;
+        screen.0 = false;
+        joining.set(nvf_play::joining::Phase::Playing);
+    }
+}
+
+/// [`join_flow`]'s state.
+#[derive(Default)]
+pub(super) struct JoinFlow {
+    ready_at: Option<f32>,
+    finished: bool,
+}
+
+/// How long a ready character waits for the server to place it before it plays where its
+/// game started, seconds.
+const JOIN_PLACE_WAIT: f32 = 6.0;
+
 /// A trip to another place on an online server (the owner, 2026-12-01: entering an
 /// interior showed its NPCs and items as this game's own data has them for a moment): the
 /// loading screen waits ([`nvf_play::loading::Loading::server_busy`]) until the server has

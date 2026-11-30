@@ -177,6 +177,12 @@ impl Kept {
         self.to_make
     }
 
+    /// The client: its character is known (made here, or the server's kept one came), or
+    /// it never will be (the kept one did not read).
+    pub(super) fn made_or_kept(&self) -> bool {
+        self.ready.is_some() || self.broken
+    }
+
     /// The client: the server took the new character: it is kept from now on.
     pub(super) fn made(&mut self) {
         self.to_make = false;
