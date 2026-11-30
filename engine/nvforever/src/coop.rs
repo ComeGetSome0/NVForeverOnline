@@ -160,6 +160,7 @@ pub mod accounts;
 mod creation;
 mod keys;
 mod stash;
+pub mod admin;
 mod trade;
 pub mod life;
 pub mod snapshot;
@@ -485,6 +486,7 @@ impl Plugin for CoopPlugin {
             info!("co-op: the server was left in the run before: not joining again");
         } else if let Some(port) = c.host.filter(|_| server()) {
             coop.start_hosting(port);
+            admin::hosting(port, c.max_players.clamp(1, nvf_coop::net::MAX_GUESTS));
             if let Some(link) = &coop.link {
                 link.set_max_guests(c.max_players);
                 info!("co-op: this server takes up to {} players", c.max_players.clamp(1, nvf_coop::net::MAX_GUESTS));
@@ -517,6 +519,9 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, life::lives.after(replication::replicate).before(stash::share_containers))
             // An online server's world kept in its database (`snapshot`).
             .add_systems(Update, snapshot::take_snapshots)
+            // The server's commands and its status line (`admin`, §26).
+            .init_resource::<admin::Admin>()
+            .add_systems(Update, admin::admin.before(snapshot::take_snapshots))
             // An online server's safe zones (`zones`): who entered or left one.
             .add_systems(Update, zones::safe_zones.after(replication::replicate))
             // The host's NPCs' health, for the bars over their heads here (`world_marks`).

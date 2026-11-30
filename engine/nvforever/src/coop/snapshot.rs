@@ -77,6 +77,8 @@ pub fn restore() -> Option<std::path::PathBuf> {
 pub struct Snapshots {
     last: Option<f32>,
     taken: u32,
+    /// One is asked for now (the server's `save` command, `coop::admin`).
+    pub(super) now: bool,
 }
 
 /// Each frame on a server (module notes).
@@ -96,7 +98,8 @@ pub fn take_snapshots(
     let st = &mut coop.snapshot;
     // The first a minute after the start, then every `every`.
     let last = *st.last.get_or_insert(now - every + 60.0);
-    if now - last >= every {
+    if st.now || now - last >= every {
+        st.now = false;
         st.last = Some(now);
         saves.write(nvf_play::save::SaveRequest { name: NAME.into(), kind: fnv_save::SaveKind::Manual });
     }

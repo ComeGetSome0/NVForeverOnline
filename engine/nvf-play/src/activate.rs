@@ -62,7 +62,7 @@ impl Plugin for ActivatePlugin {
             .add_message::<PickedUp>()
             .insert_resource(AutoActivate::from_env())
             .insert_resource(AutoPickup::from_env())
-            .add_systems(Update, (pickup_aid, shift_talks, find_target, crate::quick_loot::follow, activate).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)))
+            .add_systems(Update, (pickup_aid, shift_talks, find_target.run_if(crate::own_player), crate::quick_loot::follow, activate).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)))
             .add_systems(Update, sync_visuals.in_set(PlaySet::Sync));
     }
 }

@@ -1414,6 +1414,57 @@ ingredients and outputs. The player's own side short of its ledger is logged and
 in the ledger yet. Left: the menu lists the client's roll of the goods, not the server's;
 condition and mods; the recipe's skill and the Barter skill's own prices.
 
+**P8, calm actors and actors at rest (2026-11-30).** The profile of 50 spread bots after
+the path cap [observed]: a frame of about 120 ms, the AI about 49 ms (path searches 36:
+about 90 a second, nearly half finding no way), the physics about 45 (some 430 actor moves
+a frame, at 7.6 physics steps a frame catching up the long frame), the scripts about 10.
+So on a server a calm high-process actor (not alert, fighting, searching or talking) is
+updated one frame in three, in its turn, for the time owed (`fnv_ai::Ai::calm_frames`;
+a limit in seconds left nothing out once the frames grew longer than it), and an actor
+standing still on the ground is left out of the physics steps until it is asked to move
+(`nvf_play::phys::NPCS_REST`). `NVF_SERVER_CALM_FRAMES=1` turns both off. Measured
+[observed]: with the bots fought almost everywhere (the usual load test) 108-129 ms, as
+before (fighting actors keep every update); with the bots unseen
+(`NVF_SERVER_TEST_UNSEEN`, a test aid: the players are ghosts) 55 ms against 62 ms
+without, `ai::think` 3.6 ms against 6.4. And what only a player at the screen needs does
+not run on a server (`nvf_play::own_player`: the weapon lowered at a wall, the compass,
+real-time VATS, the crosshair's activation target; `NVF_SERVER_KEEP_PLAYER_SYSTEMS`
+keeps them): about 10 ms of span time, 2-5 ms of the frame (they ran beside others).
+
+## 26. Server tools: settings file, commands, window
+
+The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,
+commands to spawn bots, items and NPCs, and a window with its statistics and players in
+place of a console.
+
+- **Settings file** (`--server-config <file>`, `engine/nvforever/src/server_config.rs`;
+  the template `tools/online/server.ini`): `key = value` lines, each an option of the
+  server's command line (`port` is `--host`'s), added before the command line is parsed;
+  what the command line gives itself wins. A file's path is relative to the settings
+  file; a switch is on with `true`/`on`/`yes`/`1`. An unknown key is an error with its
+  line number, so a typo is not silently ignored.
+- **Commands** (`coop::admin`): one a line on the server's standard input, at its console
+  or from the window. `help` lists them: `status`, `players`, `say`, `tell`, `kick`,
+  `give <player> <item> [count]` (as the server's script would: `player.AddItem` with the
+  player as the subject, so the item goes to the player's game, and into its ledger),
+  `spawn <form> [count] [at <player>]` (`player.PlaceAtMe` beside the player), `run [on
+  <player>] <script line>`, `time <hour>`, `bots <count> [seconds] [spacing]` (light
+  network bots, `netbot.exe` beside the server, each a process the server stops with
+  `bots stop` or when it ends), `save` (a snapshot now) and `stop`. A player is named by
+  its number or the start of its name; a form by its Editor ID or hex FormID. Answers are
+  `NVF-REPLY` lines; `kick` sends the host's goodbye to that player alone
+  (`net::Session::kick`).
+- **Status**: an `NVF-STATUS` line of JSON every second: uptime, frame time and rate,
+  players (name, place in words, traffic each way), NPCs known, script cells, the game's
+  day and hour, memory, traffic, bots, and the experiments' switches.
+- **Window** (`crates/nvf-server`, `nvf-server.exe` beside `nvforever.exe`, egui as the
+  launcher): starts the server with `server.ini` beside it (or the file named on its
+  command line) and `home-server` beside that as its home, with no console of its own;
+  shows the status on the left, the players (pick one, kick) and the log (a filter,
+  warnings and errors only) in tabs, the answers and a command line (history with the
+  arrows) below, and quick commands (bots, say, give and spawn for the picked player).
+  Closing it stops the server (`stop`, then ended after 15 s).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

@@ -1341,6 +1341,24 @@ impl Session {
         self.sock_send(&Msg::Inputs { first: first.wrapping_add(skip as u32), frames: frames[skip..].to_vec() }, host);
     }
 
+    /// The host sends player `id` away (an online server's `kick`, online-server.md §26):
+    /// it hears the host's goodbye and leaves, the others hear it gone. Whether it was here.
+    pub fn kick(&mut self, id: u8) -> bool {
+        if !self.is_host() || id == 0 {
+            return false;
+        }
+        let Some(i) = self.peers.iter().position(|p| p.id == id) else { return false };
+        if let Some(addr) = self.peers[i].addr {
+            for _ in 0..BYE_COPIES {
+                self.sock_send(&Msg::Bye { id: 0 }, addr);
+            }
+        }
+        self.peers.remove(i);
+        self.relay_bye(id);
+        self.events.push(Event::Left(id));
+        true
+    }
+
     /// The host's answer to guest `to`'s steps (§18.2).
     pub fn send_move_ack(&mut self, to: u8, ack: MoveAck) {
         let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return };
@@ -2264,6 +2282,11 @@ impl Link {
 
     pub fn traffic(&self) -> Vec<Traffic> {
         self.with(|s| s.traffic())
+    }
+
+    /// [`Session::kick`].
+    pub fn kick(&self, id: u8) -> bool {
+        self.with(|s| s.kick(id))
     }
 
     pub fn send_progress(&self, what: Progress) {

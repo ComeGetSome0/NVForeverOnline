@@ -1,0 +1,415 @@
+//! An online server's commands and its status (private fork, docs/design/online-server.md
+//! §26): what its operator types, at its console or in the server window (`nvf-server`,
+//! which starts it and writes to its console), and a line of its state every second for
+//! the window to show.
+//!
+//! - **Commands**, one a line on the server's standard input; `help` lists them. A player
+//!   is named by its number or the start of its name. A form (`give`, `spawn`) is an
+//!   Editor ID or a hex FormID. Answers are `NVF-REPLY <text>` lines on standard output
+//!   (and the log). A command a script line runs (`give`, `spawn`, `run`) runs with the
+//!   player as the subject: `player` is its actor, and what it gives goes to its game
+//!   (`fnv_game::online_fns::PlayerChange`).
+//! - **Status**: `NVF-STATUS <json>` on standard output once a second: the uptime, the
+//!   frame time, players (name, place, traffic), NPCs, the game's clock and memory.
+//! - **Bots** (`bots <n>`): light network bots (`netbot.exe` beside the server, nvf-coop's
+//!   load-test client) join this server, each its own process, stopped with `bots stop`
+//!   or when the server ends.
+//!
+//! Log: `admin: ...`.
+
+use super::Coop;
+use bevy::prelude::*;
+use fnv_sim::FormId;
+use std::collections::BTreeMap;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Mutex;
+
+/// The prefix of an answer line (module notes).
+pub const REPLY: &str = "NVF-REPLY";
+/// The prefix of a status line.
+pub const STATUS: &str = "NVF-STATUS";
+/// Seconds between status lines.
+const STATUS_EVERY: f32 = 1.0;
+
+/// The server's port and the most players it takes, for the status line (set as it
+/// starts hosting).
+static PORT: std::sync::OnceLock<(u16, usize)> = std::sync::OnceLock::new();
+
+/// The server starts hosting on `port`, taking up to `max` players.
+pub fn hosting(port: u16, max: usize) {
+    let _ = PORT.set((port, max));
+}
+
+/// The commands' state (module notes).
+#[derive(Resource, Default)]
+pub struct Admin {
+    /// The lines read from standard input (a thread reads them).
+    lines: Option<Mutex<Receiver<String>>>,
+    started: bool,
+    /// The frames since the last status line, and their time.
+    frames: u32,
+    frame_secs: f32,
+    last_status: f32,
+    /// Each player's traffic at the last status line (sent, heard bytes).
+    traffic: BTreeMap<u8, (u64, u64)>,
+    /// The bots started (`bots`).
+    bots: Vec<std::process::Child>,
+}
+
+impl Drop for Admin {
+    fn drop(&mut self) {
+        stop_bots(&mut self.bots);
+    }
+}
+
+fn stop_bots(bots: &mut Vec<std::process::Child>) {
+    for mut b in bots.drain(..) {
+        let _ = b.kill();
+        let _ = b.wait();
+    }
+}
+
+/// An answer to the operator (module notes).
+fn reply(text: impl AsRef<str>) {
+    for line in text.as_ref().lines() {
+        println!("{REPLY} {line}");
+        info!("admin: {line}");
+    }
+}
+
+/// The commands, for `help`.
+const HELP: &str = "commands:
+  help                              this list
+  status                            players, NPCs, frame time, memory
+  players                           who is on the server, and where
+  say <text>                        words on every player's screen
+  tell <player> <text>              words on one player's screen
+  kick <player>                     send a player away
+  give <player> <item> [count]      an item into a player's inventory
+  spawn <form> [count] [at <player>]  an NPC, a creature or an item beside a player (the first one without `at`)
+  run [on <player>] <script line>   a console line on the server's game (`player` is the player)
+  time <hour>                       set the hour (0 to 24)
+  bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
+  bots stop                         the bots leave
+  save                              keep the world in the database now
+  stop                              end the server";
+
+/// The player `who` names: its number, or the start of its name (one only).
+fn player_named(coop: &Coop, who: &str) -> Result<u8, String> {
+    if let Ok(id) = who.parse::<u8>() {
+        return coop.peers.contains_key(&id).then_some(id).ok_or_else(|| format!("no player {id}"));
+    }
+    let low = who.to_lowercase();
+    let found: Vec<u8> = coop.peers.iter().filter(|(_, p)| p.name.to_lowercase().starts_with(&low)).map(|(id, _)| *id).collect();
+    match found.as_slice() {
+        [id] => Ok(*id),
+        [] => Err(format!("no player named {who:?}")),
+        _ => Err(format!("{who:?} names {} players: give more of the name or the number", found.len())),
+    }
+}
+
+/// A form `name` names: a hex FormID (`0x` or eight digits) or an Editor ID.
+fn form_named(game: &fnv_game::Game<'_>, name: &str) -> Option<FormId> {
+    let hex = name.strip_prefix("0x").or_else(|| name.strip_prefix("0X")).or((name.len() == 8).then_some(name));
+    if let Some(id) = hex.and_then(|h| u32::from_str_radix(h, 16).ok()) {
+        return Some(FormId(id));
+    }
+    game.data.by_edid(name)
+}
+
+/// Each frame on a server (module notes).
+#[allow(clippy::too_many_arguments)]
+pub fn admin(
+    time: Res<Time<Real>>,
+    mut coop: ResMut<Coop>,
+    mut admin: ResMut<Admin>,
+    mut sim: Option<ResMut<nvf_play::sim::SimState>>,
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if !super::server() {
+        return;
+    }
+    let admin = &mut *admin;
+    if !admin.started {
+        admin.started = true;
+        let (tx, rx) = channel();
+        admin.lines = Some(Mutex::new(rx));
+        std::thread::Builder::new()
+            .name("admin-stdin".into())
+            .spawn(move || {
+                let mut line = String::new();
+                while matches!(std::io::stdin().read_line(&mut line), Ok(n) if n > 0) {
+                    if tx.send(std::mem::take(&mut line)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        info!("admin: the server takes commands on its console (help lists them) and writes its status every {STATUS_EVERY} s");
+    }
+    let now = time.elapsed_secs();
+    admin.frames += 1;
+    admin.frame_secs += time.delta_secs();
+    let lines: Vec<String> = admin.lines.as_ref().and_then(|l| l.lock().ok()).map(|l| l.try_iter().collect()).unwrap_or_default();
+    let coop = &mut *coop;
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        info!("admin: > {line}");
+        match command(line, coop, admin, sim.as_deref_mut(), script.as_deref_mut()) {
+            Ok(Some(Stop)) => {
+                reply("the server stops");
+                stop_bots(&mut admin.bots);
+                exit.write(AppExit::Success);
+            }
+            Ok(None) => {}
+            Err(e) => reply(format!("error: {e}")),
+        }
+    }
+    // The bots that ended by themselves.
+    admin.bots.retain_mut(|b| !matches!(b.try_wait(), Ok(Some(_))));
+    if now - admin.last_status >= STATUS_EVERY {
+        let secs = (now - admin.last_status).max(1e-3);
+        admin.last_status = now;
+        let status = status(coop, admin, sim.as_deref(), script.as_deref(), now, secs);
+        println!("{STATUS} {status}");
+        admin.frames = 0;
+        admin.frame_secs = 0.0;
+    }
+}
+
+/// `stop` asked (the server's exit is written by [`admin`]).
+struct Stop;
+
+/// Run one command line (module notes).
+fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_play::sim::SimState>, script: Option<&mut nvf_play::script::ScriptState>) -> Result<Option<Stop>, String> {
+    let (word, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(w, r)| (w, r.trim()));
+    let args: Vec<&str> = rest.split_whitespace().collect();
+    let link = || coop.link.as_ref().filter(|l| l.is_host()).ok_or("the server is not hosting yet");
+    match word.to_ascii_lowercase().as_str() {
+        "help" | "?" => reply(HELP),
+        "status" => {
+            reply(format!("{} of {} players, {} bots started", coop.peers.len(), PORT.get().map_or(0, |p| p.1), admin.bots.len()));
+            reply(format!("script cells loaded {}; memory {} MB", script.as_ref().and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.loaded_cells.len()), super::areas::private_mb().unwrap_or(0)));
+        }
+        "players" => {
+            if coop.peers.is_empty() {
+                reply("nobody is on the server");
+            }
+            for (id, p) in &coop.peers {
+                let at = p.samples.back().map(|(_, s)| place_text(s, script.as_deref())).unwrap_or_else(|| "nowhere yet".into());
+                reply(format!("{id:>3}  {}  {at}{}", p.name, if p.lost { "  (lost)" } else { "" }));
+            }
+        }
+        "say" if !rest.is_empty() => {
+            let link = link()?;
+            for id in coop.peers.keys() {
+                link.send_reliable(Some(*id), nvf_coop::repl::pack_notice(&format!("Server: {rest}")));
+            }
+            reply(format!("said to {} players: {rest}", coop.peers.len()));
+        }
+        "tell" if args.len() >= 2 => {
+            let id = player_named(coop, args[0])?;
+            let text = rest[args[0].len()..].trim();
+            link()?.send_reliable(Some(id), nvf_coop::repl::pack_notice(&format!("Server: {text}")));
+            reply(format!("said to {}: {text}", coop.peers[&id].name));
+        }
+        "kick" if args.len() == 1 => {
+            let id = player_named(coop, args[0])?;
+            let name = coop.peers[&id].name.clone();
+            if link()?.kick(id) {
+                reply(format!("{name} (player {id}) was sent away"));
+            } else {
+                return Err(format!("{name} is not connected"));
+            }
+        }
+        "give" if (2..=3).contains(&args.len()) => {
+            let id = player_named(coop, args[0])?;
+            let count: i32 = args.get(2).map_or(Ok(1), |c| c.parse().map_err(|_| format!("not a count: {c}")))?;
+            let actor = coop.peers[&id].actor.ok_or("the player has no body here yet")?;
+            let (sim, rt) = game(sim, script)?;
+            let item = form_named(&rt.game, args[1]).ok_or_else(|| format!("no form {:?}", args[1]))?;
+            run_as(rt, sim, actor, &format!("player.AddItem {item} {count}"))?;
+            coop.characters.moved(id, item.0, count);
+            reply(format!("gave {count} x {} to {}", rt.game.data.name(item), coop.peers[&id].name));
+        }
+        "spawn" if !args.is_empty() => {
+            let (form, more) = (args[0], &args[1..]);
+            let (count, more) = match more.first().and_then(|c| c.parse::<u32>().ok()) {
+                Some(n) => (n.clamp(1, 50), &more[1..]),
+                None => (1, more),
+            };
+            let id = match more {
+                [] => *coop.peers.keys().next().ok_or("nobody is on the server to spawn beside")?,
+                ["at", who] => player_named(coop, who)?,
+                _ => return Err("spawn <form> [count] [at <player>]".into()),
+            };
+            let actor = coop.peers[&id].actor.ok_or("the player has no body here yet")?;
+            let (sim, rt) = game(sim, script)?;
+            let base = form_named(&rt.game, form).ok_or_else(|| format!("no form {form:?}"))?;
+            let made = run_as(rt, sim, actor, &format!("player.PlaceAtMe {base} {count}"))?;
+            reply(format!("spawned {count} x {} beside {}: {made}", rt.game.data.name(base), coop.peers[&id].name));
+        }
+        "run" if !args.is_empty() => {
+            let (actor, line) = match args.as_slice() {
+                ["on", who, ..] => {
+                    let id = player_named(coop, who)?;
+                    let skip = rest.find(who).map_or(0, |i| i + who.len());
+                    (Some(coop.peers[&id].actor.ok_or("the player has no body here yet")?), rest[skip..].trim())
+                }
+                _ => (None, rest),
+            };
+            let (sim, rt) = game(sim, script)?;
+            let ran = match actor {
+                Some(a) => run_as(rt, sim, a, line)?,
+                None => nvf_play::script::with_world(rt, sim, |rt| rt.game.run_console_line(line, fnv_game::game::RunCtx::default())).map(|r| r.value.unwrap_or_else(|| "ran".into()))?,
+            };
+            reply(format!("{line} >> {ran}"));
+        }
+        "time" if args.len() == 1 => {
+            let hour: f32 = args[0].parse().ok().filter(|h| (0.0..=24.0).contains(h)).ok_or("time <hour>, 0 to 24")?;
+            let sim = sim.ok_or("no world yet")?;
+            let (id, _) = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR).ok_or("no GameHour in the plugins")?;
+            sim.world.set_global(id, hour).map_err(|e| format!("{e:?}"))?;
+            reply(format!("the hour is {hour}"));
+        }
+        "bots" if args.first() == Some(&"stop") => {
+            let n = admin.bots.len();
+            stop_bots(&mut admin.bots);
+            reply(format!("{n} bot processes stopped"));
+        }
+        "bots" if !args.is_empty() => {
+            let count: u32 = args[0].parse().ok().filter(|n| (1..=200).contains(n)).ok_or("bots <count 1 to 200> [seconds] [spacing]")?;
+            let secs: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(600);
+            let spacing: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2048);
+            let port = PORT.get().map(|p| p.0).ok_or("the server is not hosting yet")?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(if cfg!(windows) { "netbot.exe" } else { "netbot" });
+            if !exe.is_file() {
+                return Err(format!("{} is not there", exe.display()));
+            }
+            let child = std::process::Command::new(&exe)
+                .args([format!("localhost:{port}"), count.to_string(), secs.to_string(), spacing.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("{} did not start: {e}", exe.display()))?;
+            admin.bots.push(child);
+            reply(format!("{count} bots join for {secs} s, {spacing} units apart"));
+        }
+        "save" => {
+            coop.snapshot.now = true;
+            reply("the world is kept in the database now");
+        }
+        "stop" | "quit" | "exit" => return Ok(Some(Stop)),
+        _ => return Err(format!("{line:?}: not a command, or not its arguments (help lists them)")),
+    }
+    Ok(None)
+}
+
+/// The server's world and game, for a command that needs them.
+fn game<'a>(sim: Option<&'a mut nvf_play::sim::SimState>, script: Option<&'a mut nvf_play::script::ScriptState>) -> Result<(&'a mut nvf_play::sim::SimState, &'a mut nvf_play::script::Runtime), String> {
+    let sim = sim.ok_or("no world yet")?;
+    let rt = script.and_then(|s| s.rt.as_mut()).ok_or("the game's scripts are not running")?;
+    Ok((sim, rt))
+}
+
+/// Run a console line with `actor` (a player's) as the subject (module notes).
+fn run_as(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, actor: FormId, line: &str) -> Result<String, String> {
+    nvf_play::script::with_world(rt, sim, |rt| rt.game.with_subject(actor, |g| g.run_console_line(line, fnv_game::game::RunCtx { self_ref: Some(actor), ..Default::default() }))).map(|r| r.value.unwrap_or_else(|| "ran".into()))
+}
+
+/// Where a player's state puts it, in words: the worldspace and cell or the interior.
+fn place_text(s: &nvf_coop::net::PlayerState, script: Option<&nvf_play::script::ScriptState>) -> String {
+    let name = |id: u32| script.and_then(|s| s.rt.as_ref()).map_or_else(|| format!("{id:08X}"), |rt| rt.game.data.name(FormId(id)));
+    match s.place {
+        nvf_coop::net::Place::Interior(c) => format!("{} ({:.0}, {:.0}, {:.0})", name(c), s.feet[0], s.feet[1], s.feet[2]),
+        nvf_coop::net::Place::Exterior(w) => {
+            let (x, y) = fnv_world::cell_of(s.feet[0], s.feet[1]);
+            format!("{} cell ({x}, {y})", name(w))
+        }
+    }
+}
+
+/// The living NPCs and creatures placed in the cells loaded for the scripts (those a
+/// script or a spawn made are not counted).
+fn npcs_loaded(sim: Option<&nvf_play::sim::SimState>, rt: Option<&nvf_play::script::Runtime>) -> usize {
+    let (Some(sim), Some(rt)) = (sim, rt) else { return 0 };
+    rt.game
+        .loaded_cells
+        .iter()
+        .flat_map(|c| sim.refs.by_cell.get(c).into_iter().flatten())
+        .filter(|&&id| {
+            let base = sim.world.peek(id).map_or_else(|| sim.refs.get(id).map(|p| p.base), |s| (!s.deleted()).then_some(s.base));
+            base.and_then(|b| rt.game.data.sig(b)).is_some_and(|s| &s == b"NPC_" || &s == b"CREA") && !rt.game.extra.get(&id).is_some_and(|e| e.dead)
+        })
+        .count()
+}
+
+/// `x` to one decimal (the status line's numbers).
+fn tenth(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+/// The status line's JSON (module notes).
+fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32) -> String {
+    let traffic: BTreeMap<u8, (u64, u64)> = coop.link.as_ref().map(|l| l.traffic().into_iter().map(|t| (t.id, (t.sent, t.heard))).collect()).unwrap_or_default();
+    let mut players = Vec::new();
+    let (mut up, mut down) = (0u64, 0u64);
+    for (id, p) in &coop.peers {
+        let (sent, heard) = traffic.get(id).copied().unwrap_or_default();
+        let (was_sent, was_heard) = admin.traffic.get(id).copied().unwrap_or((sent, heard));
+        let (out, inb) = (sent.saturating_sub(was_sent), heard.saturating_sub(was_heard));
+        up += out;
+        down += inb;
+        let state = p.samples.back().map(|(_, s)| s);
+        players.push(serde_json::json!({
+            "id": id,
+            "name": p.name,
+            "place": state.map(|s| place_text(s, script)),
+            "feet": state.map(|s| [s.feet[0].round(), s.feet[1].round(), s.feet[2].round()]),
+            "actor": p.actor.map(|a| format!("{:08X}", a.0)),
+            "lost": p.lost,
+            "kbs_out": tenth(out as f64 / 1024.0 / f64::from(secs)),
+            "kbs_in": tenth(inb as f64 / 1024.0 / f64::from(secs)),
+        }));
+    }
+    admin.traffic = traffic;
+    let rt = script.and_then(|s| s.rt.as_ref());
+    let global = |edid: &str| sim.and_then(|s| s.world.forms.global_by_edid(edid).and_then(|(id, _)| s.world.global(id).ok()));
+    let (port, max) = PORT.get().copied().unwrap_or((0, 0));
+    serde_json::json!({
+        "uptime": f64::from(now).round(),
+        "frame_ms": if admin.frames > 0 { tenth(f64::from(admin.frame_secs) / f64::from(admin.frames) * 1000.0) } else { 0.0 },
+        "fps": (f64::from(admin.frames) / f64::from(secs)).round(),
+        "port": port,
+        "max_players": max,
+        "players": players,
+        "npcs": npcs_loaded(sim, rt),
+        "script_cells": rt.map_or(0, |rt| rt.game.loaded_cells.len()),
+        "hour": global(fnv_sim::clock::GAME_HOUR).map(|h| (f64::from(h) * 100.0).round() / 100.0),
+        "days": global(fnv_sim::clock::GAME_DAYS_PASSED).map(|d| f64::from(d).floor()),
+        "memory_mb": super::areas::private_mb(),
+        "kbs_out": tenth(up as f64 / 1024.0 / f64::from(secs)),
+        "kbs_in": tenth(down as f64 / 1024.0 / f64::from(secs)),
+        "bots": admin.bots.len(),
+        "predict": super::predict::predicting(),
+        "no_ghost": super::no_ghost(),
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_help_names_every_command_the_parser_takes() {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "bots", "save", "stop"] {
+            assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
+        }
+    }
+}

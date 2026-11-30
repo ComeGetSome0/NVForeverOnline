@@ -105,6 +105,19 @@ pub mod hud_target;
 pub mod aim_assist;
 pub mod knockouts;
 pub mod loading;
+
+/// An online server (nvforever `--server`, docs/design/online-server.md §25): its own
+/// player is nobody's (a ghost, or none), so what only a player at the screen needs (the
+/// first-person weapon lowered at a wall, the compass, real-time VATS, the crosshair's
+/// activation target) does not run
+/// ([`own_player`]).
+pub static ONLINE_SERVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Run condition: this game has a player of its own at the screen ([`ONLINE_SERVER`]).
+pub fn own_player() -> bool {
+    !ONLINE_SERVER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Co-op lobby screens (private fork).
 pub mod lobby;
 pub mod account_screen;

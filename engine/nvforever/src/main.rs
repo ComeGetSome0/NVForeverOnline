@@ -24,6 +24,7 @@ macro_rules! eprintln {
 }
 
 mod activators;
+mod server_config;
 mod fos_start;
 mod reports;
 mod native_crash;
@@ -771,6 +772,11 @@ struct Args {
     /// (the default), `all` (containers too) or `none`.
     #[arg(long, requires = "server", value_parser = ["doors", "all", "none"], default_value = "doors")]
     unlock: String,
+    /// Online server: a settings file of its options, `key = value` a line (online-server.md
+    /// §26, `server_config.rs`; the template: tools/online/server.ini); the command line's
+    /// own options win.
+    #[arg(long, requires = "server")]
+    server_config: Option<std::path::PathBuf>,
     /// With --play: the physics rate for this run, over the settings page's Physics rate:
     /// fixed steps a second, a whole number from 60 to 160, or `fps` for Match FPS: the
     /// game's frame rate, up to what the display's pace allows (`display`, its old name, is
@@ -1299,7 +1305,8 @@ fn main() -> AppExit {
         return AppExit::Success;
     }
     heap_stats::start();
-    let mut line = with_default_mode(std::env::args().collect());
+    // An online server's settings file (`--server-config`), its options added first.
+    let mut line = with_default_mode(server_config::with_server_config(std::env::args().collect()));
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
         line = with_schemas_beside(line, &dir);
         let functions = dir.join("schemas").join("script").join("functions.json");
@@ -1502,6 +1509,10 @@ fn main() -> AppExit {
     coop::set_story_plugins(&args.plugins, &MASTERS);
     coop::accounts::set_client(args.account.as_deref(), args.register);
     if args.server {
+        // What only a player at the screen needs does not run (`nvf_play::own_player`);
+        // `NVF_SERVER_KEEP_PLAYER_SYSTEMS` keeps it, for measuring what that saves.
+        let keep = std::env::var_os("NVF_SERVER_KEEP_PLAYER_SYSTEMS").is_some();
+        nvf_play::ONLINE_SERVER.store(!keep, std::sync::atomic::Ordering::Relaxed);
         coop::set_server_timescale(args.timescale);
         coop::set_no_ghost(args.no_ghost);
         coop::predict::set_predict(args.predict);

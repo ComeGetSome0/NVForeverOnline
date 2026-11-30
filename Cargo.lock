@@ -2443,6 +2443,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvf-server"
+version = "0.8.1"
+dependencies = [
+ "eframe",
+ "image",
+ "serde_json",
+]
+
+[[package]]
 name = "nvf-settings-layout"
 version = "0.8.1"
 dependencies = [

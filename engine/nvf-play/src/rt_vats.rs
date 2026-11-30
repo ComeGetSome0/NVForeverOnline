@@ -937,7 +937,7 @@ impl Plugin for RtVatsPlugin {
             .init_resource::<FreedKeys>()
             .add_systems(Startup, (load_config, spawn_hud))
             .add_systems(Update, (free_keys, read_keys).chain().before(PlaySet::Input))
-            .add_systems(Update, update.in_set(PlaySet::Activation).after(crate::vats_mode::VatsUpdate).before(crate::combat::fire))
+            .add_systems(Update, update.run_if(crate::own_player).in_set(PlaySet::Activation).after(crate::vats_mode::VatsUpdate).before(crate::combat::fire))
             .add_systems(Update, draw.after(PlaySet::Activation))
             .add_systems(Last, report);
     }

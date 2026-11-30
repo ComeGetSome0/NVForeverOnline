@@ -1,0 +1,18 @@
+[package]
+name = "nvf-server"
+description = "NVForever's online server window: starts nvforever.exe as a server from server.ini, shows its status, players and log, and sends it commands (docs/design/online-server.md §26)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nvf-server"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+# The window, as the launcher has it (crates/nvf-launcher/Cargo.toml): egui through eframe on
+# OpenGL (glow). MIT/Apache-2.0. No new crate: the launcher brings the same ones.
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
+# The test aid's screenshot (NVF_SERVER_WINDOW_TEST `shot`), as the launcher saves its own.
+image = { version = "0.25", default-features = false, features = ["png"] }
