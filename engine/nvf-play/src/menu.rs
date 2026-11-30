@@ -444,6 +444,7 @@ pub(crate) fn open_menus(
     animated: (Option<ResMut<crate::doors::Doors>>, Option<ResMut<crate::container_anim::ContainerOpening>>),
     live: Option<ResMut<LiveMenu>>,
     (after, tweaks, mut corner): CombatGate,
+    online: Option<Res<OnlineTrade>>,
 ) {
     let mut script = script.map(|s| s.into_inner());
     let steal = steals.read().last().copied();
@@ -529,6 +530,18 @@ pub(crate) fn open_menus(
         }
         (None, Some(c)) => {
             let guest = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest);
+            // An online server's player: the container holds what the server says, which
+            // comes a moment after (nvforever `coop::stash`); until then it lists nothing,
+            // not this game's own roll, items another player took long ago among it (the
+            // owner, 2026-12-01).
+            if online.as_deref().is_some_and(|o| o.on) {
+                if let Ok(inv) = sim.world.inventory_mut(FormId(c.container)) {
+                    if !inv.is_empty() {
+                        info!("menu: container {:#010X}: this game's own contents hidden until the server's come", c.container);
+                    }
+                    *inv = fnv_sim::Inventory::new();
+                }
+            }
             MenuModel::open_container(&mut sim.world, FormId(c.container)).and_then(|mut m| {
                 if guest {
                     m.guest = true;

@@ -180,6 +180,11 @@ pub struct Loading {
     /// [documented: GECK wiki EnableLoadingMenu, "does not use any loading screens
     /// specific to the current location"].
     pub generic_next: bool,
+    /// An online server's player: the server's state of the place it is going to (who is
+    /// dead, disabled, moved, taken) has not come yet. Set by nvforever (`coop::syncing`,
+    /// [`ARRIVING_SERVER`]); the screen waits for it, so the place is never seen as this
+    /// game's own data has it.
+    pub server_busy: bool,
     /// The next travel is the player's own trip through a load door or a fast travel,
     /// not a script moving the player (MoveTo): the actors of the destination are put
     /// at their package's place behind its screen (nvforever `residents.rs`, issue
@@ -658,6 +663,9 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
     if loading.actors_busy {
         out.push("actors to draw");
     }
+    if loading.server_busy {
+        out.push(ARRIVING_SERVER);
+    }
     if start && loading.start_actors.is_some_and(|a| a.under_screen && a.left > 0) {
         out.push(ACTORS_TO_PLACE);
     }
@@ -678,6 +686,9 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
     }
     out
 }
+
+/// What [`missing`] names for an online server's state of the place ([`Loading::server_busy`]).
+pub const ARRIVING_SERVER: &str = "the server's state of this place";
 
 /// What [`missing`] names for pipelines.
 const PIPELINES: &str = "pipelines";

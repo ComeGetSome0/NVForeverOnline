@@ -25,6 +25,7 @@
 
 use super::{at_main_menu, place_of, Coop, HIDE_AFTER, HOST_SETTLE};
 use bevy::prelude::*;
+use nvf_coop::net::Place;
 use nvf_coop::repl::{self, Effect};
 use nvf_play::coop_downed::SyncingScreen;
 use nvf_play::loading::Loading;
@@ -158,6 +159,83 @@ pub(super) fn syncing(
     let host_here_since = coop.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
     if ready(now, st.answered, coop.presence.complete, host_here_since) {
         down(&mut st, &mut screen, &format!("synced ({})", if host_here_since.is_some() { "the host's NPCs placed here" } else { "the host elsewhere" }));
+    }
+}
+
+/// A trip to another place on an online server (the owner, 2026-12-01: entering an
+/// interior showed its NPCs and items as this game's own data has them for a moment): the
+/// loading screen waits ([`nvf_play::loading::Loading::server_busy`]) until the server has
+/// sent this player's new area whole and answered (the syncing screen's hand-shake,
+/// `Effect::Sync`), at most [`ARRIVE_GIVE_UP`].
+#[derive(Default)]
+pub(super) struct Arrive {
+    /// The place last synced (or played in).
+    place: Option<Place>,
+    /// The place being arrived in, since when this game has been there, and the serial
+    /// asked (with when).
+    going: Option<Going>,
+    serial: u32,
+}
+
+/// A place being arrived in: the place, since when this game has been there, and the
+/// serial asked (with when).
+type Going = (Place, f32, Option<(u32, f32)>);
+
+/// How long after this game is in its new place the ask goes (its state, with the new
+/// place, has reached the server by then), seconds.
+const ARRIVE_ASK_AFTER: f32 = 0.3;
+/// The longest the loading screen waits for the server's answer, seconds.
+const ARRIVE_GIVE_UP: f32 = 5.0;
+/// Serials of these asks start here, apart from the first join's.
+const ARRIVE_SERIALS: u32 = 1 << 20;
+
+pub(super) fn arrive(time: Res<Time>, coop: Res<Coop>, loading: Option<ResMut<Loading>>, loc: Option<Res<Location>>, mut st: Local<Arrive>) {
+    let Some(mut loading) = loading else { return };
+    let online = coop.is_guest() && super::host_is_server(&coop) && coop.link.as_ref().and_then(|l| l.id()).is_some();
+    let here = loc.as_deref().map(place_of);
+    if !online || here.is_none() {
+        st.going = None;
+        st.place = here;
+        if loading.server_busy {
+            loading.server_busy = false;
+        }
+        return;
+    }
+    let now = time.elapsed_secs();
+    let here = here.expect("checked");
+    // A new place, behind a loading screen: its state is asked for.
+    if st.place != Some(here) && loading.active() && st.going.is_none_or(|(p, ..)| p != here) {
+        st.going = Some((here, now, None));
+        loading.server_busy = true;
+        info!("co-op: arriving in {here:?}: the loading screen waits for the server's state of it");
+    }
+    st.place = Some(here);
+    let Some((place, since, asked)) = st.going else {
+        loading.server_busy = false;
+        return;
+    };
+    let done = |why: &str, st: &mut Arrive, loading: &mut Loading| {
+        info!("co-op: arriving in {place:?}: {why} after {:.1} s", now - since);
+        st.going = None;
+        loading.server_busy = false;
+    };
+    if now - since >= ARRIVE_GIVE_UP {
+        done("gave up waiting for the server's state", &mut st, &mut loading);
+        return;
+    }
+    match asked {
+        None if now - since >= ARRIVE_ASK_AFTER => {
+            st.serial = st.serial.wrapping_add(1);
+            let serial = ARRIVE_SERIALS + st.serial;
+            if let Some(link) = coop.link.as_ref() {
+                for item in repl::pack_effects(&[Effect::Sync { serial, done: false }], 1000) {
+                    link.send_reliable(None, item);
+                }
+            }
+            st.going = Some((place, since, Some((serial, now))));
+        }
+        Some((serial, _)) if coop.repl.sync_done == Some(serial) => done("the server's state came", &mut st, &mut loading),
+        _ => {}
     }
 }
 
