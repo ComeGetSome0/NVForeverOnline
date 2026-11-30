@@ -944,6 +944,45 @@ pub struct MenuModel {
     /// (`crate::coop_social::barter`): its rows and commands are that module's, not
     /// [`MenuModel::apply`]'s.
     pub coop: bool,
+    /// An online server's player (`crate::menu::OnlineTrade`, online-server.md §18.3): an
+    /// accepted trade is asked of the server, which makes it, before anything moves here.
+    pub online: bool,
+    /// The trade accepted and asked of the server, for `crate::menu`'s online trades to
+    /// send (taken from here at once).
+    pub asked: Option<Trade>,
+    /// The asked trade's answer is awaited: the menu takes no command but closing.
+    pub waiting: bool,
+}
+
+/// The barter menu's line while an online server makes the trade [design: NVForever's own
+/// words].
+pub const WAITING_LINE: &str = "Waiting for the server...";
+
+/// Move what a trade put up and the caps it comes to (an accepted barter, or an online
+/// server's answer to one, `crate::menu::OnlineTrade`); a merchant who cannot pays what it
+/// holds ([`Trade::paid`]). What moved goes in `out`.
+pub fn settle(world: &mut World<'_>, t: &mut Trade, out: &mut Applied) -> Result<String, SimError> {
+    let (player, merchant) = (Side::Player as usize, Side::Container as usize);
+    for (u, &n) in &t.offered[player] {
+        world.transfer_at(PLAYER, t.stock, u.0, n, units_pick(u))?;
+    }
+    for (u, &n) in &t.offered[merchant] {
+        world.transfer_at(t.stock, PLAYER, u.0, n, units_pick(u))?;
+    }
+    let paid = t.paid();
+    match paid {
+        p if p > 0 => world.transfer(t.stock, PLAYER, t.caps, p as i32)?,
+        p if p < 0 => world.transfer(PLAYER, t.stock, t.caps, (-p) as i32)?,
+        _ => 0,
+    };
+    t.offered = [BTreeMap::new(), BTreeMap::new()];
+    out.changed = true;
+    out.traded = paid.unsigned_abs() as u32;
+    Ok(match paid {
+        p if p > 0 => format!("Traded: received {p} caps"),
+        p if p < 0 => format!("Traded: paid {} caps", -p),
+        _ => "Traded".into(),
+    })
 }
 
 /// What a command did besides changing the model.
@@ -1187,6 +1226,9 @@ impl MenuModel {
             folder: None,
             cards: Vec::new(),
             coop: false,
+            online: false,
+            asked: None,
+            waiting: false,
         }
     }
 
@@ -1551,6 +1593,11 @@ impl MenuModel {
         let mut out = Applied::default();
         if self.quantity.is_some() {
             return self.apply_quantity(world, cmd);
+        }
+        // An online server makes the trade asked of it: nothing changes until it answers.
+        if self.waiting && !matches!(cmd, Command::Close) {
+            self.status = Some(WAITING_LINE.into());
+            return out;
         }
         let page = self.page() as i64 - 1;
         if matches!(cmd, Command::Up | Command::Down | Command::PageUp | Command::PageDown | Command::Scroll(_)) {
@@ -1937,30 +1984,18 @@ impl MenuModel {
         if t.is_empty() {
             return Ok("Nothing to trade".into());
         }
-        let (player, merchant) = (Side::Player as usize, Side::Container as usize);
         if t.balance < 0 && !t.affordable() {
             return Ok("You don't have enough caps.".into());
         }
-        for (u, &n) in &t.offered[player] {
-            world.transfer_at(PLAYER, t.stock, u.0, n, units_pick(u))?;
+        // An online server's player: the server makes the trade; it moves here on its
+        // answer (`crate::menu::OnlineTrade`, [`settle`]).
+        if self.online {
+            let ask = t.clone();
+            self.asked = Some(ask);
+            self.waiting = true;
+            return Ok(WAITING_LINE.into());
         }
-        for (u, &n) in &t.offered[merchant] {
-            world.transfer_at(t.stock, PLAYER, u.0, n, units_pick(u))?;
-        }
-        let paid = t.paid();
-        match paid {
-            p if p > 0 => world.transfer(t.stock, PLAYER, t.caps, p as i32)?,
-            p if p < 0 => world.transfer(PLAYER, t.stock, t.caps, (-p) as i32)?,
-            _ => 0,
-        };
-        t.offered = [BTreeMap::new(), BTreeMap::new()];
-        out.changed = true;
-        out.traded = paid.unsigned_abs() as u32;
-        Ok(match paid {
-            p if p > 0 => format!("Traded: received {p} caps"),
-            p if p < 0 => format!("Traded: paid {} caps", -p),
-            _ => "Traded".into(),
-        })
+        settle(world, t, out)
     }
 
     /// Key hints for the footer, for the current mode, one line each.

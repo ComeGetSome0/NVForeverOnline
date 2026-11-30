@@ -31,9 +31,12 @@
 //!   off, logged: a put in a container and the same item still in the inventory is one
 //!   item, not two.
 //!
+//! - **Barter and crafting** are made by the server (`coop::trade`): their moves go in the
+//!   ledger too.
+//!
 //! Not yet [design, P6's later steps]: the server's own inventories, from which every one
-//! of a client's items would come (bartering and crafting run in the client's game; its
-//! copy still decides what it gained).
+//! of a client's items would come (a body's loot and a quest's reward are still its own
+//! game's: its copy decides what it gained there).
 
 use super::Coop;
 use bevy::prelude::*;
@@ -142,6 +145,13 @@ impl Kept {
         if let Some(l) = self.ledger.get_mut(&id) {
             *l.moves.entry(form).or_default() += count;
         }
+    }
+
+    /// What the server knows player `id` holds of item `form`: its count as last kept plus
+    /// the server's moves since (`None`: no ledger for it).
+    pub(super) fn ledger_count(&self, id: u8, form: u32) -> Option<i32> {
+        let l = self.ledger.get(&id)?;
+        Some(l.base.get(&form).copied().unwrap_or(0) + l.moves.get(&form).copied().unwrap_or(0))
     }
 
     /// The server's database, once open.

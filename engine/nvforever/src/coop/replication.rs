@@ -109,6 +109,8 @@ pub(super) struct Repl {
     pub picked_up: Vec<(u8, u32, i32)>,
     /// An online server's shared containers' messages heard, by sender (`coop::stash`).
     pub stash_in: Vec<(u8, repl::Stash)>,
+    /// An online server's barters and crafting heard, by sender (`coop::trade`).
+    pub trade_in: Vec<(u8, repl::Trade)>,
     /// An online server's deaths and respawns heard, by sender (`coop::life`).
     pub life_in: Vec<(u8, repl::Life)>,
     /// An online server's accounts' messages heard, by sender (`coop::accounts`).
@@ -697,6 +699,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     host_loose(link, r, sim, id, l);
                 } else if let Some(m) = repl::unpack_stash(&item) {
                     r.stash_in.push((id, m));
+                } else if let Some(m) = repl::unpack_trade(&item) {
+                    r.trade_in.push((id, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((id, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
@@ -968,6 +972,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     guest_loose(link, r, sim, l, &mut moved);
                 } else if let Some(m) = repl::unpack_stash(&item) {
                     r.stash_in.push((0, m));
+                } else if let Some(m) = repl::unpack_trade(&item) {
+                    r.trade_in.push((0, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((0, m));
                 } else if let Some(m) = repl::unpack_account(&item) {

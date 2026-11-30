@@ -30,6 +30,106 @@ pub mod kind {
     pub const ACCOUNT: u8 = 8;
     /// Server to client: words for the player's screen ([`pack_notice`]).
     pub const NOTICE: u8 = 9;
+    /// Both ways: a player's barter and crafting asked of an online server ([`Trade`]).
+    pub const TRADE: u8 = 10;
+}
+
+/// A player's barter and crafting, run by an online server (online-server.md P6): the
+/// client asks, the server checks and moves, the client's menu applies it on the answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trade {
+    /// Client to server: barter with `merchant` (its goods in `stock`): the player sells
+    /// `sell` and buys `buy` (form, count) and gets `paid` caps (negative: pays them).
+    Barter { serial: u32, merchant: u32, stock: u32, sell: Vec<(u32, i32)>, buy: Vec<(u32, i32)>, paid: i32 },
+    /// Client to server: make recipe `recipe` `times` times (its ingredients and outputs
+    /// as the client's game read them, (form, count) for one making).
+    Craft { serial: u32, recipe: u32, times: i32, uses: Vec<(u32, i32)>, makes: Vec<(u32, i32)> },
+    /// Server to client: asked thing `serial` done; the client's menu applies it.
+    Done { serial: u32 },
+    /// Server to client: asked thing `serial` refused (`why` in a few words).
+    Refused { serial: u32, why: String },
+}
+
+/// Stacks one side of a [`Trade`] carries at most.
+pub const TRADE_STACKS: usize = 64;
+
+pub fn pack_trade(m: &Trade) -> Vec<u8> {
+    let mut b = vec![kind::TRADE];
+    let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+    let list = |b: &mut Vec<u8>, l: &[(u32, i32)]| {
+        let l = &l[..l.len().min(TRADE_STACKS)];
+        b.extend_from_slice(&(l.len() as u32).to_le_bytes());
+        for (f, n) in l {
+            b.extend_from_slice(&f.to_le_bytes());
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+    };
+    match m {
+        Trade::Barter { serial, merchant, stock, sell, buy, paid } => {
+            u(&mut b, 0);
+            u(&mut b, *serial);
+            u(&mut b, *merchant);
+            u(&mut b, *stock);
+            list(&mut b, sell);
+            list(&mut b, buy);
+            u(&mut b, *paid as u32);
+        }
+        Trade::Craft { serial, recipe, times, uses, makes } => {
+            u(&mut b, 1);
+            u(&mut b, *serial);
+            u(&mut b, *recipe);
+            u(&mut b, *times as u32);
+            list(&mut b, uses);
+            list(&mut b, makes);
+        }
+        Trade::Done { serial } => {
+            u(&mut b, 2);
+            u(&mut b, *serial);
+        }
+        Trade::Refused { serial, why } => {
+            u(&mut b, 3);
+            u(&mut b, *serial);
+            let w = &why.as_bytes()[..why.len().min(120)];
+            u(&mut b, w.len() as u32);
+            b.extend_from_slice(w);
+        }
+    }
+    b
+}
+
+pub fn unpack_trade(item: &[u8]) -> Option<Trade> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::TRADE {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let list = |r: &mut Reader| -> Option<Vec<(u32, i32)>> {
+        let n = r.u32()? as usize;
+        if n > TRADE_STACKS {
+            return None;
+        }
+        (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect()
+    };
+    let m = match r.u32()? {
+        0 => {
+            let (serial, merchant, stock) = (r.u32()?, r.u32()?, r.u32()?);
+            let (sell, buy) = (list(&mut r)?, list(&mut r)?);
+            Trade::Barter { serial, merchant, stock, sell, buy, paid: r.u32()? as i32 }
+        }
+        1 => {
+            let (serial, recipe, times) = (r.u32()?, r.u32()?, r.u32()? as i32);
+            let (uses, makes) = (list(&mut r)?, list(&mut r)?);
+            Trade::Craft { serial, recipe, times, uses, makes }
+        }
+        2 => Trade::Done { serial: r.u32()? },
+        3 => {
+            let serial = r.u32()?;
+            let n = (r.u32()? as usize).min(120);
+            Trade::Refused { serial, why: String::from_utf8_lossy(r.take(n)?).into_owned() }
+        }
+        _ => return None,
+    };
+    Some(m)
 }
 
 /// The components of a reference (§6.1).
@@ -1191,6 +1291,17 @@ mod tests {
             assert_eq!(unpack_stash(&b), Some(m));
             assert_eq!(unpack_stash(&b[..b.len() - 1]), None);
             assert!(unpack_loose(&b).is_none() && unpack_carry(&b).is_none());
+        }
+        for m in [
+            Trade::Barter { serial: 4, merchant: 0x0010_4C0F, stock: 0x0010_4C40, sell: vec![(0x0001_5169, 2)], buy: vec![(0x0F, 3), (0x0002_9F21, 1)], paid: -120 },
+            Trade::Craft { serial: 5, recipe: 0x0015_A0B1, times: 2, uses: vec![(0x0001_5169, 1)], makes: vec![(0x0002_9F21, 1)] },
+            Trade::Done { serial: 4 },
+            Trade::Refused { serial: 5, why: "out of reach".into() },
+        ] {
+            let b = pack_trade(&m);
+            assert_eq!(unpack_trade(&b), Some(m));
+            assert_eq!(unpack_trade(&b[..b.len() - 1]), None);
+            assert!(unpack_stash(&b).is_none());
         }
         let items: Vec<(u32, i32)> = (0..200).map(|i| (i, 1)).collect();
         let pages = stash_pages(9, 3, &items);

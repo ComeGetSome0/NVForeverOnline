@@ -117,7 +117,9 @@ impl Plugin for CraftingPlugin {
             .insert_resource(RecipeAid(aid))
             .add_systems(Update, (scripts_open, (keys, draw).chain().run_if(in_state(PlayState::Menu))).chain().in_set(PlaySet::Ui))
             .add_systems(OnExit(PlayState::Menu), close)
-            .add_systems(Update, forget_closed.in_set(PlaySet::Ui));
+            .add_systems(Update, forget_closed.in_set(PlaySet::Ui))
+            .init_resource::<crate::menu::OnlineTrade>()
+            .add_systems(Update, online_crafts.in_set(PlaySet::Ui));
     }
 }
 
@@ -426,6 +428,7 @@ fn keys(
     mut moved: MessageReader<bevy::window::CursorMoved>,
     mut asked: MessageReader<RecipeInput>,
     mut commands: Commands,
+    mut online: Option<ResMut<crate::menu::OnlineTrade>>,
 ) {
     let keys = keys.snapshot();
     let asked: Vec<RecipeInput> = asked.read().copied().collect();
@@ -490,7 +493,9 @@ fn keys(
             open.quantity = None;
             let chosen = v.rows.get(open.selected.min(v.rows.len().saturating_sub(1))).map(|r| r.recipe);
             if let Some(recipe) = chosen.and_then(|f| rt.game.data.recipes.get(&f)) {
-                if make_recipe(rt, &mut sim, recipe, to as u32, &mut sounds, corner.as_deref_mut()) {
+                if let Some(ot) = online.as_deref_mut().filter(|o| o.on) {
+                    ask_server(rt, &mut sim, ot, recipe, to as u32, &mut sounds);
+                } else if make_recipe(rt, &mut sim, recipe, to as u32, &mut sounds, corner.as_deref_mut()) {
                     open.made.push(recipe.form);
                 }
                 follow_made(rt, &mut sim, open, recipe.form);
@@ -578,7 +583,9 @@ fn keys(
             sounds.write(UiSound { menu: UiMenu::Recipe, event: UiEvent::Opened });
             return;
         }
-        if make_recipe(rt, &mut sim, recipe, 1, &mut sounds, corner.as_deref_mut()) {
+        if let Some(ot) = online.as_deref_mut().filter(|o| o.on) {
+            ask_server(rt, &mut sim, ot, recipe, 1, &mut sounds);
+        } else if make_recipe(rt, &mut sim, recipe, 1, &mut sounds, corner.as_deref_mut()) {
             open.made.push(recipe.form);
         }
         follow_made(rt, &mut sim, open, recipe.form);
@@ -595,6 +602,71 @@ fn follow_made(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &mut O
         open.selected = i;
         open.pointer_pick = false;
         open.first = keep_in_view(open.first, i, v.rows.len(), ROWS);
+    }
+}
+
+/// Why `recipe` cannot be made `times` times now, or `None` when it can.
+fn cannot_make(rt: &mut crate::script::Runtime, sim: &mut SimState, recipe: &RecipeDef, times: u32) -> Option<String> {
+    crate::script::with_world(rt, sim, |rt| {
+        let skill = recipe.skill.map_or(0.0, |(av, _)| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, av));
+        let counts: Vec<(FormId, i64)> = recipe.ingredients.iter().map(|&(i, _)| (i, rt.game.world.item_count(FormId::PLAYER_REF, i).unwrap_or(0) as i64)).collect();
+        let lack = missing(recipe, times, |_| skill, |i| counts.iter().find(|c| c.0 == i).map_or(0, |c| c.1));
+        (!lack.is_empty() && !free_crafting(rt)).then(|| format!("{lack:?}"))
+    })
+}
+
+/// An online server's player (`crate::menu::OnlineTrade`, online-server.md §18.3): the
+/// server makes the recipe; it is made here on its answer ([`online_crafts`]). One that
+/// cannot be made here is not asked.
+fn ask_server(rt: &mut crate::script::Runtime, sim: &mut SimState, ot: &mut crate::menu::OnlineTrade, recipe: &RecipeDef, times: u32, sounds: &mut MessageWriter<UiSound>) {
+    match cannot_make(rt, sim, recipe, times) {
+        Some(why) => {
+            info!("recipe menu: cannot make {:?}: {why}", recipe.name);
+            sounds.write(UiSound { menu: UiMenu::Recipe, event: UiEvent::Refused });
+        }
+        None => ot.ask_craft(recipe, times),
+    }
+}
+
+/// An online server's answers to the recipes asked of it: made here, or the server's
+/// reason in the corner.
+fn online_crafts(
+    mut ot: ResMut<crate::menu::OnlineTrade>,
+    mut menu: ResMut<RecipeMenu>,
+    script: Option<ResMut<ScriptState>>,
+    mut sim: ResMut<SimState>,
+    mut sounds: MessageWriter<UiSound>,
+    mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
+) {
+    if ot.answers.is_empty() {
+        return;
+    }
+    let answered = ot.take_crafts();
+    let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
+    for (form, times, why) in answered {
+        let Some(recipe) = rt.game.data.recipes.get(&form) else { continue };
+        match why {
+            None => {
+                let made = make_recipe(rt, &mut sim, recipe, times, &mut sounds, corner.as_deref_mut());
+                if !made {
+                    warn!("recipe menu: the server made {:?}, this game could not", recipe.name);
+                }
+                if let Some(open) = menu.0.as_mut() {
+                    if made {
+                        open.made.push(recipe.form);
+                    }
+                    follow_made(rt, &mut sim, open, recipe.form);
+                    open.drawn = None;
+                }
+            }
+            Some(why) => {
+                info!("recipe menu: the server refused {:?}: {why}", recipe.name);
+                sounds.write(UiSound { menu: UiMenu::Recipe, event: UiEvent::Refused });
+                if let Some(c) = corner.as_deref_mut() {
+                    c.push(why.into());
+                }
+            }
+        }
     }
 }
 

@@ -160,6 +160,7 @@ pub mod accounts;
 mod creation;
 mod keys;
 mod stash;
+mod trade;
 pub mod life;
 pub mod snapshot;
 pub mod zones;
@@ -509,6 +510,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, creation::make_characters.after(accounts::accounts).before(characters::keep_characters))
             // An online server's shared containers (`stash`), after the stream is read.
             .add_systems(Update, stash::share_containers.after(replication::replicate))
+            // Barter and crafting the server makes (`trade`, §18.3).
+            .add_systems(Update, trade::trades.after(replication::replicate))
             // An online server's deaths and respawns (`life`): a dead player's things go
             // to its body before the stash's moves are read.
             .add_systems(Update, life::lives.after(replication::replicate).before(stash::share_containers))

@@ -1386,6 +1386,23 @@ state says, checked as before. Left: a small difference pulled in over a few fra
 stands until the next answer), and the client's tweaks and perks that change its speed or
 jump, which the server does not know. Protocol 158.
 
+**P6, barter and crafting made by the server (2026-11-30, `coop::trade`).** An online
+server's player asks the server for an accepted barter (`repl::Trade::Barter`, reliable
+item kind 10: merchant, its goods' container, items sold and bought, caps paid) and for a
+recipe made (`Trade::Craft`); its game moves nothing until the answer (`Done`: moved as
+the menu would have, `nvf_play::menu::model::settle`; `Refused`: the menu or the corner
+says why, our own words). The menu takes no command but closing while it waits. The server
+makes a barter when the player's actor is within reach of the merchant, the goods are in
+the container its own world gives the merchant, that container holds what is bought and
+the caps it pays, and the caps paid are within a bound (at most 1.25 times the value sold
+plus a cap a unit, less half the value bought) [design]; it moves the goods and caps in
+the merchant's container (kept in the database like a shared container's) and the
+player's side in its ledger. A recipe is made when the server's data has it with the same
+ingredients and outputs. The player's own side short of its ledger is logged and audited
+("unverified"), not refused: what its game gained alone (a body's loot, a reward) is not
+in the ledger yet. Left: the menu lists the client's roll of the goods, not the server's;
+condition and mods; the recipe's skill and the Barter skill's own prices.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

@@ -241,6 +241,8 @@ impl Plugin for MenuPlugin {
             .init_resource::<PromptKeys>()
             .init_resource::<WheelHold>()
             .init_resource::<LiveMenu>()
+            .init_resource::<OnlineTrade>()
+            .add_systems(Update, online_barters.before(apply_input))
             .add_message::<MenuInput>()
             .add_message::<OpenInventory>()
             .add_message::<OpenNearestContainer>()
@@ -364,7 +366,7 @@ fn scripts_open_barter(script: Option<ResMut<crate::script::ScriptState>>, mut o
 
 /// The container of a merchant's goods: a script's SetMerchantContainer, else its
 /// reference's (`fnv_game::Game::merchant_container`); the merchant itself without one.
-fn merchant_stock(script: Option<&mut crate::script::ScriptState>, sim: &mut SimState, merchant: FormId) -> FormId {
+pub fn merchant_stock(script: Option<&mut crate::script::ScriptState>, sim: &mut SimState, merchant: FormId) -> FormId {
     let placed = sim.refs.get(merchant).and_then(|p| p.merchant_container);
     match script.and_then(|s| s.rt.as_mut()) {
         Some(rt) => crate::script::with_world(rt, sim, |rt| rt.game.merchant_container(merchant)).unwrap_or(merchant),
@@ -1034,6 +1036,126 @@ fn publish_jip_menus(mut active: ResMut<ActiveMenu>, script: Option<ResMut<crate
             warn!("barter: the trade cannot be listed again: {e}");
         } else {
             sync_ysi_model(m, &mut rt.game);
+        }
+    }
+}
+
+/// An online server's player: what the server makes in place of this game
+/// (online-server.md §18.3, nvforever `coop::trade`): an accepted barter and a recipe
+/// made are asked of the server, and move here only on its answer. A refused one moves
+/// nothing and says why.
+#[derive(Resource, Default)]
+pub struct OnlineTrade {
+    /// This game is an online server's player (set by nvforever each frame).
+    pub on: bool,
+    next: u32,
+    /// Asked, not yet sent (nvforever sends them), by serial.
+    pub asks: Vec<(u32, TradeAsk)>,
+    /// The server's answers, by serial: why it refused, or `None` done.
+    pub answers: Vec<(u32, Option<String>)>,
+    /// Barters asked, awaiting their answer.
+    barters: std::collections::BTreeMap<u32, model::Trade>,
+    /// Recipes asked (recipe, times), awaiting their answer.
+    crafts: std::collections::BTreeMap<u32, (FormId, u32)>,
+}
+
+/// What a player asks an online server to make ([`OnlineTrade`]); items as (form, count).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TradeAsk {
+    /// Barter with `merchant`, its goods in `stock`: the player sells `sell`, buys `buy`
+    /// and is paid `paid` caps (negative: pays them).
+    Barter { merchant: u32, stock: u32, sell: Vec<(u32, i32)>, buy: Vec<(u32, i32)>, paid: i32 },
+    /// Make `recipe` `times` times: `uses` and `makes` for one making.
+    Craft { recipe: u32, times: u32, uses: Vec<(u32, i32)>, makes: Vec<(u32, i32)> },
+}
+
+impl OnlineTrade {
+    fn serial(&mut self) -> u32 {
+        self.next = self.next.wrapping_add(1);
+        self.next
+    }
+
+    /// Ask the server to make `recipe` `times` times.
+    pub(crate) fn ask_craft(&mut self, recipe: &fnv_game::crafting::RecipeDef, times: u32) {
+        let s = self.serial();
+        let list = |l: &[(FormId, u32)]| l.iter().map(|&(f, k)| (f.0, k as i32)).collect();
+        self.asks.push((s, TradeAsk::Craft { recipe: recipe.form.0, times, uses: list(&recipe.ingredients), makes: list(&recipe.outputs) }));
+        self.crafts.insert(s, (recipe.form, times));
+        info!("recipe menu: asked the server to make {times} x {:?}", recipe.name);
+    }
+
+    /// The answers to recipes asked: (recipe, times, why refused).
+    pub(crate) fn take_crafts(&mut self) -> Vec<(FormId, u32, Option<String>)> {
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.answers).into_iter().partition(|(s, _)| self.crafts.contains_key(s));
+        self.answers = rest;
+        mine.into_iter().filter_map(|(s, why)| self.crafts.remove(&s).map(|(r, t)| (r, t, why))).collect()
+    }
+}
+
+/// A trade's items on one side, as (form, count).
+fn trade_items(t: &model::Trade, side: Side) -> Vec<(u32, i32)> {
+    let mut by: std::collections::BTreeMap<u32, i32> = std::collections::BTreeMap::new();
+    for (u, &n) in &t.offered[side as usize] {
+        *by.entry(u.0 .0).or_default() += n;
+    }
+    by.into_iter().collect()
+}
+
+/// An online server's player's barters ([`OnlineTrade`]): the trade the menu accepted is
+/// asked of the server; its answer moves it here (`model::settle`) or says why not.
+fn online_barters(mut ot: ResMut<OnlineTrade>, mut active: ResMut<ActiveMenu>, mut sim: ResMut<SimState>, mut script: Option<ResMut<crate::script::ScriptState>>) {
+    let ot = &mut *ot;
+    if let Some(m) = active.0.as_mut() {
+        m.online = ot.on;
+        if !ot.on {
+            m.waiting = false;
+        }
+        if let Some(t) = m.asked.take() {
+            let s = ot.serial();
+            let ask = TradeAsk::Barter { merchant: t.merchant.0, stock: t.stock.0, sell: trade_items(&t, Side::Player), buy: trade_items(&t, Side::Container), paid: t.paid().clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32 };
+            info!("barter: asked the server to make the trade ({ask:?})");
+            ot.asks.push((s, ask));
+            ot.barters.insert(s, t);
+        }
+    }
+    if ot.answers.is_empty() {
+        return;
+    }
+    let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut ot.answers).into_iter().partition(|(s, _)| ot.barters.contains_key(s));
+    ot.answers = rest;
+    for (s, why) in mine {
+        let Some(mut t) = ot.barters.remove(&s) else { continue };
+        let line = match why {
+            None => {
+                let mut out = model::Applied::default();
+                match model::settle(&mut sim.world, &mut t, &mut out) {
+                    Ok(line) => {
+                        if out.traded > 0 {
+                            if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                                rt.game.count_stat(fnv_game::misc_stats::BARTER_AMOUNT_TRADED, f64::from(out.traded));
+                            }
+                        }
+                        info!("barter: the server made the trade: {line}");
+                        line
+                    }
+                    Err(e) => {
+                        warn!("barter: the server made the trade, this game could not: {e:?}");
+                        format!("{e:?}")
+                    }
+                }
+            }
+            Some(why) => {
+                info!("barter: the server refused the trade: {why}");
+                why
+            }
+        };
+        if let Some(m) = active.0.as_mut().filter(|m| m.mode == Mode::Barter(t.merchant)) {
+            m.waiting = false;
+            if let Some(open) = m.trade.as_mut() {
+                open.offered = Default::default();
+            }
+            let _ = m.refresh(&mut sim.world);
+            m.status = Some(line);
         }
     }
 }

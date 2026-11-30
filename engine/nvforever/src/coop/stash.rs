@@ -55,12 +55,12 @@ fn counts(world: &fnv_sim::World<'_>, c: u32) -> BTreeMap<u32, i32> {
 }
 
 /// A container's database owner name.
-fn owner(c: u32) -> String {
+pub(super) fn owner(c: u32) -> String {
     format!("{c:#010X}")
 }
 
 /// A container's items as rows of the database (one per inventory group).
-fn rows_of(inv: &fnv_sim::Inventory) -> Vec<nvf_store::ItemRow> {
+pub(super) fn rows_of(inv: &fnv_sim::Inventory) -> Vec<nvf_store::ItemRow> {
     inv.groups().map(|(form, e, count)| nvf_store::ItemRow { form: form.0, count, condition: e.condition, owner: e.owner.map(|o| o.0), equipped: e.equipped, mods: e.mods, live: e.live }).collect()
 }
 
