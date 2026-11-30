@@ -246,11 +246,25 @@ struct Shown {
 /// and [`HEAD_HEIGHT`], game space) and its health in percent, nearest first, at most
 /// [`BARS_MAX`], out to the name tags' far distance; the dead and the other players'
 /// puppets (their name tags carry theirs) have none. Read every [`BARS_EVERY`] seconds.
+///
+/// Only over an NPC this player struck in the last [`BAR_AFTER_HIT`] seconds, and only
+/// while nothing solid stands between the eye and its head (a ray against the static
+/// collision); drawn each frame over the actor's drawn body, not over the position read
+/// with the bars (the owner, 2026-12-01: bars over every NPC, through walls, jerky).
 #[derive(Resource, Default, Debug)]
 pub struct OverheadHealth {
     pub actors: Vec<(u32, [f32; 3], u8)>,
     next: f32,
+    /// The NPCs this player struck, and when (this run's seconds).
+    attacked: std::collections::HashMap<u32, f32>,
 }
+
+/// How long a bar stays over an NPC after this player's last hit on it, seconds [design].
+pub const BAR_AFTER_HIT: f32 = 20.0;
+
+/// How short of the head a ray's hit may be and still count as seeing it (its own head's
+/// collision and the bar's height over it), game units [design].
+const BAR_WALL_SLACK: f32 = 24.0;
 
 /// A co-op guest's NPCs' health as the host's world has it, in percent, by reference
 /// (nvforever `coop::replication`, from the host's actor stream): a guest's own copy of
@@ -473,6 +487,13 @@ fn on_screen(cam: &Camera, t: &GlobalTransform, size: Vec2, p: [f32; 3]) -> Opti
 }
 
 /// The play state and the Pip-Boy (full and glance), which hide the marks.
+/// What [`draw`] marks: the pings, the NPCs' bars and the drawn bodies they go over.
+type MarkSources<'w, 's> = (Res<'w, Pings>, Res<'w, OverheadHealth>, Query<'w, 's, (&'static crate::RefVisual, &'static GlobalTransform), With<crate::hitvol::ActorBoundsCandidate>>);
+
+/// What [`overhead_health`] reads for whom a bar goes over and whether it is seen: the
+/// player's hits, the collision, the player's eye.
+type BarSight<'w> = (Option<ResMut<'w, crate::combat::HitFeedback>>, Option<ResMut<'w, crate::phys::PhysState>>, Option<Res<'w, crate::player::Player>>);
+
 type PlayAndPipBoy<'w> = (Res<'w, State<PlayState>>, Option<Res<'w, crate::pipboy::PipBoy>>, Option<Res<'w, crate::pipboy::glance::Glance>>);
 
 /// The name tags' switches: on, the hidden ones, and the drinking contest's screen and
@@ -483,7 +504,7 @@ type TagParams<'w> = (Res<'w, NameTags>, Res<'w, HiddenTags>, Option<Res<'w, cra
 fn draw(
     mut commands: Commands,
     (tags, hidden, drink, stage): TagParams,
-    (pings, bars): (Res<Pings>, Res<OverheadHealth>),
+    (pings, bars, bodies): MarkSources,
     mates: Res<SocialMates>,
     heads: Res<crate::emotes::MateHeads>,
     loc: Option<Res<Location>>,
@@ -533,8 +554,13 @@ fn draw(
                 let health = Some(m.health).filter(|&h| h <= 100);
                 want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health }, s));
             }
-            // The NPCs' bars.
-            for &(_, top, health) in &bars.actors {
+            // The NPCs' bars, over each one's drawn body this frame (the bars' own read is
+            // a quarter second old: drawn there, they jerked behind it).
+            for &(r, read, health) in &bars.actors {
+                let top = bodies.iter().find(|(v, _)| v.0 == r).map_or(read, |(_, t)| {
+                    let f = space::to_game(t.translation());
+                    [f[0], f[1], f[2] + HEAD_HEIGHT]
+                });
                 let Some(fade) = tag_fade(space::to_bevy(top).distance(eye), tags.near, tags.far) else { continue };
                 let Some((s, true)) = tag_point(cam, ct, size, top) else { continue };
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
@@ -646,8 +672,16 @@ fn overhead_health(
     sim: Option<ResMut<SimState>>,
     drawn: Query<&crate::RefVisual, (With<crate::hitvol::ActorBoundsCandidate>, Without<crate::DrawOnly>)>,
     mut told: Local<Vec<(u8, u8)>>,
+    (feedback, mut phys, player): BarSight,
 ) {
     let now = time.elapsed_secs();
+    // The NPCs this player struck (`crate::combat`), each frame so none is missed.
+    if let Some(mut f) = feedback {
+        for t in std::mem::take(&mut f.struck) {
+            bars.attacked.insert(t.0, now);
+        }
+    }
+    bars.attacked.retain(|_, at| now - *at <= BAR_AFTER_HIT);
     if now < bars.next {
         return;
     }
@@ -677,6 +711,8 @@ fn overhead_health(
         let mut v: Vec<(u32, [f32; 3], u8, f32)> = refs
             .iter()
             .filter(|&&r| r != fnv_sim::FormId::PLAYER_REF.0 && !crate::hitvol::is_player_puppet(r) && !mates.mates.iter().any(|m| m.reference == r))
+            // Only over an NPC this player attacked lately.
+            .filter(|&&r| bars.attacked.contains_key(&r))
             .filter_map(|&r| {
                 let id = fnv_sim::FormId(r);
                 if g.is_dead(id) || g.is_coop_actor(id) {
@@ -701,7 +737,20 @@ fn overhead_health(
         v.truncate(BARS_MAX);
         v
     });
-    let now_bars: Vec<(u32, [f32; 3], u8)> = found.into_iter().map(|(r, top, h, _)| (r, top, h)).collect();
+    // Not through walls: a ray from the eye to the head against the static collision.
+    let eye = player.as_deref().map(|p| p.eye());
+    let seen = |phys: &mut Option<ResMut<crate::phys::PhysState>>, top: [f32; 3]| -> bool {
+        let (Some(phys), Some(eye)) = (phys.as_deref_mut(), eye) else { return true };
+        let d = [top[0] - eye[0], top[1] - eye[1], top[2] - eye[2]];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if len < 1.0 {
+            return true;
+        }
+        let dir = [d[0] / len, d[1] / len, d[2] / len];
+        let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, ..Default::default() };
+        phys.ray(eye, dir, len, filter).is_none_or(|h| h.distance >= len - BAR_WALL_SLACK)
+    };
+    let now_bars: Vec<(u32, [f32; 3], u8)> = found.into_iter().filter(|&(_, top, _, _)| seen(&mut phys, top)).map(|(r, top, h, _)| (r, top, h)).collect();
     if now_bars.len() != bars.actors.len() {
         info!("world marks: health bars over {} NPC(s): {}", now_bars.len(), now_bars.iter().map(|(r, _, h)| format!("{r:08X} {h}%")).collect::<Vec<_>>().join(", "));
     }

@@ -883,6 +883,9 @@ pub struct HitFeedback {
     pub player_hits: Vec<PlayerHit>,
     /// Actors whose arm a hit crippled since [`disarm`] last looked.
     pub disarms: Vec<FormId>,
+    /// Actors this player's shots and blows struck since the NPCs' health bars last looked
+    /// (`crate::world_marks`: a bar shows over an NPC the player attacked).
+    pub struck: Vec<FormId>,
     /// Health the player lost to hits since the screen's blood last looked, each with
     /// the player's maximum (`crate::screen_splatter`'s hurt splats).
     pub player_hurt: Vec<(f32, f32)>,
@@ -5366,6 +5369,7 @@ fn melee(
             if r.as_ref().is_none_or(|r| !r.immune) {
                 wear_armor(c, &mut sim, &mut stats, target, Zone::of(bp.as_ref()), d.raw);
             }
+            feedback.struck.push(target);
             match r {
                 Some(r) => info!(
                     "combat: {}{} hits {target} on {} for {:.1} (DT {:.0}{}), health {:.0}/{:.0}, knockback {push:.0}",
@@ -6872,6 +6876,9 @@ fn fly(
         }
         if r.as_ref().is_none_or(|r| !r.immune) {
             wear_armor(c, &mut sim, &mut stats, target, Zone::of(bp.as_ref()), d.raw);
+        }
+        if shooter == FormId::PLAYER_REF && target != FormId::PLAYER_REF {
+            feedback.struck.push(target);
         }
         match r {
             Some(r) => info!(
