@@ -39,6 +39,10 @@ pub const ACK_EVERY: f32 = 0.1;
 /// How far the server's answer and the client's own step may part before the client
 /// takes the server's (game units) [design].
 pub const OFF_BY: f32 = 32.0;
+/// How far below its own game's feet the server's character of a player may be before the
+/// server trusts it no more (game units) [design: more than a step's fall can part them in
+/// an answer's time].
+pub const FELL_TRUST: f32 = 512.0;
 /// Steps a player may have waiting on the server before the oldest go (a client that
 /// sends faster than its physics runs).
 const QUEUE_MAX: usize = 120;
@@ -73,6 +77,8 @@ pub struct Predict {
     replayed: u64,
     run: u64,
     told_at: f32,
+    /// The server: players whose ground is not loaded yet (their steps wait).
+    waiting: std::collections::BTreeSet<u8>,
 }
 
 impl Predict {
@@ -98,6 +104,7 @@ impl Predict {
         self.queues.retain(|id, _| here(*id));
         self.last_run.retain(|id, _| here(*id));
         self.answered.retain(|id, _| here(*id));
+        self.waiting.retain(|id| here(*id));
     }
 }
 
@@ -163,6 +170,22 @@ pub(super) fn server(coop: &mut Coop, phys: &mut PhysState, now: f32, space_of: 
             coop.predict.queues.remove(&id);
         }
         let steps: Vec<(u32, InputFrame)> = coop.predict.queues.get_mut(&id).map(|q| q.drain(..).collect()).unwrap_or_default();
+        // No ground loaded under it yet (its area's physics comes in as it arrives; the
+        // server has no cells of its own since phase G): its steps are not run, it stands
+        // where its state says, and nothing is answered, so its own game goes on with its
+        // own steps (a run on no ground fell through the world and took the player down
+        // with it, the owner's test of 2026-11-30).
+        if !phys.ground_loaded(space, c.feet) {
+            if coop.predict.waiting.insert(id) {
+                info!("predict: player {}'s ground is not loaded here yet: its steps wait", id + 1);
+            }
+            phys.world.place_character(&mut c, state.feet);
+            phys.remote.insert(id, c);
+            continue;
+        }
+        if coop.predict.waiting.remove(&id) {
+            info!("predict: player {}'s ground is loaded: its steps run", id + 1);
+        }
         if !steps.is_empty() {
             phys.world.update_queries();
         }
@@ -171,6 +194,14 @@ pub(super) fn server(coop: &mut Coop, phys: &mut PhysState, now: f32, space_of: 
             phys.world.move_character(&mut c, input_of(&f));
             coop.predict.last_run.insert(id, *seq);
             coop.predict.run += 1;
+        }
+        // Far below where its own game has it: something gave way here (a cell gone under
+        // it): put back where the state says, and not answered.
+        if c.feet[2] < state.feet[2] - FELL_TRUST {
+            warn!("predict: player {}'s character is {:.0} units below its own game's: put back, not answered", id + 1, state.feet[2] - c.feet[2]);
+            phys.world.place_character(&mut c, state.feet);
+            phys.remote.insert(id, c);
+            continue;
         }
         // The answer.
         if let Some(&seq) = coop.predict.last_run.get(&id) {

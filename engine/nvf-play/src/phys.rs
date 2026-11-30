@@ -90,6 +90,10 @@ pub struct PhysState {
     /// An online server's players' characters, run from their movement steps (§18.2,
     /// nvforever `coop::predict`), by player id; not in [`PhysState::npcs`].
     pub remote: BTreeMap<u8, Character>,
+    /// Only the players' cells are loaded (an online server once its start is in,
+    /// `crate::no_own_player`): set each frame by the streaming system. During the start
+    /// the start place's own cells load, as the world's start waits for them.
+    pub round_others: bool,
     /// The worldspace whose exterior cells and persistent references load outdoors
     /// (FormID; set with [`PhysState::set_world`]).
     pub worldspace: u32,
@@ -280,6 +284,7 @@ impl Default for PhysState {
             npcs: BTreeMap::new(),
             move_log: MoveLog::default(),
             remote: BTreeMap::new(),
+            round_others: false,
             worldspace: 0,
             space: Space::Exterior,
             extra_centres: Vec::new(),
@@ -874,6 +879,22 @@ impl PhysState {
     }
 
     /// The cell the player stands in at `feet`.
+    /// Whether the physics cell under `feet` in physics space `space` (0: this game's own,
+    /// else an online server's player area's tag) is loaded: there is ground to stand on.
+    pub fn ground_loaded(&self, space: u8, feet: [f32; 3]) -> bool {
+        let cell = if space == 0 {
+            self.cell_at(feet)
+        } else if let Some((&c, _)) = self.extra_interiors.iter().find(|(_, t)| **t == space) {
+            PhysCell::Interior(c)
+        } else if let Some((&w, _)) = self.extra_worlds.iter().find(|(_, e)| e.0 == space) {
+            let (x, y) = fnv_world::cell_of(feet[0], feet[1]);
+            PhysCell::World(w, x, y)
+        } else {
+            return false;
+        };
+        self.cells.contains_key(&cell)
+    }
+
     pub fn cell_at(&self, feet: [f32; 3]) -> PhysCell {
         self.space.cell_at(feet)
     }
@@ -2127,15 +2148,16 @@ impl PhysState {
         known.extend(self.loader.pending());
         let interiors: Vec<u32> = self.extra_interiors.keys().copied().collect();
         let worlds: Vec<(u32, Vec<(i32, i32)>)> = self.extra_worlds.iter().map(|(w, (_, c))| (*w, c.clone())).collect();
-        // No player of its own: only its players' cells (`crate::no_own_player`).
-        let nobody = crate::no_own_player();
+        // No player of its own, once the start is in: only its players' cells
+        // (`crate::no_own_player`, [`PhysState::round_others`]).
+        let nobody = self.round_others;
         let plan = if nobody { cells::plan_round_others(self.space, &known, &self.extra_centres, &interiors, &worlds) } else { cells::plan_with(self.space, &known, feet, &self.extra_centres, &interiors, &worlds) };
         for c in plan.unload {
             self.unload(c);
         }
         let own = self.cell_at(feet);
         for c in plan.load {
-            if c != own {
+            if nobody || c != own {
                 let work = self.work(ctx, c);
                 if !self.loader.request(c, work) {
                     self.load(ctx, c);
@@ -2486,6 +2508,9 @@ fn stream(
     mut phys: ResMut<PhysState>,
 ) {
     let t0 = Instant::now();
+    // An online server loads its start place's cells for the start only (the start's
+    // loading screen waits for them), then its players' alone (online-server.md §20).
+    phys.round_others = crate::no_own_player() && !loading.as_deref().is_some_and(|l| l.starting());
     let playing = phys.player.is_some();
     let feet = phys.player.as_ref().map_or(player.feet, |c| c.feet);
     let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
