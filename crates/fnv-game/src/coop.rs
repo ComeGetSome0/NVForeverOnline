@@ -111,6 +111,26 @@ fn exchanges_chips(data: &GameData, unit: &crate::data::Compiled) -> bool {
     adds && removes && chip
 }
 
+/// Whether `script` can give `item`: one of its AddItem calls names it, or a leveled
+/// list (which may roll it) [design: an online server's check of a client's gain from
+/// an activator, docs/design/online-server.md §25 stage 1].
+pub fn script_adds_item(data: &GameData, script: FormId, item: FormId) -> bool {
+    let Some(unit) = data.script(script) else { return false };
+    let mut found = false;
+    unit.program.walk(&mut |s| {
+        let fnv_script::ir::Stmt::Call { call } = s else { return };
+        if call.opcode != ADD_ITEM {
+            return;
+        }
+        if let Some(fnv_script::ir::Arg::Ref(r)) = call.args.first() {
+            if let Some(fnv_script::unit::RefSlot::Form(f)) = unit.unit.slot(*r) {
+                found |= f == item.0 || data.sig(FormId(f)) == Some(*b"LVLI");
+            }
+        }
+    });
+    found
+}
+
 /// A line that does nothing but end the conversation: flagged Goodbye, offering no
 /// topics, and with no script that calls anything (a quest's farewell that sets a stage
 /// or gives an item stays the host's).

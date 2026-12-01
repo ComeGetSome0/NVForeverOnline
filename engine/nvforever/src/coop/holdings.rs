@@ -9,8 +9,11 @@
 //!   dropped, sold or used in a recipe, one the server took back); the rest goes to the
 //!   server as an intent (`net::Progress::Intents`): used (an aid item, a book) or spent
 //!   (ammunition, a thrown grenade or mine). Putting an item on or taking it off, and a
-//!   worn item's condition falling, go too. A rise is never told: the server's own moves
-//!   give the player its items. Every [`CHECK_EVERY`] seconds, with nothing held back, it
+//!   worn item's condition falling, go too. A rise is never told (the server's own moves
+//!   give the player its items) but one that follows the player's activation of a
+//!   reference whose script gives that item (a plant's harvest, an activator): that is
+//!   asked of the server (`net::Progress::Gain`), which checks the reference and gives it
+//!   on the stand-in. Every [`CHECK_EVERY`] seconds, with nothing held back, it
 //!   sends its inventory's checksum (`net::Progress::InvCheck`).
 //! - **The server** (`coop::characters`) takes each intent on the stand-in when the
 //!   stand-in has the item ([`apply`]; a use by the game's rules, `Game::consume`), and
@@ -78,6 +81,8 @@ pub struct Tracker {
     excused: Vec<(u32, i32, f32)>,
     /// Intents found, not yet sent.
     out: Vec<(u8, u32, i32)>,
+    /// Gains from an activation found, not yet sent: reference, form, count.
+    gains: Vec<(u32, u32, i32)>,
     /// The last intents' number sent.
     pub serial: u32,
     looked_at: Option<f32>,
@@ -109,8 +114,10 @@ impl Tracker {
         true
     }
 
-    /// Compare `inv` with the last look: falls wait, the rest are intents now.
-    pub fn observe(&mut self, inv: Option<&Inventory>, now: f32) {
+    /// Compare `inv` with the last look: falls wait, the rest are intents now; a rise that
+    /// `gain_from` puts down to an activation (the reference) is a gain asked of the
+    /// server, any other rise is the server's own move and not told.
+    pub fn observe(&mut self, inv: Option<&Inventory>, now: f32, gain_from: impl Fn(u32) -> Option<u32>) {
         let new = snapshot(inv);
         let Some(old) = self.last.replace(new.clone()) else { return };
         let forms: std::collections::BTreeSet<u32> = old.keys().chain(new.keys()).copied().collect();
@@ -118,6 +125,8 @@ impl Tracker {
             let (a, b) = (old.get(&f).copied().unwrap_or_default(), new.get(&f).copied().unwrap_or_default());
             if b.count < a.count {
                 self.pending.push((f, a.count - b.count, now));
+            } else if let Some(r) = (b.count > a.count).then(|| gain_from(f)).flatten() {
+                self.gains.push((r, f, b.count - a.count));
             }
             match (a.equipped, b.equipped) {
                 (false, true) => self.out.push((intent::EQUIP, f, 0)),
@@ -156,6 +165,10 @@ impl Tracker {
             self.out.push((if is_use(f) { intent::USE } else { intent::SPENT }, f, d));
         }
         let mut msgs = Vec::new();
+        for (reference, form, count) in std::mem::take(&mut self.gains) {
+            self.serial += 1;
+            msgs.push(net::Progress::Gain { serial: self.serial, reference, form, count });
+        }
         for chunk in std::mem::take(&mut self.out).chunks(net::INTENTS_MAX) {
             self.serial += 1;
             msgs.push(net::Progress::Intents { serial: self.serial, list: chunk.to_vec() });
@@ -165,7 +178,7 @@ impl Tracker {
 
     /// The checksum to send now, if it is time and nothing is held back.
     pub fn check(&mut self, inv: Option<&Inventory>, now: f32) -> Option<net::Progress> {
-        if self.checked_at.is_some_and(|t| now - t < CHECK_EVERY) || !self.pending.is_empty() || !self.out.is_empty() {
+        if self.checked_at.is_some_and(|t| now - t < CHECK_EVERY) || !self.pending.is_empty() || !self.out.is_empty() || !self.gains.is_empty() {
             return None;
         }
         self.checked_at = Some(now);
@@ -271,7 +284,7 @@ mod tests {
     fn a_fall_is_told_unless_a_move_explains_it() {
         let mut t = Tracker::default();
         t.rebase(Some(&inv(5, 100, Some(1.0))));
-        t.observe(Some(&inv(3, 88, Some(0.98))), 0.0);
+        t.observe(Some(&inv(3, 88, Some(0.98))), 0.0, |_| None);
         // The worn gun's fall is told at once; the counts wait.
         assert_eq!(list(&t.take(0.1, |f| f == STIM)), vec![(intent::WEAR, GUN, 9_800)]);
         // One stimpak went in a container.
@@ -289,13 +302,24 @@ mod tests {
     fn a_rise_and_a_sync_are_not_the_players() {
         let mut t = Tracker::default();
         t.rebase(Some(&inv(1, 10, None)));
-        t.observe(Some(&inv(9, 10, None)), 0.0);
+        t.observe(Some(&inv(9, 10, None)), 0.0, |_| None);
         assert!(list(&t.take(2.0, |_| true)).is_empty());
-        t.observe(Some(&inv(9, 10, Some(1.0))), 2.0);
+        t.observe(Some(&inv(9, 10, Some(1.0))), 2.0, |_| None);
         t.rebase(Some(&inv(1, 10, Some(1.0))));
         assert_eq!(list(&t.take(4.0, |_| true)), vec![(intent::EQUIP, GUN, 0)]);
-        t.observe(Some(&inv(1, 10, Some(1.0))), 4.0);
+        t.observe(Some(&inv(1, 10, Some(1.0))), 4.0, |_| None);
         assert!(list(&t.take(6.0, |_| true)).is_empty(), "the sync's fall from 9 to 1 is the server's");
+    }
+
+    /// A rise put down to an activation is a gain asked of the server, with its number.
+    #[test]
+    fn a_harvest_is_asked_of_the_server() {
+        let mut t = Tracker::default();
+        t.rebase(Some(&inv(1, 10, None)));
+        t.observe(Some(&inv(3, 10, None)), 0.0, |f| (f == STIM).then_some(0x0010_2A3B));
+        assert!(t.check(Some(&inv(3, 10, None)), 0.0).is_none(), "no checksum before the gain is sent");
+        let msgs = t.take(0.0, |_| true);
+        assert!(matches!(msgs.as_slice(), [net::Progress::Gain { serial: 1, reference: 0x0010_2A3B, form: STIM, count: 2 }]));
     }
 
     /// The server takes an intent only for what the stand-in holds.

@@ -4328,7 +4328,7 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
     for (id, what) in coop.progress_in.drain(..) {
         // An online server's characters ([`characters`]; the server's copy and its
         // changes, stage 1 of the server's authority, are not sent yet).
-        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. }) {
+        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. }) {
             coop.characters.heard.push((id, what));
             continue;
         }
@@ -4401,7 +4401,7 @@ fn shared_of(what: net::Progress) -> nvf_play::coop_progress::Shared {
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
-        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } => unreachable!("taken by coop::characters"),
+        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } => unreachable!("taken by coop::characters"),
         net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
     }
 }

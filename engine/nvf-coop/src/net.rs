@@ -120,8 +120,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`Progress::CharDelta`] (tag 21), the server's character, read and written but not yet
 /// sent (online-server.md §25). 161 (server authority, stage 1): [`Progress::Intents`]
 /// (tag 22) and [`Progress::InvCheck`] (tag 23); [`Progress::CharDelta`]'s counts are
-/// the server's (absolute).
-pub const VERSION: u16 = 161;
+/// the server's (absolute). 162: [`Progress::Gain`] (tag 24), a harvest asked of the
+/// server.
+pub const VERSION: u16 = 162;
 
 /// One physics step of a player's own movement, as its controller was asked
 /// (online-server.md §18.2, a server's `--predict`): the server runs the same steps.
@@ -651,6 +652,10 @@ pub enum Progress {
     /// `serial`: the server, which keeps the truth, answers one that parts from its own
     /// with a [`Progress::CharSync`].
     InvCheck { serial: u32, sum: u32 },
+    /// A client's player gained `count` of `form` from activating `reference` (a plant's
+    /// harvest, an activator's script), numbered as [`Progress::Intents`]: the server
+    /// checks the reference and gives it on the stand-in, or answers with its count.
+    Gain { serial: u32, reference: u32, form: u32, count: i32 },
 }
 
 /// The kinds of a [`Progress::Intents`] entry.
@@ -703,7 +708,7 @@ pub const CHAR_DELTA_ITEMS: usize = 64;
 impl Progress {
     /// Only the host may send it (a guest's is dropped).
     pub fn host_only(&self) -> bool {
-        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. })
+        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. } | Progress::Gain { .. })
     }
 
     /// The one player a host's message is for, when it is for one alone: it is sent to
@@ -723,7 +728,7 @@ impl Progress {
     /// Whether the host passes a guest's on to the other guests: not an online server's
     /// requests and characters, which are the host's alone.
     pub fn passed_on(&self) -> bool {
-        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. })
+        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. } | Progress::Gain { .. })
     }
 }
 
@@ -2758,6 +2763,13 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
                 b.extend_from_slice(&value.to_le_bytes());
             }
         }
+        Progress::Gain { serial, reference, form, count } => {
+            b.push(24);
+            for v in [serial, reference, form] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.extend_from_slice(&count.to_le_bytes());
+        }
         Progress::InvCheck { serial, sum } => {
             b.push(23);
             b.extend_from_slice(&serial.to_le_bytes());
@@ -2836,6 +2848,7 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             Progress::Intents { serial, list }
         }
         23 => Progress::InvCheck { serial: r.u32()?, sum: r.u32()? },
+        24 => Progress::Gain { serial: r.u32()?, reference: r.u32()?, form: r.u32()?, count: r.u32()? as i32 },
         _ => return None,
     })
 }
@@ -3181,6 +3194,7 @@ mod tests {
             Msg::Progress { id: 2, seq: 32, what: Progress::Intents { serial: 7, list: vec![(intent::USE, 0x15169, 1), (intent::SPENT, 0x4241, 12), (intent::EQUIP, 0xE3D, 0), (intent::WEAR, 0xE3D, 4_250)] } },
             Msg::Progress { id: 2, seq: 33, what: Progress::Intents { serial: 8, list: Vec::new() } },
             Msg::Progress { id: 2, seq: 34, what: Progress::InvCheck { serial: 8, sum: 0xDEAD_BEEF } },
+            Msg::Progress { id: 2, seq: 35, what: Progress::Gain { serial: 9, reference: 0x0010_2A3B, form: 0x0011_4C8A, count: 2 } },
             Msg::Progress { id: 0, seq: 24, what: Progress::PlayerChange { to: 2, xp: 20, karma: -5, item: 0x0100_0C21, count: -1 } },
             Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, serial: 4, index: 0, total: 1, bytes: vec![1, 2, 3] } },
             Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, serial: 5, index: 0, total: 0, bytes: Vec::new() } },

@@ -51,6 +51,15 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// How long after the player's activation of a reference a rise is put down to it
+/// (seconds) [design: a script's AddItem runs in the frame of the activation].
+const GAIN_WINDOW: f32 = 2.0;
+/// The most one harvest gives [design].
+const GAIN_MAX: i32 = 10;
+/// How long a reference that gave a harvest gives none again, to any player [design: a
+/// plant's own regrowth is its script's, which only the harvesting player's game runs].
+const REGROW: Duration = Duration::from_secs(30 * 60);
+
 /// How often a client sends its character, and how long after it is ready.
 pub const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// How often a client asks for its character until the server answers.
@@ -121,6 +130,10 @@ pub struct Kept {
     forged: bool,
     /// The client: what each trade asked takes from the player, by serial, until answered.
     pub(super) trade_takes: std::collections::BTreeMap<u32, Vec<(u32, i32)>>,
+    /// The client: the references its player activated by hand lately, and when.
+    activated: Vec<(u32, f32)>,
+    /// The server: when each reference last gave a player a harvest (`Progress::Gain`).
+    harvested: std::collections::BTreeMap<u32, Instant>,
     /// The server: each player's character as last kept (read back, or sent and composed
     /// with the server's parts), its account's name, and whether it is still to be put on
     /// the player's stand-in (module notes).
@@ -461,6 +474,49 @@ fn server_holdings(
                 }
             }
             net::Progress::InvCheck { serial, sum } => checks.push((id, serial, sum)),
+            net::Progress::Gain { serial, reference, form, count } => {
+                let seen = k.intents_seen.entry(id).or_default();
+                *seen = (*seen).max(serial);
+                let actor = actors.get(&id).and_then(|a| a.0);
+                let r = FormId(reference);
+                let check = (|| -> Result<(), String> {
+                    if !(1..=GAIN_MAX).contains(&count) {
+                        return Err(format!("{count} at once"));
+                    }
+                    let a = actor.ok_or("no stand-in")?;
+                    if k.harvested.get(&reference).is_some_and(|t| t.elapsed() < REGROW) {
+                        return Err("harvested already".into());
+                    }
+                    let base = sim.world.peek(r).map(|s| s.base).or_else(|| sim.world.placed.get(r).map(|p| p.base));
+                    if base.and_then(|b| sim.forms.sig(b)) != Some(*b"ACTI") {
+                        return Err("no activator".into());
+                    }
+                    let script = nvf_play::script::with_world(rt, sim, |rt| rt.game.ref_script(r)).ok_or("no script")?;
+                    if !fnv_game::coop::script_adds_item(rt.game.data, script, FormId(form)) {
+                        return Err(format!("its script gives no {form:#010X}"));
+                    }
+                    nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(a, r)).map(|_| ())
+                })();
+                let who = name(k, id);
+                match check.and_then(|()| truth(&mut k.last, &mut sim.world, id, actor).ok_or_else(|| "no character known".to_string())) {
+                    Ok(inv) => {
+                        inv.add(FormId(form), count);
+                        k.harvested.insert(reference, Instant::now());
+                        info!("holdings: {who} gained {count} of {form:#010X} from {r}");
+                        if let Some(store) = k.store.as_ref() {
+                            store.audit("gain", &who, &format!("{count} of {form:#010X} from {reference:#010X}"));
+                        }
+                    }
+                    Err(why) => {
+                        warn!("holdings: {who}'s gain of {count} of {form:#010X} from {r} not given: {why}");
+                        if let Some(store) = k.store.as_ref() {
+                            store.audit("refused-gain", &who, &why);
+                        }
+                        let now = truth(&mut k.last, &mut sim.world, id, actor).map_or(0, |i| i.count(FormId(form)));
+                        out.push(net::Progress::CharDelta { to: id, items: vec![(form, now)], health: None, xp: None });
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -510,7 +566,7 @@ fn server_holdings(
 
 /// The client (module notes, `coop::holdings`): the server's counts taken as they are, its
 /// own uses told, its checksum sent, and a test's forged item added.
-fn client_holdings(k: &mut Kept, me: Option<u8>, sim: &mut nvf_play::sim::SimState, heard: Vec<(u8, net::Progress)>, out: &mut Vec<net::Progress>) {
+fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(u8, net::Progress)>, out: &mut Vec<net::Progress>) {
     let p = FormId::PLAYER_REF;
     for (_, what) in heard {
         let (items, whole) = match what {
@@ -544,8 +600,21 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, sim: &mut nvf_play::sim::SimSta
     if !k.tracker.due(now) {
         return;
     }
+    // The activators the player used lately, with their scripts: a rise one of them gives
+    // is a harvest asked of the server (`coop::holdings`).
+    let mut sources: Vec<(u32, FormId)> = Vec::new();
+    for &(r, _) in &k.activated {
+        let base = sim.world.peek(FormId(r)).map(|s| s.base).or_else(|| sim.world.placed.get(FormId(r)).map(|p| p.base));
+        if base.and_then(|b| sim.forms.sig(b)) != Some(*b"ACTI") {
+            continue;
+        }
+        if let Some(script) = nvf_play::script::with_world(rt, sim, |rt| rt.game.ref_script(FormId(r))) {
+            sources.push((r, script));
+        }
+    }
+    let data = rt.game.data;
     let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());
-    k.tracker.observe(inv, now);
+    k.tracker.observe(inv, now, |f| sources.iter().find(|(_, s)| fnv_game::coop::script_adds_item(data, *s, FormId(f))).map(|(r, _)| *r));
     let forms = sim.forms;
     out.extend(k.tracker.take(now, |f| matches!(forms.sig(FormId(f)).as_ref(), Some(b"ALCH" | b"BOOK" | b"INGR"))));
     out.extend(k.tracker.check(inv, now));
@@ -563,8 +632,16 @@ fn forge_of(v: &str) -> Option<(u32, i32)> {
 }
 
 /// Each frame (module notes).
-pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+pub fn keep_characters(
+    mut coop: ResMut<Coop>,
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut sim: Option<ResMut<nvf_play::sim::SimState>>,
+    mut activated: MessageReader<nvf_play::world_sounds::Activated>,
+) {
     let coop = &mut *coop;
+    let now = clock();
+    coop.characters.activated.extend(activated.read().map(|a| (a.reference, now)));
+    coop.characters.activated.retain(|(_, t)| now - t <= GAIN_WINDOW);
     let Some(link) = coop.link.as_ref() else {
         coop.characters = Kept::default();
         return;
@@ -744,7 +821,7 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         let k = &mut coop.characters;
         let (heard, syncs): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         if let (true, Some(sim)) = (k.ready.is_some(), sim.as_deref_mut()) {
-            client_holdings(k, me, sim, syncs, &mut out);
+            client_holdings(k, me, rt, sim, syncs, &mut out);
         }
         for (_, what) in heard {
             let net::Progress::CharacterPart { to, serial, index, total, bytes } = what else { continue };

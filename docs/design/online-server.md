@@ -1588,6 +1588,23 @@ stand-in's items, and the server's own saves write them [design].
 - **Test aid**: `NVF_COOP_TEST_FORGE=items:<hex form>:<count>` makes a client add the
   item to itself alone 10 s after its character is known; the server's checksums part
   twice and its sync takes it back (log `holdings: ...`).
+- **Harvests asked of the server** (2026-12-01, protocol 162): a plant in New Vegas is
+  an activator whose OnActivate script gives the ingredient (`player.AddItem`); a client's
+  game runs its own OnActivate blocks (`fnv_game::coop::host_runs_script_of` leaves them
+  to it), so the item was its game's alone and the next sync would take it back. Now a
+  rise in the client's items within 2 s of its player's activation of an activator (ACTI)
+  whose script can give that item (`fnv_game::coop::script_adds_item`: an AddItem names
+  it, or a leveled list) is asked of the server (`net::Progress::Gain`): the server gives
+  it on the stand-in when the reference is an activator whose script can give it, within
+  reach of the stand-in, at most 10 at once and not harvested by any player in the last
+  30 minutes [design: the plant's own regrowth is its script's, run only in the harvesting
+  player's game]; else it answers with its count (audited `gain` / `refused-gain`).
+  Still the client's game's alone, and so taken back by a sync [observed: code; to see in
+  the live check]: an item a consumed aid item's effect script gives (an empty bottle),
+  a pickpocketed NPC's item (the steal menu is left out of `coop::stash`), a table game's
+  winnings in chips, an item another kind of reference's OnActivate script gives (a
+  container's or a door's), and a weapon mod put on a weapon (the mod item's fall is
+  told; the weapon's mods are not in the server's counts).
 
 Not yet, and to watch [hypothesis until the live check]: a new character's first copy is
 its game's (its sheet was checked, `coop::creation`); a path that gives a client an item
