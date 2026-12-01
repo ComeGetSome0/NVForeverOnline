@@ -4,6 +4,16 @@
 
 use super::*;
 
+pub mod admin;
+pub(super) mod areas;
+pub(super) mod authority;
+pub(super) mod far_combat;
+pub(super) mod gate;
+pub(super) mod holdings;
+pub(super) mod ownership;
+pub mod snapshot;
+pub(super) mod world;
+
 /// The server's systems, in the frame's order ([`OnlineSet`]).
 pub(super) fn add(app: &mut App) {
     app
@@ -23,5 +33,20 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, admin::admin.before(snapshot::take_snapshots))
         .add_systems(Update, (replication::dismember_out, replication::grass_fire_out, replication::corpses_out).before(replication::replicate))
         .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
-        .add_systems(Last, leave::host_ends);
+        .add_systems(Last, leave::host_ends)
+        // The chat's lines passed on (`chat`).
+        .add_systems(Update, chat::chat_server.after(replication::replicate))
+        // Barter and crafting the server makes (`trade`, §18.3).
+        .add_systems(Update, trade::trades_server.after(replication::replicate))
+        // The safe zones (`zones`): who entered or left one.
+        .add_systems(Update, zones::safe_zones_server.after(replication::replicate))
+        // The accounts (`accounts`): a log-in before a character is kept.
+        .add_systems(Update, accounts::accounts_server.after(replication::replicate).before(characters::keep_characters))
+        // A new character made in the menus and checked by the server (`creation`).
+        .add_systems(Update, creation::make_characters_server.after(accounts::accounts_server).before(characters::keep_characters))
+        // The shared containers (`stash`), after the stream is read.
+        .add_systems(Update, stash::share_containers_server.after(replication::replicate))
+        // Deaths and respawns (`life`): a dead player's things go to its body before the
+        // stash's moves are read.
+        .add_systems(Update, life::lives_server.after(replication::replicate).before(stash::share_containers_server));
 }

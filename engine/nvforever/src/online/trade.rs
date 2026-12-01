@@ -52,17 +52,16 @@ fn worth(forms: &fnv_sim::forms::FormStore, items: &[(u32, i32)]) -> i64 {
     items.iter().map(|&(f, n)| i64::from(forms.item(FormId(f)).and_then(|i| i.worth()).unwrap_or(0)) * i64::from(n)).sum()
 }
 
-/// Each frame (module notes).
-pub fn trades(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, progress: Option<Res<nvf_play::coop_progress::CoopProgress>>, mut online: Option<ResMut<nvf_play::menu::OnlineTrade>>) {
+/// A player's game, each frame (module notes): its barter and crafting asked of the
+/// server, and the server's answers taken.
+pub fn trades_client(mut coop: ResMut<Coop>, mut online: Option<ResMut<nvf_play::menu::OnlineTrade>>) {
     let coop = &mut *coop;
     let heard = std::mem::take(&mut coop.repl.trade_in);
-    let client = coop.server_heard();
-    if let Some(ot) = online.as_deref_mut() {
-        ot.on = client && coop.link.as_ref().is_some_and(|l| !l.is_host());
-    }
-    let Some(link) = coop.link.as_ref() else { return };
-    if !link.is_host() {
-        let Some(ot) = online.as_deref_mut() else { return };
+    let on = coop.server_heard();
+    let Some(ot) = online.as_deref_mut() else { return };
+    ot.on = on;
+    let Some(link) = coop.link.as_ref().filter(|_| on) else { return };
+    {
         for (serial, ask) in std::mem::take(&mut ot.asks) {
             // What it takes from the player, its own game's moves once the server says
             // Done: no use of its own (`holdings`).
@@ -92,9 +91,17 @@ pub fn trades(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::sim::SimS
                 _ => {}
             }
         }
+    }
+}
+
+/// The server, each frame (module notes): the barter and crafting its players ask for.
+pub fn trades_server(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, progress: Option<Res<nvf_play::coop_progress::CoopProgress>>) {
+    let coop = &mut *coop;
+    let heard = std::mem::take(&mut coop.repl.trade_in);
+    if coop.link.is_none() {
         return;
     }
-    if !super::server() || heard.is_empty() {
+    if heard.is_empty() {
         return;
     }
     let Some(sim) = sim.as_deref_mut() else { return };

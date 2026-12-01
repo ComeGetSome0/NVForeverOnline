@@ -1857,6 +1857,23 @@ behind a build feature. Done in stages, each its own commit:
   one `Coop::server_heard` (a player's game that heard the server's first state);
   `save::KeepSolo`/`SoloBase` are named for what they now do, `JoinAsked`/`JoinedServer`.
   The module notes of `coop.rs` describe the server and its players.
+- **Stage 1, the roles** (no protocol change): nvforever's `coop` is `online`
+  (`online.rs`, `OnlinePlugin`). The run's role (`online::Role`, server or player) is
+  set once before the app is built, in place of the `SERVER` flag; the systems only the
+  server runs are added by `online::server::add`, those only a player's game runs by
+  `online::client::add`, in ordered sets (`OnlineSet`: inbound, the server's world,
+  replication, following the server's world, progress) that keep the frame's old order.
+  The server's modules are in `online/server/` (admin, snapshot, gate, areas, far combat,
+  authority, holdings, ownership, and `world.rs`: who hears whom, the NPCs sent, the
+  server's setup), the player's in `online/client/` (syncing, revive, and `world.rs`:
+  following the server's NPCs, the joining hold, the services offered, the NPCs' health
+  bars); the game's payloads (look, hit, hurt) in `online/wire.rs`. The chat, barter and
+  crafting, accounts, character creation, shared containers, deaths and safe zones are
+  each two systems, `*_server` and `*_client`, in place of one that asked which game it
+  ran in. `online::server()` stays for the code outside the systems (streaming,
+  residents, the window). `online.rs` went from 5146 lines to about 3900; still shared
+  and mixed: `take_events` (the link's events), `stand_ins` and `draw`, `progress` and
+  `characters::keep_characters`.
 
 ## 18. Containers and prediction
 

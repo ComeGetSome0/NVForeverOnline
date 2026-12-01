@@ -1,6 +1,6 @@
 //! Item 129, fights away from the host: the host's actors that it simulates around a
-//! guest away from it and does not draw (`super::areas`, `Residents::simulated_undrawn`)
-//! fight that guest's actor here (its stand-in, `super::stand_ins`), so a guest out in the
+//! guest away from it and does not draw (`crate::online::areas`, `Residents::simulated_undrawn`)
+//! fight that guest's actor here (its stand-in, `crate::online::stand_ins`), so a guest out in the
 //! Mojave is attacked as the host would be [owner, night of 2026-11-09: "fights should
 //! still happen"].
 //!
@@ -36,7 +36,7 @@
 //! Log: `co-op far fights: <actor> fights player <n> ...` once per fight, and a count every
 //! [`LOG_EVERY`] while any goes on.
 
-use super::*;
+use crate::online::*;
 use crate::npc_combat::{engage, gun_reach};
 use fnv_nav::Space;
 use nvf_play::combat::{Combat, CombatStats, RelayedHit};
@@ -69,7 +69,7 @@ const MISS_BY: f32 = 120.0;
 
 /// One far actor's fight.
 #[derive(Debug, Clone, Default)]
-pub(super) struct FarFighter {
+pub(in crate::online) struct FarFighter {
     /// The weapon it fights with (None: a creature's own attack, or fists).
     pub weapon: Option<FormId>,
     gun: bool,
@@ -84,7 +84,7 @@ pub(super) struct FarFighter {
 
 /// The host's far fights.
 #[derive(Default)]
-pub(super) struct FarFights {
+pub(in crate::online) struct FarFights {
     pub fighters: HashMap<u32, FarFighter>,
     last_step: f32,
     last_log: f32,
@@ -133,7 +133,7 @@ fn space_of(place: Place) -> Space {
 
 /// The host's side, each frame.
 #[allow(clippy::type_complexity)]
-pub(super) fn far_fights(
+pub(in crate::online) fn far_fights(
     time: Res<Time>,
     mut coop: ResMut<Coop>,
     streamer: Res<Streamer>,

@@ -14,7 +14,7 @@
 //! Not yet [design]: a snapshot at shutdown (the save is written by a thread a quitting
 //! game does not wait for), a body's time to go (it starts again after a restart).
 
-use super::Coop;
+use crate::online::Coop;
 use bevy::prelude::*;
 use std::sync::OnceLock;
 
@@ -78,7 +78,7 @@ pub struct Snapshots {
     last: Option<f32>,
     taken: u32,
     /// One is asked for now (the server's `save` command, `online::admin`).
-    pub(super) now: bool,
+    pub(in crate::online) now: bool,
 }
 
 /// Each frame on a server (module notes).

@@ -17,7 +17,7 @@
 //! A player in cells the server already runs adds nothing. Doors and fast travel move
 //! only the one who uses them.
 
-use super::*;
+use crate::online::*;
 use fnv_nav::Space;
 use std::collections::BTreeSet;
 
@@ -31,9 +31,9 @@ const LOG_EVERY: f32 = 10.0;
 
 /// The host's record of its guests' areas.
 #[derive(Default)]
-pub(super) struct Areas {
+pub(in crate::online) struct Areas {
     /// Each guest away from the host: its place and centre cell (exterior grid).
-    pub(super) last: Vec<(u8, Place, (i32, i32))>,
+    pub(in crate::online) last: Vec<(u8, Place, (i32, i32))>,
     last_log: f32,
     frames: u32,
     frame_secs: f32,
@@ -41,7 +41,7 @@ pub(super) struct Areas {
 
 /// The host's side, each frame: the guests' surroundings join what it simulates.
 #[allow(clippy::type_complexity)]
-pub(super) fn coop_areas(
+pub(in crate::online) fn coop_areas(
     time: Res<Time>,
     mut coop: ResMut<Coop>,
     mut streamer: ResMut<Streamer>,

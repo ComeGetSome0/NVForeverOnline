@@ -19,7 +19,7 @@
 //!   saying `flag::LYING`), so both screens see it get up together. Without a body, a ragdoll pose or a clip, the puppet is drawn anew
 //!   standing, as before. Log: `co-op: <name> gets up face up (<clip>, 2.3 s)`.
 
-use super::{label, Coop, Puppet};
+use crate::online::{label, Coop, Puppet};
 use crate::knockouts::{bone, face_up, pelvis_head};
 use crate::limbs::ActorRig;
 use crate::locomotion::{Dying, Locomotion};
@@ -28,9 +28,9 @@ use bevy::prelude::*;
 use nvf_play::RefVisual;
 use std::sync::Arc;
 
-/// A revived player's puppet getting up ([`super::Peer::rising`]).
+/// A revived player's puppet getting up ([`crate::online::Peer::rising`]).
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Rising {
+pub(in crate::online) enum Rising {
     /// Revived at `since` (seconds of `Time`): its body still lies.
     Start { since: f32 },
     /// Its get-up clip starts this frame: the ragdoll's pelvis and head (world space).
@@ -69,7 +69,7 @@ type Body = (Entity, &'static RefVisual, &'static ActorRig, Option<&'static Loco
 
 /// Where each downed puppet's body lies, and the revived ones' get-ups (module notes).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn bodies(
+pub(in crate::online) fn bodies(
     mut commands: Commands,
     time: Res<Time>,
     mut coop: ResMut<Coop>,
@@ -155,7 +155,7 @@ pub(super) fn bodies(
             Rising::Up { start, length, turn, shift } => {
                 // Toward where its player stands now (as the puppet will be drawn when
                 // the clip ends), the lay-over taken off as the body rises.
-                if let Some((_, feet, yaw, _)) = p.pose(now - super::DELAY) {
+                if let Some((_, feet, yaw, _)) = p.pose(now - crate::online::DELAY) {
                     let k = left(now - start, length);
                     t.rotation = (Quat::IDENTITY.slerp(turn, k) * Quat::from_rotation_z(-yaw)).normalize();
                     t.translation = Vec3::from_array(feet) + shift * k;

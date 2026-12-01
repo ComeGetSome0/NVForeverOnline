@@ -4,6 +4,10 @@
 
 use super::*;
 
+pub(super) mod revive;
+pub(super) mod syncing;
+pub(super) mod world;
+
 /// A player's game's systems, in the frame's order ([`OnlineSet`]).
 pub(super) fn add(app: &mut App) {
     app
@@ -23,5 +27,19 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
         .add_systems(Update, (replication::dismember_in, replication::grass_fire_in, replication::corpses_in).after(replication::replicate))
         // On the slide marker before the camera is placed, so the frame shows its view.
-        .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended));
+        .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
+        // The chat box's lines sent and shown (`chat`).
+        .add_systems(Update, chat::chat_client.after(replication::replicate))
+        .add_systems(Update, trade::trades_client.after(replication::replicate))
+        // The server's notices (`zones`).
+        .add_systems(Update, zones::safe_zones_client.after(replication::replicate))
+        // The accounts (`accounts`): a log-in before a character is kept.
+        .add_systems(Update, accounts::accounts_client.after(replication::replicate).before(characters::keep_characters))
+        // A new character made in the menus and checked by the server (`creation`).
+        .add_systems(Update, creation::make_characters_client.after(accounts::accounts_client).before(characters::keep_characters))
+        // The shared containers (`stash`), after the stream is read.
+        .add_systems(Update, stash::share_containers_client.after(replication::replicate))
+        // Deaths and respawns (`life`): a dead player's things go to its body before the
+        // stash's moves are read.
+        .add_systems(Update, life::lives_client.after(replication::replicate).before(stash::share_containers_client));
 }

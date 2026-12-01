@@ -107,27 +107,30 @@ impl Zones {
     }
 }
 
-/// Each frame (module notes).
-pub fn safe_zones(mut coop: ResMut<Coop>, script: Option<Res<nvf_play::script::ScriptState>>, sim: Option<Res<nvf_play::sim::SimState>>, mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>) {
+/// A player's game, each frame: the server's notices on this player's screen.
+pub fn safe_zones_client(mut coop: ResMut<Coop>, mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>) {
     let coop = &mut *coop;
     let heard = std::mem::take(&mut coop.repl.notice_in);
+    if coop.link.is_none() {
+        coop.zones = Zones::default();
+        return;
+    }
+    for n in heard.into_iter().chain(std::mem::take(&mut coop.zones.notices)) {
+        info!("zones: the server says: {n}");
+        if let Some(c) = corner.as_deref_mut() {
+            c.push(n.into());
+        }
+    }
+}
+
+/// The server, each frame (module notes).
+pub fn safe_zones_server(mut coop: ResMut<Coop>, script: Option<Res<nvf_play::script::ScriptState>>, sim: Option<Res<nvf_play::sim::SimState>>) {
+    let coop = &mut *coop;
+    coop.repl.notice_in.clear();
     let Some(link) = coop.link.as_ref() else {
         coop.zones = Zones::default();
         return;
     };
-    if !link.is_host() {
-        // A server's notices, on this player's screen.
-        for n in heard.into_iter().chain(std::mem::take(&mut coop.zones.notices)) {
-            info!("zones: the server says: {n}");
-            if let Some(c) = corner.as_deref_mut() {
-                c.push(n.into());
-            }
-        }
-        return;
-    }
-    if !super::server() {
-        return;
-    }
     let (Some(rt), Some(sim)) = (script.as_deref().and_then(|s| s.rt.as_ref()), sim.as_deref()) else { return };
     let st = &mut coop.zones;
     if st.zones.is_none() {

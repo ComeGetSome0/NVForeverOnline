@@ -1,16 +1,18 @@
 //! An online server's chat, its network side (the owner, 2026-12-01; the window is
 //! `nvf_play::chat`).
 //!
-//! - **A client** sends each line its player says (`repl::Chat::Say`, on the reliable
-//!   stream) and shows each line the server sends it.
-//! - **The server** takes a line from a player at most every [`EVERY`] (more are dropped,
-//!   logged), at most [`repl::CHAT_MAX`] bytes, and sends it with the player's name to
-//!   every player (Everyone), or to the players in the same place within [`NEAR`] of the
-//!   sayer (Nearby, the sayer too). Every line is in its log (`chat: ...`), so in the
-//!   server window too; `say` (`online::admin`) is the server's own words on the screen.
+//! - **A player's game** ([`chat_client`]) sends each line its player says
+//!   (`repl::Chat::Say`, on the reliable stream) and shows each line the server sends it.
+//! - **The server** ([`chat_server`]) takes a line from a player at most every [`EVERY`]
+//!   (more are dropped, logged), at most [`repl::CHAT_MAX`] bytes, and sends it with the
+//!   player's name to every player (Everyone), or to the players in the same place within
+//!   [`NEAR`] of the sayer (Nearby, the sayer too). Every line is in its log (`chat: ...`),
+//!   so in the server window too; `say` (`online::admin`) is the server's own words on the
+//!   screen.
 
 use super::Coop;
 use bevy::prelude::*;
+use nvf_coop::net::Place;
 use nvf_coop::repl::{self, chat_channel, Chat};
 
 /// The Nearby channel's reach, game units [design: about a shout's].
@@ -24,56 +26,104 @@ pub struct Chats {
     last: std::collections::BTreeMap<u8, f32>,
 }
 
-/// Each frame (module notes).
-pub fn chat(time: Res<Time<Real>>, mut coop: ResMut<Coop>, mut chat: Option<ResMut<nvf_play::chat::ChatBox>>) {
+/// A player's line as the server takes it: trimmed, and only when it says something and
+/// comes at least [`EVERY`] after the player's last (`last`). `Err` says why not.
+fn take_line(text: &str, last: Option<f32>, now: f32) -> Result<String, &'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("empty");
+    }
+    if last.is_some_and(|t| now - t < EVERY) {
+        return Err("too soon after the last");
+    }
+    Ok(text.to_string())
+}
+
+/// Who hears a line on `channel` from a sayer at `me`: everyone on Everyone, else the
+/// players (`players`: id, place, feet) in the same place within [`NEAR`] across.
+fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]) -> Vec<u8> {
+    players
+        .iter()
+        .filter(|(_, place, feet)| channel == chat_channel::GLOBAL || (*place == me.0 && (feet[0] - me.1[0]).hypot(feet[1] - me.1[1]) <= NEAR))
+        .map(|(id, ..)| *id)
+        .collect()
+}
+
+/// The server, each frame (module notes).
+pub fn chat_server(time: Res<Time<Real>>, mut coop: ResMut<Coop>) {
     let coop = &mut *coop;
     let heard = std::mem::take(&mut coop.repl.chat_in);
-    let now = time.elapsed_secs();
-    let client = coop.server_heard();
-    if let Some(c) = chat.as_deref_mut() {
-        c.on = client && coop.link.as_ref().is_some_and(|l| !l.is_host());
-    }
     let Some(link) = coop.link.as_ref() else { return };
-    if !link.is_host() {
-        let Some(c) = chat.as_deref_mut() else { return };
-        for (channel, text) in std::mem::take(&mut c.said) {
-            link.send_reliable(None, repl::pack_chat(&Chat::Say { channel, text }));
-        }
-        for (_, m) in heard {
-            if let Chat::Line { channel, from, text } = m {
-                c.hear(now, channel, from, text);
-            }
-        }
-        return;
-    }
-    if !super::server() {
-        return;
-    }
-    let ids: Vec<u8> = coop.peers.keys().copied().collect();
-    coop.chats.last.retain(|id, _| ids.contains(id));
+    let now = time.elapsed_secs();
+    let players: Vec<(u8, Place, [f32; 3])> = coop.peers.iter().filter_map(|(&id, p)| p.samples.back().map(|&(_, s)| (id, s.place, s.feet))).collect();
+    coop.chats.last.retain(|id, _| coop.peers.contains_key(id));
     for (id, m) in heard {
         let Chat::Say { channel, text } = m else { continue };
         let Some(p) = coop.peers.get(&id) else { continue };
-        let text = text.trim().to_string();
-        if text.is_empty() {
-            continue;
-        }
-        if coop.chats.last.get(&id).is_some_and(|t| now - t < EVERY) {
-            info!("chat: {}'s line dropped: too soon after the last", p.name);
-            continue;
-        }
+        let text = match take_line(&text, coop.chats.last.get(&id).copied(), now) {
+            Ok(t) => t,
+            Err(why) => {
+                info!("chat: {}'s line dropped: {why}", p.name);
+                continue;
+            }
+        };
         coop.chats.last.insert(id, now);
         let from = p.name.clone();
         let line = repl::pack_chat(&Chat::Line { channel, from: from.clone(), text: text.clone() });
-        let to: Vec<u8> = if channel == chat_channel::GLOBAL {
-            ids.clone()
+        let to = if channel == chat_channel::GLOBAL {
+            coop.peers.keys().copied().collect()
         } else {
             let Some(&(_, me)) = p.samples.back() else { continue };
-            coop.peers.iter().filter(|(_, q)| q.samples.back().is_some_and(|&(_, s)| s.place == me.place && (s.feet[0] - me.feet[0]).hypot(s.feet[1] - me.feet[1]) <= NEAR)).map(|(id, _)| *id).collect()
+            hearers(channel, (me.place, me.feet), &players)
         };
         for id in &to {
             link.send_reliable(Some(*id), line.clone());
         }
         info!("chat: [{}] {from}: {text} ({} heard it)", if channel == chat_channel::GLOBAL { "Everyone" } else { "Nearby" }, to.len());
+    }
+}
+
+/// A player's game, each frame (module notes): the chat box is on while it plays on a
+/// server.
+pub fn chat_client(time: Res<Time<Real>>, mut coop: ResMut<Coop>, mut chat: Option<ResMut<nvf_play::chat::ChatBox>>) {
+    let coop = &mut *coop;
+    let heard = std::mem::take(&mut coop.repl.chat_in);
+    let on = coop.server_heard();
+    let Some(c) = chat.as_deref_mut() else { return };
+    c.on = on;
+    let Some(link) = coop.link.as_ref().filter(|_| on) else { return };
+    for (channel, text) in std::mem::take(&mut c.said) {
+        link.send_reliable(None, repl::pack_chat(&Chat::Say { channel, text }));
+    }
+    let now = time.elapsed_secs();
+    for (_, m) in heard {
+        if let Chat::Line { channel, from, text } = m {
+            c.hear(now, channel, from, text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line is trimmed; an empty one, or one sooner than [`EVERY`] after the last, is not
+    /// taken.
+    #[test]
+    fn a_line_is_taken_trimmed_and_not_too_often() {
+        assert_eq!(take_line("  hi  ", None, 10.0), Ok("hi".to_string()));
+        assert_eq!(take_line("   ", None, 10.0), Err("empty"));
+        assert_eq!(take_line("again", Some(9.8), 10.0), Err("too soon after the last"));
+        assert_eq!(take_line("again", Some(9.5), 10.0), Ok("again".to_string()));
+    }
+
+    /// Everyone hears Everyone; Nearby is heard in the same place within [`NEAR`] (the
+    /// sayer too), not across a wall of places or farther.
+    #[test]
+    fn nearby_reaches_the_same_place_within_reach() {
+        let here = Place::Interior(0x1234);
+        let players = [(0, here, [0.0; 3]), (1, here, [NEAR - 1.0, 0.0, 0.0]), (2, here, [NEAR + 1.0, 0.0, 0.0]), (3, Place::Exterior(0xDA726), [0.0; 3])];
+        assert_eq!(hearers(chat_channel::GLOBAL, (here, [0.0; 3]), &players), vec![0, 1, 2, 3]);
+        assert_eq!(hearers(chat_channel::NEAR, (here, [0.0; 3]), &players), vec![0, 1]);
     }
 }

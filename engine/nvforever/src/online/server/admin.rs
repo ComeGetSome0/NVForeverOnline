@@ -17,7 +17,7 @@
 //!
 //! Log: `admin: ...`.
 
-use super::Coop;
+use crate::online::Coop;
 use bevy::prelude::*;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
@@ -211,7 +211,7 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
         "help" | "?" => reply(HELP),
         "status" => {
             reply(format!("{} of {} players, {} bots started", coop.peers.len(), PORT.get().map_or(0, |p| p.1), admin.bots.len()));
-            reply(format!("script cells loaded {}; memory {} MB", script.as_ref().and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.loaded_cells.len()), super::areas::private_mb().unwrap_or(0)));
+            reply(format!("script cells loaded {}; memory {} MB", script.as_ref().and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.loaded_cells.len()), crate::online::areas::private_mb().unwrap_or(0)));
         }
         "players" => {
             if coop.peers.is_empty() {
@@ -550,11 +550,11 @@ fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>,
         "script_cells": rt.map_or(0, |rt| rt.game.loaded_cells.len()),
         "hour": global(fnv_sim::clock::GAME_HOUR).map(|h| (f64::from(h) * 100.0).round() / 100.0),
         "days": global(fnv_sim::clock::GAME_DAYS_PASSED).map(|d| f64::from(d).floor()),
-        "memory_mb": super::areas::private_mb(),
+        "memory_mb": crate::online::areas::private_mb(),
         "kbs_out": tenth(up as f64 / 1024.0 / f64::from(secs)),
         "kbs_in": tenth(down as f64 / 1024.0 / f64::from(secs)),
         "bots": admin.bots.len(),
-        "predict": super::predict::predicting(),
+        "predict": crate::online::predict::predicting(),
         "drawn_squares": active.streamer.map_or(0, |s| s.loaded.len()),
         "physics_cells": active.phys.map_or(0, |p| p.cells.len()),
         "start_place_active": active.start.is_some_and(|sp| active.of(sp, script.and_then(|s| s.rt.as_ref())).any()),

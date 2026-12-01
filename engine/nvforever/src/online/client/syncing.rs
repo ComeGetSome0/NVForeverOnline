@@ -23,7 +23,7 @@
 //!
 //! Log: `co-op: syncing: ...`.
 
-use super::{at_main_menu, place_of, Coop, HIDE_AFTER, HOST_SETTLE};
+use crate::online::{at_main_menu, place_of, Coop, HIDE_AFTER, HOST_SETTLE};
 use bevy::prelude::*;
 use nvf_coop::net::Place;
 use nvf_coop::repl::{self, Effect};
@@ -46,7 +46,7 @@ const GIVE_UP: f32 = 30.0;
 
 /// Where the syncing screen is.
 #[derive(Default)]
-pub(super) struct Sync {
+pub(in crate::online) struct Sync {
     /// Decided when this run is first welcomed: whether it syncs.
     decided: bool,
     up: bool,
@@ -73,7 +73,7 @@ fn ready(now: f32, answered: Option<f32>, presence: bool, host_here_since: Optio
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn syncing(
+pub(in crate::online) fn syncing(
     time: Res<Time>,
     mut coop: ResMut<Coop>,
     loading: Option<Res<Loading>>,
@@ -164,7 +164,7 @@ pub(super) fn syncing(
 /// syncing screen over everything, the trip to its place behind it, until it has arrived
 /// and the server's state of that place has come (or [`JOIN_PLACE_WAIT`] passed with no
 /// place from the server: it stays where its game started).
-pub(super) fn join_flow(
+pub(in crate::online) fn join_flow(
     time: Res<Time<Real>>,
     coop: Res<Coop>,
     loading: Option<Res<Loading>>,
@@ -203,7 +203,7 @@ pub(super) fn join_flow(
 
 /// [`join_flow`]'s state.
 #[derive(Default)]
-pub(super) struct JoinFlow {
+pub(in crate::online) struct JoinFlow {
     ready_at: Option<f32>,
     finished: bool,
 }
@@ -219,7 +219,7 @@ const JOIN_PLACE_WAIT: f32 = 6.0;
 /// `Effect::Sync`), at most [`ARRIVE_GIVE_UP`] (real seconds: the game's clock stands
 /// still behind a loading screen).
 #[derive(Default)]
-pub(super) struct Arrive {
+pub(in crate::online) struct Arrive {
     /// The place last synced (or played in).
     place: Option<Place>,
     /// The place being arrived in, since when this game has been there, and the serial
@@ -240,7 +240,7 @@ const ARRIVE_GIVE_UP: f32 = 5.0;
 /// Serials of these asks start here, apart from the first join's.
 const ARRIVE_SERIALS: u32 = 1 << 20;
 
-pub(super) fn arrive(time: Res<Time<Real>>, coop: Res<Coop>, loading: Option<ResMut<Loading>>, loc: Option<Res<Location>>, mut st: Local<Arrive>) {
+pub(in crate::online) fn arrive(time: Res<Time<Real>>, coop: Res<Coop>, loading: Option<ResMut<Loading>>, loc: Option<Res<Location>>, mut st: Local<Arrive>) {
     let Some(mut loading) = loading else { return };
     let online = coop.server_heard() && coop.link.as_ref().and_then(|l| l.id()).is_some();
     let here = loc.as_deref().map(place_of);

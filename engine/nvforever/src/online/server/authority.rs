@@ -121,7 +121,7 @@ pub struct Authority {
 
 impl Authority {
     /// Forget players that left.
-    pub(super) fn keep(&mut self, here: impl Fn(u8) -> bool) {
+    pub(in crate::online) fn keep(&mut self, here: impl Fn(u8) -> bool) {
         self.hits.retain(|id, _| here(*id));
         self.moves.retain(|id, _| here(*id));
         self.held.retain(|id, _| here(*id));
@@ -140,7 +140,7 @@ impl Authority {
 
     /// The NPCs' places now (the server's NPC states), kept [`LAG_BACK`] for lag
     /// compensation (module notes).
-    pub(super) fn note_npcs(&mut self, npcs: &[nvf_coop::net::NpcState], now: f32) {
+    pub(in crate::online) fn note_npcs(&mut self, npcs: &[nvf_coop::net::NpcState], now: f32) {
         if now - self.trail_at < TRAIL_EVERY {
             return;
         }
@@ -156,7 +156,7 @@ impl Authority {
     }
 
     /// Where NPC `r` stood over the last [`LAG_BACK`] seconds.
-    pub(super) fn past(&self, r: u32, now: f32) -> Vec<[f32; 3]> {
+    pub(in crate::online) fn past(&self, r: u32, now: f32) -> Vec<[f32; 3]> {
         self.trail.get(&r).map_or_else(Vec::new, |t| t.iter().filter(|(at, _)| now - at <= LAG_BACK).map(|(_, p)| *p).collect())
     }
 
@@ -164,7 +164,7 @@ impl Authority {
     /// weapon its state shows in hand, 0 for none; `past` where its target stood over the
     /// last [`LAG_BACK`]) may be taken (module notes).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_hit(&mut self, c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, id: u8, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, past: &[[f32; 3]], now: f32) -> bool {
+    pub(in crate::online) fn check_hit(&mut self, c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, id: u8, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, past: &[[f32; 3]], now: f32) -> bool {
         match judge_hit(c, world, by, shown, h, past, self.hits.entry(id).or_default(), now) {
             Ok(()) => true,
             Err(why) => {
@@ -178,7 +178,7 @@ impl Authority {
     /// notes); a refused one leaves its actor where it last was right.
     /// `walled`: whether the move goes through a wall from where the player last was
     /// right ([`through_wall`], [`Authority::last`]).
-    pub(super) fn check_move(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32, walled: bool) -> bool {
+    pub(in crate::online) fn check_move(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32, walled: bool) -> bool {
         let last = self.moves.get(&id).copied();
         // (taken, a jump, why not)
         let (ok, jump, why) = match last {
@@ -213,14 +213,14 @@ impl Authority {
 
 impl Authority {
     /// Where player `id` last was right (its place and feet), if anywhere yet.
-    pub(super) fn last(&self, id: u8) -> Option<(Place, [f32; 3])> {
+    pub(in crate::online) fn last(&self, id: u8) -> Option<(Place, [f32; 3])> {
         self.moves.get(&id).map(|m| (m.place, m.feet))
     }
 
     /// The players to pull back (module notes, P8): moves refused for [`PULL_AFTER`] seconds
     /// on end, at most once every [`PULL_EVERY`]: where each last was right (its place and
     /// feet), where the server holds its actor.
-    pub(super) fn pull_backs(&mut self, now: f32) -> Vec<(u8, Place, [f32; 3])> {
+    pub(in crate::online) fn pull_backs(&mut self, now: f32) -> Vec<(u8, Place, [f32; 3])> {
         let mut out = Vec::new();
         for (&id, h) in self.held.iter_mut() {
             if h.0 != f32::MAX && now - h.0 >= PULL_AFTER && now - h.1 >= PULL_EVERY {
@@ -238,7 +238,7 @@ impl Authority {
 /// physics space `space` (module notes): a ray at [`CHEST`] height between them, against
 /// [`WALL_LAYERS`] alone, meets one short of the end by more than [`WALL_SLACK`]. Where
 /// the server has no collision loaded, nothing is in the way.
-pub(super) fn through_wall(phys: &mut nvf_play::phys::PhysState, space: u8, from: [f32; 3], to: [f32; 3]) -> bool {
+pub(in crate::online) fn through_wall(phys: &mut nvf_play::phys::PhysState, space: u8, from: [f32; 3], to: [f32; 3]) -> bool {
     let a = [from[0], from[1], from[2] + CHEST];
     let b = [to[0], to[1], to[2] + CHEST];
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];

@@ -69,12 +69,68 @@ fn with_test_aid(mut sheet: Sheet) -> Sheet {
     sheet
 }
 
-/// Each frame (module notes).
-pub fn make_characters(
+/// The server, each frame (module notes).
+pub fn make_characters_server(
     mut coop: ResMut<Coop>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
+) {
+    let coop = &mut *coop;
+    let heard = coop.accounts.take_sheets();
+    let Some(link) = coop.link.as_ref() else {
+        coop.creation = Creation::default();
+        return;
+    };
+    let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) else { return };
+    let st = &mut coop.creation;
+    st.parts.retain(|id| coop.peers.contains_key(&id));
+    for (id, m) in heard {
+        let Account::SheetPart { serial, index, total, bytes } = m else { continue };
+        let Some(account) = coop.accounts.account_of(id).map(str::to_string) else { continue };
+        let Some(whole) = st.parts.take(id, serial, index, total, bytes) else { continue };
+        let answer = |why: String| link.send_reliable(Some(id), repl::pack_account(&Account::SheetAnswer { why }));
+        if !coop.characters.waits_for_sheet(id) {
+            warn!("creation: {account} sent a sheet, and has a character or is making none here: not taken");
+            continue;
+        }
+        let sheet = match serde_json::from_slice::<Sheet>(&whole) {
+            Ok(s) => s,
+            Err(e) => {
+                answer(format!("the sheet does not read ({e})"));
+                continue;
+            }
+        };
+        // The look's race: a playable adult race of the actor records (none chosen:
+        // the player's own).
+        let race_ok = sheet.look.as_ref().is_none_or(|l| actor_world.as_deref().is_some_and(|w| w.actors.races.get(&l.race).is_some_and(|r| r.playable && !r.child)));
+        let checked = nvf_play::script::with_world(rt, sim, |rt| sheet.check_in(&mut rt.game, race_ok));
+        let store = coop.characters.store();
+        match checked {
+            Ok(()) => {
+                info!("creation: {account}'s new character {:?} is taken (S.P.E.C.I.A.L. {:?}, tags {:?}, {} traits)", sheet.name, sheet.special, sheet.tags, sheet.traits.len());
+                if let Some(s) = store {
+                    s.audit("character made", &account, &format!("{:?}, S.P.E.C.I.A.L. {:?}", sheet.name, sheet.special));
+                }
+                coop.characters.made_here(id);
+                answer(String::new());
+            }
+            Err(why) => {
+                warn!("creation: {account}'s sheet is refused: {why}");
+                if let Some(s) = store {
+                    s.audit("character refused", &account, &why);
+                }
+                answer(why);
+            }
+        }
+    }
+}
+
+/// A player's game, each frame (module notes).
+pub fn make_characters_client(
+    mut coop: ResMut<Coop>,
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     mut special: Option<ResMut<nvf_play::special_window::SpecialWindow>>,
 ) {
@@ -84,126 +140,65 @@ pub fn make_characters(
         coop.creation = Creation::default();
         return;
     };
+    // Only once the server was heard (its rules and world on their way).
+    if !coop.server_heard() {
+        return;
+    }
     let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) else { return };
-    if super::server() && link.is_host() {
-        let st = &mut coop.creation;
-        st.parts.retain(|id| coop.peers.contains_key(&id));
-        for (id, m) in heard {
-            let Account::SheetPart { serial, index, total, bytes } = m else { continue };
-            let Some(account) = coop.accounts.account_of(id).map(str::to_string) else { continue };
-            let Some(whole) = st.parts.take(id, serial, index, total, bytes) else { continue };
-            let answer = |why: String| link.send_reliable(Some(id), repl::pack_account(&Account::SheetAnswer { why }));
-            if !coop.characters.waits_for_sheet(id) {
-                warn!("creation: {account} sent a sheet, and has a character or is making none here: not taken");
-                continue;
-            }
-            let sheet = match serde_json::from_slice::<Sheet>(&whole) {
-                Ok(s) => s,
-                Err(e) => {
-                    answer(format!("the sheet does not read ({e})"));
-                    continue;
-                }
-            };
-            // The look's race: a playable adult race of the actor records (none chosen:
-            // the player's own).
-            let race_ok = sheet.look.as_ref().is_none_or(|l| actor_world.as_deref().is_some_and(|w| w.actors.races.get(&l.race).is_some_and(|r| r.playable && !r.child)));
-            let checked = nvf_play::script::with_world(rt, sim, |rt| sheet.check_in(&mut rt.game, race_ok));
-            let store = coop.characters.store();
-            match checked {
-                Ok(()) => {
-                    info!("creation: {account}'s new character {:?} is taken (S.P.E.C.I.A.L. {:?}, tags {:?}, {} traits)", sheet.name, sheet.special, sheet.tags, sheet.traits.len());
-                    if let Some(s) = store {
-                        s.audit("character made", &account, &format!("{:?}, S.P.E.C.I.A.L. {:?}", sheet.name, sheet.special));
-                    }
-                    coop.characters.made_here(id);
-                    answer(String::new());
-                }
-                Err(why) => {
-                    warn!("creation: {account}'s sheet is refused: {why}");
-                    if let Some(s) = store {
-                        s.audit("character refused", &account, &why);
-                    }
-                    answer(why);
-                }
-            }
-        }
-    } else if coop.server_heard() {
-        if !coop.characters.to_make() {
-            coop.creation.step = 0;
-            coop.creation.opened = false;
-            coop.creation.sent = false;
-            return;
-        }
-        let st = &mut coop.creation;
-        for (_, m) in heard {
-            let Account::SheetAnswer { why } = m else { continue };
-            st.sent = false;
-            if why.is_empty() {
-                info!("creation: the server took this character: it is kept from now on");
-                if let Some(c) = corner.as_deref_mut() {
-                    c.push("Character made".into());
-                }
-                coop.characters.made();
-                st.step = 0;
-                return;
-            }
-            warn!("creation: the server refused this character: {why}");
+    if !coop.characters.to_make() {
+        coop.creation.step = 0;
+        coop.creation.opened = false;
+        coop.creation.sent = false;
+        return;
+    }
+    let st = &mut coop.creation;
+    for (_, m) in heard {
+        let Account::SheetAnswer { why } = m else { continue };
+        st.sent = false;
+        if why.is_empty() {
+            info!("creation: the server took this character: it is kept from now on");
             if let Some(c) = corner.as_deref_mut() {
-                c.push(format!("Character refused: {why}").into());
+                c.push("Character made".into());
             }
-            if std::env::var_os(SHEET_ENV).is_some() {
-                st.stopped = true;
-            } else {
-                st.step = 0;
-                st.opened = false;
-            }
-        }
-        if st.stopped || st.sent {
+            coop.characters.made();
+            st.step = 0;
             return;
         }
-        // The menus, one after another.
-        if st.step < STEPS.len() {
-            // The S.P.E.C.I.A.L.: the plain window in place of the Vigor Tester's menu (the
-            // test aid's sheet says it: none is shown).
-            if STEPS[st.step] == menus::LOVE_TESTER {
-                let Some(w) = special.as_deref_mut() else {
-                    st.step += 1;
-                    return;
-                };
-                match (w.is_open(), st.opened) {
-                    (false, false) if std::env::var_os(SHEET_ENV).is_some() => st.step += 1,
-                    (false, false) => {
-                        let sheet = nvf_play::script::with_world(rt, sim, |rt| fnv_game::chargen::SpecialSheet::for_menu(&mut rt.game));
-                        w.open(sheet);
-                        st.opened = true;
-                    }
-                    (false, true) => {
-                        if let Some(s) = w.take_done() {
-                            nvf_play::script::with_world(rt, sim, |rt| s.apply(&mut rt.game));
-                            info!("creation: S.P.E.C.I.A.L. {:?}", s.values);
-                        }
-                        st.step += 1;
-                        st.opened = false;
-                    }
-                    _ => {}
-                }
+        warn!("creation: the server refused this character: {why}");
+        if let Some(c) = corner.as_deref_mut() {
+            c.push(format!("Character refused: {why}").into());
+        }
+        if std::env::var_os(SHEET_ENV).is_some() {
+            st.stopped = true;
+        } else {
+            st.step = 0;
+            st.opened = false;
+        }
+    }
+    if st.stopped || st.sent {
+        return;
+    }
+    // The menus, one after another.
+    if st.step < STEPS.len() {
+        // The S.P.E.C.I.A.L.: the plain window in place of the Vigor Tester's menu (the
+        // test aid's sheet says it: none is shown).
+        if STEPS[st.step] == menus::LOVE_TESTER {
+            let Some(w) = special.as_deref_mut() else {
+                st.step += 1;
                 return;
-            }
-            match (rt.game.open_menu_code(), st.opened) {
-                (None, false) => {
-                    if st.step == 0 {
-                        info!("creation: the server keeps no character for this account: making one");
-                    }
-                    // The character creator in its studio, not in the world this player has
-                    // not joined yet (the owner, 2026-12-01: Goodsprings showed behind it).
-                    if STEPS[st.step] == menus::RACE {
-                        rt.game.race_menu = fnv_game::game::RaceMenu::Creator;
-                        rt.game.race_menu_studio = true;
-                    }
-                    rt.game.open_menu(STEPS[st.step]);
+            };
+            match (w.is_open(), st.opened) {
+                (false, false) if std::env::var_os(SHEET_ENV).is_some() => st.step += 1,
+                (false, false) => {
+                    let sheet = nvf_play::script::with_world(rt, sim, |rt| fnv_game::chargen::SpecialSheet::for_menu(&mut rt.game));
+                    w.open(sheet);
                     st.opened = true;
                 }
-                (None, true) => {
+                (false, true) => {
+                    if let Some(s) = w.take_done() {
+                        nvf_play::script::with_world(rt, sim, |rt| s.apply(&mut rt.game));
+                        info!("creation: S.P.E.C.I.A.L. {:?}", s.values);
+                    }
                     st.step += 1;
                     st.opened = false;
                 }
@@ -211,20 +206,41 @@ pub fn make_characters(
             }
             return;
         }
-        // The sheet, in parts.
-        let sheet = nvf_play::script::with_world(rt, sim, |rt| {
-            let sheet = with_test_aid(Sheet::of_player(&mut rt.game));
-            sheet.apply(&mut rt.game);
-            sheet
-        });
-        let bytes = serde_json::to_vec(&sheet).unwrap_or_default();
-        st.serial = st.serial.wrapping_add(1);
-        let chunks = nvf_coop::parts::pack(&bytes);
-        let total = chunks.len() as u16;
-        for (i, c) in chunks.into_iter().enumerate() {
-            link.send_reliable(None, repl::pack_account(&Account::SheetPart { serial: st.serial, index: i as u16, total, bytes: c }));
+        match (rt.game.open_menu_code(), st.opened) {
+            (None, false) => {
+                if st.step == 0 {
+                    info!("creation: the server keeps no character for this account: making one");
+                }
+                // The character creator in its studio, not in the world this player has
+                // not joined yet (the owner, 2026-12-01: Goodsprings showed behind it).
+                if STEPS[st.step] == menus::RACE {
+                    rt.game.race_menu = fnv_game::game::RaceMenu::Creator;
+                    rt.game.race_menu_studio = true;
+                }
+                rt.game.open_menu(STEPS[st.step]);
+                st.opened = true;
+            }
+            (None, true) => {
+                st.step += 1;
+                st.opened = false;
+            }
+            _ => {}
         }
-        st.sent = true;
-        info!("creation: this character's sheet sent to the server ({:?}, S.P.E.C.I.A.L. {:?}, tags {:?}, {} traits)", sheet.name, sheet.special, sheet.tags, sheet.traits.len());
+        return;
     }
+    // The sheet, in parts.
+    let sheet = nvf_play::script::with_world(rt, sim, |rt| {
+        let sheet = with_test_aid(Sheet::of_player(&mut rt.game));
+        sheet.apply(&mut rt.game);
+        sheet
+    });
+    let bytes = serde_json::to_vec(&sheet).unwrap_or_default();
+    st.serial = st.serial.wrapping_add(1);
+    let chunks = nvf_coop::parts::pack(&bytes);
+    let total = chunks.len() as u16;
+    for (i, c) in chunks.into_iter().enumerate() {
+        link.send_reliable(None, repl::pack_account(&Account::SheetPart { serial: st.serial, index: i as u16, total, bytes: c }));
+    }
+    st.sent = true;
+    info!("creation: this character's sheet sent to the server ({:?}, S.P.E.C.I.A.L. {:?}, tags {:?}, {} traits)", sheet.name, sheet.special, sheet.tags, sheet.traits.len());
 }
