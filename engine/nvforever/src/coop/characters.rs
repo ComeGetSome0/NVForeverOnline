@@ -1054,6 +1054,15 @@ pub fn keep_characters(
                             player = super::ownership::compose(&server, &player);
                             // A progression that parts from the server's (stage 3): the
                             // client is sent the server's.
+                            // The server's parts are never taken from a client (stage 4): more of an
+                            // item than the server holds is logged as a try (an item on its way
+                            // between them can show here once).
+                            let (theirs, ours) = (super::holdings::counts(sent.actor.inventory.as_ref()), super::holdings::counts(player.actor.inventory.as_ref()));
+                            let more: Vec<String> = theirs.iter().filter(|(f, n)| **n > ours.get(f).copied().unwrap_or(0)).map(|(f, n)| format!("{f:#010X} {n} against {}", ours.get(f).copied().unwrap_or(0))).collect();
+                            if !more.is_empty() {
+                                info!("characters: {name}'s character sent says it holds more than the server: {} (not taken)", more.join(", "));
+                                store.audit("items-parted", &name, &more.join(", "));
+                            }
                             let (a, b) = (&sent.character, &player.character);
                             if a.level != b.level || a.perks != b.perks || a.skill_points != b.skill_points || sent.actor.actor_values != player.actor.actor_values {
                                 warn!("characters: {name}'s character parts from the server's (level {:?} against {:?}): the server's is sent", a.level, b.level);

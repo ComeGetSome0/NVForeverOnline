@@ -1730,6 +1730,42 @@ is to see in the live check); Almost Perfect and other perks whose stage scripts
 attributes; reputation (the shared game's, not a character's); a level-up refused while
 its menu's answer is on the way may make the menu open again.
 
+**Server authority, stage 4 built 2026-12-01: a client's character is a report, not a
+save.**
+
+- **What a client sends.** The client still sends its whole character
+  (`Progress::CharacterPart`, every minute and as it leaves), and the server takes from
+  it strictly the parts the client owns (`coop::ownership::compose`: name, look, notes,
+  statistics, Caravan, the needs); every other part comes from the server's copy. A
+  separate message with only the client's parts was weighed and not made [design]: it
+  would be a second path to the same table, while the whole character lets the server
+  see where the client parts from it. A difference in the server's parts is logged and
+  audited: progression `parted` (answered with the server's character, stage 3), items
+  `items-parted` (more of an item than the server holds; not taken, and the checksums
+  sync it, stage 1). Protocol unchanged (164).
+- **The client's own copy on disk** is its own game's save (`nvf_play::save::KeepSolo`,
+  the guest's own world): what it shows when it plays alone. The server never reads it;
+  joining, the character comes from the server's database, and nothing the client holds
+  becomes the server's but through the checks of stages 1-3.
+- **Smoke tests**: the smoke runner starts one game at a time (`tools/smoke`), and every
+  check here needs a server and at least one client (two processes on a link), so none
+  is a scenario [design: a two-process runner is its own work]. The manual check, with
+  the server window or `nvforever --server --server-config server.ini` and a client
+  (`--play --join 127.0.0.1 --account <name>`, password in `NVF_ACCOUNT_PASSWORD`), each
+  with `--data`:
+  1. Log in: the server log `accounts: player N logged in as <name>`; before it, `gate: player N is
+     logged in to no account: ... dropped`.
+  2. Pick up an item from the ground: `replication: player N took ...`, no `holdings:
+     ... part from the server's` after it.
+  3. Barter selling an item not held (with `NVF_COOP_TEST_FORGE=items:<form>:1` the client
+     holds one the server does not): `trade: ... the server holds 0: refused`.
+  4. Death to an NPC with `NVF_COOP_TEST_FORGE=god` on the client: `life: <name> died ...
+     (the server's word): its body is ..., N stacks in it`; on the client `life: the
+     server says this player died`.
+  5. `NVF_COOP_TEST_FORGE=items:<form>:<n>`: `holdings: <name>'s items part from the
+     server's twice in a row: the server's are sent`; `level:<n>`: `characters: <name>'s
+     character parts from the server's (level ...)`.
+
 ## 26. Server tools: settings file, commands, window
 
 The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,
