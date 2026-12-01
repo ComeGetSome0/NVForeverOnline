@@ -1882,6 +1882,19 @@ behind a build feature. Done in stages, each its own commit:
   thread) and `tests.rs`. `Session` holds a `Transport` in place of the socket, the
   traffic counters and the encrypted links among its own fields. Paths stay
   `nvf_coop::net::...`.
+- **Stage 3, one inbound table** (§21.5, FOnline's lesson): `online::server::gate` holds
+  every message a player sends to one row of a table (`gate::rule`): whether it needs a
+  log-in (stage 0's gate), a rate (a bucket per player and kind: a burst at once, then so
+  many a second) and the most bytes of its payload. The server's `take_events` passes
+  each event through `Gate::admit` before any system sees it; a dropped one is logged at
+  most once a second a player, with its kind and why (`gate: player 3: 40 message(s)
+  dropped (door: too often)`). The rates are several times what a game sends in play
+  [design]: a player's state 60 a second (20 sent), hits 30 (burst 60), doors 10, chat
+  4, account messages 4, progress 200 (burst 400: a character in parts); presence (joined,
+  lost, left) is not limited. Sizes are the protocol's own limits (`HIT_MAX`, `LOOK_MAX`,
+  the reliable stream's `ITEM_MAX`, `TABLE_MAX`; progress by `Progress::wire_len`, at most
+  4096). The systems' own checks stay (the chat's one line a half second, the accounts'
+  pause after five failed log-ins, `authority`'s checks of hits and moves).
 
 ## 18. Containers and prediction
 

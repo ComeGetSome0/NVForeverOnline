@@ -794,3 +794,13 @@ impl<'a> Reader<'a> {
         self.take(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()))
     }
 }
+
+impl Progress {
+    /// Its bytes on the wire after the kind (an online server's inbound gate weighs a
+    /// player's progress by it).
+    pub fn wire_len(&self) -> usize {
+        let mut b = Vec::new();
+        put_progress(&mut b, self);
+        b.len()
+    }
+}

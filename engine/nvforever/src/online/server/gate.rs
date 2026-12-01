@@ -1,26 +1,36 @@
-//! An online server's log-in gate (private fork, docs/design/online-server.md §25, server
-//! authority, stage 0): until a player is logged in to an account
-//! (`online::accounts`), the server takes from it only the link's own messages and its
-//! account's; every action (chat, a dropped or picked-up item, a shared container, a
-//! barter, a death, a shot or hit, an unlock, a door, a character's parts...) is dropped,
-//! logged at most once a second a player. One table ([`admitted`]) for every system, so
-//! no system has to check the account itself.
+//! An online server's inbound gate (private fork, docs/design/online-server.md §25 stage 0
+//! and §26.1 stage 3; §21.5's lesson from FOnline, every message a client sends checked):
+//! one table ([`rule`]) says, for every kind of message a player sends, whether it needs a
+//! log-in, how often it may come and how big it may be, and [`Gate::admit`] holds each
+//! message to it before any system sees it, so no system has to check the account, the
+//! rate or the size itself.
 //!
-//! Admitted before log-in [design]: the handshake and presence (joining, losing and
-//! regaining the link, leaving, its name), and its movement (its state, look and
-//! steps): the server places and checks a player's actor from its state
-//! (`online::authority`), and holding it back would only leave the actor out of the world
-//! while the log-in screen is up; nothing a player gains comes through them.
+//! - **Log-in.** Until a player is logged in to an account (`online::accounts`), the server
+//!   takes from it only the link's own messages and its account's; every action (chat, a
+//!   dropped or picked-up item, a shared container, a barter, a death, a shot or hit, an
+//!   unlock, a door, a character's parts...) is dropped. Admitted before log-in [design]:
+//!   the handshake and presence (joining, losing and regaining the link, leaving, its
+//!   name), and its movement (its state, look and steps): the server places and checks a
+//!   player's actor from its state (`online::authority`), and holding it back would only
+//!   leave the actor out of the world while the log-in screen is up; nothing a player
+//!   gains comes through them.
+//! - **Rate.** Each player has a bucket per kind: [`Rule::burst`] messages at once, then
+//!   [`Rule::rate`] a second; more are dropped [design: several times what a game sends in
+//!   play, so only a flood or a forged client meets them].
+//! - **Size.** A message whose payload is over [`Rule::max_bytes`] is dropped (the
+//!   decoders already refuse what they cannot read; this is the second line).
+//!
+//! Dropped messages are logged at most once a second a player, with why and which kinds.
 
-use nvf_coop::net::Event;
+use nvf_coop::net::{self, Event};
 use nvf_coop::repl;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 /// How often a player's dropped messages are logged.
 pub const LOG_EVERY: Duration = Duration::from_secs(1);
 
-/// What the gate makes of a message from a player.
+/// Whether a message needs its sender logged in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     /// The link's own, presence and movement: taken from anyone.
@@ -31,13 +41,87 @@ pub enum Class {
     Action,
 }
 
-/// The sender of `e` and its class; `None` for one no player sends (the host's own, on a
-/// client).
-pub fn class(e: &Event) -> Option<(u8, Class)> {
+/// The table's row for one kind of message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rule {
+    /// A short name, for the log.
+    pub kind: &'static str,
+    pub class: Class,
+    /// Messages a second, once the burst is spent (0: no limit).
+    pub rate: f32,
+    /// Messages at once.
+    pub burst: f32,
+    /// The payload's most bytes, or entries for a list of steps (0: no limit: a
+    /// fixed-size message).
+    pub max_bytes: usize,
+}
+
+const fn row(kind: &'static str, class: Class, rate: f32, burst: f32, max_bytes: usize) -> Rule {
+    Rule { kind, class, rate, burst, max_bytes }
+}
+
+/// What the link itself makes of a player's packets (joined, lost, back, left, a new
+/// stream): not limited.
+const PRESENCE: Rule = row("presence", Class::Link, 0.0, 0.0, 0);
+/// A player's state: 20 a second in play ([`net::SEND_HZ`]).
+const STATE: Rule = row("state", Class::Link, 60.0, 60.0, 0);
+const NAME: Rule = row("name", Class::Link, 2.0, 5.0, 0);
+const LOOK: Rule = row("look", Class::Link, 2.0, 5.0, net::LOOK_MAX);
+/// A predicting player's steps: a few a packet, at its physics rate.
+const INPUTS: Rule = row("movement steps", Class::Link, 120.0, 120.0, net::INPUTS_MAX);
+const ACCOUNT: Rule = row("account", Class::Account, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
+/// The chat takes one line each half second itself (`online::chat`).
+const CHAT: Rule = row("chat", Class::Action, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
+const ITEMS: Rule = row("item dropped or taken", Class::Action, 30.0, 60.0, nvf_coop::rel::ITEM_MAX);
+const STASH: Rule = row("container", Class::Action, 30.0, 60.0, nvf_coop::rel::ITEM_MAX);
+const TRADE: Rule = row("barter or crafting", Class::Action, 10.0, 20.0, nvf_coop::rel::ITEM_MAX);
+const LIFE: Rule = row("death or respawn", Class::Action, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
+const CARRY: Rule = row("object carried", Class::Action, 60.0, 60.0, nvf_coop::rel::ITEM_MAX);
+/// A digest goes every few seconds, in parts over a big area.
+const DIGEST: Rule = row("digest", Class::Action, 30.0, 120.0, nvf_coop::rel::ITEM_MAX);
+const EFFECTS: Rule = row("effects", Class::Action, 10.0, 20.0, nvf_coop::rel::ITEM_MAX);
+const RELIABLE: Rule = row("reliable item", Class::Action, 10.0, 20.0, nvf_coop::rel::ITEM_MAX);
+/// Hits: an automatic weapon's rate, each sent in copies the link counts once.
+const HIT: Rule = row("hit", Class::Action, 30.0, 60.0, net::HIT_MAX);
+const UNLOCK: Rule = row("unlock", Class::Action, 5.0, 10.0, 0);
+const DOOR: Rule = row("door", Class::Action, 10.0, 20.0, 0);
+const CAMPFIRE: Rule = row("campfire", Class::Action, 5.0, 10.0, 0);
+const TABLE: Rule = row("table game", Class::Action, 30.0, 60.0, net::TABLE_MAX);
+const ANIM: Rule = row("animation", Class::Action, 10.0, 20.0, net::ANIM_TEXT_MAX * 2 + 16);
+/// Progress: a character goes in many parts at once (its sheet, a sync).
+const PROGRESS: Rule = row("progress", Class::Action, 200.0, 400.0, 4096);
+
+/// The sender of `e`, its row of the table and its payload's bytes; `None` for one no
+/// player sends (the server's own, on a player's game).
+pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
     Some(match e {
-        Event::Joined { id, .. } | Event::State { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::Named { id, .. } | Event::Look { id, .. } | Event::Inputs { id, .. } | Event::RelReset { id } => (*id, Class::Link),
-        Event::Reliable { id, item } => (*id, if item.first() == Some(&repl::kind::ACCOUNT) { Class::Account } else { Class::Action }),
-        Event::Hit { id, .. } | Event::Unlocked { id, .. } | Event::Door { id, .. } | Event::Campfire { id, .. } | Event::Table { id, .. } | Event::Anim { id, .. } | Event::Progress { id, .. } => (*id, Class::Action),
+        Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } => (*id, PRESENCE, 0),
+        Event::State { id, .. } => (*id, STATE, 0),
+        Event::Named { id, name } => (*id, NAME, name.len()),
+        Event::Look { id, look } => (*id, LOOK, look.len()),
+        Event::Inputs { id, frames, .. } => (*id, INPUTS, frames.len()),
+        Event::Reliable { id, item } => {
+            let r = match item.first().copied() {
+                Some(repl::kind::ACCOUNT) => ACCOUNT,
+                Some(repl::kind::CHAT) => CHAT,
+                Some(repl::kind::LOOSE) => ITEMS,
+                Some(repl::kind::STASH) => STASH,
+                Some(repl::kind::TRADE) => TRADE,
+                Some(repl::kind::LIFE) => LIFE,
+                Some(repl::kind::CARRY) => CARRY,
+                Some(repl::kind::DIGEST) => DIGEST,
+                Some(repl::kind::EFFECTS) => EFFECTS,
+                _ => RELIABLE,
+            };
+            (*id, r, item.len())
+        }
+        Event::Hit { id, hit } => (*id, HIT, hit.len()),
+        Event::Unlocked { id, .. } => (*id, UNLOCK, 0),
+        Event::Door { id, .. } => (*id, DOOR, 0),
+        Event::Campfire { id, .. } => (*id, CAMPFIRE, 0),
+        Event::Table { id, blob, .. } => (*id, TABLE, blob.len()),
+        Event::Anim { id, cue } => (*id, ANIM, cue.edid.len() + cue.clip.len()),
+        Event::Progress { id, what } => (*id, PROGRESS, what.wire_len()),
         Event::Welcomed(_)
         | Event::Refused
         | Event::HostLost
@@ -56,7 +140,13 @@ pub fn class(e: &Event) -> Option<(u8, Class)> {
     })
 }
 
-/// Whether `e` is taken when its sender is `logged_in` (or is no player).
+/// The sender of `e` and its class (the log-in part of [`rule`]).
+pub fn class(e: &Event) -> Option<(u8, Class)> {
+    rule(e).map(|(id, r, _)| (id, r.class))
+}
+
+/// Whether `e` is taken when its sender is `logged_in` (or is no player): the log-in part
+/// of the gate alone.
 pub fn admitted(e: &Event, logged_in: impl Fn(u8) -> bool) -> bool {
     match class(e) {
         None | Some((_, Class::Link | Class::Account)) => true,
@@ -64,57 +154,66 @@ pub fn admitted(e: &Event, logged_in: impl Fn(u8) -> bool) -> bool {
     }
 }
 
-/// A short name of `e`'s kind, for the log.
-fn kind_name(e: &Event) -> &'static str {
-    match e {
-        Event::Reliable { item, .. } => match item.first().copied() {
-            Some(repl::kind::CHAT) => "chat",
-            Some(repl::kind::LOOSE) => "item dropped or taken",
-            Some(repl::kind::STASH) => "container",
-            Some(repl::kind::TRADE) => "barter or crafting",
-            Some(repl::kind::LIFE) => "death or respawn",
-            Some(repl::kind::CARRY) => "object carried",
-            Some(repl::kind::DIGEST) => "digest",
-            _ => "reliable item",
-        },
-        Event::Hit { .. } => "hit",
-        Event::Unlocked { .. } => "unlock",
-        Event::Door { .. } => "door",
-        Event::Campfire { .. } => "campfire",
-        Event::Table { .. } => "table game",
-        Event::Anim { .. } => "animation",
-        Event::Progress { .. } => "progress",
-        _ => "message",
+/// Why the gate dropped a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    NotLoggedIn,
+    TooBig,
+    TooOften,
+}
+
+impl Refused {
+    fn word(self) -> &'static str {
+        match self {
+            Refused::NotLoggedIn => "logged in to no account",
+            Refused::TooBig => "too big",
+            Refused::TooOften => "too often",
+        }
     }
 }
 
-/// The gate's log state: per player, what was dropped since its last line.
+/// One player's bucket for one kind: tokens left, and when last filled.
+struct Bucket {
+    tokens: f32,
+    at: Instant,
+}
+
+/// The gate's state: per player, each kind's bucket, and what was dropped since its last
+/// log line.
 #[derive(Default)]
 pub struct Gate {
+    buckets: HashMap<(u8, &'static str), Bucket>,
     dropped: BTreeMap<u8, Dropped>,
 }
 
 struct Dropped {
     logged: Option<Instant>,
     count: u32,
-    kinds: Vec<&'static str>,
+    kinds: Vec<(&'static str, Refused)>,
 }
 
 impl Gate {
     /// Whether the server takes `e` (module notes); a dropped one is counted for the log.
     pub fn admit(&mut self, e: &Event, logged_in: impl Fn(u8) -> bool, now: Instant) -> bool {
-        if admitted(e, logged_in) {
-            return true;
-        }
-        let Some((id, _)) = class(e) else { return true };
+        let Some((id, r, bytes)) = rule(e) else { return true };
+        let why = if !admitted(e, &logged_in) {
+            Some(Refused::NotLoggedIn)
+        } else if r.max_bytes > 0 && bytes > r.max_bytes {
+            Some(Refused::TooBig)
+        } else if !self.take(id, &r, now) {
+            Some(Refused::TooOften)
+        } else {
+            None
+        };
+        let Some(why) = why else { return true };
         let d = self.dropped.entry(id).or_insert(Dropped { logged: None, count: 0, kinds: Vec::new() });
         d.count += 1;
-        let k = kind_name(e);
-        if !d.kinds.contains(&k) {
-            d.kinds.push(k);
+        if !d.kinds.contains(&(r.kind, why)) {
+            d.kinds.push((r.kind, why));
         }
         if d.logged.is_none_or(|t| now.duration_since(t) >= LOG_EVERY) {
-            bevy::log::info!("gate: player {} is logged in to no account: {} message(s) dropped ({})", id + 1, d.count, d.kinds.join(", "));
+            let kinds: Vec<String> = d.kinds.iter().map(|(k, w)| format!("{k}: {}", w.word())).collect();
+            bevy::log::info!("gate: player {}: {} message(s) dropped ({})", id + 1, d.count, kinds.join(", "));
             d.logged = Some(now);
             d.count = 0;
             d.kinds.clear();
@@ -122,9 +221,25 @@ impl Gate {
         false
     }
 
+    /// A token from player `id`'s bucket for `r`'s kind, if one is left.
+    fn take(&mut self, id: u8, r: &Rule, now: Instant) -> bool {
+        if r.rate <= 0.0 {
+            return true;
+        }
+        let b = self.buckets.entry((id, r.kind)).or_insert(Bucket { tokens: r.burst, at: now });
+        b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f32() * r.rate).min(r.burst);
+        b.at = now;
+        if b.tokens < 1.0 {
+            return false;
+        }
+        b.tokens -= 1.0;
+        true
+    }
+
     /// Forget players no longer here.
     pub fn keep(&mut self, here: impl Fn(u8) -> bool) {
         self.dropped.retain(|id, _| here(*id));
+        self.buckets.retain(|(id, _), _| here(*id));
     }
 }
 
@@ -167,6 +282,43 @@ mod tests {
         assert_eq!(g.dropped[&2].count, 1, "the first was logged, the second waits");
         assert!(g.admit(&chat(), |_| true, t));
         g.keep(|_| false);
-        assert!(g.dropped.is_empty());
+        assert!(g.dropped.is_empty() && g.buckets.is_empty());
+    }
+
+    /// A kind's burst is taken at once, then its rate: a flood is cut, play is not; each
+    /// player and each kind has its own bucket.
+    #[test]
+    fn a_flood_is_cut_to_the_rate() {
+        let mut g = Gate::default();
+        let t = Instant::now();
+        let door = |id| Event::Door { id, reference: 0x1234, open: true };
+        let taken = (0..100).filter(|_| g.admit(&door(2), |_| true, t)).count();
+        assert_eq!(taken, DOOR.burst as usize, "the burst, then nothing at once");
+        assert!(g.admit(&door(3), |_| true, t), "another player's bucket is full");
+        assert!(g.admit(&chat(), |_| true, t), "another kind's bucket is full");
+        // A second on: the rate's worth again.
+        let later = t + Duration::from_secs(1);
+        let taken = (0..100).filter(|_| g.admit(&door(2), |_| true, later)).count();
+        assert_eq!(taken, DOOR.rate as usize);
+        // Presence is never limited.
+        assert!((0..1000).all(|_| g.admit(&Event::Lost(2), |_| true, later)));
+    }
+
+    /// A payload over its kind's size is dropped, whoever sends it.
+    #[test]
+    fn an_oversized_message_is_dropped() {
+        let mut g = Gate::default();
+        let t = Instant::now();
+        assert!(!g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX + 1] }, |_| true, t));
+        assert!(g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX] }, |_| true, t));
+        assert!(!g.admit(&Event::Look { id: 2, look: vec![0; net::LOOK_MAX + 1] }, |_| true, t));
+    }
+
+    /// Every kind a player may send has a row with a sane rate (the table is whole).
+    #[test]
+    fn every_row_is_sane() {
+        for r in [STATE, NAME, LOOK, INPUTS, ACCOUNT, CHAT, ITEMS, STASH, TRADE, LIFE, CARRY, DIGEST, EFFECTS, RELIABLE, HIT, UNLOCK, DOOR, CAMPFIRE, TABLE, ANIM, PROGRESS] {
+            assert!(r.rate > 0.0 && r.burst >= r.rate.min(r.burst) && r.burst >= 1.0, "{r:?}");
+        }
     }
 }
