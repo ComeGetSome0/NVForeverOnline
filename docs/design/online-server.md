@@ -1962,7 +1962,12 @@ games, progress). What it left open, and what was done (protocol 166):
   (`gate::rule`); only presence, the name, the look and the account's messages come
   first. A player's game holds every control and shows the log-in form over a black
   backdrop until it is logged in and its character is ready (`nvf_play::joining`, built
-  before), so an honest player loses nothing.
+  before), so an honest player loses nothing. The server's reliable stream to a player
+  started only once some player was placed (with a state), and a player's game sends its
+  log-in only once it has heard that stream: so a player whose stream starts anew is now
+  told the rules at once (`replication::tell_rules`), and the account's messages are
+  taken whether anyone is placed or not (found by the smoke runs: the bots' log-ins
+  waited for ever).
 - **The link lets a player in only after its log-in** (`nvf_coop::net::Session::
   set_log_in_gate`, `admit`). The link itself passed some messages from one player to
   the others before the game's gate saw them: its state, look and animations to those

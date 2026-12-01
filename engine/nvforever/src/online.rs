@@ -2070,6 +2070,10 @@ fn take_events(
             Event::MoveAck(ack) => coop.predict.acks.push(ack),
             // For `replication::replicate`.
             e @ (Event::Reliable { .. } | Event::RelReset { .. } | Event::Actors { .. }) => {
+                // A player's stream started anew is told the rules at once (§26.2).
+                if let (true, Event::RelReset { id }) = (is_host, &e) {
+                    replication::tell_rules(link, *id, coop.friendly_fire, coop.unlocked);
+                }
                 coop.repl.inbox.push(e)
             }
             Event::Hit { hit, .. } => match decode_hurt(&hit) {

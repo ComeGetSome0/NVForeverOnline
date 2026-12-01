@@ -505,12 +505,32 @@ fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: O
 }
 
 /// The host's side; the references a guest's carry moved (their collision follows).
+/// The server tells player `id`, whose stream started anew, the rules at once (online-server.md
+/// §26.2): a player's game sends its reliable items (its log-in) only once it has heard
+/// the server's stream, and the rest of the stream waits for a player placed in the world,
+/// which a player is only once logged in. The whole area follows later as before.
+pub(super) fn tell_rules(link: &Link, id: u8, friendly_fire: bool, unlocked: u8) {
+    for item in repl::pack_effects(&[Effect::Rules { friendly_fire, unlocked }], ITEM) {
+        link.send_reliable(Some(id), item);
+    }
+}
+
 fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
     sim.world.set_unlocked(coop.unlocked & repl::UNLOCK_DOORS != 0, coop.unlocked & repl::UNLOCK_CONTAINERS != 0);
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
+    // The account's messages go on at once, placed players or not: a player's state is
+    // taken only once it is logged in (online-server.md §26.2), so its log-in must not
+    // wait for one.
+    let (accounts, rest): (Vec<Event>, Vec<Event>) = std::mem::take(&mut r.inbox).into_iter().partition(|e| matches!(e, Event::Reliable { item, .. } if repl::unpack_account(item).is_some()));
+    r.inbox = rest;
+    for e in accounts {
+        if let Event::Reliable { id, item } = e {
+            r.account_in.extend(repl::unpack_account(&item).map(|m| (id, m)));
+        }
+    }
     let guests: Vec<(u8, Place, [f32; 3], f32)> = coop.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     if guests.is_empty() {
