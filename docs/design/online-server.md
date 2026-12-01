@@ -1545,6 +1545,14 @@ place of a console.
   what the command line gives itself wins. A file's path is relative to the settings
   file; a switch is on with `true`/`on`/`yes`/`1`. An unknown key is an error with its
   line number, so a typo is not silently ignored.
+- **Frames a second** (`tick-hz`, `--tick-hz`, 2026-12-01): the owner asked to try a
+  server at 30 frames a second rather than 60. An online server now runs at 30 by default
+  (1 to 240; `NVF_SERVER_HZ`, the load test's aid, wins over it and is said at start);
+  the world's simulation, scripts, AI and network rounds go with the frame, the physics
+  keeps its fixed steps (two a frame at 30, within its catch-up of a quarter second), so a
+  predicting server's run of a player's steps is unchanged. Players' games are not
+  touched. [design] Whether 30 holds up (the frame time in `NVF-STATUS` with netbots, 60
+  against 30) is measured in the live check at the end of the server-authority work.
 - **Commands** (`coop::admin`): one a line on the server's standard input, at its console
   or from the window. `help` lists them: `status`, `players`, `say`, `tell`, `kick`,
   `give <player> <item> [count]` (as the server's script would: `player.AddItem` with the

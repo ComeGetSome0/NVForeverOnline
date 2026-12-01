@@ -745,6 +745,11 @@ struct Args {
     /// its later steps again. Off: a player's state says where it is (checked).
     #[arg(long, requires = "server")]
     predict: bool,
+    /// Online server (online-server.md §26): its frames a second, the world's
+    /// simulation and the network's rounds, 1 to 240 (30 by default). The physics keeps
+    /// its own fixed steps (two a frame at 30). `NVF_SERVER_HZ`, a test aid, wins over it.
+    #[arg(long, requires = "server", default_value_t = DEFAULT_TICK_HZ, value_parser = clap::value_parser!(u32).range(1..=240))]
+    tick_hz: u32,
     /// Online server (online-server.md §9.5, D6): whether players can hurt each other
     /// (co-op's Friendly Fire, which is off by default there).
     #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
@@ -2211,9 +2216,14 @@ fn main() -> AppExit {
             .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
             .set(window_plugin);
     let plugins = if headless {
-        // `NVF_SERVER_HZ`: frames a second (60 by default; 0: as fast as it goes, for measuring
-        // what a frame costs, P8's load test).
-        let hz = std::env::var("NVF_SERVER_HZ").ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(60.0);
+        // Frames a second: an online server's `--tick-hz` (`tick-hz` in server.ini, 30 by
+        // default), 60 for another headless run; `NVF_SERVER_HZ` over either (0: as fast
+        // as it goes, for measuring what a frame costs, P8's load test).
+        let own = if args.server { f64::from(args.tick_hz) } else { 60.0 };
+        let hz = std::env::var("NVF_SERVER_HZ").ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(own);
+        if args.server {
+            eprintln!("server: {hz} frames a second{}", if std::env::var_os("NVF_SERVER_HZ").is_some() { " (NVF_SERVER_HZ)" } else { "" });
+        }
         let wait = if hz > 0.0 { std::time::Duration::from_secs_f64(1.0 / hz) } else { std::time::Duration::ZERO };
         plugins.disable::<bevy::winit::WinitPlugin>().add(bevy::app::ScheduleRunnerPlugin::run_loop(wait))
     } else {
@@ -3367,6 +3377,10 @@ fn screenshot_and_exit(
 }
 
 /// `--timescale`: a number above 0.
+/// An online server's frames a second when neither `--tick-hz` nor `NVF_SERVER_HZ` says
+/// (the owner, 2026-12-01: try 30 rather than 60).
+const DEFAULT_TICK_HZ: u32 = 30;
+
 fn positive_scale(s: &str) -> Result<f32, String> {
     match s.parse::<f32>() {
         Ok(v) if v > 0.0 && v.is_finite() => Ok(v),
