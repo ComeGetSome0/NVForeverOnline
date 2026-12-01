@@ -12,8 +12,14 @@
 //! 16384 by default: four cells) between the grid's spots. Prints when each bot is
 //! welcomed or refused, and at the end how many joined, the bytes each sent and heard on
 //! average, and the events each heard.
+//!
+//! Test aids, for the server's checks (docs/design/online-server.md §26.1, the smoke
+//! scenarios `online-*`): `NVF_NETBOT_CHAT=<seconds>` says a chat line that often (a bot
+//! logs in to no account, so the server's gate drops it); `NVF_NETBOT_FLOOD=<n>` sends
+//! `n` movement steps a round (20 rounds a second), past the gate's rate.
 
-use nvf_coop::net::{new_token, Event, Place, PlayerState, Session, DEFAULT_PORT};
+use nvf_coop::net::{new_token, Event, InputFrame, Place, PlayerState, Session, DEFAULT_PORT};
+use nvf_coop::repl::{self, chat_channel, Chat};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
@@ -55,6 +61,10 @@ fn main() {
             Err(e) => eprintln!("netbot {}: cannot open a socket: {e}", i + 1),
         }
     }
+    let aid = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0);
+    let (chat_every, flood) = (aid("NVF_NETBOT_CHAT"), aid("NVF_NETBOT_FLOOD").map_or(0, |n| n as u32));
+    let mut said = 0.0f32;
+    let mut first_step = 0u32;
     let start = Instant::now();
     let (mut joined, mut refused) = (0, 0);
     while start.elapsed().as_secs_f32() < secs {
@@ -64,6 +74,13 @@ fn main() {
             let a = std::f32::consts::TAU * (t / LAP_SECS + i as f32 / n.max(1) as f32);
             let feet = [home[0] + LAP_RADIUS * a.cos(), home[1] + LAP_RADIUS * a.sin(), home[2]];
             s.set_state(PlayerState::at(Place::Exterior(MOJAVE), feet, a + std::f32::consts::FRAC_PI_2));
+            if chat_every.is_some_and(|e| t - said >= e) && s.id().is_some() {
+                s.send_reliable(None, repl::pack_chat(&Chat::Say { channel: chat_channel::GLOBAL, text: format!("NetBot{} says hello", i + 1) }));
+            }
+            for _ in 0..flood {
+                first_step = first_step.wrapping_add(1);
+                s.send_inputs(first_step, &[InputFrame::default()]);
+            }
             s.tick(now);
             for e in s.take_events() {
                 *events += 1;
@@ -80,6 +97,9 @@ fn main() {
                     _ => {}
                 }
             }
+        }
+        if chat_every.is_some_and(|e| t - said >= e) {
+            said = t;
         }
         std::thread::sleep(Duration::from_millis(50));
     }

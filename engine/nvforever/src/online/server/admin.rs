@@ -14,6 +14,9 @@
 //! - **Bots** (`bots <n>`): light network bots (`netbot.exe` beside the server, nvf-coop's
 //!   load-test client) join this server, each its own process, stopped with `bots stop`
 //!   or when the server ends.
+//! - **Test aid** `NVF_SERVER_TEST_COMMANDS="<seconds>:<command>;..."`: commands run as if
+//!   typed, each that many seconds after the server started taking them (the smoke
+//!   scenarios with netbots, `tools/smoke/scenarios.toml` `online-*`).
 //!
 //! Log: `admin: ...`.
 
@@ -40,12 +43,33 @@ pub fn hosting(port: u16, max: usize) {
     let _ = PORT.set((port, max));
 }
 
+/// The test aid's variable (module notes).
+const COMMANDS_ENV: &str = "NVF_SERVER_TEST_COMMANDS";
+
+/// The test aid's commands, by the seconds after the start they run at (module notes);
+/// a part without `<seconds>:` is left out.
+fn scripted(text: &str) -> Vec<(f32, String)> {
+    let mut out: Vec<(f32, String)> = text
+        .split(';')
+        .filter_map(|p| {
+            let (at, line) = p.split_once(':')?;
+            Some((at.trim().parse().ok()?, line.trim().to_string()))
+        })
+        .filter(|(_, l): &(f32, String)| !l.is_empty())
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
 /// The commands' state (module notes).
 #[derive(Resource, Default)]
 pub struct Admin {
     /// The lines read from standard input (a thread reads them).
     lines: Option<Mutex<Receiver<String>>>,
     started: bool,
+    /// The test aid's commands still to run, and when the commands began (seconds).
+    script: Vec<(f32, String)>,
+    began: f32,
     /// The frames since the last status line, and their time.
     frames: u32,
     frame_secs: f32,
@@ -159,11 +183,18 @@ pub fn admin(
             })
             .ok();
         info!("admin: the server takes commands on its console (help lists them) and writes its status every {STATUS_EVERY} s");
+        admin.script = std::env::var(COMMANDS_ENV).map(|t| scripted(&t)).unwrap_or_default();
+        admin.began = time.elapsed_secs();
+        if !admin.script.is_empty() {
+            info!("admin: {} commands from {COMMANDS_ENV} (a test aid)", admin.script.len());
+        }
     }
     let now = time.elapsed_secs();
     admin.frames += 1;
     admin.frame_secs += time.delta_secs();
-    let lines: Vec<String> = admin.lines.as_ref().and_then(|l| l.lock().ok()).map(|l| l.try_iter().collect()).unwrap_or_default();
+    let mut lines: Vec<String> = admin.lines.as_ref().and_then(|l| l.lock().ok()).map(|l| l.try_iter().collect()).unwrap_or_default();
+    let due = admin.script.iter().take_while(|(at, _)| now - admin.began >= *at).count();
+    lines.extend(admin.script.drain(..due).map(|(_, l)| l));
     let coop = &mut *coop;
     for line in lines {
         let line = line.trim();
@@ -318,6 +349,7 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             if !exe.is_file() {
                 return Err(format!("{} is not there", exe.display()));
             }
+            // The bots' own test aids (`NVF_NETBOT_*`) are this server's environment's.
             let child = std::process::Command::new(&exe)
                 .args([format!("localhost:{port}"), count.to_string(), secs.to_string(), spacing.to_string()])
                 .stdin(std::process::Stdio::null())
@@ -565,6 +597,13 @@ fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The test aid's commands, in time order; a part with no time is left out.
+    #[test]
+    fn scripted_commands_run_in_time_order() {
+        let s = scripted("30:stop; 5:bots 3 20 ;oops;12: players ;7:");
+        assert_eq!(s, vec![(5.0, "bots 3 20".to_string()), (12.0, "players".to_string()), (30.0, "stop".to_string())]);
+    }
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {

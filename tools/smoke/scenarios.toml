@@ -39,6 +39,7 @@ masters = [
 
 # Test aids that hold no times (safe to keep as they are when a member is offset).
 untimed = [
+  "NVF_NETBOT_CHAT", "NVF_NETBOT_FLOOD", "NVFOREVER_HOME",
   "NVF_PLAY_TEST_MESH_BLEND", "NVF_PLAY_TEST_MESH_BLEND_DETAIL",
   "NVF_PLAY_TEST_SCRIPT_MENUS", "NVF_PLAY_TEST_GIVE", "NVF_PLAY_TEST_EQUIP", "NVF_PLAY_TEST_NEAR",
   "NVF_PLAY_TEST_MENU", "NVF_PLAY_TEST_BARTER", "NVF_PLAY_TEST_BARTER_DELAY", "NVF_PLAY_TEST_NO_SPREAD",
@@ -54,6 +55,8 @@ untimed = [
 # Test aids whose value is a list of timed items (`<seconds>:<what>`), joined with sep.
 [timed.NVF_PLAY_TEST_SCRIPT]
 sep = ","
+[timed.NVF_SERVER_TEST_COMMANDS]
+sep = ";"
 [timed.NVF_PLAY_TEST_CONTROL]
 sep = ","
 [timed.NVF_PLAY_TEST_WHEEL]
@@ -36940,20 +36943,63 @@ forbid = [
 note = "The same start, spot search and poses as terrain-parallax-ground-pack (round 2, 2026-11-22), not yet checked by a run. The shots are saved as terrain-parallax-ground-pack-off-shots/terrain_parallax_ab_<seconds>s_<a|b|c>.png."
 
 [[scenario]]
-name = "online-server-ghost"
-source = "online-server.md phase P1 (2026-11-25): `--server` hosts at once with nobody at the game; its window stays hidden and its own player is a ghost (undetected, unhurt, drawn by no one)"
-note = "one process: the server alone, no client. Joining is checked by hand with two clients (`--join 127.0.0.1:27997`), see online-server.md §12 P1"
-areas = ["coop"]
-paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/main.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-coop/src/net.rs", "crates/fnv-game/src/quest_gate.rs", "engine/nvf-play/src/script.rs"]
+name = "online-server-start"
+source = "online-server.md §20 (phase G, no player of its own) and §26 (commands, status line); was online-server-ghost before the ghost went"
+note = "the server alone: it hosts, has no player of its own, takes commands (the test aid NVF_SERVER_TEST_COMMANDS) and writes its status line"
+areas = ["online"]
+paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvforever/src/main.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-coop/src/**", "crates/fnv-game/src/quest_gate.rs"]
 args = ["--play", "--server", "--host", "27997", "--cell", "Goodsprings", "--hour", "12"]
+env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:cells;8:players" }
 run_seconds = 15
 expect = [
   { text = "server: an online server on port 27997 (--server)", label = "the run is a server" },
   { re = 'co-op: hosting on UDP port 27997', label = "it hosts at once" },
-  { text = "co-op: online server: its own player is a ghost (undetected, unhurt, drawn by no one)", label = "its player is a ghost" },
-  { re = 'quest gate: new game: 0 start-game-enabled quests start, [1-9][0-9]* of the official masters do not \(quests = own, 0 kept by the list\)', label = "P2: quests = own by default: no quest of the masters starts" },
+  { text = "online server: no player of its own", label = "phase G: no player of its own" },
+  { text = "admin: the server takes commands on its console", label = "the commands are read" },
+  { text = "admin: 2 commands from NVF_SERVER_TEST_COMMANDS (a test aid)", label = "the test aid's commands are taken" },
+  { text = "NVF-REPLY nobody is on the server", label = "players: nobody yet" },
+  { re = '^NVF-STATUS \{', label = "the status line" },
 ]
 forbid = [
   { text = "panicked", label = "no panic" },
-  { re = 'a script handed the player .* to the guests too', label = "P2: no master's script hands out items (the pre-order packs did before)" },
+  { re = 'a script handed the player .* to the guests too', label = "P2: no master's script hands out items" },
+]
+
+[[scenario]]
+name = "online-netbots-join"
+source = "online-server.md P4 (netbots) and §26.1 (the roles apart): light network bots join a server, each a stand-in in its world with its area simulated round it"
+note = "the server starts three netbots itself (`bots`, netbot.exe beside nvforever.exe: build the engine workspace, not nvforever alone)"
+areas = ["online"]
+paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-coop/src/**"]
+args = ["--play", "--server", "--host", "27996", "--cell", "Goodsprings", "--hour", "12"]
+env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 3 30 2048;22:players" }
+run_seconds = 30
+expect = [
+  { text = "NVF-REPLY 3 bots join for 30 s, 2048 units apart", label = "the bots start" },
+  { re = 'co-op: NetBot1 joined', label = "a bot joins" },
+  { re = 'co-op: NetBot3 joined', label = "every bot joins" },
+  { re = 'co-op areas: player \d+ is away from the host, in .*: its surroundings are simulated here', label = "a bot's area is simulated" },
+  { re = 'NVF-REPLY +\d+ +NetBot2 ', label = "players lists the bots" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
+]
+
+[[scenario]]
+name = "online-gate"
+source = "online-server.md §26.1 stage 3: the server's one inbound table: a player logged in to no account has its chat dropped, and a flood of movement steps is cut to the rate"
+note = "two netbots say a chat line every 2 s (NVF_NETBOT_CHAT) and send 20 movement steps a round (NVF_NETBOT_FLOOD, 400 a second against the gate's 120)"
+areas = ["online"]
+paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-coop/src/**"]
+args = ["--play", "--server", "--host", "27995", "--cell", "Goodsprings", "--hour", "12"]
+env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 20 2048", NVF_NETBOT_CHAT = "2", NVF_NETBOT_FLOOD = "20" }
+run_seconds = 25
+expect = [
+  { re = 'co-op: NetBot1 joined', label = "a bot joins" },
+  { re = 'gate: player \d+: \d+ message\(s\) dropped \(.*chat: logged in to no account', label = "chat without a log-in is dropped" },
+  { re = 'gate: player \d+: \d+ message\(s\) dropped \(.*movement steps: too often', label = "a flood of steps is cut to the rate" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { re = 'chat: \[Everyone\] NetBot', label = "no bot's line passed on" },
 ]

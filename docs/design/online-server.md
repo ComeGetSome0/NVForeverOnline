@@ -1909,6 +1909,19 @@ behind a build feature. Done in stages, each its own commit:
   tests: the chat's line and its hearers (`online::chat`), a player's area, the space
   tags and the other worldspaces (`online::server::areas`), the test sheet over the menus'
   (`online::creation`), and the inbound gate's rate and size (stage 3).
+- **Stage 5, smoke scenarios with a server and netbots** (`tools/smoke/scenarios.toml`,
+  area `online`): `online-server-start` (the server alone: it hosts, has no player of its
+  own, takes commands and writes its status line; it replaces `online-server-ghost`, whose
+  ghost went in phase G), `online-netbots-join` (the server starts three netbots: each
+  joins, its area is simulated, `players` lists it) and `online-gate` (two netbots say chat
+  lines logged in to no account and flood movement steps: the gate drops both, saying
+  why). Each run has a home of its own (`NVFOREVER_HOME=online-home` in its output folder),
+  so the server's database is not the shared smoke home's. Two test aids make it one
+  process: `NVF_SERVER_TEST_COMMANDS="<seconds>:<command>;..."` (`online::admin`:
+  commands as if typed) and the netbots' `NVF_NETBOT_CHAT=<seconds>` and
+  `NVF_NETBOT_FLOOD=<steps a round>`, passed on to the bots by the server's `bots`. Not yet:
+  scenarios for a logged-in player (picking up, barter, death), which need a netbot that
+  registers and makes a character.
 
 ## 18. Containers and prediction
 
