@@ -131,6 +131,13 @@ pub fn script_adds_item(data: &GameData, script: FormId, item: FormId) -> bool {
     found
 }
 
+/// Whether using `item` (an ingestible) can give `form` by one of its effects' scripts
+/// (an empty bottle, say) [design: an online server's check of a client's gain after a
+/// use, docs/design/online-server.md §25 stage 3].
+pub fn use_gives_item(data: &GameData, item: FormId, form: FormId) -> bool {
+    data.effect_items.get(&item).into_iter().flatten().filter_map(|e| data.magic_effects.get(&e.effect)?.script).any(|s| script_adds_item(data, s, form))
+}
+
 /// A line that does nothing but end the conversation: flagged Goodbye, offering no
 /// topics, and with no script that calls anything (a quest's farewell that sets a stage
 /// or gives an item stays the host's).

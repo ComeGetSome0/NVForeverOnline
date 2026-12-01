@@ -308,6 +308,9 @@ impl App {
             if ui.add_enabled(running, egui::Button::new("Save world")).on_hover_text("Keep the world in the database now").clicked() {
                 self.send("save");
             }
+            if ui.add_enabled(running, egui::Button::new("Suspects")).on_hover_text("Characters kept before whose progression the rules do not fit").clicked() {
+                self.send("suspects");
+            }
         });
         ui.add_space(6.0);
         if ui.button("Open server.ini").on_hover_text(self.config.display().to_string()).clicked() {

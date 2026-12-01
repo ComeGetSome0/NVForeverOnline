@@ -1667,6 +1667,69 @@ stage 3); hurts told apart by cause, and a bound in time rather than per message
 radiation and the other actor values; a god's test that also stops hits on the
 client's side (it only restores health there).
 
+**Server authority, stage 3 built 2026-12-01: the progression is the server's.** Owners
+(`coop::ownership::OWNERS`): the level and XP, S.P.E.C.I.A.L., skills, perks and traits,
+karma, every other actor value and every effect (the perks' abilities, worn items'
+enchantments) are the server's; the character (`fnv_game::coop::Character`) lives in the
+server's copy (`characters::Kept::last`), a stand-in having no `PlayerState`. Left the
+client's: the rest of the character (name, look, notes, statistics, Caravan) and the
+needs (radiation, dehydration, hunger, sleep: `ownership::NEEDS`), which the client's
+world runs [design: until the server runs a player's surroundings' radiation and the
+Hardcore needs]. Protocol 164.
+
+- **The game's own rules, on the server's `0x14`**: the rules are written for the game's
+  own player, so the server puts the character on its `0x14` for a call and puts its own
+  back after (`CoopPlayer::as_player`, `fnv_game::coop_rules`): the level-up menu's
+  sheets (`levelup::SkillSheet`, `PerkSheet`, `points_for`), the perks' requirements, the
+  experience perks (`experience::award`), karma (`Game::change_karma`). Nothing was
+  written anew.
+- **XP and karma**: the server's own events give them on its copy with the perks, as the
+  player's game does: kill credit (its XP and karma), an event's reward, a script's
+  change (`Kept::earned`, from the messages it sends the player). The player's game still
+  adds them itself; what is kept is the server's.
+- **Level-up**: the client's menu Done is asked of the server (`Progress::LevelUp`, the
+  level, each skill's gain and the perks taken, `coop_rules::LevelUpChoice`); the server
+  takes it only when it is the next level, earned by the XP it holds and under the cap,
+  with the skill points the menu gives (Intelligence, Educated...) all spent and no skill
+  past its most, and the perks due each one the menu offers (`take_level_up`). A perk
+  whose rank sets a quest stage (Intense Training) gives one attribute point, which the
+  client's raise of an attribute by one (`Progress::Special`) spends (`raise_special`);
+  the stage itself is the player's game's to run. One refused is audited
+  `refused-progress` and answered with the server's whole character
+  (`Progress::CharSync` now carries the character and its attributes with the items),
+  which the client takes as it is. A character a client sends whose level, perks, skill
+  points or attributes part from the server's is answered the same way (audited
+  `parted`).
+- **Books**: a skill book's use is taken on the stand-in and its skill raised there by
+  the game's rules (`Game::read_book`).
+- **A use's gain**: a rise that follows a use of an ingestible whose effects' scripts can
+  give that item (an empty bottle, `fnv_game::coop::use_gives_item`) is asked of the
+  server (`Progress::Gain` naming the item used); the server gives it when the player
+  used that item in the last 10 s. No engine rule of its own gives a bottle [observed:
+  no such code in `fnv_game::aid`].
+- **The stand-in is a player** in the armour step (the NPC tweaks
+  `npc_dt_ignores_condition` / `npc_dr_ignores_condition` no longer touch it); its DT and
+  DR values come from its abilities, which are now the server's.
+- **Characters kept before** (schema 5, `characters.rev`, `nvf_store::CHARACTER_REV`):
+  one of rev 0 is checked by the rules at its first load (`coop_rules::suspect`: the
+  level against the XP and the cap, the attributes against 1-10 and 40 plus Intense
+  Training's, the skill points spent against what the levels gave at today's
+  Intelligence, the perks against the level), never changed; what does not fit is
+  audited `suspect` and listed by the console's and the window's `suspects`. Saved
+  again, it is rev 1. Before a database of an older schema is opened, it is copied beside
+  itself as `server.sqlite3.bak-<YYYY-MM-DD>` (its write-ahead log too).
+- **Test aid**: `NVF_COOP_TEST_FORGE=level:<n>` makes a client take level `n` and every
+  attribute 10 by itself 10 s after its character is known; its next character sent
+  parts from the server's, which sends its own.
+
+Not yet [design]: perks that change the damage a player takes (the target's entry
+points need the character on `0x14`, which a hit's armour step does not swap in);
+implants (a doctor's dialogue runs on the server, `remote_talk`, so a purchase there would
+already be the server's; whether the implant's perk lands on the server's character there
+is to see in the live check); Almost Perfect and other perks whose stage scripts set
+attributes; reputation (the shared game's, not a character's); a level-up refused while
+its menu's answer is on the way may make the menu open again.
+
 ## 26. Server tools: settings file, commands, window
 
 The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,
@@ -1694,7 +1757,9 @@ place of a console.
   `spawn <form> [count] [at <player>]` (`player.PlaceAtMe` beside the player), `run [on
   <player>] <script line>`, `time <hour>`, `bots <count> [seconds] [spacing]` (light
   network bots, `netbot.exe` beside the server, each a process the server stops with
-  `bots stop` or when it ends), `save` (a snapshot now) and `stop`. A player is named by
+  `bots stop` or when it ends), `save` (a snapshot now), `suspects` (characters kept
+  before whose progression the rules do not fit, §25 stage 3; a button in the window too)
+  and `stop`. A player is named by
   its number or the start of its name; a form by its Editor ID or hex FormID. Answers are
   `NVF-REPLY` lines; `kick` sends the host's goodbye to that player alone
   (`net::Session::kick`).

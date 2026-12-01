@@ -42,6 +42,17 @@
 //!   beside it ([`Kept::last`]). The server saves each player itself from its stand-in
 //!   every [`SAVE_EVERY`], as it leaves (before its stand-in goes) and when the server
 //!   stops (audit "save-server").
+//! - **The progression is the server's** (stage 3): the character's level, XP, perks,
+//!   skills, S.P.E.C.I.A.L., karma and the other actor values are taken from its copy
+//!   ([`Kept::last`]), never from what a client sends. The XP and karma of the server's
+//!   own events (kill credit, an event's reward, a script's change) go on it by the game's
+//!   rules, the experience perks included (`fnv_game::coop_rules`, the character put on
+//!   the server's own `0x14` for the call); a level-up a client took is checked by the
+//!   level-up menu's rules and taken, or answered with the server's character
+//!   (`Progress::CharSync`, which carries the character with the items); a character sent
+//!   whose progression parts from the server's is answered the same way. A character kept
+//!   before (rev 0) is checked by the rules at its first load, never changed: what does
+//!   not fit is audited "suspect" and listed by the `suspects` command.
 
 use super::Coop;
 use bevy::prelude::*;
@@ -58,6 +69,8 @@ const HEALTH_SLACK: f64 = 5.0;
 /// How long after the player's activation of a reference a rise is put down to it
 /// (seconds) [design: a script's AddItem runs in the frame of the activation].
 const GAIN_WINDOW: f32 = 2.0;
+/// How long after a use the gain it gives is taken (seconds) [design].
+const USE_GAIN_WINDOW: Duration = Duration::from_secs(10);
 /// The most one harvest gives [design].
 const GAIN_MAX: i32 = 10;
 /// How long a reference that gave a harvest gives none again, to any player [design: a
@@ -140,6 +153,17 @@ pub struct Kept {
     harvested: std::collections::BTreeMap<u32, Instant>,
     /// The server: each player's health checks that parted from its stand-in's in a row.
     health_parted: std::collections::BTreeMap<u8, u8>,
+    /// The server: the XP and karma its events gave each player, not yet on its character
+    /// (stage 3); the attribute points perks gave, not yet given; the ingestibles each
+    /// used lately (for a use's gain, an empty bottle); the characters to check at their
+    /// first load by this build, and those found suspect (name, what).
+    progress_in: Vec<(u8, f64, f64)>,
+    special_points: std::collections::BTreeMap<u8, u8>,
+    used: std::collections::BTreeMap<(u8, u32), Instant>,
+    to_check: Vec<u8>,
+    pub(super) suspects: Vec<(String, Vec<String>)>,
+    /// The client: its attributes as last seen (stage 3).
+    special_seen: Option<[i32; 7]>,
     /// The server: each player's character as last kept (read back, or sent and composed
     /// with the server's parts), its account's name, and whether it is still to be put on
     /// the player's stand-in (module notes).
@@ -170,6 +194,14 @@ impl Kept {
     /// health is the server's, not a hurt of this player's own world (`coop::holdings`).
     pub(super) fn health_excuse(&mut self, n: f32) {
         self.tracker.health_excuse(n);
+    }
+
+    /// The server: one of its events gave player `to` `xp` experience (before its perks)
+    /// and `karma`: on its character by the game's rules (module notes).
+    pub(super) fn earned(&mut self, to: u8, xp: f64, karma: f64) {
+        if xp != 0.0 || karma != 0.0 {
+            self.progress_in.push((to, xp, karma));
+        }
     }
 
     /// The server: player `id`'s character is on its stand-in (its health and items there
@@ -275,10 +307,46 @@ fn parts(to: u8, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
     chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharacterPart { to, serial, index: i as u16, total, bytes: c }).collect()
 }
 
-/// A player's items as the server holds them (counts by form), as the parts of a
-/// `CharSync` (`coop::holdings`).
-fn sync_parts(to: u8, serial: u32, counts: &std::collections::BTreeMap<u32, i32>) -> Vec<net::Progress> {
-    let bytes = serde_json::to_vec(counts).unwrap_or_default();
+/// What a `CharSync` carries: the items as the server holds them (counts by form), and,
+/// for a progression the server answers (stage 3), the character and its attributes.
+#[derive(Debug, Default, PartialEq)]
+struct SyncBody {
+    items: std::collections::BTreeMap<u32, i32>,
+    character: Option<fnv_game::coop::Character>,
+    special: Option<std::collections::BTreeMap<String, f32>>,
+}
+
+impl SyncBody {
+    /// As JSON: `items`, and `character` and `special` when it has them.
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut v = serde_json::json!({ "items": self.items });
+        if let Some(c) = &self.character {
+            v["character"] = serde_json::to_value(c).unwrap_or_default();
+        }
+        if let Some(sp) = &self.special {
+            v["special"] = serde_json::to_value(sp).unwrap_or_default();
+        }
+        serde_json::to_vec(&v).unwrap_or_default()
+    }
+
+    /// [`SyncBody::to_bytes`] read back.
+    fn from_bytes(b: &[u8]) -> Result<SyncBody, String> {
+        let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| e.to_string())?;
+        let items = serde_json::from_value(v.get("items").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
+        let character = v.get("character").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
+        let special = v.get("special").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
+        Ok(SyncBody { items, character, special })
+    }
+
+    /// The whole of `p`: its items, character and attributes.
+    fn of(p: &fnv_game::coop::CoopPlayer) -> SyncBody {
+        SyncBody { items: super::holdings::counts(p.actor.inventory.as_ref()), character: Some(p.character.clone()), special: Some(p.actor.actor_values.clone()) }
+    }
+}
+
+/// A [`SyncBody`] as the parts of a `CharSync` (`coop::holdings`).
+fn sync_parts(to: u8, serial: u32, body: &SyncBody) -> Vec<net::Progress> {
+    let bytes = body.to_bytes();
     let chunks = nvf_coop::parts::pack(&bytes);
     let total = chunks.len() as u16;
     chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharSync { to, serial, index: i as u16, total, bytes: c }).collect()
@@ -308,6 +376,7 @@ pub fn split_items(mut player: fnv_game::coop::CoopPlayer) -> nvf_store::Charact
         state: serde_json::to_vec(&player).unwrap_or_default(),
         items,
         account: None,
+        rev: nvf_store::CHARACTER_REV,
     }
 }
 
@@ -387,7 +456,8 @@ pub(super) fn copy_of_stand_in(rt: &mut nvf_play::script::Runtime, sim: &mut nvf
 /// server's parts from `server` (its stand-in's copy; none: as last kept).
 fn save_by_server(store: &nvf_store::StoreThread, last: &mut Last, server: Option<&fnv_game::coop::CoopPlayer>, why: &str) {
     let player = match server {
-        Some(s) => super::ownership::compose(s, &last.player),
+        // The stand-in has no character (`CoopPlayer::copy_of_actor`): the server's own.
+        Some(s) => super::ownership::compose(&fnv_game::coop::CoopPlayer { character: last.player.character.clone(), ..s.clone() }, &last.player),
         None => last.player.clone(),
     };
     last.player = player.clone();
@@ -464,7 +534,18 @@ fn server_holdings(
                     let sig = sim.forms.sig(f);
                     // A use of an ingestible by the game's rules, on the stand-in (its
                     // effects there; the client's own are the player's, stage 2).
-                    let taken = if kind == intent::USE && sig == Some(*b"ALCH") && current {
+                    let taken = if kind == intent::USE && sig == Some(*b"BOOK") && current {
+                        // A skill book: taken off the stand-in, its skill raised by the
+                        // game's rules there (stage 3).
+                        let a = actor.expect("current");
+                        let r = truth(&mut k.last, &mut sim.world, id, actor).map_or(Err("no character known".to_string()), |inv| super::holdings::apply(inv, kind, form, value));
+                        if r.is_ok() {
+                            for _ in 0..value {
+                                nvf_play::script::with_world(rt, sim, |rt| rt.game.read_book(a, f));
+                            }
+                        }
+                        r
+                    } else if kind == intent::USE && sig == Some(*b"ALCH") && current {
                         let a = actor.expect("current");
                         let has = sim.world.item_count(a, f).unwrap_or(0);
                         if has < value || value <= 0 {
@@ -478,6 +559,9 @@ fn server_holdings(
                             None => Err("no character known".into()),
                         }
                     };
+                    if kind == intent::USE && sig == Some(*b"ALCH") && taken.is_ok() {
+                        k.used.insert((id, form), Instant::now());
+                    }
                     if kind == intent::SPENT && sig == Some(*b"AMMO") {
                         k.shots.entry(id).or_default().1 += i64::from(value);
                     }
@@ -512,6 +596,17 @@ fn server_holdings(
                         return Err(format!("{count} at once"));
                     }
                     let a = actor.ok_or("no stand-in")?;
+                    // A use's gain (an empty bottle): the ingestible used lately, whose
+                    // effects' scripts can give it (stage 3).
+                    if sim.forms.sig(r) == Some(*b"ALCH") {
+                        if !k.used.get(&(id, reference)).is_some_and(|t| t.elapsed() < USE_GAIN_WINDOW) {
+                            return Err("nothing of that used lately".into());
+                        }
+                        if !fnv_game::coop::use_gives_item(rt.game.data, r, FormId(form)) {
+                            return Err(format!("using it gives no {form:#010X}"));
+                        }
+                        return Ok(());
+                    }
                     if k.harvested.get(&reference).is_some_and(|t| t.elapsed() < REGROW) {
                         return Err("harvested already".into());
                     }
@@ -529,7 +624,9 @@ fn server_holdings(
                 match check.and_then(|()| truth(&mut k.last, &mut sim.world, id, actor).ok_or_else(|| "no character known".to_string())) {
                     Ok(inv) => {
                         inv.add(FormId(form), count);
-                        k.harvested.insert(reference, Instant::now());
+                        if sim.forms.sig(r) != Some(*b"ALCH") {
+                            k.harvested.insert(reference, Instant::now());
+                        }
                         info!("holdings: {who} gained {count} of {form:#010X} from {r}");
                         if let Some(store) = k.store.as_ref() {
                             store.audit("gain", &who, &format!("{count} of {form:#010X} from {reference:#010X}"));
@@ -604,23 +701,152 @@ fn server_holdings(
             store.audit("sync", &name(k, id), &format!("{} stacks", counts.len()));
         }
         k.serial = k.serial.wrapping_add(1);
-        out.extend(sync_parts(id, k.serial, &counts));
+        out.extend(sync_parts(id, k.serial, &SyncBody { items: counts, ..Default::default() }));
+    }
+    out
+}
+
+/// The server's copy of player `id`'s whole character: its stand-in's (when it is on it)
+/// with the character the server keeps, else its last kept.
+fn server_character(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) -> Option<fnv_game::coop::CoopPlayer> {
+    let last = k.last.get(&id)?;
+    match actor.filter(|_| !last.to_put).and_then(|a| copy_of_stand_in(rt, sim, a)) {
+        Some(c) => Some(fnv_game::coop::CoopPlayer { character: last.player.character.clone(), heading_deg: last.player.heading_deg, pitch_deg: last.player.pitch_deg, ..c }),
+        None => Some(last.player.clone()),
+    }
+}
+
+/// `f` on player `id`'s character by the game's rules (`CoopPlayer::as_player`): taken
+/// when it is `Ok` (put on the stand-in again), left as it was when not.
+fn on_character<R>(k: &mut Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> Result<R, String>) -> Result<R, String> {
+    let base = server_character(k, id, actor, rt, sim).ok_or("no character known")?;
+    let (r, after) = nvf_play::script::with_world(rt, sim, |rt| base.as_player(&mut rt.game, f))?;
+    let r = r?;
+    let last = k.last.get_mut(&id).ok_or("no character known")?;
+    last.player = after;
+    last.to_put = true;
+    Ok(r)
+}
+
+/// The server (module notes, stage 3): the characters kept before checked by the rules
+/// (audited "suspect", never changed); its events' XP and karma; the players' level-ups
+/// and attribute points, each taken by the game's rules or answered with the server's
+/// character. What to send.
+fn server_progress(
+    k: &mut Kept,
+    actors: &std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)>,
+    rt: &mut nvf_play::script::Runtime,
+    sim: &mut nvf_play::sim::SimState,
+    heard: Vec<(u8, net::Progress)>,
+) -> Vec<net::Progress> {
+    let mut out = Vec::new();
+    let name = |k: &Kept, id: u8| k.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone());
+    for id in std::mem::take(&mut k.to_check) {
+        let Some(last) = k.last.get(&id) else { continue };
+        let who = last.name.clone();
+        match nvf_play::script::with_world(rt, sim, |rt| last.player.as_player(&mut rt.game, fnv_game::coop_rules::suspect)) {
+            Ok((lines, _)) if !lines.is_empty() => {
+                warn!("characters: {who}'s character, kept before the server checked progressions, does not fit the rules: {}; left as it is", lines.join("; "));
+                if let Some(store) = k.store.as_ref() {
+                    for l in &lines {
+                        store.audit("suspect", &who, l);
+                    }
+                }
+                k.suspects.retain(|(n, _)| *n != who);
+                k.suspects.push((who, lines));
+            }
+            Ok(_) => info!("characters: {who}'s character, kept before, fits the rules"),
+            Err(e) => warn!("characters: {who}'s character could not be checked: {e}"),
+        }
+    }
+    for (id, xp, karma) in std::mem::take(&mut k.progress_in) {
+        let actor = actors.get(&id).and_then(|a| a.0);
+        let got = on_character(k, id, actor, rt, sim, |g| {
+            let gained = if xp != 0.0 { fnv_game::experience::award(g, fnv_game::experience::Source::Script, xp) } else { 0.0 };
+            if karma != 0.0 {
+                g.change_karma(karma, "the server's event");
+            }
+            Ok((gained, g.player.xp))
+        });
+        match got {
+            Ok((gained, total)) => debug!("characters: {} earned {gained} XP ({xp} before perks, {total} now) and {karma} karma", name(k, id)),
+            Err(e) => debug!("characters: {}'s XP and karma not kept: {e}", name(k, id)),
+        }
+    }
+    for (id, what) in heard {
+        let actor = actors.get(&id).and_then(|a| a.0);
+        let (serial, taken) = match what {
+            net::Progress::LevelUp { serial, bytes } => {
+                let choice = serde_json::from_slice::<fnv_game::coop_rules::LevelUpChoice>(&bytes).map_err(|e| e.to_string());
+                let taken = choice.and_then(|c| {
+                    let level = c.level;
+                    on_character(k, id, actor, rt, sim, |g| fnv_game::coop_rules::take_level_up(g, &c)).map(|points| (level, points))
+                });
+                match taken {
+                    Ok((level, points)) => {
+                        *k.special_points.entry(id).or_default() += points;
+                        info!("characters: {} reached level {level} (the server's rules){}", name(k, id), if points > 0 { format!(", {points} attribute point(s) to give") } else { String::new() });
+                        if let Some(store) = k.store.as_ref() {
+                            store.audit("level", &name(k, id), &format!("level {level}"));
+                        }
+                        (serial, Ok(()))
+                    }
+                    Err(e) => (serial, Err(format!("level-up: {e}"))),
+                }
+            }
+            net::Progress::Special { serial, code } => {
+                let points = k.special_points.get(&id).copied().unwrap_or(0);
+                let taken = if points == 0 {
+                    Err(format!("attribute {code} raised with no point to give"))
+                } else {
+                    on_character(k, id, actor, rt, sim, |g| fnv_game::coop_rules::raise_special(g, code)).map(|()| {
+                        k.special_points.insert(id, points - 1);
+                    })
+                };
+                (serial, taken)
+            }
+            _ => continue,
+        };
+        let seen = k.intents_seen.entry(id).or_default();
+        *seen = (*seen).max(serial);
+        if let Err(why) = taken {
+            warn!("characters: {}'s {why}: refused, the server's character is sent", name(k, id));
+            if let Some(store) = k.store.as_ref() {
+                store.audit("refused-progress", &name(k, id), &why);
+            }
+            if let Some(p) = server_character(k, id, actor, rt, sim) {
+                k.serial = k.serial.wrapping_add(1);
+                out.extend(sync_parts(id, k.serial, &SyncBody::of(&p)));
+            }
+        }
     }
     out
 }
 
 /// The client (module notes, `coop::holdings`): the server's counts taken as they are, its
 /// own uses told, its checksum sent, and a test's forged item added.
-fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(u8, net::Progress)>, out: &mut Vec<net::Progress>) {
+fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(u8, net::Progress)>, levelups: Vec<fnv_game::coop_rules::LevelUpChoice>, out: &mut Vec<net::Progress>) {
     let p = FormId::PLAYER_REF;
     for (_, what) in heard {
         let (items, whole) = match what {
             net::Progress::CharSync { to, serial, index, total, bytes } if Some(to) == me => {
                 let Some(whole) = k.parts.take(0, serial, index, total, bytes) else { continue };
-                match serde_json::from_slice::<std::collections::BTreeMap<u32, i32>>(&whole) {
-                    Ok(c) => (c, true),
+                match SyncBody::from_bytes(&whole) {
+                    Ok(body) => {
+                        // The server's progression is the player's (stage 3).
+                        if let Some(c) = &body.character {
+                            c.put_on(&mut rt.game.player);
+                            rt.game.sync_player_level();
+                            info!("holdings: the server's character taken (level {:?}, {} XP)", c.level, c.xp);
+                        }
+                        if let (Some(sp), Ok(s)) = (body.special, sim.world.get(p)) {
+                            s.actor_values = sp;
+                            k.special_seen = None;
+                        }
+                        (body.items, true)
+                    }
                     Err(e) => {
-                        warn!("holdings: the server's items do not read: {e}");
+                        warn!("holdings: the server's character does not read: {e}");
                         continue;
                     }
                 }
@@ -648,14 +874,42 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     // server's checksum finds it and takes it back.
     if !k.forged && k.ready.is_some_and(|t| t.elapsed() >= Duration::from_secs(10)) {
         k.forged = true;
-        if let Some((form, count)) = std::env::var("NVF_COOP_TEST_FORGE").ok().and_then(|v| forge_of(&v)) {
+        let forge = std::env::var("NVF_COOP_TEST_FORGE").ok();
+        if let Some((form, count)) = forge.as_deref().and_then(forge_of) {
             let n = sim.world.add_item(p, FormId(form), count).map(|_| count).unwrap_or(0);
             warn!("holdings: NVF_COOP_TEST_FORGE: {n} of {form:#010X} added here alone; the server should take them back");
         }
+        // A forged level and attributes (`level:<n>`), never told: the next character sent
+        // parts from the server's, which sends its own (stage 3).
+        if let Some(level) = forge.as_deref().and_then(|v| v.trim().strip_prefix("level:")).and_then(|n| n.parse::<i32>().ok()) {
+            rt.game.player.level = Some(level);
+            rt.game.sync_player_level();
+            nvf_play::script::with_world(rt, sim, |rt| fnv_game::chargen::SpecialSheet::new([10; 7]).apply(&mut rt.game));
+            warn!("holdings: NVF_COOP_TEST_FORGE: level {level} and every attribute 10 here alone; the server should take them back");
+        }
+    }
+    // The level-ups this player took, asked of the server (stage 3).
+    for c in levelups {
+        k.tracker.serial += 1;
+        info!("holdings: level {} taken here: asked of the server", c.level);
+        out.push(net::Progress::LevelUp { serial: k.tracker.serial, bytes: serde_json::to_vec(&c).unwrap_or_default() });
     }
     if !k.tracker.due(now) {
         return;
     }
+    // An attribute raised by one (a perk's point, Intense Training): asked of the server.
+    let special = nvf_play::script::with_world(rt, sim, |rt| fnv_game::chargen::SpecialSheet::of_player(&mut rt.game).values);
+    if let Some(seen) = k.special_seen {
+        for (i, (has, was)) in special.iter().zip(seen).enumerate() {
+            if *has == was + 1 {
+                k.tracker.serial += 1;
+                let code = fnv_game::chargen::special_code(i);
+                info!("holdings: attribute {code} raised here: asked of the server");
+                out.push(net::Progress::Special { serial: k.tracker.serial, code });
+            }
+        }
+    }
+    k.special_seen = Some(special);
     // The activators the player used lately, with their scripts: a rise one of them gives
     // is a harvest asked of the server (`coop::holdings`).
     let mut sources: Vec<(u32, FormId)> = Vec::new();
@@ -683,8 +937,13 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     }
     let data = rt.game.data;
     let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());
-    k.tracker.observe(inv, now, |f| sources.iter().find(|(_, s)| fnv_game::coop::script_adds_item(data, *s, FormId(f))).map(|(r, _)| *r));
     let forms = sim.forms;
+    k.tracker.observe(inv, now, |f, falls| {
+        sources.iter().find(|(_, s)| fnv_game::coop::script_adds_item(data, *s, FormId(f))).map(|(r, _)| *r).or_else(|| {
+            // A use's gain: an ingestible used lately whose effects give it (an empty bottle).
+            falls.iter().map(|(g, _)| *g).find(|&g| forms.sig(FormId(g)) == Some(*b"ALCH") && fnv_game::coop::use_gives_item(data, FormId(g), FormId(f)))
+        })
+    });
     out.extend(k.tracker.take(now, |f| matches!(forms.sig(FormId(f)).as_ref(), Some(b"ALCH" | b"BOOK" | b"INGR"))));
     out.extend(k.tracker.check(inv, now));
 }
@@ -719,7 +978,9 @@ pub fn keep_characters(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut activated: MessageReader<nvf_play::world_sounds::Activated>,
+    levelup_menu: Option<ResMut<nvf_play::levelup::LevelUpMenu>>,
 ) {
+    let mut levelups = levelup_menu.map(|mut m| std::mem::take(&mut m.taken)).unwrap_or_default();
     let coop = &mut *coop;
     let now = clock();
     coop.characters.activated.extend(activated.read().map(|a| (a.reference, now)));
@@ -782,13 +1043,25 @@ pub fn keep_characters(
                     let on_stand_in = k.last.get(&id).is_some_and(|l| !l.to_put);
                     let stand_in = coop.peers.get(&id).and_then(|p| p.actor).filter(|_| on_stand_in);
                     let server_copy = match (stand_in, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-                        (Some(a), Some(rt), Some(sim)) => copy_of_stand_in(rt, sim, a),
+                        (Some(a), Some(rt), Some(sim)) => copy_of_stand_in(rt, sim, a).map(|c| fnv_game::coop::CoopPlayer { character: k.last.get(&id).map(|l| l.player.character.clone()).unwrap_or_default(), ..c }),
                         _ => None,
                     };
+                    let sent = player.clone();
                     // The server's moves not yet on the stand-in go on after it is put on again.
                     let server_copy = server_copy.or_else(|| k.last.get(&id).map(|l| l.player.clone()));
                     match server_copy {
-                        Some(server) => player = super::ownership::compose(&server, &player),
+                        Some(server) => {
+                            player = super::ownership::compose(&server, &player);
+                            // A progression that parts from the server's (stage 3): the
+                            // client is sent the server's.
+                            let (a, b) = (&sent.character, &player.character);
+                            if a.level != b.level || a.perks != b.perks || a.skill_points != b.skill_points || sent.actor.actor_values != player.actor.actor_values {
+                                warn!("characters: {name}'s character parts from the server's (level {:?} against {:?}): the server's is sent", a.level, b.level);
+                                store.audit("parted", &name, &format!("level {:?} against {:?}", a.level, b.level));
+                                k.serial = k.serial.wrapping_add(1);
+                                out.extend(sync_parts(id, k.serial, &SyncBody::of(&player)));
+                            }
+                        }
                         // A new character's first copy is its game's (its sheet was checked,
                         // `coop::creation`) [design].
                         None => info!("characters: {name}'s first character here is as its game made it"),
@@ -829,9 +1102,13 @@ pub fn keep_characters(
                 Ok(Ok(row)) => row,
             };
             done.push(i);
-            match row.map(|r| join_items(&r).map(|p| (p, r.items.len()))) {
-                Some(Ok((player, rows))) => {
+            match row.map(|r| join_items(&r).map(|p| (p, r.items.len(), r.rev))) {
+                Some(Ok((player, rows, rev))) => {
                     k.keeps.insert(l.id);
+                    // Kept before the server checked progressions: checked now (stage 3).
+                    if rev < nvf_store::CHARACTER_REV && l.first {
+                        k.to_check.push(l.id);
+                    }
                     // On the player's stand-in, once it is there (module notes).
                     k.last.insert(l.id, Last { name: l.name.clone(), player: player.clone(), to_put: true });
                     // Back where it was when it was last kept (its first answer this visit).
@@ -873,6 +1150,9 @@ pub fn keep_characters(
         k.shots.retain(|id, _| coop.peers.contains_key(id));
         k.worn_told.retain(|(id, _)| coop.peers.contains_key(id));
         k.health_parted.retain(|id, _| coop.peers.contains_key(id));
+        k.special_points.retain(|id, _| coop.peers.contains_key(id));
+        k.used.retain(|(id, _), t| coop.peers.contains_key(id) && t.elapsed() < USE_GAIN_WINDOW);
+        k.progress_in.retain(|(id, _, _)| coop.peers.contains_key(id));
         // Characters to put on their players' stand-ins, once those exist.
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             for (id, last) in k.last.iter_mut().filter(|(_, l)| l.to_put) {
@@ -888,7 +1168,9 @@ pub fn keep_characters(
         // `coop::holdings`).
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             let actors: std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)> = coop.peers.iter().map(|(id, p)| (*id, (p.actor, p.samples.back().map(|s| s.1)))).collect();
+            let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
             out.extend(server_holdings(k, &actors, rt, sim, intents));
+            out.extend(server_progress(k, &actors, rt, sim, progress));
         }
         // The server's own save, every SAVE_EVERY.
         if k.saved_at.get_or_insert_with(Instant::now).elapsed() >= SAVE_EVERY {
@@ -904,7 +1186,7 @@ pub fn keep_characters(
         let k = &mut coop.characters;
         let (heard, syncs): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         if let (true, Some(sim)) = (k.ready.is_some(), sim.as_deref_mut()) {
-            client_holdings(k, me, rt, sim, syncs, &mut out);
+            client_holdings(k, me, rt, sim, syncs, std::mem::take(&mut levelups), &mut out);
         }
         for (_, what) in heard {
             let net::Progress::CharacterPart { to, serial, index, total, bytes } = what else { continue };
@@ -1036,12 +1318,16 @@ mod tests {
         let counts: std::collections::BTreeMap<u32, i32> = [(0xF, 250), (0x15169, 3)].into_iter().collect();
         let mut r = nvf_coop::parts::Reassembly::default();
         let mut whole = None;
-        for p in sync_parts(2, 5, &counts) {
+        let body = SyncBody { items: counts.clone(), ..Default::default() };
+        for p in sync_parts(2, 5, &body) {
             if let net::Progress::CharSync { serial, index, total, bytes, .. } = p {
                 whole = r.take(0, serial, index, total, bytes).or(whole);
             }
         }
-        assert_eq!(serde_json::from_slice::<std::collections::BTreeMap<u32, i32>>(&whole.unwrap()).unwrap(), counts);
+        assert_eq!(SyncBody::from_bytes(&whole.unwrap()).unwrap(), body);
+        // With the character and its attributes.
+        let whole = SyncBody { items: counts, character: Some(fnv_game::coop::Character { level: Some(7), xp: 2100.0, ..Default::default() }), special: Some([("Strength".to_string(), 6.0)].into_iter().collect()) };
+        assert_eq!(SyncBody::from_bytes(&whole.to_bytes()).unwrap(), whole);
     }
 
     /// A character's items go out as rows and come back as the same inventory groups,
@@ -1068,7 +1354,7 @@ mod tests {
         assert_eq!(back.actor.inventory.as_ref().map(|i| i.groups().collect::<Vec<_>>()), Some(inv.groups().collect()));
         assert_eq!(back, player);
         // Schema 1's row: its items in its state, no rows.
-        let old = nvf_store::CharacterRow { state: serde_json::to_vec(&player).unwrap(), level: 0, xp: 0.0, items: Vec::new(), account: None };
+        let old = nvf_store::CharacterRow { state: serde_json::to_vec(&player).unwrap(), level: 0, xp: 0.0, items: Vec::new(), account: None, rev: 0 };
         assert_eq!(join_items(&old).unwrap(), player);
     }
 }

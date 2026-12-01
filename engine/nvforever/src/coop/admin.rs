@@ -93,6 +93,7 @@ const HELP: &str = "commands:
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
   bots stop                         the bots leave
   save                              keep the world in the database now
+  suspects                          characters kept before whose progression the rules do not fit
   stop                              end the server";
 
 /// The player `who` names: its number, or the start of its name (one only).
@@ -221,6 +222,15 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             for (id, p) in &coop.peers {
                 let at = p.samples.back().map(|(_, s)| place_text(s, script.as_deref())).unwrap_or_else(|| "nowhere yet".into());
                 reply(format!("{id:>3}  {}  {at}{}", p.name, if p.lost { "  (lost)" } else { "" }));
+            }
+        }
+        "suspects" => {
+            let list = &coop.characters.suspects;
+            if list.is_empty() {
+                reply("no suspect characters found this run (each is checked at its first load)");
+            }
+            for (name, lines) in list {
+                reply(format!("{name}: {}", lines.join("; ")));
             }
         }
         "say" if !rest.is_empty() => {
@@ -560,7 +570,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "bots", "save", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "bots", "save", "suspects", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

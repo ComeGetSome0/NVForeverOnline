@@ -36,6 +36,8 @@ use std::collections::BTreeMap;
 pub const HOLD: f32 = 1.0;
 /// How long a move's explanation waits for the fall it explains (seconds).
 pub const EXCUSE_KEEP: f32 = 5.0;
+/// How long a fall stays one a rise may be put down to (seconds).
+pub const GAIN_FALLS: f32 = 3.0;
 /// How often a client looks at its items (seconds).
 pub const LOOK_EVERY: f32 = 0.25;
 /// How often a client sends its inventory's checksum (seconds).
@@ -89,7 +91,10 @@ pub struct Tracker {
     /// Intents found, not yet sent.
     out: Vec<(u8, u32, i32)>,
     /// Gains from an activation found, not yet sent: reference, form, count.
-    gains: Vec<(u32, u32, i32)>,
+    gains: Vec<(u32, u32, i32, f32)>,
+    /// Falls seen lately (form, when): a rise one of them explains is a use's gain (an
+    /// empty bottle), stage 3.
+    recent_falls: Vec<(u32, f32)>,
     /// The last intents' number sent.
     pub serial: u32,
     looked_at: Option<f32>,
@@ -193,18 +198,25 @@ impl Tracker {
     }
 
     /// Compare `inv` with the last look: falls wait, the rest are intents now; a rise that
-    /// `gain_from` puts down to an activation (the reference) is a gain asked of the
-    /// server, any other rise is the server's own move and not told.
-    pub fn observe(&mut self, inv: Option<&Inventory>, now: f32, gain_from: impl Fn(u32) -> Option<u32>) {
+    /// `gain_from` puts down to an activation or a use (given the falls seen lately: the
+    /// reference, or the item used) is a gain asked of the server, any other rise is the
+    /// server's own move and not told.
+    pub fn observe(&mut self, inv: Option<&Inventory>, now: f32, gain_from: impl Fn(u32, &[(u32, f32)]) -> Option<u32>) {
         let new = snapshot(inv);
         let Some(old) = self.last.replace(new.clone()) else { return };
         let forms: std::collections::BTreeSet<u32> = old.keys().chain(new.keys()).copied().collect();
+        self.recent_falls.retain(|(_, at)| now - at <= GAIN_FALLS);
+        for &f in &forms {
+            if new.get(&f).map_or(0, |h| h.count) < old.get(&f).map_or(0, |h| h.count) {
+                self.recent_falls.push((f, now));
+            }
+        }
         for f in forms {
             let (a, b) = (old.get(&f).copied().unwrap_or_default(), new.get(&f).copied().unwrap_or_default());
             if b.count < a.count {
                 self.pending.push((f, a.count - b.count, now));
-            } else if let Some(r) = (b.count > a.count).then(|| gain_from(f)).flatten() {
-                self.gains.push((r, f, b.count - a.count));
+            } else if let Some(r) = (b.count > a.count).then(|| gain_from(f, &self.recent_falls)).flatten() {
+                self.gains.push((r, f, b.count - a.count, now));
             }
             match (a.equipped, b.equipped) {
                 (false, true) => self.out.push((intent::EQUIP, f, 0)),
@@ -243,13 +255,16 @@ impl Tracker {
             self.out.push((if is_use(f) { intent::USE } else { intent::SPENT }, f, d));
         }
         let mut msgs = Vec::new();
-        for (reference, form, count) in std::mem::take(&mut self.gains) {
-            self.serial += 1;
-            msgs.push(net::Progress::Gain { serial: self.serial, reference, form, count });
-        }
         for chunk in std::mem::take(&mut self.out).chunks(net::INTENTS_MAX) {
             self.serial += 1;
             msgs.push(net::Progress::Intents { serial: self.serial, list: chunk.to_vec() });
+        }
+        // A gain waits for the use it may follow to be told first (the server checks it).
+        let (ready, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gains).into_iter().partition(|g| now - g.3 >= HOLD + 0.25);
+        self.gains = wait;
+        for (reference, form, count, _) in ready {
+            self.serial += 1;
+            msgs.push(net::Progress::Gain { serial: self.serial, reference, form, count });
         }
         msgs
     }
@@ -362,7 +377,7 @@ mod tests {
     fn a_fall_is_told_unless_a_move_explains_it() {
         let mut t = Tracker::default();
         t.rebase(Some(&inv(5, 100, Some(1.0))));
-        t.observe(Some(&inv(3, 88, Some(0.98))), 0.0, |_| None);
+        t.observe(Some(&inv(3, 88, Some(0.98))), 0.0, |_, _| None);
         // The worn gun's fall is told at once; the counts wait.
         assert_eq!(list(&t.take(0.1, |f| f == STIM)), vec![(intent::WEAR, GUN, 9_800)]);
         // One stimpak went in a container.
@@ -380,12 +395,12 @@ mod tests {
     fn a_rise_and_a_sync_are_not_the_players() {
         let mut t = Tracker::default();
         t.rebase(Some(&inv(1, 10, None)));
-        t.observe(Some(&inv(9, 10, None)), 0.0, |_| None);
+        t.observe(Some(&inv(9, 10, None)), 0.0, |_, _| None);
         assert!(list(&t.take(2.0, |_| true)).is_empty());
-        t.observe(Some(&inv(9, 10, Some(1.0))), 2.0, |_| None);
+        t.observe(Some(&inv(9, 10, Some(1.0))), 2.0, |_, _| None);
         t.rebase(Some(&inv(1, 10, Some(1.0))));
         assert_eq!(list(&t.take(4.0, |_| true)), vec![(intent::EQUIP, GUN, 0)]);
-        t.observe(Some(&inv(1, 10, Some(1.0))), 4.0, |_| None);
+        t.observe(Some(&inv(1, 10, Some(1.0))), 4.0, |_, _| None);
         assert!(list(&t.take(6.0, |_| true)).is_empty(), "the sync's fall from 9 to 1 is the server's");
     }
 
@@ -394,10 +409,15 @@ mod tests {
     fn a_harvest_is_asked_of_the_server() {
         let mut t = Tracker::default();
         t.rebase(Some(&inv(1, 10, None)));
-        t.observe(Some(&inv(3, 10, None)), 0.0, |f| (f == STIM).then_some(0x0010_2A3B));
+        t.observe(Some(&inv(3, 10, None)), 0.0, |f, _| (f == STIM).then_some(0x0010_2A3B));
         assert!(t.check(Some(&inv(3, 10, None)), 0.0).is_none(), "no checksum before the gain is sent");
-        let msgs = t.take(0.0, |_| true);
+        assert!(t.take(0.5, |_| true).is_empty(), "a gain waits for a use before it");
+        let msgs = t.take(1.5, |_| true);
         assert!(matches!(msgs.as_slice(), [net::Progress::Gain { serial: 1, reference: 0x0010_2A3B, form: STIM, count: 2 }]));
+        // A use's gain: the rise follows a fall of what was used.
+        t.observe(Some(&inv(2, 11, None)), 2.0, |f, falls| (f == AMMO).then(|| falls.iter().find(|(g, _)| *g == STIM).map(|(g, _)| *g)).flatten());
+        let msgs = t.take(3.5, |_| true);
+        assert!(msgs.iter().any(|m| matches!(m, net::Progress::Gain { reference: STIM, form: AMMO, count: 1, .. })), "{msgs:?}");
     }
 
     /// A fall in health the server's own damage explains is not told; the rest is.

@@ -130,3 +130,23 @@ fn the_player_is_one_actor_among_others() {
     assert_eq!(back.character, Character::of(&g.player));
     assert_eq!(back.actor.inventory, p.actor.inventory);
 }
+
+/// A level-up is taken by the menu's rules: the next level only, with its experience.
+#[test]
+fn a_level_up_needs_its_experience_and_comes_one_at_a_time() {
+    use crate::coop_rules::{take_level_up, LevelUpChoice};
+    let f = fixture();
+    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let level = g.player_level() as i32;
+    let next = LevelUpChoice { level: level + 1, ..Default::default() };
+    assert!(take_level_up(&mut g, &next).is_err(), "no experience");
+    g.player.xp = 1_000_000.0;
+    assert!(take_level_up(&mut g, &LevelUpChoice { level: level + 2, ..Default::default() }).is_err(), "two levels at once");
+    assert_eq!(g.player_level() as i32, level, "refused before anything was taken");
+    assert_eq!(take_level_up(&mut g, &next), Ok(0));
+    assert!(take_level_up(&mut g, &LevelUpChoice { level: level + 2, perks: vec![FormId(0x00AB_CDEF)], ..Default::default() }).is_err(), "no such perk");
+    assert_eq!(g.player_level() as i32, level + 1);
+    assert!(crate::coop_rules::suspect(&mut g).is_empty(), "{:?}", crate::coop_rules::suspect(&mut g));
+    g.player.xp = 0.0;
+    assert!(!crate::coop_rules::suspect(&mut g).is_empty(), "a level its experience does not reach");
+}

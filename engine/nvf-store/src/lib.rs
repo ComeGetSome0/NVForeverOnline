@@ -91,7 +91,16 @@ pub const MIGRATIONS: &[&str] = &[
     );
     ALTER TABLE characters ADD COLUMN account TEXT COLLATE NOCASE;
 ",
+    // 5 (server authority, stage 3): a character's version, `rev`: 0 for one kept before
+    // the server checked progressions, [`CHARACTER_REV`] once saved by a build that does.
+    "
+    ALTER TABLE characters ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+",
 ];
+
+/// The character version this build saves ([`CharacterRow::rev`]): 1, its progression is
+/// the server's (online-server.md §25, stage 3).
+pub const CHARACTER_REV: i64 = 1;
 
 /// The shortest password taken (characters) [design: §17.2].
 pub const PASSWORD_MIN: usize = 8;
@@ -146,6 +155,25 @@ pub const OWNER_CHARACTER: &str = "character";
 /// `0x` and eight hex digits (§18.1).
 pub const OWNER_CONTAINER: &str = "container";
 
+/// `path`'s copy before a schema change, `<name>.bak-<YYYY-MM-DD>` of the day `at`
+/// (seconds since 1970, UTC).
+pub fn backup_name(path: &Path, at: i64) -> std::path::PathBuf {
+    // Days to a civil date [documented: Howard Hinnant, "chrono-Compatible Low-Level Date
+    // Algorithms", civil_from_days].
+    let z = at.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(format!(".bak-{y:04}-{m:02}-{d:02}"));
+    path.with_file_name(name)
+}
+
 /// Seconds since 1970 (UTC).
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -174,6 +202,8 @@ pub struct CharacterRow {
     pub xp: f64,
     pub items: Vec<ItemRow>,
     pub account: Option<String>,
+    /// The character's version ([`CHARACTER_REV`]; 0 before schema 5).
+    pub rev: i64,
 }
 
 /// The answer to a [`Op::LoadCharacter`]: the character, none kept, or the error.
@@ -185,8 +215,27 @@ pub struct Store {
 }
 
 impl Store {
-    /// Open (or make) the database at `path` and bring its schema up to date.
+    /// Open (or make) the database at `path` and bring its schema up to date. A file of an
+    /// older schema is first copied beside it as `<name>.bak-<YYYY-MM-DD>` ([`backup_name`]),
+    /// once a day, so a step that goes wrong loses nothing.
     pub fn open(path: &Path) -> Result<Store, Error> {
+        if path.exists() {
+            let version: i64 = Connection::open(path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if (version as usize) < MIGRATIONS.len() {
+                let bak = backup_name(path, now());
+                if !bak.exists() {
+                    std::fs::copy(path, &bak).map_err(|e| Error::InvalidParameterName(format!("the database could not be copied to {} before its schema changed: {e}", bak.display())))?;
+                    // Its write-ahead log too, which holds the commits not yet in the file.
+                    let mut wal = path.as_os_str().to_os_string();
+                    wal.push("-wal");
+                    if Path::new(&wal).exists() {
+                        let mut to = bak.as_os_str().to_os_string();
+                        to.push("-wal");
+                        let _ = std::fs::copy(Path::new(&wal), Path::new(&to));
+                    }
+                }
+            }
+        }
         Self::with(Connection::open(path)?)
     }
 
@@ -394,9 +443,9 @@ impl Store {
 
 fn save_character_in(db: &Connection, name: &str, row: &CharacterRow) -> Result<(), Error> {
     db.execute(
-        "INSERT INTO characters (name, state, created, updated, level, xp, account) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6)
-         ON CONFLICT(name) DO UPDATE SET state = excluded.state, updated = excluded.updated, level = excluded.level, xp = excluded.xp, account = COALESCE(excluded.account, characters.account)",
-        params![name, row.state, now(), row.level, row.xp, row.account],
+        "INSERT INTO characters (name, state, created, updated, level, xp, account, rev) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(name) DO UPDATE SET state = excluded.state, updated = excluded.updated, level = excluded.level, xp = excluded.xp, account = COALESCE(excluded.account, characters.account), rev = excluded.rev",
+        params![name, row.state, now(), row.level, row.xp, row.account, row.rev],
     )?;
     save_items_in(db, OWNER_CHARACTER, name, &row.items)
 }
@@ -486,14 +535,14 @@ fn save_world_in(db: &Connection, bytes: &[u8]) -> Result<(), Error> {
 }
 
 fn load_character_in(db: &Connection, name: &str) -> Result<Option<CharacterRow>, Error> {
-    let Some((state, level, xp, account)) = db.query_row("SELECT state, level, xp, account FROM characters WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()? else {
+    let Some((state, level, xp, account, rev)) = db.query_row("SELECT state, level, xp, account, rev FROM characters WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()? else {
         return Ok(None);
     };
     let mut st = db.prepare_cached("SELECT form, count, condition, item_owner, equipped, mods, live FROM items WHERE owner_kind = ?1 AND owner = ?2 ORDER BY id")?;
     let items = st
         .query_map(params![OWNER_CHARACTER, name], |r| Ok(ItemRow { form: r.get(0)?, count: r.get(1)?, condition: r.get(2)?, owner: r.get(3)?, equipped: r.get(4)?, mods: r.get(5)?, live: r.get(6)? }))?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Some(CharacterRow { state, level, xp, items, account }))
+    Ok(Some(CharacterRow { state, level, xp, items, account, rev }))
 }
 
 fn audit_in(db: &Connection, kind: &str, who: &str, detail: &str) -> Result<(), Error> {
@@ -630,8 +679,39 @@ impl Drop for StoreThread {
 mod tests {
     use super::*;
 
+    /// A copy before a schema change is named by its day.
+    #[test]
+    fn a_backup_is_named_by_its_day() {
+        assert_eq!(backup_name(Path::new("home/server.sqlite3"), 0), Path::new("home/server.sqlite3.bak-1970-01-01"));
+        // 2026-12-01 12:00 UTC.
+        assert_eq!(backup_name(Path::new("server.sqlite3"), 1_796_126_400), Path::new("server.sqlite3.bak-2026-12-01"));
+    }
+
+    /// A database of an older schema is copied beside it before it changes; a new one is not.
+    #[test]
+    fn an_older_database_is_copied_before_it_changes() {
+        let dir = std::env::temp_dir().join(format!("nvf-store-bak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sqlite3");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(MIGRATIONS[0]).unwrap();
+            db.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.version().unwrap() as usize, MIGRATIONS.len());
+        drop(s);
+        let baks: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains(".bak-")).collect();
+        assert_eq!(baks.len(), 1);
+        let fresh = dir.join("fresh.sqlite3");
+        drop(Store::open(&fresh).unwrap());
+        assert!(!std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("fresh.sqlite3.bak")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn row(state: &[u8], items: Vec<ItemRow>) -> CharacterRow {
-        CharacterRow { state: state.to_vec(), level: 3, xp: 450.0, items, account: None }
+        CharacterRow { state: state.to_vec(), level: 3, xp: 450.0, items, account: None, rev: CHARACTER_REV }
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
@@ -679,7 +759,7 @@ mod tests {
         db.execute("INSERT INTO characters (name, state, created, updated) VALUES ('Benny', x'01', 0, 0)", []).unwrap();
         let s = Store::with(db).unwrap();
         assert_eq!(s.version().unwrap(), MIGRATIONS.len() as i64);
-        assert_eq!(s.load_character("Benny").unwrap(), Some(CharacterRow { state: vec![1], level: 0, xp: 0.0, items: Vec::new(), account: None }));
+        assert_eq!(s.load_character("Benny").unwrap(), Some(CharacterRow { state: vec![1], level: 0, xp: 0.0, items: Vec::new(), account: None, rev: 0 }));
     }
 
     #[test]

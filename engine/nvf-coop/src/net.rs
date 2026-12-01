@@ -123,7 +123,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the server's (absolute). 162: [`Progress::Gain`] (tag 24), a harvest asked of the
 /// server. 163 (stage 2, health): [`Progress::Hurt`] (tag 25); a hit to a player may say
 /// its armour step was taken by the server (`taken`, nvforever `coop::encode_hit`).
-pub const VERSION: u16 = 163;
+/// 164 (stage 3, progression): [`Progress::LevelUp`] (tag 26) and [`Progress::Special`]
+/// (tag 27); a [`Progress::CharSync`] carries the character with the items.
+pub const VERSION: u16 = 164;
 
 /// One physics step of a player's own movement, as its controller was asked
 /// (online-server.md §18.2, a server's `--predict`): the server runs the same steps.
@@ -662,7 +664,17 @@ pub enum Progress {
     /// the server, which keeps the player's health, takes it off the stand-in (a loss
     /// only, within a bound).
     Hurt { cause: u8, amount: f32 },
+    /// A client's level-up as its menu took it (`fnv_game::coop_rules::LevelUpChoice` as
+    /// JSON, at most [`LEVEL_UP_MAX`] bytes), numbered as [`Progress::Intents`] (stage 3):
+    /// the server takes it by the game's rules or answers with its character.
+    LevelUp { serial: u32, bytes: Vec<u8> },
+    /// A client gave an attribute point (`code`, Strength to Luck) that a perk opened
+    /// (Intense Training), numbered as [`Progress::Intents`].
+    Special { serial: u32, code: u16 },
 }
+
+/// The longest [`Progress::LevelUp`] (bytes).
+pub const LEVEL_UP_MAX: usize = 1024;
 
 /// The causes of a [`Progress::Hurt`].
 pub mod hurt {
@@ -720,7 +732,7 @@ pub const CHAR_DELTA_ITEMS: usize = 64;
 impl Progress {
     /// Only the host may send it (a guest's is dropped).
     pub fn host_only(&self) -> bool {
-        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. } | Progress::Gain { .. } | Progress::Hurt { .. })
+        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. } | Progress::Gain { .. } | Progress::Hurt { .. } | Progress::LevelUp { .. } | Progress::Special { .. })
     }
 
     /// The one player a host's message is for, when it is for one alone: it is sent to
@@ -740,7 +752,7 @@ impl Progress {
     /// Whether the host passes a guest's on to the other guests: not an online server's
     /// requests and characters, which are the host's alone.
     pub fn passed_on(&self) -> bool {
-        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. } | Progress::Gain { .. } | Progress::Hurt { .. })
+        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. } | Progress::Gain { .. } | Progress::Hurt { .. } | Progress::LevelUp { .. } | Progress::Special { .. })
     }
 }
 
@@ -2782,6 +2794,18 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
             }
             b.extend_from_slice(&count.to_le_bytes());
         }
+        Progress::LevelUp { serial, bytes } => {
+            b.push(26);
+            b.extend_from_slice(&serial.to_le_bytes());
+            let n = bytes.len().min(LEVEL_UP_MAX);
+            b.extend_from_slice(&(n as u16).to_le_bytes());
+            b.extend_from_slice(&bytes[..n]);
+        }
+        Progress::Special { serial, code } => {
+            b.push(27);
+            b.extend_from_slice(&serial.to_le_bytes());
+            b.extend_from_slice(&code.to_le_bytes());
+        }
         Progress::Hurt { cause, amount } => {
             b.extend_from_slice(&[25, *cause]);
             b.extend_from_slice(&amount.to_le_bytes());
@@ -2864,6 +2888,15 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             Progress::Intents { serial, list }
         }
         23 => Progress::InvCheck { serial: r.u32()?, sum: r.u32()? },
+        26 => {
+            let serial = r.u32()?;
+            let n = r.u16()? as usize;
+            if n > LEVEL_UP_MAX {
+                return None;
+            }
+            Progress::LevelUp { serial, bytes: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
+        }
+        27 => Progress::Special { serial: r.u32()?, code: r.u16()? },
         25 => {
             let cause = r.u8()?;
             let amount = r.f32()?;
@@ -3220,6 +3253,8 @@ mod tests {
             Msg::Progress { id: 2, seq: 34, what: Progress::InvCheck { serial: 8, sum: 0xDEAD_BEEF } },
             Msg::Progress { id: 2, seq: 35, what: Progress::Gain { serial: 9, reference: 0x0010_2A3B, form: 0x0011_4C8A, count: 2 } },
             Msg::Progress { id: 2, seq: 36, what: Progress::Hurt { cause: hurt::WORLD, amount: 37.5 } },
+            Msg::Progress { id: 2, seq: 37, what: Progress::LevelUp { serial: 10, bytes: br#"{"level":3,"skills":[[41,12]],"perks":[]}"#.to_vec() } },
+            Msg::Progress { id: 2, seq: 38, what: Progress::Special { serial: 11, code: 9 } },
             Msg::Progress { id: 0, seq: 24, what: Progress::PlayerChange { to: 2, xp: 20, karma: -5, item: 0x0100_0C21, count: -1 } },
             Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, serial: 4, index: 0, total: 1, bytes: vec![1, 2, 3] } },
             Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, serial: 5, index: 0, total: 0, bytes: Vec::new() } },

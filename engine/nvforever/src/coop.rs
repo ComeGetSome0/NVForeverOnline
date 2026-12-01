@@ -4348,7 +4348,7 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
     for (id, what) in coop.progress_in.drain(..) {
         // An online server's characters ([`characters`]; the server's copy and its
         // changes, stage 1 of the server's authority, are not sent yet).
-        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. }) {
+        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } | net::Progress::LevelUp { .. } | net::Progress::Special { .. }) {
             coop.characters.heard.push((id, what));
             continue;
         }
@@ -4399,6 +4399,16 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
             }
             continue;
         }
+        // The XP and karma the server's events give are on the player's character there
+        // (`characters`, stage 3).
+        if server() {
+            match &what {
+                nvf_play::coop_progress::Shared::KillCredit { to, xp, karma, .. } => coop.characters.earned(*to, f64::from(*xp), f64::from(*karma)),
+                nvf_play::coop_progress::Shared::OnlineReward { to, xp, .. } => coop.characters.earned(*to, f64::from(*xp), 0.0),
+                nvf_play::coop_progress::Shared::PlayerChange { to, xp, karma, .. } => coop.characters.earned(*to, f64::from(*xp), f64::from(*karma)),
+                _ => {}
+            }
+        }
         // An event's reward is the server's move: on the player's stand-in (`characters`).
         if let (true, nvf_play::coop_progress::Shared::OnlineReward { to, caps, item, count, .. }) = (server(), &what) {
             coop.characters.moved(*to, nvf_play::menu::model::CAPS.0, *caps as i32);
@@ -4421,7 +4431,7 @@ fn shared_of(what: net::Progress) -> nvf_play::coop_progress::Shared {
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
-        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } => unreachable!("taken by coop::characters"),
+        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } | net::Progress::LevelUp { .. } | net::Progress::Special { .. } => unreachable!("taken by coop::characters"),
         net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
     }
 }

@@ -80,6 +80,7 @@ mod base_functions_tests;
 mod coop_actor_tests;
 pub mod companion_wheel;
 pub mod coop;
+pub mod coop_rules;
 pub mod coop_perks;
 pub mod coop_kills;
 pub mod coop_services;
