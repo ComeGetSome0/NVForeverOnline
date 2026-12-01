@@ -926,6 +926,9 @@ pub struct RelayedHit {
     /// target's own game applies its armour and perks (`damage::through_armour`, an online
     /// server's players). `None`: `dealt` takes the old way (DT and DR off it).
     pub armour: Option<damage::ArmourIn>,
+    /// The armour step was taken already, by an online server on the player's stand-in
+    /// (online-server.md §25, server authority stage 2): `dealt` is applied as it is.
+    pub taken: bool,
 }
 
 /// [`RelayedHit::location`] of a shot on a placed object that is not an actor (a hit
@@ -4702,37 +4705,43 @@ fn remote_hits(
         }
         let info = HitInfo { attacker: Some(by), weapon: hit.weapon, location: hit.location, critical: hit.critical, limb: hit.limb, ..HitInfo::default() };
         let mut dealt = hit.dealt;
-        // A hit on this player with the attacker's side of its armour step (another
-        // player's on an online server): this player's armour, resistances and perks
-        // take their part here, as the whole hit would have (`damage::through_armour`).
-        if let (FormId::PLAYER_REF, Some(c), Some(a)) = (hit.target, combat.as_deref(), hit.armour.as_ref()) {
-            let (dt, dr) = target_armor(c, script.as_deref_mut(), &mut sim, FormId::PLAYER_REF);
-            let w = hit.weapon.and_then(|w| c.forms.weapons.get(&w));
-            let resist = w.map_or(0.0, |w| target_resist(script.as_deref_mut(), &mut sim, FormId::PLAYER_REF, w));
-            let nerve = companion_nerve(script.as_deref_mut(), &mut sim, FormId::PLAYER_REF);
-            let (_, tp) = match hit.weapon {
-                Some(w) => hit_perks(script.as_deref_mut(), &mut sim, by, w, Some(FormId::PLAYER_REF)),
-                None => Default::default(),
-            };
-            let (dt_v, dr_v, d) = damage::through_armour(&c.rules, &c.tuning, a, &Target { dt, dr, resist, nerve, ..Target::default() }, &tp);
-            info!("combat: another player's hit on this player: {:.1} before armour (body part ×{:.1}), DT {dt_v:.1}, DR {dr_v:.0} %, {d:.1} dealt", a.raw, a.part_mult);
-            dealt = d;
-        } else if let (FormId::PLAYER_REF, Some(c)) = (hit.target, combat.as_deref()) {
-            // Without it (a far fight's), dealt against an actor that wears nothing
-            // there: this player's armour takes its part here, as an explosion's damage
-            // meets it (`fly`).
-            let (dt, dr) = target_armor(c, script.as_deref_mut(), &mut sim, FormId::PLAYER_REF);
-            // The other players' Companion Nerve raises them as a companion's
-            // (`fnv_game::coop_perks`, damage.rs: DT and DR × (1 + nerve)).
-            let nerve = companion_nerve(script.as_deref_mut(), &mut sim, FormId::PLAYER_REF);
-            let (dt, dr) = (dt * (1.0 + nerve), dr * (1.0 + nerve));
-            dealt = (dealt - dt).max(dealt * c.tuning.dt_floor) * (1.0 - dr.clamp(0.0, c.rules.max_armor_rating) / 100.0);
+        // A hit on this player whose armour step the server took on its stand-in (stage 2)
+        // is applied as it is; else this player's armour takes its part here.
+        if let (FormId::PLAYER_REF, Some(c), false) = (hit.target, combat.as_deref(), hit.taken) {
+            dealt = armoured_damage(c, script.as_deref_mut(), &mut sim, by, FormId::PLAYER_REF, &hit);
         }
         // Passed on (an online server's hit on another player's actor): its armour step
         // goes with it.
         stats.relay_armour = hit.armour;
         apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &[], false, None);
     }
+}
+
+/// `hit`'s damage after `target`'s armour, resistances and perks (any actor: this game's
+/// player, or an online server's stand-in for a player, online-server.md §25 stage 2).
+/// With the attacker's side of the armour step (`RelayedHit::armour`, another player's
+/// hit or an NPC's on a server), the whole step (`damage::through_armour`); without it
+/// (a far fight's), DT and DR off `dealt`, as an explosion's damage meets them (`fly`).
+pub fn armoured_damage(c: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, by: FormId, target: FormId, hit: &RelayedHit) -> f32 {
+    if let Some(a) = hit.armour.as_ref() {
+        let (dt, dr) = target_armor(c, script.as_deref_mut(), sim, target);
+        let w = hit.weapon.and_then(|w| c.forms.weapons.get(&w));
+        let resist = w.map_or(0.0, |w| target_resist(script.as_deref_mut(), sim, target, w));
+        let nerve = companion_nerve(script.as_deref_mut(), sim, target);
+        let (_, tp) = match hit.weapon {
+            Some(w) => hit_perks(script.as_deref_mut(), sim, by, w, Some(target)),
+            None => Default::default(),
+        };
+        let (dt_v, dr_v, d) = damage::through_armour(&c.rules, &c.tuning, a, &Target { dt, dr, resist, nerve, ..Target::default() }, &tp);
+        info!("combat: a hit on {target} from another game: {:.1} before armour (body part ×{:.1}), DT {dt_v:.1}, DR {dr_v:.0} %, {d:.1} dealt", a.raw, a.part_mult);
+        return d;
+    }
+    let (dt, dr) = target_armor(c, script.as_deref_mut(), sim, target);
+    // The other players' Companion Nerve raises them as a companion's
+    // (`fnv_game::coop_perks`, damage.rs: DT and DR × (1 + nerve)).
+    let nerve = companion_nerve(script, sim, target);
+    let (dt, dr) = (dt * (1.0 + nerve), dr * (1.0 + nerve));
+    (hit.dealt - dt).max(hit.dealt * c.tuning.dt_floor) * (1.0 - dr.clamp(0.0, c.rules.max_armor_rating) / 100.0)
 }
 
 /// The height above a shooter's feet a remote shot is taken to leave from, for its push
@@ -4815,7 +4824,7 @@ fn hit_actor(
     if target != FormId::PLAYER_REF {
         if let Some(out) = stats.relay.as_mut() {
             if mine {
-                out.push(RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour });
+                out.push(RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour, taken: false });
             }
             return None;
         }
@@ -4836,7 +4845,7 @@ fn hit_actor(
     }
     // Another player's: their game takes it, with their own armour (`remote_hits`).
     if rt.game.is_coop_actor(target) {
-        stats.coop_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour }));
+        stats.coop_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour, taken: false }));
         return Some((HitResult { dealt: dealt as f64, immune: true, ..HitResult::default() }, None));
     }
     // The hit's effects go on before its damage (`hit_effects`).
@@ -6761,7 +6770,7 @@ fn fly(
                     if let Some(out) = stats.relay.as_mut() {
                         let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, None);
                         let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);
-                        out.push(RelayedHit { target: r, dealt: d.dealt, weapon: Some(id), location: OBJECT_LOCATION, critical: false, limb: None, armour: None });
+                        out.push(RelayedHit { target: r, dealt: d.dealt, weapon: Some(id), location: OBJECT_LOCATION, critical: false, limb: None, armour: None, taken: false });
                         let impulse = vec::scale(p.dir, p.force * OBJECT_PUSH * phys.world.params.units_per_metre);
                         phys.world.push_ref(obj as u32, p.point, impulse, OBJECT_PUSH_MAX_SPEED);
                         continue;

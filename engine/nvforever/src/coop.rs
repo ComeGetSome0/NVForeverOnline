@@ -2251,6 +2251,9 @@ fn take_events(
             Event::Hit { hit, .. } => match decode_hurt(&hit) {
                 Some((by, h)) => {
                     info!("co-op: {} hit this player for {:.1} in the host's world", by.map_or("something".to_string(), |b| b.to_string()), h.dealt);
+                    if h.taken {
+                        coop.characters.health_excuse(h.dealt);
+                    }
                     remote_hits.write(RemoteHit { by: by.unwrap_or(FormId(0)), hit: RelayedHit { target: FormId::PLAYER_REF, ..h } });
                 }
                 None => warn!("co-op: the host sent a hit this game cannot read"),
@@ -2558,7 +2561,21 @@ fn stand_ins(
     (mut stats, main_menu, _data_state): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<Res<nvf_play::pipboy::data::DataState>>),
     social: Option<Res<nvf_play::coop_social::Social>>,
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
+    combat: Option<Res<nvf_play::combat::Combat>>,
 ) {
+    // An online server takes the armour step of a hit on a player's stand-in itself, by
+    // the stand-in's worn armour (its inventory is the server's), and the stand-in's health
+    // is the truth: the player's game takes the damage as it is (stage 2, `holdings`).
+    if server() {
+        if let (Some(c), Some(sim)) = (combat.as_deref(), sim.as_deref_mut()) {
+            let mut hits = std::mem::take(&mut stats.coop_hits);
+            for (by, h) in hits.iter_mut().filter(|(_, h)| !h.taken) {
+                h.dealt = nvf_play::combat::armoured_damage(c, script.as_deref_mut(), sim, by.unwrap_or(FormId(0)), h.target, h).max(0.0);
+                (h.armour, h.taken) = (None, true);
+            }
+            stats.coop_hits = hits;
+        }
+    }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let coop = &mut *coop;
     let host = coop.link.as_ref().is_some_and(|l| l.is_host());
@@ -2591,6 +2608,9 @@ fn stand_ins(
                 continue;
             }
             info!("co-op: {} hit player {} for {:.1}", by.map_or("something".to_string(), |b| b.to_string()), id + 1, h.dealt);
+            if h.taken {
+                holdings::hurt_stand_in(&mut rt.game, h.target, h.dealt);
+            }
             link.send_hit_to(id, encode_hurt(by, &h));
         }
     }
@@ -4328,7 +4348,7 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
     for (id, what) in coop.progress_in.drain(..) {
         // An online server's characters ([`characters`]; the server's copy and its
         // changes, stage 1 of the server's authority, are not sent yet).
-        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. }) {
+        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. }) {
             coop.characters.heard.push((id, what));
             continue;
         }
@@ -4401,7 +4421,7 @@ fn shared_of(what: net::Progress) -> nvf_play::coop_progress::Shared {
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
-        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } => unreachable!("taken by coop::characters"),
+        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } => unreachable!("taken by coop::characters"),
         net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
     }
 }
@@ -4472,6 +4492,8 @@ fn encode_hit(h: &RelayedHit) -> Vec<u8> {
             }
             b.push(a.ignores_armour as u8 | (a.resisted as u8) << 1 | (a.miss as u8) << 2);
         }
+        // The server took the armour step already (stage 2).
+        None if h.taken => b.push(2),
         None => b.push(0),
     }
     b
@@ -4508,8 +4530,9 @@ fn decode_hit(b: &[u8]) -> Option<RelayedHit> {
         }
         _ => return None,
     };
-    let armour = match rd.u8()? {
-        0 => None,
+    let armour_kind = rd.u8()?;
+    let armour = match armour_kind {
+        0 | 2 => None,
         1 => {
             let mut v = [0.0f32; 8];
             for x in &mut v {
@@ -4534,7 +4557,7 @@ fn decode_hit(b: &[u8]) -> Option<RelayedHit> {
         }
         _ => return None,
     };
-    (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb, armour })
+    (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb, armour, taken: armour_kind == 2 })
 }
 
 /// Make a drawn puppet do what its player's newest state says (module notes). A new
@@ -5064,8 +5087,9 @@ mod tests {
             miss: false,
         };
         for h in [
-            RelayedHit { target: FormId(0x0010_4C3A), dealt: 12.5, weapon: Some(FormId(0x0E3778)), location: 2, critical: true, limb: Some(limb), armour: Some(armour) },
-            RelayedHit { target: FormId(7), dealt: 0.0, weapon: None, location: -1, critical: false, limb: None, armour: None },
+            RelayedHit { target: FormId(0x0010_4C3A), dealt: 12.5, weapon: Some(FormId(0x0E3778)), location: 2, critical: true, limb: Some(limb), armour: Some(armour), taken: false },
+            RelayedHit { target: FormId(7), dealt: 0.0, weapon: None, location: -1, critical: false, limb: None, armour: None, taken: false },
+            RelayedHit { target: FormId(7), dealt: 9.25, weapon: Some(FormId(0x0E3778)), location: 1, critical: false, limb: None, armour: None, taken: true },
         ] {
             let b = encode_hit(&h);
             assert!(b.len() <= net::HIT_MAX);

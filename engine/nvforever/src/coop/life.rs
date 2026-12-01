@@ -2,20 +2,24 @@
 //! docs/design/online-server.md §11.1, D5, phase P7). Co-op keeps its own rule (down,
 //! revived by another player, or respawned beside one: `coop::downed`).
 //!
-//! - **Death.** A client whose player dies tells the server where it fell
-//!   (`nvf_coop::repl::Life::Fell`). The server places a body there, a container of its
-//!   own world ([`BODY`], an empty duffle bag the data gives: no script, no contents, does
-//!   not refill), and tells the client (`Life::Body`) with the spawn points' names, nearest
-//!   where it fell first. The client puts everything its player carried in the body as
-//!   `coop::stash` puts do (the Pip-Boy, other non-playable items and quest items stay
-//!   with it). The body is a shared container like any other: whoever comes first takes
-//!   from it. It goes after [`Settings::corpse_minutes`] with what is left. Nobody revives
-//!   a player on a server (`coop::downed_body`).
+//! - **Death** is the server's word (server authority, stage 2): a player dies when its
+//!   stand-in's health (the truth, `coop::holdings`) is gone. The server places a body
+//!   where the stand-in stands, a container of its own world ([`BODY`], an empty duffle
+//!   bag the data gives: no script, no contents, does not refill), moves everything the
+//!   stand-in carries into it (the Pip-Boy, other non-playable items and quest items stay
+//!   with it), and tells the client (`Life::Body`) with the spawn points' names, nearest
+//!   where it fell first. The client dies if it has not (a god's test,
+//!   `NVF_COOP_TEST_FORGE=god`) and takes the same items out of its own inventory. A
+//!   client's `Life::Fell` is only a hint of where (logged when the server's character
+//!   still lives). The body is a shared container like any other: whoever comes first
+//!   takes from it. It goes after [`Settings::corpse_minutes`] with what is left. Nobody
+//!   revives a player on a server (`coop::downed_body`).
 //! - **Respawn.** After [`RESPAWN_AFTER`] seconds the downed screen offers the nearest
 //!   spawn point; Jump goes to the next, Activate comes back there (`Life::Respawn` with
 //!   the choice); the server answers with where (`Life::SpawnAt`) and the starting kit.
 //!   With no spawn points, the server's own place. The player's level, perks, skills and
-//!   quests are as they were.
+//!   quests are as they were; its stand-in is whole again (health and limbs), and only a
+//!   player the server holds dead comes back.
 //! - **First join.** A character new to the server (none kept under its name,
 //!   `coop::characters`) starts at the first-join list's point with the starting kit
 //!   (`Life::SpawnAt` without a death); with no list, beside the server's player, as
@@ -32,7 +36,7 @@
 use super::Coop;
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_coop::repl::{self, Life, Stash};
+use nvf_coop::repl::{self, Life};
 use nvf_play::loading::TravelRequest;
 use nvf_play::Travel;
 use std::sync::OnceLock;
@@ -128,6 +132,8 @@ pub struct Lives {
     /// The server: where each dead player fell (cell, feet, heading), its place to come
     /// back to with no spawn point.
     fell_at: std::collections::BTreeMap<u8, (FormId, [f32; 3], f32)>,
+    /// The server: the players it holds dead (stage 2), until they come back.
+    dead: std::collections::BTreeSet<u8>,
     resolved: Option<Resolved>,
     /// The client: its death was told, its things went to its body, it asked to come
     /// back; the spawn points offered and the one chosen.
@@ -185,6 +191,12 @@ fn nearest_first(world: &fnv_sim::World<'_>, spawns: &[FormId], fell: Option<(u3
         .collect();
     v.sort_by(|a, b| a.1.total_cmp(&b.1));
     v.into_iter().map(|(r, _)| r).collect()
+}
+
+/// Whether a dead player keeps `item` rather than leave it in its body: the Pip-Boy and
+/// other non-playable items, and quest items.
+fn left_with_player(world: &fnv_sim::World<'_>, item: FormId) -> bool {
+    world.effective_non_playable_biped(item) || world.is_quest_item(item)
 }
 
 /// A [`Life::SpawnAt`] for `point` (or the server's own place), with `kit`.
@@ -269,29 +281,72 @@ pub fn lives(
             info!("life: {} comes back where it was: {cell} at ({:.0}, {:.0}, {:.0})", name(id), pos[0], pos[1], pos[2]);
             link.send_reliable(Some(id), repl::pack_life(&Life::SpawnAt { world: w, interior, pos, yaw, kit: Vec::new() }));
         }
+        // Deaths are the server's word (module notes): a stand-in out of health.
+        st.dead.retain(|id| coop.peers.contains_key(id));
+        let mut died = Vec::new();
+        for (&id, q) in &coop.peers {
+            let Some(r) = q.actor.filter(|_| !st.dead.contains(&id) && coop.characters.on_stand_in(id)) else { continue };
+            if sim.world.peek(r).is_none() {
+                continue;
+            }
+            let (health, _) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(r));
+            if health <= 0.0 {
+                died.push((id, r));
+            }
+        }
+        for (id, r) in died {
+            st.dead.insert(id);
+            rt.game.extra.entry(r).or_default().dead = true;
+            let Some((cell, pos, yaw)) = sim.world.peek(r).map(|s| (s.cell.map_or(0, |c| c.0), s.pos, s.rot[2])) else { continue };
+            if cell != 0 {
+                st.fell_at.insert(id, (FormId(cell), pos, yaw));
+            }
+            let order = nearest_first(&sim.world, &res.spawns, Some((cell, pos)));
+            let points: Vec<String> = order.iter().take(repl::POINTS_MAX).map(|r| res.names.get(r).map_or("?", String::as_str).chars().take(NAME_MAX).collect()).collect();
+            st.order.insert(id, order);
+            let body = match sim.world.place(BODY, (cell != 0).then_some(FormId(cell)), pos, [0.0, 0.0, yaw], 1) {
+                Ok(body) => body,
+                Err(e) => {
+                    warn!("life: {} died in {cell:#010X}, but no body can be placed there: {e:?}", name(id));
+                    continue;
+                }
+            };
+            if let Ok(s) = sim.world.get(body) {
+                s.inventory.get_or_insert_with(fnv_sim::Inventory::new);
+            }
+            // What the stand-in carried goes to the body (the server's own move).
+            let carried: Vec<(FormId, i32)> = sim.world.peek(r).and_then(|s| s.inventory.as_ref()).map(|i| i.iter().collect()).unwrap_or_default();
+            let mut moved: Vec<(u32, i32)> = Vec::new();
+            for (item, n) in carried {
+                if left_with_player(&sim.world, item) {
+                    continue;
+                }
+                let n = sim.world.remove_item(r, item, n).unwrap_or(0);
+                if n > 0 && sim.world.add_item(body, item, n).is_ok() {
+                    moved.push((item.0, -n));
+                }
+            }
+            st.bodies.push((body, name(id), now));
+            info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; {} spawn points offered", name(id), moved.len(), points.len());
+            if let Some(store) = coop.characters.store() {
+                store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], moved.len()));
+                if let Some(inv) = sim.world.peek(body).and_then(|s| s.inventory.as_ref()) {
+                    store.move_items(nvf_store::OWNER_CONTAINER, &super::stash::owner(body.0), super::stash::rows_of(inv), vec![(name(id), moved)]);
+                }
+            }
+            link.send_reliable(Some(id), repl::pack_life(&Life::Body { container: body.0, points }));
+        }
         for (id, m) in heard {
             match m {
+                // Only a hint of where (module notes): the server says when a player dies.
                 Life::Fell { cell, pos, yaw } => {
-                    if cell != 0 {
-                        st.fell_at.insert(id, (FormId(cell), pos, yaw));
+                    if cell != 0 && !st.dead.contains(&id) {
+                        info!("life: {} says it fell in {cell:#010X} at {pos:?}; the server's character lives: the server decides", name(id));
                     }
-                    let order = nearest_first(&sim.world, &res.spawns, Some((cell, pos)));
-                    let points: Vec<String> = order.iter().take(repl::POINTS_MAX).map(|r| res.names.get(r).map_or("?", String::as_str).chars().take(NAME_MAX).collect()).collect();
-                    st.order.insert(id, order);
-                    match sim.world.place(BODY, (cell != 0).then_some(FormId(cell)), pos, [0.0, 0.0, yaw], 1) {
-                        Ok(body) => {
-                            if let Ok(s) = sim.world.get(body) {
-                                s.inventory.get_or_insert_with(fnv_sim::Inventory::new);
-                            }
-                            st.bodies.push((body, name(id), now));
-                            info!("life: {} died in {cell:#010X} at {pos:?}: its body is {body}; {} spawn points offered", name(id), points.len());
-                            if let Some(store) = coop.characters.store() {
-                                store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}", pos[0], pos[1], pos[2]));
-                            }
-                            link.send_reliable(Some(id), repl::pack_life(&Life::Body { container: body.0, points }));
-                        }
-                        Err(e) => warn!("life: {} died in {cell:#010X}, but no body can be placed there: {e:?}", name(id)),
-                    }
+                    let _ = yaw;
+                }
+                Life::Respawn { .. } if !st.dead.contains(&id) => {
+                    warn!("life: {} asks to come back, and the server does not hold it dead: not taken", name(id));
                 }
                 Life::Respawn { choice } => {
                     let order = st.order.get(&id).cloned().unwrap_or_else(|| nearest_first(&sim.world, &res.spawns, None));
@@ -302,6 +357,11 @@ pub fn lives(
                     };
                     let what = point.map_or_else(|| "where it fell (no spawn points)".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
                     info!("life: {} comes back at {what} ({cell}) with {} stacks", name(id), res.kit.len());
+                    // Whole again (stage 2).
+                    st.dead.remove(&id);
+                    if let Some(a) = coop.peers.get(&id).and_then(|q| q.actor) {
+                        super::holdings::heal_whole(&mut rt.game, a);
+                    }
                     for (f, n) in &res.kit {
                         coop.characters.moved(id, f.0, *n);
                     }
@@ -341,25 +401,30 @@ pub fn lives(
         }
         for (_, m) in heard {
             match m {
-                // Everything carried goes to the body, as puts (`coop::stash`).
-                Life::Body { container, points } if dead && !st.emptied => {
+                // The server says this player died (stage 2): it dies here if it has not (a
+                // god's test), and what it carried is in its body: the server moved it.
+                Life::Body { container, points } if !st.emptied => {
                     st.emptied = true;
                     st.points = points;
                     st.choice = 0;
+                    if !dead {
+                        info!("life: the server says this player died: it dies here too");
+                        let _ = rt.game.kill(FormId::PLAYER_REF, None);
+                        st.fell_told = true;
+                    }
                     let carried: Vec<(FormId, i32)> = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.iter().collect()).unwrap_or_default();
                     let mut moved = 0;
                     for (item, n) in carried {
-                        if sim.world.effective_non_playable_biped(item) || sim.world.is_quest_item(item) {
+                        if left_with_player(&sim.world, item) {
                             continue;
                         }
                         let n = sim.world.remove_item(FormId::PLAYER_REF, item, n).unwrap_or(0);
                         if n > 0 {
                             moved += 1;
                             coop.characters.excuse(item.0, n);
-                            link.send_reliable(None, repl::pack_stash(&Stash::Put { container, item: item.0, count: n }));
                         }
                     }
-                    info!("life: this player's things ({moved} stacks) are left in its body {container:#010X}; {} spawn points offered", st.points.len());
+                    info!("life: this player's things ({moved} stacks) are in its body {container:#010X}; {} spawn points offered", st.points.len());
                 }
                 Life::SpawnAt { world, interior, pos, yaw, kit } => {
                     if dead {

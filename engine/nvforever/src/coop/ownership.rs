@@ -15,10 +15,15 @@ pub enum Part {
     /// The items, worn ones and their condition, and the scripts' equip locks
     /// (`actor.inventory`, `actor.equip_locks`).
     Inventory,
-    /// Health and every other actor value, dead or not, factions (`extra`). Karma is
-    /// one of these actor values.
+    /// Health: its damage and the limbs' (`extra.av_damage` of Health and the limb
+    /// conditions), dead, unconscious.
+    Health,
+    /// Every other actor value and the rest of `extra` (factions, karma, radiation).
     Values,
-    /// Magic effects on the character (`effects`).
+    /// Magic effects on the character (`effects`). The server's are those of what it
+    /// took and what hit it (aid items, poison, a hit's effects); the abilities of perks
+    /// and traits and the worn items' enchantments stay the client's until the perks
+    /// are the server's ([`take`]).
     Effects,
     /// Level and XP (`character.level`, `character.xp`).
     Level,
@@ -45,11 +50,12 @@ pub enum Owner {
 
 /// Each part's owner. Stage 0: the client's, but the position (the server holds the
 /// player's actor where its moves were right, `coop::authority`). Stage 1: the inventory
-/// too (`coop::holdings`).
-pub const OWNERS: [(Part, Owner); 8] = [
+/// too (`coop::holdings`). Stage 2: health and the effects of what was taken or hit.
+pub const OWNERS: [(Part, Owner); 9] = [
     (Part::Inventory, Owner::Server),
+    (Part::Health, Owner::Server),
     (Part::Values, Owner::Client),
-    (Part::Effects, Owner::Client),
+    (Part::Effects, Owner::Server),
     (Part::Level, Owner::Client),
     (Part::Abilities, Owner::Client),
     (Part::Standing, Owner::Client),
@@ -69,8 +75,34 @@ fn take(into: &mut CoopPlayer, from: &CoopPlayer, part: Part) {
             into.actor.inventory.clone_from(&from.actor.inventory);
             into.actor.equip_locks.clone_from(&from.actor.equip_locks);
         }
-        Part::Values => into.extra.clone_from(&from.extra),
-        Part::Effects => into.effects.clone_from(&from.effects),
+        Part::Health => {
+            let codes = std::iter::once(fnv_game::actor_values::HEALTH).chain(fnv_game::actor_values::LIMB_CONDITIONS);
+            for c in codes {
+                match from.extra.av_damage.get(&c) {
+                    Some(d) => {
+                        into.extra.av_damage.insert(c, *d);
+                    }
+                    None => {
+                        into.extra.av_damage.remove(&c);
+                    }
+                }
+            }
+            (into.extra.dead, into.extra.unconscious) = (from.extra.dead, from.extra.unconscious);
+        }
+        Part::Values => {
+            // All but health's part (`Part::Health`).
+            let health = into.clone();
+            into.extra.clone_from(&from.extra);
+            take(into, &health, Part::Health);
+        }
+        Part::Effects => {
+            // The client's lasting ones (abilities, worn enchantments) and the server's
+            // others (module notes).
+            let lasting = |e: &fnv_game::game::ActiveEffect| e.permanent || e.worn.is_some();
+            let mut out: Vec<_> = into.effects.iter().filter(|e| lasting(e)).cloned().collect();
+            out.extend(from.effects.iter().filter(|e| !lasting(e)).cloned());
+            into.effects = out;
+        }
         Part::Level => {
             into.character.level = from.character.level;
             into.character.xp = from.character.xp;
@@ -133,10 +165,31 @@ mod tests {
         let kept = compose(&server, &client);
         assert_eq!((kept.actor.pos, kept.actor.rot, kept.actor.cell), (server.actor.pos, server.actor.rot, server.actor.cell), "the position is the server's");
         assert_eq!(kept.actor.inventory.as_ref().map(|i| i.count(FormId(0xF))), Some(5), "the items are the server's");
-        assert_eq!((kept.extra.av_damage.get(&16), kept.character.xp, kept.character.name.as_deref()), (Some(&40.0), 2000.0, Some("Six")));
+        assert_eq!((kept.character.xp, kept.character.name.as_deref()), (2000.0, Some("Six")));
         assert_eq!(owner(Part::Position), Owner::Server);
         assert_eq!(owner(Part::Inventory), Owner::Server);
-        assert_eq!(OWNERS.iter().filter(|(_, o)| *o == Owner::Server).count(), 2, "stage 1: the position and the items");
+        assert_eq!(kept.extra.av_damage.get(&16), Some(&0.0), "stage 2: the health is the server's");
+        assert_eq!(OWNERS.iter().filter(|(_, o)| *o == Owner::Server).count(), 4, "stage 2: the position, the items, health, effects");
+    }
+
+    /// Health is the server's, the rest of the values the client's; an ability stays the
+    /// client's, an aid item's effect is the server's.
+    #[test]
+    fn health_and_taken_effects_are_the_servers() {
+        let mut server = player(1.0, 0, 10.0, 0.0);
+        let mut client = player(1.0, 0, 50.0, 0.0);
+        client.extra.av_damage.insert(fnv_game::actor_values::KARMA, 3.0);
+        server.extra.dead = true;
+        let effect = |id: u32, permanent: bool| -> fnv_game::game::ActiveEffect {
+            serde_json::from_value(serde_json::json!({"id": id, "target": "0x00000014", "source": "0x00015169", "effect": "0x0001EA42", "index": 0, "magnitude": 1, "duration": 10.0, "elapsed": 0.0, "permanent": permanent})).unwrap()
+        };
+        client.effects = vec![effect(1, true), effect(2, false)];
+        server.effects = vec![effect(3, true), effect(4, false)];
+        let kept = compose(&server, &client);
+        assert_eq!(kept.extra.av_damage.get(&fnv_game::actor_values::HEALTH), Some(&10.0));
+        assert_eq!(kept.extra.av_damage.get(&fnv_game::actor_values::KARMA), Some(&3.0), "the client's other values");
+        assert!(kept.extra.dead);
+        assert_eq!(kept.effects.iter().map(|e| e.id).collect::<Vec<_>>(), vec![1, 4]);
     }
 
     /// Each part is listed once; `Other` is the client's (`compose` starts from it).

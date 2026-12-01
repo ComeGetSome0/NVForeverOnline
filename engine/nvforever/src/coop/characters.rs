@@ -51,6 +51,10 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// How far (percent) a client's health may part from its stand-in's before the server
+/// sends its own [design: the state's percent is rounded, and a hit lands a frame apart].
+const HEALTH_SLACK: f64 = 5.0;
+
 /// How long after the player's activation of a reference a rise is put down to it
 /// (seconds) [design: a script's AddItem runs in the frame of the activation].
 const GAIN_WINDOW: f32 = 2.0;
@@ -134,6 +138,8 @@ pub struct Kept {
     activated: Vec<(u32, f32)>,
     /// The server: when each reference last gave a player a harvest (`Progress::Gain`).
     harvested: std::collections::BTreeMap<u32, Instant>,
+    /// The server: each player's health checks that parted from its stand-in's in a row.
+    health_parted: std::collections::BTreeMap<u8, u8>,
     /// The server: each player's character as last kept (read back, or sent and composed
     /// with the server's parts), its account's name, and whether it is still to be put on
     /// the player's stand-in (module notes).
@@ -158,6 +164,18 @@ impl Kept {
         if count != 0 {
             self.moves.push((id, form, count));
         }
+    }
+
+    /// The client: a hit of `n` whose armour step the server took is coming: its fall in
+    /// health is the server's, not a hurt of this player's own world (`coop::holdings`).
+    pub(super) fn health_excuse(&mut self, n: f32) {
+        self.tracker.health_excuse(n);
+    }
+
+    /// The server: player `id`'s character is on its stand-in (its health and items there
+    /// are the truth).
+    pub(super) fn on_stand_in(&self, id: u8) -> bool {
+        self.last.get(&id).is_some_and(|l| !l.to_put)
     }
 
     /// The client: a move the server makes itself took `n` of `form` from this player
@@ -474,6 +492,16 @@ fn server_holdings(
                 }
             }
             net::Progress::InvCheck { serial, sum } => checks.push((id, serial, sum)),
+            // A hurt of the player's own world (stage 2): a loss only, within a bound.
+            net::Progress::Hurt { cause, amount } => {
+                let Some(a) = actors.get(&id).and_then(|a| a.0).filter(|_| k.last.get(&id).is_some_and(|l| !l.to_put)) else { continue };
+                if amount > super::holdings::HURT_MAX {
+                    warn!("holdings: {} says it lost {amount:.0} health at once: {} taken", name(k, id), super::holdings::HURT_MAX);
+                }
+                let amount = amount.clamp(0.0, super::holdings::HURT_MAX);
+                debug!("holdings: {} hurt by its world ({cause}): {amount:.1}", name(k, id));
+                super::holdings::hurt_stand_in(&mut rt.game, a, amount);
+            }
             net::Progress::Gain { serial, reference, form, count } => {
                 let seen = k.intents_seen.entry(id).or_default();
                 *seen = (*seen).max(serial);
@@ -543,6 +571,23 @@ fn server_holdings(
                 info!("holdings: {} attacked {} times with {:#010X} and spent no ammunition", name(k, id), st.attacks.wrapping_sub(at), st.weapon);
             }
             k.shots.insert(id, (st.attacks, 0));
+            // Its health as its state shows it (percent) against the stand-in's: two that
+            // part in a row are answered with the server's (stage 2).
+            if let (Some(a), true, false) = (actor, k.last.get(&id).is_some_and(|l| !l.to_put), st.health == net::HEALTH_UNKNOWN) {
+                let (now, full) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(a));
+                let ours = if full > 0.0 { (now / full * 100.0).clamp(0.0, 100.0) } else { 0.0 };
+                if (ours - f64::from(st.health)).abs() > HEALTH_SLACK {
+                    let n = k.health_parted.entry(id).or_default();
+                    *n += 1;
+                    if *n >= 2 {
+                        k.health_parted.remove(&id);
+                        info!("holdings: {}'s health shows {} %, the server's is {ours:.0} % ({now:.0}): the server's is sent", name(k, id), st.health);
+                        out.push(net::Progress::CharDelta { to: id, items: Vec::new(), health: Some(now as f32), xp: None });
+                    }
+                } else {
+                    k.health_parted.remove(&id);
+                }
+            }
         }
         if net::inventory_sum(counts.iter().map(|(f, n)| (*f, *n))) == sum {
             k.parted.remove(&id);
@@ -580,7 +625,18 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
                     }
                 }
             }
-            net::Progress::CharDelta { to, items, .. } if Some(to) == me => (items.into_iter().collect(), false),
+            net::Progress::CharDelta { to, items, health, .. } if Some(to) == me => {
+                // The server's health is the player's (stage 2; a god's test keeps its own).
+                if let (Some(h), false) = (health, god()) {
+                    nvf_play::script::with_world(rt, sim, |rt| super::holdings::set_health(&mut rt.game, p, f64::from(h)));
+                    k.tracker.health_rebase(f64::from(h));
+                    info!("holdings: the server's health taken: {h:.0}");
+                }
+                if items.is_empty() {
+                    continue;
+                }
+                (items.into_iter().collect(), false)
+            }
             _ => continue,
         };
         let changed = super::holdings::take_counts(&mut sim.world, p, &items, whole);
@@ -612,12 +668,38 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
             sources.push((r, script));
         }
     }
+    // Health (stage 2): a god's test keeps it whole here (the server still counts it and
+    // says when the player dies); else a fall the server's hits do not explain is told.
+    if god() {
+        if let Some(x) = rt.game.extra.get_mut(&p) {
+            x.av_damage.remove(&fnv_game::actor_values::HEALTH);
+        }
+        let (h, _) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(p));
+        k.tracker.health_rebase(h);
+    } else if !rt.game.is_dead(p) {
+        let (h, _) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(p));
+        k.tracker.observe_health(h);
+        out.extend(k.tracker.take_hurts());
+    }
     let data = rt.game.data;
     let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());
     k.tracker.observe(inv, now, |f| sources.iter().find(|(_, s)| fnv_game::coop::script_adds_item(data, *s, FormId(f))).map(|(r, _)| *r));
     let forms = sim.forms;
     out.extend(k.tracker.take(now, |f| matches!(forms.sig(FormId(f)).as_ref(), Some(b"ALCH" | b"BOOK" | b"INGR"))));
     out.extend(k.tracker.check(inv, now));
+}
+
+/// `NVF_COOP_TEST_FORGE=god` (a test aid, stage 2): this client keeps its player's health
+/// whole, as a cheat would; the server still counts the damage and says when it dies.
+fn god() -> bool {
+    static GOD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GOD.get_or_init(|| {
+        let on = std::env::var("NVF_COOP_TEST_FORGE").is_ok_and(|v| v.trim() == "god");
+        if on {
+            warn!("holdings: NVF_COOP_TEST_FORGE=god: this player's health is kept whole here; the server decides");
+        }
+        on
+    })
 }
 
 /// `NVF_COOP_TEST_FORGE`'s `items:<form>:<count>` (the form in hex).
@@ -790,6 +872,7 @@ pub fn keep_characters(
         k.parted.retain(|id, _| coop.peers.contains_key(id));
         k.shots.retain(|id, _| coop.peers.contains_key(id));
         k.worn_told.retain(|(id, _)| coop.peers.contains_key(id));
+        k.health_parted.retain(|id, _| coop.peers.contains_key(id));
         // Characters to put on their players' stand-ins, once those exist.
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             for (id, last) in k.last.iter_mut().filter(|(_, l)| l.to_put) {

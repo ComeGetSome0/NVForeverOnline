@@ -283,7 +283,7 @@ pub(super) fn far_fights(
             (None, None) => 1.0,
         };
         far.hits += 1;
-        stats.coop_hits.push((Some(me), RelayedHit { target, dealt, weapon: f.weapon, location: 0, critical: false, limb: None, armour: None }));
+        stats.coop_hits.push((Some(me), RelayedHit { target, dealt, weapon: f.weapon, location: 0, critical: false, limb: None, armour: None, taken: false }));
     }
     // Fights that ended (its target gone, it dead or out of the area): the AI holds again.
     if !shots.is_empty() {

@@ -20,6 +20,13 @@
 //!   answers one it cannot take with the server's counts of that item
 //!   (`net::Progress::CharDelta`); a checksum that parts from its own twice in a row with
 //!   the whole inventory (`net::Progress::CharSync`), which the client takes as it is.
+//! - **Health** (stage 2): the stand-in's is the truth. The server takes the armour step
+//!   of a hit on a stand-in itself and the player's game takes the damage as it is
+//!   (`nvf_play::combat::RelayedHit::taken`). A fall in the client's health that such a
+//!   hit does not explain (a fall, drowning, a trap) goes as a hurt
+//!   (`net::Progress::Hurt`, at most [`HURT_MAX`]); a client whose health parts from
+//!   the stand-in's twice in a row is told the server's (`CharDelta::health`). The server
+//!   says when a player dies (`coop::life`).
 
 use fnv_sim::{FormId, Inventory};
 use nvf_coop::net::{self, intent};
@@ -87,6 +94,42 @@ pub struct Tracker {
     pub serial: u32,
     looked_at: Option<f32>,
     checked_at: Option<f32>,
+    /// Health (stage 2): as last seen, and the server's damage taken since (a hit whose
+    /// armour step the server took), which is not the player's own hurt.
+    health_last: Option<f64>,
+    health_excused: f64,
+    hurts: Vec<f32>,
+}
+
+/// The most health one [`net::Progress::Hurt`] takes [design: more than any fall or trap
+/// does to a player; one that says more is taken as this much and logged].
+pub const HURT_MAX: f32 = 500.0;
+
+/// A hurt smaller than this is not told (a rounding in the actor values) [design].
+const HURT_MIN: f64 = 0.5;
+
+/// Take `amount` health off stand-in `r` (the server's truth, stage 2).
+pub fn hurt_stand_in(g: &mut fnv_game::Game, r: FormId, amount: f32) {
+    if amount > 0.0 && amount.is_finite() {
+        *g.extra.entry(r).or_default().av_damage.entry(fnv_game::actor_values::HEALTH).or_default() += f64::from(amount);
+    }
+}
+
+/// Stand-in `r` whole again (a respawn): no health or limb damage, not dead.
+pub fn heal_whole(g: &mut fnv_game::Game, r: FormId) {
+    let x = g.extra.entry(r).or_default();
+    x.av_damage.remove(&fnv_game::actor_values::HEALTH);
+    for c in fnv_game::actor_values::LIMB_CONDITIONS {
+        x.av_damage.remove(&c);
+    }
+    (x.dead, x.unconscious) = (false, false);
+}
+
+/// Set `r`'s health to `value` (the server's word on a client), by its damage.
+pub fn set_health(g: &mut fnv_game::Game, r: FormId, value: f64) {
+    let (now, _) = g.health_now_and_full(r);
+    let d = g.extra.entry(r).or_default().av_damage.entry(fnv_game::actor_values::HEALTH).or_default();
+    *d = (*d + now - value).max(0.0);
 }
 
 impl Tracker {
@@ -103,6 +146,41 @@ impl Tracker {
         self.last = Some(snapshot(inv));
         self.pending.clear();
         self.excused.clear();
+    }
+
+    /// The server's damage of `n` (a hit it took the armour step of) is coming: the fall
+    /// in health it makes is not the player's own hurt.
+    pub fn health_excuse(&mut self, n: f32) {
+        if n > 0.0 && n.is_finite() {
+            self.health_excused = (self.health_excused + f64::from(n)).min(10_000.0);
+        }
+    }
+
+    /// The player's health is `value` by the server's word (or a god's test): no fall.
+    pub fn health_rebase(&mut self, value: f64) {
+        self.health_last = Some(value);
+        self.health_excused = 0.0;
+    }
+
+    /// Compare the player's health with the last look: a fall the server's damage does
+    /// not explain is a hurt to tell; a rise is not told (the server heals).
+    pub fn observe_health(&mut self, value: f64) {
+        if let Some(last) = self.health_last.replace(value) {
+            let fall = last - value;
+            if fall > 0.0 {
+                let ex = fall.min(self.health_excused);
+                self.health_excused -= ex;
+                let rest = fall - ex;
+                if rest >= HURT_MIN {
+                    self.hurts.push(rest.min(f64::from(HURT_MAX)) as f32);
+                }
+            }
+        }
+    }
+
+    /// The hurts to send.
+    pub fn take_hurts(&mut self) -> Vec<net::Progress> {
+        std::mem::take(&mut self.hurts).into_iter().map(|amount| net::Progress::Hurt { cause: net::hurt::WORLD, amount }).collect()
     }
 
     /// Whether it is time to look again.
@@ -320,6 +398,25 @@ mod tests {
         assert!(t.check(Some(&inv(3, 10, None)), 0.0).is_none(), "no checksum before the gain is sent");
         let msgs = t.take(0.0, |_| true);
         assert!(matches!(msgs.as_slice(), [net::Progress::Gain { serial: 1, reference: 0x0010_2A3B, form: STIM, count: 2 }]));
+    }
+
+    /// A fall in health the server's own damage explains is not told; the rest is.
+    #[test]
+    fn a_hurt_is_told_unless_the_server_did_it() {
+        let mut t = Tracker::default();
+        t.observe_health(100.0);
+        t.health_excuse(30.0);
+        t.observe_health(70.0);
+        assert!(t.take_hurts().is_empty(), "the server's hit");
+        t.observe_health(55.0);
+        assert!(matches!(t.take_hurts().as_slice(), [net::Progress::Hurt { amount, .. }] if *amount == 15.0), "a fall of its own world");
+        t.observe_health(90.0);
+        assert!(t.take_hurts().is_empty(), "a rise is not told");
+        t.health_rebase(40.0);
+        t.observe_health(40.0);
+        assert!(t.take_hurts().is_empty(), "the server's word is no fall");
+        t.observe_health(40.0 - f64::from(HURT_MAX) - 100.0);
+        assert!(matches!(t.take_hurts().as_slice(), [net::Progress::Hurt { amount, .. }] if *amount == HURT_MAX));
     }
 
     /// The server takes an intent only for what the stand-in holds.

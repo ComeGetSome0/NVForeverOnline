@@ -1616,6 +1616,57 @@ equipped flags follow the intents only. The CharDelta for the server's own moves
 left out on purpose: the client already makes them itself, so a count sent on top would
 race with its own (absolute counts cannot tell which came first).
 
+**Server authority, stage 2 built 2026-12-01: health, damage and death are the
+server's.** Owners (`coop::ownership::OWNERS`): a new part, `Health` (the damage of
+Health and of the limb conditions, dead, unconscious), and `Effects` are the server's;
+the rest of the actor values (`Values`: karma, radiation, factions, SetActorValue's) stay
+the client's [design: they change by the client's own progression and its world (karma
+from a script's PlayerChange, rads), which the server does not run yet; moving them
+whole would lose those]. Of the effects, the server's are those of what was taken and
+what hit (aid items, poison, a hit's effects); the abilities of perks and traits and the
+worn items' enchantments stay the client's until the perks move (stage 3) [design]. The
+protocol is 163.
+
+- **A hit on a player** (an NPC's, or another player's in PvP: both reach the server as a
+  hit on the player's stand-in, `CombatStats::coop_hits`) has its armour step taken by the
+  server on the stand-in: `nvf_play::combat::armoured_damage` (the old client-side step,
+  made a function of any target): `damage::through_armour` with the attacker's side
+  (`RelayedHit::armour`) against the stand-in's worn armour (its inventory is the
+  server's, stage 1), resistances and DT/DR values; DT and DR off the damage for a far
+  fight's hit. The stand-in's health takes it (`holdings::hurt_stand_in`), and the
+  player's game is sent the damage as it is (`RelayedHit::taken`, the hit's armour byte
+  2), which it applies without its own armour. [observed: code] The armour step on a
+  stand-in reads the NPC tweaks (`npc_dt_ignores_condition`), being no `0x14`.
+- **Healing** is the server's too: an aid item's use is taken on the stand-in by the
+  game's rules (stage 1, `Game::consume`), so its effects heal the stand-in in the
+  server's world [hypothesis: that the effects tick on a stand-in like on any loaded
+  actor; to see in the live check]. Every 5 s, with the inventory's checksum, the
+  server compares the player's health as its state shows it (percent) with the
+  stand-in's; two that part by more than 5 points in a row are answered with the
+  server's health (`CharDelta::health`), which the client sets as its own.
+- **Damage only the client sees** (a fall, drowning, a trap, fire): a fall in the
+  client's health that no server hit explains (the hits it was sent with `taken` are
+  counted out, `Tracker::health_excuse`) goes as `Progress::Hurt` (cause
+  `hurt::WORLD`: the causes are not told apart yet), at most 500 a message (more is
+  logged and taken as 500); the server takes it off the stand-in, a loss only. A rise is
+  never told.
+- **Death is the server's word** (`coop::life`): a stand-in whose health is gone dies;
+  the server places the body, moves into it all the stand-in carried but the Pip-Boy,
+  non-playable and quest items, keeps it in the database as a container and sends
+  `Life::Body`. The client dies if it has not and takes the same items out of its own
+  inventory (counted out of its uses, `excuse`). `Life::Fell` is now a hint only (logged
+  while the server's character lives). A respawn is taken only from a player the server
+  holds dead; the stand-in comes back whole (`holdings::heal_whole`) with the starting
+  kit on it.
+- **Test aid**: `NVF_COOP_TEST_FORGE=god` keeps the client's health whole and tells no
+  hurt, as a cheat would; the server still counts the hits and kills it.
+
+Not yet [design]: limb damage and crippling on the server (a hit's limb part is applied
+by the client as before); perks that change damage taken (they are the client's until
+stage 3); hurts told apart by cause, and a bound in time rather than per message; the
+radiation and the other actor values; a god's test that also stops hits on the
+client's side (it only restores health there).
+
 ## 26. Server tools: settings file, commands, window
 
 The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,
