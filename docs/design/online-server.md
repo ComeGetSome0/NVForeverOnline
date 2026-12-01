@@ -1968,11 +1968,19 @@ games, progress). What it left open, and what was done (protocol 166):
   told the rules at once (`replication::tell_rules`), and the account's messages are
   taken whether anyone is placed or not (found by the smoke runs: the bots' log-ins
   waited for ever).
-- **The link lets a player in only after its log-in** (`nvf_coop::net::Session::
+- **Movement and being seen only with a character** (the owner's playtest of 2026-12-02:
+  a player still making its character stood in the world for the others). A logged-in
+  player's state and steps are taken only once the server keeps a character for it
+  (made through the menus and its sheet taken, or read back: `gate::Class::Movement`,
+  `characters::kept`; dropped before as `no character yet`), and the link lets it in only
+  then (`gate::Gate::let_in`, logged `gate: player N has its character: the others see it
+  now`). The netbots make a character too: logged in, each asks for its kept one and,
+  with none, sends a sheet (6, 6, 6, 6, 6, 5, 5; Medicine, Guns, Speech).
+- **The link lets a player in only when the server says** (`nvf_coop::net::Session::
   set_log_in_gate`, `admit`). The link itself passed some messages from one player to
   the others before the game's gate saw them: its state, look and animations to those
   near it, and a door, an unlock, a table game, a revive and progress to everyone. Until
-  `online::accounts` admits a player (when its log-in is taken), nobody hears its state,
+  the server admits a player (when it keeps its character), nobody hears its state,
   look or animations, it hears nobody's, it is on nobody's list of names, and what it
   would pass on is dropped at the link; a new player in a slot an admitted one had is not
   admitted.

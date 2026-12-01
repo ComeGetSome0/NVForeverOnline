@@ -233,6 +233,12 @@ impl Kept {
         self.store.as_ref()
     }
 
+    /// The server: whether it keeps a character for player `id` (made here or read back):
+    /// its movement is taken and the others see it only then (`online::server::gate`).
+    pub(super) fn kept(&self, id: u8) -> bool {
+        self.keeps.contains(&id)
+    }
+
     /// The server: whether player `id` is making a character (its sheet is wanted).
     pub(super) fn waits_for_sheet(&self, id: u8) -> bool {
         self.making.contains(&id)

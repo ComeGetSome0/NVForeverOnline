@@ -10,7 +10,10 @@
 //!   dropped or picked-up item, a shared container, a barter, a death, a shot or hit, an
 //!   unlock, a door, a character's parts...) and its movement (its state and steps) are
 //!   dropped (§26.2: before, movement was taken, so a player not logged in had a stand-in
-//!   in the world, its area simulated and NPCs fighting it). Admitted before log-in: the
+//!   in the world, its area simulated and NPCs fighting it). Its movement waits further,
+//!   until the server keeps a character for it (made through the menus or read back,
+//!   `online::characters`): a player making its character is in nobody's world, and it is
+//!   let into the others' only then ([`Gate::let_in`]). Admitted before log-in: the
 //!   handshake and presence (joining, losing and regaining the link, leaving, its name)
 //!   and its look (kept for its stand-in; the link passes it to nobody before log-in,
 //!   `nvf_coop::net::Session::admit`). A player's game shows the log-in form over a black
@@ -41,6 +44,8 @@ pub enum Class {
     Account,
     /// Anything else: taken only from a player logged in.
     Action,
+    /// Its movement (state, steps): taken only from a player with a character kept.
+    Movement,
 }
 
 /// The table's row for one kind of message.
@@ -66,11 +71,11 @@ const fn row(kind: &'static str, class: Class, rate: f32, burst: f32, max_bytes:
 /// stream): not limited.
 const PRESENCE: Rule = row("presence", Class::Link, 0.0, 0.0, 0);
 /// A player's state: 20 a second in play ([`net::SEND_HZ`]).
-const STATE: Rule = row("state", Class::Action, 60.0, 60.0, 0);
+const STATE: Rule = row("state", Class::Movement, 60.0, 60.0, 0);
 const NAME: Rule = row("name", Class::Link, 2.0, 5.0, 0);
 const LOOK: Rule = row("look", Class::Link, 2.0, 5.0, net::LOOK_MAX);
 /// A predicting player's steps: a few a packet, at its physics rate.
-const INPUTS: Rule = row("movement steps", Class::Action, 120.0, 120.0, net::INPUTS_MAX);
+const INPUTS: Rule = row("movement steps", Class::Movement, 120.0, 120.0, net::INPUTS_MAX);
 const ACCOUNT: Rule = row("account", Class::Account, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
 /// The chat takes one line each half second itself (`online::chat`).
 const CHAT: Rule = row("chat", Class::Action, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
@@ -147,19 +152,28 @@ pub fn class(e: &Event) -> Option<(u8, Class)> {
     rule(e).map(|(id, r, _)| (id, r.class))
 }
 
-/// Whether `e` is taken when its sender is `logged_in` (or is no player): the log-in part
-/// of the gate alone.
-pub fn admitted(e: &Event, logged_in: impl Fn(u8) -> bool) -> bool {
+/// Why `e` is not taken, its sender `logged_in` or not and with a `character` kept or not
+/// (or `None`: taken, or no player's): the log-in part of the gate alone.
+pub fn refusal(e: &Event, logged_in: impl Fn(u8) -> bool, character: impl Fn(u8) -> bool) -> Option<Refused> {
     match class(e) {
-        None | Some((_, Class::Link | Class::Account)) => true,
-        Some((id, Class::Action)) => logged_in(id),
+        None | Some((_, Class::Link | Class::Account)) => None,
+        Some((id, Class::Action)) => (!logged_in(id)).then_some(Refused::NotLoggedIn),
+        Some((id, Class::Movement)) if !logged_in(id) => Some(Refused::NotLoggedIn),
+        Some((id, Class::Movement)) => (!character(id)).then_some(Refused::NoCharacter),
     }
+}
+
+/// Whether `e` is taken (the log-in part of the gate, [`refusal`]).
+#[cfg(test)]
+pub fn admitted(e: &Event, logged_in: impl Fn(u8) -> bool, character: impl Fn(u8) -> bool) -> bool {
+    refusal(e, logged_in, character).is_none()
 }
 
 /// Why the gate dropped a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
     NotLoggedIn,
+    NoCharacter,
     TooBig,
     TooOften,
 }
@@ -168,6 +182,7 @@ impl Refused {
     fn word(self) -> &'static str {
         match self {
             Refused::NotLoggedIn => "logged in to no account",
+            Refused::NoCharacter => "no character yet",
             Refused::TooBig => "too big",
             Refused::TooOften => "too often",
         }
@@ -187,6 +202,8 @@ pub struct Gate {
     buckets: HashMap<(u8, &'static str), Bucket>,
     dropped: BTreeMap<u8, Dropped>,
     guard: (net::GuardCounts, Option<Instant>),
+    /// Players the link has let in (§26.2).
+    let_in: std::collections::BTreeSet<u8>,
 }
 
 struct Dropped {
@@ -197,10 +214,10 @@ struct Dropped {
 
 impl Gate {
     /// Whether the server takes `e` (module notes); a dropped one is counted for the log.
-    pub fn admit(&mut self, e: &Event, logged_in: impl Fn(u8) -> bool, now: Instant) -> bool {
+    pub fn admit(&mut self, e: &Event, logged_in: impl Fn(u8) -> bool, character: impl Fn(u8) -> bool, now: Instant) -> bool {
         let Some((id, r, bytes)) = rule(e) else { return true };
-        let why = if !admitted(e, &logged_in) {
-            Some(Refused::NotLoggedIn)
+        let why = if let Some(why) = refusal(e, &logged_in, &character) {
+            Some(why)
         } else if r.max_bytes > 0 && bytes > r.max_bytes {
             Some(Refused::TooBig)
         } else if !self.take(id, &r, now) {
@@ -272,6 +289,18 @@ impl Gate {
         *last = now;
     }
 
+    /// The link lets in each player the server keeps a character for (module notes): from
+    /// then on the others hear it and it hears them (`nvf_coop::net::Session::admit`).
+    pub fn let_in(&mut self, link: &net::Link, here: &[u8], character: impl Fn(u8) -> bool) {
+        self.let_in.retain(|id| here.contains(id));
+        for &id in here {
+            if character(id) && self.let_in.insert(id) {
+                link.admit(id);
+                bevy::log::info!("gate: player {id} has its character: the others see it now");
+            }
+        }
+    }
+
     /// Forget players no longer here.
     pub fn keep(&mut self, here: impl Fn(u8) -> bool) {
         self.dropped.retain(|id, _| here(*id));
@@ -296,30 +325,35 @@ mod tests {
         let account = Event::Reliable { id: 2, item: repl::pack_account(&repl::Account::LogIn { name: "six".into(), password: "pw".into() }) };
         let look = Event::Look { id: 2, look: vec![1] };
         for e in [Event::Joined { id: 2, name: "Six".into() }, Event::Left(2), Event::RelReset { id: 2 }, account, look] {
-            assert!(admitted(&e, out), "{e:?}");
+            assert!(admitted(&e, out, out), "{e:?}");
         }
         let ask = Event::Progress { id: 2, what: Progress::CharacterPart { to: 0, serial: 0, index: 0, total: 0, bytes: Vec::new() } };
         let hit = Event::Hit { id: 2, hit: vec![1, 2, 3] };
         let door = Event::Door { id: 2, reference: 0x1234, open: true };
         let state = Event::State { id: 2, state: net::PlayerState::at(net::Place::Exterior(0), [0.0; 3], 0.0) };
         let steps = Event::Inputs { id: 2, first: 1, frames: vec![net::InputFrame::default()] };
-        for e in [chat(), ask, hit, door, state, steps] {
-            assert!(!admitted(&e, out), "{e:?}");
-            assert!(admitted(&e, |id| id == 2), "logged in: {e:?}");
-            assert!(!admitted(&e, |id| id == 3), "another player's log-in is not its");
+        for e in [chat(), ask, hit, door, state.clone(), steps.clone()] {
+            assert!(!admitted(&e, out, out), "{e:?}");
+            assert!(admitted(&e, |id| id == 2, |id| id == 2), "logged in: {e:?}");
+            assert!(!admitted(&e, |id| id == 3, |id| id == 3), "another player's log-in is not its");
         }
+        // Movement waits for a character too; actions only for the log-in.
+        for e in [state, steps] {
+            assert_eq!(refusal(&e, |_| true, out), Some(Refused::NoCharacter), "{e:?}");
+        }
+        assert!(admitted(&chat(), |_| true, out));
         // The host's own messages (on a client) are no player's.
-        assert!(admitted(&Event::HostGone, out));
+        assert!(admitted(&Event::HostGone, out, out));
     }
 
     #[test]
     fn the_gate_drops_and_counts() {
         let mut g = Gate::default();
         let t = Instant::now();
-        assert!(!g.admit(&chat(), |_| false, t));
-        assert!(!g.admit(&chat(), |_| false, t));
+        assert!(!g.admit(&chat(), |_| false, |_| false, t));
+        assert!(!g.admit(&chat(), |_| false, |_| false, t));
         assert_eq!(g.dropped[&2].count, 1, "the first was logged, the second waits");
-        assert!(g.admit(&chat(), |_| true, t));
+        assert!(g.admit(&chat(), |_| true, |_| true, t));
         g.keep(|_| false);
         assert!(g.dropped.is_empty() && g.buckets.is_empty());
     }
@@ -331,16 +365,16 @@ mod tests {
         let mut g = Gate::default();
         let t = Instant::now();
         let door = |id| Event::Door { id, reference: 0x1234, open: true };
-        let taken = (0..100).filter(|_| g.admit(&door(2), |_| true, t)).count();
+        let taken = (0..100).filter(|_| g.admit(&door(2), |_| true, |_| true, t)).count();
         assert_eq!(taken, DOOR.burst as usize, "the burst, then nothing at once");
-        assert!(g.admit(&door(3), |_| true, t), "another player's bucket is full");
-        assert!(g.admit(&chat(), |_| true, t), "another kind's bucket is full");
+        assert!(g.admit(&door(3), |_| true, |_| true, t), "another player's bucket is full");
+        assert!(g.admit(&chat(), |_| true, |_| true, t), "another kind's bucket is full");
         // A second on: the rate's worth again.
         let later = t + Duration::from_secs(1);
-        let taken = (0..100).filter(|_| g.admit(&door(2), |_| true, later)).count();
+        let taken = (0..100).filter(|_| g.admit(&door(2), |_| true, |_| true, later)).count();
         assert_eq!(taken, DOOR.rate as usize);
         // Presence is never limited.
-        assert!((0..1000).all(|_| g.admit(&Event::Lost(2), |_| true, later)));
+        assert!((0..1000).all(|_| g.admit(&Event::Lost(2), |_| true, |_| true, later)));
     }
 
     /// A payload over its kind's size is dropped, whoever sends it.
@@ -348,9 +382,9 @@ mod tests {
     fn an_oversized_message_is_dropped() {
         let mut g = Gate::default();
         let t = Instant::now();
-        assert!(!g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX + 1] }, |_| true, t));
-        assert!(g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX] }, |_| true, t));
-        assert!(!g.admit(&Event::Look { id: 2, look: vec![0; net::LOOK_MAX + 1] }, |_| true, t));
+        assert!(!g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX + 1] }, |_| true, |_| true, t));
+        assert!(g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX] }, |_| true, |_| true, t));
+        assert!(!g.admit(&Event::Look { id: 2, look: vec![0; net::LOOK_MAX + 1] }, |_| true, |_| true, t));
     }
 
     /// Every kind a player may send has a row with a sane rate (the table is whole).

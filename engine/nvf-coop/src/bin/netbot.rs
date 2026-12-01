@@ -10,6 +10,8 @@
 //! taken, logs in to it, as a player does (online-server.md §26.2: a server takes a
 //! player's movement only once it is logged in), with the password in
 //! `NVF_NETBOT_PASSWORD` (the server's `bots` passes its own; `netbot` alone without it).
+//! Logged in, it asks for its kept character and, when there is none, sends a character's
+//! sheet ([`SHEET`]): the server takes a player's movement only once it keeps a character.
 //!
 //! Usage: `netbot <server address> <bots> <seconds> [spacing]`: `spacing` (game units,
 //! 16384 by default: four cells) between the grid's spots. Prints when each bot is
@@ -25,7 +27,7 @@
 //! each start a new handshake every round from the third second and leave it there (a
 //! flood of handshakes, for the server's guard, `nvf_coop::secure`).
 
-use nvf_coop::net::{new_token, Event, InputFrame, Place, PlayerState, Session, DEFAULT_PORT, VERSION};
+use nvf_coop::net::{new_token, Event, InputFrame, Place, PlayerState, Progress, Session, DEFAULT_PORT, VERSION};
 use nvf_coop::repl::{self, chat_channel, Account, Chat};
 use nvf_coop::secure::{Identity, Links, Opened};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
@@ -46,6 +48,11 @@ fn spot(i: usize, n: usize, spacing: f32) -> [f32; 3] {
     let (x, y) = ((i as i32) % side - half, (i as i32) / side - half);
     [GOODSPRINGS[0] + x as f32 * spacing, GOODSPRINGS[1] + y as f32 * spacing, GOODSPRINGS[2]]
 }
+
+/// A bot's character's sheet (`fnv_game::chargen::Sheet` as JSON; `{}` is the bot's
+/// number): the attributes add up to 40, three taggable skills (Medicine, Guns, Speech:
+/// actor values 37, 41, 43), no traits, the default look.
+const SHEET: &str = r#"{"look":null,"name":"NetBot {}","special":[6,6,6,6,6,5,5],"tags":[37,41,43],"traits":[]}"#;
 
 /// A bot's account: none asked yet, its registration or log-in asked, logged in, or none
 /// (`NVF_NETBOT_NO_ACCOUNT`).
@@ -153,6 +160,8 @@ fn main() {
                                 (_, false) => {
                                     *login = Login::In;
                                     println!("netbot {}: logged in as {name}", i + 1);
+                                    // Its kept character, if any.
+                                    s.send_progress(Progress::CharacterPart { to: 0, serial: 0, index: 0, total: 0, bytes: Vec::new() });
                                 }
                                 // The name is taken (an earlier run's): log in to it.
                                 (Login::Registering, true) => {
@@ -161,6 +170,17 @@ fn main() {
                                 }
                                 (_, true) => println!("netbot {}: not logged in: {why}", i + 1),
                             }
+                        } else if let Some(Account::SheetAnswer { why }) = repl::unpack_account(&item) {
+                            println!("netbot {}: its character's sheet was refused: {why}", i + 1);
+                        }
+                    }
+                    // None kept: one made from the sheet.
+                    Event::Progress { what: Progress::CharacterPart { total: 0, .. }, .. } => {
+                        let sheet = SHEET.replace("{}", &(i + 1).to_string());
+                        let parts = nvf_coop::parts::pack(sheet.as_bytes());
+                        let total = parts.len() as u16;
+                        for (k, bytes) in parts.into_iter().enumerate() {
+                            s.send_reliable(None, repl::pack_account(&Account::SheetPart { serial: 1, index: k as u16, total, bytes }));
                         }
                     }
                     Event::Refused => {

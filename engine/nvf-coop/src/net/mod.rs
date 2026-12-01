@@ -63,7 +63,8 @@
 //! ([`Session::admit`]: an online server's, once logged in to an account): until then
 //! nobody hears its state, look or animations, it hears nobody's, it is on nobody's list
 //! of names, and what it would pass on to the others (a door, an unlock, a table game, a
-//! revive, progress, an animation) is dropped here; its state, steps, hits and reliable
+//! revive, progress passed on, an animation) is dropped here; its state, steps, hits,
+//! progress for the host alone (its character's parts) and reliable
 //! items still reach the game, whose gate decides (nvforever `online::server::gate`).
 
 use std::collections::VecDeque;
@@ -1234,7 +1235,10 @@ impl Session {
             Msg::Progress { id, seq, what } => {
                 // From the guest it names only, never a host's kind; taken here and passed
                 // on to the others.
-                if what.host_only() || self.sender(from) != Some(id) || !self.progress.first(id, seq) {
+                // One not passed on (a character's parts, its requests) is for the game's
+                // gate even from a player not let in yet: it makes its character so.
+                let known = self.peers.iter().any(|p| p.addr == Some(from) && p.id == id);
+                if what.host_only() || !known || (what.passed_on() && !self.admitted(id)) || !self.progress.first(id, seq) {
                     return;
                 }
                 let msg = Msg::Progress { id, seq, what: what.clone() };

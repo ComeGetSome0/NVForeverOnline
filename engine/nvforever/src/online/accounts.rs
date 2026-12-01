@@ -15,9 +15,10 @@
 //!   log-ins"]: [`REGISTER_PER_HOUR`] registrations per address an hour; after
 //!   [`FAILS_BEFORE_PAUSE`] failed log-ins of an account or from an address, [`PAUSE`] of
 //!   refusals; the server's own PC (a loopback address) makes accounts unlimited. Each registration, log-in and refusal is in the audit, never the password.
-//! - **Before log-in** (online-server.md §26.2) the server's link lets the player in only
-//!   once it is logged in (`nvf_coop::net::Session::admit`): until then nobody hears it nor
-//!   it anyone, and the gate drops its movement and actions (`online::server::gate`). A
+//! - **Before log-in** (online-server.md §26.2) the gate drops a player's movement and
+//!   actions (`online::server::gate`), and its link lets it in (`nvf_coop::net::Session::
+//!   admit`: nobody hears it nor it anyone before) only once the server keeps a character
+//!   for it. A
 //!   player still logged in to no account [`Accounts::set_login_within`] after it joined
 //!   (`--login-seconds`, `login-seconds` in server.ini, 180 by default) is sent away, so
 //!   an idle or forged connection does not keep a player's place.
@@ -240,8 +241,6 @@ pub fn accounts_server(
                 info!("accounts: player {} {} {name}", p.id, if p.register { "registered and logged in as" } else { "logged in as" });
                 store.audit(what, name, "");
                 st.logged.insert(p.id, name.clone());
-                // Let in: heard by the others and hearing them (module notes).
-                link.admit(p.id);
                 link.send_reliable(Some(p.id), repl::pack_account(&Account::Answer { name: name.clone(), why: String::new() }));
                 if p.register {
                     if let Some(a) = ip(p.id) {

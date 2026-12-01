@@ -36979,6 +36979,7 @@ expect = [
   { re = 'co-op: NetBot1 joined', label = "a bot joins" },
   { re = 'co-op: NetBot3 joined', label = "every bot joins" },
   { re = 'accounts: player \d+ (registered and )?logged in as NetBot\d', label = "a bot logs in to its account (§26.2: movement only after a log-in)" },
+  { re = 'gate: player \d+ has its character: the others see it now', label = "a bot makes its character and is let in (§26.2)" },
   { re = 'co-op areas: player \d+ is away from the host, in .*: its surroundings are simulated here', label = "a bot's area is simulated" },
   { re = 'NVF-REPLY +\d+ +NetBot2 ', label = "players lists the bots" },
 ]

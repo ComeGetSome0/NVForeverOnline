@@ -1759,9 +1759,10 @@ fn take_events(
         let here: Vec<u8> = coop.peers.keys().copied().collect();
         coop.gate.keep(|id| here.contains(&id));
         coop.gate.log_guard(link.guard_counts(), wall);
+        coop.gate.let_in(link, &here, |id| coop.characters.kept(id));
     }
     for e in link.events() {
-        if gated && !coop.gate.admit(&e, |id| coop.accounts.account_of(id).is_some(), wall) {
+        if gated && !coop.gate.admit(&e, |id| coop.accounts.account_of(id).is_some(), |id| coop.characters.kept(id), wall) {
             continue;
         }
         match e {
