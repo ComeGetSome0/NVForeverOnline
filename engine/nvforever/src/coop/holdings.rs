@@ -167,8 +167,9 @@ impl Tracker {
         self.health_excused = 0.0;
     }
 
-    /// Compare the player's health with the last look: a fall the server's damage does
-    /// not explain is a hurt to tell; a rise is not told (the server heals).
+    /// Compare the player's health with the last look (the client passes its damage,
+    /// negated: a fall of the most health is no hurt): a fall the server's damage does not
+    /// explain is a hurt to tell; a rise is not told (the server heals).
     pub fn observe_health(&mut self, value: f64) {
         if let Some(last) = self.health_last.replace(value) {
             let fall = last - value;

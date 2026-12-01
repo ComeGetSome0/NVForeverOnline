@@ -62,6 +62,10 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// The weapon a player's state names with nothing in hand (`0x000001F4`): no item of its
+/// [observed: the live check of 2026-12-01, every new character's state].
+const FISTS: u32 = 0x0000_01F4;
+
 /// How far (percent) a client's health may part from its stand-in's before the server
 /// sends its own [design: the state's percent is rounded, and a hit lands a frame apart].
 const HEALTH_SLACK: f64 = 5.0;
@@ -657,7 +661,10 @@ fn server_holdings(
         // Worn items its state names that the stand-in does not hold: not put on it.
         if let Some(st) = state {
             for f in std::iter::once(st.weapon).chain(st.worn[..usize::from(st.worn_len).min(st.worn.len())].iter().copied()) {
-                if f != 0 && !held(f) && k.worn_told.insert((id, f)) {
+                // A non-playable one (the Fists, the Pip-Boy glove) is its own, not an item
+                // [observed: the live check of 2026-12-01, 0x000001F4 in hand].
+                let innate = f == FISTS || sim.forms.item(FormId(f)).is_none_or(|i| i.non_playable);
+                if f != 0 && !innate && !held(f) && k.worn_told.insert((id, f)) {
                     warn!("holdings: {} wears {f:#010X}, which its stand-in does not hold: not put on it", name(k, id));
                 }
             }
@@ -670,7 +677,9 @@ fn server_holdings(
             k.shots.insert(id, (st.attacks, 0));
             // Its health as its state shows it (percent) against the stand-in's: two that
             // part in a row are answered with the server's (stage 2).
-            if let (Some(a), true, false) = (actor, k.last.get(&id).is_some_and(|l| !l.to_put), st.health == net::HEALTH_UNKNOWN) {
+            // Not while the server holds it dead (`coop::life`): its game shows the downed
+            // screen until it comes back [observed: the live check of 2026-12-01].
+            if let (Some(a), true, false) = (actor.filter(|a| !rt.game.is_dead(*a)), k.last.get(&id).is_some_and(|l| !l.to_put), st.health == net::HEALTH_UNKNOWN) {
                 let (now, full) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(a));
                 let ours = if full > 0.0 { (now / full * 100.0).clamp(0.0, 100.0) } else { 0.0 };
                 if (ours - f64::from(st.health)).abs() > HEALTH_SLACK {
@@ -855,7 +864,7 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
                 // The server's health is the player's (stage 2; a god's test keeps its own).
                 if let (Some(h), false) = (health, god()) {
                     nvf_play::script::with_world(rt, sim, |rt| super::holdings::set_health(&mut rt.game, p, f64::from(h)));
-                    k.tracker.health_rebase(f64::from(h));
+                    k.tracker.health_rebase(-health_damage(&rt.game, p));
                     info!("holdings: the server's health taken: {h:.0}");
                 }
                 if items.is_empty() {
@@ -923,16 +932,17 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
         }
     }
     // Health (stage 2): a god's test keeps it whole here (the server still counts it and
-    // says when the player dies); else a fall the server's hits do not explain is told.
+    // says when the player dies); else damage the server's hits do not explain is told.
+    // The damage, not the health: a fall of the most health (a sync's attributes, an
+    // effect ending) is no hurt [observed: the live check of 2026-12-01, a synced
+    // Endurance took a player's health down and the server's stand-in died of it].
     if god() {
         if let Some(x) = rt.game.extra.get_mut(&p) {
             x.av_damage.remove(&fnv_game::actor_values::HEALTH);
         }
-        let (h, _) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(p));
-        k.tracker.health_rebase(h);
+        k.tracker.health_rebase(0.0);
     } else if !rt.game.is_dead(p) {
-        let (h, _) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(p));
-        k.tracker.observe_health(h);
+        k.tracker.observe_health(-health_damage(&rt.game, p));
         out.extend(k.tracker.take_hurts());
     }
     let data = rt.game.data;
@@ -946,6 +956,11 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     });
     out.extend(k.tracker.take(now, |f| matches!(forms.sig(FormId(f)).as_ref(), Some(b"ALCH" | b"BOOK" | b"INGR"))));
     out.extend(k.tracker.check(inv, now));
+}
+
+/// The health damage `r` has taken (its Health actor value's damage).
+fn health_damage(g: &fnv_game::Game, r: FormId) -> f64 {
+    g.extra.get(&r).and_then(|x| x.av_damage.get(&fnv_game::actor_values::HEALTH)).copied().unwrap_or(0.0)
 }
 
 /// `NVF_COOP_TEST_FORGE=god` (a test aid, stage 2): this client keeps its player's health

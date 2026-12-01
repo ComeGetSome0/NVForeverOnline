@@ -1766,6 +1766,33 @@ save.**
      server's twice in a row: the server's are sent`; `level:<n>`: `characters: <name>'s
      character parts from the server's (level ...)`.
 
+**The live check of the server authority, 2026-12-01** [observed: a `--release` server
+and three headless clients (`--play --headless --join`, each with an account and
+`NVF_COOP_TEST_SHEET`), every run with `--data` and `NVF_REPORTS=0`, homes of their own]:
+- Log-in: `accounts: player N registered and logged in as ...`; before it the gate
+  dropped one client's table-game message.
+- `NVF_COOP_TEST_FORGE=items:00015169:5`: two checksums parted, the server's items were
+  sent and the client took the five Stimpaks back off (`1 changed here [(86377, -5)]`).
+- `god` beside the scorpions: the stand-in's health ran out on the server, `life: Bob
+  died ... (the server's word)`, the client died too and its things went to the body.
+- `level:20`: the next character sent parted, the server's (level none) was taken.
+- Restart: the same character came back where it was. A database of schema 4 was copied
+  to `server.sqlite3.bak-2026-12-01` before its schema moved on; a character of rev 0
+  with level 30 and 10 XP was found suspect (`suspects`: "level 30 with 10 XP, which
+  needs 66700") and kept as it was.
+- Fixed by it: a fall of the most health (a synced Endurance) was told as a hurt and
+  killed a stand-in (a hurt is now the damage's rise, not the health's fall); the Fists
+  (`0x000001F4`) in hand were logged as a worn item not held; a dead stand-in's health
+  was answered every 5 s.
+- Not seen live (no client drives a menu or a harvest headless): a harvest, a barter
+  short of items, a skill book, an honest level-up. Their rules have unit tests; they are
+  for the owner's next playtest.
+- **30 against 60 frames a second** (30 network bots, the bots' own share of the CPU
+  apart): at `tick-hz 60` the frame 17.1 ms (worst 17.8), 58.6 frames a second, the
+  server process 11 % of one core; at 30 the frame 33.6 ms, 30 frames a second, 6 %. The
+  frame is the pace in both (its work is under the budget with light bots); 30 halves the
+  processor time.
+
 ## 26. Server tools: settings file, commands, window
 
 The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,
