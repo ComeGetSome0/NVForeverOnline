@@ -104,9 +104,12 @@ impl Repl {
 
 #[derive(Default)]
 pub(super) struct Repl {
-    /// An online server's items picked up from the ground by its players (player, form,
-    /// count), for their ledgers (`coop::characters`, no dupes).
+    /// An online server's items picked up from the ground by its players, and dropped
+    /// (player, form, count: - dropped), for their stand-ins (`coop::characters`).
     pub picked_up: Vec<(u8, u32, i32)>,
+    /// A client of an online server: its player's items that left by a move the server
+    /// makes (dropped, a pickup given back), for `coop::holdings` (form, count).
+    pub excuses: Vec<(u32, i32)>,
     /// An online server's shared containers' messages heard, by sender (`coop::stash`).
     pub stash_in: Vec<(u8, repl::Stash)>,
     /// An online server's barters and crafting heard, by sender (`coop::trade`).
@@ -458,7 +461,11 @@ pub(super) fn replicate(
         if std::mem::take(&mut coop.repl.held_for_solo) {
             info!("replication: this game is kept as the guest's own; the host's stream ({} messages waiting) is applied", coop.repl.inbox.len());
         }
-        guest_side(&mut commands, coop, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now)
+        let moved = guest_side(&mut commands, coop, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
+        for (form, n) in std::mem::take(&mut coop.repl.excuses) {
+            coop.characters.excuse(form, n);
+        }
+        moved
     };
     // A guest's copies of the objects the host's world moves follow the host: this
     // game's physics does not write them back (`PhysState::follow_only`), or its own
@@ -1227,6 +1234,8 @@ fn host_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, id: 
                     s.player_drop = true;
                 }
                 r.loose += 1;
+                // Off the player's stand-in (`coop::characters`).
+                r.picked_up.push((id, base, -count.max(1)));
                 info!("replication: player {} dropped {} x{count}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"));
                 link.send_reliable(Some(id), repl::pack_loose(&Loose::Made { local, host: made.0 }));
             }
@@ -1292,6 +1301,7 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
         Loose::Refused { reference, base, count } => {
             r.loose += 1;
             let back = sim.world.remove_item(FormId::PLAYER_REF, FormId(base), count).unwrap_or(0);
+            r.excuses.push((base, back));
             info!("replication: another player took {} {reference:#010X} first: {back} of {count} given back", sim.name(FormId(base)).unwrap_or("?"));
         }
         Loose::Dropped { .. } | Loose::Took { .. } => {}
@@ -1321,6 +1331,10 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
     r.drops_waiting.retain(|k, _| mine.iter().any(|m| m.0 .0 == *k));
     for (k, base, count, cell, pos, rot) in mine {
         let (pos, rot, sleeping) = phys.and_then(|p| p.ref_pose_now(k.0)).unwrap_or((pos, rot, false));
+        // Dropped now: the server's move once it goes (`coop::holdings`), not a use.
+        if !r.drops_waiting.contains_key(&k.0) && !r.drops_sent.contains(&k.0) {
+            r.excuses.push((base, count));
+        }
         let w = r.drops_waiting.entry(k.0).or_insert((now, pos, now));
         if (w.1[0] - pos[0]).hypot(w.1[1] - pos[1]).hypot(w.1[2] - pos[2]) > DROP_STILL {
             (w.1, w.2) = (pos, now);

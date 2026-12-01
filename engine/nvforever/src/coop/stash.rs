@@ -226,6 +226,10 @@ pub fn share_containers(
                 if d != 0 {
                     st.moves += 1;
                     let m = if d < 0 { Stash::Take { container: c, item: f, count: -d } } else { Stash::Put { container: c, item: f, count: d } };
+                    // A put is the server's move of the player's item, not its own use.
+                    if d > 0 {
+                        coop.characters.excuse(f, d);
+                    }
                     info!("stash: this player {} {} of {}: told the server", if d < 0 { "took" } else { "put in" }, d.abs(), sim.name(FormId(f)).unwrap_or("?"));
                     link.send_reliable(None, repl::pack_stash(&m));
                 }
@@ -291,6 +295,9 @@ pub fn share_containers(
                 Stash::Refused { container, item, count, put, gone } => {
                     let (p, i) = (FormId::PLAYER_REF, FormId(item));
                     let n = if put { sim.world.add_item(p, i, count).map(|_| count).unwrap_or(0) } else { sim.world.remove_item(p, i, count).unwrap_or(0) };
+                    if !put {
+                        coop.characters.excuse(item, n);
+                    }
                     redraw = true;
                     // The player is told why [design: NVForever's own words].
                     let line = match (put, gone) {

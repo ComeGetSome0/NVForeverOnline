@@ -251,8 +251,9 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             let actor = coop.peers[&id].actor.ok_or("the player has no body here yet")?;
             let (sim, rt) = game(sim, script)?;
             let item = form_named(&rt.game, args[1]).ok_or_else(|| format!("no form {:?}", args[1]))?;
+            // The script's AddItem puts it on the player's stand-in, the server's truth
+            // (`characters`), and its game is told (`PlayerChange`).
             run_as(rt, sim, actor, &format!("player.AddItem {item} {count}"))?;
-            coop.characters.moved(id, item.0, count);
             reply(format!("gave {count} x {} to {}", rt.game.data.name(item), coop.peers[&id].name));
         }
         "spawn" if !args.is_empty() => {

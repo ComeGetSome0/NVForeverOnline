@@ -23,16 +23,15 @@
 //!   player here has, and a client that cannot put its kept character on sends none that
 //!   run (the review of 2026-11-27).
 //!
-//! - **No dupes through the server's own moves** (P6): the server keeps each player's item
-//!   counts as last kept (or sent to it) and the moves it made of that player's items since
-//!   (`Kept::moved`: a put in or a take from a shared container, `coop::stash`; an item it
-//!   picked up from the ground, `replication`). A character sent with more of an item the
-//!   server took from it than that leaves (`clamp_to_ledger`) is kept with the excess taken
-//!   off, logged: a put in a container and the same item still in the inventory is one
-//!   item, not two.
-//!
-//! - **Barter and crafting** are made by the server (`coop::trade`): their moves go in the
-//!   ledger too.
+//! - **The items are the server's** (server authority, stage 1, `coop::holdings`): the
+//!   player's stand-in's inventory is the truth. Every move the server makes of a
+//!   player's items (`Kept::moved`: a put in or a take from a shared container or a body,
+//!   `coop::stash`; an item picked up or dropped, `replication`; barter and crafting,
+//!   `coop::trade`; the starting kit, `coop::life`; an event's reward) goes on the
+//!   stand-in; a script's AddItem on the player is the stand-in's already. A character a
+//!   client sends keeps the stand-in's items (`coop::ownership`). The ledger of P6 is
+//!   gone: with the server's items the truth, a client's count is never taken, so there is
+//!   nothing to hold it to.
 //!
 //! - **The server keeps the character on the player's stand-in** (server authority, stage
 //!   0, online-server.md §25): a character read back or sent is put on the player's actor
@@ -42,11 +41,7 @@
 //!   have no place on an actor that is not the game's own player: the server keeps them
 //!   beside it ([`Kept::last`]). The server saves each player itself from its stand-in
 //!   every [`SAVE_EVERY`], as it leaves (before its stand-in goes) and when the server
-//!   stops (audit "save-server"), each through the ledger as a client's.
-//!
-//! Not yet [design, P6's later steps]: the server's own inventories, from which every one
-//! of a client's items would come (a body's loot and a quest's reward are still its own
-//! game's: its copy decides what it gained there).
+//!   stops (audit "save-server").
 
 use super::Coop;
 use bevy::prelude::*;
@@ -109,9 +104,23 @@ pub struct Kept {
     /// The client: the server keeps no character for its account: one is made first
     /// (`coop::creation`).
     to_make: bool,
-    /// The server: each player's item counts as last kept or sent, and the server's own
-    /// moves of its items since (module notes, [`Kept::moved`]).
-    ledger: std::collections::BTreeMap<u8, Ledger>,
+    /// The server: its own moves of players' items not yet on their stand-ins
+    /// ([`Kept::moved`]): player, form, count (+ to it, - from it).
+    moves: Vec<(u8, u32, i32)>,
+    /// The server: the newest intents' number taken from each player, its checksums that
+    /// parted in a row, the worn items told of that its stand-in does not hold (logged
+    /// once), and its shots and ammunition spent since its last checksum
+    /// (`coop::holdings`).
+    intents_seen: std::collections::BTreeMap<u8, u32>,
+    parted: std::collections::BTreeMap<u8, u8>,
+    worn_told: std::collections::BTreeSet<(u8, u32)>,
+    shots: std::collections::BTreeMap<u8, (u16, i64)>,
+    /// The client: its watch over its items (`coop::holdings`), and the forged item of a
+    /// test (`NVF_COOP_TEST_FORGE`) added.
+    tracker: super::holdings::Tracker,
+    forged: bool,
+    /// The client: what each trade asked takes from the player, by serial, until answered.
+    pub(super) trade_takes: std::collections::BTreeMap<u32, Vec<(u32, i32)>>,
     /// The server: each player's character as last kept (read back, or sent and composed
     /// with the server's parts), its account's name, and whether it is still to be put on
     /// the player's stand-in (module notes).
@@ -129,54 +138,19 @@ pub(super) struct Last {
     to_put: bool,
 }
 
-/// A player's items as the server last kept or sent them (form, count), and the server's
-/// own moves of them since (form, count: + in, - out).
-#[derive(Default, Clone, Debug, PartialEq)]
-pub(super) struct Ledger {
-    base: std::collections::BTreeMap<u32, i32>,
-    moves: std::collections::BTreeMap<u32, i32>,
-}
-
-impl Ledger {
-    fn of(inv: Option<&fnv_sim::Inventory>) -> Ledger {
-        let mut base = std::collections::BTreeMap::new();
-        for (form, _, count) in inv.into_iter().flat_map(|i| i.groups()) {
-            *base.entry(form.0).or_default() += count;
-        }
-        Ledger { base, moves: Default::default() }
-    }
-}
-
-/// What a character sent with `inv` may hold of each item the server took from the player
-/// since `ledger`'s counts (module notes): for each such item, its count then plus the
-/// server's moves since; the excess is taken off `inv`. Returns (form, taken off).
-pub(super) fn clamp_to_ledger(ledger: &Ledger, inv: &mut fnv_sim::Inventory) -> Vec<(u32, i32)> {
-    let mut off = Vec::new();
-    for (&form, &moved) in ledger.moves.iter().filter(|(_, m)| **m < 0) {
-        let allowed = (ledger.base.get(&form).copied().unwrap_or(0) + moved).max(0);
-        let has = inv.count(FormId(form));
-        if has > allowed {
-            let n = inv.remove(FormId(form), has - allowed);
-            off.push((form, n));
-        }
-    }
-    off
-}
-
 impl Kept {
-    /// The server moved `count` of player `id`'s item `form` (+ to it, - from it), for its
-    /// ledger (module notes).
+    /// The server moved `count` of player `id`'s item `form` (+ to it, - from it): it goes
+    /// on the player's stand-in (module notes).
     pub(super) fn moved(&mut self, id: u8, form: u32, count: i32) {
-        if let Some(l) = self.ledger.get_mut(&id) {
-            *l.moves.entry(form).or_default() += count;
+        if count != 0 {
+            self.moves.push((id, form, count));
         }
     }
 
-    /// What the server knows player `id` holds of item `form`: its count as last kept plus
-    /// the server's moves since (`None`: no ledger for it).
-    pub(super) fn ledger_count(&self, id: u8, form: u32) -> Option<i32> {
-        let l = self.ledger.get(&id)?;
-        Some(l.base.get(&form).copied().unwrap_or(0) + l.moves.get(&form).copied().unwrap_or(0))
+    /// The client: a move the server makes itself took `n` of `form` from this player
+    /// (`coop::holdings`): its fall is not the player's own use.
+    pub(super) fn excuse(&mut self, form: u32, n: i32) {
+        self.tracker.excuse(form, n, clock());
     }
 
     /// The server: player `id` left; `copy` is its character as its stand-in had it (read
@@ -238,6 +212,26 @@ impl Kept {
     }
 }
 
+/// Seconds since the first call: the clock of `coop::holdings`'s watch.
+fn clock() -> f32 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f32()
+}
+
+/// What the server holds of player `id`'s item `form` (module notes): its stand-in's
+/// count (its last kept character's while that is not on it yet) and the server's moves
+/// not yet on it; `None` before any character of the player is known here.
+pub(super) fn held(coop: &Coop, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
+    let k = &coop.characters;
+    let last = k.last.get(&id)?;
+    let inv = match coop.peers.get(&id).and_then(|p| p.actor).filter(|_| !last.to_put).and_then(|a| world.peek(a)) {
+        Some(s) => s.inventory.as_ref(),
+        None => last.player.actor.inventory.as_ref(),
+    };
+    let pending: i32 = k.moves.iter().filter(|(i, f, _)| *i == id && *f == form).map(|m| m.2).sum();
+    Some(inv.map_or(0, |i| i.count(FormId(form))) + pending)
+}
+
 /// The database's path: `server.sqlite3` in the home this game runs with.
 fn store_path() -> Option<std::path::PathBuf> {
     fnv_install::EngineHome::user().map(|h| h.root.join("server.sqlite3"))
@@ -248,6 +242,15 @@ fn parts(to: u8, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
     let chunks = nvf_coop::parts::pack(bytes);
     let total = chunks.len() as u16;
     chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharacterPart { to, serial, index: i as u16, total, bytes: c }).collect()
+}
+
+/// A player's items as the server holds them (counts by form), as the parts of a
+/// `CharSync` (`coop::holdings`).
+fn sync_parts(to: u8, serial: u32, counts: &std::collections::BTreeMap<u32, i32>) -> Vec<net::Progress> {
+    let bytes = serde_json::to_vec(counts).unwrap_or_default();
+    let chunks = nvf_coop::parts::pack(&bytes);
+    let total = chunks.len() as u16;
+    chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharSync { to, serial, index: i as u16, total, bytes: c }).collect()
 }
 
 /// The name `--coop-name` gives when none is chosen: shared by every such player, so no
@@ -350,19 +353,12 @@ pub(super) fn copy_of_stand_in(rt: &mut nvf_play::script::Runtime, sim: &mut nvf
 }
 
 /// The server saves player `id` itself (module notes): its last kept character with the
-/// server's parts from `server` (its stand-in's copy; none: as last kept), held to its
-/// ledger.
-fn save_by_server(store: &nvf_store::StoreThread, ledger: Option<&Ledger>, last: &mut Last, server: Option<&fnv_game::coop::CoopPlayer>, why: &str) {
-    let mut player = match server {
+/// server's parts from `server` (its stand-in's copy; none: as last kept).
+fn save_by_server(store: &nvf_store::StoreThread, last: &mut Last, server: Option<&fnv_game::coop::CoopPlayer>, why: &str) {
+    let player = match server {
         Some(s) => super::ownership::compose(s, &last.player),
         None => last.player.clone(),
     };
-    if let (Some(l), Some(inv)) = (ledger, player.actor.inventory.as_mut()) {
-        for (form, n) in clamp_to_ledger(l, inv) {
-            warn!("characters: {}'s character on the server holds {n} more of {form:#010X} than its ledger leaves: saved without them", last.name);
-            store.audit("dupe", &last.name, &format!("{n} of {form:#010X} taken off (server's save)"));
-        }
-    }
     last.player = player.clone();
     let name = last.name.clone();
     let row = nvf_store::CharacterRow { account: Some(name.clone()), ..split_items(player) };
@@ -384,8 +380,186 @@ fn save_these_by_server(k: &mut Kept, actors: &[(u8, Option<FormId>)], rt: &mut 
         let Some(last) = k.last.get_mut(&id).filter(|_| k.keeps.contains(&id)) else { continue };
         // A character not yet on its stand-in is not read back from it.
         let server = actor.filter(|_| !last.to_put).and_then(|r| copy_of_stand_in(rt, sim, r));
-        save_by_server(store, k.ledger.get(&id), last, server.as_ref(), why);
+        save_by_server(store, last, server.as_ref(), why);
     }
+}
+
+/// A stand-in's inventory, or the last kept character's while it is not on its stand-in.
+fn truth<'a>(k: &'a mut std::collections::BTreeMap<u8, Last>, world: &'a mut fnv_sim::World<'_>, id: u8, actor: Option<FormId>) -> Option<&'a mut fnv_sim::Inventory> {
+    let last = k.get_mut(&id)?;
+    match actor.filter(|_| !last.to_put) {
+        Some(a) => world.inventory_mut(a).ok(),
+        None => Some(last.player.actor.inventory.get_or_insert_with(fnv_sim::Inventory::new)),
+    }
+}
+
+/// The server (module notes, `coop::holdings`): its own moves on the stand-ins, then each
+/// player's intents (taken when the stand-in has the item, else answered with the
+/// server's counts) and checksums (one that parts twice in a row is answered with the
+/// whole inventory); the worn items a player's state names that its stand-in does not
+/// hold are logged, and shots with no ammunition spent. What to send.
+fn server_holdings(
+    k: &mut Kept,
+    actors: &std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)>,
+    rt: &mut nvf_play::script::Runtime,
+    sim: &mut nvf_play::sim::SimState,
+    heard: Vec<(u8, net::Progress)>,
+) -> Vec<net::Progress> {
+    use nvf_coop::net::intent;
+    let mut out = Vec::new();
+    let name = |k: &Kept, id: u8| k.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone());
+    for (id, form, count) in std::mem::take(&mut k.moves) {
+        let actor = actors.get(&id).and_then(|a| a.0);
+        let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) else { continue };
+        if count > 0 {
+            inv.add(FormId(form), count);
+        } else {
+            let took = inv.remove(FormId(form), -count);
+            if took < -count {
+                warn!("holdings: the server took {} of {form:#010X} from {}, whose stand-in held {took}", -count, name(k, id));
+            }
+        }
+    }
+    let mut checks = Vec::new();
+    for (id, what) in heard {
+        match what {
+            net::Progress::Intents { serial, list } => {
+                let seen = k.intents_seen.entry(id).or_default();
+                *seen = (*seen).max(serial);
+                let actor = actors.get(&id).and_then(|a| a.0);
+                let current = k.last.get(&id).is_some_and(|l| !l.to_put) && actor.is_some_and(|a| sim.world.peek(a).is_some());
+                for (kind, form, value) in list {
+                    let f = FormId(form);
+                    let sig = sim.forms.sig(f);
+                    // A use of an ingestible by the game's rules, on the stand-in (its
+                    // effects there; the client's own are the player's, stage 2).
+                    let taken = if kind == intent::USE && sig == Some(*b"ALCH") && current {
+                        let a = actor.expect("current");
+                        let has = sim.world.item_count(a, f).unwrap_or(0);
+                        if has < value || value <= 0 {
+                            Err(format!("{value} of {form:#010X} used, {has} held"))
+                        } else {
+                            (0..value).try_for_each(|_| nvf_play::script::with_world(rt, sim, |rt| rt.game.consume(a, f).map(|_| ())))
+                        }
+                    } else {
+                        match truth(&mut k.last, &mut sim.world, id, actor) {
+                            Some(inv) => super::holdings::apply(inv, kind, form, value),
+                            None => Err("no character known".into()),
+                        }
+                    };
+                    if kind == intent::SPENT && sig == Some(*b"AMMO") {
+                        k.shots.entry(id).or_default().1 += i64::from(value);
+                    }
+                    if let Err(why) = taken {
+                        warn!("holdings: {}'s intent {kind} of {form:#010X} ({value}) not taken: {why}", name(k, id));
+                        if let Some(store) = k.store.as_ref() {
+                            store.audit("refused-intent", &name(k, id), &why);
+                        }
+                        let now = truth(&mut k.last, &mut sim.world, id, actor).map_or(0, |i| i.count(f));
+                        out.push(net::Progress::CharDelta { to: id, items: vec![(form, now)], health: None, xp: None });
+                    }
+                }
+            }
+            net::Progress::InvCheck { serial, sum } => checks.push((id, serial, sum)),
+            _ => {}
+        }
+    }
+    for (id, serial, sum) in checks {
+        // Not before the intents it follows are taken.
+        if k.intents_seen.get(&id).copied().unwrap_or(0) < serial {
+            continue;
+        }
+        let (actor, state) = actors.get(&id).copied().unwrap_or((None, None));
+        let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) else { continue };
+        let counts = super::holdings::counts(Some(inv));
+        let held = |f: u32| f != 0 && counts.get(&f).copied().unwrap_or(0) > 0;
+        // Worn items its state names that the stand-in does not hold: not put on it.
+        if let Some(st) = state {
+            for f in std::iter::once(st.weapon).chain(st.worn[..usize::from(st.worn_len).min(st.worn.len())].iter().copied()) {
+                if f != 0 && !held(f) && k.worn_told.insert((id, f)) {
+                    warn!("holdings: {} wears {f:#010X}, which its stand-in does not hold: not put on it", name(k, id));
+                }
+            }
+            // Shots with no ammunition spent (logged) [design: a melee weapon or a
+            // thrown one spends none; this only points at a client that tells nothing].
+            let (at, spent) = k.shots.get(&id).copied().unwrap_or((st.attacks, 0));
+            if st.attacks.wrapping_sub(at) >= 20 && spent == 0 && st.weapon != 0 {
+                info!("holdings: {} attacked {} times with {:#010X} and spent no ammunition", name(k, id), st.attacks.wrapping_sub(at), st.weapon);
+            }
+            k.shots.insert(id, (st.attacks, 0));
+        }
+        if net::inventory_sum(counts.iter().map(|(f, n)| (*f, *n))) == sum {
+            k.parted.remove(&id);
+            continue;
+        }
+        let parted = k.parted.entry(id).or_default();
+        *parted += 1;
+        if *parted < 2 {
+            continue;
+        }
+        k.parted.remove(&id);
+        warn!("holdings: {}'s items part from the server's twice in a row: the server's are sent ({} stacks)", name(k, id), counts.len());
+        if let Some(store) = k.store.as_ref() {
+            store.audit("sync", &name(k, id), &format!("{} stacks", counts.len()));
+        }
+        k.serial = k.serial.wrapping_add(1);
+        out.extend(sync_parts(id, k.serial, &counts));
+    }
+    out
+}
+
+/// The client (module notes, `coop::holdings`): the server's counts taken as they are, its
+/// own uses told, its checksum sent, and a test's forged item added.
+fn client_holdings(k: &mut Kept, me: Option<u8>, sim: &mut nvf_play::sim::SimState, heard: Vec<(u8, net::Progress)>, out: &mut Vec<net::Progress>) {
+    let p = FormId::PLAYER_REF;
+    for (_, what) in heard {
+        let (items, whole) = match what {
+            net::Progress::CharSync { to, serial, index, total, bytes } if Some(to) == me => {
+                let Some(whole) = k.parts.take(0, serial, index, total, bytes) else { continue };
+                match serde_json::from_slice::<std::collections::BTreeMap<u32, i32>>(&whole) {
+                    Ok(c) => (c, true),
+                    Err(e) => {
+                        warn!("holdings: the server's items do not read: {e}");
+                        continue;
+                    }
+                }
+            }
+            net::Progress::CharDelta { to, items, .. } if Some(to) == me => (items.into_iter().collect(), false),
+            _ => continue,
+        };
+        let changed = super::holdings::take_counts(&mut sim.world, p, &items, whole);
+        k.tracker.rebase(sim.world.peek(p).and_then(|s| s.inventory.as_ref()));
+        info!("holdings: the server's {} taken ({} items listed): {} changed here {changed:?}", if whole { "items" } else { "counts" }, items.len(), changed.len());
+    }
+    let now = clock();
+    // A test's forged item (`NVF_COOP_TEST_FORGE=items:<form>:<count>`), never told: the
+    // server's checksum finds it and takes it back.
+    if !k.forged && k.ready.is_some_and(|t| t.elapsed() >= Duration::from_secs(10)) {
+        k.forged = true;
+        if let Some((form, count)) = std::env::var("NVF_COOP_TEST_FORGE").ok().and_then(|v| forge_of(&v)) {
+            let n = sim.world.add_item(p, FormId(form), count).map(|_| count).unwrap_or(0);
+            warn!("holdings: NVF_COOP_TEST_FORGE: {n} of {form:#010X} added here alone; the server should take them back");
+        }
+    }
+    if !k.tracker.due(now) {
+        return;
+    }
+    let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());
+    k.tracker.observe(inv, now);
+    let forms = sim.forms;
+    out.extend(k.tracker.take(now, |f| matches!(forms.sig(FormId(f)).as_ref(), Some(b"ALCH" | b"BOOK" | b"INGR"))));
+    out.extend(k.tracker.check(inv, now));
+}
+
+/// `NVF_COOP_TEST_FORGE`'s `items:<form>:<count>` (the form in hex).
+fn forge_of(v: &str) -> Option<(u32, i32)> {
+    let mut it = v.trim().split(':');
+    if it.next()? != "items" {
+        return None;
+    }
+    let form = u32::from_str_radix(it.next()?.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
+    let count = it.next()?.parse::<i32>().ok().filter(|n| *n > 0)?;
+    Some((form, count))
 }
 
 /// Each frame (module notes).
@@ -415,6 +589,7 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         // Characters players sent, and their requests. A character is its account's and goes
         // by its name (`coop::accounts`, one session an account): a player logged in to
         // none keeps nothing.
+        let (heard, intents): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         for (id, what) in heard {
             let net::Progress::CharacterPart { serial, index, total, bytes, .. } = what else { continue };
             let Some(name) = coop.accounts.account_of(id).map(str::to_string) else {
@@ -441,33 +616,27 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             // Kept only when it reads back as a character.
             match serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole) {
                 Ok(mut player) => {
-                    // No more of an item the server took from it than its ledger leaves
-                    // (module notes).
-                    if let (Some(l), Some(inv)) = (k.ledger.get(&id), player.actor.inventory.as_mut()) {
-                        for (form, n) in clamp_to_ledger(l, inv) {
-                            warn!("characters: {name}'s character holds {n} more of {form:#010X} than the server left it after its own moves: kept without them");
-                            store.audit("dupe", &name, &format!("{n} of {form:#010X} taken off"));
-                        }
-                    }
-                    k.ledger.insert(id, Ledger::of(player.actor.inventory.as_ref()));
                     // Each part from its owner (`coop::ownership`): the server's from its
-                    // copy on the player's stand-in (stage 0: where it is, as the server
-                    // holds its actor, `coop::authority`, not as its game says: where it
-                    // comes back).
+                    // copy on the player's stand-in (where it is, as the server holds its
+                    // actor, `coop::authority`, not as its game says: where it comes back;
+                    // its items, stage 1), else from its last kept character.
                     let on_stand_in = k.last.get(&id).is_some_and(|l| !l.to_put);
                     let stand_in = coop.peers.get(&id).and_then(|p| p.actor).filter(|_| on_stand_in);
                     let server_copy = match (stand_in, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
                         (Some(a), Some(rt), Some(sim)) => copy_of_stand_in(rt, sim, a),
                         _ => None,
                     };
+                    // The server's moves not yet on the stand-in go on after it is put on again.
+                    let server_copy = server_copy.or_else(|| k.last.get(&id).map(|l| l.player.clone()));
                     match server_copy {
                         Some(server) => player = super::ownership::compose(&server, &player),
-                        None => {
-                            let held = coop.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
-                            if let Some((cell, pos, rot)) = held {
-                                (player.actor.cell, player.actor.pos, player.actor.rot) = (Some(cell), pos, rot);
-                            }
-                        }
+                        // A new character's first copy is its game's (its sheet was checked,
+                        // `coop::creation`) [design].
+                        None => info!("characters: {name}'s first character here is as its game made it"),
+                    }
+                    let place = coop.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
+                    if let (None, Some((cell, pos, rot))) = (stand_in, place) {
+                        (player.actor.cell, player.actor.pos, player.actor.rot) = (Some(cell), pos, rot);
                     }
                     // The stand-in takes the client's parts (it is always current).
                     k.last.insert(id, Last { name: name.clone(), player: player.clone(), to_put: true });
@@ -504,7 +673,6 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             match row.map(|r| join_items(&r).map(|p| (p, r.items.len()))) {
                 Some(Ok((player, rows))) => {
                     k.keeps.insert(l.id);
-                    k.ledger.insert(l.id, Ledger::of(player.actor.inventory.as_ref()));
                     // On the player's stand-in, once it is there (module notes).
                     k.last.insert(l.id, Last { name: l.name.clone(), player: player.clone(), to_put: true });
                     // Back where it was when it was last kept (its first answer this visit).
@@ -537,11 +705,14 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         for (id, copy) in std::mem::take(&mut k.leaving) {
             if let Some(mut last) = k.last.remove(&id) {
                 let server = copy.as_ref().filter(|_| !last.to_put);
-                save_by_server(store, k.ledger.get(&id), &mut last, server, "left");
+                save_by_server(store, &mut last, server, "left");
             }
         }
         k.last.retain(|id, _| coop.peers.contains_key(id));
-        k.ledger.retain(|id, _| coop.peers.contains_key(id));
+        k.intents_seen.retain(|id, _| coop.peers.contains_key(id));
+        k.parted.retain(|id, _| coop.peers.contains_key(id));
+        k.shots.retain(|id, _| coop.peers.contains_key(id));
+        k.worn_told.retain(|(id, _)| coop.peers.contains_key(id));
         // Characters to put on their players' stand-ins, once those exist.
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             for (id, last) in k.last.iter_mut().filter(|(_, l)| l.to_put) {
@@ -552,6 +723,12 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 }
                 last.to_put = false;
             }
+        }
+        // The server's own moves, then the players' intents and checksums (module notes,
+        // `coop::holdings`).
+        if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+            let actors: std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)> = coop.peers.iter().map(|(id, p)| (*id, (p.actor, p.samples.back().map(|s| s.1)))).collect();
+            out.extend(server_holdings(k, &actors, rt, sim, intents));
         }
         // The server's own save, every SAVE_EVERY.
         if k.saved_at.get_or_insert_with(Instant::now).elapsed() >= SAVE_EVERY {
@@ -565,6 +742,10 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
         let me = link.id();
         let k = &mut coop.characters;
+        let (heard, syncs): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
+        if let (true, Some(sim)) = (k.ready.is_some(), sim.as_deref_mut()) {
+            client_holdings(k, me, sim, syncs, &mut out);
+        }
         for (_, what) in heard {
             let net::Progress::CharacterPart { to, serial, index, total, bytes } = what else { continue };
             if Some(to) != me || k.ready.is_some() || k.broken || k.to_make {
@@ -680,26 +861,31 @@ mod tests {
         assert_eq!(whole.as_deref(), Some(&bytes[..]));
     }
 
-    /// A character's items go out as rows and come back as the same inventory groups,
-    /// worn, damaged and modded ones apart; one kept before rows keeps its own.
-    /// A put in a container is one item, not two: a character sent with it still in its
-    /// inventory is kept without it; an item the server did not take is left alone.
+    /// A test's forged item reads from its setting.
     #[test]
-    fn a_character_keeps_no_more_of_an_item_than_the_server_left_it() {
-        let mut inv = fnv_sim::Inventory::new();
-        inv.add(FormId(0x15169), 10);
-        inv.add(FormId(0x15168), 3);
-        let mut l = Ledger::of(Some(&inv));
-        // The server took 4 stimpaks into a container, gave 1 from another.
-        *l.moves.entry(0x15169).or_default() -= 4;
-        *l.moves.entry(0x15169).or_default() += 1;
-        // The client says it still has 10, and 5 of the other.
-        inv.add(FormId(0x15168), 2);
-        assert_eq!(clamp_to_ledger(&l, &mut inv), vec![(0x15169, 3)]);
-        assert_eq!(inv.count(FormId(0x15169)), 7);
-        assert_eq!(inv.count(FormId(0x15168)), 5, "not taken by the server: the client's word");
+    fn a_forge_setting_reads() {
+        assert_eq!(forge_of("items:15169:3"), Some((0x15169, 3)));
+        assert_eq!(forge_of("items:0x0000000F:250"), Some((0xF, 250)));
+        assert_eq!(forge_of("items:15169:0"), None);
+        assert_eq!(forge_of("caps:1:1"), None);
     }
 
+    /// A sync goes in parts and reads back as the server's counts.
+    #[test]
+    fn a_sync_reads_back_as_the_servers_counts() {
+        let counts: std::collections::BTreeMap<u32, i32> = [(0xF, 250), (0x15169, 3)].into_iter().collect();
+        let mut r = nvf_coop::parts::Reassembly::default();
+        let mut whole = None;
+        for p in sync_parts(2, 5, &counts) {
+            if let net::Progress::CharSync { serial, index, total, bytes, .. } = p {
+                whole = r.take(0, serial, index, total, bytes).or(whole);
+            }
+        }
+        assert_eq!(serde_json::from_slice::<std::collections::BTreeMap<u32, i32>>(&whole.unwrap()).unwrap(), counts);
+    }
+
+    /// A character's items go out as rows and come back as the same inventory groups,
+    /// worn, damaged and modded ones apart; one kept before rows keeps its own.
     #[test]
     fn a_characters_items_are_rows_and_come_back_as_they_were() {
         let mut inv = fnv_sim::Inventory::new();

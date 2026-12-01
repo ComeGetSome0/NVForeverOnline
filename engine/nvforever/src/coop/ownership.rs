@@ -3,8 +3,9 @@
 //! player's game. The server keeps each player's character on the player's stand-in actor
 //! (`coop::characters`); a character a client sends is kept with the server's parts taken
 //! from the stand-in ([`compose`]), and the stand-in takes the client's parts from it, so
-//! it is always current. Stage 0 moves only the position to the server (it already was:
-//! `coop::authority`); the stages after it move a part at a time by changing [`OWNERS`].
+//! it is always current. Stage 0 moved the position to the server (it already was:
+//! `coop::authority`), stage 1 the inventory; the stages after it move a part at a time by
+//! changing [`OWNERS`].
 
 use fnv_game::coop::CoopPlayer;
 
@@ -43,9 +44,10 @@ pub enum Owner {
 }
 
 /// Each part's owner. Stage 0: the client's, but the position (the server holds the
-/// player's actor where its moves were right, `coop::authority`).
+/// player's actor where its moves were right, `coop::authority`). Stage 1: the inventory
+/// too (`coop::holdings`).
 pub const OWNERS: [(Part, Owner); 8] = [
-    (Part::Inventory, Owner::Client),
+    (Part::Inventory, Owner::Server),
     (Part::Values, Owner::Client),
     (Part::Effects, Owner::Client),
     (Part::Level, Owner::Client),
@@ -121,7 +123,8 @@ mod tests {
         p
     }
 
-    /// Stage 0: what is kept is the client's character at the server's position.
+    /// Stage 1: what is kept is the client's character with the server's position and
+    /// items.
     #[test]
     fn the_servers_parts_replace_the_clients() {
         let server = player(100.0, 5, 0.0, 10.0);
@@ -129,10 +132,11 @@ mod tests {
         client.character.name = Some("Six".into());
         let kept = compose(&server, &client);
         assert_eq!((kept.actor.pos, kept.actor.rot, kept.actor.cell), (server.actor.pos, server.actor.rot, server.actor.cell), "the position is the server's");
-        assert_eq!(kept.actor.inventory.as_ref().map(|i| i.count(FormId(0xF))), Some(500), "the items are the client's");
+        assert_eq!(kept.actor.inventory.as_ref().map(|i| i.count(FormId(0xF))), Some(5), "the items are the server's");
         assert_eq!((kept.extra.av_damage.get(&16), kept.character.xp, kept.character.name.as_deref()), (Some(&40.0), 2000.0, Some("Six")));
         assert_eq!(owner(Part::Position), Owner::Server);
-        assert_eq!(OWNERS.iter().filter(|(_, o)| *o == Owner::Server).count(), 1, "stage 0 moves only the position");
+        assert_eq!(owner(Part::Inventory), Owner::Server);
+        assert_eq!(OWNERS.iter().filter(|(_, o)| *o == Owner::Server).count(), 2, "stage 1: the position and the items");
     }
 
     /// Each part is listed once; `Other` is the client's (`compose` starts from it).

@@ -1533,6 +1533,72 @@ run in the server's world (an aid item's timer, an ability's condition) between 
 client's sends; a hit on a stand-in is unchanged (its player's game takes it with its own
 armour, `nvf_play::combat`).
 
+**Server authority, stage 1 built 2026-12-01: the items are the server's.** The
+inventory (caps are an item) is now owned by the server (`coop::ownership::OWNERS`): the
+player's stand-in's inventory is the truth, a character a client sends keeps the
+stand-in's items, and the server's own saves write them [design].
+
+- **The server's moves go on the stand-in** (`characters::Kept::moved`, applied each
+  frame; while the kept character is not on its stand-in yet, on that character): a put
+  in or a take from a shared container or body (`coop::stash`), an item picked up or
+  dropped (`replication`; a drop now counts too), barter and crafting (`coop::trade`), the
+  starting kit at first join and respawn (`coop::life`), an event's reward and its caps.
+  A script's `player.AddItem`/`RemoveItem` (the `give` command, a personal quest) acts on
+  the stand-in already [observed: `fnv_game::game` queues `PlayerChange` from the
+  stand-in's `ItemAdded`/`ItemRemoved`], so it is not counted twice. The player's game
+  still makes these moves itself as before; the server does not send them again.
+- **NPC bodies** were shared containers already: a body's loot menu is
+  `menu::model::Mode::Container(body)`, which `coop::stash` takes to the server's world
+  [observed: `nvf_play::menu::model`; `coop::stash` module notes, P7]. Nothing new was
+  needed; a body's dropped weapon beside it is a loose item (`Loose::Took`).
+- **The client tells its own uses** (`coop::holdings::Tracker`): four times a second it
+  compares its items with the last look; a fall waits a second, the part a server move
+  explains is left out (a put in a container or its body, a drop, a barter's sold items
+  and paid caps, a recipe's ingredients once the server says Done, an item the server
+  gave back or a script took), and the rest goes as an intent (`net::Progress::Intents`,
+  protocol 161): used (ALCH, BOOK, INGR) or spent (anything else: ammunition, a thrown
+  grenade or mine). Putting an item on or off and a worn item's condition falling go too.
+  A rise is never told. Every 5 s, with nothing waiting, it sends its inventory's
+  checksum (`net::Progress::InvCheck`, `net::inventory_sum`: FNV-1a of form and count).
+  The client's own paths were not intercepted one by one (an aid item's use, a shot):
+  the comparison finds them all, which is the minimal working form the brief allowed.
+- **The server checks them** (`characters::server_holdings`): an intent is taken on the
+  stand-in only when it holds the item (`holdings::apply`); an aid item's use by the
+  game's rules (`Game::consume` on the stand-in: its effects there; the client keeps its
+  own, the player's health is stage 2). One it cannot take is logged, audited
+  `refused-intent` and answered with the server's count of that item
+  (`Progress::CharDelta`, now absolute counts, so one taken twice harms nothing). A
+  checksum is compared once the intents before it are in; two in a row that part from
+  the stand-in's are answered with the whole inventory (`Progress::CharSync`, counts by
+  form; audited `sync`), which the client takes as it is
+  (`holdings::take_counts`).
+- **Worn items** (`PlayerState::weapon`, `worn`) the stand-in does not hold are logged
+  once a player and form and never put on it (the stand-in wears only what an intent
+  equipped on an item it holds). **Shots**: 20 attacks or more between checksums with no
+  ammunition spent are logged [design: log only; a melee or thrown weapon spends none, and
+  spending more than the shots explain gains nothing].
+- **Condition**: only a fall is taken; a repair raising it is not made on the server
+  (not built: the repair menu is the client's), so a repaired item reads worn again after
+  the next sync.
+- **Barter and crafting** refuse a player short of what it sells, the caps it pays or a
+  recipe's ingredients ("You do not have that", audited `refused`); "unverified" is gone.
+- **The ledger of P6 is gone** (`Ledger`, `clamp_to_ledger`, `ledger_count`): it held a
+  client's sent counts to the server's moves; with the stand-in the truth a client's
+  counts are never taken, so a check of them would only repeat the checksum.
+- **Test aid**: `NVF_COOP_TEST_FORGE=items:<hex form>:<count>` makes a client add the
+  item to itself alone 10 s after its character is known; the server's checksums part
+  twice and its sync takes it back (log `holdings: ...`).
+
+Not yet, and to watch [hypothesis until the live check]: a new character's first copy is
+its game's (its sheet was checked, `coop::creation`); a path that gives a client an item
+the server does not know of (a client-side script's AddItem, an activator's harvest) is
+taken back by the next sync, which would lose a legitimate item; between a client's use
+and its intent arriving (about 1 s) a checksum can part once, so a sync takes two partings
+in a row; item conditions and mods are not in a sync (counts only); the stand-in's
+equipped flags follow the intents only. The CharDelta for the server's own moves was
+left out on purpose: the client already makes them itself, so a count sent on top would
+race with its own (absolute counts cannot tell which came first).
+
 ## 26. Server tools: settings file, commands, window
 
 The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,

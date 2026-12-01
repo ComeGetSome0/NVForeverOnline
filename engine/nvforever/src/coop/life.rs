@@ -253,6 +253,10 @@ pub fn lives(
             let Some(first) = res.first.first().copied() else { continue };
             if let Some((m, cell)) = spawn_at(&sim.world, Some(first), None, &res.kit) {
                 info!("life: {} is new here: it starts at {} ({cell}) with {} stacks", name(id), res.names.get(&first).map_or("?", String::as_str), res.kit.len());
+                // The kit is the server's gift: on the player's stand-in (`characters`).
+                for (f, n) in &res.kit {
+                    coop.characters.moved(id, f.0, *n);
+                }
                 link.send_reliable(Some(id), repl::pack_life(&m));
             }
         }
@@ -298,6 +302,9 @@ pub fn lives(
                     };
                     let what = point.map_or_else(|| "where it fell (no spawn points)".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
                     info!("life: {} comes back at {what} ({cell}) with {} stacks", name(id), res.kit.len());
+                    for (f, n) in &res.kit {
+                        coop.characters.moved(id, f.0, *n);
+                    }
                     if let Some(store) = coop.characters.store() {
                         store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                     }
@@ -348,6 +355,7 @@ pub fn lives(
                         let n = sim.world.remove_item(FormId::PLAYER_REF, item, n).unwrap_or(0);
                         if n > 0 {
                             moved += 1;
+                            coop.characters.excuse(item.0, n);
                             link.send_reliable(None, repl::pack_stash(&Stash::Put { container, item: item.0, count: n }));
                         }
                     }

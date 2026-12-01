@@ -159,6 +159,7 @@ mod authority;
 pub mod accounts;
 mod creation;
 mod gate;
+mod holdings;
 mod ownership;
 mod keys;
 mod stash;
@@ -4327,7 +4328,7 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
     for (id, what) in coop.progress_in.drain(..) {
         // An online server's characters ([`characters`]; the server's copy and its
         // changes, stage 1 of the server's authority, are not sent yet).
-        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. }) {
+        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. }) {
             coop.characters.heard.push((id, what));
             continue;
         }
@@ -4339,6 +4340,13 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
                 p.inbox.push((id, nvf_play::coop_progress::Shared::TalkView { to, view }));
             }
             continue;
+        }
+        // What the server's script takes from this player is the server's move, not the
+        // player's own use (`holdings`).
+        if let net::Progress::PlayerChange { to, item, count, .. } = what {
+            if count < 0 && item != 0 && coop.link.as_ref().and_then(|l| l.id()) == Some(to) {
+                coop.characters.excuse(item, -count);
+            }
         }
         p.inbox.push((id, shared_of(what)));
     }
@@ -4371,6 +4379,13 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
             }
             continue;
         }
+        // An event's reward is the server's move: on the player's stand-in (`characters`).
+        if let (true, nvf_play::coop_progress::Shared::OnlineReward { to, caps, item, count, .. }) = (server(), &what) {
+            coop.characters.moved(*to, nvf_play::menu::model::CAPS.0, *caps as i32);
+            if *item != 0 {
+                coop.characters.moved(*to, *item, *count as i32);
+            }
+        }
         link.send_progress(net_of(what));
     }
 }
@@ -4386,7 +4401,7 @@ fn shared_of(what: net::Progress) -> nvf_play::coop_progress::Shared {
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
-        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } => unreachable!("taken by coop::characters"),
+        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } => unreachable!("taken by coop::characters"),
         net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
     }
 }

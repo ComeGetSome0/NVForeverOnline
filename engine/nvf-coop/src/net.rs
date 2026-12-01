@@ -118,8 +118,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 160 (server authority, stage 0, 2026-12-01): the version is two bytes
 /// (little-endian; 255 was near); [`Progress::CharSync`] (tag 20) and
 /// [`Progress::CharDelta`] (tag 21), the server's character, read and written but not yet
-/// sent (online-server.md §25).
-pub const VERSION: u16 = 160;
+/// sent (online-server.md §25). 161 (server authority, stage 1): [`Progress::Intents`]
+/// (tag 22) and [`Progress::InvCheck`] (tag 23); [`Progress::CharDelta`]'s counts are
+/// the server's (absolute).
+pub const VERSION: u16 = 161;
 
 /// One physics step of a player's own movement, as its controller was asked
 /// (online-server.md §18.2, a server's `--predict`): the server runs the same steps.
@@ -634,11 +636,65 @@ pub enum Progress {
     /// [`Progress::CharacterPart`]'s (docs/design/online-server.md §25, server authority:
     /// the server is the character's keeper; stage 1 sends it). Only the host's are taken.
     CharSync { to: u8, serial: u32, index: u16, total: u16, bytes: Vec<u8> },
-    /// What the server changed of player `to`'s character since its last
-    /// [`Progress::CharSync`] (stage 1): item counts by form (+ given, - taken; at most
+    /// What the server holds of player `to`'s character, for some of it (stage 1): the
+    /// count of each item listed as the server has it now (absolute, so one taken twice
+    /// or after the player's own game moved it does no harm; at most
     /// [`CHAR_DELTA_ITEMS`]), its health and its XP as they are now when they changed.
     /// Only the host's are taken.
     CharDelta { to: u8, items: Vec<(u32, i32)>, health: Option<f32>, xp: Option<i32> },
+    /// A client's own uses of its items since its last (online-server.md §25, stage 1),
+    /// numbered by `serial` (counting up from 1 each run): each `(kind, form, value)`,
+    /// [`intent`]'s kinds; at most [`INTENTS_MAX`]. The server checks each against the
+    /// player's stand-in and takes it there.
+    Intents { serial: u32, list: Vec<(u8, u32, i32)> },
+    /// A client's inventory as a checksum ([`inventory_sum`]) after its intents up to
+    /// `serial`: the server, which keeps the truth, answers one that parts from its own
+    /// with a [`Progress::CharSync`].
+    InvCheck { serial: u32, sum: u32 },
+}
+
+/// The kinds of a [`Progress::Intents`] entry.
+pub mod intent {
+    /// The player used (ate, drank, injected, read) `value` of the item.
+    pub const USE: u8 = 0;
+    /// The player spent `value` of it otherwise: ammunition fired, a grenade or mine thrown.
+    pub const SPENT: u8 = 1;
+    /// The player put the item on (`value` 0).
+    pub const EQUIP: u8 = 2;
+    /// The player took the item off (`value` 0).
+    pub const UNEQUIP: u8 = 3;
+    /// The worn item's condition fell to `value` / [`super::CONDITION_SCALE`] (only a
+    /// fall is taken).
+    pub const WEAR: u8 = 4;
+}
+
+/// A [`intent::WEAR`]'s condition as a whole number: condition 0.0..=1.0 times this.
+pub const CONDITION_SCALE: f32 = 10_000.0;
+
+/// The most entries one [`Progress::Intents`] carries (more go in the next).
+pub const INTENTS_MAX: usize = 32;
+
+/// An inventory's checksum, as client and server reckon it ([`Progress::InvCheck`]): the
+/// FNV-1a hash of each item's form and count (counts above 0), in form order. The same
+/// counts give the same sum, in any order.
+pub fn inventory_sum(counts: impl IntoIterator<Item = (u32, i32)>) -> u32 {
+    let mut all: Vec<(u32, i32)> = counts.into_iter().filter(|&(_, n)| n > 0).collect();
+    all.sort_unstable();
+    let mut merged: Vec<(u32, i32)> = Vec::with_capacity(all.len());
+    for (f, n) in all {
+        match merged.last_mut() {
+            Some((g, m)) if *g == f => *m += n,
+            _ => merged.push((f, n)),
+        }
+    }
+    let mut h: u32 = 0x811C_9DC5;
+    for (f, n) in merged {
+        for b in f.to_le_bytes().into_iter().chain(n.to_le_bytes()) {
+            h ^= u32::from(b);
+            h = h.wrapping_mul(0x0100_0193);
+        }
+    }
+    h
 }
 
 /// The most item changes one [`Progress::CharDelta`] carries (more go in the next).
@@ -647,7 +703,7 @@ pub const CHAR_DELTA_ITEMS: usize = 64;
 impl Progress {
     /// Only the host may send it (a guest's is dropped).
     pub fn host_only(&self) -> bool {
-        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. })
+        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. })
     }
 
     /// The one player a host's message is for, when it is for one alone: it is sent to
@@ -667,7 +723,7 @@ impl Progress {
     /// Whether the host passes a guest's on to the other guests: not an online server's
     /// requests and characters, which are the host's alone.
     pub fn passed_on(&self) -> bool {
-        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. })
+        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. })
     }
 }
 
@@ -2691,6 +2747,22 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
                 b.extend_from_slice(&x.to_le_bytes());
             }
         }
+        Progress::Intents { serial, list } => {
+            b.push(22);
+            b.extend_from_slice(&serial.to_le_bytes());
+            let n = list.len().min(INTENTS_MAX);
+            b.push(n as u8);
+            for (kind, form, value) in &list[..n] {
+                b.push(*kind);
+                b.extend_from_slice(&form.to_le_bytes());
+                b.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        Progress::InvCheck { serial, sum } => {
+            b.push(23);
+            b.extend_from_slice(&serial.to_le_bytes());
+            b.extend_from_slice(&sum.to_le_bytes());
+        }
         Progress::OnlineReward { to, quest, xp, caps, item, count } => {
             b.push(12);
             b.push(*to);
@@ -2751,6 +2823,19 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             let xp = if bits & 2 != 0 { Some(r.u32()? as i32) } else { None };
             Progress::CharDelta { to, items, health, xp }
         }
+        22 => {
+            let serial = r.u32()?;
+            let n = r.u8()? as usize;
+            if n > INTENTS_MAX {
+                return None;
+            }
+            let list = (0..n).map(|_| Some((r.u8()?, r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
+            if list.iter().any(|&(k, _, _)| k > intent::WEAR) {
+                return None;
+            }
+            Progress::Intents { serial, list }
+        }
+        23 => Progress::InvCheck { serial: r.u32()?, sum: r.u32()? },
         _ => return None,
     })
 }
@@ -3093,6 +3178,9 @@ mod tests {
             Msg::Progress { id: 0, seq: 29, what: Progress::CharDelta { to: 2, items: vec![(0x15169, -2), (0xF, 250)], health: Some(87.5), xp: Some(1200) } },
             Msg::Progress { id: 0, seq: 30, what: Progress::CharDelta { to: 2, items: Vec::new(), health: None, xp: None } },
             Msg::Progress { id: 0, seq: 31, what: Progress::CharDelta { to: 2, items: vec![(0xF, -1)], health: None, xp: Some(-5) } },
+            Msg::Progress { id: 2, seq: 32, what: Progress::Intents { serial: 7, list: vec![(intent::USE, 0x15169, 1), (intent::SPENT, 0x4241, 12), (intent::EQUIP, 0xE3D, 0), (intent::WEAR, 0xE3D, 4_250)] } },
+            Msg::Progress { id: 2, seq: 33, what: Progress::Intents { serial: 8, list: Vec::new() } },
+            Msg::Progress { id: 2, seq: 34, what: Progress::InvCheck { serial: 8, sum: 0xDEAD_BEEF } },
             Msg::Progress { id: 0, seq: 24, what: Progress::PlayerChange { to: 2, xp: 20, karma: -5, item: 0x0100_0C21, count: -1 } },
             Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, serial: 4, index: 0, total: 1, bytes: vec![1, 2, 3] } },
             Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, serial: 5, index: 0, total: 0, bytes: Vec::new() } },
@@ -3132,6 +3220,27 @@ mod tests {
         ] {
             assert_eq!(decode(&encode(&msg)), Some(msg));
         }
+    }
+
+    /// The same counts give the same sum, in any order and split in any groups; another
+    /// count, another sum; nothing held is the empty sum.
+    #[test]
+    fn an_inventory_sum_is_its_counts() {
+        let a = inventory_sum([(0xF, 250), (0x15169, 3), (0xE3D, 1)]);
+        assert_eq!(a, inventory_sum([(0xE3D, 1), (0x15169, 2), (0xF, 250), (0x15169, 1), (0x4241, 0)]));
+        assert_ne!(a, inventory_sum([(0xF, 249), (0x15169, 3), (0xE3D, 1)]));
+        assert_eq!(inventory_sum([]), inventory_sum([(0xF, 0)]));
+    }
+
+    /// An intent of an unknown kind, or too many, does not read.
+    #[test]
+    fn intents_out_of_range_are_dropped() {
+        let mut b = Vec::new();
+        put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::WEAR + 1, 1, 1)] });
+        assert!(get_progress(&mut Reader(&b)).is_none());
+        let mut b = Vec::new();
+        put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::USE, 1, 1); INTENTS_MAX + 5] });
+        assert!(matches!(get_progress(&mut Reader(&b)), Some(Progress::Intents { list, .. }) if list.len() == INTENTS_MAX));
     }
 
     #[test]
