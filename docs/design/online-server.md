@@ -1895,6 +1895,20 @@ behind a build feature. Done in stages, each its own commit:
   the reliable stream's `ITEM_MAX`, `TABLE_MAX`; progress by `Progress::wire_len`, at most
   4096). The systems' own checks stay (the chat's one line a half second, the accounts'
   pause after five failed log-ins, `authority`'s checks of hits and moves).
+- **Stage 4, fuzzing and tests**: `nvf_coop::net::fuzz` holds the decoders' entry points,
+  each of which must never panic whatever the bytes: `packet` (a packet into `decode`;
+  what decodes must encode to a packet that decodes again), `item` (every reader of the
+  replication stream: chat, trade, changes, digest, carry, loose, stash, life, account,
+  notice, effects) and `parts` (forged parts into `parts::Reassembly`, never more than
+  `MAX_WHOLE`). They run in every `cargo test` as property tests (a fixed xorshift
+  source: random bytes, the magic and version followed by random bytes, and one of every
+  message mutated: bits flipped, cut, grown, overwritten; about 200 000 cases, well
+  under a second) and under libFuzzer: `engine/nvf-coop/fuzz` (`cargo +nightly fuzz run
+  packet`, `item` or `parts`; its own workspace and lock, not built by the checks). The
+  game's own payloads (a look, a hit, a hurt: `online::wire`) have the same test. New unit
+  tests: the chat's line and its hearers (`online::chat`), a player's area, the space
+  tags and the other worldspaces (`online::server::areas`), the test sheet over the menus'
+  (`online::creation`), and the inbound gate's rate and size (stage 3).
 
 ## 18. Containers and prediction
 

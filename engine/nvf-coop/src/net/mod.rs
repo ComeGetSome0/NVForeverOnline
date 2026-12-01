@@ -127,6 +127,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 pub const VERSION: u16 = 165;
 
 mod codec;
+#[doc(hidden)]
+pub mod fuzz;
 mod msg;
 mod transport;
 #[cfg(test)]

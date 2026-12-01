@@ -52,8 +52,17 @@ pub struct Creation {
 }
 
 /// The test aid's sheet over the menus' (module notes).
-fn with_test_aid(mut sheet: Sheet) -> Sheet {
-    let Some(v) = std::env::var(SHEET_ENV).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return sheet };
+fn with_test_aid(sheet: Sheet) -> Sheet {
+    match std::env::var(SHEET_ENV) {
+        Ok(json) => sheet_over(sheet, &json),
+        Err(_) => sheet,
+    }
+}
+
+/// `json`'s fields (any of `name`, `special`, `tags`, `traits`) over `sheet`'s; JSON that
+/// does not read leaves the sheet as it is.
+fn sheet_over(mut sheet: Sheet, json: &str) -> Sheet {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return sheet };
     if let Some(n) = v.get("name").and_then(|n| n.as_str()) {
         sheet.name = n.to_string();
     }
@@ -243,4 +252,25 @@ pub fn make_characters_client(
     }
     st.sent = true;
     info!("creation: this character's sheet sent to the server ({:?}, S.P.E.C.I.A.L. {:?}, tags {:?}, {} traits)", sheet.name, sheet.special, sheet.tags, sheet.traits.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheet() -> Sheet {
+        Sheet { look: None, name: "Six".into(), special: [5; 7], tags: vec![32, 33, 34], traits: Vec::new() }
+    }
+
+    /// The test aid's JSON puts what it names over the menus' sheet and leaves the rest;
+    /// JSON that does not read changes nothing.
+    #[test]
+    fn the_test_sheet_puts_what_it_names() {
+        let s = sheet_over(sheet(), r#"{"name":"Cass","special":[10,10,10,1,1,4,4]}"#);
+        assert_eq!(s.name, "Cass");
+        assert_eq!(s.special, [10, 10, 10, 1, 1, 4, 4]);
+        assert_eq!(s.tags, vec![32, 33, 34], "not named: kept");
+        assert_eq!(sheet_over(sheet(), "not json"), sheet());
+        assert_eq!(sheet_over(sheet(), r#"{"special":[1,2]}"#), sheet(), "a field that does not read is left");
+    }
 }

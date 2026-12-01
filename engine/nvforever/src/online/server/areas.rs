@@ -29,6 +29,30 @@ const MAX_SPACES: u8 = 30;
 /// How often the areas' cost is logged, seconds.
 const LOG_EVERY: f32 = 10.0;
 
+/// The exterior cells round `centre` a player's area holds ([`AROUND`] each way).
+fn around(centre: (i32, i32)) -> BTreeSet<(i32, i32)> {
+    (-AROUND..=AROUND).flat_map(|dx| (-AROUND..=AROUND).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect()
+}
+
+/// The lowest physics space tag (1 to [`MAX_SPACES`]) not `used`; `None` when all are.
+fn free_space(used: impl Fn(u8) -> bool) -> Option<u8> {
+    (1..=MAX_SPACES).find(|t| !used(*t))
+}
+
+/// The players' squares in worldspaces other than `own`, by worldspace (each held in a
+/// physics space of its own).
+fn other_worlds(players: &[(u8, Place, (i32, i32))], own: u32) -> BTreeMap<u32, Vec<(i32, i32)>> {
+    let mut worlds: BTreeMap<u32, Vec<(i32, i32)>> = BTreeMap::new();
+    for (_, place, c) in players {
+        if let Place::Exterior(w) = place {
+            if *w != own {
+                worlds.entry(*w).or_default().push(*c);
+            }
+        }
+    }
+    worlds
+}
+
 /// The host's record of its guests' areas.
 #[derive(Default)]
 pub(in crate::online) struct Areas {
@@ -78,14 +102,9 @@ pub(in crate::online) fn coop_areas(
                 cells.insert(FormId(c));
             }
             Place::Exterior(w) => {
-                // In the host's drawn cells: simulated there already. Not on an online
-                // server, which draws its players' own squares (`world::server_centres`,
-                // P8): that would take the area away as soon as it is drawn.
-                if !server() && here == s.place && w == world.world && streamer.interior.is_none() && streamer.loaded.contains_key(&centre) {
-                    continue;
-                }
-                let around = (-AROUND..=AROUND).flat_map(|dx| (-AROUND..=AROUND).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect();
-                areas.push(fnv_ai::LoadedArea { space: Space::World(w), cells: around, also: Vec::new() });
+                // Every player's area, also in the start place's drawn cells: the server
+                // draws its players' own squares (`world::server_centres`, P8).
+                areas.push(fnv_ai::LoadedArea { space: Space::World(w), cells: around(centre), also: Vec::new() });
                 if let Some(c) = game.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&centre)) {
                     cells.insert(*c);
                 }
@@ -107,7 +126,7 @@ pub(in crate::online) fn coop_areas(
     // An online server's physics holds its players' squares outdoors in its worldspace too
     // (P8): their actors get bodies and the real combat there, not `far_combat`'s.
     if let Some(p) = phys.as_deref_mut() {
-        let centres: Vec<(i32, i32)> = if server() && p.space == nvf_play::phys::cells::Space::Exterior {
+        let centres: Vec<(i32, i32)> = if p.space == nvf_play::phys::cells::Space::Exterior {
             coop.areas.last.iter().filter_map(|(_, place, c)| matches!(place, Place::Exterior(w) if *w == p.worldspace).then_some(*c)).collect()
         } else {
             Vec::new()
@@ -118,18 +137,14 @@ pub(in crate::online) fn coop_areas(
         }
         // Its players' interiors, each in a space of its own (P8): a tag kept while the
         // interior is held, the lowest free one for a new one.
-        let inside: Vec<u32> = if server() {
-            coop.areas.last.iter().filter_map(|(_, place, _)| match place { Place::Interior(c) if p.space != nvf_play::phys::cells::Space::Interior(*c) => Some(*c), _ => None }).collect()
-        } else {
-            Vec::new()
-        };
+        let inside: Vec<u32> = coop.areas.last.iter().filter_map(|(_, place, _)| match place { Place::Interior(c) if p.space != nvf_play::phys::cells::Space::Interior(*c) => Some(*c), _ => None }).collect();
         let before = p.extra_interiors.len();
         p.extra_interiors.retain(|c, _| inside.contains(c));
         for c in inside {
             if p.extra_interiors.contains_key(&c) {
                 continue;
             }
-            match (1..=MAX_SPACES).find(|t| !p.extra_interiors.values().any(|u| u == t) && !p.extra_worlds.values().any(|e| e.0 == *t)) {
+            match free_space(|t| p.extra_interiors.values().any(|u| *u == t) || p.extra_worlds.values().any(|e| e.0 == t)) {
                 Some(t) => {
                     info!("co-op areas: the server's physics holds interior {c:#010X} in space {t}");
                     p.extra_interiors.insert(c, t);
@@ -142,16 +157,7 @@ pub(in crate::online) fn coop_areas(
         }
         // Its players in other worldspaces, each worldspace a space of its own (P8), with
         // their squares: tags from the same pool as the interiors'.
-        let mut worlds: BTreeMap<u32, Vec<(i32, i32)>> = BTreeMap::new();
-        if server() && p.space == nvf_play::phys::cells::Space::Exterior {
-            for (_, place, c) in &coop.areas.last {
-                if let Place::Exterior(w) = place {
-                    if *w != p.worldspace {
-                        worlds.entry(*w).or_default().push(*c);
-                    }
-                }
-            }
-        }
+        let worlds = if p.space == nvf_play::phys::cells::Space::Exterior { other_worlds(&coop.areas.last, p.worldspace) } else { BTreeMap::new() };
         let before = p.extra_worlds.len();
         p.extra_worlds.retain(|w, _| worlds.contains_key(w));
         for (w, centres) in worlds {
@@ -160,7 +166,7 @@ pub(in crate::online) fn coop_areas(
                 continue;
             }
             let used = |t: u8| p.extra_interiors.values().any(|u| *u == t) || p.extra_worlds.values().any(|e| e.0 == t);
-            match (1..=MAX_SPACES).find(|t| !used(*t)) {
+            match free_space(used) {
                 Some(t) => {
                     info!("co-op areas: the server's physics holds worldspace {w:#010X} in space {t}");
                     p.extra_worlds.insert(w, (t, centres));
@@ -231,4 +237,37 @@ pub(crate) fn private_mb() -> Option<u64> {
 #[cfg(not(windows))]
 pub(crate) fn private_mb() -> Option<u64> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A player's area is the 5 x 5 cells round its own.
+    #[test]
+    fn an_area_is_the_cells_round_a_player() {
+        let a = around((3, -2));
+        assert_eq!(a.len(), 25);
+        assert!(a.contains(&(1, -4)) && a.contains(&(5, 0)) && !a.contains(&(6, 0)));
+    }
+
+    /// Space tags: the lowest free one, none once every one is taken.
+    #[test]
+    fn spaces_are_dealt_lowest_first() {
+        assert_eq!(free_space(|_| false), Some(1));
+        assert_eq!(free_space(|t| t <= 3 || t == 5), Some(4));
+        assert_eq!(free_space(|_| true), None);
+    }
+
+    /// Players in another worldspace are grouped by it; those in the server's own and
+    /// indoors are not.
+    #[test]
+    fn other_worldspaces_are_grouped() {
+        let own = 0xDA726;
+        let players = [(1, Place::Exterior(own), (0, 0)), (2, Place::Exterior(0x10), (4, 4)), (3, Place::Exterior(0x10), (-1, 2)), (4, Place::Interior(0x1234), (0, 0)), (5, Place::Exterior(0x20), (9, 9))];
+        let w = other_worlds(&players, own);
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[&0x10], vec![(4, 4), (-1, 2)]);
+        assert_eq!(w[&0x20], vec![(9, 9)]);
+    }
 }

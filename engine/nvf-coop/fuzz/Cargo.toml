@@ -1,0 +1,41 @@
+# Fuzzing the online server's decoders (docs/design/online-server.md §26.1, stage 4):
+# `cargo +nightly fuzz run packet` (or `item`, `parts`) in this folder, with cargo-fuzz
+# installed (`cargo install cargo-fuzz`). Not a member of the engine's workspace: its own
+# lock, built by hand only. The same entry points run as property tests in every
+# `cargo test` (`nvf_coop::net::fuzz`).
+[package]
+name = "nvf-coop-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+nvf-coop = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "packet"
+path = "fuzz_targets/packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "item"
+path = "fuzz_targets/item.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parts"
+path = "fuzz_targets/parts.rs"
+test = false
+doc = false
+bench = false

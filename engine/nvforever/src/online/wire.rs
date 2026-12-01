@@ -213,3 +213,34 @@ pub(in crate::online) fn decode_hit(b: &[u8]) -> Option<RelayedHit> {
     };
     (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb, armour, taken: armour_kind == 2 })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A player's look, hit and hurt as a stranger might send them (random bytes, real
+    /// ones cut and changed): never a panic (docs/design/online-server.md §26.1, stage 4).
+    #[test]
+    fn the_payloads_take_any_bytes() {
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let look = encode_look(None, "Cass", "interface/icons/heads/a.dds");
+        for _ in 0..20_000 {
+            let n = (next() % 300) as usize;
+            let b: Vec<u8> = (0..n).map(|_| next() as u8).collect();
+            let _ = decode_look(&b);
+            let _ = decode_hit(&b);
+            let _ = decode_hurt(&b);
+            let mut l = look.clone();
+            let i = (next() as usize) % l.len();
+            l[i] = next() as u8;
+            l.truncate((next() as usize) % (l.len() + 1));
+            let _ = decode_look(&l);
+        }
+    }
+}
