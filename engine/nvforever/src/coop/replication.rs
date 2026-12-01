@@ -41,26 +41,6 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 use bevy::text::FontSize;
 
-/// A script's move of the host to where it was just moved (within [`SUMMON_NEAR`] units,
-/// within this many seconds) takes no guest again (item 185).
-const SUMMON_SAME: f32 = 2.0;
-const SUMMON_NEAR: f32 = 64.0;
-
-/// Whether two summons go to the same place (item 185).
-fn same_summon(a: &Effect, b: &Effect) -> bool {
-    match (a, b) {
-        (Effect::Summon { interior: i1, world: w1, pos: p1, .. }, Effect::Summon { interior: i2, world: w2, pos: p2, .. }) => {
-            i1 == i2 && w1 == w2 && ((p1[0] - p2[0]).powi(2) + (p1[1] - p2[1]).powi(2) + (p1[2] - p2[2]).powi(2)).sqrt() <= SUMMON_NEAR
-        }
-        _ => false,
-    }
-}
-
-/// Whether a script's move `since` seconds after `last` is the same trip again (item 185).
-fn again(since: f32, last: &Effect, now: &Effect) -> bool {
-    since < SUMMON_SAME && same_summon(last, now)
-}
-
 /// How often the host sends changes and actor poses.
 const TICK: f32 = 0.05;
 /// How often the host goes over every reference it holds near each guest.
@@ -72,8 +52,7 @@ const DIGEST_EVERY: f32 = 3.0;
 const SETTLE: f32 = 2.0 * DIGEST_EVERY;
 /// How often each side writes its perf line.
 const PERF_EVERY: f32 = 5.0;
-/// A guest's area: its interior cell, or this far around it outdoors (game units). The
-/// leash keeps it within 6000 of the host.
+/// A player's area: its interior cell, or this far around it outdoors (game units).
 const REACH: f32 = 9000.0;
 /// A standing actor's pose goes again this often, so the guest keeps it.
 const KEEP_ALIVE: f32 = 1.0;
@@ -127,27 +106,12 @@ pub(super) struct Repl {
     pub npc_health: HashMap<u32, u8>,
     /// A client's: loose items this player picked up this frame (`nvf_play::activate::PickedUp`).
     pub picked: Vec<u32>,
-    /// A guest's: where the host's script moved the host's player (interior cell or 0,
-    /// worldspace, feet, yaw): this guest goes there too (`coop::leash`).
-    pub summon: Option<(u32, u32, [f32; 3], f32)>,
     /// The host's: the friendly-fire rule as last sent to the guests (`None`: send it).
     rules_sent: Option<(bool, u8)>,
     /// The host's: guests whose stream started again, to be told the animation group
     /// each reference was last asked to play (a rocket bay a script opened before they
     /// joined stays open for them).
     anims_for: Vec<u8>,
-    /// The host's: where its player stood at the end of the last frame, so a script's move
-    /// takes along only the guests that were within sight of it ([`fnv_game::coop::STORY_NEAR`]).
-    host_was: Option<(Place, [f32; 3])>,
-    /// The host's: the guests a script's move of the host left behind. The host waits
-    /// for them (owner, 2026-11-09: "It shouldn't be a choice the host should have to
-    /// wait"): sent as a story wait for the host's own player until each is near
-    /// (`scene::share_scene`), while story NPCs are held (`Game::story_gate`).
-    pub wait_for: Vec<u8>,
-    /// The host's: the last script's move that took no guest along, and when: the same
-    /// move again within [`SUMMON_SAME`] is the same trip (s182: Dead Money's bunker moved
-    /// the host 13 times in one second, each logged "player 2 too far").
-    left_behind: Option<(f32, Effect)>,
     /// The host's: body parts gone here, for the guests ([`dismember_out`]); a guest's:
     /// those the host sent, to take off here ([`dismember_in`]).
     dismembered: Vec<Effect>,
@@ -164,8 +128,6 @@ pub(super) struct Repl {
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
     /// with their serial: their whole area goes again at the next sweep, then the answer.
     sync_asked: Vec<(u8, u32)>,
-    /// The host's: the last summon each guest was sent, and when ([`same_summon`]).
-    summoned: HashMap<u8, (f32, Effect)>,
     /// A guest's: the serial of the host's last answer to its `Effect::Sync`.
     pub sync_done: Option<u32>,
     /// A guest's: when the stream last set each reference's enabled flag. The host's
@@ -407,13 +369,13 @@ pub(super) fn replicate(
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
     (grab, mut phys, mut repose, mut changed): (Option<Res<nvf_play::grab::GrabState>>, Option<ResMut<nvf_play::phys::PhysState>>, MessageWriter<nvf_play::RefRepose>, MessageWriter<nvf_play::RefChanged>),
-    solo: Option<Res<nvf_play::save::SoloBase>>,
+    solo: Option<Res<nvf_play::save::JoinedServer>>,
     mut picked: MessageReader<nvf_play::activate::PickedUp>,
 ) {
     let started = Instant::now();
     let now = time.elapsed_secs();
     let coop = &mut *coop;
-    ONLINE_LOOT.store(super::server() || super::characters::server_client(coop), std::sync::atomic::Ordering::Relaxed);
+    ONLINE_LOOT.store(super::server() || coop.server_heard(), std::sync::atomic::Ordering::Relaxed);
     coop.repl.picked.extend(picked.read().map(|p| p.reference));
     let Some(link) = coop.link.as_ref() else {
         if let Some(s) = sim.as_deref_mut() {
@@ -445,7 +407,7 @@ pub(super) fn replicate(
         }
         moved
     } else if solo.is_none() {
-        // Not before this game is kept as the guest's own (`nvf_play::save::SoloBase`,
+        // Not before this game is kept as the guest's own (`nvf_play::save::JoinedServer`,
         // coop.rs module notes): what the host's stream changes here (an NPC dressed as the
         // host has it, `World::wear_as`) would be kept in it, and every save this guest
         // makes is that game. Queue item 165: a Goodsprings Powder Ganger the host had dead
@@ -561,57 +523,15 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     }
     sim.world.set_tracking(true);
     // The script effects the host's scripts asked for go to every guest (§7, phase 4).
-    let mut summons: Vec<(Effect, Vec<u8>)> = Vec::new();
     if let Some(g) = game {
         let asked = std::mem::take(g.coop_effects.get_or_insert_with(Vec::new));
         let mut effects: Vec<Effect> = asked
             .into_iter()
-            .filter_map(|e| match e {
-                fnv_game::sound::CoopEffect::Sound { sound, at } => Some(Effect::Sound { sound: sound.0, at_ref: at.0, pos: [0.0; 3] }),
-                fnv_game::sound::CoopEffect::Music(m) => Some(Effect::Music { music: m.0 }),
-                fnv_game::sound::CoopEffect::Anim { on, group, flag } => Some(Effect::Anim { on: on.0, group, flag: flag.clamp(0, 2) as u8, settled: false }),
-                fnv_game::sound::CoopEffect::AnimReset(on) => Some(Effect::AnimReset { on: on.0 }),
-                fnv_game::sound::CoopEffect::PlayerMoved => {
-                    // Where the script put the host's player.
-                    let s = sim.world.peek(FormId::PLAYER_REF)?;
-                    let cell = s.cell?;
-                    let summon = match sim.world.placed.world_of(cell) {
-                        Some(w) => Effect::Summon { interior: 0, world: w.0, pos: s.pos, yaw: s.rot[2] },
-                        None => Effect::Summon { interior: cell.0, world: 0, pos: s.pos, yaw: s.rot[2] },
-                    };
-                    // A script that moves the host again and again to the same spot (item
-                    // 185: Dead Money's bunker, 14 moves in a second) is one trip for
-                    // the guests: one summon, one loading screen.
-                    if !r.summoned.is_empty() && r.summoned.values().all(|(at, last)| now - at < SUMMON_SAME && same_summon(last, &summon)) {
-                        return None;
-                    }
-                    if r.left_behind.as_ref().is_some_and(|(at, last)| again(now - at, last, &summon)) {
-                        return None;
-                    }
-                    // Only the guests within sight of where the host stood go along
-                    // (owner, 2026-11-09: a cutscene pulls in the players within sight).
-                    let (near, far) = near_guests(r.host_was, &guests);
-                    let names = |ids: &[u8]| ids.iter().map(|i| format!("player {}", i + 1)).collect::<Vec<_>>().join(", ");
-                    info!(
-                        "replication: a script moved the host to {cell} {:?}: {} go with it{}",
-                        s.pos,
-                        if near.is_empty() { "no guest within sight".to_string() } else { names(&near) },
-                        if far.is_empty() { String::new() } else { format!("; {} too far, left where they are", names(&far)) }
-                    );
-                    r.left_behind = near.is_empty().then(|| (now, summon.clone()));
-                    if !near.is_empty() {
-                        summons.push((summon, near));
-                    }
-                    if !far.is_empty() {
-                        info!("co-op: story wait: the host waits for {}", names(&far));
-                        for id in far {
-                            if !r.wait_for.contains(&id) {
-                                r.wait_for.push(id);
-                            }
-                        }
-                    }
-                    None
-                }
+            .map(|e| match e {
+                fnv_game::sound::CoopEffect::Sound { sound, at } => Effect::Sound { sound: sound.0, at_ref: at.0, pos: [0.0; 3] },
+                fnv_game::sound::CoopEffect::Music(m) => Effect::Music { music: m.0 },
+                fnv_game::sound::CoopEffect::Anim { on, group, flag } => Effect::Anim { on: on.0, group, flag: flag.clamp(0, 2) as u8, settled: false },
+                fnv_game::sound::CoopEffect::AnimReset(on) => Effect::AnimReset { on: on.0 },
             })
             .collect();
         // The lobby's rules (item 122): when they change, and again for a stream started anew.
@@ -648,25 +568,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 }
             }
         }
-        for (summon, to) in summons {
-            r.effects_sent += 1;
-            for &id in &to {
-                r.summoned.insert(id, (now, summon.clone()));
-            }
-            for id in to {
-                for item in repl::pack_effects(std::slice::from_ref(&summon), ITEM) {
-                    link.send_reliable(Some(id), item);
-                }
-            }
-        }
     }
-    r.host_was = sim.world.peek(FormId::PLAYER_REF).and_then(|s| {
-        let c = s.cell?;
-        Some((match sim.world.placed.world_of(c) {
-            Some(w) => Place::Exterior(w.0),
-            None => Place::Interior(c.0),
-        }, s.pos))
-    });
     for e in std::mem::take(&mut r.inbox) {
         match e {
             Event::RelReset { id } => {
@@ -1003,10 +905,6 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             match e {
                                 Effect::Sound { sound, at_ref, .. } => g.sound_requests.push(fnv_game::sound::SoundRequest { sound: FormId(sound), at: Some(FormId(at_ref)), system: false, id: 0, point: None }),
                                 Effect::Music { music } => g.music_requests.push(FormId(music)),
-                                Effect::Summon { interior, world, pos, yaw } => {
-                                    info!("replication: the host's script moved it: this player goes too");
-                                    r.summon = Some((interior, world, pos, yaw));
-                                }
                                 Effect::Anim { on, group, flag, settled } => {
                                     let name = g.anim_group_name(group);
                                     if settled {
@@ -1677,21 +1575,6 @@ fn comp_name(c: u8) -> &'static str {
 }
 
 /// A guest, where it is: its id, place, feet and yaw.
-type GuestAt = (u8, Place, [f32; 3], f32);
-
-/// How near the host (units) a guest is near it [design: story co-op's old distance].
-const NEAR_HOST: f32 = 2000.0;
-
-/// The guests within [`NEAR_HOST`] units of where the host stood (same place), and the
-/// others. No place known for the host: every guest is near (as before).
-fn near_guests(host: Option<(Place, [f32; 3])>, guests: &[(u8, Place, [f32; 3], f32)]) -> (Vec<u8>, Vec<u8>) {
-    let near = |place: Place, feet: [f32; 3]| {
-        host.is_none_or(|(hp, hf)| hp == place && (0..3).map(|i| (feet[i] - hf[i]).powi(2)).sum::<f32>() <= NEAR_HOST * NEAR_HOST)
-    };
-    let (n, f): (Vec<&GuestAt>, Vec<_>) = guests.iter().partition(|g| near(g.1, g.2));
-    (n.iter().map(|g| g.0).collect(), f.iter().map(|g| g.0).collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1711,29 +1594,6 @@ mod tests {
         assert_eq!(snapshot_lag(&mut floor, 4_003, 1_005), 3.0);
     }
 
-    /// A script that moves the host to the same spot again and again is one summon for
-    /// the guests (item 185); a move elsewhere is another.
-    #[test]
-    fn the_same_spot_again_is_one_summon() {
-        let at = |interior, world, x: f32| Effect::Summon { interior, world, pos: [x, 0.0, 0.0], yaw: 0.0 };
-        assert!(same_summon(&at(0x1555FD, 0, 0.0), &at(0x1555FD, 0, 30.0)));
-        assert!(!same_summon(&at(0x1555FD, 0, 0.0), &at(0x1555FD, 0, 300.0)), "farther than a step");
-        assert!(!same_summon(&at(0x1555FD, 0, 0.0), &at(0, 0xDA726, 0.0)), "another place");
-        assert!(!same_summon(&at(0x1555FD, 0, 0.0), &Effect::Rules { friendly_fire: true, unlocked: 0 }));
-    }
-
-    /// The same move again within a moment is the same trip, taken or not (s182: 13 moves
-    /// to Dead Money's bunker in one second, each "player 2 too far"); later, or elsewhere,
-    /// it is a new one.
-    #[test]
-    fn the_same_move_again_soon_is_one_trip() {
-        let at = |x: f32| Effect::Summon { interior: 0x1555FD, world: 0, pos: [x, 0.0, 0.0], yaw: 0.0 };
-        assert!(again(0.02, &at(0.0), &at(0.0)));
-        assert!(again(1.9, &at(0.0), &at(10.0)));
-        assert!(!again(2.5, &at(0.0), &at(0.0)), "a later move is another trip");
-        assert!(!again(0.1, &at(0.0), &at(500.0)), "a move elsewhere is another trip");
-    }
-
     #[test]
     fn a_resting_bone_reaches_a_guest_as_the_host_has_it() {
         // 90 degrees about z, then 30 about x (as `ragdoll`'s test), at a point.
@@ -1742,16 +1602,5 @@ mod tests {
         let back = iso_of_bone(&pose_bone(&i));
         assert_eq!(back.translation, i.translation);
         assert!(back.rotation.iter().zip(&i.rotation).all(|(a, b)| (a - b).abs() < 2e-4), "{:?}", back.rotation);
-    }
-
-    /// A script's move of the host takes the guests within sight of where it stood
-    /// (owner, 2026-11-09), not one in another place or farther; with no place known for
-    /// the host, every guest, as before.
-    #[test]
-    fn a_scripted_move_takes_the_guests_within_sight() {
-        let here = Place::Interior(0x0001_2345);
-        let guests = [(0u8, here, [500.0, 0.0, 0.0], 0.0), (1, here, [3000.0, 0.0, 0.0], 0.0), (2, Place::Exterior(0xDA726), [0.0; 3], 0.0)];
-        assert_eq!(near_guests(Some((here, [0.0; 3])), &guests), (vec![0], vec![1, 2]));
-        assert_eq!(near_guests(None, &guests).0, vec![0, 1, 2]);
     }
 }

@@ -22,9 +22,7 @@
 //! theirs there. A guest's hits on NPCs go to the host ([`Session::send_hit`]), which
 //! applies them in its world; what they do (a fight, a death) comes back in the states.
 //! The NPCs' hits on a guest go the other way ([`Session::send_hit_to`]). The host's
-//! game clock ([`ClockView`], [`CLOCK_EVERY`]: one time of day in every game), so do its
-//! player's level and XP ([`LevelView`], every [`LEVEL_EVERY`] and at once when they
-//! change; split screen's XP catch-up reads it), and an unlocked
+//! game clock ([`ClockView`], [`CLOCK_EVERY`]: one time of day in every game), and an unlocked
 //! door or terminal goes to everyone ([`Session::send_unlock`]), and so does a door one
 //! opens or closes ([`Session::send_door`]); the host's world's presence and its doors'
 //! open flags go to the guests as lists ([`Msg::Presence`]). A player another revives
@@ -79,8 +77,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 132 (ship24.2): the lobby takes 6 players (`MAX_GUESTS` 5), so a 131 game (4 players) and
 /// a 132 game never join each other. 133 (shared progression): `Progress` tags 6-10 (the
 /// join answer, stage offers and results, kill and hit credit; kill credit carries the
-/// guest's infamy), which a 132 game cannot read. 134 (split screen): [`Msg::Level`] (kind 26,
-/// the host's level and XP, for split screen's XP catch-up) and [`Msg::Relayed`] (kind 27, a
+/// guest's infamy), which a 132 game cannot read. 134 (split screen): `Msg::Level` (kind 26,
+/// the host's level and XP, for split screen's XP catch-up) and `Msg::Relayed` (kind 27, a
 /// game behind a guest). 134 also named shared progression's `Progress` tag 11
 /// (`Progress::For`, a returning player's catch-up) on its own branch, so the two met at 135.
 /// 133 was also the co-op flashlight branch's number on its own, and 136 the ship that carried
@@ -125,7 +123,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// its armour step was taken by the server (`taken`, nvforever `coop::encode_hit`).
 /// 164 (stage 3, progression): [`Progress::LevelUp`] (tag 26) and [`Progress::Special`]
 /// (tag 27); a [`Progress::CharSync`] carries the character with the items.
-pub const VERSION: u16 = 164;
+/// 165 (co-op's last pieces removed, 2026-12-01): message kind 26 (the host's player's
+/// level and XP) and the replication effect 2 (a script's move of the host's player,
+/// which took the guests along) are no longer sent or read: a server has no player.
+pub const VERSION: u16 = 165;
 
 /// One physics step of a player's own movement, as its controller was asked
 /// (online-server.md §18.2, a server's `--predict`): the server runs the same steps.
@@ -305,8 +306,6 @@ pub const WEAR_PAGE: usize = 32;
 pub const WEAR_ITEMS: usize = 16;
 /// How often the host sends its game clock.
 pub const CLOCK_EVERY: Duration = Duration::from_secs(2);
-/// How often the host sends its player's [`LevelView`] when it has not changed.
-pub const LEVEL_EVERY: Duration = Duration::from_secs(2);
 /// How often the host sends every player's name ([`Msg::Names`]), and at once after a
 /// guest joins.
 pub const NAMES_EVERY: Duration = Duration::from_secs(2);
@@ -554,8 +553,6 @@ enum Msg {
     Unlock { reference: u32, terminal: bool },
     /// The host's game clock.
     Clock(ClockView),
-    /// The host's player's level and XP.
-    Level(LevelView),
     /// The lines the host's NPCs are saying now (the newest `seq` wins).
     Lines { seq: u32, lines: Vec<LineView> },
     /// Page `page` of `pages` of one of the host's lists (`list`: [`LIST_ENABLED`], each
@@ -779,14 +776,6 @@ pub struct ClockView {
     pub scale: f32,
 }
 
-/// The host's player's level and XP (whole XP, as awards give it): for split screen's XP
-/// catch-up on player 2's game (nvforever `split_xp`); any guest may hear it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LevelView {
-    pub level: u16,
-    pub xp: u32,
-}
-
 /// A line one of the host's NPCs is saying, as the host's game has it (`fnv_game`'s
 /// `Speech`): the guests say it too. References are the load order's, which every game
 /// runs; the host's player is [`LineView::HOST`], a guest's actor in the host's world is
@@ -869,8 +858,6 @@ pub enum Event {
     Unlocked { id: u8, reference: u32, terminal: bool },
     /// The host's game clock, each time it comes (guests only).
     Clock(ClockView),
-    /// The host's player's level and XP, each time it comes (guests only).
-    Level(LevelView),
     /// The lines the host's NPCs are saying now, each time they come (guests only).
     Lines(Vec<LineView>),
     /// A page of one of the host's lists, each time it comes (guests only;
@@ -1002,9 +989,6 @@ pub struct Session {
     /// The host's game clock now, and when it was last sent.
     clock: Option<ClockView>,
     last_clock: Option<Instant>,
-    /// The host's player's level and XP now, and when and what it last sent.
-    level: Option<LevelView>,
-    last_level: Option<(Instant, LevelView)>,
     /// The host's own name, and when every player's names last went.
     own_name: String,
     last_names: Option<Instant>,
@@ -1102,7 +1086,7 @@ impl Session {
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
         sock.set_nonblocking(true)?;
-        Ok(Self { sock, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, level: None, last_level: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), secure: RefCell::new(crate::secure::Links::new(crate::secure::Identity::generate())) })
+        Ok(Self { sock, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), secure: RefCell::new(crate::secure::Links::new(crate::secure::Identity::generate())) })
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -1127,12 +1111,6 @@ impl Session {
     /// The host's game clock now; [`Session::tick`] sends it every [`CLOCK_EVERY`].
     pub fn set_clock(&mut self, clock: ClockView) {
         self.clock = Some(clock);
-    }
-
-    /// The host's player's level and XP now; [`Session::tick`] sends it when it changes
-    /// and every [`LEVEL_EVERY`].
-    pub fn set_level(&mut self, level: LevelView) {
-        self.level = Some(level);
     }
 
     /// A host's cap of guests (1 to [`MAX_GUESTS`]); one more is told the game is full.
@@ -1586,15 +1564,6 @@ impl Session {
                 self.last_clock = Some(now);
             }
         }
-        if let (true, Some(l)) = (self.is_host(), self.level) {
-            if !self.peers.is_empty() && self.last_level.is_none_or(|(t, sent)| sent != l || now - t >= LEVEL_EVERY) {
-                let msg = Msg::Level(l);
-                for addr in self.peers.iter().filter_map(|p| p.addr) {
-                    self.sock_send(&msg, addr);
-                }
-                self.last_level = Some((now, l));
-            }
-        }
         if self.is_host() && !self.peers.is_empty() && self.last_names.is_none_or(|t| now - t >= NAMES_EVERY) {
             let names: Vec<(u8, String)> = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().map(|p| (p.id, p.name.clone()))).collect();
             for page in names.chunks(NAMES_PAGE) {
@@ -1959,7 +1928,7 @@ impl Session {
                 let Some(p) = self.peers.iter().find(|p| p.addr == Some(from)) else { return };
                 self.events.push(Event::Inputs { id: p.id, first, frames });
             }
-            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Level(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) => {}
+            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) => {}
         }
     }
 
@@ -2130,7 +2099,6 @@ impl Session {
             }
             Msg::Unlock { reference, terminal } => self.events.push(Event::Unlocked { id: 0, reference, terminal }),
             Msg::Clock(c) => self.events.push(Event::Clock(c)),
-            Msg::Level(l) => self.events.push(Event::Level(l)),
             Msg::Presence { list, serial, page, pages, refs } => self.events.push(Event::Presence { list, serial, page, pages, refs }),
             Msg::Wear { npcs } => self.events.push(Event::Wear(npcs)),
             Msg::Door { reference, open } => self.events.push(Event::Door { id: 0, reference, open }),
@@ -2310,10 +2278,6 @@ impl Link {
 
     pub fn set_clock(&self, clock: ClockView) {
         self.with(|s| s.set_clock(clock));
-    }
-
-    pub fn set_level(&self, level: LevelView) {
-        self.with(|s| s.set_level(level));
     }
 
     pub fn set_name(&self, name: &str) {
@@ -2558,11 +2522,6 @@ fn encode(msg: &Msg) -> Vec<u8> {
             for v in [c.year, c.month, c.day, c.hour, c.days_passed, c.scale] {
                 b.extend_from_slice(&v.to_le_bytes());
             }
-        }
-        Msg::Level(l) => {
-            b.push(26);
-            b.extend_from_slice(&l.level.to_le_bytes());
-            b.extend_from_slice(&l.xp.to_le_bytes());
         }
         Msg::Lines { seq, lines } => {
             b.push(17);
@@ -3092,7 +3051,6 @@ fn decode(b: &[u8]) -> Option<Msg> {
             Msg::Progress { id, seq, what }
         }
         13 => Msg::Clock(ClockView { year: r.f32()?, month: r.f32()?, day: r.f32()?, hour: r.f32()?, days_passed: r.f32()?, scale: r.f32().unwrap_or(0.0) }),
-        26 => Msg::Level(LevelView { level: r.u16()?, xp: r.u32()? }),
         17 => {
             let seq = r.u32()?;
             let n = r.u8()? as usize;
@@ -3215,9 +3173,6 @@ mod tests {
             Msg::Hit { id: 65_000, hit: vec![9, 8, 7] },
             Msg::Unlock { reference: 0x0001_2345, terminal: true },
             Msg::Clock(ClockView { year: 2281.0, month: 9.0, day: 19.0, hour: 13.25, days_passed: 6.05, scale: 30.0 }),
-            Msg::Level(LevelView { level: 20, xp: 23_900 }),
-            Msg::Level(LevelView { level: u16::MAX, xp: u32::MAX }),
-            Msg::Level(LevelView::default()),
             Msg::Revive { target: 2, by: 0, perks: revive_perk::CURE_RADS },
             Msg::Presence { list: LIST_ENABLED, serial: 7, page: 0, pages: 1, refs: Vec::new() },
             Msg::Presence { list: LIST_OPEN, serial: 8, page: 2, pages: 3, refs: vec![(0x0010_A202, true), (0x0016_8A92, false)] },
@@ -3835,15 +3790,6 @@ mod tests {
         a.send_unlock(0x0001_2345, false);
         let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::Unlocked { .. })));
         assert!(seen[0].contains(&Event::Unlocked { id, reference: 0x0001_2345, terminal: false }));
-        // The host's level and XP: at once, again when it changes, and never from a guest.
-        let l = LevelView { level: 20, xp: 23_900 };
-        host.set_level(l);
-        a.set_level(LevelView { level: 1, xp: 0 });
-        let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].contains(&Event::Level(l)));
-        assert!(!seen[0].iter().any(|e| matches!(e, Event::Level(_))), "a guest's is never sent");
-        let up = LevelView { level: 21, xp: 26_250 };
-        host.set_level(up);
-        run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].contains(&Event::Level(up)));
     }
 
     /// A door a guest opens reaches the host and the other guest, naming the guest, and

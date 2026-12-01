@@ -56,7 +56,7 @@ fn worth(forms: &fnv_sim::forms::FormStore, items: &[(u32, i32)]) -> i64 {
 pub fn trades(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, progress: Option<Res<nvf_play::coop_progress::CoopProgress>>, mut online: Option<ResMut<nvf_play::menu::OnlineTrade>>) {
     let coop = &mut *coop;
     let heard = std::mem::take(&mut coop.repl.trade_in);
-    let client = super::characters::server_client(coop);
+    let client = coop.server_heard();
     if let Some(ot) = online.as_deref_mut() {
         ot.on = client && coop.link.as_ref().is_some_and(|l| !l.is_host());
     }

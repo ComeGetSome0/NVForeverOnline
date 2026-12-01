@@ -2150,7 +2150,7 @@ pub(crate) fn start_world_aids(
 
 /// The run's furniture, terminal and door messages, a refused load, the save's engine part
 /// still to put back (`crate::save::PendingEngine`), a co-op guest's join in progress
-/// (`crate::save::KeepSolo`: the triggers are not fired by a joining guest), and the
+/// (`crate::save::JoinAsked`: the triggers are not fired by a joining guest), and the
 /// application settings to bind before startup and restore scripts.
 type UsesAndLoads<'w> = (
     MessageWriter<'w, crate::furniture::UseFurniture>,
@@ -2158,7 +2158,7 @@ type UsesAndLoads<'w> = (
     Option<ResMut<'w, crate::doors::Doors>>,
     MessageWriter<'w, crate::save::LoadRefused>,
     Option<Res<'w, crate::save::PendingEngine>>,
-    Option<Res<'w, crate::save::KeepSolo>>,
+    Option<Res<'w, crate::save::JoinAsked>>,
     Option<Res<'w, crate::tweaks::TweakSettings>>,
 );
 

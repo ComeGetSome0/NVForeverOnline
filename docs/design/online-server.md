@@ -1838,6 +1838,26 @@ place of a console.
   arrows) below, and quick commands (bots, say, give and spawn for the picked player).
   Closing it stops the server (`stop`, then ended after 15 s).
 
+### 26.1 The code's layout (refactor, 2026-12-01)
+
+The owner, 2026-12-01, on the review of the code's structure: online only, nothing kept
+for co-op; the server's and the client's code apart, role plugins in place of one global
+switch, `coop.rs` and `net.rs` split, one table for what the server takes from a player,
+fuzz tests of the decoders, smoke scenarios with a server and netbots, the test aids
+behind a build feature. Done in stages, each its own commit:
+
+- **Stage 0, co-op's last pieces** (protocol 165): a player's game is always a server's
+  (only `--server` hosts since 2026-11-29), so what served a host that plays went: the
+  leash and a script's summon of the guests (`Effect::Summon`, `CoopEffect::PlayerMoved`,
+  the story wait), the trip beside the host on joining (`coop/rejoin.rs`), the host's
+  level and XP (message kind 26), the host's own conversation lines, a guest's hours
+  passed with the host's clock (the server's clock passes none), the co-op notes on a
+  player's screen (joined, left, lost; the server logs them) and the measuring aid
+  `NVF_COOP_CLOCK_FRAME_START`. `host_is_server` and `characters::server_client` became
+  one `Coop::server_heard` (a player's game that heard the server's first state);
+  `save::KeepSolo`/`SoloBase` are named for what they now do, `JoinAsked`/`JoinedServer`.
+  The module notes of `coop.rs` describe the server and its players.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

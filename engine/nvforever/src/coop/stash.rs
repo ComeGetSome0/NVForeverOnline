@@ -213,7 +213,7 @@ pub fn share_containers(
                 link.send_reliable(Some(id), repl::pack_stash(&page));
             }
         }
-    } else if !link.is_host() && super::characters::server_client(coop) {
+    } else if coop.server_heard() {
         let st = &mut coop.stash;
         // What this player's menu moved since the last known counts: before the menu
         // changes (taking all closes it in the same frame) and before a view replaces them,

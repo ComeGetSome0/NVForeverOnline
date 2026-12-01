@@ -433,11 +433,6 @@ fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut 
     parts(0, k.serial, &bytes)
 }
 
-/// This game is a client of an online server (its host's state carries `SERVER`).
-pub(super) fn server_client(coop: &Coop) -> bool {
-    coop.link.as_ref().is_some_and(|l| !l.is_host()) && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & net::more_flag::SERVER != 0)
-}
-
 /// Put `p` on stand-in `r` (module notes), keeping what the stand-in itself sets on its
 /// actor (`coop::stand_ins`: its AI off, sneaking as its player, a test's ghost).
 fn put_on_stand_in(g: &mut fnv_game::Game, r: FormId, p: &fnv_game::coop::CoopPlayer) -> Result<(), String> {
@@ -1204,7 +1199,7 @@ pub fn keep_characters(
                 save_these_by_server(k, &actors, rt, sim, "every minute");
             }
         }
-    } else if !host && server_client(coop) {
+    } else if coop.server_heard() {
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
         let me = link.id();
         let k = &mut coop.characters;
@@ -1290,7 +1285,7 @@ pub fn send_on_leaving(
         }
         return;
     }
-    if !server_client(coop) {
+    if !coop.server_heard() {
         return;
     }
     let k = &mut coop.characters;

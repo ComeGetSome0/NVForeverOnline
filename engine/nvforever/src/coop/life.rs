@@ -1,6 +1,6 @@
 //! A player's death and respawn on an online server (private fork,
-//! docs/design/online-server.md §11.1, D5, phase P7). Co-op keeps its own rule (down,
-//! revived by another player, or respawned beside one: `coop::downed`).
+//! docs/design/online-server.md §11.1, D5, phase P7). A player whose health runs out is
+//! down first (`coop::downed`): another player may revive it there.
 //!
 //! - **Death** is the server's word (server authority, stage 2): a player dies when its
 //!   stand-in's health (the truth, `coop::holdings`) is gone. The server places a body
@@ -22,8 +22,8 @@
 //!   player the server holds dead comes back.
 //! - **First join.** A character new to the server (none kept under its name,
 //!   `coop::characters`) starts at the first-join list's point with the starting kit
-//!   (`Life::SpawnAt` without a death); with no list, beside the server's player, as
-//!   every player joins.
+//!   (`Life::SpawnAt` without a death); with no list, it stays where its game started
+//!   (the server has no player to stand beside, online-server.md §20).
 //! - **Settings** (the server's command line): `--spawn-points <file>` and `--first-join
 //!   <file>` (one reference a line: an Editor ID or hex FormID, of an XMarker or any
 //!   placed reference, then the name the downed screen shows for it, else its cell's or
@@ -122,8 +122,8 @@ fn point_line(l: &str) -> (&str, Option<&str>) {
 #[derive(Default)]
 pub struct Lives {
     /// The client: the server put this player somewhere this visit (a first join, a
-    /// return to where it was, a respawn): co-op's trip beside the host is not made
-    /// (`coop::rejoin`).
+    /// return to where it was, a respawn): the syncing screen waits for that trip
+    /// (`coop::syncing`).
     pub(super) placed: bool,
     /// The server: bodies (reference, its player's name, when made), and each dead
     /// player's spawn points, nearest where it fell first (by id).
@@ -382,7 +382,7 @@ pub fn lives(
             let _ = sim.world.set_deleted(body, true);
             info!("life: {who}'s body {body} goes after {} minutes, {left} stacks left in it", set.corpse_minutes);
         }
-    } else if !link.is_host() && super::characters::server_client(coop) {
+    } else if coop.server_heard() {
         let st = &mut coop.life;
         let dead = rt.game.is_dead(FormId::PLAYER_REF);
         if dead && !st.fell_told {

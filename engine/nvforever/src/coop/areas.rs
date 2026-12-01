@@ -14,8 +14,8 @@
 //!   host's actors there where the host's AI has them (`Residents::simulated_undrawn`,
 //!   sent on the actor stream as the drawn ones are, `share_npcs`).
 //!
-//! A guest in the host's drawn cells adds nothing. Doors and fast travel move only the
-//! one who uses them; a script moving the host's player takes everyone (`leash`).
+//! A player in cells the server already runs adds nothing. Doors and fast travel move
+//! only the one who uses them.
 
 use super::*;
 use fnv_nav::Space;

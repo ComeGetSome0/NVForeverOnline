@@ -113,8 +113,8 @@ impl Triggers {
     /// run or left while held, and what was inside is forgotten, so a game that stops
     /// being a guest enters what it stands in afresh (as after a load).
     ///
-    /// `joining`: the host welcomed this game as a guest (`crate::save::KeepSolo`). The
-    /// game is flagged a guest only once its own game was kept (`crate::save::SoloBase`),
+    /// `joining`: the host welcomed this game as a guest (`crate::save::JoinAsked`). The
+    /// game is flagged a guest only once it is marked the server's player (`crate::save::JoinedServer`),
     /// a moment after the host's world moved its player: before, its player entered its
     /// own copy of a story trigger on that first frame (two-window check 2026-11-08). So
     /// it is held from the welcome until the flag first comes, and after that by the flag

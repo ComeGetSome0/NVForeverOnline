@@ -47,7 +47,6 @@ pub fn class(e: &Event) -> Option<(u8, Class)> {
         | Event::HostKeyChanged { .. }
         | Event::Npcs(_)
         | Event::Clock(_)
-        | Event::Level(_)
         | Event::Lines(_)
         | Event::Presence { .. }
         | Event::Wear(_)

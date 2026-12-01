@@ -29,7 +29,7 @@ pub fn chat(time: Res<Time<Real>>, mut coop: ResMut<Coop>, mut chat: Option<ResM
     let coop = &mut *coop;
     let heard = std::mem::take(&mut coop.repl.chat_in);
     let now = time.elapsed_secs();
-    let client = super::characters::server_client(coop);
+    let client = coop.server_heard();
     if let Some(c) = chat.as_deref_mut() {
         c.on = client && coop.link.as_ref().is_some_and(|l| !l.is_host());
     }

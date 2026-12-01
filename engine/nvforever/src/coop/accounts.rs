@@ -245,7 +245,7 @@ pub fn accounts(
         for i in done.into_iter().rev() {
             st.pending.remove(i);
         }
-    } else if !link.is_host() && super::characters::server_client(coop) {
+    } else if coop.server_heard() {
         let st = &mut coop.accounts;
         if !st.creds_read {
             st.creds_read = true;

@@ -42,8 +42,8 @@
 //!   written without one. A load or quit waits for the saves in flight ([`SaveWrites`]).
 //!
 //! - **A server's guest** (private fork): once this game runs and a save it loaded is
-//!   back, a game joining an online server is marked a guest ([`KeepSolo`] asks,
-//!   [`keep_solo`] marks it with [`SoloBase`]) before the server moves it; the server keeps
+//!   back, a game joining an online server is marked a guest ([`JoinAsked`] asks,
+//!   [`mark_joined`] marks it with [`JoinedServer`]) before the server moves it; the server keeps
 //!   its character, and it saves nothing of its own.
 //!
 //! The random numbers are not restored as saved: a load re-seeds them, so a reload does
@@ -258,15 +258,15 @@ pub struct OrderChange {
     pub missing: Vec<String>,
 }
 
-/// Online (private fork): mark this game a server's guest ([`keep_solo`]) once it runs;
+/// Online (private fork): mark this game a server's guest ([`mark_joined`]) once it runs;
 /// coop.rs asks for it as it joins a server.
 #[derive(Resource, Default)]
-pub struct KeepSolo;
+pub struct JoinAsked;
 
 /// This game is a server's guest from now on (module notes): what holds a joining game's
 /// own world logic until it is (nvforever `coop`) waits for this.
 #[derive(Resource)]
-pub struct SoloBase;
+pub struct JoinedServer;
 
 /// The engine part waiting for the runtime to be restored.
 #[derive(Resource)]
@@ -384,7 +384,7 @@ impl Plugin for SavePlugin {
             .add_message::<LoadRequest>()
             .add_message::<LoadRefused>()
             .add_systems(Update, (requests, autosaves).in_set(PlaySet::Ui))
-            .add_systems(Update, (death_recovery::update, write_saves, take_shot, finish_writes, apply_engine, keep_solo).chain().after(PlaySet::Sync))
+            .add_systems(Update, (death_recovery::update, write_saves, take_shot, finish_writes, apply_engine, mark_joined).chain().after(PlaySet::Sync))
             .add_systems(Last, flush_on_exit);
         if let Some(p) = app.world_mut().remove_resource::<PendingLoad>() {
             let PendingLoad { path, body, order } = p;
@@ -937,10 +937,10 @@ fn header(world: &World, kind: SaveKind, game: &fnv_game::game::GameSnapshot, en
     h
 }
 
-/// Mark this game a server's guest ([`KeepSolo`], module notes) once it runs and a save
+/// Mark this game a server's guest ([`JoinAsked`], module notes) once it runs and a save
 /// it loaded is back, before anything moves the player.
-fn keep_solo(world: &mut World) {
-    if !world.contains_resource::<KeepSolo>() || world.contains_resource::<SoloBase>() || world.contains_resource::<PendingEngine>() {
+fn mark_joined(world: &mut World) {
+    if !world.contains_resource::<JoinAsked>() || world.contains_resource::<JoinedServer>() || world.contains_resource::<PendingEngine>() {
         return;
     }
     let Some(st) = world.get_resource::<ScriptState>() else { return };
@@ -949,7 +949,7 @@ fn keep_solo(world: &mut World) {
         return;
     }
     info!("save: this game is a server's guest from now on");
-    world.insert_resource(SoloBase);
+    world.insert_resource(JoinedServer);
 }
 
 /// Put back the engine's part once the runtime holds the restored game.

@@ -129,12 +129,6 @@ pub(super) fn syncing(
             info!("co-op: syncing: the host's answer came {:.1} s after the ask", now - st.asked.map_or(now, |(_, at)| at));
         }
     }
-    // A joining guest asks once it stands beside the host (`rejoin`): its own save's
-    // place is not where it plays.
-    if coop.join_trip {
-        st.settled = None;
-        return;
-    }
     if st.answered.is_none() && now - settled >= ASK_AFTER && st.asked.is_none_or(|(_, at)| now - at >= ASK_AGAIN) {
         // This game's digest first (the host sends back what its own save changed here),
         // then, on a later frame, the ask behind it on the same stream.
@@ -179,7 +173,7 @@ pub(super) fn join_flow(
     mut st: Local<JoinFlow>,
 ) {
     let now = time.elapsed_secs();
-    let online = coop.is_guest() && coop.link.as_ref().and_then(|l| l.id()).is_some() && super::characters::server_client(&coop);
+    let online = coop.link.as_ref().and_then(|l| l.id()).is_some() && coop.server_heard();
     if !online || st.finished {
         joining.set(nvf_play::joining::Phase::Playing);
         if !online {
@@ -248,7 +242,7 @@ const ARRIVE_SERIALS: u32 = 1 << 20;
 
 pub(super) fn arrive(time: Res<Time<Real>>, coop: Res<Coop>, loading: Option<ResMut<Loading>>, loc: Option<Res<Location>>, mut st: Local<Arrive>) {
     let Some(mut loading) = loading else { return };
-    let online = coop.is_guest() && super::host_is_server(&coop) && coop.link.as_ref().and_then(|l| l.id()).is_some();
+    let online = coop.server_heard() && coop.link.as_ref().and_then(|l| l.id()).is_some();
     let here = loc.as_deref().map(place_of);
     if !online || here.is_none() {
         st.going = None;

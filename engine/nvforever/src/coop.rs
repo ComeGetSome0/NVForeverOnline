@@ -1,92 +1,77 @@
-//! The multiplayer game (private fork, not upstream): an online server (`--server`, the
-//! host, which plays no one: [`server`]) and its players, its guests, who join it from
-//! the main menu (Join Server, the server's address; the screens are `nvf_play::lobby`)
-//! or with `--join <address>`. A player's own game never hosts (the owner, 2026-11-29:
-//! the online server is the one multiplayer game).
+//! The online game (private fork, not upstream): an online server (`--server`, which has
+//! no player of its own: [`server`], docs/design/online-server.md §20) and its players,
+//! who join it from the main menu (Join Server, the server's address; the screens are
+//! `nvf_play::lobby`) or with `--join <address>`. A player's own game never hosts (the
+//! owner, 2026-11-29: the online server is the one multiplayer game). The protocol's and
+//! the code's words "host" and "guest" are the server and a player.
 //!
-//! **The host's world.** The host runs the world: its NPCs are the only ones that think
-//! (packages, fights, deaths). It sends each NPC it draws (where, facing, weapon out,
-//! sneaking, aim, attacks, dead; [`share_npcs`]), and a guest's game turns its own NPCs'
-//! AI off and draws them there ([`follow_npcs`], `Residents::remote`). A guest's hits on
-//! NPCs are not applied in its game: they go to the host, which applies them as its own
-//! player's (`nvf_play::combat::RemoteHit`), so the NPC reacts once, in the one world,
-//! and every game sees it.
+//! **The server's world.** The server runs the world: its NPCs are the only ones that
+//! think (packages, fights, deaths), in the areas round its players (`areas`). It sends
+//! each NPC near a player (where, facing, weapon out, sneaking, aim, attacks, dead;
+//! [`share_npcs`]), and a player's game turns its own NPCs' AI off and draws them there
+//! ([`follow_npcs`], `Residents::remote`). A player's hits on NPCs are not applied in its
+//! game: they go to the server, which checks them (`authority`) and applies them as that
+//! player's stand-in's (`nvf_play::combat::RemoteHit`), so the NPC reacts once, in the
+//! one world, and every game sees it.
 //!
-//! **The other players in the host's world.** On the host each guest is also an actor of
-//! the world ([`stand_ins`]): a reference created from the player's record, its AI off,
-//! that the network puts where the guest is (disabled while the guest is elsewhere, lost
-//! or dead; deleted when it leaves, and never saved, `fnv_game::Game::coop_actors`). The
+//! **The players in the server's world.** On the server each player is an actor of the
+//! world ([`stand_ins`]): a reference created from the player's record, its AI off, that
+//! the network puts where the player is (disabled while the player is elsewhere, lost or
+//! dead; deleted when it leaves, and never saved, `fnv_game::Game::coop_actors`). The
 //! world's actors take it for the player (`Game::as_player`): they detect it, hear its
 //! shots ([`PuppetShot`]), attack it whenever they would attack the player, and fight it
-//! back when its hits (applied as that actor's) provoke them. Their hits on it do nothing
-//! on the host: they go to its guest (`CombatStats::coop_hits`), whose game takes them on
-//! its own player, with its own armour.
+//! back when its hits (applied as that actor's) provoke them. Their hits on it go to its
+//! player (`CombatStats::coop_hits`), whose game shows them on its own player.
 //!
-//! **A guest's own game.** As a guest is welcomed, its own game is kept as it is then
-//! (`nvf_play::save::KeepSolo`, `SoloBase`), and nothing of the host's world reaches it
-//! (the leash, the host's NPCs and clock) until it is: each save it makes in the host's
-//! world is its own game where it left it, with the character as it is now. So a player
-//! at Big MT who helps a friend in Primm loads back in at Big MT, with the XP, items and
-//! perks of the visit.
+//! **Joining.** A welcomed game is marked the server's player once it runs
+//! (`nvf_play::save::JoinAsked`, `JoinedServer`); until then nothing of the server's world
+//! reaches it (its NPCs and clock), and its own world logic is held
+//! ([`hold_joining_world`]). The server keeps the character (`characters`, `accounts`); a
+//! player's game saves nothing of its own.
 //!
-//! **What a guest does.** A guest leaves the story to the host, as in Dying Light's co-op
-//! (`fnv_game::Game::coop_guest`): no script of its game starts a conversation with it,
-//! but it talks to any NPC it goes up to (a casino's cashier changes its own caps for
-//! chips), in its own game, and plays at the casino tables. Its quest list, objectives,
-//! markers and quest messages are its own. It picks locks and hacks terminals, and so does the host:
-//! what either unlocks is unlocked for everyone (`nvf_play::lockpick::LockOpened`).
+//! **What a player does.** A player's game runs no story (the server's content mode,
+//! online-server.md §4; `fnv_game::Game::coop_guest`): no script of its game starts a
+//! conversation with it, but it talks to any NPC it goes up to (`fnv_game::remote_talk`)
+//! and plays at the casino tables. Its quest list, objectives, markers and quest messages
+//! are its own. What a player unlocks is unlocked for everyone
+//! (`nvf_play::lockpick::LockOpened`).
 //!
-//! Every game sends its player's place, feet and heading over `nvf_coop::net` (the host
-//! passes them between guests), and draws the other players as NPCs the network moves:
-//! engine-only puppets with a reference no load order has, so no script, AI package or
-//! physics body ever sees or fights them (the same drawing as the `--npc-travel`
-//! travellers, `nav::show_actor`).
+//! Every game sends its player's place, feet and heading over `nvf_coop::net` (the server
+//! passes them to the players who hear it, [`share_interest`]), and draws the other
+//! players as NPCs the network moves: engine-only puppets with a reference no load order
+//! has, so no script, AI package or physics body ever sees or fights them (the same
+//! drawing as the `--npc-travel` travellers, `nav::show_actor`).
 //!
-//! **The leash.** A guest goes where the host is: when the host is in another cell or
-//! worldspace, or outdoors farther than [`LEASH`] away, the guest travels to the host's
-//! own spot, through the loading screen like any door, and the host's body lets it out
-//! as any actor's does (`nvf_play::blocking`): a spot behind the host could be inside a
-//! wall.
+//! **The server's clock.** The server sends its game clock ([`net::ClockView`]) with its
+//! TimeScale; a player's game sets its own to it when they differ, so the time of day,
+//! and what NPCs do by it, is the same in every game.
 //!
-//! **The host's clock.** The host sends its game clock ([`net::ClockView`]); a guest sets
-//! its own to it when they differ, so the time of day, and what NPCs do by it, is the
-//! same in every game.
-//!
-//! **The host's world on a guest.** An NPC the host draws where the guest is, the guest
-//! draws there too: one the host's story enabled (the Powder Gangers coming to
-//! Goodsprings) is enabled in the guest's world, and one it moved (Trudy to her saloon)
-//! is moved there ([`follow_npcs`]). An actor the host's scripts made (a dynamic
-//! reference) is made in the guest's world under the host's number, of the host's base,
-//! and every NPC's leveled picks are read at the host's level and rolls, so each looks
-//! the same on every screen ([`follow_looks`]); the guest's own created references are
-//! numbered above the host's ([`GUEST_CREATED`]). The host's world wins whatever the
-//! guest's save did: an NPC dead in the guest's game but alive in the host's stands up
-//! again ([`place_like_host`]), and an actor the guest's game draws near the host that the
-//! host's world does not have (dead or disabled there, not there yet) is disabled for as
-//! long as the guest is in the host's world ([`not_in_hosts_world`]). What the host's
-//! scripts enabled or disabled that is not an NPC it draws (Sunny's bottles, the markers
-//! that are other references' enable parents) goes as its world's presence: every placed
+//! **The server's world on a player.** An NPC the server draws where the player is, the
+//! player's game draws there too: one the server's scripts enabled is enabled there, and
+//! one they moved is moved there ([`follow_npcs`]). An actor the server's scripts made (a
+//! dynamic reference) is made in the player's world under the server's number, of the
+//! server's base, and every NPC's leveled picks are read at the server's level and rolls,
+//! so each looks the same on every screen ([`follow_looks`]); a player's own created
+//! references are numbered above the server's ([`GUEST_CREATED`]). The server's world
+//! wins: an NPC dead in the player's game but alive on the server stands up again
+//! ([`place_like_host`]), and an actor the player's game draws that the server's world
+//! does not have is disabled ([`not_in_hosts_world`]). What the server's scripts enabled
+//! or disabled that is not an NPC it draws goes as its world's presence: every placed
 //! reference whose own enabled flag differs from its plugin's ([`presence_of`],
-//! `net::Msg::Presence`); a guest takes those flags, and once it has the whole list puts
-//! back its plugin's flag on what only its own game changed ([`follow_presence`]). Doors
-//! go the same way ([`share_doors`]): one a player opens or closes (the host: or its
-//! world, a script's SetOpenState, an NPC) goes to everyone at once (`net::Msg::Door`),
-//! and the host's doors whose open flag differs from their plugin's go as a list, for a
-//! guest who joins or arrives later; a guest's door swings as the host's does. Lit
-//! campfires of Burning Campfire Redone go the same way ([`campfires`]): the host lists
-//! those burning in its game, a guest lights and puts out its own to match, and asks the
-//! host to light one it lit. The host's script scenes go too ([`scene`]): a guest is held
-//! as the host's scripts hold the host, sees the same fades and is brought beside the
-//! host. So a
-//! guest whose save has done everything joins a host who is just starting and sees the
-//! host's Goodsprings. None of it reaches the guest's own saves (its own game is kept, below).
+//! `net::Msg::Presence`); a player's game takes those flags, and once it has the whole
+//! list puts back its plugin's flag on what only its own game changed
+//! ([`follow_presence`]). Doors go the same way ([`share_doors`]): one a player opens or
+//! closes (or the server's world: a script's SetOpenState, an NPC) goes to everyone at
+//! once (`net::Msg::Door`), and the server's doors whose open flag differs from their
+//! plugin's go as a list, for a player who joins or arrives later. Lit campfires of
+//! Burning Campfire Redone go the same way ([`campfires`]). The world as the server has
+//! it reaches a player's game through the replication stream too (`replication`), behind
+//! the syncing screen on joining (`syncing`).
 //!
-//! **What the host's NPCs say.** The lines the host's NPCs are saying (a scene between
-//! two of them, a scripted Say or SayTo, a hello; `Game::speech`), and the NPC's lines
-//! of the host's own conversation ([`conversation_line`]), go to the guests ([`net::LineView`]),
-//! whose games say them as the host's does, voice and subtitles, timed by the host and
-//! without their scripts (`Game::set_remote_speech`); a line of a guest's own by one of
-//! the host's NPCs stops.
+//! **What the server's NPCs say.** The lines the server's NPCs are saying (a scene
+//! between two of them, a scripted Say or SayTo, a hello; `Game::speech`) go to the
+//! players ([`net::LineView`]), whose games say them as the server does, voice and
+//! subtitles, timed by the server and without their scripts (`Game::set_remote_speech`).
 //!
 //! **What they do.** Each state carries the weapon in hand, whether it is out, aimed or
 //! down the sights, sneaking, in the air, the flashlight, what is worn, and counters of
@@ -94,7 +79,7 @@
 //! fighter does, `npc_combat::Fighters::set_puppet`) and plays one attack or reload for
 //! each the counter went up, so a lost packet loses none. A shot is heard where it is
 //! fired (the gun's sound, near or distant, as an NPC's: [`shot_sound`]), and so is a
-//! shot of an NPC a guest follows. A puppet's flashlight is lit on it ([`peer_lights`]).
+//! shot of an NPC a player follows. A puppet's flashlight is lit on it ([`peer_lights`]).
 //! A puppet's head is left to its animation: it does not turn to look at the player.
 //!
 //! **How they look.** Each game sends its player's look from the character creator
@@ -102,25 +87,23 @@
 //! that player from the player's own record with it (`ActorWorld::looks`), as this game
 //! draws its own body. Until a look comes, a player is drawn as [`Config::base`].
 //!
-//! **Down, not dead.** A player whose health runs out in co-op is down ([`downed`]): the
-//! body drops as a ragdoll (here and on the others' screens) and the view stays with it,
+//! **Down, not dead.** A player whose health runs out is down ([`downed`]): the body
+//! drops as a ragdoll (here and on the others' screens) and the view stays with it,
 //! without the death camera's slow motion (`death_cam::DeathCam::downed_in_coop`) but
 //! fading to black, where the downed screen says how to respawn or that someone revives
-//! (`nvf_play::coop_downed`, queue item 46). Another player who aims at the body where it
-//! lies on their screen (its pelvis, [`revive`]) gets the game's own rollover, "E) Revive"
-//! over the name (`nvf_play::coop_social::target`), and pressing Activate revives them
-//! with a Stimpak of their own (one is used up): the downed player, healed
-//! (`Game::resurrect`), gets up from where the body lies as a duel's loser does: knocked
-//! down in that pose, the camera following the body, the get-up clip from the ragdoll's
-//! pose (`player_knockdown.rs`, [`crate::player_knockdown::PlayerKnockdown::revived`]);
-//! on the others' screens its puppet plays the get-up clip from its own ragdoll's pose
-//! ([`revive`]). After [`RESPAWN_AFTER`] a downed player can
-//! press Activate to stand up again beside another player (the nearest one up, else the
-//! host) instead.
+//! (`nvf_play::coop_downed`). Another player who aims at the body where it lies on their
+//! screen (its pelvis, [`revive`]) gets the game's own rollover, "E) Revive" over the
+//! name (`nvf_play::coop_social::target`), and pressing Activate revives them with a
+//! Stimpak of their own (one is used up): the downed player, healed (`Game::resurrect`),
+//! gets up from where the body lies as a duel's loser does (`player_knockdown.rs`,
+//! [`crate::player_knockdown::PlayerKnockdown::revived`]); on the others' screens its
+//! puppet plays the get-up clip from its own ragdoll's pose ([`revive`]). After
+//! [`RESPAWN_AFTER`] a downed player can respawn at a spawn point the server offers
+//! (`life`).
 //!
 //! **Dropouts.** A player whose link goes quiet stays where it was last seen, frozen,
 //! while the link reconnects (net.rs); only a player who quit or stayed away past
-//! `net::GRACE` is removed. A guest's token is kept in [`TOKEN_ENV`] and in its home, so
+//! `net::GRACE` is removed. A player's token is kept in [`TOKEN_ENV`] and in its home, so
 //! a game started again after a crash comes back as the same player.
 
 use crate::actors::ActorWorld;
@@ -143,7 +126,7 @@ use crate::residents::{RemotePose, Residents};
 use nvf_coop::net::{self, attack, flag, npc_flag, Event, Link, NpcState, Place, PlayerState, Session};
 use nvf_play::lockpick::{LockOpened, OpenedBy};
 use nvf_play::combat::{ActorHit, CombatStats, RelayedHit, RemoteHit};
-use nvf_play::loading::{Loading, TravelRequest};
+use nvf_play::loading::TravelRequest;
 use nvf_play::lobby::{Joining, LobbyRequest, LobbyState};
 use nvf_play::coop_tables::Tables;
 use nvf_play::player::Player;
@@ -175,7 +158,6 @@ pub(crate) use areas::private_mb;
 mod far_combat;
 mod leave;
 mod revive;
-mod rejoin;
 mod syncing;
 pub mod predict;
 
@@ -230,12 +212,6 @@ fn predict_movement(mut commands: Commands, time: Res<Time>, mut coop: ResMut<Co
         commands.insert_resource(nvf_play::phys_rate::ForcedRate(nvf_play::phys_rate::RateChoice::Fixed(predict::RATE)));
         info!("predict: this game's physics runs at {} steps a second, the server's", predict::RATE);
     }
-}
-
-/// Whether this game's host is an online server: its state carries
-/// `net::more_flag::SERVER` ([`server_setup`]).
-fn host_is_server(coop: &Coop) -> bool {
-    coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_coop::net::more_flag::SERVER != 0)
 }
 
 /// Whether this run is an online server ([`SERVER`]): no player of its own, no window
@@ -423,9 +399,7 @@ impl Plugin for CoopPlugin {
             peers: BTreeMap::new(),
             host: None,
             host_lost: false,
-            welcome_note: None,
             left_lobby: false,
-            last_leash: None,
             port: DEFAULT_PORT,
             join_code: None,
             joining: Joining::Idle,
@@ -434,10 +408,7 @@ impl Plugin for CoopPlugin {
             npc_attacks: HashMap::new(),
             ai_was_off: None,
             joining_held: false,
-            clock_heard: None,
-            host_level: None,
             host_place: None,
-            join_trip: false,
             downed_at: None,
             told_respawn: false,
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
@@ -505,7 +476,7 @@ impl Plugin for CoopPlugin {
         }
         app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin, nvf_play::chat::ChatPlugin))
             .insert_resource(coop)
-            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (leash, rejoin::rejoin_host, syncing::syncing, syncing::join_flow).chain(), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
+            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (syncing::syncing, syncing::join_flow).chain(), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
             .add_systems(Update, peer_emotes.after(social_mates))
             // An online server's players hear only those near them (P4, [`share_interest`]).
             .add_systems(Update, share_interest.after(take_events))
@@ -556,8 +527,6 @@ impl Plugin for CoopPlugin {
 /// The load-order indices of the official masters (`fnv_game::Game::story_plugins`).
 static STORY_PLUGINS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
-/// Note which of `plugins` (the load order) are the official `masters`: their quests are
-/// the host's story, which a replication guest does not run.
 /// An online server's `--timescale` (online-server.md §11).
 static SERVER_TIMESCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
 
@@ -570,6 +539,8 @@ pub fn set_server_timescale(scale: f32) {
 /// `player` with no subject (seconds).
 const NOBODY_EVERY: f32 = 60.0;
 
+/// Note which of `plugins` (the load order) are the official `masters`: their quests are
+/// the server's content, which a player's game does not run (online-server.md §4).
 pub fn set_story_plugins(plugins: &[String], masters: &[&str]) {
     let story = plugins.iter().enumerate().filter(|(_, p)| masters.iter().any(|m| m.eq_ignore_ascii_case(p))).map(|(i, _)| i as u8).collect();
     let _ = STORY_PLUGINS.set(story);
@@ -645,16 +616,10 @@ pub(crate) struct Coop {
     /// The host's newest state (guests only).
     host: Option<PlayerState>,
     host_lost: bool,
-    /// A guest welcomed as this player number, its note held until the host's first state
-    /// says whether the host is an online server: an online player is told nothing of the
-    /// others' comings and goings, nor of its own player number (owner, 2026-12-01).
-    welcome_note: Option<u8>,
     /// This game was a guest and is no longer: it left the lobby, the host ended it, or
     /// the host refused or never answered it. Not for a load's restart: the old run keeps
-    /// its link until it ends, the new run joins again (split screen's relay, `split`).
+    /// its link until it ends, the new run joins again.
     left_lobby: bool,
-    /// When the last leash trip was asked for (seconds of `Time`).
-    last_leash: Option<f32>,
     /// Hosting (an online server): the port.
     port: u16,
     /// Joining: the address looked for, how the search goes, and since when it has looked
@@ -671,16 +636,8 @@ pub(crate) struct Coop {
     /// A joining guest: its own world logic is held until it is flagged a guest
     /// ([`hold_joining_world`]).
     joining_held: bool,
-    /// A guest's: when (seconds of play) the host's clock was last heard, for
-    /// [`guest_hours_passed`].
-    clock_heard: Option<f32>,
-    /// A guest's: the host's player's level and XP as last heard ([`Event::Level`]).
-    pub(crate) host_level: Option<net::LevelView>,
     /// A guest's: the host's place, and since when it has been there (seconds of `Time`).
     host_place: Option<(Place, f32)>,
-    /// A guest's: welcomed by this host and not yet taken beside it (`rejoin`); the
-    /// syncing screen holds its ask meanwhile (`syncing`).
-    join_trip: bool,
     /// This player is down: since when (seconds of `Time`), and whether it was told it
     /// can respawn.
     downed_at: Option<f32>,
@@ -937,7 +894,6 @@ impl Coop {
         self.join_code = None;
         self.joining = Joining::Idle;
         self.host = None;
-        self.host_level = None;
         self.host_lost = false;
         self.forget_peers(commands, fighters);
     }
@@ -958,6 +914,12 @@ impl Coop {
 
     pub(crate) fn is_guest(&self) -> bool {
         self.link.as_ref().is_some_and(|l| !l.is_host())
+    }
+
+    /// A player's game that has heard its server's first state: the link is up both ways
+    /// and the server's rules and world are on their way.
+    pub(crate) fn server_heard(&self) -> bool {
+        self.is_guest() && self.peers.get(&0).is_some_and(|p| !p.samples.is_empty())
     }
 }
 
@@ -1067,7 +1029,7 @@ fn lobby(
         for (&id, p) in &coop.peers {
             let n = format!("{}{}", label(id, &p.name), sharing(Some(id)));
             // The server's own player (0, `nvf_coop`) is no one: not listed.
-            if id == 0 && characters::server_client(coop) {
+            if id == 0 && coop.server_heard() {
                 continue;
             }
             // A player at a minigame table says so (the others' tables, module notes).
@@ -1585,7 +1547,7 @@ fn pipboy_share(
     let mut want = std::collections::HashMap::new();
     let mut seen = Vec::new();
     // An online server's players are not on each other's maps (owner, 2026-12-01).
-    let on_map = !characters::server_client(&coop);
+    let on_map = !coop.server_heard();
     for (&id, p) in &coop.peers {
         let Some(&(_, newest)) = p.samples.back() else { continue };
         // An online server is on no map (`net::more_flag::SERVER`).
@@ -1887,7 +1849,7 @@ fn take_events(
     mut remote_hits: MessageWriter<RemoteHit>,
     (mut sim, mut script, _quest_lines): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::quest_messages::QuestMessages>>),
     (mut opened, real, mut tables, mut anims_out, mut anims_in): (MessageReader<LockOpened>, Res<Time<Real>>, Option<ResMut<Tables>>, MessageReader<crate::consume_anims::SendAnim>, MessageWriter<crate::consume_anims::PeerAnim>),
-    (solo, mut knock, creator, combat): (Option<Res<nvf_play::save::SoloBase>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
+    (joined, mut knock, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
 ) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
@@ -1907,9 +1869,8 @@ fn take_events(
     }
     let mut rt = script.as_deref_mut().and_then(|s| s.rt.as_mut());
     let is_host = link.is_host();
-    // A player of an online server hears nothing of the other players joining, leaving,
-    // losing connection or coming back: a co-op note, not an online one (owner, 2026-12-01).
-    let online = !is_host && host_is_server(coop);
+    // A player hears nothing of the other players joining, leaving, losing connection or
+    // coming back (owner, 2026-12-01); the server logs them.
     let mut notes = Vec::new();
     let mut refused = false;
     // An online server takes no action from a player not logged in (`gate`).
@@ -1927,15 +1888,14 @@ fn take_events(
             Event::Welcomed(id) => {
                 // A server that started again knows this player no more: it logs in again.
                 coop.accounts.welcomed_again();
-                // Keep this game as the guest's own before the host's world reaches it.
+                // Marked a server's player once its game runs (`nvf_play::save::JoinAsked`).
                 if !is_host {
-                    commands.insert_resource(nvf_play::save::KeepSolo);
+                    commands.insert_resource(nvf_play::save::JoinAsked);
                 }
-                // Said once the host's first state shows it is no online server.
-                coop.welcome_note = Some(id);
+                info!("co-op: welcomed by the server as player {}", id + 1);
             }
             Event::Refused => {
-                notes.push("The host's game is full".into());
+                notes.push("The server is full".into());
                 refused = true;
             }
             Event::Joined { id, name } => {
@@ -1944,7 +1904,7 @@ fn take_events(
                     p.name = name;
                 }
                 if is_host {
-                    notes.push(format!("{} joined", label(id, &p.name)));
+                    info!("co-op: {} joined", label(id, &p.name));
                 }
             }
             Event::State { id, state } => {
@@ -1963,16 +1923,15 @@ fn take_events(
             Event::Lost(id) => {
                 let p = coop.peers.entry(id).or_default();
                 p.lost = true;
-                // A guest hears of the host's loss as HostLost too: say it once.
-                if (id != 0 && !online) || is_host {
-                    notes.push(format!("{} lost connection, waiting for them", label(id, &p.name)));
+                if is_host {
+                    info!("co-op: {} lost connection, waiting for them", label(id, &p.name));
                 }
             }
             Event::Back(id) => {
                 let p = coop.peers.entry(id).or_default();
                 p.lost = false;
-                if (id != 0 && !online) || is_host {
-                    notes.push(format!("{} reconnected", label(id, &p.name)));
+                if is_host {
+                    info!("co-op: {} reconnected", label(id, &p.name));
                 }
             }
             Event::Named { id, name } => {
@@ -2037,7 +1996,7 @@ fn take_events(
                 if let Some(p) = coop.peers.remove(&id) {
                     // An online server keeps the leaving player's character as its
                     // stand-in has it, read before the stand-in goes (`characters`).
-                    if server() && is_host {
+                    if is_host {
                         let copy = match (p.actor, rt.as_deref_mut(), sim.as_deref_mut()) {
                             (Some(a), Some(rt), Some(sim)) => characters::copy_of_stand_in(rt, sim, a),
                             _ => None,
@@ -2048,8 +2007,8 @@ fn take_events(
                         commands.entity(e).despawn();
                     }
                     coop.strays.extend(p.references(id));
-                    if id != 0 && !online {
-                        notes.push(format!("{} left", label(id, &p.name)));
+                    if is_host {
+                        info!("co-op: {} left", label(id, &p.name));
                     }
                 }
                 if id == 0 {
@@ -2058,11 +2017,11 @@ fn take_events(
             }
             Event::HostLost => {
                 coop.host_lost = true;
-                notes.push(if online { "Lost the server: reconnecting" } else { "Lost the host: reconnecting" }.into());
+                notes.push("Lost the server: reconnecting".into());
             }
             Event::HostBack => {
                 coop.host_lost = false;
-                notes.push(if online { "Reconnected to the server" } else { "Reconnected to the host" }.into());
+                notes.push("Reconnected to the server".into());
             }
             Event::HostKey { addr, key } => {
                 let fp = nvf_coop::secure::fingerprint(&key);
@@ -2080,9 +2039,8 @@ fn take_events(
             Event::HostKeyChanged { .. } => {}
             Event::HostGone => {
                 coop.host = None;
-                coop.host_level = None;
                 coop.ended = true;
-                notes.push("The host's game has ended".into());
+                notes.push("The server has stopped".into());
             }
             Event::Npcs(list) => {
                 for n in list {
@@ -2188,30 +2146,16 @@ fn take_events(
             Event::Wear(npcs) => coop.wear_heard.extend(npcs),
             Event::Campfire { id, reference } => coop.campfires.asked.push((id, reference)),
             Event::Door { id, reference, open } => coop.doors_in.push((id, reference, open)),
-            Event::Level(l) => {
-                if coop.host_level.is_none_or(|h| h.level != l.level) {
-                    info!("co-op: the host is level {} with {} XP", l.level, l.xp);
-                }
-                coop.host_level = Some(l);
-            }
             Event::Clock(c) => {
-                // Not before this game is kept as the guest's own.
-                if let Some(sim) = sim.as_deref_mut().filter(|_| solo.is_some()) {
-                    // An online server's clock runs at its own TimeScale for everyone, and
-                    // nobody waits there (online-server.md §11): this game's runs at it, and
-                    // a jump (this player's fast travel) passes no hours.
-                    let online = host_is_server(coop);
-                    if online && c.scale > 0.0 && sim.world.time_scale().is_some_and(|s| (s as f32 - c.scale).abs() > 1e-3) && sim.world.set_time_scale(c.scale).is_ok() {
+                // Not before this game is marked the server's player.
+                if let Some(sim) = sim.as_deref_mut().filter(|_| joined.is_some()) {
+                    // The server's clock runs at its own TimeScale for everyone, and nobody
+                    // waits there (online-server.md §11): this game's runs at it, and a jump
+                    // (this player's fast travel) passes no hours.
+                    if c.scale > 0.0 && sim.world.time_scale().is_some_and(|s| (s as f32 - c.scale).abs() > 1e-3) && sim.world.set_time_scale(c.scale).is_ok() {
                         info!("co-op: the server's TimeScale is {}: this game's clock runs at it", c.scale);
                     }
-                    let ahead = take_clock(&mut sim.world, c);
-                    let ahead = if online { 0.0 } else { ahead };
-                    let steady = coop.clock_heard.replace(now).is_some_and(|t| now - t <= CLOCK_STEADY);
-                    if let (Some(h), Some(rt)) = (guest_hours_passed(ahead, steady), rt.as_deref_mut()) {
-                        let p = nvf_play::script::with_world(rt, sim, |rt| rt.game.pass_hours(h, false));
-                        let needs: Vec<String> = p.needs.iter().map(|&(c, a, b)| format!("{c}: {a:.0} -> {b:.0}")).collect();
-                        info!("co-op: the host's clock went {h:.2} h ahead (a wait, a sleep or a fast travel): they pass for this player too; needs {}", needs.join(", "));
-                    }
+                    take_clock(&mut sim.world, c);
                 }
             }
             Event::Unlocked { id, reference, terminal } => {
@@ -2260,15 +2204,6 @@ fn take_events(
             },
         }
     }
-    // The welcome, once the host's state came: a co-op host's only.
-    if let Some(id) = coop.welcome_note.filter(|_| coop.peers.get(&0).is_some_and(|p| !p.samples.is_empty())) {
-        coop.welcome_note = None;
-        if host_is_server(coop) {
-            info!("co-op: joined the online server as player {}: no note", id + 1);
-        } else {
-            notes.push(format!("Joined the host's game as player {}", id + 1));
-        }
-    }
     for n in notes {
         info!("co-op: {n}");
         if let Some(c) = corner.as_mut() {
@@ -2278,7 +2213,7 @@ fn take_events(
     if refused {
         coop.link = None;
         coop.left_lobby = true;
-        coop.joining = Joining::Failed("The host's game is full.".into());
+        coop.joining = Joining::Failed("The server is full.".into());
     }
 }
 
@@ -2291,8 +2226,7 @@ fn take_events(
 /// loaded for it (`Game::set_no_player`, `world::stream`, `nvf_play::no_own_player`): the
 /// world runs round the players only. Its clock runs at `--timescale` (§11, D4).
 ///
-/// A player of an online server (its host's state carries `net::more_flag::SERVER`) is
-/// offered the masters' service lines though their quests are barred there
+/// A player of an online server (once it heard the server's state) is offered the masters' service lines though their quests are barred there
 /// (`fnv_game::Game::online_services`, online-server.md §4, D2).
 fn server_setup(
     coop: Res<Coop>,
@@ -2314,12 +2248,12 @@ fn server_setup(
         }
     }
     if !server() {
-        let online = coop.is_guest() && host_is_server(&coop);
+        let online = coop.server_heard();
         // Test aid: every talk goes to the server (`fnv_game::remote_talk`).
         rt.game.remote_talk_all = online && std::env::var_os("NVF_PLAY_TEST_REMOTE_TALK").is_some();
         if rt.game.online_services != online {
             rt.game.online_services = online;
-            info!("co-op: {}", if online { "the host is an online server: vendors' and doctors' lines are offered though their quests are barred there" } else { "not an online server's player: service lines need their quest running" });
+            info!("co-op: {}", if online { "a server's player: vendors' and doctors' lines are offered though their quests are barred there" } else { "no server: service lines need their quest running" });
         }
         return;
     }
@@ -2350,58 +2284,6 @@ fn server_setup(
             info!("online server: 0x14 is seen by no actor (tdetect): it is the start place, not a player");
         }
     }
-}
-
-/// Guests: go to the host when it is in another space, or too far away outdoors.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn leash(
-    time: Res<Time>,
-    mut coop: ResMut<Coop>,
-    (mut player, mut phys): (Option<ResMut<Player>>, Option<ResMut<nvf_play::phys::PhysState>>),
-    loc: Option<Res<Location>>,
-    loading: Option<Res<Loading>>,
-    main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
-    mut travel: MessageWriter<TravelRequest>,
-    solo: Option<Res<nvf_play::save::SoloBase>>,
-) {
-    // A downed guest stays down where it fell (it respawns by the host, `downed`). Not
-    // moved before its own game is kept (module notes).
-    if !coop.is_guest() || coop.host_lost || at_main_menu(main_menu.as_deref()) || coop.downed_at.is_some() || solo.is_none() {
-        return;
-    }
-    if loading.is_some_and(|l| l.active()) {
-        return;
-    }
-    let now = time.elapsed_secs();
-    // The replication build: each player goes where they like (their own doors and fast
-    // travel move only them, and the host simulates each one's surroundings); only a
-    // script that moves the host's player (a DLC's start, MoveTo) takes the guests along
-    // (`replication`'s Summon).
-    let Some((interior, w, feet, yaw)) = coop.repl.summon.take() else { return };
-    // Beside the host, not on it: a guest put on the host's feet pushed the host 40 units
-    // aside, out of Jed's 250-unit greeting at Zion, and the greeting never came
-    // (laptop run story-near 2026-11-09).
-    // Each guest its own place (item 154: every guest landed on one spot at Zion).
-    let slot = coop.link.as_ref().and_then(|l| l.id()).unwrap_or(1);
-    let feet = rejoin::beside_slot(feet, yaw, slot);
-    coop.last_leash = Some(now);
-    // Already in the host's place: put there at once, with no loading screen (queue item
-    // 185: the Dead Money summon within the bunker showed a loading screen for a step).
-    let there = if interior != 0 { Place::Interior(interior) } else { Place::Exterior(w) };
-    if loc.as_deref().map(place_of) == Some(there) {
-        if let (Some(player), Some(phys)) = (player.as_deref_mut(), phys.as_deref_mut().filter(|p| p.player.is_some() && p.ready_at(feet))) {
-            phys.place_player(feet, 60.0, 200.0);
-            let at = phys.player.as_ref().map_or(feet, |c| c.feet);
-            player.feet = at;
-            player.placed = Some(at);
-            player.heading = yaw;
-            info!("co-op: summoned: to the host at {there:?} {at:?} (guest place {slot}): put there, same place");
-            return;
-        }
-    }
-    let (world, interior) = if interior != 0 { (None, Some(interior)) } else { (Some(w), None) };
-    info!("co-op: summoned: to the host at {:?} {:?} {feet:?} (guest place {slot})", world, interior);
-    travel.write(TravelRequest(Travel { world, interior, feet, heading_deg: yaw.to_degrees(), pitch_deg: None }));
 }
 
 /// Draw each other player where the link last put it, in this game's space only.
@@ -2619,10 +2501,8 @@ fn stand_ins(
         if let Ok(c) = sim.world.calendar() {
             link.set_clock(net::ClockView { year: c.year, month: c.month, day: c.day, hour: c.hour, days_passed: c.days_passed, scale: sim.world.time_scale().unwrap_or(0.0) as f32 });
         }
-        link.set_level(net::LevelView { level: rt.game.player_level().clamp(0.0, f64::from(u16::MAX)) as u16, xp: rt.game.player.xp.clamp(0.0, f64::from(u32::MAX)) as u32 });
         let players: HashMap<FormId, u8> = coop.peers.iter().filter_map(|(&id, p)| Some((p.actor?, id))).collect();
-        let said: Vec<fnv_game::game::Speech> = rt.game.speech.iter().cloned().chain(conversation_line(&rt.game)).collect();
-        link.set_lines(lines_out(&said, |r| players.get(&r).copied()));
+        link.set_lines(lines_out(&rt.game.speech, |r| players.get(&r).copied()));
         // The host's world's presence, made again when it changed (or now and then: a
         // load makes a new world).
         let now = time.elapsed_secs();
@@ -3048,7 +2928,7 @@ fn follow_looks(
     mut coop: ResMut<Coop>,
     (mut script, mut sim, actor_world, mut residents): (Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::sim::SimState>>, Option<Res<ActorWorld>>, Option<ResMut<Residents>>),
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
-    solo: Option<Res<nvf_play::save::SoloBase>>,
+    solo: Option<Res<nvf_play::save::JoinedServer>>,
 ) {
     let coop = &mut *coop;
     let guest = coop.link.as_ref().is_some_and(|l| !l.is_host() && l.id().is_some()) && !at_main_menu(main_menu.as_deref()) && solo.is_some();
@@ -3147,7 +3027,7 @@ fn follow_looks(
 }
 
 /// Whether a joining guest's own world logic is held: from the host's welcome
-/// (`joining`, `nvf_play::save::KeepSolo`) until the game is first flagged a guest
+/// (`joining`, `nvf_play::save::JoinAsked`) until the game is first flagged a guest
 /// (`seen_guest`; [`follow_npcs`] then turns it off itself), while the link is a guest's.
 fn holds_joining_world(joining: bool, seen_guest: bool, link_guest: bool) -> bool {
     joining && !seen_guest && link_guest
@@ -3155,12 +3035,12 @@ fn holds_joining_world(joining: bool, seen_guest: bool, link_guest: bool) -> boo
 
 /// A joining guest runs none of its own world logic from the host's welcome: it is
 /// flagged a guest ([`follow_npcs`]) only once its own game was kept
-/// (`nvf_play::save::SoloBase`), after the first frame past the loading screen, and that
+/// (`nvf_play::save::JoinedServer`), after the first frame past the loading screen, and that
 /// frame ran its own quests. s182 (desktop two-window run, 2026-11-13): Dead Money's
 /// NVDLC01MQ00 moved the joining guest out of the Sierra Madre bunker to the Mojave there
 /// (its own bTeleportOut was still 0), so the host's later move to the bunker's trigger
 /// left it "too far". Its triggers are held the same way (`script_trigger::held_for_guest`).
-fn hold_joining_world(mut coop: ResMut<Coop>, joining: Option<Res<nvf_play::save::KeepSolo>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut seen_guest: Local<bool>) {
+fn hold_joining_world(mut coop: ResMut<Coop>, joining: Option<Res<nvf_play::save::JoinAsked>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut seen_guest: Local<bool>) {
     let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
     *seen_guest |= g.coop_guest;
     let hold = holds_joining_world(joining.is_some(), *seen_guest, coop.is_guest());
@@ -3193,7 +3073,7 @@ fn follow_npcs(
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
     mut told: Local<usize>,
     (sfx, listener, mut sounds, mut sim, loc): (Option<Res<Sfx>>, Option<Res<Player>>, MessageWriter<PlaySound>, Option<ResMut<nvf_play::sim::SimState>>, Option<Res<Location>>),
-    solo: Option<Res<nvf_play::save::SoloBase>>,
+    solo: Option<Res<nvf_play::save::JoinedServer>>,
     mut knocked: Local<HashSet<u32>>,
     mut streamed_since: Local<Option<f32>>,
     arm: Option<Res<nvf_play::armwrestle_coop::ArmBodies>>,
@@ -3253,7 +3133,7 @@ fn follow_npcs(
         return;
     }
     let Some(g) = game else { return };
-    // Where the host's story put the NPCs it draws here, they are here too.
+    // Where the server's scripts put the NPCs it draws here, they are here too.
     let here = loc.as_deref().map(place_of);
     let settled = coop.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
     // The host's disables come before its NPC samples (item 186: the Strip crowd the
@@ -3540,51 +3420,24 @@ fn shot_sound(sfx: Option<&Sfx>, listener: Option<&Player>, weapon: FormId, feet
     Some(PlaySound { sound: sound?, at: Some(at) })
 }
 
-/// A guest's hours passed with the host's clock: those it went `ahead` (from
-/// [`take_clock`]) once they are at least [`CLOCK_JUMP`] and the clock was heard steadily
-/// before (`steady`: not the first clock of a join, whose difference is the guest's own
-/// save's time), at most [`CLOCK_JUMP_MAX`]. The host's wait, sleep or fast travel moves
-/// the clock, and the hours count for every player's effects and Hardcore needs, each
-/// on its own character: only the one who slept recovers from sleep (overnight queue,
-/// owner 2026-11-15, "hardcore needs feel random"; before, a guest's needs never saw the
-/// host's hours, and the host's 8 hours slept left a guest's needs where they were)
-/// [design: the original has one player; its waits raise the needs hour by hour,
-/// `fnv_game::needs`]. A guest's own wait is pulled back by the host's clock and counts
-/// once, when it waits (`nvf_play::wait`).
-fn guest_hours_passed(ahead: f64, steady: bool) -> Option<f64> {
-    (steady && ahead >= CLOCK_JUMP).then_some(ahead.min(CLOCK_JUMP_MAX))
-}
-
-/// A forward jump of the host's clock this big (game hours) is time passed for a guest:
-/// a quarter hour, 30 s of play at TimeScale 30, well above the drift [`CLOCK_SLACK`]
-/// corrects.
-const CLOCK_JUMP: f64 = 0.25;
-/// At most this much at once (game hours): three days, a long fast travel's worth.
-const CLOCK_JUMP_MAX: f64 = 72.0;
-/// The host's clock comes this often or more (seconds); a gap longer than this, a
-/// guest's next clock is a fresh start, not hours passed.
-const CLOCK_STEADY: f32 = 10.0;
-
-/// A guest takes the host's clock when they differ by more than [`CLOCK_SLACK`]. The game
-/// hours the guest's clock went forward (negative: back; 0: kept).
-fn take_clock(world: &mut fnv_sim::World, c: net::ClockView) -> f64 {
-    let Ok(own) = world.calendar() else { return 0.0 };
+/// A player's game takes the server's clock when they differ by more than
+/// [`CLOCK_SLACK`].
+fn take_clock(world: &mut fnv_sim::World, c: net::ClockView) {
+    let Ok(own) = world.calendar() else { return };
     // By the date and hour, not GameDaysPassed alone: a script (or the console) can set
     // GameHour without it.
     let same_day = (own.year, own.month, own.day) == (c.year, c.month, c.day);
     let off = if same_day { c.hour - own.hour } else { (c.days_passed - own.days_passed) * 24.0 };
     if same_day && off.abs() <= CLOCK_SLACK && (c.days_passed - own.days_passed).abs() * 24.0 <= CLOCK_SLACK {
-        return 0.0;
+        return;
     }
     if off.abs() >= 0.5 {
         info!("co-op: the host's clock: day {} {:02}:{:02} (this game was {off:+.1} h off)", c.day, c.hour as u32, (c.hour.fract() * 60.0) as u32);
     }
     let cal = fnv_sim::clock::Calendar { year: c.year, month: c.month, day: c.day, hour: c.hour, days_passed: c.days_passed };
     if let Err(e) = world.set_calendar(cal) {
-        warn_once!("co-op: cannot take the host's clock: {e}");
-        return 0.0;
+        warn_once!("co-op: cannot take the server's clock: {e}");
     }
-    f64::from(off)
 }
 
 /// A host makes its presence list again at least this often (seconds).
@@ -3840,7 +3693,7 @@ fn feet_placed(feet: [f32; 3]) -> bool {
 }
 
 /// A guest in the host's place: each NPC the host draws, enabled here and put in this
-/// cell when the host's story enabled it or moved it (module notes). Only states heard
+/// cell when the server's scripts enabled it or moved it (module notes). Only states heard
 /// after `after` and lately: the ones before are the place the host left (the host's NPCs
 /// there are forgotten only after [`NPC_FORGET`]). Actors the host's scripts made (`FF`
 /// references) are this game's own numbers here: left alone. One dead in this game but
@@ -3965,22 +3818,6 @@ fn not_in_hosts_world(drawn: &[(u32, [f32; 3])], heard: &HashSet<u32>, host: [f3
         .filter(|(r, feet)| !is_puppet(*r) && !heard.contains(r) && (feet[0] - host[0]).hypot(feet[1] - host[1]) <= reach)
         .map(|(r, _)| *r)
         .collect()
-}
-
-/// The line the NPC is saying in the host's own conversation, as a line said to the host
-/// (the guests hear it from where the NPC stands): the time left is that of the response
-/// it is at and of those after it, so a guest's game finds the same response.
-fn conversation_line(g: &fnv_game::Game) -> Option<fnv_game::game::Speech> {
-    let c = g.dialogue.as_ref()?;
-    let line = c.line.as_ref()?;
-    let order = g.data.infos.get(&line.info)?.response_order();
-    let lengths = g.response_lengths(c.actor, line.info);
-    let after: f64 = order.iter().skip(line.response + 1).map(|&r| lengths.get(r).copied().unwrap_or(0.0)).sum();
-    let mut s = lines_in(&[net::LineView { speaker: c.actor.0, target: 0, topic: line.topic.0, info: line.info.0, remaining: 1.0, flags: 0, conversation: 0 }], 0.0, None).pop()?;
-    s.target = Some(FormId::PLAYER_REF);
-    s.remaining = line.remaining.max(0.0) + after;
-    s.remote = false;
-    Some(s)
 }
 
 /// The host's lines as they go to the guests: its player as [`net::LineView::HOST`], a
@@ -4173,7 +4010,7 @@ fn downed_body(
 ) {
     let here = place_of(loc);
     // On an online server the others' falls and get-ups are no note (owner, 2026-12-01).
-    let online = characters::server_client(coop);
+    let online = coop.server_heard();
     let mut say = |n: String| {
         info!("co-op: {n}");
         if let Some(c) = corner.as_mut() {
@@ -4217,7 +4054,7 @@ fn downed_body(
     let pressed = input.just_pressed(nvf_play::bindings::Control::Activate);
     // On an online server nobody is down: a dead player's things are left in its body and
     // it comes back at a spawn point (`life`); nobody revives another.
-    if characters::server_client(coop) {
+    if coop.server_heard() {
         coop.revive_offer = None;
         if !g.is_dead(FormId::PLAYER_REF) {
             coop.downed_at = None;
@@ -4660,18 +4497,6 @@ mod tests {
         assert_eq!(h[&2], vec![1]);
         assert!(h[&3].is_empty(), "too far");
         assert!(h[&4].is_empty() && h[&5].is_empty(), "alone in their places");
-    }
-
-    /// The host's wait, sleep or fast travel is time passed for a guest; drift, a clock
-    /// set back and the first clock of a join are not.
-    #[test]
-    fn the_hosts_hours_pass_for_a_guest_but_not_a_join() {
-        assert_eq!(guest_hours_passed(1.0, true), Some(1.0), "an hour waited");
-        assert_eq!(guest_hours_passed(8.0, true), Some(8.0), "a night slept");
-        assert_eq!(guest_hours_passed(0.06, true), None, "drift");
-        assert_eq!(guest_hours_passed(-3.0, true), None, "the guest's own wait pulled back");
-        assert_eq!(guest_hours_passed(40.0, false), None, "a join: the guest's save's own time");
-        assert_eq!(guest_hours_passed(500.0, true), Some(CLOCK_JUMP_MAX));
     }
 
     /// s182: a joining guest's own quests are held from the host's welcome until it is

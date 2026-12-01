@@ -127,7 +127,7 @@ pub fn make_characters(
                 }
             }
         }
-    } else if !link.is_host() && super::characters::server_client(coop) {
+    } else if coop.server_heard() {
         if !coop.characters.to_make() {
             coop.creation.step = 0;
             coop.creation.opened = false;
