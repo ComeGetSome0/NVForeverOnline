@@ -420,6 +420,7 @@ impl Plugin for CoopPlugin {
             peers: BTreeMap::new(),
             host: None,
             host_lost: false,
+            welcome_note: None,
             left_lobby: false,
             last_leash: None,
             port: DEFAULT_PORT,
@@ -640,6 +641,10 @@ pub(crate) struct Coop {
     /// The host's newest state (guests only).
     host: Option<PlayerState>,
     host_lost: bool,
+    /// A guest welcomed as this player number, its note held until the host's first state
+    /// says whether the host is an online server: an online player is told nothing of the
+    /// others' comings and goings, nor of its own player number (owner, 2026-12-01).
+    welcome_note: Option<u8>,
     /// This game was a guest and is no longer: it left the lobby, the host ended it, or
     /// the host refused or never answered it. Not for a load's restart: the old run keeps
     /// its link until it ends, the new run joins again (split screen's relay, `split`).
@@ -1573,6 +1578,8 @@ fn pipboy_share(
     }
     let mut want = std::collections::HashMap::new();
     let mut seen = Vec::new();
+    // An online server's players are not on each other's maps (owner, 2026-12-01).
+    let on_map = !characters::server_client(&coop);
     for (&id, p) in &coop.peers {
         let Some(&(_, newest)) = p.samples.back() else { continue };
         // An online server is on no map (`net::more_flag::SERVER`).
@@ -1599,6 +1606,7 @@ fn pipboy_share(
                 head: p.head.clone(),
                 combat: more(nvf_coop::net::more_flag::COMBAT),
                 no_travel: more(nvf_coop::net::more_flag::NO_TRAVEL),
+                on_map,
             });
         }
     }
@@ -1893,6 +1901,9 @@ fn take_events(
     }
     let mut rt = script.as_deref_mut().and_then(|s| s.rt.as_mut());
     let is_host = link.is_host();
+    // A player of an online server hears nothing of the other players joining, leaving,
+    // losing connection or coming back: a co-op note, not an online one (owner, 2026-12-01).
+    let online = !is_host && host_is_server(coop);
     let mut notes = Vec::new();
     let mut refused = false;
     for e in link.events() {
@@ -1904,7 +1915,8 @@ fn take_events(
                 if !is_host {
                     commands.insert_resource(nvf_play::save::KeepSolo);
                 }
-                notes.push(format!("Joined the host's game as player {}", id + 1));
+                // Said once the host's first state shows it is no online server.
+                coop.welcome_note = Some(id);
             }
             Event::Refused => {
                 notes.push("The host's game is full".into());
@@ -1936,14 +1948,14 @@ fn take_events(
                 let p = coop.peers.entry(id).or_default();
                 p.lost = true;
                 // A guest hears of the host's loss as HostLost too: say it once.
-                if id != 0 || is_host {
+                if (id != 0 && !online) || is_host {
                     notes.push(format!("{} lost connection, waiting for them", label(id, &p.name)));
                 }
             }
             Event::Back(id) => {
                 let p = coop.peers.entry(id).or_default();
                 p.lost = false;
-                if id != 0 || is_host {
+                if (id != 0 && !online) || is_host {
                     notes.push(format!("{} reconnected", label(id, &p.name)));
                 }
             }
@@ -2011,7 +2023,7 @@ fn take_events(
                         commands.entity(e).despawn();
                     }
                     coop.strays.extend(p.references(id));
-                    if id != 0 {
+                    if id != 0 && !online {
                         notes.push(format!("{} left", label(id, &p.name)));
                     }
                 }
@@ -2021,11 +2033,11 @@ fn take_events(
             }
             Event::HostLost => {
                 coop.host_lost = true;
-                notes.push("Lost the host: reconnecting".into());
+                notes.push(if online { "Lost the server: reconnecting" } else { "Lost the host: reconnecting" }.into());
             }
             Event::HostBack => {
                 coop.host_lost = false;
-                notes.push("Reconnected to the host".into());
+                notes.push(if online { "Reconnected to the server" } else { "Reconnected to the host" }.into());
             }
             Event::HostKey { addr, key } => {
                 let fp = nvf_coop::secure::fingerprint(&key);
@@ -2218,6 +2230,15 @@ fn take_events(
                 }
                 None => warn!("co-op: the host sent a hit this game cannot read"),
             },
+        }
+    }
+    // The welcome, once the host's state came: a co-op host's only.
+    if let Some(id) = coop.welcome_note.filter(|_| coop.peers.get(&0).is_some_and(|p| !p.samples.is_empty())) {
+        coop.welcome_note = None;
+        if host_is_server(coop) {
+            info!("co-op: joined the online server as player {}: no note", id + 1);
+        } else {
+            notes.push(format!("Joined the host's game as player {}", id + 1));
         }
     }
     for n in notes {
@@ -4106,6 +4127,8 @@ fn downed_body(
     now: f32,
 ) {
     let here = place_of(loc);
+    // On an online server the others' falls and get-ups are no note (owner, 2026-12-01).
+    let online = characters::server_client(coop);
     let mut say = |n: String| {
         info!("co-op: {n}");
         if let Some(c) = corner.as_mut() {
@@ -4129,13 +4152,21 @@ fn downed_body(
         g.extra.entry(FormId(r)).or_default().dead = down;
         if down {
             hits.write(ActorHit { form_id: r, died: true, knocked_out: false, location: -1, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 1.0, guard_broken: false, weapon: None });
-            say(format!("{} is down: go to them and revive them", label(id, &p.name)));
+            if online {
+                info!("co-op: {} is down", label(id, &p.name));
+            } else {
+                say(format!("{} is down: go to them and revive them", label(id, &p.name)));
+            }
         } else {
             // Revived: its body gets up from where it lies ([`revive`]); a body this game
             // cannot raise is drawn anew standing there.
             p.rising = Some(revive::Rising::Start { since: now });
             p.body = None;
-            say(format!("{} is back up", label(id, &p.name)));
+            if online {
+                info!("co-op: {} is back up", label(id, &p.name));
+            } else {
+                say(format!("{} is back up", label(id, &p.name)));
+            }
         }
     }
     let pressed = input.just_pressed(nvf_play::bindings::Control::Activate);

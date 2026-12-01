@@ -150,6 +150,10 @@ pub struct Mate {
     /// travel turned off): no trip to it now.
     pub combat: bool,
     pub no_travel: bool,
+    /// Drawn on the maps (the Pip-Boy's world and local maps, the glance's): a co-op
+    /// game's players are, an online server's are not (owner, 2026-12-01: the others'
+    /// marks on the map are co-op's, not online's). The Friends list keeps them all.
+    pub on_map: bool,
 }
 
 /// The glance's state.
@@ -590,7 +594,7 @@ pub(super) fn draw(
     if glance.tab == 0 && glance.map_age >= MAP_EVERY {
         glance.map_age = 0.0;
         let mates: Vec<[f32; 2]> = match reads.location.as_deref() {
-            Some(loc) => reads.mates.0.iter().filter(|m| m.interior == loc.interior && (m.interior.is_some() || m.world == loc.world)).map(|m| [m.feet[0], m.feet[1]]).collect(),
+            Some(loc) => reads.mates.0.iter().filter(|m| m.on_map && m.interior == loc.interior && (m.interior.is_some() || m.world == loc.world)).map(|m| [m.feet[0], m.feet[1]]).collect(),
             None => Vec::new(),
         };
         if let Some(mut map) = super::data::live_map(&mut st, &mut game) {

@@ -3716,7 +3716,7 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
     // The other co-op players in this interior, or outdoors in this worldspace (item 134).
     let doors_and_markers = marks.len();
     let mut mate_refs = Vec::new();
-    for m in game.mates.iter().flat_map(|m| m.0.iter()).filter(|m| m.interior == loc.interior && (m.interior.is_some() || m.world == loc.world)) {
+    for m in game.mates.iter().flat_map(|m| m.0.iter()).filter(|m| m.on_map && m.interior == loc.interior && (m.interior.is_some() || m.world == loc.world)) {
         let at = on_map(m.feet[0], m.feet[1]);
         if inside(at) {
             let head = MapMark { icon: None, custom_icon: None, highlighted: false, at, head: Some(crate::coop_heads::picture(&m.head).to_string()), tag: Some(m.name.clone()), form: m.reference, uv: Some(view.local_uv(m.feet[0], m.feet[1])), name: String::new(), detail: None, recent: false, outside: None };
@@ -3774,7 +3774,7 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
 /// door into `world` is not drawn.
 fn mates_on_world_map(st: &mut DataState, game: &Game, world: u32) -> Vec<(super::glance::Mate, [f32; 3], Option<String>)> {
     let mut out = Vec::new();
-    for m in game.mates.iter().flat_map(|m| m.0.iter()) {
+    for m in game.mates.iter().flat_map(|m| m.0.iter()).filter(|m| m.on_map) {
         match m.interior {
             None if m.world == world => out.push((m.clone(), m.feet, None)),
             None => {}

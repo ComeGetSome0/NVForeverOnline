@@ -1457,6 +1457,18 @@ not run on a server (`nvf_play::own_player`: the weapon lowered at a wall, the c
 real-time VATS, the crosshair's activation target; `NVF_SERVER_KEEP_PLAYER_SYSTEMS`
 keeps them): about 10 ms of span time, 2-5 ms of the frame (they ran beside others).
 
+**Co-op's notes and map marks off online (2026-12-01).** The owner: an online player
+needs none of co-op's notes about the others, nor their marks on the map. On a client of
+an online server (the host's state carries `net::more_flag::SERVER`) the corner says
+nothing of another player joining, leaving, losing connection or reconnecting, going down
+or getting back up (`coop::take_events`, `coop::downed_body`; the log keeps them), nor "Joined
+the host's game as player N": that note now waits for the host's first state
+(`Coop::welcome_note`) and is a co-op host's only. The client's own link reads "Lost the
+server: reconnecting" / "Reconnected to the server". The other players are no longer
+drawn on the Pip-Boy's world and local maps nor on the glance's map
+(`pipboy::glance::Mate::on_map`, false for a server's players); the Friends list keeps
+them. Co-op (a player's game as host) is unchanged.
+
 ## 26. Server tools: settings file, commands, window
 
 The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,
