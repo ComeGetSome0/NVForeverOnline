@@ -1,0 +1,808 @@
+//! The link's tests: messages round trip, and sessions on loopback talk.
+
+use super::*;
+use super::codec::{get_progress, put_progress, Reader};
+
+fn state(x: f32) -> PlayerState {
+    PlayerState::at(Place::Exterior(0xDA726), [x, 2.0, 3.0], 0.5)
+}
+
+#[test]
+fn messages_round_trip() {
+    for msg in [
+        Msg::Hello { token: 0xDEAD_BEEF_0123, name: "Courier".into() },
+        Msg::Inputs { first: 77, frames: vec![InputFrame { velocity: [120.0, -240.0], vertical: 0.0, jump: true, view: Some([1.0, 0.0]) }, InputFrame::default()] },
+        Msg::MoveAck(MoveAck { seq: 78, place: Place::Interior(0x104C1C), feet: [1.5, -2.25, 300.0], vertical_speed: -9.5, grounded: true, swimming: false }),
+        Msg::Welcome { id: 2 },
+        Msg::Names { names: vec![(0, "Alpha".into()), (2, "Bravo".into()), (3, String::new())] },
+        Msg::Full,
+        Msg::Who,
+        Msg::Ping,
+        Msg::Look { id: 2, look: vec![1, 2, 3, 250] },
+        Msg::Hit { id: 65_000, hit: vec![9, 8, 7] },
+        Msg::Unlock { reference: 0x0001_2345, terminal: true },
+        Msg::Clock(ClockView { year: 2281.0, month: 9.0, day: 19.0, hour: 13.25, days_passed: 6.05, scale: 30.0 }),
+        Msg::Revive { target: 2, by: 0, perks: revive_perk::CURE_RADS },
+        Msg::Presence { list: LIST_ENABLED, serial: 7, page: 0, pages: 1, refs: Vec::new() },
+        Msg::Presence { list: LIST_OPEN, serial: 8, page: 2, pages: 3, refs: vec![(0x0010_A202, true), (0x0016_8A92, false)] },
+        Msg::Door { reference: 0x0010_C0DE, open: true },
+        Msg::Campfire { reference: 0x000C_DB59 },
+        Msg::Presence { list: LIST_CAMPFIRE, serial: 1, page: 0, pages: 1, refs: vec![(0x000C_DB59, true)] },
+        Msg::Wear { npcs: vec![(0x0010_C0DE, vec![0x0001_5EB6, 0x0008_F2E1]), (0xFF00_0643, Vec::new())] },
+        Msg::Lines { seq: 3, lines: Vec::new() },
+        Msg::Lines {
+            seq: u32::MAX,
+            lines: vec![
+                LineView { speaker: 0x0010_4C3A, target: LineView::HOST, topic: 0x0011_2233, info: 0x0011_2244, remaining: 3.25, flags: LineView::SAY_TO | LineView::TWO_D, conversation: 0 },
+                LineView { speaker: 0x0010_4C1D, target: 0x0010_4C3A, topic: 1, info: 2, remaining: 0.5, flags: 0, conversation: 4 },
+            ],
+        },
+        Msg::Table { id: 1, table: 0x0010_C1DB, game: 3, seq: 77, blob: vec![1, 2, 3] },
+        Msg::Table { id: 0, table: 7, game: 2 | TABLE_ACTION, seq: u32::MAX, blob: Vec::new() },
+        Msg::Table { id: 3, table: 7, game: 1, seq: 1, blob: vec![0xAB; TABLE_MAX] },
+        Msg::Anim { id: 1, seq: 65_535, cue: AnimCue { kind: AnimCue::CONSUME, style: 2, power_armor: false, item: 0x0001_5169, edid: "Stimpak".into(), clip: "meshes\\characters\\_male\\idleanims\\b42inject\\0\\1\\stimpak\\stimpak.kf".into() } },
+        Msg::Anim { id: 0, seq: 0, cue: AnimCue::default() },
+        Msg::Progress { id: 1, seq: 19, what: Progress::TalkStart { npc: 0x0100_0C30 } },
+        Msg::Progress { id: 1, seq: 20, what: Progress::TalkChoose { index: 3 } },
+        Msg::Progress { id: 1, seq: 21, what: Progress::TalkLeave },
+        Msg::Progress { id: 1, seq: 25, what: Progress::CharacterPart { to: 0, serial: 7, index: 1, total: 3, bytes: vec![9, 8, 7] } },
+        Msg::Progress { id: 0, seq: 26, what: Progress::CharacterPart { to: 1, serial: 0, index: 0, total: 0, bytes: Vec::new() } },
+        Msg::Progress { id: 0, seq: 27, what: Progress::CharSync { to: 3, serial: 11, index: 2, total: 5, bytes: vec![1, 2, 3, 4] } },
+        Msg::Progress { id: 0, seq: 28, what: Progress::CharSync { to: 3, serial: 0, index: 0, total: 0, bytes: Vec::new() } },
+        Msg::Progress { id: 0, seq: 29, what: Progress::CharDelta { to: 2, items: vec![(0x15169, -2), (0xF, 250)], health: Some(87.5), xp: Some(1200) } },
+        Msg::Progress { id: 0, seq: 30, what: Progress::CharDelta { to: 2, items: Vec::new(), health: None, xp: None } },
+        Msg::Progress { id: 0, seq: 31, what: Progress::CharDelta { to: 2, items: vec![(0xF, -1)], health: None, xp: Some(-5) } },
+        Msg::Progress { id: 2, seq: 32, what: Progress::Intents { serial: 7, list: vec![(intent::USE, 0x15169, 1), (intent::SPENT, 0x4241, 12), (intent::EQUIP, 0xE3D, 0), (intent::WEAR, 0xE3D, 4_250)] } },
+        Msg::Progress { id: 2, seq: 33, what: Progress::Intents { serial: 8, list: Vec::new() } },
+        Msg::Progress { id: 2, seq: 34, what: Progress::InvCheck { serial: 8, sum: 0xDEAD_BEEF } },
+        Msg::Progress { id: 2, seq: 35, what: Progress::Gain { serial: 9, reference: 0x0010_2A3B, form: 0x0011_4C8A, count: 2 } },
+        Msg::Progress { id: 2, seq: 36, what: Progress::Hurt { cause: hurt::WORLD, amount: 37.5 } },
+        Msg::Progress { id: 2, seq: 37, what: Progress::LevelUp { serial: 10, bytes: br#"{"level":3,"skills":[[41,12]],"perks":[]}"#.to_vec() } },
+        Msg::Progress { id: 2, seq: 38, what: Progress::Special { serial: 11, code: 9 } },
+        Msg::Progress { id: 0, seq: 24, what: Progress::PlayerChange { to: 2, xp: 20, karma: -5, item: 0x0100_0C21, count: -1 } },
+        Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, serial: 4, index: 0, total: 1, bytes: vec![1, 2, 3] } },
+        Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, serial: 5, index: 0, total: 0, bytes: Vec::new() } },
+        Msg::Progress { id: 0, seq: 18, what: Progress::OnlineReward { to: 2, quest: 0x0100_0C10, xp: 100, caps: 50, item: 0x0000_000F, count: 3 } },
+        Msg::Progress { id: 0, seq: 17, what: Progress::KillCredit { to: 1, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 10, karma: -5, killer: true, infamy: vec![(0x0010_4C2A, 30)] } },
+        Msg::Progress { id: 0, seq: 18, what: Progress::HitCredit { to: 2, target: 0x0010_4C1D, weapon: 0x0E3778, part: u32::MAX, dealt: 12, critical: true, crippled: false } },
+        Msg::Npcs {
+            seq: 12,
+            npcs: vec![
+                NpcState { reference: 0x0010_4C3A, feet: [1.0, -2.5, 300.0], heading: 1.5, pitch: -0.2, flags: npc_flag::DRAWN | npc_flag::AIMING, weapon: 0x0E3778, attacks: 255, furniture: 0, base: 0x0010_4C39, level: 12, all_levels: true, rolls: 3, hostile: true, space: 0x0010_4C00, health: HEALTH_UNKNOWN },
+                NpcState { reference: 7, feet: [0.0; 3], heading: 0.0, pitch: 0.0, flags: npc_flag::DEAD | npc_flag::SEATED, weapon: 0, attacks: 0, furniture: 0x0010_C055, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0, health: HEALTH_UNKNOWN },
+            ],
+        },
+        Msg::State { id: 1, seq: 7, state: state(-12.5) },
+        Msg::State { id: 0, seq: u32::MAX, state: PlayerState { place: Place::Interior(0x104C1C), ..state(0.0) } },
+        Msg::State {
+            id: 2,
+            seq: 9,
+            state: PlayerState {
+                pitch: -0.3,
+                flags: flag::DRAWN | flag::SIGHTS,
+                weapon: 0x0E3778,
+                attacks: 65535,
+                attack_kind: attack::POWER_LEFT,
+                reloads: 3,
+                worn: [1, 2, 3, 0, 0, 0, 0, 0, 0, 0],
+                worn_len: 3,
+                pipboy: 2,
+                furniture: 0x0011_C601,
+                more: more_flag::SWIMMING,
+                emote: EmoteState { id: 5, variant: 1, phase: emote::STAY, step: 2, t: 3.25 },
+                health: 37,
+                ..state(4.0)
+            },
+        },
+        Msg::Bye { id: 3 },
+    ] {
+        assert_eq!(decode(&encode(&msg)), Some(msg));
+    }
+}
+
+/// The same counts give the same sum, in any order and split in any groups; another
+/// count, another sum; nothing held is the empty sum.
+#[test]
+fn an_inventory_sum_is_its_counts() {
+    let a = inventory_sum([(0xF, 250), (0x15169, 3), (0xE3D, 1)]);
+    assert_eq!(a, inventory_sum([(0xE3D, 1), (0x15169, 2), (0xF, 250), (0x15169, 1), (0x4241, 0)]));
+    assert_ne!(a, inventory_sum([(0xF, 249), (0x15169, 3), (0xE3D, 1)]));
+    assert_eq!(inventory_sum([]), inventory_sum([(0xF, 0)]));
+}
+
+/// An intent of an unknown kind, or too many, does not read.
+#[test]
+fn intents_out_of_range_are_dropped() {
+    let mut b = Vec::new();
+    put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::WEAR + 1, 1, 1)] });
+    assert!(get_progress(&mut Reader(&b)).is_none());
+    let mut b = Vec::new();
+    put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::USE, 1, 1); INTENTS_MAX + 5] });
+    assert!(matches!(get_progress(&mut Reader(&b)), Some(Progress::Intents { list, .. }) if list.len() == INTENTS_MAX));
+}
+
+#[test]
+fn bad_packets_are_dropped() {
+    let good = encode(&Msg::State { id: 1, seq: 1, state: state(1.0) });
+    assert!(decode(&good[..good.len() - 1]).is_none(), "short");
+    let mut long = good.clone();
+    long.push(0);
+    assert!(decode(&long).is_none(), "trailing bytes");
+    let mut wrong = good.clone();
+    wrong[4..6].copy_from_slice(&(VERSION + 1).to_le_bytes());
+    assert!(decode(&wrong).is_none(), "other version");
+    // An older game's one-byte version (158) is another protocol.
+    let mut old = good.clone();
+    old.remove(5);
+    old[4] = 158;
+    assert!(decode(&old).is_none(), "an older game's packet");
+    let nan = encode(&Msg::State { id: 1, seq: 1, state: state(f32::NAN) });
+    assert!(decode(&nan).is_none(), "not finite");
+}
+
+#[test]
+fn sequence_wraps() {
+    assert!(newer(1, 0));
+    assert!(newer(0, u32::MAX));
+    assert!(!newer(5, 5));
+    assert!(!newer(4, 5));
+}
+
+/// Ticks every session with a shared fake clock until `done` holds (real sockets on
+/// this machine, so packets take a moment to arrive).
+fn run(sessions: &mut [&mut Session], clock: &mut Instant, step: Duration, mut done: impl FnMut(&[Vec<Event>]) -> bool) -> Vec<Vec<Event>> {
+    let mut seen: Vec<Vec<Event>> = vec![Vec::new(); sessions.len()];
+    for _ in 0..400 {
+        *clock += step;
+        for (s, seen) in sessions.iter_mut().zip(&mut seen) {
+            s.tick(*clock);
+            seen.extend(s.take_events());
+        }
+        if done(&seen) {
+            return seen;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("never settled: {seen:?}");
+}
+
+fn host_and(n: usize) -> (Session, Vec<Session>, SocketAddr) {
+    let host = Session::host(0).unwrap();
+    let addr: SocketAddr = format!("127.0.0.1:{}", host.local_addr().unwrap().port()).parse().unwrap();
+    let guests = (0..n).map(|i| Session::join(&[addr], &format!("G{i}"), new_token()).unwrap()).collect();
+    (host, guests, addr)
+}
+
+/// Replication's streams (docs/design/coop-replication.md): the host's reliable items
+/// reach a guest once and in order, the guest's reach the host, the compact actor
+/// stream goes to the guest it is meant for, and the traffic is counted.
+#[test]
+fn the_reliable_stream_and_the_actor_stream_reach_their_guest() {
+    let (mut host, mut guests, _) = host_and(2);
+    let (a, b) = guests.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    assert!(seen[0].iter().filter(|e| matches!(e, Event::RelReset { .. })).count() >= 2);
+    let ida = a.id().unwrap();
+    for i in 0..50u8 {
+        host.send_reliable(Some(ida), vec![7, i]);
+    }
+    host.send_reliable(None, vec![8]);
+    let pose = ActorPose { reference: 0x1234, feet: [10.0, 20.0, 30.0], heading: 1.0, pitch: 0.0, flags: 1, attacks: 0, health: 100 };
+    host.send_actors(ida, &[pose]);
+    a.send_reliable(None, vec![9, 9]);
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| {
+        seen[1].iter().filter(|e| matches!(e, Event::Reliable { .. })).count() == 51 && seen[0].iter().any(|e| matches!(e, Event::Reliable { .. })) && seen[2].iter().any(|e| matches!(e, Event::Reliable { .. }))
+    });
+    let at_a: Vec<Vec<u8>> = seen[1].iter().filter_map(|e| if let Event::Reliable { id: 0, item } = e { Some(item.clone()) } else { None }).collect();
+    let mut want: Vec<Vec<u8>> = (0..50u8).map(|i| vec![7, i]).collect();
+    want.push(vec![8]);
+    assert_eq!(at_a, want);
+    assert!(seen[0].iter().any(|e| *e == Event::Reliable { id: ida, item: vec![9, 9] }));
+    assert!(seen[1].iter().any(|e| matches!(e, Event::Actors { poses, .. } if poses[0].reference == 0x1234)));
+    assert!(!seen[2].iter().any(|e| matches!(e, Event::Actors { .. })));
+    assert!(seen[2].iter().any(|e| *e == Event::Reliable { id: 0, item: vec![8] }));
+    let t = host.traffic();
+    assert!(t.iter().any(|t| t.id == ida && t.sent > 0 && t.heard > 0));
+    // Everything is acknowledged in the end.
+    for _ in 0..40 {
+        clock += step;
+        for s in [&mut host, &mut *a, &mut *b] {
+            s.tick(clock);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(host.traffic().iter().all(|t| t.pending == 0), "{:?}", host.traffic());
+}
+
+/// A guest's save reaches the host and the other guest once; the host's reward and
+/// reload reach every guest; a guest's reward is not sent.
+#[test]
+fn progress_reaches_everyone_once() {
+    let (mut host, mut guests, _) = host_and(2);
+    let (a, b) = guests.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(20);
+    run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let ida = a.id().unwrap();
+    let progress = |v: &[Event]| v.iter().filter(|e| matches!(e, Event::Progress { .. })).cloned().collect::<Vec<_>>();
+    // A guest may not credit the others (host only); its talk is the host's alone.
+    a.send_progress(Progress::HitCredit { to: 2, target: 1, weapon: 0, part: u32::MAX, dealt: 5, critical: false, crippled: false });
+    a.send_progress(Progress::TalkStart { npc: 0x0010_4C1D });
+    let mut seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| !progress(&seen[0]).is_empty());
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(3));
+        clock += step;
+        for (i, s) in [&mut host, &mut *a, &mut *b].into_iter().enumerate() {
+            s.tick(clock);
+            seen[i].extend(s.take_events());
+        }
+    }
+    assert_eq!(progress(&seen[0]), [Event::Progress { id: ida, what: Progress::TalkStart { npc: 0x0010_4C1D } }]);
+    assert!(progress(&seen[1]).is_empty(), "not back to its sender");
+    assert!(progress(&seen[2]).is_empty(), "a guest's credit is dropped and its talk not passed on");
+    let credit = Progress::KillCredit { to: ida, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 25, karma: -5, killer: true, infamy: Vec::new() };
+    let hit = Progress::HitCredit { to: ida, target: 0x0010_4C1D, weapon: 0, part: u32::MAX, dealt: 9, critical: true, crippled: false };
+    host.send_progress(credit.clone());
+    host.send_progress(hit.clone());
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| progress(&seen[1]).len() == 2 && progress(&seen[2]).len() == 2);
+    assert_eq!(progress(&seen[1]), [Event::Progress { id: 0, what: credit }, Event::Progress { id: 0, what: hit }]);
+}
+
+/// A host takes as many guests as its cap says; one more is told the game is full.
+#[test]
+fn a_host_takes_guests_up_to_its_cap() {
+    let (mut host, mut guests, _) = host_and(2);
+    host.set_max_guests(1);
+    let (a, b) = guests.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1..].iter().any(|s| s.iter().any(|e| matches!(e, Event::Welcomed(_)))) && seen[1..].iter().any(|s| s.contains(&Event::Refused)));
+    assert_eq!(seen[1..].iter().filter(|s| s.contains(&Event::Refused)).count(), 1);
+    assert_eq!(host.peers.len(), 1);
+}
+
+/// A guest that does not hear another (interest, P4) gets none of its states, and still
+/// keeps it present by the host's roster of names: never lost.
+#[test]
+fn a_guest_not_hearing_another_keeps_it_present_by_the_roster() {
+    let (mut host, mut guests, _) = host_and(2);
+    let (a, b) = guests.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(20);
+    run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
+    host.set_interest(HashMap::from([(ida, vec![]), (idb, vec![ida])]));
+    let state = PlayerState::at(Place::Exterior(0x3C), [1.0, 2.0, 3.0], 0.0);
+    a.set_state(state);
+    b.set_state(state);
+    let mut heard = [false; 2];
+    let mut lost = [false; 2];
+    for _ in 0..400 {
+        clock += step;
+        for (i, s) in [&mut host, &mut *a, &mut *b].into_iter().enumerate() {
+            s.tick(clock);
+            for e in s.take_events() {
+                match e {
+                    Event::State { id, .. } if i == 1 && id == idb => heard[0] = true,
+                    Event::State { id, .. } if i == 2 && id == ida => heard[1] = true,
+                    Event::Lost(id) if i > 0 && id != 0 => lost[i - 1] = true,
+                    _ => {}
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!heard[0], "the first guest hears nobody but the host");
+    assert!(heard[1], "the second hears the first");
+    assert!(!lost[0] && !lost[1], "the roster keeps both present: {lost:?}");
+}
+
+/// A page of names round-trips; a packet with more is refused.
+#[test]
+fn the_names_go_in_pages() {
+    let names: Vec<(u8, String)> = (0..NAMES_PAGE as u8).map(|i| (i, "N".repeat(NAME_MAX))).collect();
+    let bytes = encode(&Msg::Names { names: names.clone() });
+    assert!(bytes.len() < 1200, "{} bytes", bytes.len());
+    assert_eq!(decode(&bytes), Some(Msg::Names { names }));
+}
+
+/// Each guest learns the host's name and the other guest's, never its own.
+#[test]
+fn guests_learn_every_players_name() {
+    let (mut host, mut guests, _) = host_and(2);
+    host.set_name("Alpha");
+    let (a, b) = guests.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(20);
+    let named = |v: &[Event]| v.iter().filter_map(|e| if let Event::Named { id, name } = e { Some((*id, name.clone())) } else { None }).collect::<Vec<_>>();
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| named(&seen[1]).len() >= 2 && named(&seen[2]).len() >= 2);
+    let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
+    let sorted = |mut v: Vec<(u8, String)>| {
+        v.sort();
+        v
+    };
+    assert_eq!(sorted(named(&seen[1])), sorted(vec![(0, "Alpha".into()), (idb, "G1".into())]));
+    assert_eq!(sorted(named(&seen[2])), sorted(vec![(0, "Alpha".into()), (ida, "G0".into())]));
+    assert!(named(&seen[0]).is_empty(), "the host has the names from the guests' Hello");
+}
+
+/// A guest's revive reaches the other guest through the host, and the host's own.
+#[test]
+fn revives_reach_the_one_revived() {
+    let (mut host, mut guests, _) = host_and(2);
+    let (a, b) = guests.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(20);
+    run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
+    a.send_revive(idb, revive_perk::CURE_RADS);
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[2].iter().any(|e| matches!(e, Event::Revived { .. })));
+    assert!(seen[2].contains(&Event::Revived { by: ida, perks: revive_perk::CURE_RADS }));
+    assert!(!seen[0].iter().any(|e| matches!(e, Event::Revived { .. })));
+    b.send_revive(0, 0);
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::Revived { .. })));
+    assert!(seen[0].contains(&Event::Revived { by: idb, perks: 0 }));
+    host.send_revive(ida, 0);
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Revived { .. })));
+    assert!(seen[1].contains(&Event::Revived { by: 0, perks: 0 }));
+}
+
+/// The host's NPCs' lines reach every guest, again while they last and at once when
+/// they change; an empty list goes once, so the lines end on the guests too.
+#[test]
+fn the_hosts_lines_reach_the_guests() {
+    let (mut host, mut guests, _) = host_and(2);
+    let (a, b) = guests.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(20);
+    run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let line = LineView { speaker: 0x0010_4C3A, target: 0x0010_4C1D, topic: 1, info: 2, remaining: 4.0, flags: 0, conversation: 1 };
+    host.set_lines(vec![line]);
+    let heard = |seen: &[Event], want: &[LineView]| seen.iter().any(|e| *e == Event::Lines(want.to_vec()));
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| heard(&seen[1], &[line]) && heard(&seen[2], &[line]));
+    assert!(!seen[0].iter().any(|e| matches!(e, Event::Lines(_))), "the host does not hear its own");
+    // Sent again while it lasts.
+    run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().filter(|e| matches!(e, Event::Lines(_))).count() >= 2);
+    host.set_lines(Vec::new());
+    run(&mut [&mut host, a, b], &mut clock, step, |seen| heard(&seen[1], &[]) && heard(&seen[2], &[]));
+    // Once only: nothing is said now.
+    let mut ticks = 0;
+    let quiet = run(&mut [&mut host, a, b], &mut clock, step, |_| {
+        ticks += 1;
+        ticks > 40
+    });
+    assert!(!quiet[1].iter().any(|e| matches!(e, Event::Lines(_))), "{:?}", quiet[1]);
+}
+
+/// The host's world's presence reaches the guests page by page, round and round, a
+/// new serial when it changes; an empty one goes too (a guest then knows the host
+/// changed nothing).
+#[test]
+fn the_hosts_presence_reaches_the_guests_page_by_page() {
+    type Page = (u16, u16, Vec<(u32, bool)>);
+    let (mut host, mut guests, _) = host_and(1);
+    let a = &mut guests[0];
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(20);
+    run(&mut [&mut host, a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let refs: Vec<(u32, bool)> = (0..PRESENCE_PAGE as u32 + 5).map(|i| (0x0010_0000 + i, i % 2 == 0)).collect();
+    host.set_presence(LIST_ENABLED, refs.clone());
+    let pages = |seen: &[Event], serial: u32| -> Vec<Page> {
+        seen.iter()
+            .filter_map(|e| match e {
+                Event::Presence { list: LIST_ENABLED, serial: s, page, pages, refs } if *s == serial => Some((*page, *pages, refs.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let seen = run(&mut [&mut host, a], &mut clock, step, |seen| pages(&seen[1], 1).len() >= 3);
+    let got = pages(&seen[1], 1);
+    assert_eq!((got[0].0, got[0].1, got[1].0, got[2].0), (0, 2, 1, 0), "round and round");
+    assert_eq!([got[0].2.clone(), got[1].2.clone()].concat(), refs);
+    assert!(!seen[0].iter().any(|e| matches!(e, Event::Presence { .. })), "not to the host");
+    host.set_presence(LIST_ENABLED, Vec::new());
+    let seen = run(&mut [&mut host, a], &mut clock, step, |seen| !pages(&seen[1], 2).is_empty());
+    assert_eq!(pages(&seen[1], 2)[0], (0, 1, Vec::new()));
+    // The doors' list goes beside it, with its own serial.
+    host.set_presence(LIST_OPEN, vec![(0x0010_C0DE, true)]);
+    let seen = run(&mut [&mut host, a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Presence { list: LIST_OPEN, serial: 1, .. })));
+    assert!(seen[1].contains(&Event::Presence { list: LIST_OPEN, serial: 1, page: 0, pages: 1, refs: vec![(0x0010_C0DE, true)] }));
+}
+
+/// What the host's NPCs wear reaches the guests page by page, round and round, each
+/// NPC's whole set in one entry (item 71: the same NPC dressed alike in both games).
+#[test]
+fn what_the_hosts_npcs_wear_reaches_the_guests() {
+    let (mut host, mut guests, _) = host_and(1);
+    let a = &mut guests[0];
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(20);
+    run(&mut [&mut host, a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let npcs: Vec<(u32, Vec<u32>)> = (0..WEAR_PAGE as u32 + 3).map(|i| (0x0010_0000 + i, vec![0x0001_0000 + i, 0x0002_0000])).collect();
+    host.set_wear(npcs.clone());
+    let pages = |seen: &[Event]| -> Vec<Vec<(u32, Vec<u32>)>> {
+        seen.iter()
+            .filter_map(|e| match e {
+                Event::Wear(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let seen = run(&mut [&mut host, a], &mut clock, step, |seen| pages(&seen[1]).len() >= 3);
+    let got = pages(&seen[1]);
+    assert_eq!((got[0].len(), got[1].len()), (WEAR_PAGE, 3));
+    assert_eq!([got[0].clone(), got[1].clone()].concat(), npcs);
+    assert_eq!(got[2], got[0], "round and round");
+    assert!(!seen[0].iter().any(|e| matches!(e, Event::Wear(_))), "not to the host");
+    // An entry carries at most WEAR_ITEMS items.
+    host.set_wear(vec![(0x0010_C0DE, (0..40).collect())]);
+    let seen = run(&mut [&mut host, a], &mut clock, step, |seen| pages(&seen[1]).iter().any(|p| p[0].0 == 0x0010_C0DE));
+    assert!(pages(&seen[1]).iter().any(|p| p[0] == (0x0010_C0DE, (0..WEAR_ITEMS as u32).collect())));
+}
+
+/// A guest's animation reaches the host and the other guest once each (it goes three
+/// times), naming the guest, and not back to it; the host's reaches the guests.
+#[test]
+fn animations_reach_everyone_once() {
+    let (mut host, mut guests, _) = host_and(2);
+    let (a, b) = guests.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(20);
+    run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let ida = a.id().unwrap();
+    let cue = AnimCue { kind: AnimCue::CONSUME, style: 0, power_armor: false, item: 0x0002_2D1C, edid: "BrahminSteak".into(), clip: "x.kf".into() };
+    let anims = |v: &[Event]| v.iter().filter(|e| matches!(e, Event::Anim { .. })).cloned().collect::<Vec<_>>();
+    a.send_anim(cue.clone());
+    let mut seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| !anims(&seen[0]).is_empty() && !anims(&seen[2]).is_empty());
+    // The copies still on their way.
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(3));
+        clock += step;
+        for (i, s) in [&mut host, &mut *a, &mut *b].into_iter().enumerate() {
+            s.tick(clock);
+            seen[i].extend(s.take_events());
+        }
+    }
+    assert_eq!(anims(&seen[0]), [Event::Anim { id: ida, cue: cue.clone() }]);
+    assert_eq!(anims(&seen[2]), [Event::Anim { id: ida, cue: cue.clone() }]);
+    assert!(anims(&seen[1]).is_empty(), "not back to its sender");
+    host.send_anim(cue.clone());
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| !anims(&seen[1]).is_empty() && !anims(&seen[2]).is_empty());
+    assert_eq!(anims(&seen[1])[0], Event::Anim { id: 0, cue });
+}
+
+/// Each guest is welcomed, the host relays one guest's state to the other, and a guest
+/// that leaves is dropped at once.
+#[test]
+fn host_relays_between_guests() {
+    let (mut host, mut g, _) = host_and(2);
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    let welcomed = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| {
+        seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_)))
+    });
+    let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
+    assert_ne!(ida, idb);
+
+    a.set_state(state(10.0));
+    host.set_state(state(99.0));
+    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| {
+        seen[0].contains(&Event::State { id: ida, state: state(10.0) })
+            && seen[2].contains(&Event::State { id: ida, state: state(10.0) })
+            && seen[1].contains(&Event::State { id: 0, state: state(99.0) })
+    });
+    // From its state, or earlier from the host's names (`Msg::Names`).
+    let joined = Event::Joined { id: ida, name: String::new() };
+    assert!(seen[2].contains(&joined) || welcomed[2].contains(&joined));
+
+    a.bye();
+    drop(a);
+    run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[0].contains(&Event::Left(ida)) && seen[1].contains(&Event::Left(ida)));
+}
+
+/// A guest's table view reaches the host and the other guest, again while it stays;
+/// leaving says so; an action sent three times is taken once everywhere.
+#[test]
+fn tables_are_relayed_and_actions_taken_once() {
+    let (mut host, mut g, _) = host_and(2);
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| {
+        seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_)))
+    });
+    let ida = a.id().unwrap();
+    let view = TableView { table: 0x0010_C1DB, game: 1, blob: vec![4, 5, 6] };
+    a.set_table(Some(view.clone()));
+    let shown = Event::Table { id: ida, table: view.table, game: 1, blob: vec![4, 5, 6] };
+    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[0].contains(&shown) && seen[2].contains(&shown));
+    assert!(!seen[1].iter().any(|e| matches!(e, Event::Table { .. })), "not back to its sender");
+    // Sent again while it stays: a guest that joins later sees it.
+    let again = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[2].contains(&shown));
+    assert!(again[2].contains(&shown));
+
+    // The host's action, to every guest, once each.
+    host.send_table_action(view.table, 1, vec![9]);
+    let act = Event::Table { id: 0, table: view.table, game: 1 | TABLE_ACTION, blob: vec![9] };
+    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, Duration::from_millis(20), |seen| seen[1].contains(&act) && seen[2].contains(&act));
+    // A few more ticks for the copies to come in.
+    let more = run(&mut [&mut host, &mut a, &mut b], &mut clock, Duration::from_millis(20), |seen| seen[2].iter().filter(|e| **e == shown).count() >= 2);
+    for side in [1, 2] {
+        let n = seen[side].iter().chain(&more[side]).filter(|e| **e == act).count();
+        assert_eq!(n, 1, "taken once by {side}");
+    }
+
+    a.set_table(None);
+    let left = Event::Table { id: ida, table: view.table, game: TABLE_LEFT, blob: Vec::new() };
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[0].contains(&left) && seen[2].contains(&left));
+}
+
+#[test]
+fn a_table_view_too_long_is_not_sent() {
+    let mut host = Session::host(0).unwrap();
+    host.set_table(Some(TableView { table: 1, game: 1, blob: vec![0; TABLE_MAX + 1] }));
+    assert!(host.table.is_none());
+    host.set_table(Some(TableView { table: 1, game: TABLE_LEFT, blob: Vec::new() }));
+    assert!(host.table.is_none(), "left is not a game");
+}
+
+
+/// A code's first address may lead nowhere (the host's local address, seen from
+/// outside its network): the guest joins through the one that answers.
+#[test]
+fn a_guest_joins_through_the_address_that_answers() {
+    let mut host = Session::host(0).unwrap();
+    let port = host.local_addr().unwrap().port();
+    let dead: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let live: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let mut a = Session::join(&[dead, live], "A", new_token()).unwrap();
+    let mut clock = Instant::now();
+    run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let Role::Guest { host: chosen, .. } = &a.role else { unreachable!() };
+    assert_eq!(*chosen, Some(live));
+}
+
+/// A guest with no state yet (at the main menu, loading) whose Hello reached the host
+/// by both of the code's addresses, the host keeping one and the guest the other, is
+/// set right by the host asking who its Pings are from: it is never lost.
+#[test]
+fn a_waiting_guest_on_two_addresses_is_not_lost() {
+    // This PC's own network address (a UDP "connect" sends nothing).
+    let lan = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9").and(s.local_addr()));
+    let Some(lan) = lan.ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified() && !ip.is_loopback()) else { return };
+    let mut host = Session::host(0).unwrap();
+    let port = host.local_addr().unwrap().port();
+    let both: [SocketAddr; 2] = [format!("{lan}:{port}").parse().unwrap(), format!("127.0.0.1:{port}").parse().unwrap()];
+    let mut a = Session::join(&both, "A", new_token()).unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(50);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    // Past LOST_AFTER twice over, Pings only.
+    let mut seen = Vec::new();
+    for _ in 0..((LOST_AFTER * 2).as_millis() / step.as_millis()) {
+        clock += step;
+        host.tick(clock);
+        a.tick(clock);
+        seen.extend(host.take_events());
+        seen.extend(a.take_events());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!seen.iter().any(|e| matches!(e, Event::Lost(_) | Event::HostLost)), "{seen:?}");
+}
+
+/// Each player's look reaches the others, the host's too, once each until it changes.
+#[test]
+fn npcs_reach_guests_and_hits_reach_the_host_once() {
+    let (mut host, mut g, _) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    // More than one packet's worth.
+    let npcs: Vec<NpcState> = (0..NPCS_PER_PACKET as u32 + 5).map(|i| NpcState { reference: 0x100 + i, feet: [i as f32, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0, health: HEALTH_UNKNOWN }).collect();
+    host.set_npcs(npcs.clone());
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().filter(|e| matches!(e, Event::Npcs(_))).count() >= 2);
+    let mut heard: Vec<NpcState> = Vec::new();
+    for e in &seen[1] {
+        if let Event::Npcs(n) = e {
+            heard.extend(n);
+        }
+    }
+    for n in &npcs {
+        assert!(heard.contains(n), "{n:?} not heard");
+    }
+    a.send_hit(vec![1, 2, 3]);
+    a.send_hit(vec![4]);
+    let id = a.id().unwrap();
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].iter().filter(|e| matches!(e, Event::Hit { .. })).count() >= 2);
+    let hits: Vec<&Event> = seen[0].iter().filter(|e| matches!(e, Event::Hit { .. })).collect();
+    assert_eq!(hits, [&Event::Hit { id, hit: vec![1, 2, 3] }, &Event::Hit { id, hit: vec![4] }]);
+    // And the NPCs' hits on the guest, the other way.
+    host.send_hit_to(id, vec![5, 6]);
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Hit { .. })));
+    let hits: Vec<&Event> = seen[1].iter().filter(|e| matches!(e, Event::Hit { .. })).collect();
+    assert_eq!(hits, [&Event::Hit { id: 0, hit: vec![5, 6] }]);
+    // An unlock, to the host.
+    a.send_unlock(0x0001_2345, false);
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::Unlocked { .. })));
+    assert!(seen[0].contains(&Event::Unlocked { id, reference: 0x0001_2345, terminal: false }));
+}
+
+/// A door a guest opens reaches the host and the other guest, naming the guest, and
+/// not back to it; one the host closes reaches the guests.
+#[test]
+fn doors_reach_everyone() {
+    let (mut host, mut g, _) = host_and(2);
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[1..].iter().all(|s| s.iter().any(|e| matches!(e, Event::Welcomed(_)))));
+    let ida = a.id().unwrap();
+    a.send_door(0x0001_D002, true);
+    let door = |seen: &[Event]| seen.iter().any(|e| matches!(e, Event::Door { .. }));
+    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| door(&seen[0]) && door(&seen[2]));
+    assert!(seen[0].contains(&Event::Door { id: ida, reference: 0x0001_D002, open: true }));
+    assert!(seen[2].contains(&Event::Door { id: 0, reference: 0x0001_D002, open: true }));
+    assert!(!door(&seen[1]), "not back to the guest");
+    host.send_door(0x0001_D002, false);
+    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| door(&seen[1]) && door(&seen[2]));
+    assert!(seen[1..].iter().all(|s| s.contains(&Event::Door { id: 0, reference: 0x0001_D002, open: false })));
+}
+
+#[test]
+fn looks_reach_everyone_once() {
+    let (mut host, mut g, _) = host_and(2);
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[1..].iter().all(|s| s.iter().any(|e| matches!(e, Event::Welcomed(_)))));
+    let ida = a.id().unwrap();
+    host.set_look(vec![0, 7]);
+    a.set_look(vec![1, 2, 3]);
+    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| {
+        seen[0].contains(&Event::Look { id: ida, look: vec![1, 2, 3] })
+            && seen[1].contains(&Event::Look { id: 0, look: vec![0, 7] })
+            && seen[2].contains(&Event::Look { id: ida, look: vec![1, 2, 3] })
+            && seen[2].contains(&Event::Look { id: 0, look: vec![0, 7] })
+    });
+    // Sent again every LOOK_EVERY, reported once.
+    let mut more = seen;
+    for _ in 0..3 {
+        clock += LOOK_EVERY;
+        for s in [&mut host, &mut a, &mut b] {
+            s.tick(clock);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        for (s, seen) in [&mut host, &mut a, &mut b].into_iter().zip(more.iter_mut()) {
+            s.tick(clock);
+            seen.extend(s.take_events());
+        }
+    }
+    let looks = more[2].iter().filter(|e| matches!(e, Event::Look { .. })).count();
+    assert_eq!(looks, 2, "{:?}", more[2]);
+}
+
+/// A game started again counts its states from 1: they are taken, not dropped as late.
+#[test]
+fn a_restarted_count_is_fresh() {
+    assert!(fresh(8, 7) && !fresh(7, 8) && !fresh(7, 7));
+    assert!(fresh(1, 5000));
+    assert!(fresh(0, u32::MAX));
+}
+
+/// A guest whose packets stop is lost, not dropped, and gets its own id back when it
+/// returns from a new address (a new socket, as after a router changed its port).
+#[test]
+fn a_quiet_guest_keeps_its_slot_and_comes_back() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    a.set_state(state(1.0));
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::State { .. })));
+    let id = a.id().unwrap();
+
+    // The guest goes silent past LOST_AFTER: only the host ticks.
+    clock += LOST_AFTER + Duration::from_secs(1);
+    host.tick(clock);
+    let events = host.take_events();
+    assert!(events.contains(&Event::Lost(id)), "{events:?}");
+    assert!(!events.contains(&Event::Left(id)), "dropped too soon: {events:?}");
+
+    // It comes back on a fresh socket with the same token.
+    let Role::Guest { token, .. } = a.role else { unreachable!() };
+    let mut back = Session::join(&[addr], "G0", token).unwrap();
+    drop(a);
+    back.set_state(state(2.0));
+    let seen = run(&mut [&mut host, &mut back], &mut clock, step, |seen| {
+        seen[0].contains(&Event::Back(id)) && seen[0].contains(&Event::State { id, state: state(2.0) })
+    });
+    assert_eq!(back.id(), Some(id), "same slot");
+    assert!(!seen[0].iter().any(|e| matches!(e, Event::Joined { .. })), "not a new guest: {:?}", seen[0]);
+}
+
+/// Queue item 201: the host's game closed and started again (a new session on the same
+/// port, knowing nobody) while a guest stayed in. The guest says Hello, is welcomed as
+/// the same player, and hears the new host's reliable items and actor rounds, and the
+/// new host hears its own: before, the guest kept the old stream (the new one came with
+/// the same number) and the old host's newest actor round, and took nothing more.
+#[test]
+fn a_guest_back_with_a_host_started_again_hears_its_streams() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let id = a.id().unwrap();
+    // The old host's streams, well along: reliable items, and many actor rounds.
+    let pose = |r: u32| ActorPose { reference: r, feet: [1.0, 2.0, 3.0], heading: 0.0, pitch: 0.0, flags: 0, attacks: 0, health: 100 };
+    for i in 0..30u8 {
+        host.send_reliable(Some(id), vec![1, i]);
+    }
+    for _ in 0..500 {
+        host.send_actors(id, &[pose(0x10)]);
+    }
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().filter(|e| matches!(e, Event::Reliable { .. })).count() == 30);
+
+    // The host's game closes; another starts on the same port.
+    drop(host);
+    let mut host = Session::host(addr.port()).unwrap();
+    clock += LOST_AFTER + Duration::from_secs(1);
+    a.tick(clock);
+    assert!(a.take_events().contains(&Event::HostLost));
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].contains(&Event::HostBack) && seen[0].iter().any(|e| matches!(e, Event::Joined { .. })));
+    assert_eq!(a.id(), Some(id), "the same player again");
+
+    for i in 0..5u8 {
+        host.send_reliable(Some(id), vec![2, i]);
+    }
+    host.send_actors(id, &[pose(0x20)]);
+    a.send_reliable(None, vec![9]);
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| {
+        seen[1].iter().filter(|e| matches!(e, Event::Reliable { item, .. } if item[0] == 2)).count() == 5
+            && seen[1].iter().any(|e| matches!(e, Event::Actors { poses, .. } if poses[0].reference == 0x20))
+            && seen[0].iter().any(|e| *e == Event::Reliable { id, item: vec![9] })
+    });
+    let items: Vec<Vec<u8>> = seen[1].iter().filter_map(|e| if let Event::Reliable { item, .. } = e { Some(item.clone()) } else { None }).collect();
+    assert_eq!(items, (0..5u8).map(|i| vec![2, i]).collect::<Vec<_>>(), "the new host's items, once and in order");
+    assert!(seen[1].iter().any(|e| matches!(e, Event::RelReset { id: 0 })), "the guest starts the host's stream again");
+}
+
+/// A guest that stops hearing the host reports it lost, keeps saying Hello, and
+/// reports it back when the host answers; past GRACE it gives up.
+#[test]
+fn a_guest_rides_out_a_quiet_host() {
+    let (mut host, mut g, _) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    host.set_state(state(5.0));
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::State { .. })));
+
+    clock += LOST_AFTER + Duration::from_secs(1);
+    a.tick(clock);
+    let events = a.take_events();
+    assert!(events.contains(&Event::HostLost) && events.contains(&Event::Lost(0)), "{events:?}");
+    assert!(!events.contains(&Event::HostGone), "{events:?}");
+
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].contains(&Event::HostBack) && seen[1].contains(&Event::Back(0)));
+
+    clock += GRACE + Duration::from_secs(1);
+    a.tick(clock);
+    assert!(a.take_events().contains(&Event::HostGone));
+}

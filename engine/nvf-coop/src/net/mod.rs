@@ -1,0 +1,1674 @@
+//! The online wire: one UDP socket, a host (an online server) and up to its cap of guests
+//! (its players: [`Session::set_max_guests`], at most [`MAX_GUESTS`]).
+//!
+//! **Interest (online-server.md P4).** The host passes a guest's state, look and
+//! animations on only to the guests the game says hear it ([`Session::set_interest`]: the
+//! players near it); every guest hears the host. The host's list of names
+//! ([`Msg::Names`], in pages of [`NAMES_PAGE`]) is the roster: a guest keeps every player
+//! on it as present, so one it does not hear is not taken for lost.
+//!
+//! The host is the hub: each game sends its own player's [`PlayerState`] to the host
+//! [`SEND_HZ`] times a second, and the host passes every guest's state on to the other
+//! guests along with its own (peer 0). Nothing here knows about Bevy.
+//!
+//! **Dropouts are not disconnects.** A peer that goes quiet for [`LOST_AFTER`] is only
+//! *lost*: its slot, id and player stay, and it is dropped only after [`GRACE`]. A guest
+//! that stops hearing the host keeps sending Hello with its session token, and the host
+//! gives a known token its old id back, from whatever address it now comes from (a
+//! Wi-Fi blip, a router that changed the port). Only a deliberate Bye drops a peer at once.
+//!
+//! **The host runs the world.** The host's NPCs are the only ones that think: it sends
+//! each one it draws ([`NpcState`]) [`NPC_HZ`] times a second, and the guests draw
+//! theirs there. A guest's hits on NPCs go to the host ([`Session::send_hit`]), which
+//! applies them in its world; what they do (a fight, a death) comes back in the states.
+//! The NPCs' hits on a guest go the other way ([`Session::send_hit_to`]). The host's
+//! game clock ([`ClockView`], [`CLOCK_EVERY`]: one time of day in every game), and an unlocked
+//! door or terminal goes to everyone ([`Session::send_unlock`]), and so does a door one
+//! opens or closes ([`Session::send_door`]); the host's world's presence and its doors'
+//! open flags go to the guests as lists ([`Msg::Presence`]). A player another revives
+//! is told so through the host ([`Session::send_revive`]). An animation a player plays
+//! for an item (eating, a stimpak, skinning) goes to everyone through the host
+//! ([`Session::send_anim`], [`AnimCue`]); an older game drops the kind it does not know.
+//! The lines the host's NPCs are saying (a scene between two of them, a Say, a hello) go
+//! to the guests ([`LineView`], every [`LINES_EVERY`] and at once when they change), who
+//! hear them and see their subtitles as the host does.
+//! Shared progression goes the same way ([`Session::send_progress`], [`Progress`]): kill
+//! and hit credit, and an online server's rewards, conversations and characters.
+//!
+//! **Minigame tables.** A player at a table (blackjack, roulette, slots, darts, five
+//! finger fillet) sends what it shows ([`Session::set_table`], a view: the newest wins,
+//! again every [`TABLE_EVERY`]) so the others can watch, and a table another player owns
+//! (a shared blackjack dealer, a darts match) takes actions from the others
+//! ([`Session::send_table_action`]: three copies, each taken once). The host passes both
+//! on. The blobs are the game side's (nvf-play `coop_tables`).
+//!
+//! **Loading screens are not dropouts either.** [`Link`] runs the socket on its own
+//! thread, so heartbeats keep going while the game's frame is stalled loading a cell; the
+//! game only hands it its newest state and takes the events.
+//!
+//! Packets are little-endian: the magic `NVCO`, the protocol version (two bytes), a kind byte, then
+//! the kind's fields. A packet that does not parse is dropped.
+//!
+//! **Encrypted.** Every packet goes sealed after a Noise handshake with its peer
+//! (`crate::secure`, online-server.md §17.1): a guest asks each address it would say Hello
+//! to, the host answers with its long-lived key ([`Session::set_identity`]), which the
+//! guest checks against the one it pinned ([`Session::pin_host`], [`Event::HostKey`],
+//! [`Event::HostKeyChanged`]). Nothing is taken in the clear but the handshake.
+
+use std::collections::VecDeque;
+use std::hash::{BuildHasher, Hasher};
+use std::net::{SocketAddr, UdpSocket};
+
+use crate::rel::{Frame, Reliable};
+use crate::repl::ActorPose;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+pub const MAGIC: [u8; 4] = *b"NVCO";
+/// The replication test build (docs/design/coop-replication.md) speaks its own protocol:
+/// 100 above the normal co-op build's, so the two never join each other. 130 (0.7.1, one bump
+/// for both): `Effect::Sync` (effect code 8, the syncing screen) and the change log's
+/// `repl::Value::Pose` (comp 9, a dead actor's resting ragdoll pose), which 129 cannot read.
+/// 132 (ship24.2): the lobby takes 6 players (`MAX_GUESTS` 5), so a 131 game (4 players) and
+/// a 132 game never join each other. 133 (shared progression): `Progress` tags 6-10 (the
+/// join answer, stage offers and results, kill and hit credit; kill credit carries the
+/// guest's infamy), which a 132 game cannot read. 134 (split screen): `Msg::Level` (kind 26,
+/// the host's level and XP, for split screen's XP catch-up) and `Msg::Relayed` (kind 27, a
+/// game behind a guest). 134 also named shared progression's `Progress` tag 11
+/// (`Progress::For`, a returning player's catch-up) on its own branch, so the two met at 135.
+/// 133 was also the co-op flashlight branch's number on its own, and 136 the ship that carried
+/// it. 137 (the 0.8.1 co-op ship, 2026-11-23): split screen and shared progression without
+/// the co-op flashlight's light state, so neither a flashlight game nor 136 joins it. Message
+/// kinds in use: 1-27, 30, 31, each once; `Progress` tags 0-15, 17-19. 138 (online server, phase P1
+/// of docs/design/online-server.md): [`more_flag::SERVER`], the server's state, which a
+/// 137 game would draw. 139 (online server P3): `Progress` tag 12, [`Progress::OnlineReward`].
+/// 140 (online server P5b): `Progress` tags 13-16, the server's conversations
+/// ([`Progress::TalkStart`] … [`Progress::TalkView`]). 141: tag 17,
+/// [`Progress::PlayerChange`]. 142: tag 18, [`Progress::CharacterPart`]. 143: a talk view in
+/// parts (tag 19 for 16), and the host's messages for one player sent to it alone
+/// ([`Progress::for_one`]). 144: story co-op removed (online-server.md §19): message kinds
+/// 11 (the host's quest), 24 (its scene) and 25 (its story), `Progress` tags 0-8 and 11
+/// are no longer sent or read: kinds in use 1-10, 12-23, 26, 27, 30, 31; tags 9, 10,
+/// 12-15, 17-19. 145 (online server P7, shared containers): reliable item kind 6,
+/// `crate::repl::Stash`. 146 (P7, death and spawn points): reliable item kind 7,
+/// `crate::repl::Life`. 147 (P7, time): [`ClockView::scale`], the host's TimeScale. 148:
+/// `Stash::Refused`'s reason, `Life::Body`'s spawn points and `Life::Respawn`'s choice.
+/// 149 (A1, the encrypted link): every packet after a Noise handshake sealed
+/// (`crate::secure`, online-server.md §17.1); a game of 148 hears nothing of a 149 one.
+/// 150 (A1, accounts): reliable item kind 8, `crate::repl::Account`. 151: its new
+/// character's sheet and the server's answer (§17.3). 152 (P6, safe zones): reliable item
+/// kind 9, a notice for a player's screen (`crate::repl::pack_notice`). 153 (P6, PvP
+/// armour): a hit carries the attacker's side of its armour step, for the target's game.
+/// 154 (online test fixes): the rules carry which locks open for anyone (`--unlock`); a
+/// player's state its health (the bar over its head). 155: an NPC's state its health too.
+/// 156 (player-hosted co-op and split screen removed, 2026-11-29): Hello carries no lobby
+/// key, and message kind 27 (a game behind a guest) is no longer sent or read.
+/// 157 (P4, more players): the names go in pages ([`NAMES_PAGE`]) and keep the players
+/// on them present; up to [`MAX_GUESTS`] guests. 158 (§18.2, prediction): message kinds
+/// 11 (a player's movement steps, [`InputFrame`]) and 24 (the server's answer,
+/// [`MoveAck`]). 159: [`MoveAck`] names the place its run was in, so a player that has
+/// gone through a door since is not put back at the other place's coordinates.
+/// 160 (server authority, stage 0, 2026-12-01): the version is two bytes
+/// (little-endian; 255 was near); [`Progress::CharSync`] (tag 20) and
+/// [`Progress::CharDelta`] (tag 21), the server's character, read and written but not yet
+/// sent (online-server.md §25). 161 (server authority, stage 1): [`Progress::Intents`]
+/// (tag 22) and [`Progress::InvCheck`] (tag 23); [`Progress::CharDelta`]'s counts are
+/// the server's (absolute). 162: [`Progress::Gain`] (tag 24), a harvest asked of the
+/// server. 163 (stage 2, health): [`Progress::Hurt`] (tag 25); a hit to a player may say
+/// its armour step was taken by the server (`taken`, nvforever `coop::encode_hit`).
+/// 164 (stage 3, progression): [`Progress::LevelUp`] (tag 26) and [`Progress::Special`]
+/// (tag 27); a [`Progress::CharSync`] carries the character with the items.
+/// 165 (co-op's last pieces removed, 2026-12-01): message kind 26 (the host's player's
+/// level and XP) and the replication effect 2 (a script's move of the host's player,
+/// which took the guests along) are no longer sent or read: a server has no player.
+pub const VERSION: u16 = 165;
+
+mod codec;
+mod msg;
+mod transport;
+#[cfg(test)]
+mod tests;
+
+use codec::{decode, encode, Msg};
+pub use msg::*;
+use transport::Transport;
+
+/// What a game keeps of the animations it sent and heard.
+#[derive(Default)]
+struct AnimWire {
+    seq: u16,
+    /// (player, seq) of the newest heard, so the copies count once.
+    heard: VecDeque<(u8, u16)>,
+}
+
+impl AnimWire {
+    /// Whether (`id`, `seq`) is new; noted.
+    fn first(&mut self, id: u8, seq: u16) -> bool {
+        if self.heard.contains(&(id, seq)) {
+            return false;
+        }
+        if self.heard.len() == HITS_KEPT {
+            self.heard.pop_front();
+        }
+        self.heard.push_back((id, seq));
+        true
+    }
+
+    /// Forgets what player `id` sent: a game that starts again counts from 1, so its
+    /// first messages would be taken as copies of its last run's (shared-progression
+    /// desktop duo, 2026-11-21: a returning guest's share answer, seq 1, was dropped).
+    fn forget(&mut self, id: u8) {
+        self.heard.retain(|(i, _)| *i != id);
+    }
+}
+
+/// What [`Session::traffic`] reports for one player.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Traffic {
+    pub id: u8,
+    pub sent: u64,
+    pub heard: u64,
+    pub pending: usize,
+    pub resent: u64,
+}
+
+/// A peer as one side sees it.
+struct Peer {
+    id: u8,
+    /// The host's record of a guest: its address and token. Unused for a guest's peers.
+    addr: Option<SocketAddr>,
+    token: u64,
+    last_heard: Instant,
+    last_seq: Option<u32>,
+    lost: bool,
+    look: Option<Vec<u8>>,
+    /// Its name: the host's record of a guest's (its Hello), a guest's of another player's
+    /// (the host's [`Msg::Names`]).
+    name: String,
+    /// The ids of a guest's newest hits (host only).
+    hits: VecDeque<u16>,
+    /// The host's reliable stream with this guest, and its number (host only).
+    rel: Reliable,
+    epoch: u16,
+}
+
+impl Peer {
+    fn new(id: u8, now: Instant) -> Self {
+        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), hits: VecDeque::new(), rel: Reliable::new(), epoch: 0 }
+    }
+
+    /// Keep `look`; whether it is new.
+    fn take_look(&mut self, look: Vec<u8>) -> bool {
+        if self.look.as_ref() == Some(&look) {
+            return false;
+        }
+        self.look = Some(look);
+        true
+    }
+}
+
+enum Role {
+    Host,
+    Guest {
+        /// Where the host may be (the addresses its name resolves to); Hello goes to each
+        /// until the host answers, from whatever address it has, and that one is `host`.
+        candidates: Vec<SocketAddr>,
+        host: Option<SocketAddr>,
+        token: u64,
+        name: String,
+        id: Option<u8>,
+        last_heard: Instant,
+        last_hello: Option<Instant>,
+        host_lost: bool,
+        /// The host asked who this is (it knows this guest by another address): say
+        /// Hello again.
+        asked: bool,
+        gone: bool,
+    },
+}
+
+/// One of the host's paged lists ([`Msg::Presence`]): the list, its serial and the next
+/// page to send.
+#[derive(Default)]
+struct Paged {
+    refs: Vec<(u32, bool)>,
+    serial: u32,
+    page: usize,
+}
+
+/// One side of the link, ticked by [`Link`]'s thread (or by hand in tests).
+pub struct Session {
+    /// The socket, the encryption and the bytes counted (`transport`).
+    net: Transport,
+    role: Role,
+    /// The host's guests, or the other peers a guest has heard of (the host among them).
+    peers: Vec<Peer>,
+    state: Option<PlayerState>,
+    seq: u32,
+    last_send: Option<Instant>,
+    look: Option<Vec<u8>>,
+    last_look: Option<Instant>,
+    /// A host's NPCs to send, the last time they went and the round's number.
+    npcs: Vec<NpcState>,
+    last_npcs: Option<Instant>,
+    npc_seq: u32,
+    /// A guest's newest round of NPCs heard, and its next hit's id.
+    heard_npcs: Option<u32>,
+    hit_seq: u16,
+    /// The ids of the host's newest hits on this guest (guest only).
+    heard_hits: VecDeque<u16>,
+    /// The host's game clock now, and when it was last sent.
+    clock: Option<ClockView>,
+    last_clock: Option<Instant>,
+    /// The host's own name, and when every player's names last went.
+    own_name: String,
+    last_names: Option<Instant>,
+    /// A host's cap of guests ([`Session::set_max_guests`]).
+    max_guests: usize,
+    /// A host's: which guests each guest hears ([`Session::set_interest`]); `None`, or a
+    /// guest not in it: every one.
+    interest: Option<HashMap<u8, Vec<u8>>>,
+    /// The host's NPCs' lines, and the last sent (when, which); a guest's newest heard.
+    lines: Vec<LineView>,
+    last_lines: Option<(Instant, Vec<(u32, u32)>)>,
+    lines_seq: u32,
+    heard_lines: Option<u32>,
+    /// The host's lists ([`Msg::Presence`]), and when the last pages went.
+    lists: [Paged; LISTS],
+    last_presence: Option<Instant>,
+    /// What the host's NPCs wear ([`Msg::Wear`]), the next page to send and when the
+    /// last went.
+    wear: Vec<(u32, Vec<u32>)>,
+    wear_page: usize,
+    last_wear: Option<Instant>,
+    /// This player's table view, and when it last went.
+    table: Option<TableView>,
+    last_table: Option<Instant>,
+    table_seq: u32,
+    /// Table messages heard, by sender: the newest view's seq and the actions' seqs.
+    table_heard: Vec<(u8, Option<u32>, VecDeque<u32>)>,
+    anims: AnimWire,
+    /// Shared progression sent and heard (the same bookkeeping as the animations').
+    progress: AnimWire,
+    events: Vec<Event>,
+    /// A guest's reliable stream with the host, and the host's number for it once heard.
+    rel: Reliable,
+    host_epoch: Option<u16>,
+    /// The host's actor rounds sent, a guest's newest heard.
+    actor_seq: u32,
+    heard_actors: Option<u32>,
+}
+
+impl Session {
+    /// Host on `port` (all interfaces; 0 picks a free one).
+    pub fn host(port: u16) -> std::io::Result<Self> {
+        Self::with(UdpSocket::bind(("0.0.0.0", port))?, Role::Host)
+    }
+
+    /// This game's long-lived key pair, a host's: its guests pin its public key. A new one
+    /// each run without it.
+    pub fn set_identity(&mut self, id: crate::secure::Identity) {
+        self.net.set_identity(id);
+    }
+
+    /// The key the host at `addr` must have (a guest's, from the hosts it joined before).
+    pub fn pin_host(&mut self, addr: SocketAddr, key: Vec<u8>) {
+        self.net.pin(addr, key);
+    }
+
+    /// This game's long-lived public key.
+    pub fn public_key(&self) -> Vec<u8> {
+        self.net.public_key()
+    }
+
+    /// The address player `id` is heard from (the host's).
+    pub fn peer_addr(&self, id: u8) -> Option<SocketAddr> {
+        self.peers.iter().find(|p| p.id == id)?.addr
+    }
+
+    /// Join the host at the first of `candidates` that answers; `name` is shown to the
+    /// others. `token` names this guest to the host across dropouts and restarts
+    /// ([`new_token`] for a new one).
+    pub fn join(candidates: &[SocketAddr], name: &str, token: u64) -> std::io::Result<Self> {
+        let any = if candidates.iter().all(|c| c.is_ipv6()) && !candidates.is_empty() { "[::]:0" } else { "0.0.0.0:0" };
+        let role = Role::Guest {
+            candidates: candidates.to_vec(),
+            host: None,
+            token,
+            name: truncate(name),
+            id: None,
+            last_heard: Instant::now(),
+            last_hello: None,
+            host_lost: false,
+            asked: false,
+            gone: false,
+        };
+        // A server on this PC: this PC's loopback, which asks nothing of the firewall.
+        let any = if !candidates.is_empty() && candidates.iter().all(|c| c.ip().is_loopback()) { if candidates[0].is_ipv6() { "[::1]:0" } else { "127.0.0.1:0" } } else { any };
+        Self::with(UdpSocket::bind(any)?, role)
+    }
+
+    fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
+        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None })
+    }
+
+    /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
+    pub fn set_npcs(&mut self, npcs: Vec<NpcState>) {
+        self.npcs = npcs;
+    }
+
+    /// A guest's hit on an NPC, for the host to apply (at once, [`HIT_COPIES`] times; one
+    /// longer than [`HIT_MAX`], or before the host answered, is not sent).
+    pub fn send_hit(&mut self, hit: Vec<u8>) {
+        let Role::Guest { host: Some(host), .. } = self.role else { return };
+        if hit.len() > HIT_MAX {
+            return;
+        }
+        self.hit_seq = self.hit_seq.wrapping_add(1);
+        let msg = Msg::Hit { id: self.hit_seq, hit };
+        for _ in 0..HIT_COPIES {
+            self.sock_send(&msg, host);
+        }
+    }
+
+    /// The host's game clock now; [`Session::tick`] sends it every [`CLOCK_EVERY`].
+    pub fn set_clock(&mut self, clock: ClockView) {
+        self.clock = Some(clock);
+    }
+
+    /// A host's cap of guests (1 to [`MAX_GUESTS`]); one more is told the game is full.
+    pub fn set_max_guests(&mut self, n: usize) {
+        self.max_guests = n.clamp(1, MAX_GUESTS);
+    }
+
+    /// A host's: which guests each guest hears (module notes): for each guest id, the
+    /// others whose state, look and animations go to it. A guest not in the map hears
+    /// every one.
+    pub fn set_interest(&mut self, interest: HashMap<u8, Vec<u8>>) {
+        self.interest = Some(interest);
+    }
+
+    /// Whether guest `to` hears guest `from` ([`Session::set_interest`]).
+    fn hears(&self, to: u8, from: u8) -> bool {
+        from == 0 || self.interest.as_ref().and_then(|m| m.get(&to)).is_none_or(|s| s.contains(&from))
+    }
+
+    /// The addresses of the guests that hear guest `from`, it aside.
+    fn hearers(&self, from: u8) -> Vec<SocketAddr> {
+        self.peers.iter().filter(|o| o.id != from && self.hears(o.id, from)).filter_map(|o| o.addr).collect()
+    }
+
+    /// The host's own name, for the guests ([`Msg::Names`]).
+    pub fn set_name(&mut self, name: &str) {
+        let name = truncate(name);
+        if name != self.own_name {
+            self.own_name = name;
+            self.last_names = None;
+        }
+    }
+
+    /// The lines the host's NPCs are saying now; [`Session::tick`] sends them every
+    /// [`LINES_EVERY`], and at once when a line starts or ends. At most [`LINES_MAX`].
+    pub fn set_lines(&mut self, mut lines: Vec<LineView>) {
+        lines.truncate(LINES_MAX);
+        self.lines = lines;
+    }
+
+    /// One of the host's lists now (`list`, [`Msg::Presence`]); [`Session::tick`] sends a
+    /// page of each every [`PRESENCE_EVERY`], from the first page again when it changed.
+    pub fn set_presence(&mut self, list: u8, refs: Vec<(u32, bool)>) {
+        let Some(l) = self.lists.get_mut(list as usize) else { return };
+        if refs != l.refs {
+            l.refs = refs;
+            l.serial = l.serial.wrapping_add(1);
+            l.page = 0;
+        }
+    }
+
+    /// What the host's NPCs wear and hold now ([`Msg::Wear`]): each one's reference and
+    /// its worn armour and weapon. [`Session::tick`] sends a page every [`WEAR_EVERY`],
+    /// round and round (a lost page comes again); an entry has at most [`WEAR_ITEMS`].
+    pub fn set_wear(&mut self, mut npcs: Vec<(u32, Vec<u32>)>) {
+        for (_, items) in &mut npcs {
+            items.truncate(WEAR_ITEMS);
+        }
+        self.wear = npcs;
+    }
+
+    /// This player opened (`open`) or closed door `reference` (the host: or its world
+    /// did): to the host, or from the host to every guest ([`HIT_COPIES`] times).
+    pub fn send_door(&mut self, reference: u32, open: bool) {
+        let msg = Msg::Door { reference, open };
+        let to: Vec<SocketAddr> = match &self.role {
+            Role::Host => self.peers.iter().filter_map(|p| p.addr).collect(),
+            Role::Guest { host: Some(host), .. } => vec![*host],
+            Role::Guest { .. } => Vec::new(),
+        };
+        for addr in to {
+            for _ in 0..HIT_COPIES {
+                self.sock_send(&msg, addr);
+            }
+        }
+    }
+
+    /// This guest lit campfire `reference`: to the host ([`HIT_COPIES`] times). A host
+    /// sends nothing: its list says it ([`LIST_CAMPFIRE`]).
+    pub fn send_campfire(&mut self, reference: u32) {
+        let Role::Guest { host: Some(host), .. } = &self.role else { return };
+        let (host, msg) = (*host, Msg::Campfire { reference });
+        for _ in 0..HIT_COPIES {
+            self.sock_send(&msg, host);
+        }
+    }
+
+    /// This player unlocked `reference` (a terminal: hacked): to the host, or from the host
+    /// to every guest ([`HIT_COPIES`] times).
+    pub fn send_unlock(&mut self, reference: u32, terminal: bool) {
+        let msg = Msg::Unlock { reference, terminal };
+        let to: Vec<SocketAddr> = match &self.role {
+            Role::Host => self.peers.iter().filter_map(|p| p.addr).collect(),
+            Role::Guest { host: Some(host), .. } => vec![*host],
+            Role::Guest { .. } => Vec::new(),
+        };
+        for addr in to {
+            for _ in 0..HIT_COPIES {
+                self.sock_send(&msg, addr);
+            }
+        }
+    }
+
+    /// What this player's table shows now (`None`: not at one). [`Session::tick`] sends it
+    /// every [`TABLE_EVERY`], and at once when it changes; leaving says so
+    /// ([`TABLE_LEFT`], [`HIT_COPIES`] times). One longer than [`TABLE_MAX`] is not sent.
+    pub fn set_table(&mut self, view: Option<TableView>) {
+        if view.as_ref().is_some_and(|v| v.blob.len() > TABLE_MAX || v.game == TABLE_LEFT || v.game & TABLE_ACTION != 0) {
+            return;
+        }
+        if view == self.table {
+            return;
+        }
+        let Some(view) = view else {
+            if let Some(old) = self.table.take() {
+                for _ in 0..HIT_COPIES {
+                    self.send_table(old.table, TABLE_LEFT, Vec::new());
+                }
+            }
+            return;
+        };
+        self.table = Some(view);
+        self.last_table = None;
+    }
+
+    /// An action for a table's owner (its game's own encoding; `game` without
+    /// [`TABLE_ACTION`]): to everyone through the host, [`HIT_COPIES`] times, taken once.
+    pub fn send_table_action(&mut self, table: u32, game: u8, blob: Vec<u8>) {
+        if blob.len() > TABLE_MAX {
+            return;
+        }
+        let msg = self.table_msg(table, game | TABLE_ACTION, blob);
+        for _ in 0..HIT_COPIES {
+            self.to_all(msg.as_ref());
+        }
+    }
+
+    fn send_table(&mut self, table: u32, game: u8, blob: Vec<u8>) {
+        let msg = self.table_msg(table, game, blob);
+        self.to_all(msg.as_ref());
+    }
+
+    fn table_msg(&mut self, table: u32, game: u8, blob: Vec<u8>) -> Option<Msg> {
+        let id = self.id()?;
+        self.table_seq = self.table_seq.wrapping_add(1);
+        Some(Msg::Table { id, table, game, seq: self.table_seq, blob })
+    }
+
+    /// To every guest (the host), or to the host (a guest).
+    fn to_all(&self, msg: Option<&Msg>) {
+        let Some(msg) = msg else { return };
+        match &self.role {
+            Role::Host => {
+                for addr in self.peers.iter().filter_map(|p| p.addr) {
+                    self.sock_send(msg, addr);
+                }
+            }
+            Role::Guest { host: Some(host), .. } => self.sock_send(msg, *host),
+            Role::Guest { .. } => {}
+        }
+    }
+
+    /// Whether a table message from `id` is new: a view newer than the last, an action
+    /// not yet taken.
+    fn table_fresh(&mut self, id: u8, game: u8, seq: u32) -> bool {
+        let i = match self.table_heard.iter().position(|h| h.0 == id) {
+            Some(i) => i,
+            None => {
+                self.table_heard.push((id, None, VecDeque::new()));
+                self.table_heard.len() - 1
+            }
+        };
+        let h = &mut self.table_heard[i];
+        if game & TABLE_ACTION != 0 {
+            if h.2.contains(&seq) {
+                return false;
+            }
+            if h.2.len() == ACTIONS_KEPT {
+                h.2.pop_front();
+            }
+            h.2.push_back(seq);
+            return true;
+        }
+        if h.1.is_some_and(|l| !fresh(seq, l)) {
+            return false;
+        }
+        h.1 = Some(seq);
+        true
+    }
+
+    /// This player revives player `target` (down): to the host, which passes it on, or
+    /// from the host to that guest ([`HIT_COPIES`] times).
+    pub fn send_revive(&mut self, target: u8, perks: u8) {
+        let Some(by) = self.id() else { return };
+        let msg = Msg::Revive { target, by, perks };
+        let to = match &self.role {
+            Role::Host => self.peers.iter().find(|p| p.id == target).and_then(|p| p.addr),
+            Role::Guest { host, .. } => *host,
+        };
+        if let Some(addr) = to {
+            for _ in 0..HIT_COPIES {
+                self.sock_send(&msg, addr);
+            }
+        }
+    }
+
+    /// This player plays an animation for an item: to the host, which passes it on, or
+    /// from the host to every guest ([`HIT_COPIES`] times). Text longer than
+    /// [`ANIM_TEXT_MAX`] is not sent.
+    pub fn send_anim(&mut self, cue: AnimCue) {
+        let Some(id) = self.id() else { return };
+        if cue.edid.len() > ANIM_TEXT_MAX || cue.clip.len() > ANIM_TEXT_MAX {
+            return;
+        }
+        self.anims.seq = self.anims.seq.wrapping_add(1);
+        let msg = Msg::Anim { id, seq: self.anims.seq, cue };
+        let to: Vec<SocketAddr> = match &self.role {
+            Role::Host => self.peers.iter().filter_map(|p| p.addr).collect(),
+            Role::Guest { host: Some(host), .. } => vec![*host],
+            Role::Guest { .. } => Vec::new(),
+        };
+        for addr in to {
+            for _ in 0..HIT_COPIES {
+                self.sock_send(&msg, addr);
+            }
+        }
+    }
+
+    /// Shared progression ([`Progress`]): to the host, which passes it on, or from the
+    /// host to every guest ([`HIT_COPIES`] times). A guest's [`Progress::host_only`] one is
+    /// not sent.
+    pub fn send_progress(&mut self, what: Progress) {
+        let Some(id) = self.id() else { return };
+        if what.host_only() && id != 0 {
+            return;
+        }
+        self.progress.seq = self.progress.seq.wrapping_add(1);
+        let one = what.for_one().filter(|_| id == 0);
+        let msg = Msg::Progress { id, seq: self.progress.seq, what };
+        let to: Vec<SocketAddr> = match &self.role {
+            Role::Host => self.peers.iter().filter(|p| one.is_none_or(|o| p.id == o)).filter_map(|p| p.addr).collect(),
+            Role::Guest { host: Some(host), .. } => vec![*host],
+            Role::Guest { .. } => Vec::new(),
+        };
+        for addr in to {
+            for _ in 0..HIT_COPIES {
+                self.sock_send(&msg, addr);
+            }
+        }
+    }
+
+    /// An NPC's hit on guest `id`, for that guest to take (as [`Session::send_hit`]; host
+    /// only).
+    pub fn send_hit_to(&mut self, id: u8, hit: Vec<u8>) {
+        if !self.is_host() || hit.len() > HIT_MAX {
+            return;
+        }
+        let Some(addr) = self.peers.iter().find(|p| p.id == id).and_then(|p| p.addr) else { return };
+        self.hit_seq = self.hit_seq.wrapping_add(1);
+        let msg = Msg::Hit { id: self.hit_seq, hit };
+        for _ in 0..HIT_COPIES {
+            self.sock_send(&msg, addr);
+        }
+    }
+
+    pub fn is_host(&self) -> bool {
+        matches!(self.role, Role::Host)
+    }
+
+    /// This game's peer id: 0 for the host, the host's answer for a guest.
+    pub fn id(&self) -> Option<u8> {
+        match &self.role {
+            Role::Host => Some(0),
+            Role::Guest { id, .. } => *id,
+        }
+    }
+
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.net.local_addr()
+    }
+
+    /// This game's newest player state; [`Session::tick`] sends it at [`SEND_HZ`].
+    pub fn set_state(&mut self, state: PlayerState) {
+        self.state = Some(state);
+    }
+
+    /// This game's player's look, sent every [`LOOK_EVERY`] (and at once when it changes);
+    /// one longer than [`LOOK_MAX`] is not sent.
+    pub fn set_look(&mut self, look: Vec<u8>) {
+        if look.len() > LOOK_MAX {
+            return;
+        }
+        if self.look.as_ref() != Some(&look) {
+            self.last_look = None;
+        }
+        self.look = Some(look);
+    }
+
+    /// Queue `item` on the reliable stream: a host's to guest `to` (None: every guest), a
+    /// guest's to the host (`to` is ignored).
+    pub fn send_reliable(&mut self, to: Option<u8>, item: Vec<u8>) {
+        if self.is_host() {
+            for p in self.peers.iter_mut().filter(|p| to.is_none_or(|t| t == p.id)) {
+                p.rel.push(item.clone());
+            }
+        } else {
+            self.rel.push(item);
+        }
+    }
+
+    /// The host's moving actors for guest `to`, sent now.
+    /// A guest's movement steps from number `first` on, to the host (§18.2).
+    pub fn send_inputs(&mut self, first: u32, frames: &[InputFrame]) {
+        let Role::Guest { host: Some(host), id: Some(_), .. } = self.role else { return };
+        let skip = frames.len().saturating_sub(INPUTS_MAX);
+        self.sock_send(&Msg::Inputs { first: first.wrapping_add(skip as u32), frames: frames[skip..].to_vec() }, host);
+    }
+
+    /// The host sends player `id` away (an online server's `kick`, online-server.md §26):
+    /// it hears the host's goodbye and leaves, the others hear it gone. Whether it was here.
+    pub fn kick(&mut self, id: u8) -> bool {
+        if !self.is_host() || id == 0 {
+            return false;
+        }
+        let Some(i) = self.peers.iter().position(|p| p.id == id) else { return false };
+        if let Some(addr) = self.peers[i].addr {
+            for _ in 0..BYE_COPIES {
+                self.sock_send(&Msg::Bye { id: 0 }, addr);
+            }
+        }
+        self.peers.remove(i);
+        self.relay_bye(id);
+        self.events.push(Event::Left(id));
+        true
+    }
+
+    /// The host's answer to guest `to`'s steps (§18.2).
+    pub fn send_move_ack(&mut self, to: u8, ack: MoveAck) {
+        let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return };
+        self.sock_send(&Msg::MoveAck(ack), addr);
+    }
+
+    pub fn send_actors(&mut self, to: u8, poses: &[ActorPose]) {
+        let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return };
+        self.actor_seq = self.actor_seq.wrapping_add(1);
+        for chunk in poses.chunks(crate::repl::ACTORS_PER_PACKET) {
+            self.sock_send(&Msg::Actors { seq: self.actor_seq, ms: self.net.millis(), poses: chunk.to_vec() }, addr);
+        }
+    }
+
+    /// Bytes sent to and heard from each player (the host: 0) so far, with the items
+    /// waiting on its reliable stream and those sent again.
+    pub fn traffic(&self) -> Vec<Traffic> {
+        let of = |a: Option<SocketAddr>| a.map_or((0, 0), |a| self.net.traffic(a));
+        match &self.role {
+            Role::Host => self
+                .peers
+                .iter()
+                .map(|p| {
+                    let (out, inb) = of(p.addr);
+                    Traffic { id: p.id, sent: out, heard: inb, pending: p.rel.pending(), resent: p.rel.resent }
+                })
+                .collect(),
+            Role::Guest { host, .. } => {
+                let (out, inb) = of(*host);
+                vec![Traffic { id: 0, sent: out, heard: inb, pending: self.rel.pending(), resent: self.rel.resent }]
+            }
+        }
+    }
+
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Read every waiting packet, send this game's state when it is due, say Hello while
+    /// a guest has no answer, and mark quiet peers lost or gone.
+    pub fn tick(&mut self, now: Instant) {
+        self.receive(now);
+        self.check_peers(now);
+        if let Role::Guest { candidates, host, token, name, id, last_heard, last_hello, host_lost, asked, gone } = &mut self.role {
+            if *gone {
+                return;
+            }
+            let silent = now - *last_heard;
+            if id.is_some() && !*host_lost && silent >= LOST_AFTER {
+                *host_lost = true;
+                self.events.push(Event::HostLost);
+            }
+            if silent >= GRACE {
+                *gone = true;
+                self.events.push(Event::HostGone);
+                return;
+            }
+            // Hello until welcomed, and again while the host is lost or asks who this is:
+            // the host may have dropped this address, or restarted and forgotten everyone.
+            if (id.is_none() || *host_lost || *asked) && last_hello.is_none_or(|t| now - t >= HELLO_EVERY) {
+                *asked = false;
+                let hello = Msg::Hello { token: *token, name: name.clone() };
+                // Until one answers, every address the name gave; then that one. Sealed once
+                // the link with it is ready; until then the handshake is asked (again).
+                let to: Vec<SocketAddr> = host.iter().chain(candidates.iter().filter(|_| host.is_none())).copied().collect();
+                *last_hello = Some(now);
+                for to in to {
+                    if self.net.ready(to) {
+                        self.sock_send(&hello, to);
+                    } else {
+                        self.net.ask_handshake(to, VERSION);
+                    }
+                }
+            }
+        }
+        let due = self.last_send.is_none_or(|t| now - t >= Duration::from_secs(1) / SEND_HZ);
+        if let (true, Some(id)) = (due, self.id()) {
+            let msg = match self.state {
+                Some(state) => {
+                    self.seq = self.seq.wrapping_add(1);
+                    Msg::State { id, seq: self.seq, state }
+                }
+                None => Msg::Ping,
+            };
+            match &self.role {
+                Role::Host => {
+                    for addr in self.peers.iter().filter_map(|p| p.addr) {
+                        self.sock_send(&msg, addr);
+                    }
+                }
+                Role::Guest { host: Some(host), .. } => self.sock_send(&msg, *host),
+                Role::Guest { .. } => {}
+            }
+            self.last_send = Some(now);
+        }
+        let npcs_due = self.last_npcs.is_none_or(|t| now - t >= Duration::from_secs(1) / NPC_HZ);
+        if npcs_due && self.is_host() && !self.npcs.is_empty() {
+            self.npc_seq = self.npc_seq.wrapping_add(1);
+            for chunk in self.npcs.chunks(NPCS_PER_PACKET) {
+                let msg = Msg::Npcs { seq: self.npc_seq, npcs: chunk.to_vec() };
+                for addr in self.peers.iter().filter_map(|p| p.addr) {
+                    self.sock_send(&msg, addr);
+                }
+            }
+            self.last_npcs = Some(now);
+        }
+        if let (true, Some(c)) = (self.is_host(), self.clock) {
+            if self.last_clock.is_none_or(|t| now - t >= CLOCK_EVERY) {
+                let msg = Msg::Clock(c);
+                for addr in self.peers.iter().filter_map(|p| p.addr) {
+                    self.sock_send(&msg, addr);
+                }
+                self.last_clock = Some(now);
+            }
+        }
+        if self.is_host() && !self.peers.is_empty() && self.last_names.is_none_or(|t| now - t >= NAMES_EVERY) {
+            let names: Vec<(u8, String)> = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().map(|p| (p.id, p.name.clone()))).collect();
+            for page in names.chunks(NAMES_PAGE) {
+                let msg = Msg::Names { names: page.to_vec() };
+                for addr in self.peers.iter().filter_map(|p| p.addr) {
+                    self.sock_send(&msg, addr);
+                }
+            }
+            self.last_names = Some(now);
+        }
+        if self.is_host() && !self.peers.is_empty() && self.last_presence.is_none_or(|t| now - t >= PRESENCE_EVERY) {
+            for list in 0..LISTS {
+                let l = &self.lists[list];
+                let pages = l.refs.len().div_ceil(PRESENCE_PAGE).max(1);
+                let page = l.page % pages;
+                let refs = l.refs.iter().skip(page * PRESENCE_PAGE).take(PRESENCE_PAGE).copied().collect();
+                let msg = Msg::Presence { list: list as u8, serial: l.serial, page: page as u16, pages: pages as u16, refs };
+                for addr in self.peers.iter().filter_map(|p| p.addr) {
+                    self.sock_send(&msg, addr);
+                }
+                self.lists[list].page = (page + 1) % pages;
+            }
+            self.last_presence = Some(now);
+        }
+        if self.is_host() && !self.peers.is_empty() && !self.wear.is_empty() && self.last_wear.is_none_or(|t| now - t >= WEAR_EVERY) {
+            let pages = self.wear.len().div_ceil(WEAR_PAGE);
+            let page = self.wear_page % pages;
+            let npcs = self.wear.iter().skip(page * WEAR_PAGE).take(WEAR_PAGE).cloned().collect();
+            let msg = Msg::Wear { npcs };
+            for addr in self.peers.iter().filter_map(|p| p.addr) {
+                self.sock_send(&msg, addr);
+            }
+            self.wear_page = (page + 1) % pages;
+            self.last_wear = Some(now);
+        }
+        if self.is_host() {
+            let said: Vec<(u32, u32)> = self.lines.iter().map(|l| (l.speaker, l.info)).collect();
+            let due = match &self.last_lines {
+                None => !said.is_empty(),
+                Some((t, sent)) => *sent != said || (!said.is_empty() && now - *t >= LINES_EVERY),
+            };
+            if due {
+                self.lines_seq = self.lines_seq.wrapping_add(1);
+                let msg = Msg::Lines { seq: self.lines_seq, lines: self.lines.clone() };
+                for addr in self.peers.iter().filter_map(|p| p.addr) {
+                    self.sock_send(&msg, addr);
+                }
+                self.last_lines = Some((now, said));
+            }
+        }
+        if let Some(v) = self.table.clone() {
+            if self.last_table.is_none_or(|t| now - t >= TABLE_EVERY) && self.id().is_some() {
+                self.send_table(v.table, v.game, v.blob);
+                self.last_table = Some(now);
+            }
+        }
+        // The reliable streams: what is due, and acknowledgements.
+        if self.is_host() {
+            let mut out = Vec::new();
+            for p in self.peers.iter_mut() {
+                if let Some(addr) = p.addr.filter(|_| !p.lost) {
+                    for frame in p.rel.frames(now, REL_PACKETS) {
+                        out.push((Msg::Rel { epoch: p.epoch, frame }, addr));
+                    }
+                }
+            }
+            for (msg, addr) in out {
+                self.sock_send(&msg, addr);
+            }
+        } else if let (Some(epoch), Role::Guest { host: Some(host), id: Some(_), .. }) = (self.host_epoch, &self.role) {
+            let host = *host;
+            for frame in self.rel.frames(now, REL_PACKETS) {
+                self.sock_send(&Msg::Rel { epoch, frame }, host);
+            }
+        }
+        let look_due = self.last_look.is_none_or(|t| now - t >= LOOK_EVERY);
+        if let (true, Some(look), Some(id)) = (look_due, self.look.clone(), self.id()) {
+            let msg = Msg::Look { id, look };
+            match &self.role {
+                Role::Host => {
+                    for addr in self.peers.iter().filter_map(|p| p.addr) {
+                        self.sock_send(&msg, addr);
+                    }
+                }
+                Role::Guest { host: Some(host), .. } => self.sock_send(&msg, *host),
+                Role::Guest { .. } => {}
+            }
+            self.last_look = Some(now);
+        }
+    }
+
+    /// A message to `to`, sealed for it (`transport`); nothing goes before the link is
+    /// ready.
+    fn sock_send(&self, msg: &Msg, to: SocketAddr) {
+        self.net.send(&encode(msg), to, VERSION);
+    }
+
+    fn receive(&mut self, now: Instant) {
+        let mut buf = [0u8; 1500];
+        while let Some((n, from)) = self.net.receive(&mut buf) {
+            self.handle(&buf[..n], from, now);
+        }
+    }
+
+    fn handle(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) {
+        if !crate::secure::is_layer(bytes) {
+            return;
+        }
+        let host = self.is_host();
+        let opened = self.net.open(from, VERSION, bytes, host);
+        use crate::secure::Opened;
+        match opened {
+            Opened::Plain(inner) => self.handle_plain(&inner, from, now),
+            Opened::Reply(r) => self.net.send_sealed(r, from),
+            Opened::Ready(key) => {
+                // Hello at once, sealed.
+                if let Role::Guest { last_hello, asked, .. } = &mut self.role {
+                    *last_hello = None;
+                    *asked = true;
+                }
+                self.events.push(Event::HostKey { addr: from, key });
+            }
+            Opened::KeyChanged { pinned, heard } => self.events.push(Event::HostKeyChanged { addr: from, pinned, heard }),
+            Opened::Reset => {
+                if let Role::Guest { last_hello, asked, .. } = &mut self.role {
+                    *last_hello = None;
+                    *asked = true;
+                }
+            }
+            // The host answering from another of its addresses: asked on its own.
+            Opened::Unasked => {
+                if let Role::Guest { candidates, host: None, .. } = &mut self.role {
+                    if !candidates.contains(&from) {
+                        candidates.push(from);
+                    }
+                    self.net.ask_handshake(from, VERSION);
+                }
+            }
+            Opened::Nothing => {}
+        }
+    }
+
+    /// A plain packet (opened from a sealed one) from `from`.
+    fn handle_plain(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) {
+        if let Some(msg) = decode(bytes) {
+            if self.is_host() {
+                self.host_handle(msg, from, now);
+            } else {
+                self.guest_handle(msg, from, now);
+            }
+        }
+    }
+
+    fn host_handle(&mut self, msg: Msg, from: SocketAddr, now: Instant) {
+        match msg {
+            Msg::Hello { token, name } => {
+                // A known token is a guest coming back, from wherever it now is.
+                if let Some(p) = self.peers.iter_mut().find(|p| p.token == token) {
+                    p.addr = Some(from);
+                    p.last_heard = now;
+                    // A game started again counts its states from the start.
+                    p.last_seq = None;
+                    p.name = truncate(&name);
+                    self.last_names = None;
+                    let id = p.id;
+                    // A Hello starts the reliable stream again (the guest may have started
+                    // again, or lost what was on the way).
+                    p.epoch = p.epoch.wrapping_add(1);
+                    p.rel = Reliable::new();
+                    self.events.push(Event::RelReset { id });
+                    if std::mem::take(&mut p.lost) {
+                        self.events.push(Event::Back(id));
+                    }
+                    self.progress.forget(id);
+                    self.anims.forget(id);
+                    self.sock_send(&Msg::Welcome { id }, from);
+                    return;
+                }
+                let free = (1..=MAX_GUESTS as u8).find(|i| self.peers.iter().all(|p| p.id != *i));
+                let Some(id) = free.filter(|_| self.peers.len() < self.max_guests) else {
+                    self.sock_send(&Msg::Full, from);
+                    return;
+                };
+                // A stream number unlike a guest's last one in this slot, and unlike the
+                // one a host game before this one gave it (a guest coming back to a host
+                // started again kept that one: queue item 201).
+                let epoch = ((token as u16) ^ (new_token() as u16)) | 1;
+                // A new guest in a slot an earlier one had counts from 1 too.
+                self.progress.forget(id);
+                self.anims.forget(id);
+                self.peers.push(Peer { addr: Some(from), token, name: truncate(&name), epoch, ..Peer::new(id, now) });
+                self.last_names = None;
+                self.sock_send(&Msg::Welcome { id }, from);
+                self.events.push(Event::Joined { id, name });
+                self.events.push(Event::RelReset { id });
+            }
+            Msg::State { seq, state, .. } => {
+                // The sender is the guest its address belongs to, whatever id it claims.
+                let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else {
+                    self.sock_send(&Msg::Who, from);
+                    return;
+                };
+                p.last_heard = now;
+                let id = p.id;
+                if std::mem::take(&mut p.lost) {
+                    self.events.push(Event::Back(id));
+                }
+                if p.last_seq.is_some_and(|s| !fresh(seq, s)) {
+                    return;
+                }
+                p.last_seq = Some(seq);
+                let relay = Msg::State { id, seq, state };
+                for addr in self.hearers(id) {
+                    self.sock_send(&relay, addr);
+                }
+                self.events.push(Event::State { id, state });
+            }
+            Msg::Ping => {
+                let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else {
+                    self.sock_send(&Msg::Who, from);
+                    return;
+                };
+                p.last_heard = now;
+                let id = p.id;
+                if std::mem::take(&mut p.lost) {
+                    self.events.push(Event::Back(id));
+                }
+            }
+            Msg::Look { look, .. } => {
+                let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else { return };
+                let id = p.id;
+                if p.take_look(look.clone()) {
+                    self.events.push(Event::Look { id, look: look.clone() });
+                }
+                // Each time (it comes again every LOOK_EVERY): a guest who joined since, or
+                // came near since, has it.
+                let relay = Msg::Look { id, look };
+                for addr in self.hearers(id) {
+                    self.sock_send(&relay, addr);
+                }
+            }
+            Msg::Bye { .. } => {
+                if let Some(i) = self.peers.iter().position(|p| p.addr == Some(from)) {
+                    let id = self.peers.remove(i).id;
+                    self.relay_bye(id);
+                    self.events.push(Event::Left(id));
+                }
+            }
+            Msg::Hit { id: hit_id, hit } => {
+                let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else { return };
+                if p.hits.contains(&hit_id) {
+                    return;
+                }
+                if p.hits.len() == HITS_KEPT {
+                    p.hits.pop_front();
+                }
+                p.hits.push_back(hit_id);
+                self.events.push(Event::Hit { id: p.id, hit });
+            }
+            // Applied here and passed on to the other guests.
+            Msg::Unlock { reference, terminal } => {
+                let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
+                self.events.push(Event::Unlocked { id, reference, terminal });
+                let msg = Msg::Unlock { reference, terminal };
+                for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
+                    self.sock_send(&msg, addr);
+                }
+            }
+            Msg::Campfire { reference } => {
+                let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
+                self.events.push(Event::Campfire { id, reference });
+            }
+            Msg::Door { reference, open } => {
+                let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
+                self.events.push(Event::Door { id, reference, open });
+                let msg = Msg::Door { reference, open };
+                for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
+                    self.sock_send(&msg, addr);
+                }
+            }
+            Msg::Revive { target, by, perks } => {
+                // From a known guest only; for the host, or passed on to its guest.
+                if !self.peers.iter().any(|p| p.addr == Some(from) && p.id == by) {
+                    return;
+                }
+                if target == 0 {
+                    self.events.push(Event::Revived { by, perks });
+                } else if let Some(addr) = self.peers.iter().find(|p| p.id == target).and_then(|p| p.addr) {
+                    self.sock_send(&Msg::Revive { target, by, perks }, addr);
+                }
+            }
+            Msg::Table { table, game, seq, blob, .. } => {
+                // The sender is the guest its address belongs to, whatever id it claims.
+                let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
+                if !self.table_fresh(id, game, seq) {
+                    return;
+                }
+                let relay = Msg::Table { id, table, game, seq, blob: blob.clone() };
+                for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
+                    self.sock_send(&relay, addr);
+                }
+                self.events.push(Event::Table { id, table, game, blob });
+            }
+            Msg::Anim { id, seq, cue } => {
+                // From the guest it names only; shown here and passed on to the others.
+                if !self.peers.iter().any(|p| p.addr == Some(from) && p.id == id) || !self.anims.first(id, seq) {
+                    return;
+                }
+                let msg = Msg::Anim { id, seq, cue: cue.clone() };
+                for addr in self.hearers(id) {
+                    for _ in 0..HIT_COPIES {
+                        self.sock_send(&msg, addr);
+                    }
+                }
+                self.events.push(Event::Anim { id, cue });
+            }
+            Msg::Progress { id, seq, what } => {
+                // From the guest it names only, never a host's kind; taken here and passed
+                // on to the others.
+                if what.host_only() || !self.peers.iter().any(|p| p.addr == Some(from) && p.id == id) || !self.progress.first(id, seq) {
+                    return;
+                }
+                let msg = Msg::Progress { id, seq, what: what.clone() };
+                let to: Vec<SocketAddr> = if what.passed_on() { self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr).collect() } else { Vec::new() };
+                for addr in to {
+                    for _ in 0..HIT_COPIES {
+                        self.sock_send(&msg, addr);
+                    }
+                }
+                self.events.push(Event::Progress { id, what });
+            }
+            Msg::Rel { epoch, frame } => {
+                let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else { return };
+                // A frame of an older stream.
+                if epoch != p.epoch {
+                    return;
+                }
+                p.last_heard = now;
+                let id = p.id;
+                for item in p.rel.receive(frame) {
+                    self.events.push(Event::Reliable { id, item });
+                }
+            }
+            Msg::Inputs { first, frames } => {
+                let Some(p) = self.peers.iter().find(|p| p.addr == Some(from)) else { return };
+                self.events.push(Event::Inputs { id: p.id, first, frames });
+            }
+            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) => {}
+        }
+    }
+
+    /// A guest welcomed (again): what it heard from the host so far counts from the start
+    /// again. The reliable stream both ways (the host's end is new too), the host's epoch,
+    /// the newest rounds of actors, NPCs and lines, and the copies of hits, animations,
+    /// progression and table actions taken (the copies go out at once, so none of an
+    /// older stream is still on the way after the silence a Hello follows).
+    fn hear_anew(&mut self) {
+        // Before any stream was heard (the first Welcome), what is queued keeps (as the
+        // first stream keeps it, `Msg::Rel`).
+        if self.host_epoch.take().is_some() {
+            self.rel = Reliable::new();
+        }
+        self.heard_actors = None;
+        self.heard_npcs = None;
+        self.heard_lines = None;
+        self.heard_hits.clear();
+        self.anims.heard.clear();
+        self.progress.heard.clear();
+        self.table_heard.clear();
+    }
+
+    fn guest_handle(&mut self, msg: Msg, from: SocketAddr, now: Instant) {
+        let Role::Guest { host, id, last_heard, last_hello, host_lost, asked, gone, .. } = &mut self.role else { return };
+        // Before an answer, whoever answers the Hello is the host; then only it.
+        let known = match host {
+            Some(h) => *h == from,
+            None => true,
+        };
+        if !known || *gone {
+            return;
+        }
+        if host.is_none() {
+            *host = Some(from);
+        }
+        *last_heard = now;
+        if std::mem::take(host_lost) {
+            self.events.push(Event::HostBack);
+        }
+        match msg {
+            Msg::Welcome { id: given } => {
+                if *id != Some(given) {
+                    // First welcome, or the host restarted and gave a new id: everyone it
+                    // knew is announced again by their states.
+                    *id = Some(given);
+                    for p in self.peers.drain(..) {
+                        self.events.push(Event::Left(p.id));
+                    }
+                    self.events.push(Event::Welcomed(given));
+                }
+                // A Welcome answers a Hello, and the host starts this guest's streams
+                // again for each one (a known token), or never had them (a host started
+                // again): so does this game (queue item 201: after the owner's host game
+                // was closed and started again, the guest kept its old reliable stream and
+                // its newest actor round, took nothing from the new host for 33 minutes,
+                // and drew its own game's NPCs).
+                self.hear_anew();
+            }
+            Msg::Full => self.events.push(Event::Refused),
+            Msg::Who => {
+                *asked = true;
+                *last_hello = None;
+            }
+            Msg::State { id: peer, seq, state } => {
+                if Some(peer) == *id {
+                    return;
+                }
+                let p = match self.peers.iter().position(|p| p.id == peer) {
+                    Some(i) => &mut self.peers[i],
+                    None => {
+                        self.peers.push(Peer::new(peer, now));
+                        self.events.push(Event::Joined { id: peer, name: String::new() });
+                        self.peers.last_mut().unwrap()
+                    }
+                };
+                p.last_heard = now;
+                if std::mem::take(&mut p.lost) {
+                    self.events.push(Event::Back(peer));
+                }
+                if p.last_seq.is_some_and(|s| !fresh(seq, s)) {
+                    return;
+                }
+                p.last_seq = Some(seq);
+                self.events.push(Event::State { id: peer, state });
+            }
+            Msg::Look { id: peer, look } => {
+                if Some(peer) == *id {
+                    return;
+                }
+                let p = match self.peers.iter().position(|p| p.id == peer) {
+                    Some(i) => &mut self.peers[i],
+                    None => {
+                        self.peers.push(Peer::new(peer, now));
+                        self.events.push(Event::Joined { id: peer, name: String::new() });
+                        self.peers.last_mut().unwrap()
+                    }
+                };
+                if p.take_look(look.clone()) {
+                    self.events.push(Event::Look { id: peer, look });
+                }
+            }
+            // Every copy of the host's goodbye after the first finds it gone already.
+            Msg::Bye { id: 0 } if *gone => {}
+            Msg::Bye { id: 0 } => {
+                *gone = true;
+                for p in self.peers.drain(..) {
+                    self.events.push(Event::Left(p.id));
+                }
+                self.events.push(Event::HostGone);
+            }
+            Msg::Bye { id: peer } => {
+                if let Some(i) = self.peers.iter().position(|p| p.id == peer) {
+                    self.peers.remove(i);
+                    self.events.push(Event::Left(peer));
+                }
+            }
+            Msg::Npcs { seq, npcs } => {
+                // A round's packets share its number; an older round is dropped.
+                if self.heard_npcs.is_some_and(|l| seq != l && !fresh(seq, l)) {
+                    return;
+                }
+                self.heard_npcs = Some(seq);
+                self.events.push(Event::Npcs(npcs));
+            }
+            // A hit on this guest, from the host (player 0).
+            Msg::Hit { id: hit_id, hit } => {
+                if self.heard_hits.contains(&hit_id) {
+                    return;
+                }
+                if self.heard_hits.len() == HITS_KEPT {
+                    self.heard_hits.pop_front();
+                }
+                self.heard_hits.push_back(hit_id);
+                self.events.push(Event::Hit { id: 0, hit });
+            }
+            Msg::Rel { epoch, frame } => {
+                // A new stream (the host heard this guest's Hello): what was on the old
+                // one is gone; a frame of one of the last few streams, late on the way, is
+                // dropped. Any other number is a new stream (a host game started again
+                // numbers its own, `host_handle`), so a Welcome lost on the way does not
+                // leave this guest on the old one.
+                match self.host_epoch {
+                    Some(e) if e == epoch => {}
+                    Some(e) if (1..=EPOCHS_LATE).contains(&e.wrapping_sub(epoch)) => return,
+                    was => {
+                        // The first stream keeps what was queued before it was heard
+                        // (nothing of it went yet).
+                        if was.is_some() {
+                            self.rel = Reliable::new();
+                        }
+                        self.host_epoch = Some(epoch);
+                        self.events.push(Event::RelReset { id: 0 });
+                    }
+                }
+                for item in self.rel.receive(frame) {
+                    self.events.push(Event::Reliable { id: 0, item });
+                }
+            }
+            Msg::Actors { seq, ms, poses } => {
+                // An older round is dropped; one far behind the last is a host started
+                // again (as the NPC rounds and states take it, `fresh`).
+                if self.heard_actors.is_some_and(|h| !fresh(seq, h) && seq != h) {
+                    return;
+                }
+                self.heard_actors = Some(seq);
+                self.events.push(Event::Actors { ms, here_ms: self.net.millis(), poses });
+            }
+            Msg::Unlock { reference, terminal } => self.events.push(Event::Unlocked { id: 0, reference, terminal }),
+            Msg::Clock(c) => self.events.push(Event::Clock(c)),
+            Msg::Presence { list, serial, page, pages, refs } => self.events.push(Event::Presence { list, serial, page, pages, refs }),
+            Msg::Wear { npcs } => self.events.push(Event::Wear(npcs)),
+            Msg::Door { reference, open } => self.events.push(Event::Door { id: 0, reference, open }),
+            Msg::Names { names } => {
+                for (peer, name) in names {
+                    if Some(peer) == *id || name.is_empty() {
+                        continue;
+                    }
+                    let p = match self.peers.iter().position(|p| p.id == peer) {
+                        Some(i) => &mut self.peers[i],
+                        None => {
+                            self.peers.push(Peer::new(peer, now));
+                            self.events.push(Event::Joined { id: peer, name: String::new() });
+                            self.peers.last_mut().unwrap()
+                        }
+                    };
+                    // On the host's roster: present, heard or not (module notes).
+                    p.last_heard = now;
+                    if p.name != name {
+                        p.name = name.clone();
+                        self.events.push(Event::Named { id: peer, name });
+                    }
+                }
+            }
+            Msg::Lines { seq, lines } => {
+                if self.heard_lines.is_some_and(|l| !fresh(seq, l)) {
+                    return;
+                }
+                self.heard_lines = Some(seq);
+                self.events.push(Event::Lines(lines));
+            }
+            Msg::Revive { target, by, perks } => {
+                if Some(target) == *id {
+                    self.events.push(Event::Revived { by, perks });
+                }
+            }
+            Msg::Table { id: peer, table, game, seq, blob } => {
+                if Some(peer) == *id || !self.table_fresh(peer, game, seq) {
+                    return;
+                }
+                self.events.push(Event::Table { id: peer, table, game, blob });
+            }
+            Msg::Anim { id: player, seq, cue } => {
+                if Some(player) != *id && self.anims.first(player, seq) {
+                    self.events.push(Event::Anim { id: player, cue });
+                }
+            }
+            Msg::Progress { id: player, seq, what } => {
+                if Some(player) != *id && (player == 0 || !what.host_only()) && self.progress.first(player, seq) {
+                    self.events.push(Event::Progress { id: player, what });
+                }
+            }
+            // A guest's request, for the host only.
+            Msg::MoveAck(ack) => self.events.push(Event::MoveAck(ack)),
+            Msg::Hello { .. } | Msg::Ping | Msg::Campfire { .. } | Msg::Inputs { .. } => {}
+        }
+    }
+
+    fn relay_bye(&self, id: u8) {
+        if self.is_host() {
+            for addr in self.peers.iter().filter_map(|p| p.addr) {
+                self.sock_send(&Msg::Bye { id }, addr);
+            }
+        }
+    }
+
+    /// Quiet peers become lost, and lost ones past [`GRACE`] are dropped.
+    fn check_peers(&mut self, now: Instant) {
+        let mut gone = Vec::new();
+        for p in &mut self.peers {
+            let silent = now - p.last_heard;
+            if silent >= GRACE {
+                gone.push(p.id);
+            } else if !p.lost && silent >= LOST_AFTER {
+                p.lost = true;
+                self.events.push(Event::Lost(p.id));
+            }
+        }
+        for id in gone {
+            self.peers.retain(|p| p.id != id);
+            self.relay_bye(id);
+            self.events.push(Event::Left(id));
+        }
+    }
+
+    /// Say goodbye, so the others drop this player at once rather than after [`GRACE`]:
+    /// [`BYE_COPIES`] times, [`BYE_GAP`] apart, as a hit is sent more than once, so one
+    /// lost packet does not leave the others waiting (queue item 90: a host that ends
+    /// the lobby must reach every guest).
+    fn bye(&self) {
+        for i in 0..BYE_COPIES {
+            if i > 0 {
+                std::thread::sleep(BYE_GAP);
+            }
+            match &self.role {
+                Role::Host => self.relay_bye(0),
+                Role::Guest { host: Some(host), id: Some(id), gone: false, .. } => {
+                    self.sock_send(&Msg::Bye { id: *id }, *host);
+                }
+                Role::Guest { .. } => return,
+            }
+        }
+    }
+}
+
+/// A [`Session`] on its own thread, so the link keeps beating while the game's frame
+/// stalls (a cell loading, a save). Dropping it says Bye and stops the thread.
+pub struct Link {
+    session: Arc<Mutex<Session>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    /// Stop without a Bye ([`Link::abandon`]).
+    quiet: bool,
+}
+
+impl Link {
+    pub fn new(session: Session) -> Self {
+        let session = Arc::new(Mutex::new(session));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (session, stop) = (session.clone(), stop.clone());
+            std::thread::Builder::new()
+                .name("coop-net".into())
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        if let Ok(mut s) = session.lock() {
+                            s.tick(Instant::now());
+                        }
+                        std::thread::sleep(TICK);
+                    }
+                })
+                .expect("spawn the co-op network thread")
+        };
+        Self { session, stop, thread: Some(thread), quiet: false }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut s)
+    }
+
+    pub fn is_host(&self) -> bool {
+        self.with(|s| s.is_host())
+    }
+
+    pub fn id(&self) -> Option<u8> {
+        self.with(|s| s.id())
+    }
+
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.with(|s| s.local_addr())
+    }
+
+    pub fn set_state(&self, state: PlayerState) {
+        self.with(|s| s.set_state(state));
+    }
+
+    pub fn set_look(&self, look: Vec<u8>) {
+        self.with(|s| s.set_look(look));
+    }
+
+    pub fn set_npcs(&self, npcs: Vec<NpcState>) {
+        self.with(|s| s.set_npcs(npcs));
+    }
+
+    pub fn send_hit(&self, hit: Vec<u8>) {
+        self.with(|s| s.send_hit(hit));
+    }
+
+    pub fn send_hit_to(&self, id: u8, hit: Vec<u8>) {
+        self.with(|s| s.send_hit_to(id, hit));
+    }
+
+    pub fn send_revive(&self, target: u8, perks: u8) {
+        self.with(|s| s.send_revive(target, perks));
+    }
+
+    pub fn set_clock(&self, clock: ClockView) {
+        self.with(|s| s.set_clock(clock));
+    }
+
+    pub fn set_name(&self, name: &str) {
+        self.with(|s| s.set_name(name));
+    }
+
+    /// [`Session::set_max_guests`].
+    pub fn set_max_guests(&self, n: usize) {
+        self.with(|s| s.set_max_guests(n));
+    }
+
+    /// [`Session::set_interest`].
+    pub fn set_interest(&self, interest: HashMap<u8, Vec<u8>>) {
+        self.with(|s| s.set_interest(interest));
+    }
+
+    pub fn set_lines(&self, lines: Vec<LineView>) {
+        self.with(|s| s.set_lines(lines));
+    }
+
+    pub fn set_presence(&self, list: u8, refs: Vec<(u32, bool)>) {
+        self.with(|s| s.set_presence(list, refs));
+    }
+
+    /// [`Session::set_wear`].
+    pub fn set_wear(&self, npcs: Vec<(u32, Vec<u32>)>) {
+        self.with(|s| s.set_wear(npcs));
+    }
+
+    pub fn send_door(&self, reference: u32, open: bool) {
+        self.with(|s| s.send_door(reference, open));
+    }
+
+    pub fn send_unlock(&self, reference: u32, terminal: bool) {
+        self.with(|s| s.send_unlock(reference, terminal));
+    }
+
+    pub fn send_campfire(&self, reference: u32) {
+        self.with(|s| s.send_campfire(reference));
+    }
+
+    pub fn set_table(&self, view: Option<TableView>) {
+        self.with(|s| s.set_table(view));
+    }
+
+    pub fn send_table_action(&self, table: u32, game: u8, blob: Vec<u8>) {
+        self.with(|s| s.send_table_action(table, game, blob));
+    }
+
+    pub fn send_anim(&self, cue: AnimCue) {
+        self.with(|s| s.send_anim(cue));
+    }
+
+    pub fn send_reliable(&self, to: Option<u8>, item: Vec<u8>) {
+        self.with(|s| s.send_reliable(to, item))
+    }
+
+    /// [`Session::peer_addr`].
+    pub fn peer_addr(&self, id: u8) -> Option<SocketAddr> {
+        self.with(|s| s.peer_addr(id))
+    }
+
+    /// [`Session::send_inputs`].
+    pub fn send_inputs(&self, first: u32, frames: &[InputFrame]) {
+        self.with(|s| s.send_inputs(first, frames))
+    }
+
+    /// [`Session::send_move_ack`].
+    pub fn send_move_ack(&self, to: u8, ack: MoveAck) {
+        self.with(|s| s.send_move_ack(to, ack))
+    }
+
+    pub fn send_actors(&self, to: u8, poses: &[ActorPose]) {
+        self.with(|s| s.send_actors(to, poses))
+    }
+
+    pub fn traffic(&self) -> Vec<Traffic> {
+        self.with(|s| s.traffic())
+    }
+
+    /// [`Session::kick`].
+    pub fn kick(&self, id: u8) -> bool {
+        self.with(|s| s.kick(id))
+    }
+
+    pub fn send_progress(&self, what: Progress) {
+        self.with(|s| s.send_progress(what));
+    }
+
+    pub fn events(&self) -> Vec<Event> {
+        self.with(|s| s.take_events())
+    }
+
+    /// The host's address once one of the candidates answered (guests only).
+    pub fn host_addr(&self) -> Option<SocketAddr> {
+        self.with(|s| match &s.role {
+            Role::Guest { host, .. } => *host,
+            Role::Host => None,
+        })
+    }
+
+    /// Stop without saying Bye: the game starts again (to load a save) and comes back
+    /// with the same token before the host even marks it lost.
+    pub fn abandon(mut self) {
+        self.quiet = true;
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        if !self.quiet {
+            self.with(|s| s.bye());
+        }
+    }
+}
+
+/// `a` is newer than `b`, allowing for the counter wrapping.
+fn newer(a: u32, b: u32) -> bool {
+    a != b && a.wrapping_sub(b) < u32::MAX / 2
+}
+
+/// A state to take after `last`: newer, or so much older that its game started again
+/// (a load restarts it, and its count with it) rather than a packet late on the way.
+fn fresh(seq: u32, last: u32) -> bool {
+    newer(seq, last) || last.wrapping_sub(seq) > RESTARTED
+}
+
+/// A session token no other guest will have: std's per-process random hash keys, mixed
+/// with the time.
+pub fn new_token() -> u64 {
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    h.write_u32(std::process::id());
+    h.finish()
+}
+
+fn truncate(name: &str) -> String {
+    let mut end = name.len().min(NAME_MAX);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].to_string()
+}

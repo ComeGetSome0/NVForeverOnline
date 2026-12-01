@@ -1874,6 +1874,14 @@ behind a build feature. Done in stages, each its own commit:
   residents, the window). `online.rs` went from 5146 lines to about 3900; still shared
   and mixed: `take_events` (the link's events), `stand_ins` and `draw`, `progress` and
   `characters::keep_characters`.
+- **Stage 2, the link's layers** (no protocol change): `nvf_coop::net` is a folder:
+  `transport.rs` (the socket, the encryption of every packet, the bytes counted: knows
+  nothing of players or messages), `msg.rs` (the game's messages and events, the types
+  the game uses), `codec.rs` (every message into bytes and back: `encode`, `decode`),
+  `mod.rs` (`Session`: the peers, the reliable streams, what goes when; `Link`, its
+  thread) and `tests.rs`. `Session` holds a `Transport` in place of the socket, the
+  traffic counters and the encrypted links among its own fields. Paths stay
+  `nvf_coop::net::...`.
 
 ## 18. Containers and prediction
 
