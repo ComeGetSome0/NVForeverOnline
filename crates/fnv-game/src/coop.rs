@@ -325,17 +325,34 @@ impl CoopPlayer {
     /// state, its character, and its effects (numbered after the game's own). The inverse
     /// of [`CoopPlayer::copy_of_player`].
     pub fn put_on_game(&self, g: &mut Game) -> Result<(), String> {
-        let p = FormId::PLAYER_REF;
-        let here = g.world.get(p).map_err(|e| e.to_string())?;
-        let mut actor = self.actor.clone();
-        (actor.cell, actor.pos, actor.rot) = (here.cell, here.pos, here.rot);
-        *here = actor;
-        g.extra.insert(p, self.extra.clone());
+        self.put_on_actor(g, FormId::PLAYER_REF)?;
         self.character.put_on(&mut g.player);
-        g.effects.retain(|e| e.target != p);
+        Ok(())
+    }
+
+    /// Put this player's actor part on `reference`, any actor of the world (an online
+    /// server's stand-in for the player, docs/design/online-server.md §25 "Server
+    /// authority"): its inventory, equipped items, S.P.E.C.I.A.L. and scale, but where
+    /// `reference` stands now, its base form and its enabled and deleted flags; its actor
+    /// values and state (`Game::extra`); its effects, aimed at `reference` and numbered
+    /// after the game's own. The [`Character`] (name, look, level, XP, perks, skills) has
+    /// no place on an actor that is not the game's own player ([`PlayerState`] is that
+    /// player's only): [`CoopPlayer::put_on_game`] puts it on the player, a caller with
+    /// another actor keeps it beside.
+    pub fn put_on_actor(&self, g: &mut Game, reference: FormId) -> Result<(), String> {
+        let here = g.world.get(reference).map_err(|e| e.to_string())?;
+        let (enabled, deleted) = (here.enabled(), here.deleted());
+        let mut actor = self.actor.clone();
+        (actor.base, actor.cell, actor.pos, actor.rot) = (here.base, here.cell, here.pos, here.rot);
+        *here = actor;
+        g.world.set_enabled(reference, enabled).map_err(|e| e.to_string())?;
+        g.world.set_deleted(reference, deleted).map_err(|e| e.to_string())?;
+        g.extra.insert(reference, self.extra.clone());
+        g.effects.retain(|e| e.target != reference);
         for e in &self.effects {
             let mut e = e.clone();
             e.id = g.next_effect;
+            e.target = reference;
             g.next_effect += 1;
             g.effects.push(e);
         }
@@ -345,15 +362,31 @@ impl CoopPlayer {
     /// Player `slot` as a copy of the game's own player now (its actor, values, effects
     /// and character); `None` before the player's actor exists in the world.
     pub fn copy_of_player(g: &Game, slot: u8) -> Option<CoopPlayer> {
-        let actor = g.world.peek(FormId::PLAYER_REF)?.clone();
+        let mut p = CoopPlayer::copy_of_actor(g, FormId::PLAYER_REF, slot)?;
+        p.character = Character::of(&g.player);
+        Some(p)
+    }
+
+    /// Player `slot` as a copy of `reference` now, any actor of the world (the inverse of
+    /// [`CoopPlayer::put_on_actor`]): its actor, values and effects, the effects written
+    /// aimed at the game's own player as the save format keeps them; the [`Character`] is
+    /// left empty (an actor other than the player has none: the caller fills it). `None`
+    /// when `reference` is not in the world.
+    pub fn copy_of_actor(g: &Game, reference: FormId, slot: u8) -> Option<CoopPlayer> {
+        let actor = g.world.peek(reference)?.clone();
         Some(CoopPlayer {
             slot,
             actor,
             heading_deg: 0.0,
             pitch_deg: 0.0,
-            extra: g.extra.get(&FormId::PLAYER_REF).cloned().unwrap_or_default(),
-            character: Character::of(&g.player),
-            effects: g.effects.iter().filter(|e| e.target == FormId::PLAYER_REF).cloned().collect(),
+            extra: g.extra.get(&reference).cloned().unwrap_or_default(),
+            character: Character::default(),
+            effects: g
+                .effects
+                .iter()
+                .filter(|e| e.target == reference)
+                .map(|e| ActiveEffect { target: FormId::PLAYER_REF, ..e.clone() })
+                .collect(),
         })
     }
 }

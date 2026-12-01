@@ -28,6 +28,9 @@ use std::net::SocketAddr;
 /// Framework", revision 34, §7.4 NX, §12 names].
 pub const PATTERN: &str = "Noise_NX_25519_ChaChaPoly_BLAKE2s";
 
+/// The header's length: the magic, the version (two bytes, little-endian) and the kind.
+pub const HEADER: usize = 7;
+
 /// Packets of the layer (after the magic and the version).
 pub mod kind {
     /// Joining game to host: the handshake's first message.
@@ -177,9 +180,9 @@ pub struct Links {
     pins: HashMap<SocketAddr, Vec<u8>>,
 }
 
-fn header(version: u8, kind: u8) -> Vec<u8> {
+fn header(version: u16, kind: u8) -> Vec<u8> {
     let mut b = crate::net::MAGIC.to_vec();
-    b.push(version);
+    b.extend_from_slice(&version.to_le_bytes());
     b.push(kind);
     b
 }
@@ -219,7 +222,7 @@ impl Links {
 
     /// The handshake's first message for `addr` (a joining game's), the same while it is
     /// not answered.
-    pub fn hello(&mut self, addr: SocketAddr, version: u8) -> Vec<u8> {
+    pub fn hello(&mut self, addr: SocketAddr, version: u16) -> Vec<u8> {
         if let Some(State::Asking { hello, .. }) = self.links.get(&addr) {
             return hello.clone();
         }
@@ -233,7 +236,7 @@ impl Links {
     }
 
     /// `plain` sealed for `addr`, or `None` while the link is not ready.
-    pub fn seal(&mut self, addr: SocketAddr, version: u8, plain: &[u8]) -> Option<Vec<u8>> {
+    pub fn seal(&mut self, addr: SocketAddr, version: u16, plain: &[u8]) -> Option<Vec<u8>> {
         let Some(State::Ready { t, next, .. }) = self.links.get_mut(&addr) else { return None };
         let n = *next;
         *next += 1;
@@ -248,12 +251,13 @@ impl Links {
 
     /// A packet of the layer from `from` (its kind is one of [`kind`]); `host`: this game
     /// answers handshakes.
-    pub fn open(&mut self, from: SocketAddr, version: u8, packet: &[u8], host: bool) -> Opened {
-        if packet.len() < 6 || packet[..4] != crate::net::MAGIC {
+    pub fn open(&mut self, from: SocketAddr, version: u16, packet: &[u8], host: bool) -> Opened {
+        // Another protocol's packet (an older or newer game) is not this layer's.
+        if packet.len() < HEADER || packet[..4] != crate::net::MAGIC || packet[4..6] != version.to_le_bytes() {
             return Opened::Nothing;
         }
-        let body = &packet[6..];
-        match packet[5] {
+        let body = &packet[HEADER..];
+        match packet[HEADER - 1] {
             kind::HELLO if host => {
                 // The same first message again: the same answer.
                 if let Some(State::Ready { answered: Some((hello, answer)), .. }) = self.links.get(&from) {
@@ -323,7 +327,7 @@ impl Links {
 
 /// Whether `packet` is one of the layer's (sealed, or the handshake's).
 pub fn is_layer(packet: &[u8]) -> bool {
-    packet.len() >= 6 && packet[..4] == crate::net::MAGIC && (kind::HELLO..=kind::RESET).contains(&packet[5])
+    packet.len() >= HEADER && packet[..4] == crate::net::MAGIC && (kind::HELLO..=kind::RESET).contains(&packet[HEADER - 1])
 }
 
 #[cfg(test)]
@@ -365,7 +369,7 @@ mod tests {
         assert_eq!(host.open(addr(2), 9, &packets[2], true), Opened::Nothing, "a replay");
         let mut bad = guest.seal(addr(1), 9, b"x").unwrap();
         *bad.last_mut().unwrap() ^= 1;
-        assert!(matches!(host.open(addr(2), 9, &bad, true), Opened::Reply(r) if r[5] == kind::RESET), "not opened: the host says so");
+        assert!(matches!(host.open(addr(2), 9, &bad, true), Opened::Reply(r) if r[HEADER - 1] == kind::RESET), "not opened: the host says so");
     }
 
     #[test]

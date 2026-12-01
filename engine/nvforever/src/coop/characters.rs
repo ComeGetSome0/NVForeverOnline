@@ -34,6 +34,16 @@
 //! - **Barter and crafting** are made by the server (`coop::trade`): their moves go in the
 //!   ledger too.
 //!
+//! - **The server keeps the character on the player's stand-in** (server authority, stage
+//!   0, online-server.md §25): a character read back or sent is put on the player's actor
+//!   in the server's world (`CoopPlayer::put_on_actor`, once the actor exists), with each
+//!   part from its owner (`coop::ownership`: stage 0, the position the server's, the rest
+//!   the client's). The level, XP, perks and the rest of [`fnv_game::coop::Character`]
+//!   have no place on an actor that is not the game's own player: the server keeps them
+//!   beside it ([`Kept::last`]). The server saves each player itself from its stand-in
+//!   every [`SAVE_EVERY`], as it leaves (before its stand-in goes) and when the server
+//!   stops (audit "save-server"), each through the ledger as a client's.
+//!
 //! Not yet [design, P6's later steps]: the server's own inventories, from which every one
 //! of a client's items would come (a body's loot and a quest's reward are still its own
 //! game's: its copy decides what it gained there).
@@ -102,6 +112,21 @@ pub struct Kept {
     /// The server: each player's item counts as last kept or sent, and the server's own
     /// moves of its items since (module notes, [`Kept::moved`]).
     ledger: std::collections::BTreeMap<u8, Ledger>,
+    /// The server: each player's character as last kept (read back, or sent and composed
+    /// with the server's parts), its account's name, and whether it is still to be put on
+    /// the player's stand-in (module notes).
+    last: std::collections::BTreeMap<u8, Last>,
+    /// The server: players who left, their characters as their stand-ins had them then.
+    leaving: Vec<(u8, Option<fnv_game::coop::CoopPlayer>)>,
+    /// The server: when it last saved its players itself.
+    saved_at: Option<Instant>,
+}
+
+/// A player's character as the server last kept it ([`Kept::last`]).
+pub(super) struct Last {
+    name: String,
+    player: fnv_game::coop::CoopPlayer,
+    to_put: bool,
 }
 
 /// A player's items as the server last kept or sent them (form, count), and the server's
@@ -152,6 +177,14 @@ impl Kept {
     pub(super) fn ledger_count(&self, id: u8, form: u32) -> Option<i32> {
         let l = self.ledger.get(&id)?;
         Some(l.base.get(&form).copied().unwrap_or(0) + l.moves.get(&form).copied().unwrap_or(0))
+    }
+
+    /// The server: player `id` left; `copy` is its character as its stand-in had it (read
+    /// before the stand-in goes), saved by [`keep_characters`].
+    pub(super) fn left(&mut self, id: u8, copy: Option<fnv_game::coop::CoopPlayer>) {
+        if self.keeps.contains(&id) && self.last.contains_key(&id) {
+            self.leaving.push((id, copy));
+        }
     }
 
     /// The server's database, once open.
@@ -298,6 +331,63 @@ pub(super) fn server_client(coop: &Coop) -> bool {
     coop.link.as_ref().is_some_and(|l| !l.is_host()) && coop.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & net::more_flag::SERVER != 0)
 }
 
+/// Put `p` on stand-in `r` (module notes), keeping what the stand-in itself sets on its
+/// actor (`coop::stand_ins`: its AI off, sneaking as its player, a test's ghost).
+fn put_on_stand_in(g: &mut fnv_game::Game, r: FormId, p: &fnv_game::coop::CoopPlayer) -> Result<(), String> {
+    let own = g.extra.get(&r).map(|x| (x.ai_off, x.ghost, x.force_sneak));
+    p.put_on_actor(g, r)?;
+    if let Some((ai_off, ghost, sneak)) = own {
+        let x = g.extra.entry(r).or_default();
+        (x.ai_off, x.ghost, x.force_sneak) = (ai_off, ghost, sneak);
+    }
+    Ok(())
+}
+
+/// The server's copy of a player's character from its stand-in `r`, or `None` when
+/// there is none to read.
+pub(super) fn copy_of_stand_in(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, r: FormId) -> Option<fnv_game::coop::CoopPlayer> {
+    nvf_play::script::with_world(rt, sim, |rt| fnv_game::coop::CoopPlayer::copy_of_actor(&rt.game, r, 2))
+}
+
+/// The server saves player `id` itself (module notes): its last kept character with the
+/// server's parts from `server` (its stand-in's copy; none: as last kept), held to its
+/// ledger.
+fn save_by_server(store: &nvf_store::StoreThread, ledger: Option<&Ledger>, last: &mut Last, server: Option<&fnv_game::coop::CoopPlayer>, why: &str) {
+    let mut player = match server {
+        Some(s) => super::ownership::compose(s, &last.player),
+        None => last.player.clone(),
+    };
+    if let (Some(l), Some(inv)) = (ledger, player.actor.inventory.as_mut()) {
+        for (form, n) in clamp_to_ledger(l, inv) {
+            warn!("characters: {}'s character on the server holds {n} more of {form:#010X} than its ledger leaves: saved without them", last.name);
+            store.audit("dupe", &last.name, &format!("{n} of {form:#010X} taken off (server's save)"));
+        }
+    }
+    last.player = player.clone();
+    let name = last.name.clone();
+    let row = nvf_store::CharacterRow { account: Some(name.clone()), ..split_items(player) };
+    info!("characters: the server saves {name}'s character ({why}: {} bytes, {} item rows, level {}, {} XP)", row.state.len(), row.items.len(), row.level, row.xp);
+    store.audit("save-server", &name, &format!("{why}: {} bytes, {} item rows", row.state.len(), row.items.len()));
+    store.save_character(&name, row);
+}
+
+/// The server saves every player it keeps a character for, from their stand-ins.
+fn save_all_by_server(coop: &mut Coop, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
+    let actors: Vec<(u8, Option<FormId>)> = coop.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
+    save_these_by_server(&mut coop.characters, &actors, rt, sim, why);
+}
+
+/// [`save_all_by_server`] of the players `actors` names, with their stand-ins.
+fn save_these_by_server(k: &mut Kept, actors: &[(u8, Option<FormId>)], rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
+    let Some(store) = k.store.as_ref() else { return };
+    for &(id, actor) in actors {
+        let Some(last) = k.last.get_mut(&id).filter(|_| k.keeps.contains(&id)) else { continue };
+        // A character not yet on its stand-in is not read back from it.
+        let server = actor.filter(|_| !last.to_put).and_then(|r| copy_of_stand_in(rt, sim, r));
+        save_by_server(store, k.ledger.get(&id), last, server.as_ref(), why);
+    }
+}
+
 /// Each frame (module notes).
 pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
     let coop = &mut *coop;
@@ -360,12 +450,27 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                         }
                     }
                     k.ledger.insert(id, Ledger::of(player.actor.inventory.as_ref()));
-                    // Where it is, as the server holds its actor (`coop::authority`), not
-                    // as its game says: where it comes back.
-                    let held = coop.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
-                    if let Some((cell, pos, rot)) = held {
-                        (player.actor.cell, player.actor.pos, player.actor.rot) = (Some(cell), pos, rot);
+                    // Each part from its owner (`coop::ownership`): the server's from its
+                    // copy on the player's stand-in (stage 0: where it is, as the server
+                    // holds its actor, `coop::authority`, not as its game says: where it
+                    // comes back).
+                    let on_stand_in = k.last.get(&id).is_some_and(|l| !l.to_put);
+                    let stand_in = coop.peers.get(&id).and_then(|p| p.actor).filter(|_| on_stand_in);
+                    let server_copy = match (stand_in, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+                        (Some(a), Some(rt), Some(sim)) => copy_of_stand_in(rt, sim, a),
+                        _ => None,
+                    };
+                    match server_copy {
+                        Some(server) => player = super::ownership::compose(&server, &player),
+                        None => {
+                            let held = coop.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
+                            if let Some((cell, pos, rot)) = held {
+                                (player.actor.cell, player.actor.pos, player.actor.rot) = (Some(cell), pos, rot);
+                            }
+                        }
                     }
+                    // The stand-in takes the client's parts (it is always current).
+                    k.last.insert(id, Last { name: name.clone(), player: player.clone(), to_put: true });
                     let row = nvf_store::CharacterRow { account: Some(name.clone()), ..split_items(player) };
                     info!("characters: {name}'s character kept ({} bytes, {} item rows, level {}, {} XP)", row.state.len(), row.items.len(), row.level, row.xp);
                     store.audit("save", &name, &format!("{} bytes, {} item rows", row.state.len(), row.items.len()));
@@ -400,6 +505,8 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
                 Some(Ok((player, rows))) => {
                     k.keeps.insert(l.id);
                     k.ledger.insert(l.id, Ledger::of(player.actor.inventory.as_ref()));
+                    // On the player's stand-in, once it is there (module notes).
+                    k.last.insert(l.id, Last { name: l.name.clone(), player: player.clone(), to_put: true });
                     // Back where it was when it was last kept (its first answer this visit).
                     if let (true, Some(cell)) = (l.first, player.actor.cell) {
                         k.returning.push((l.id, cell, player.actor.pos, player.actor.rot[2]));
@@ -425,6 +532,34 @@ pub fn keep_characters(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         }
         for i in done.into_iter().rev() {
             k.lookups.remove(i);
+        }
+        // Players who left: saved as their stand-ins had them (module notes).
+        for (id, copy) in std::mem::take(&mut k.leaving) {
+            if let Some(mut last) = k.last.remove(&id) {
+                let server = copy.as_ref().filter(|_| !last.to_put);
+                save_by_server(store, k.ledger.get(&id), &mut last, server, "left");
+            }
+        }
+        k.last.retain(|id, _| coop.peers.contains_key(id));
+        k.ledger.retain(|id, _| coop.peers.contains_key(id));
+        // Characters to put on their players' stand-ins, once those exist.
+        if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+            for (id, last) in k.last.iter_mut().filter(|(_, l)| l.to_put) {
+                let Some(r) = coop.peers.get(id).and_then(|p| p.actor).filter(|r| sim.world.peek(*r).is_some()) else { continue };
+                match nvf_play::script::with_world(rt, sim, |rt| put_on_stand_in(&mut rt.game, r, &last.player)) {
+                    Ok(()) => debug!("characters: {}'s character is on its stand-in {r}", last.name),
+                    Err(e) => warn!("characters: {}'s character could not be put on its stand-in {r}: {e}", last.name),
+                }
+                last.to_put = false;
+            }
+        }
+        // The server's own save, every SAVE_EVERY.
+        if k.saved_at.get_or_insert_with(Instant::now).elapsed() >= SAVE_EVERY {
+            k.saved_at = Some(Instant::now());
+            if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+                let actors: Vec<(u8, Option<FormId>)> = coop.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
+                save_these_by_server(k, &actors, rt, sim, "every minute");
+            }
         }
     } else if !host && server_client(coop) {
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
@@ -497,9 +632,15 @@ pub fn send_on_leaving(
         _ => return,
     };
     let coop = &mut *coop;
-    if let (true, Some(store)) = (super::server(), coop.characters.store.as_ref()) {
+    if super::server() && coop.characters.store.is_some() {
+        // Every player saved from its stand-in first (module notes).
+        if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+            save_all_by_server(coop, rt, sim, "the server stops");
+        }
         info!("characters: the server stops ({why}): what is queued is committed");
-        store.flush();
+        if let Some(store) = coop.characters.store.as_ref() {
+            store.flush();
+        }
         return;
     }
     if !server_client(coop) {

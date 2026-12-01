@@ -48,7 +48,7 @@
 //! thread, so heartbeats keep going while the game's frame is stalled loading a cell; the
 //! game only hands it its newest state and takes the events.
 //!
-//! Packets are little-endian: the magic `NVCO`, the protocol version, a kind byte, then
+//! Packets are little-endian: the magic `NVCO`, the protocol version (two bytes), a kind byte, then
 //! the kind's fields. A packet that does not parse is dropped.
 //!
 //! **Encrypted.** Every packet goes sealed after a Noise handshake with its peer
@@ -115,7 +115,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 11 (a player's movement steps, [`InputFrame`]) and 24 (the server's answer,
 /// [`MoveAck`]). 159: [`MoveAck`] names the place its run was in, so a player that has
 /// gone through a door since is not put back at the other place's coordinates.
-pub const VERSION: u8 = 159;
+/// 160 (server authority, stage 0, 2026-12-01): the version is two bytes
+/// (little-endian; 255 was near); [`Progress::CharSync`] (tag 20) and
+/// [`Progress::CharDelta`] (tag 21), the server's character, read and written but not yet
+/// sent (online-server.md §25).
+pub const VERSION: u16 = 160;
 
 /// One physics step of a player's own movement, as its controller was asked
 /// (online-server.md §18.2, a server's `--predict`): the server runs the same steps.
@@ -591,7 +595,7 @@ enum Msg {
 
 /// Shared progression (co-op progression, [`Session::send_progress`]). Each is sent
 /// [`HIT_COPIES`] times and taken once.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Progress {
     /// Kill credit for player `to` (shared-progression plan §4.2): `xp` of the kill of
     /// `target`, its `karma`, and whether `to` was the killer (kill count, challenges).
@@ -626,7 +630,19 @@ pub enum Progress {
     /// kept, or `total` 0: none is kept. Only the host takes a guest's; the host passes
     /// none on.
     CharacterPart { to: u8, serial: u32, index: u16, total: u16, bytes: Vec<u8> },
+    /// The server's whole copy of player `to`'s character, in parts as
+    /// [`Progress::CharacterPart`]'s (docs/design/online-server.md §25, server authority:
+    /// the server is the character's keeper; stage 1 sends it). Only the host's are taken.
+    CharSync { to: u8, serial: u32, index: u16, total: u16, bytes: Vec<u8> },
+    /// What the server changed of player `to`'s character since its last
+    /// [`Progress::CharSync`] (stage 1): item counts by form (+ given, - taken; at most
+    /// [`CHAR_DELTA_ITEMS`]), its health and its XP as they are now when they changed.
+    /// Only the host's are taken.
+    CharDelta { to: u8, items: Vec<(u32, i32)>, health: Option<f32>, xp: Option<i32> },
 }
+
+/// The most item changes one [`Progress::CharDelta`] carries (more go in the next).
+pub const CHAR_DELTA_ITEMS: usize = 64;
 
 impl Progress {
     /// Only the host may send it (a guest's is dropped).
@@ -638,7 +654,12 @@ impl Progress {
     /// that player only (protocol 143; the others dropped it before).
     pub fn for_one(&self) -> Option<u8> {
         match self {
-            Progress::TalkView { to, .. } | Progress::CharacterPart { to, .. } | Progress::PlayerChange { to, .. } | Progress::OnlineReward { to, .. } => Some(*to),
+            Progress::TalkView { to, .. }
+            | Progress::CharacterPart { to, .. }
+            | Progress::CharSync { to, .. }
+            | Progress::CharDelta { to, .. }
+            | Progress::PlayerChange { to, .. }
+            | Progress::OnlineReward { to, .. } => Some(*to),
             _ => None,
         }
     }
@@ -2359,7 +2380,7 @@ fn truncate(name: &str) -> String {
 fn encode(msg: &Msg) -> Vec<u8> {
     let mut b = Vec::with_capacity(64);
     b.extend_from_slice(&MAGIC);
-    b.push(VERSION);
+    b.extend_from_slice(&VERSION.to_le_bytes());
     match msg {
         Msg::Hello { token, name } => {
             b.push(1);
@@ -2645,6 +2666,31 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
             b.extend_from_slice(&(n as u16).to_le_bytes());
             b.extend_from_slice(&bytes[..n]);
         }
+        Progress::CharSync { to, serial, index, total, bytes } => {
+            b.extend_from_slice(&[20, *to]);
+            b.extend_from_slice(&serial.to_le_bytes());
+            b.extend_from_slice(&index.to_le_bytes());
+            b.extend_from_slice(&total.to_le_bytes());
+            let n = bytes.len().min(u16::MAX as usize);
+            b.extend_from_slice(&(n as u16).to_le_bytes());
+            b.extend_from_slice(&bytes[..n]);
+        }
+        Progress::CharDelta { to, items, health, xp } => {
+            b.extend_from_slice(&[21, *to]);
+            let n = items.len().min(CHAR_DELTA_ITEMS);
+            b.push(n as u8);
+            for (form, count) in &items[..n] {
+                b.extend_from_slice(&form.to_le_bytes());
+                b.extend_from_slice(&count.to_le_bytes());
+            }
+            b.push(u8::from(health.is_some()) | if xp.is_some() { 2 } else { 0 });
+            if let Some(h) = health {
+                b.extend_from_slice(&h.to_le_bytes());
+            }
+            if let Some(x) = xp {
+                b.extend_from_slice(&x.to_le_bytes());
+            }
+        }
         Progress::OnlineReward { to, quest, xp, caps, item, count } => {
             b.push(12);
             b.push(*to);
@@ -2682,14 +2728,37 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             Progress::TalkView { to, serial, index, total, bytes: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
         }
         12 => Progress::OnlineReward { to: r.u8()?, quest: r.u32()?, xp: r.u32()?, caps: r.u32()?, item: r.u32()?, count: r.u32()? },
+        20 => {
+            let (to, serial, index, total) = (r.u8()?, r.u32()?, r.u16()?, r.u16()?);
+            let n = r.u16()? as usize;
+            Progress::CharSync { to, serial, index, total, bytes: (0..n).map(|_| r.u8()).collect::<Option<Vec<u8>>>()? }
+        }
+        21 => {
+            let to = r.u8()?;
+            let n = r.u8()? as usize;
+            if n > CHAR_DELTA_ITEMS {
+                return None;
+            }
+            let items = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
+            let bits = r.u8()?;
+            if bits & !3 != 0 {
+                return None;
+            }
+            let health = if bits & 1 != 0 { Some(r.f32()?).filter(|h| h.is_finite()) } else { None };
+            if bits & 1 != 0 && health.is_none() {
+                return None;
+            }
+            let xp = if bits & 2 != 0 { Some(r.u32()? as i32) } else { None };
+            Progress::CharDelta { to, items, health, xp }
+        }
         _ => return None,
     })
 }
 
 fn decode(b: &[u8]) -> Option<Msg> {
     let rest = b.strip_prefix(&MAGIC)?;
-    let (&version, rest) = rest.split_first()?;
-    if version != VERSION {
+    let (version, rest) = rest.split_first_chunk::<2>()?;
+    if u16::from_le_bytes(*version) != VERSION {
         return None;
     }
     let (&kind, rest) = rest.split_first()?;
@@ -3019,6 +3088,11 @@ mod tests {
             Msg::Progress { id: 1, seq: 21, what: Progress::TalkLeave },
             Msg::Progress { id: 1, seq: 25, what: Progress::CharacterPart { to: 0, serial: 7, index: 1, total: 3, bytes: vec![9, 8, 7] } },
             Msg::Progress { id: 0, seq: 26, what: Progress::CharacterPart { to: 1, serial: 0, index: 0, total: 0, bytes: Vec::new() } },
+            Msg::Progress { id: 0, seq: 27, what: Progress::CharSync { to: 3, serial: 11, index: 2, total: 5, bytes: vec![1, 2, 3, 4] } },
+            Msg::Progress { id: 0, seq: 28, what: Progress::CharSync { to: 3, serial: 0, index: 0, total: 0, bytes: Vec::new() } },
+            Msg::Progress { id: 0, seq: 29, what: Progress::CharDelta { to: 2, items: vec![(0x15169, -2), (0xF, 250)], health: Some(87.5), xp: Some(1200) } },
+            Msg::Progress { id: 0, seq: 30, what: Progress::CharDelta { to: 2, items: Vec::new(), health: None, xp: None } },
+            Msg::Progress { id: 0, seq: 31, what: Progress::CharDelta { to: 2, items: vec![(0xF, -1)], health: None, xp: Some(-5) } },
             Msg::Progress { id: 0, seq: 24, what: Progress::PlayerChange { to: 2, xp: 20, karma: -5, item: 0x0100_0C21, count: -1 } },
             Msg::Progress { id: 0, seq: 22, what: Progress::TalkView { to: 1, serial: 4, index: 0, total: 1, bytes: vec![1, 2, 3] } },
             Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, serial: 5, index: 0, total: 0, bytes: Vec::new() } },
@@ -3068,8 +3142,13 @@ mod tests {
         long.push(0);
         assert!(decode(&long).is_none(), "trailing bytes");
         let mut wrong = good.clone();
-        wrong[4] = VERSION + 1;
+        wrong[4..6].copy_from_slice(&(VERSION + 1).to_le_bytes());
         assert!(decode(&wrong).is_none(), "other version");
+        // An older game's one-byte version (158) is another protocol.
+        let mut old = good.clone();
+        old.remove(5);
+        old[4] = 158;
+        assert!(decode(&old).is_none(), "an older game's packet");
         let nan = encode(&Msg::State { id: 1, seq: 1, state: state(f32::NAN) });
         assert!(decode(&nan).is_none(), "not finite");
     }

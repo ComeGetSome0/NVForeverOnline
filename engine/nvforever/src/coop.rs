@@ -158,6 +158,8 @@ mod characters;
 mod authority;
 pub mod accounts;
 mod creation;
+mod gate;
+mod ownership;
 mod keys;
 mod stash;
 pub mod admin;
@@ -465,6 +467,7 @@ impl Plugin for CoopPlugin {
             stash: Default::default(),
             key_refused: Default::default(),
             accounts: Default::default(),
+            gate: Default::default(),
             creation: Default::default(),
             authority: Default::default(),
             predict: Default::default(),
@@ -741,6 +744,8 @@ pub(crate) struct Coop {
     key_refused: std::collections::BTreeSet<std::net::SocketAddr>,
     /// An online server's accounts ([`accounts`]).
     accounts: accounts::Accounts,
+    /// An online server's log-in gate ([`gate`]).
+    gate: gate::Gate,
     /// An online server's new characters ([`creation`]).
     creation: creation::Creation,
     /// An online server's checks of its players' hits and moves ([`authority`]).
@@ -1906,7 +1911,17 @@ fn take_events(
     let online = !is_host && host_is_server(coop);
     let mut notes = Vec::new();
     let mut refused = false;
+    // An online server takes no action from a player not logged in (`gate`).
+    let gated = server() && is_host;
+    if gated {
+        let here: Vec<u8> = coop.peers.keys().copied().collect();
+        coop.gate.keep(|id| here.contains(&id));
+    }
+    let wall = std::time::Instant::now();
     for e in link.events() {
+        if gated && !coop.gate.admit(&e, |id| coop.accounts.account_of(id).is_some(), wall) {
+            continue;
+        }
         match e {
             Event::Welcomed(id) => {
                 // A server that started again knows this player no more: it logs in again.
@@ -2019,6 +2034,15 @@ fn take_events(
                     }
                 }
                 if let Some(p) = coop.peers.remove(&id) {
+                    // An online server keeps the leaving player's character as its
+                    // stand-in has it, read before the stand-in goes (`characters`).
+                    if server() && is_host {
+                        let copy = match (p.actor, rt.as_deref_mut(), sim.as_deref_mut()) {
+                            (Some(a), Some(rt), Some(sim)) => characters::copy_of_stand_in(rt, sim, a),
+                            _ => None,
+                        };
+                        coop.characters.left(id, copy);
+                    }
                     if let Some(e) = p.root {
                         commands.entity(e).despawn();
                     }
@@ -4301,8 +4325,9 @@ fn progress(mut coop: ResMut<Coop>, mut p: ResMut<nvf_play::coop_progress::CoopP
     };
     p.role = role;
     for (id, what) in coop.progress_in.drain(..) {
-        // An online server's characters ([`characters`]).
-        if matches!(what, net::Progress::CharacterPart { .. }) {
+        // An online server's characters ([`characters`]; the server's copy and its
+        // changes, stage 1 of the server's authority, are not sent yet).
+        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. }) {
             coop.characters.heard.push((id, what));
             continue;
         }
@@ -4361,7 +4386,7 @@ fn shared_of(what: net::Progress) -> nvf_play::coop_progress::Shared {
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
-        net::Progress::CharacterPart { .. } => unreachable!("taken by coop::characters"),
+        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } => unreachable!("taken by coop::characters"),
         net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
     }
 }

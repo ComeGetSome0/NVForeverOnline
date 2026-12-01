@@ -1484,6 +1484,55 @@ left; and an answer carries the place the server ran it in (`MoveAck::place`, pr
 `authority::TELEPORT` from its own step (`predict::takes`; one left is logged,
 `predict: the server's answer to step ... not taken`).
 
+**Server authority, stage 0 built 2026-12-01.** The owner approved a plan in five stages
+(0 to 4) that makes the server the keeper of each player's character rather than the
+player's game. Stage 0 lays the ground and changes nothing a player sees [design]:
+
+- **A log-in gate** (`coop::gate`): until a player is logged in to an account, an online
+  server takes from it only the link's own messages, its presence and movement (joining,
+  losing and regaining the link, leaving, its name, state, look and steps: the server
+  places and checks the player's actor from them, and nothing is gained through them) and
+  its account's (log in, register, a new character's sheet). Everything else (chat, an
+  item dropped or picked up, a shared container, barter and crafting, death and respawn,
+  a shot or hit, an unlock, a door, table games, progress and a character's parts) is
+  dropped and logged at most once a second a player (`gate: player N is logged in to no
+  account: K message(s) dropped (...)`). One table (`gate::class`) decides for every
+  system, in the one place the server takes its link's events.
+- **The character on the stand-in**: `CoopPlayer::put_on_actor` / `copy_of_actor`
+  (`fnv_game::coop`) put a character on, and copy it from, any actor of the world;
+  `put_on_game` / `copy_of_player` are them on `0x14` with the player's character. A
+  character the server reads back or is sent is put on the player's stand-in actor
+  (`coop.peers[id].actor`) once that exists, keeping the stand-in's own place, base,
+  flags, AI off, sneaking and a test's ghost. Checked by a unit test on an actor that is
+  not `0x14` [observed: `fnv_game::coop_actor_tests`]: the inventory (worn and damaged
+  items), the actor values (`Game::extra`: health damage, values, factions) and the
+  effects go on and come back unchanged, the effects aimed at the stand-in and written
+  back aimed at the player. Not on it: the level, XP, perks, skills, name and look
+  (`Character`): they live in the game's own `PlayerState` only, which a stand-in has
+  none of, so the server keeps them beside it (`characters::Kept::last`) [observed:
+  `fnv_game::coop`].
+- **Field ownership** (`coop::ownership::OWNERS`): inventory, actor values (karma among
+  them), effects, level and XP, S.P.E.C.I.A.L./skills/perks, karma and reputation
+  (reputation is the shared game's, not a character's), position, and the rest, each
+  owned by the server or the client. Stage 0: all the client's but the position (the
+  server's already, `coop::authority`). A character a client sends is kept with the
+  server's parts from its stand-in (`ownership::compose`), and the stand-in then takes
+  the client's parts, so it is always current. The later stages move a part at a time.
+- **The server saves itself** from the stand-ins: every minute, as a player leaves (its
+  stand-in read before it goes) and as the server stops, each held to the player's ledger
+  as a client's character is, audited `save-server`.
+- **Protocol 160**: the version is two bytes (little-endian; the encryption layer's
+  header too, which now drops another version's packets), and `Progress::CharSync`
+  (tag 20, the server's whole copy in parts, as `CharacterPart`) and `Progress::CharDelta`
+  (tag 21: item counts by form, at most 64, health and XP when changed) are read and
+  written, not yet sent: stage 1 sends them.
+
+Left for stage 1 and after: the server sends its copy and the client takes it, then the
+parts move to the server one by one. To watch [hypothesis]: the effects on a stand-in now
+run in the server's world (an aid item's timer, an ability's condition) between a
+client's sends; a hit on a stand-in is unchanged (its player's game takes it with its own
+armour, `nvf_play::combat`).
+
 ## 26. Server tools: settings file, commands, window
 
 The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,
