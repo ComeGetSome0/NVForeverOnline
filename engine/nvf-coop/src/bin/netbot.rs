@@ -6,7 +6,10 @@
 //! a spot on a grid round Goodsprings in the Mojave (worldspace `0x000DA726`), and walks a
 //! circle there, sending its state as a game does ([`nvf_coop::net::SEND_HZ`]). The server
 //! makes each one its stand-in actor and loads and simulates the cells round it, as for a
-//! real player; it is not logged in to an account (the server keeps no character for it).
+//! real player. Once welcomed it registers its account (`NetBot<n>`) and, when that name is
+//! taken, logs in to it, as a player does (online-server.md §26.2: a server takes a
+//! player's movement only once it is logged in), with the password in
+//! `NVF_NETBOT_PASSWORD` (the server's `bots` passes its own; `netbot` alone without it).
 //!
 //! Usage: `netbot <server address> <bots> <seconds> [spacing]`: `spacing` (game units,
 //! 16384 by default: four cells) between the grid's spots. Prints when each bot is
@@ -15,12 +18,17 @@
 //!
 //! Test aids, for the server's checks (docs/design/online-server.md §26.1, the smoke
 //! scenarios `online-*`): `NVF_NETBOT_CHAT=<seconds>` says a chat line that often (a bot
-//! logs in to no account, so the server's gate drops it); `NVF_NETBOT_FLOOD=<n>` sends
-//! `n` movement steps a round (20 rounds a second), past the gate's rate.
+//! is logged in, so the server passes it on); `NVF_NETBOT_FLOOD=<n>` sends `n` movement
+//! steps a round (20 rounds a second), past the gate's rate; `NVF_NETBOT_NO_ACCOUNT=<k>`:
+//! the first `k` bots log in to no account (the server drops their movement and chat, and
+//! sends them away after its `--login-seconds`); `NVF_NETBOT_SHAKES=<n>`: `n` more sockets
+//! each start a new handshake every round from the third second and leave it there (a
+//! flood of handshakes, for the server's guard, `nvf_coop::secure`).
 
-use nvf_coop::net::{new_token, Event, InputFrame, Place, PlayerState, Session, DEFAULT_PORT};
-use nvf_coop::repl::{self, chat_channel, Chat};
-use std::net::{SocketAddr, ToSocketAddrs};
+use nvf_coop::net::{new_token, Event, InputFrame, Place, PlayerState, Session, DEFAULT_PORT, VERSION};
+use nvf_coop::repl::{self, chat_channel, Account, Chat};
+use nvf_coop::secure::{Identity, Links, Opened};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 /// The Mojave's worldspace and a spot in Goodsprings to build the grid round
@@ -39,6 +47,23 @@ fn spot(i: usize, n: usize, spacing: f32) -> [f32; 3] {
     [GOODSPRINGS[0] + x as f32 * spacing, GOODSPRINGS[1] + y as f32 * spacing, GOODSPRINGS[2]]
 }
 
+/// A bot's account: none asked yet, its registration or log-in asked, logged in, or none
+/// (`NVF_NETBOT_NO_ACCOUNT`).
+#[derive(Clone, Copy, PartialEq)]
+enum Login {
+    Ask,
+    Registering,
+    LoggingIn,
+    In,
+    Off,
+}
+
+/// A socket that floods the server with handshakes (`NVF_NETBOT_SHAKES`).
+struct Shaker {
+    sock: UdpSocket,
+    links: Links,
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
@@ -54,15 +79,24 @@ fn main() {
     let n: usize = args[2].parse().unwrap_or(1);
     let secs: f32 = args[3].parse().unwrap_or(60.0);
     let spacing: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(16_384.0);
-    let mut bots: Vec<(Session, [f32; 3], usize)> = Vec::new();
+    let aid = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0);
+    let (chat_every, flood) = (aid("NVF_NETBOT_CHAT"), aid("NVF_NETBOT_FLOOD").map_or(0, |n| n as u32));
+    let no_account = aid("NVF_NETBOT_NO_ACCOUNT").map_or(0, |k| k as usize);
+    let password = std::env::var("NVF_NETBOT_PASSWORD").unwrap_or_else(|_| "netbot-password".to_string());
+    let mut bots: Vec<(Session, [f32; 3], usize, Login)> = Vec::new();
     for i in 0..n {
         match Session::join(&server, &format!("NetBot{}", i + 1), new_token()) {
-            Ok(s) => bots.push((s, spot(i, n, spacing), 0)),
+            Ok(s) => bots.push((s, spot(i, n, spacing), 0, if i < no_account { Login::Off } else { Login::Ask })),
             Err(e) => eprintln!("netbot {}: cannot open a socket: {e}", i + 1),
         }
     }
-    let aid = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0);
-    let (chat_every, flood) = (aid("NVF_NETBOT_CHAT"), aid("NVF_NETBOT_FLOOD").map_or(0, |n| n as u32));
+    let local = if server[0].ip().is_loopback() { "127.0.0.1:0" } else { "0.0.0.0:0" };
+    let mut shakers: Vec<Shaker> = (0..aid("NVF_NETBOT_SHAKES").map_or(0, |k| k as usize))
+        .filter_map(|_| UdpSocket::bind(local).ok())
+        .filter(|s| s.set_nonblocking(true).is_ok())
+        .map(|sock| Shaker { sock, links: Links::new(Identity::generate()) })
+        .collect();
+    let (mut shakes, mut answered) = (0u64, 0u64);
     let mut said = 0.0f32;
     let mut first_step = 0u32;
     let start = Instant::now();
@@ -70,7 +104,24 @@ fn main() {
     while start.elapsed().as_secs_f32() < secs {
         let now = Instant::now();
         let t = start.elapsed().as_secs_f32();
-        for (i, (s, home, events)) in bots.iter_mut().enumerate() {
+        // The flood of handshakes, from the third second (the bots have joined by then): what
+        // came back answered, then a new first message each.
+        for sh in shakers.iter_mut().filter(|_| t >= 3.0) {
+            let mut buf = [0u8; 1500];
+            while let Ok((len, from)) = sh.sock.recv_from(&mut buf) {
+                match sh.links.open(from, VERSION, &buf[..len], false, now) {
+                    Opened::Reply(r) => {
+                        let _ = sh.sock.send_to(&r, from);
+                    }
+                    Opened::Ready(_) => answered += 1,
+                    _ => {}
+                }
+            }
+            sh.links.forget(server[0]);
+            let _ = sh.sock.send_to(&sh.links.hello(server[0], VERSION), server[0]);
+            shakes += 1;
+        }
+        for (i, (s, home, events, login)) in bots.iter_mut().enumerate() {
             let a = std::f32::consts::TAU * (t / LAP_SECS + i as f32 / n.max(1) as f32);
             let feet = [home[0] + LAP_RADIUS * a.cos(), home[1] + LAP_RADIUS * a.sin(), home[2]];
             s.set_state(PlayerState::at(Place::Exterior(MOJAVE), feet, a + std::f32::consts::FRAC_PI_2));
@@ -81,6 +132,10 @@ fn main() {
                 first_step = first_step.wrapping_add(1);
                 s.send_inputs(first_step, &[InputFrame::default()]);
             }
+            if *login == Login::Ask && s.id().is_some() {
+                *login = Login::Registering;
+                s.send_reliable(None, repl::pack_account(&Account::Register { name: format!("NetBot{}", i + 1), password: password.clone() }));
+            }
             s.tick(now);
             for e in s.take_events() {
                 *events += 1;
@@ -88,6 +143,25 @@ fn main() {
                     Event::Welcomed(id) => {
                         joined += 1;
                         println!("netbot {}: welcomed as player {id} at ({:.0}, {:.0})", i + 1, home[0], home[1]);
+                        if *login != Login::Off {
+                            *login = Login::Ask;
+                        }
+                    }
+                    Event::Reliable { item, .. } => {
+                        if let Some(Account::Answer { name, why }) = repl::unpack_account(&item) {
+                            match (*login, name.is_empty()) {
+                                (_, false) => {
+                                    *login = Login::In;
+                                    println!("netbot {}: logged in as {name}", i + 1);
+                                }
+                                // The name is taken (an earlier run's): log in to it.
+                                (Login::Registering, true) => {
+                                    *login = Login::LoggingIn;
+                                    s.send_reliable(None, repl::pack_account(&Account::LogIn { name: format!("NetBot{}", i + 1), password: password.clone() }));
+                                }
+                                (_, true) => println!("netbot {}: not logged in: {why}", i + 1),
+                            }
+                        }
                     }
                     Event::Refused => {
                         refused += 1;
@@ -108,4 +182,7 @@ fn main() {
     let (sent, heard) = traffic.iter().fold((0, 0), |(a, b), t| (a + t.0, b + t.1));
     let events = bots.iter().map(|b| b.2).sum::<usize>() / bots.len().max(1);
     println!("netbot: {joined} of {n} joined, {refused} refused; per bot over {secs:.0} s: {} KB sent, {} KB heard, {events} events", sent / k / 1024, heard / k / 1024);
+    if !shakers.is_empty() {
+        println!("netbot: {} sockets started {shakes} handshakes, {answered} answered", shakers.len());
+    }
 }

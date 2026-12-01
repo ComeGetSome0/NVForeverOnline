@@ -36978,6 +36978,7 @@ expect = [
   { text = "NVF-REPLY 3 bots join for 30 s, 2048 units apart", label = "the bots start" },
   { re = 'co-op: NetBot1 joined', label = "a bot joins" },
   { re = 'co-op: NetBot3 joined', label = "every bot joins" },
+  { re = 'accounts: player \d+ (registered and )?logged in as NetBot\d', label = "a bot logs in to its account (§26.2: movement only after a log-in)" },
   { re = 'co-op areas: player \d+ is away from the host, in .*: its surroundings are simulated here', label = "a bot's area is simulated" },
   { re = 'NVF-REPLY +\d+ +NetBot2 ', label = "players lists the bots" },
 ]
@@ -36987,19 +36988,44 @@ forbid = [
 
 [[scenario]]
 name = "online-gate"
-source = "online-server.md §26.1 stage 3: the server's one inbound table: a player logged in to no account has its chat dropped, and a flood of movement steps is cut to the rate"
-note = "two netbots say a chat line every 2 s (NVF_NETBOT_CHAT) and send 20 movement steps a round (NVF_NETBOT_FLOOD, 400 a second against the gate's 120)"
+source = "online-server.md §26.1 stage 3 and §26.2: the server's one inbound table: a player logged in to no account has its chat and movement dropped, and a flood of movement steps is cut to the rate"
+note = "two netbots say a chat line every 2 s (NVF_NETBOT_CHAT) and send 20 movement steps a round (NVF_NETBOT_FLOOD, 400 a second against the gate's 120); the first logs in to no account (NVF_NETBOT_NO_ACCOUNT), the second logs in"
 areas = ["online"]
 paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-coop/src/**"]
 args = ["--play", "--server", "--host", "27995", "--cell", "Goodsprings", "--hour", "12"]
-env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 20 2048", NVF_NETBOT_CHAT = "2", NVF_NETBOT_FLOOD = "20" }
+env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 20 2048", NVF_NETBOT_CHAT = "2", NVF_NETBOT_FLOOD = "20", NVF_NETBOT_NO_ACCOUNT = "1" }
 run_seconds = 25
 expect = [
   { re = 'co-op: NetBot1 joined', label = "a bot joins" },
+  { re = 'accounts: player \d+ (registered and )?logged in as NetBot2', label = "the second bot logs in" },
   { re = 'gate: player \d+: \d+ message\(s\) dropped \(.*chat: logged in to no account', label = "chat without a log-in is dropped" },
+  { re = 'gate: player \d+: \d+ message\(s\) dropped \(.*state: logged in to no account', label = "movement without a log-in is dropped (§26.2)" },
   { re = 'gate: player \d+: \d+ message\(s\) dropped \(.*movement steps: too often', label = "a flood of steps is cut to the rate" },
+  { re = 'chat: \[Everyone\] NetBot2: ', label = "a logged-in bot's line is passed on" },
 ]
 forbid = [
   { text = "panicked", label = "no panic" },
-  { re = 'chat: \[Everyone\] NetBot', label = "no bot's line passed on" },
+  { re = 'chat: \[Everyone\] NetBot1: ', label = "no line of a bot logged in to no account passed on" },
+]
+
+
+[[scenario]]
+name = "online-flood"
+source = "online-server.md §26.2: the guard: a flood of handshakes is cut to one address's rate, one address has at most --players-per-address players, and a player logged in to no account is sent away after --login-seconds"
+note = "four netbots from this PC, counted as any address's (NVF_SERVER_TEST_GUARD_LOOPBACK); the first logs in to no account (NVF_NETBOT_NO_ACCOUNT); five more sockets start a handshake every round from the third second (NVF_NETBOT_SHAKES)"
+areas = ["online"]
+paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-coop/src/**"]
+args = ["--play", "--server", "--host", "27994", "--cell", "Goodsprings", "--hour", "12", "--players-per-address", "2", "--login-seconds", "8"]
+env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 4 20 2048", NVF_SERVER_TEST_GUARD_LOOPBACK = "1", NVF_NETBOT_NO_ACCOUNT = "1", NVF_NETBOT_SHAKES = "5" }
+run_seconds = 28
+expect = [
+  { text = "co-op: the guard: 2 players an address, this PC's too (NVF_SERVER_TEST_GUARD_LOOPBACK, a test aid), 8 s to log in", label = "the guard's settings" },
+  { re = 'co-op: NetBot1 joined', label = "a bot joins" },
+  { re = 'guard: .*joins refused: too many players from one address', label = "one address's players are limited" },
+  { re = 'guard: .*first messages answered with a cookie', label = "first messages are answered with a cookie" },
+  { re = 'guard: .*handshakes refused: too many from one address', label = "a flood of handshakes is cut to one address's rate" },
+  { re = 'accounts: player \d+ was logged in to no account 8 s after it joined: sent away', label = "a player logged in to no account is sent away" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
 ]

@@ -8,12 +8,14 @@
 //! - **Log-in.** Until a player is logged in to an account (`online::accounts`), the server
 //!   takes from it only the link's own messages and its account's; every action (chat, a
 //!   dropped or picked-up item, a shared container, a barter, a death, a shot or hit, an
-//!   unlock, a door, a character's parts...) is dropped. Admitted before log-in [design]:
-//!   the handshake and presence (joining, losing and regaining the link, leaving, its
-//!   name), and its movement (its state, look and steps): the server places and checks a
-//!   player's actor from its state (`online::authority`), and holding it back would only
-//!   leave the actor out of the world while the log-in screen is up; nothing a player
-//!   gains comes through them.
+//!   unlock, a door, a character's parts...) and its movement (its state and steps) are
+//!   dropped (§26.2: before, movement was taken, so a player not logged in had a stand-in
+//!   in the world, its area simulated and NPCs fighting it). Admitted before log-in: the
+//!   handshake and presence (joining, losing and regaining the link, leaving, its name)
+//!   and its look (kept for its stand-in; the link passes it to nobody before log-in,
+//!   `nvf_coop::net::Session::admit`). A player's game shows the log-in form over a black
+//!   backdrop and holds every control until then (`nvf_play::joining`), so an honest
+//!   player loses nothing.
 //! - **Rate.** Each player has a bucket per kind: [`Rule::burst`] messages at once, then
 //!   [`Rule::rate`] a second; more are dropped [design: several times what a game sends in
 //!   play, so only a flood or a forged client meets them].
@@ -64,11 +66,11 @@ const fn row(kind: &'static str, class: Class, rate: f32, burst: f32, max_bytes:
 /// stream): not limited.
 const PRESENCE: Rule = row("presence", Class::Link, 0.0, 0.0, 0);
 /// A player's state: 20 a second in play ([`net::SEND_HZ`]).
-const STATE: Rule = row("state", Class::Link, 60.0, 60.0, 0);
+const STATE: Rule = row("state", Class::Action, 60.0, 60.0, 0);
 const NAME: Rule = row("name", Class::Link, 2.0, 5.0, 0);
 const LOOK: Rule = row("look", Class::Link, 2.0, 5.0, net::LOOK_MAX);
 /// A predicting player's steps: a few a packet, at its physics rate.
-const INPUTS: Rule = row("movement steps", Class::Link, 120.0, 120.0, net::INPUTS_MAX);
+const INPUTS: Rule = row("movement steps", Class::Action, 120.0, 120.0, net::INPUTS_MAX);
 const ACCOUNT: Rule = row("account", Class::Account, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
 /// The chat takes one line each half second itself (`online::chat`).
 const CHAT: Rule = row("chat", Class::Action, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
@@ -179,11 +181,12 @@ struct Bucket {
 }
 
 /// The gate's state: per player, each kind's bucket, and what was dropped since its last
-/// log line.
+/// log line; the link's guard's counts last logged.
 #[derive(Default)]
 pub struct Gate {
     buckets: HashMap<(u8, &'static str), Bucket>,
     dropped: BTreeMap<u8, Dropped>,
+    guard: (net::GuardCounts, Option<Instant>),
 }
 
 struct Dropped {
@@ -236,6 +239,39 @@ impl Gate {
         true
     }
 
+    /// The link's guard (online-server.md §26.2, `nvf_coop::secure`): what it refused,
+    /// logged at most once a second while it goes on (`guard: ...`). Cookies are logged
+    /// only by the ten a second or more: each join is answered with one.
+    pub fn log_guard(&mut self, now: net::GuardCounts, wall: Instant) {
+        let (last, at) = &mut self.guard;
+        if at.is_some_and(|t| wall.duration_since(t) < LOG_EVERY) {
+            return;
+        }
+        *at = Some(wall);
+        let (a, b) = (last.links, now.links);
+        let mut parts = Vec::new();
+        for (n, what) in [
+            (b.per_address.saturating_sub(a.per_address), "handshakes refused: too many from one address"),
+            (b.all.saturating_sub(a.all), "handshakes refused: too many at once"),
+            (b.full.saturating_sub(a.full), "handshakes refused: too many links"),
+            (b.resets.saturating_sub(a.resets), "resets not sent"),
+            (now.per_address.saturating_sub(last.per_address), "joins refused: too many players from one address"),
+            (b.half_open.saturating_sub(a.half_open), "links forgotten with no player on them"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{n} {what}"));
+            }
+        }
+        let cookies = b.cookies.saturating_sub(a.cookies);
+        if cookies >= 10 || (!parts.is_empty() && cookies > 0) {
+            parts.insert(0, format!("{cookies} first messages answered with a cookie"));
+        }
+        if !parts.is_empty() {
+            bevy::log::info!("guard: {}; {} links kept", parts.join(", "), now.kept);
+        }
+        *last = now;
+    }
+
     /// Forget players no longer here.
     pub fn keep(&mut self, here: impl Fn(u8) -> bool) {
         self.dropped.retain(|id, _| here(*id));
@@ -252,19 +288,22 @@ mod tests {
         Event::Reliable { id: 2, item: repl::pack_chat(&repl::Chat::Say { channel: repl::chat_channel::GLOBAL, text: "hi".into() }) }
     }
 
-    /// A player not logged in has only its link, movement and account taken; once
-    /// logged in, everything.
+    /// A player not logged in has only its link and account taken (not its movement);
+    /// once logged in, everything.
     #[test]
     fn a_player_not_logged_in_is_heard_only_for_its_account() {
         let out = |_| false;
         let account = Event::Reliable { id: 2, item: repl::pack_account(&repl::Account::LogIn { name: "six".into(), password: "pw".into() }) };
-        for e in [Event::Joined { id: 2, name: "Six".into() }, Event::Left(2), Event::RelReset { id: 2 }, account] {
+        let look = Event::Look { id: 2, look: vec![1] };
+        for e in [Event::Joined { id: 2, name: "Six".into() }, Event::Left(2), Event::RelReset { id: 2 }, account, look] {
             assert!(admitted(&e, out), "{e:?}");
         }
         let ask = Event::Progress { id: 2, what: Progress::CharacterPart { to: 0, serial: 0, index: 0, total: 0, bytes: Vec::new() } };
         let hit = Event::Hit { id: 2, hit: vec![1, 2, 3] };
         let door = Event::Door { id: 2, reference: 0x1234, open: true };
-        for e in [chat(), ask, hit, door] {
+        let state = Event::State { id: 2, state: net::PlayerState::at(net::Place::Exterior(0), [0.0; 3], 0.0) };
+        let steps = Event::Inputs { id: 2, first: 1, frames: vec![net::InputFrame::default()] };
+        for e in [chat(), ask, hit, door, state, steps] {
             assert!(!admitted(&e, out), "{e:?}");
             assert!(admitted(&e, |id| id == 2), "logged in: {e:?}");
             assert!(!admitted(&e, |id| id == 3), "another player's log-in is not its");

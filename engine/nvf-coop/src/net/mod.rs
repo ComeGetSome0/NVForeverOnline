@@ -54,6 +54,17 @@
 //! to, the host answers with its long-lived key ([`Session::set_identity`]), which the
 //! guest checks against the one it pinned ([`Session::pin_host`], [`Event::HostKey`],
 //! [`Event::HostKeyChanged`]). Nothing is taken in the clear but the handshake.
+//!
+//! **The guard** (online-server.md §26.2). A host's handshakes are limited and a link no
+//! player is heard on is forgotten (`crate::secure`, [`Session::set_guard`]); one address
+//! has at most [`Session::set_per_address`] players (the server's own PC, loopback, any
+//! number unless the guard says otherwise), more are told the game is full. With
+//! [`Session::set_log_in_gate`] a host takes a player in only once it is let in
+//! ([`Session::admit`]: an online server's, once logged in to an account): until then
+//! nobody hears its state, look or animations, it hears nobody's, it is on nobody's list
+//! of names, and what it would pass on to the others (a door, an unlock, a table game, a
+//! revive, progress, an animation) is dropped here; its state, steps, hits and reliable
+//! items still reach the game, whose gate decides (nvforever `online::server::gate`).
 
 use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher};
@@ -124,7 +135,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 165 (co-op's last pieces removed, 2026-12-01): message kind 26 (the host's player's
 /// level and XP) and the replication effect 2 (a script's move of the host's player,
 /// which took the guests along) are no longer sent or read: a server has no player.
-pub const VERSION: u16 = 165;
+/// 166 (the guard, online-server.md §26.2): a host answers a handshake's first message
+/// with a cookie (`crate::secure::kind::COOKIE`) before it keeps anything, and the first
+/// message comes again with it; a 165 game never gets past the cookie.
+pub const VERSION: u16 = 166;
 
 mod codec;
 #[doc(hidden)]
@@ -302,6 +316,23 @@ pub struct Session {
     /// The host's actor rounds sent, a guest's newest heard.
     actor_seq: u32,
     heard_actors: Option<u32>,
+    /// A host's guard (module notes): the players let in (`None`: no log-in gate), the
+    /// most players from one address, the joins refused for it, the last prune.
+    admitted: Option<std::collections::HashSet<u8>>,
+    per_address: usize,
+    refused_address: u64,
+    last_prune: Option<Instant>,
+}
+
+/// What a host's guard refused so far ([`Session::guard_counts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuardCounts {
+    /// The encrypted links' (handshakes).
+    pub links: crate::secure::Counts,
+    /// Joins refused: too many players from one address.
+    pub per_address: u64,
+    /// Links kept now.
+    pub kept: usize,
 }
 
 impl Session {
@@ -354,7 +385,7 @@ impl Session {
     }
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
-        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None })
+        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, admitted: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None })
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -386,6 +417,39 @@ impl Session {
         self.max_guests = n.clamp(1, MAX_GUESTS);
     }
 
+    /// A host's limits on handshakes (module notes, `crate::secure::Guard`).
+    pub fn set_guard(&mut self, guard: crate::secure::Guard) {
+        self.net.set_guard(guard);
+    }
+
+    /// A host's most players from one address (1 to [`MAX_GUESTS`]; module notes).
+    pub fn set_per_address(&mut self, n: usize) {
+        self.per_address = n.clamp(1, MAX_GUESTS);
+    }
+
+    /// A host takes a player in only once [`Session::admit`] lets it (module notes).
+    pub fn set_log_in_gate(&mut self, on: bool) {
+        self.admitted = on.then(Default::default);
+    }
+
+    /// Let player `id` in (module notes); a new player in its slot is not.
+    pub fn admit(&mut self, id: u8) {
+        if let Some(a) = &mut self.admitted {
+            a.insert(id);
+        }
+    }
+
+    /// Whether player `id` is let in (always, without the log-in gate).
+    pub fn admitted(&self, id: u8) -> bool {
+        id == 0 || self.admitted.as_ref().is_none_or(|a| a.contains(&id))
+    }
+
+    /// What the guard refused so far.
+    pub fn guard_counts(&self) -> GuardCounts {
+        let (links, kept) = self.net.guard_counts();
+        GuardCounts { links, per_address: self.refused_address, kept }
+    }
+
     /// A host's: which guests each guest hears (module notes): for each guest id, the
     /// others whose state, look and animations go to it. A guest not in the map hears
     /// every one.
@@ -393,8 +457,12 @@ impl Session {
         self.interest = Some(interest);
     }
 
-    /// Whether guest `to` hears guest `from` ([`Session::set_interest`]).
+    /// Whether guest `to` hears guest `from` ([`Session::set_interest`]); nobody hears a
+    /// guest not let in, nor it anyone (module notes).
     fn hears(&self, to: u8, from: u8) -> bool {
+        if !self.admitted(from) || !self.admitted(to) {
+            return false;
+        }
         from == 0 || self.interest.as_ref().and_then(|m| m.get(&to)).is_none_or(|s| s.contains(&from))
     }
 
@@ -758,6 +826,12 @@ impl Session {
     pub fn tick(&mut self, now: Instant) {
         self.receive(now);
         self.check_peers(now);
+        // The host forgets links no player is heard on (module notes), once a second.
+        if self.is_host() && self.last_prune.is_none_or(|t| now - t >= Duration::from_secs(1)) {
+            self.last_prune = Some(now);
+            let addrs: Vec<SocketAddr> = self.peers.iter().filter_map(|p| p.addr).collect();
+            self.net.prune(|a| addrs.contains(&a), now);
+        }
         if let Role::Guest { candidates, host, token, name, id, last_heard, last_hello, host_lost, asked, gone } = &mut self.role {
             if *gone {
                 return;
@@ -831,7 +905,7 @@ impl Session {
             }
         }
         if self.is_host() && !self.peers.is_empty() && self.last_names.is_none_or(|t| now - t >= NAMES_EVERY) {
-            let names: Vec<(u8, String)> = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().map(|p| (p.id, p.name.clone()))).collect();
+            let names: Vec<(u8, String)> = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().filter(|p| self.admitted(p.id)).map(|p| (p.id, p.name.clone()))).collect();
             for page in names.chunks(NAMES_PAGE) {
                 let msg = Msg::Names { names: page.to_vec() };
                 for addr in self.peers.iter().filter_map(|p| p.addr) {
@@ -939,7 +1013,7 @@ impl Session {
             return;
         }
         let host = self.is_host();
-        let opened = self.net.open(from, VERSION, bytes, host);
+        let opened = self.net.open(from, VERSION, bytes, host, now);
         use crate::secure::Opened;
         match opened {
             Opened::Plain(inner) => self.handle_plain(&inner, from, now),
@@ -1013,6 +1087,17 @@ impl Session {
                     self.sock_send(&Msg::Full, from);
                     return;
                 };
+                // One address's players (module notes).
+                let limited = self.net.guard().loopback || !from.ip().is_loopback();
+                if limited && self.peers.iter().filter(|p| p.addr.is_some_and(|a| a.ip() == from.ip())).count() >= self.per_address {
+                    self.refused_address += 1;
+                    self.sock_send(&Msg::Full, from);
+                    return;
+                }
+                // A new player in this slot is not let in yet.
+                if let Some(a) = &mut self.admitted {
+                    a.remove(&id);
+                }
                 // A stream number unlike a guest's last one in this slot, and unlike the
                 // one a host game before this one gave it (a guest coming back to a host
                 // started again kept that one: queue item 201).
@@ -1091,7 +1176,7 @@ impl Session {
             }
             // Applied here and passed on to the other guests.
             Msg::Unlock { reference, terminal } => {
-                let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
+                let Some(id) = self.sender(from) else { return };
                 self.events.push(Event::Unlocked { id, reference, terminal });
                 let msg = Msg::Unlock { reference, terminal };
                 for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
@@ -1103,7 +1188,7 @@ impl Session {
                 self.events.push(Event::Campfire { id, reference });
             }
             Msg::Door { reference, open } => {
-                let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
+                let Some(id) = self.sender(from) else { return };
                 self.events.push(Event::Door { id, reference, open });
                 let msg = Msg::Door { reference, open };
                 for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
@@ -1112,7 +1197,7 @@ impl Session {
             }
             Msg::Revive { target, by, perks } => {
                 // From a known guest only; for the host, or passed on to its guest.
-                if !self.peers.iter().any(|p| p.addr == Some(from) && p.id == by) {
+                if self.sender(from) != Some(by) {
                     return;
                 }
                 if target == 0 {
@@ -1123,7 +1208,7 @@ impl Session {
             }
             Msg::Table { table, game, seq, blob, .. } => {
                 // The sender is the guest its address belongs to, whatever id it claims.
-                let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
+                let Some(id) = self.sender(from) else { return };
                 if !self.table_fresh(id, game, seq) {
                     return;
                 }
@@ -1135,7 +1220,7 @@ impl Session {
             }
             Msg::Anim { id, seq, cue } => {
                 // From the guest it names only; shown here and passed on to the others.
-                if !self.peers.iter().any(|p| p.addr == Some(from) && p.id == id) || !self.anims.first(id, seq) {
+                if self.sender(from) != Some(id) || !self.anims.first(id, seq) {
                     return;
                 }
                 let msg = Msg::Anim { id, seq, cue: cue.clone() };
@@ -1149,7 +1234,7 @@ impl Session {
             Msg::Progress { id, seq, what } => {
                 // From the guest it names only, never a host's kind; taken here and passed
                 // on to the others.
-                if what.host_only() || !self.peers.iter().any(|p| p.addr == Some(from) && p.id == id) || !self.progress.first(id, seq) {
+                if what.host_only() || self.sender(from) != Some(id) || !self.progress.first(id, seq) {
                     return;
                 }
                 let msg = Msg::Progress { id, seq, what: what.clone() };
@@ -1414,6 +1499,12 @@ impl Session {
         }
     }
 
+    /// The id of the guest at `from`, if it is let in (module notes): what it would pass on
+    /// to the others is taken only then.
+    fn sender(&self, from: SocketAddr) -> Option<u8> {
+        self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id).filter(|id| self.admitted(*id))
+    }
+
     /// Quiet peers become lost, and lost ones past [`GRACE`] are dropped.
     fn check_peers(&mut self, now: Instant) {
         let mut gone = Vec::new();
@@ -1536,6 +1627,31 @@ impl Link {
     /// [`Session::set_max_guests`].
     pub fn set_max_guests(&self, n: usize) {
         self.with(|s| s.set_max_guests(n));
+    }
+
+    /// [`Session::set_guard`].
+    pub fn set_guard(&self, guard: crate::secure::Guard) {
+        self.with(|s| s.set_guard(guard));
+    }
+
+    /// [`Session::set_per_address`].
+    pub fn set_per_address(&self, n: usize) {
+        self.with(|s| s.set_per_address(n));
+    }
+
+    /// [`Session::set_log_in_gate`].
+    pub fn set_log_in_gate(&self, on: bool) {
+        self.with(|s| s.set_log_in_gate(on));
+    }
+
+    /// [`Session::admit`].
+    pub fn admit(&self, id: u8) {
+        self.with(|s| s.admit(id));
+    }
+
+    /// [`Session::guard_counts`].
+    pub fn guard_counts(&self) -> GuardCounts {
+        self.with(|s| s.guard_counts())
     }
 
     /// [`Session::set_interest`].

@@ -319,6 +319,11 @@ pub struct Config {
     pub base: u32,
     /// An online server's cap of players (`--max-players`, P4).
     pub max_players: usize,
+    /// An online server's most players from one address (`--players-per-address`) and how
+    /// long a player may stay logged in to no account (`--login-seconds`, 0: no limit;
+    /// online-server.md §26.2).
+    pub per_address: usize,
+    pub login_seconds: u32,
 }
 
 pub struct OnlinePlugin(pub Config);
@@ -502,6 +507,20 @@ impl Plugin for OnlinePlugin {
             if let Some(link) = &coop.link {
                 link.set_max_guests(c.max_players);
                 info!("co-op: this server takes up to {} players", c.max_players.clamp(1, nvf_coop::net::MAX_GUESTS));
+                // The guard (online-server.md §26.2): nobody hears a player, nor it anyone,
+                // before it logs in; one address's players; the handshakes' limits, the
+                // server's own PC's too with the test aid.
+                link.set_log_in_gate(true);
+                link.set_per_address(c.per_address);
+                let loopback = nvf_play::online_aid("NVF_SERVER_TEST_GUARD_LOOPBACK").is_some();
+                link.set_guard(nvf_coop::secure::Guard { loopback, ..Default::default() });
+                coop.accounts.set_login_within(c.login_seconds);
+                info!(
+                    "co-op: the guard: {} players an address{}, {}",
+                    c.per_address.clamp(1, nvf_coop::net::MAX_GUESTS),
+                    if loopback { ", this PC's too (NVF_SERVER_TEST_GUARD_LOOPBACK, a test aid)" } else { "" },
+                    if c.login_seconds == 0 { "no limit on the time to log in".to_string() } else { format!("{} s to log in", c.login_seconds) }
+                );
             }
         } else if let Some(join) = c.join.clone() {
             coop.start_joining(&join);
@@ -1735,11 +1754,12 @@ fn take_events(
     let mut refused = false;
     // An online server takes no action from a player not logged in (`gate`).
     let gated = server() && is_host;
+    let wall = std::time::Instant::now();
     if gated {
         let here: Vec<u8> = coop.peers.keys().copied().collect();
         coop.gate.keep(|id| here.contains(&id));
+        coop.gate.log_guard(link.guard_counts(), wall);
     }
-    let wall = std::time::Instant::now();
     for e in link.events() {
         if gated && !coop.gate.admit(&e, |id| coop.accounts.account_of(id).is_some(), wall) {
             continue;

@@ -349,9 +349,11 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             if !exe.is_file() {
                 return Err(format!("{} is not there", exe.display()));
             }
-            // The bots' own test aids (`NVF_NETBOT_*`) are this server's environment's.
+            // The bots' own test aids (`NVF_NETBOT_*`) are this server's environment's; they
+            // log in with this server's password for them (`keys::netbot_password`).
             let child = std::process::Command::new(&exe)
                 .args([format!("localhost:{port}"), count.to_string(), secs.to_string(), spacing.to_string()])
+                .env("NVF_NETBOT_PASSWORD", crate::online::keys::netbot_password())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

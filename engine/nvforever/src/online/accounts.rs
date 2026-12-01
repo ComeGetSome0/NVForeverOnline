@@ -15,6 +15,12 @@
 //!   log-ins"]: [`REGISTER_PER_HOUR`] registrations per address an hour; after
 //!   [`FAILS_BEFORE_PAUSE`] failed log-ins of an account or from an address, [`PAUSE`] of
 //!   refusals; the server's own PC (a loopback address) makes accounts unlimited. Each registration, log-in and refusal is in the audit, never the password.
+//! - **Before log-in** (online-server.md §26.2) the server's link lets the player in only
+//!   once it is logged in (`nvf_coop::net::Session::admit`): until then nobody hears it nor
+//!   it anyone, and the gate drops its movement and actions (`online::server::gate`). A
+//!   player still logged in to no account [`Accounts::set_login_within`] after it joined
+//!   (`--login-seconds`, `login-seconds` in server.ini, 180 by default) is sent away, so
+//!   an idle or forged connection does not keep a player's place.
 //!
 //! Not yet [design, A1's later steps]: a log-in screen, a kept log-in token, invite codes
 //! and closed registration (`server.toml`), refused words in names, several characters an
@@ -92,6 +98,10 @@ pub struct Accounts {
     /// New characters' sheets and their answers heard, for `online::creation`.
     sheets: Vec<(u8, Account)>,
     pub answered: Option<Result<String, String>>,
+    /// The server: how long a player may stay logged in to no account (module notes), and
+    /// when each player joined.
+    login_within: Option<Duration>,
+    joined: BTreeMap<u8, Instant>,
 }
 
 impl Accounts {
@@ -110,6 +120,12 @@ impl Accounts {
     /// The sheets heard since last asked (`online::creation`).
     pub(super) fn take_sheets(&mut self) -> Vec<(u8, Account)> {
         std::mem::take(&mut self.sheets)
+    }
+
+    /// The server: how long a player may stay logged in to no account, seconds (0: no
+    /// limit; module notes).
+    pub(super) fn set_login_within(&mut self, secs: u32) {
+        self.login_within = (secs > 0).then(|| Duration::from_secs(u64::from(secs)));
     }
 
     /// Whether player `id` should be told it needs an account (the first time only).
@@ -148,6 +164,18 @@ pub fn accounts_server(
     st.logged.retain(|id, _| coop.peers.contains_key(id));
     st.pending.retain(|p| coop.peers.contains_key(&p.id));
     st.told.retain(|id| coop.peers.contains_key(id));
+    // A player logged in to no account in time is sent away (module notes).
+    st.joined.retain(|id, _| coop.peers.contains_key(id));
+    for &id in coop.peers.keys() {
+        let since = *st.joined.entry(id).or_insert(now);
+        let waiting = st.logged.contains_key(&id) || st.pending.iter().any(|p| p.id == id);
+        if let Some(within) = st.login_within.filter(|w| !waiting && now.duration_since(since) >= *w) {
+            if link.kick(id) {
+                info!("accounts: player {id} was logged in to no account {} s after it joined: sent away", within.as_secs());
+            }
+            st.joined.remove(&id);
+        }
+    }
     let Some(store) = coop.characters.store() else { return };
     let ip = |id: u8| link.peer_addr(id).map(|a| a.ip());
     for (id, m) in heard {
@@ -212,6 +240,8 @@ pub fn accounts_server(
                 info!("accounts: player {} {} {name}", p.id, if p.register { "registered and logged in as" } else { "logged in as" });
                 store.audit(what, name, "");
                 st.logged.insert(p.id, name.clone());
+                // Let in: heard by the others and hearing them (module notes).
+                link.admit(p.id);
                 link.send_reliable(Some(p.id), repl::pack_account(&Account::Answer { name: name.clone(), why: String::new() }));
                 if p.register {
                     if let Some(a) = ip(p.id) {

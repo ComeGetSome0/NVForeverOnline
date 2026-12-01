@@ -692,6 +692,14 @@ struct Args {
     /// Online server: the most players it takes (P4; 1 to 250).
     #[arg(long, requires = "server", default_value_t = nvf_coop::net::DEFAULT_GUESTS)]
     max_players: usize,
+    /// Online server (online-server.md §26.2): the most players from one address (1 to
+    /// 250); the server's own PC is not limited.
+    #[arg(long, requires = "server", default_value_t = 4)]
+    players_per_address: usize,
+    /// Online server (online-server.md §26.2): seconds a player may stay logged in to no
+    /// account before the server sends it away (0: no limit).
+    #[arg(long, requires = "server", default_value_t = 180)]
+    login_seconds: u32,
     /// Online server (private fork, docs/design/online-server.md): host on --host's port
     /// (47960 by default) with nobody at this game: no player of its own (§20), no window,
     /// no sound. The world starts at --cell (or --load), its start place, and then runs
@@ -2551,7 +2559,7 @@ fn main() -> AppExit {
             app.add_plugins(pose_watch::PoseWatchPlugin);
             app.add_plugins(actor_twins::ActorTwinsPlugin);
             // Co-op (private fork): idle until a lobby is opened or joined.
-            app.add_plugins(online::OnlinePlugin(online::Config { host: args.host, join: args.join.clone(), name: args.coop_name.clone(), base: args.coop_base, max_players: args.max_players }));
+            app.add_plugins(online::OnlinePlugin(online::Config { host: args.host, join: args.join.clone(), name: args.coop_name.clone(), base: args.coop_base, max_players: args.max_players, per_address: args.players_per_address, login_seconds: args.login_seconds }));
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).

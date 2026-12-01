@@ -1947,6 +1947,74 @@ behind a build feature. Done in stages, each its own commit:
   client stops at the character creator's first menu (the menus wait for a person; the
   test sheet skips only the S.P.E.C.I.A.L. window), as before the refactor.
 
+### 26.2 Nothing before the log-in, and a guard against floods (2026-12-02)
+
+From the architecture review: a player's game could play and chat on the server without
+logging in to an account, and the server had nothing against a flood of forged
+connections. What stage 3's gate (§26.1) already covered: a player not logged in had its
+actions dropped (chat, items, containers, barter, death, hits, doors, unlocks, table
+games, progress). What it left open, and what was done (protocol 166):
+
+- **Movement only after the log-in.** The gate took a player's state and steps before
+  its log-in, so a game that never logged in had a stand-in in the server's world, NPCs
+  fighting it and its area loaded and simulated (a forged client could make the server
+  load cells round any point). Now the state and the steps need a log-in too
+  (`gate::rule`); only presence, the name, the look and the account's messages come
+  first. A player's game holds every control and shows the log-in form over a black
+  backdrop until it is logged in and its character is ready (`nvf_play::joining`, built
+  before), so an honest player loses nothing.
+- **The link lets a player in only after its log-in** (`nvf_coop::net::Session::
+  set_log_in_gate`, `admit`). The link itself passed some messages from one player to
+  the others before the game's gate saw them: its state, look and animations to those
+  near it, and a door, an unlock, a table game, a revive and progress to everyone. Until
+  `online::accounts` admits a player (when its log-in is taken), nobody hears its state,
+  look or animations, it hears nobody's, it is on nobody's list of names, and what it
+  would pass on is dropped at the link; a new player in a slot an admitted one had is not
+  admitted.
+- **A time to log in**: a player logged in to no account (and with no log-in under way)
+  `--login-seconds` after it joined (`login-seconds` in server.ini, 180 by default, 0: no
+  limit) is sent away (`accounts: player N was logged in to no account 180 s after it
+  joined: sent away`), so an idle or forged connection does not keep a player's place.
+- **One address's players**: at most `--players-per-address` (`players-per-address`, 4
+  by default) players from one address; more are told the server is full. The server's
+  own PC (loopback) is not limited (its owner tests there, and the bots run there).
+- **Handshakes with a cookie** (`nvf_coop::secure`): a first message of the handshake
+  without a cookie is answered with one (`COOKIE`, 23 bytes, shorter than the 39 of the
+  first message, so the server never sends a forged address more than it was sent),
+  made from the sender's address, its ephemeral key and the time (a keyed hash, its keys
+  random each run, good for 30 to 60 s) and kept nowhere; the joining game sends its
+  first message again with it, and only then does the server compute the keys and keep a
+  link. Before, every first message from any address cost two X25519 operations and a
+  link kept for good: forged addresses could fill the server's memory and use its
+  processor, and its answer (about 100 bytes) was 2.5 times what it was sent, a way to
+  aim traffic at someone else.
+- **Limits** on the handshakes kept (`secure::Guard`): one address 8 at once then 1 a
+  second (loopback not limited unless the test aid says so), everyone's 200 at once then
+  100 a second, at most 1256 links; the resets a server answers packets it cannot open
+  with, 100 at once then 50 a second; a link no player is heard on is forgotten 15 s
+  after its handshake (before, the server never forgot a link).
+- **The log**: what the guard refused, at most once a second while it goes on: `guard:
+  N first messages answered with a cookie, N handshakes refused: too many from one
+  address, ... joins refused: too many players from one address, N links forgotten with
+  no player on them; N links kept` (cookies alone only from ten a second, each join is
+  answered with one).
+- **The netbots log in** as a player does (§26.1's "not yet"): each registers its
+  account `NetBot<n>` and logs in to it when it exists, with the password the server's
+  `bots` passes (`netbot-password.txt` in the server's home, made at random the first
+  time). Test aids: `NVF_NETBOT_NO_ACCOUNT=<k>` (the first `k` bots log in to none),
+  `NVF_NETBOT_SHAKES=<n>` (`n` sockets start a handshake every round from the third
+  second), and the server's `NVF_SERVER_TEST_GUARD_LOOPBACK` (this PC limited as any
+  address, behind `online-test-aids`).
+- **Smoke**: `online-netbots-join` expects a bot's log-in; `online-gate` has one bot
+  with no account (its chat and its state dropped) and one logged in (its line passed
+  on, its flood of steps cut to the rate); `online-flood` (new): four bots from this PC
+  with two players an address and 8 s to log in, five sockets flooding handshakes: two
+  joins refused, cookies answered, handshakes refused for the address, the bot with no
+  account sent away.
+- Not done [design]: a limit on the first messages a second before the cookie (each
+  costs one hash and a 23-byte answer: cheaper than what the flood itself sends), a ban
+  list of addresses, and a proof of work.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

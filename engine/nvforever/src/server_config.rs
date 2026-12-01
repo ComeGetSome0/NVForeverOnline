@@ -33,6 +33,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("plugins", "--plugins", Kind::List),
     ("port", "--host", Kind::Value),
     ("max-players", "--max-players", Kind::Value),
+    ("players-per-address", "--players-per-address", Kind::Value),
+    ("login-seconds", "--login-seconds", Kind::Value),
     ("cell", "--cell", Kind::Value),
     ("hour", "--hour", Kind::Value),
     ("timescale", "--timescale", Kind::Value),

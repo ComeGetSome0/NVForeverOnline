@@ -33,7 +33,30 @@ impl Transport {
     }
 
     pub(super) fn set_identity(&mut self, id: crate::secure::Identity) {
-        self.secure = RefCell::new(Links::new(id));
+        let guard = self.secure.borrow().guard();
+        let mut links = Links::new(id);
+        links.set_guard(guard);
+        self.secure = RefCell::new(links);
+    }
+
+    /// A host's limits on handshakes (`crate::secure::Guard`).
+    pub(super) fn set_guard(&mut self, guard: crate::secure::Guard) {
+        self.secure.borrow_mut().set_guard(guard);
+    }
+
+    pub(super) fn guard(&self) -> crate::secure::Guard {
+        self.secure.borrow().guard()
+    }
+
+    /// What the guard refused so far, and the links kept now.
+    pub(super) fn guard_counts(&self) -> (crate::secure::Counts, usize) {
+        let s = self.secure.borrow();
+        (s.counts(), s.len())
+    }
+
+    /// A host's: forget the links no player is heard on (`crate::secure::Links::prune`).
+    pub(super) fn prune(&self, keep: impl Fn(SocketAddr) -> bool, now: Instant) {
+        self.secure.borrow_mut().prune(keep, now);
     }
 
     /// The key the peer at `addr` must have.
@@ -95,8 +118,8 @@ impl Transport {
     }
 
     /// A packet from `from` opened (`host`: this side is the host).
-    pub(super) fn open(&self, from: SocketAddr, version: u16, bytes: &[u8], host: bool) -> Opened {
-        self.secure.borrow_mut().open(from, version, bytes, host)
+    pub(super) fn open(&self, from: SocketAddr, version: u16, bytes: &[u8], host: bool, now: Instant) -> Opened {
+        self.secure.borrow_mut().open(from, version, bytes, host, now)
     }
 
     /// Bytes sent to and heard from `addr` so far.
