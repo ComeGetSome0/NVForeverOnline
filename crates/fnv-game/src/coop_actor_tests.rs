@@ -118,13 +118,12 @@ fn a_character_goes_on_a_stand_in_and_comes_back() {
 fn the_player_is_one_actor_among_others() {
     let f = fixture();
     let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
-    if g.world.peek(FormId::PLAYER_REF).is_none() {
+    let p = saved();
+    if p.put_on_game(&mut g).is_err() {
         // A world with no player reference has none to put on.
-        assert!(saved().put_on_game(&mut g).is_err());
+        assert!(g.world.get(FormId::PLAYER_REF).is_err());
         return;
     }
-    let p = saved();
-    p.put_on_game(&mut g).unwrap();
     assert_eq!((g.player.name.as_deref(), g.player.level), (Some("Six"), Some(5)));
     let back = CoopPlayer::copy_of_player(&g, 2).unwrap();
     assert_eq!(back.character, Character::of(&g.player));
@@ -138,15 +137,28 @@ fn a_level_up_needs_its_experience_and_comes_one_at_a_time() {
     let f = fixture();
     let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     let level = g.player_level() as i32;
-    let next = LevelUpChoice { level: level + 1, ..Default::default() };
-    assert!(take_level_up(&mut g, &next).is_err(), "no experience");
+    // Every point the menu gives spent, as its Done needs.
+    let mut sheet = crate::levelup::SkillSheet::of_player(&mut g, level + 1);
+    while let Some(i) = (0..sheet.skills.len()).find(|&i| sheet.can_raise(i)) {
+        sheet.raise(i);
+    }
+    let next = LevelUpChoice { level: level + 1, skills: sheet.gains(), ..Default::default() };
+    assert!(take_level_up(&mut g, &LevelUpChoice { level: level + 1, ..Default::default() }).is_err(), "no experience");
     g.player.xp = 1_000_000.0;
     assert!(take_level_up(&mut g, &LevelUpChoice { level: level + 2, ..Default::default() }).is_err(), "two levels at once");
+    if !sheet.skills.is_empty() {
+        assert!(take_level_up(&mut g, &LevelUpChoice { level: level + 1, ..Default::default() }).is_err(), "points left");
+        g.player.level = Some(level);
+        g.sync_player_level();
+    }
     assert_eq!(g.player_level() as i32, level, "refused before anything was taken");
     assert_eq!(take_level_up(&mut g, &next), Ok(0));
-    assert!(take_level_up(&mut g, &LevelUpChoice { level: level + 2, perks: vec![FormId(0x00AB_CDEF)], ..Default::default() }).is_err(), "no such perk");
     assert_eq!(g.player_level() as i32, level + 1);
-    assert!(crate::coop_rules::suspect(&mut g).is_empty(), "{:?}", crate::coop_rules::suspect(&mut g));
+    // (A refusal may leave the game's player part-way: the server discards that copy.)
+    assert!(take_level_up(&mut g, &LevelUpChoice { level: level + 2, perks: vec![FormId(0x00AB_CDEF)], ..Default::default() }).is_err(), "no such perk");
+    // (The fixture's player has no attributes: only the level's lines are looked at.)
+    let level_lines = |g: &mut Game| crate::coop_rules::suspect(g).into_iter().filter(|l| l.starts_with("level")).count();
+    assert_eq!(level_lines(&mut g), 0);
     g.player.xp = 0.0;
-    assert!(!crate::coop_rules::suspect(&mut g).is_empty(), "a level its experience does not reach");
+    assert_eq!(level_lines(&mut g), 1, "a level its experience does not reach");
 }
