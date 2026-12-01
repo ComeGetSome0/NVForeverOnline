@@ -1939,6 +1939,13 @@ behind a build feature. Done in stages, each its own commit:
   (`NVF_REPLICATION_HUD`, `NVF_REPLICATION_PERF`, `NVF_COOP_NPC_TRACE`), the engine's own
   `NVF_PLAY_TEST_*` (the smoke runs' aids for the whole game, not the online part's) and
   the window's `NVF_SERVER_WINDOW_TEST` (the root workspace's `nvf-server`).
+- **Checked at the end** (2026-12-01, one `--release` build): the engine tests of
+  nvf-coop, nvf-play and nvforever (56, 2607 and 2267 passed) and fnv-game's; the three
+  `online-*` smoke scenarios pass; a live run of a server (`--tick-hz` 30, 33.6 ms
+  frames), a headless client that registered an account, logged in and synced, and four
+  netbots: all joined, `players` and `cells` listed each with its area run. A headless
+  client stops at the character creator's first menu (the menus wait for a person; the
+  test sheet skips only the S.P.E.C.I.A.L. window), as before the refactor.
 
 ## 18. Containers and prediction
 
