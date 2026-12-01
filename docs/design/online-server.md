@@ -1469,6 +1469,21 @@ drawn on the Pip-Boy's world and local maps nor on the glance's map
 (`pipboy::glance::Mate::on_map`, false for a server's players); the Friends list keeps
 them. Co-op (a player's game as host) is unchanged.
 
+**§18.2, a door no longer puts a predicting player in the grey (2026-12-01).** The owner's
+online test of 2026-12-01 (`predict = on`): going into any building showed an empty grey
+room for a moment and the player fell, until the fall rule put it back where it last
+stood. [hypothesis, from the code: not yet seen in a log] The server's answer to a step
+taken before the door (or to one taken after it, run by the server before it heard of
+the door, in the place left) still reached the client; parted from the client's own step
+by more than `OFF_BY`, it was taken: the character put at the outside's coordinates
+inside the interior, under nothing. Now a placement the steps do not explain (a door, a
+fast travel, a script's move: `PhysState::place_player`, `arrive_player`) forgets the
+steps before it (`MoveLog::jumped`), so an answer to one of them finds no step and is
+left; and an answer carries the place the server ran it in (`MoveAck::place`, protocol
+159): the client takes one only in its own place and no farther than
+`authority::TELEPORT` from its own step (`predict::takes`; one left is logged,
+`predict: the server's answer to step ... not taken`).
+
 ## 26. Server tools: settings file, commands, window
 
 The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,

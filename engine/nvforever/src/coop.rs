@@ -222,7 +222,7 @@ fn predict_movement(mut commands: Commands, time: Res<Time>, mut coop: ResMut<Co
         return;
     }
     let predicts = host_predicts(&coop);
-    predict::client(&mut coop, phys, now, predicts);
+    predict::client(&mut coop, phys, now, predicts, loc.as_deref().map(place_of));
     if coop.predict.on && forced.is_none() {
         commands.insert_resource(nvf_play::phys_rate::ForcedRate(nvf_play::phys_rate::RateChoice::Fixed(predict::RATE)));
         info!("predict: this game's physics runs at {} steps a second, the server's", predict::RATE);

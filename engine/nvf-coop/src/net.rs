@@ -113,8 +113,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 157 (P4, more players): the names go in pages ([`NAMES_PAGE`]) and keep the players
 /// on them present; up to [`MAX_GUESTS`] guests. 158 (§18.2, prediction): message kinds
 /// 11 (a player's movement steps, [`InputFrame`]) and 24 (the server's answer,
-/// [`MoveAck`]).
-pub const VERSION: u8 = 158;
+/// [`MoveAck`]). 159: [`MoveAck`] names the place its run was in, so a player that has
+/// gone through a door since is not put back at the other place's coordinates.
+pub const VERSION: u8 = 159;
 
 /// One physics step of a player's own movement, as its controller was asked
 /// (online-server.md §18.2, a server's `--predict`): the server runs the same steps.
@@ -134,10 +135,13 @@ pub struct InputFrame {
 pub const INPUTS_MAX: usize = 12;
 
 /// The server's answer to a player's steps (§18.2): where its run of them put the player,
-/// up to step `seq`.
+/// up to step `seq`, in `place`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MoveAck {
     pub seq: u32,
+    /// The place the server ran the steps in (a player that has since gone through a door
+    /// takes no answer from the place it left).
+    pub place: Place,
     pub feet: [f32; 3],
     pub vertical_speed: f32,
     pub grounded: bool,
@@ -2558,6 +2562,12 @@ fn encode(msg: &Msg) -> Vec<u8> {
         Msg::MoveAck(a) => {
             b.push(24);
             b.extend_from_slice(&a.seq.to_le_bytes());
+            let (kind, form) = match a.place {
+                Place::Interior(f) => (0u8, f),
+                Place::Exterior(f) => (1u8, f),
+            };
+            b.push(kind);
+            b.extend_from_slice(&form.to_le_bytes());
             for v in a.feet.iter().chain([&a.vertical_speed]) {
                 b.extend_from_slice(&v.to_le_bytes());
             }
@@ -2738,13 +2748,18 @@ fn decode(b: &[u8]) -> Option<Msg> {
         }
         24 => {
             let seq = r.u32()?;
+            let place = match (r.u8()?, r.u32()?) {
+                (0, f) => Place::Interior(f),
+                (1, f) => Place::Exterior(f),
+                _ => return None,
+            };
             let feet = [r.f32()?, r.f32()?, r.f32()?];
             let vertical_speed = r.f32()?;
             let bits = r.u8()?;
             if !feet.iter().chain([&vertical_speed]).all(|v| v.is_finite()) {
                 return None;
             }
-            Msg::MoveAck(MoveAck { seq, feet, vertical_speed, grounded: bits & 1 != 0, swimming: bits & 2 != 0 })
+            Msg::MoveAck(MoveAck { seq, place, feet, vertical_speed, grounded: bits & 1 != 0, swimming: bits & 2 != 0 })
         }
         3 => Msg::Full,
         4 => {
@@ -2966,7 +2981,7 @@ mod tests {
         for msg in [
             Msg::Hello { token: 0xDEAD_BEEF_0123, name: "Courier".into() },
             Msg::Inputs { first: 77, frames: vec![InputFrame { velocity: [120.0, -240.0], vertical: 0.0, jump: true, view: Some([1.0, 0.0]) }, InputFrame::default()] },
-            Msg::MoveAck(MoveAck { seq: 78, feet: [1.5, -2.25, 300.0], vertical_speed: -9.5, grounded: true, swimming: false }),
+            Msg::MoveAck(MoveAck { seq: 78, place: Place::Interior(0x104C1C), feet: [1.5, -2.25, 300.0], vertical_speed: -9.5, grounded: true, swimming: false }),
             Msg::Welcome { id: 2 },
             Msg::Names { names: vec![(0, "Alpha".into()), (2, "Bravo".into()), (3, String::new())] },
             Msg::Full,

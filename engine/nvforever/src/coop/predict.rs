@@ -19,6 +19,13 @@
 //!   part by more than [`OFF_BY`], the client takes the server's feet and runs its steps
 //!   since again (the replay); a smaller difference stands [design: §18.2 pulls it in over
 //!   a few frames; here it is left, the next answer settles it].
+//! - **Across a jump** (a door, a fast travel, a script's move): the client forgets its
+//!   steps before it (`MoveLog::jumped`), and takes no answer run in another place than
+//!   its own (`MoveAck::place`) nor one more than `authority::TELEPORT` from its own step
+//!   (the server ran it before it heard of the jump). Before, such an answer put a player
+//!   who had just gone through a door at the coordinates of the place it left, inside the
+//!   new one: a grey, empty view and a fall until the fall rule put it back (the owner's
+//!   online test of 2026-12-01).
 //!
 //! Without `--predict` nothing of this runs: the player's state says where it is and the
 //! server checks it (`authority`). Log: `predict: ...`.
@@ -75,6 +82,8 @@ pub struct Predict {
     /// Counts for the log: corrections, steps replayed; the server's steps run.
     corrections: u64,
     replayed: u64,
+    /// The client: answers not taken across a jump (module notes).
+    skipped: u64,
     run: u64,
     told_at: f32,
     /// The server: players whose ground is not loaded yet (their steps wait).
@@ -207,7 +216,7 @@ pub(super) fn server(coop: &mut Coop, phys: &mut PhysState, now: f32, space_of: 
         if let Some(&seq) = coop.predict.last_run.get(&id) {
             let due = coop.predict.answered.get(&id).is_none_or(|t| now - t >= ACK_EVERY);
             if due {
-                link.send_move_ack(id, MoveAck { seq, feet: c.feet, vertical_speed: c.vertical_speed, grounded: c.grounded, swimming: c.swimming });
+                link.send_move_ack(id, MoveAck { seq, place: state.place, feet: c.feet, vertical_speed: c.vertical_speed, grounded: c.grounded, swimming: c.swimming });
                 coop.predict.answered.insert(id, now);
             }
         }
@@ -226,9 +235,17 @@ pub(super) fn held_feet(p: &Predict, phys: Option<&PhysState>, id: u8) -> Option
     phys?.remote.get(&id).map(|c| c.feet)
 }
 
+/// Whether the client takes the server's answer `ack` for its own step that left the feet
+/// at `mine`, in its place `here` (module notes): run in the same place, not across a
+/// jump, and parted by more than [`OFF_BY`].
+fn takes(ack: &MoveAck, mine: [f32; 3], here: Option<Place>) -> bool {
+    let d = dist(mine, ack.feet);
+    here == Some(ack.place) && d > OFF_BY && d <= super::authority::TELEPORT
+}
+
 /// The client's part (module notes): on while its server predicts; the steps sent, the
-/// answers taken.
-pub(super) fn client(coop: &mut Coop, phys: &mut PhysState, now: f32, server_predicts: bool) {
+/// answers taken. `here`: this player's place now.
+pub(super) fn client(coop: &mut Coop, phys: &mut PhysState, now: f32, server_predicts: bool, here: Option<Place>) {
     let on = server_predicts && coop.is_guest();
     if on != coop.predict.on {
         coop.predict.on = on;
@@ -251,7 +268,13 @@ pub(super) fn client(coop: &mut Coop, phys: &mut PhysState, now: f32, server_pre
     for ack in std::mem::take(&mut coop.predict.acks) {
         let Some(i) = phys.move_log.steps.iter().position(|s| s.0 == ack.seq) else { continue };
         let mine = phys.move_log.steps[i].2;
-        if dist(mine, ack.feet) <= OFF_BY {
+        if !takes(&ack, mine, here) {
+            if dist(mine, ack.feet) > OFF_BY {
+                coop.predict.skipped += 1;
+                if coop.predict.skipped <= 5 || coop.predict.skipped.is_power_of_two() {
+                    info!("predict: the server's answer to step {} not taken: run in {:?} {:.0} units away, this player is in {here:?} ({} so far)", ack.seq, ack.place, dist(mine, ack.feet), coop.predict.skipped);
+                }
+            }
             continue;
         }
         let Some(mut c) = phys.player.take() else { continue };
@@ -298,6 +321,24 @@ mod tests {
         p.last_run.insert(1, 13);
         p.heard(1, 12, vec![f(3.0), f(4.0), f(5.0)]);
         assert_eq!(p.queues[&1].iter().map(|s| s.0).collect::<Vec<_>>(), vec![14]);
+    }
+
+    #[test]
+    fn an_answer_from_before_a_door_is_not_taken() {
+        let inside = Place::Interior(0x104C1C);
+        let outside = Place::Exterior(0xDA726);
+        let ack = |place, feet| MoveAck { seq: 1, place, feet, vertical_speed: 0.0, grounded: true, swimming: false };
+        let mine = [100.0, 200.0, 0.0];
+        // The same place, parted: taken.
+        assert!(takes(&ack(inside, [200.0, 200.0, 0.0]), mine, Some(inside)));
+        // Close enough: left.
+        assert!(!takes(&ack(inside, [110.0, 200.0, 0.0]), mine, Some(inside)));
+        // Run outdoors while this player has gone in: not taken, however near.
+        assert!(!takes(&ack(outside, [200.0, 200.0, 0.0]), mine, Some(inside)));
+        // The same place but across a fast travel: not taken.
+        assert!(!takes(&ack(outside, [60_000.0, 200.0, 0.0]), mine, Some(outside)));
+        // No place known: nothing taken.
+        assert!(!takes(&ack(inside, [200.0, 200.0, 0.0]), mine, None));
     }
 
     #[test]

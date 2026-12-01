@@ -273,6 +273,16 @@ impl MoveLog {
             self.steps.pop_front();
         }
     }
+
+    /// The player was put somewhere its steps do not explain (a door, a fast travel, a
+    /// script's move, a placement): the steps before it are forgotten, so a server's
+    /// answer to one of them (where its run had the player before the jump) finds no
+    /// step to correct and is not taken. Before, such an answer put a player who had just
+    /// gone through a door back at the coordinates it left, inside the new place: an
+    /// empty grey view and a fall (the owner's online test of 2026-12-01).
+    pub fn jumped(&mut self) {
+        self.steps.clear();
+    }
 }
 
 impl Default for PhysState {
@@ -2210,6 +2220,7 @@ impl PhysState {
             Some(c) => self.world.place_character(c, at),
             None => self.player = Some(self.world.add_character(0, CharacterParams::default(), at)),
         }
+        self.move_log.jumped();
         self.stands_placed(hit.is_some());
         self.prev_feet = at;
         self.stepper = Stepper::default();
@@ -2242,6 +2253,7 @@ impl PhysState {
             Some(c) => self.world.place_character(c, a.feet),
             None => self.player = Some(self.world.add_character(0, params, a.feet)),
         }
+        self.move_log.jumped();
         self.stands_placed(a.support.is_some());
         self.prev_feet = a.feet;
         self.stepper = Stepper::default();
