@@ -7,7 +7,7 @@
 //!   logged), at most [`repl::CHAT_MAX`] bytes, and sends it with the player's name to
 //!   every player (Everyone), or to the players in the same place within [`NEAR`] of the
 //!   sayer (Nearby, the sayer too). Every line is in its log (`chat: ...`), so in the
-//!   server window too; `say` (`coop::admin`) is the server's own words on the screen.
+//!   server window too; `say` (`online::admin`) is the server's own words on the screen.
 
 use super::Coop;
 use bevy::prelude::*;

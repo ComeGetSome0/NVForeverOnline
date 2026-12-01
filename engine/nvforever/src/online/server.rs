@@ -1,0 +1,27 @@
+//! What only an online server runs (`--server`, [`super::Role::Server`]): its systems,
+//! added by [`add`] and by nothing else, so none of them runs in a player's game and none
+//! has to ask which game it is in. Docs/design/online-server.md §26.1.
+
+use super::*;
+
+/// The server's systems, in the frame's order ([`OnlineSet`]).
+pub(super) fn add(app: &mut App) {
+    app
+        // The NPCs round each player go to it, and the areas round the players run
+        // (`areas`), before the replication stream is written.
+        .add_systems(Update, (share_npcs, areas::coop_areas).chain().in_set(OnlineSet::World))
+        // Its players hear only those near them (P4, [`share_interest`]).
+        .add_systems(Update, share_interest.after(take_events))
+        // A player's movement run on the server (`predict`, §18.2), before its stand-in is
+        // put where the server holds it.
+        .add_systems(Update, predict_server.after(take_events).before(stand_ins))
+        .add_systems(Update, server_setup.before(nvf_play::PlaySet::Scripts))
+        // Its world kept in its database (`snapshot`).
+        .add_systems(Update, snapshot::take_snapshots)
+        // Its commands and its status line (`admin`, §26).
+        .init_resource::<admin::Admin>()
+        .add_systems(Update, admin::admin.before(snapshot::take_snapshots))
+        .add_systems(Update, (replication::dismember_out, replication::grass_fire_out, replication::corpses_out).before(replication::replicate))
+        .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
+        .add_systems(Last, leave::host_ends);
+}

@@ -77,7 +77,7 @@ pub fn restore() -> Option<std::path::PathBuf> {
 pub struct Snapshots {
     last: Option<f32>,
     taken: u32,
-    /// One is asked for now (the server's `save` command, `coop::admin`).
+    /// One is asked for now (the server's `save` command, `online::admin`).
     pub(super) now: bool,
 }
 
@@ -90,7 +90,7 @@ pub fn take_snapshots(
 ) {
     let coop = &mut *coop;
     let done: Vec<nvf_play::save::SaveDone> = done.read().cloned().collect();
-    if !super::server() || !coop.link.as_ref().is_some_and(|l| l.is_host()) {
+    if !coop.link.as_ref().is_some_and(|l| l.is_host()) {
         return;
     }
     let now = time.elapsed_secs();

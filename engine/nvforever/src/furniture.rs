@@ -632,7 +632,7 @@ type Starting = (Entity, &'static ActorRig, &'static mut Transform, &'static Glo
 type Players<'w, 's> = (
     Option<Res<'w, nvf_play::player::Player>>,
     Option<Res<'w, PlayerUse>>,
-    Query<'w, 's, (Entity, &'static GlobalTransform, Has<OnFurniture>), With<crate::coop::Puppet>>,
+    Query<'w, 's, (Entity, &'static GlobalTransform, Has<OnFurniture>), With<crate::online::Puppet>>,
 );
 
 /// What [`drive_actors`] reads and writes of an actor on furniture.
@@ -1052,7 +1052,7 @@ type PlayerExtras<'w, 's> = (
     ResMut<'w, nvf_play::activate::HudMessage>,
     MessageWriter<'w, nvf_play::wait::OpenWait>,
     Option<Res<'w, nvf_play::sim::SimState>>,
-    Query<'w, 's, (&'static GlobalTransform, Has<OnFurniture>), With<crate::coop::Puppet>>,
+    Query<'w, 's, (&'static GlobalTransform, Has<OnFurniture>), With<crate::online::Puppet>>,
     Query<'w, 's, &'static OnFurniture>,
 );
 

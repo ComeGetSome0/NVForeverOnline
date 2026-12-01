@@ -316,7 +316,7 @@ pub fn log_system(time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Re
         live_mb(),
         take_peak_mb(),
         big_live_mb(),
-        crate::coop::private_mb().map_or("?".into(), |m| m.to_string())
+        crate::online::private_mb().map_or("?".into(), |m| m.to_string())
     );
 }
 

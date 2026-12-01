@@ -1,9 +1,9 @@
 //! A player's death and respawn on an online server (private fork,
 //! docs/design/online-server.md §11.1, D5, phase P7). A player whose health runs out is
-//! down first (`coop::downed`): another player may revive it there.
+//! down first (`online::downed`): another player may revive it there.
 //!
 //! - **Death** is the server's word (server authority, stage 2): a player dies when its
-//!   stand-in's health (the truth, `coop::holdings`) is gone. The server places a body
+//!   stand-in's health (the truth, `online::holdings`) is gone. The server places a body
 //!   where the stand-in stands, a container of its own world ([`BODY`], an empty duffle
 //!   bag the data gives: no script, no contents, does not refill), moves everything the
 //!   stand-in carries into it (the Pip-Boy, other non-playable items and quest items stay
@@ -13,7 +13,7 @@
 //!   client's `Life::Fell` is only a hint of where (logged when the server's character
 //!   still lives). The body is a shared container like any other: whoever comes first
 //!   takes from it. It goes after [`Settings::corpse_minutes`] with what is left. Nobody
-//!   revives a player on a server (`coop::downed_body`).
+//!   revives a player on a server (`online::downed_body`).
 //! - **Respawn.** After [`RESPAWN_AFTER`] seconds the downed screen offers the nearest
 //!   spawn point; Jump goes to the next, Activate comes back there (`Life::Respawn` with
 //!   the choice); the server answers with where (`Life::SpawnAt`) and the starting kit.
@@ -21,7 +21,7 @@
 //!   quests are as they were; its stand-in is whole again (health and limbs), and only a
 //!   player the server holds dead comes back.
 //! - **First join.** A character new to the server (none kept under its name,
-//!   `coop::characters`) starts at the first-join list's point with the starting kit
+//!   `online::characters`) starts at the first-join list's point with the starting kit
 //!   (`Life::SpawnAt` without a death); with no list, it stays where its game started
 //!   (the server has no player to stand beside, online-server.md §20).
 //! - **Settings** (the server's command line): `--spawn-points <file>` and `--first-join
@@ -123,7 +123,7 @@ fn point_line(l: &str) -> (&str, Option<&str>) {
 pub struct Lives {
     /// The client: the server put this player somewhere this visit (a first join, a
     /// return to where it was, a respawn): the syncing screen waits for that trip
-    /// (`coop::syncing`).
+    /// (`online::syncing`).
     pub(super) placed: bool,
     /// The server: bodies (reference, its player's name, when made), and each dead
     /// player's spawn points, nearest where it fell first (by id).
@@ -145,7 +145,7 @@ pub struct Lives {
 }
 
 impl Lives {
-    /// The client asks to come back (`coop::downed_body`, Activate pressed).
+    /// The client asks to come back (`online::downed_body`, Activate pressed).
     pub(super) fn ask_respawn(&mut self) -> bool {
         !std::mem::replace(&mut self.asked, true)
     }

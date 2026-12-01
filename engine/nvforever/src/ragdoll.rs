@@ -370,7 +370,7 @@ pub struct Corpse {
     /// The ragdoll is in the physics world.
     pub live: bool,
     /// It died in sight here and its ragdoll took the pose as it was (`deaths.rs`): a co-op
-    /// guest keeps its own fall, not the host's resting pose (`coop::replication`).
+    /// guest keeps its own fall, not the host's resting pose (`online::replication`).
     pub fell_here: bool,
     /// The velocity its bodies start with (game units a second, game space): a knockdown's
     /// shove (`knockouts.rs`); used once.

@@ -112,7 +112,7 @@ pub fn probe(
 ///
 /// Each cell's heights are read from its LAND record once and kept ([`LAND_KEPT`] cells):
 /// read again for every undrawn resident every frame they cost an online server's frame
-/// about 5 ms with five players away (P8's profile, `coop::share_npcs`).
+/// about 5 ms with five players away (P8's profile, `online::share_npcs`).
 pub(crate) fn land_height_in(data: &WorldData, world: u32, x: f32, y: f32) -> Option<f32> {
     let g = fnv_world::cell_of(x, y);
     let key = (world, g.0, g.1);

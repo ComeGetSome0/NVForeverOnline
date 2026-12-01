@@ -330,7 +330,7 @@ pub fn arms(
     mut hands: ResMut<Hands>,
     (mut watching, mut watched): (ResMut<Watching>, Local<HashMap<u32, Watched>>),
     mut shown: Query<&mut Visibility>,
-    puppets: Query<(), With<crate::coop::Puppet>>,
+    puppets: Query<(), With<crate::online::Puppet>>,
 ) {
     let dt = time.delta_secs();
     let own = screen.0.as_ref().map(|d| d.board);
@@ -428,7 +428,7 @@ fn show(node: Option<Entity>, shown: &mut Query<&mut Visibility>) {
 }
 
 /// The co-op puppets (other players' bodies).
-type Puppets<'w, 's> = Query<'w, 's, (), With<crate::coop::Puppet>>;
+type Puppets<'w, 's> = Query<'w, 's, (), With<crate::online::Puppet>>;
 
 /// How far from the throw line the other player's body is still taken for the one at this
 /// board (it waits back from the line between its turns) [design].

@@ -230,7 +230,7 @@ fn puppets(
     mut clips: ResMut<PuppetClips>,
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
-    mut actors: Query<(Entity, &ActorRig, Option<&mut CheckAnim>), With<crate::coop::Puppet>>,
+    mut actors: Query<(Entity, &ActorRig, Option<&mut CheckAnim>), With<crate::online::Puppet>>,
 ) {
     let dt = time.delta_secs().min(0.1);
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
@@ -280,7 +280,7 @@ fn puppets(
 /// A puppet's weapon in the hand is out of sight while its player has the Pip-Boy up
 /// ([`CheckPlay::hides_weapon`]): its `Weapon` node is hidden, and shown again after.
 /// A holstered weapon stays seen.
-fn hide_weapons(mut actors: Query<(&ActorRig, &mut CheckAnim, &crate::weapons::WeaponHold, &BlendPlayer), With<crate::coop::Puppet>>, mut visibility: Query<&mut Visibility>) {
+fn hide_weapons(mut actors: Query<(&ActorRig, &mut CheckAnim, &crate::weapons::WeaponHold, &BlendPlayer), With<crate::online::Puppet>>, mut visibility: Query<&mut Visibility>) {
     for (rig, mut anim, hold, player) in &mut actors {
         let hide = anim.play.hides_weapon() && hold.in_hand();
         if hide == anim.weapon_hidden {

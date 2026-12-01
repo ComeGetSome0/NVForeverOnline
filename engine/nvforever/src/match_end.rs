@@ -28,7 +28,7 @@
 //!   side; this player is side 1 when at another player's board (`joined`). The bodies:
 //!   this player's own third-person body (`PlayerIdles::third`, as an idle a script asked
 //!   for), the co-op puppet of the other player (its `ActorRig`, found by the reference
-//!   `coop::Coop::puppet_reference` gives), and the darts opponent NPC
+//!   `online::Coop::puppet_reference` gives), and the darts opponent NPC
 //!   (`DartsOpponent`, once it has stopped walking). Each screen finds the winner in the
 //!   match state it already shows (the owner's and the joined player's views carry the
 //!   same `winner`), so no new co-op message is needed [design].
@@ -1172,7 +1172,7 @@ fn arm_watch(
     real: Res<Time<Real>>,
     mut st: ResMut<MatchEnd>,
     (watch, screen, table): ArmScreens,
-    (tables, coop): (Option<Res<nvf_play::coop_tables::Tables>>, Option<Res<crate::coop::Coop>>),
+    (tables, coop): (Option<Res<nvf_play::coop_tables::Tables>>, Option<Res<crate::online::Coop>>),
     player: Option<Res<Player>>,
     menu: Option<Res<nvf_play::menu::ActiveMenu>>,
     mut seen: Local<Option<WonSeen>>,
@@ -1220,7 +1220,7 @@ fn arm_watch(
 /// The arm-wrestling end view starts once no body of its pair is on its chair any more
 /// (or [`ARM_HOLD`] s on) [design: the lead, ship15: hold the lineup until both of the
 /// pair are standing].
-fn arm_hold(real: Res<Time<Real>>, mut st: ResMut<MatchEnd>, coop: Option<Res<crate::coop::Coop>>, rigs: Query<(&ActorRig, Has<crate::furniture::OnFurniture>)>) {
+fn arm_hold(real: Res<Time<Real>>, mut st: ResMut<MatchEnd>, coop: Option<Res<crate::online::Coop>>, rigs: Query<(&ActorRig, Has<crate::furniture::OnFurniture>)>) {
     let now = real.elapsed_secs();
     let Some(h) = st.hold.as_ref() else { return };
     let seated = h.ended.sides.iter().find_map(|&(who, _)| {
@@ -1296,7 +1296,7 @@ fn react(
     real: Res<Time<Real>>,
     mut st: ResMut<MatchEnd>,
     mut pi: Option<ResMut<PlayerIdles>>,
-    coop: Option<Res<crate::coop::Coop>>,
+    coop: Option<Res<crate::online::Coop>>,
     opponent: Option<Res<DartsOpponent>>,
     (mut parts, mut models): (ResMut<ActorParts>, ModelCtx),
     mut rigs: Query<(Entity, &ActorRig, Option<&mut ActorIdle>, Has<crate::furniture::OnFurniture>)>,

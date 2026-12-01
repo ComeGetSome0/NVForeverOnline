@@ -1,6 +1,6 @@
 //! The server's process: started from the settings file, its output read line by line on
 //! threads of its own, its commands written to its standard input (the server's side:
-//! engine/nvforever/src/coop/admin.rs).
+//! engine/nvforever/src/online/admin.rs).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

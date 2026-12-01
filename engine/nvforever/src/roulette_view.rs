@@ -134,7 +134,7 @@ const PUPPET_REACH: f32 = 250.0;
 /// table in the seated view, "some npc interrupted our game").
 fn hide_players(
     want: Res<TableCamera>,
-    puppets: Query<(Entity, &GlobalTransform), With<crate::coop::Puppet>>,
+    puppets: Query<(Entity, &GlobalTransform), With<crate::online::Puppet>>,
     mut visibility: Query<&mut Visibility>,
     mut hidden: Local<Vec<(Entity, Visibility)>>,
 ) {

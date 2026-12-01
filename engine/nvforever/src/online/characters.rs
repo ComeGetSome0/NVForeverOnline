@@ -23,20 +23,20 @@
 //!   player here has, and a client that cannot put its kept character on sends none that
 //!   run (the review of 2026-11-27).
 //!
-//! - **The items are the server's** (server authority, stage 1, `coop::holdings`): the
+//! - **The items are the server's** (server authority, stage 1, `online::holdings`): the
 //!   player's stand-in's inventory is the truth. Every move the server makes of a
 //!   player's items (`Kept::moved`: a put in or a take from a shared container or a body,
-//!   `coop::stash`; an item picked up or dropped, `replication`; barter and crafting,
-//!   `coop::trade`; the starting kit, `coop::life`; an event's reward) goes on the
+//!   `online::stash`; an item picked up or dropped, `replication`; barter and crafting,
+//!   `online::trade`; the starting kit, `online::life`; an event's reward) goes on the
 //!   stand-in; a script's AddItem on the player is the stand-in's already. A character a
-//!   client sends keeps the stand-in's items (`coop::ownership`). The ledger of P6 is
+//!   client sends keeps the stand-in's items (`online::ownership`). The ledger of P6 is
 //!   gone: with the server's items the truth, a client's count is never taken, so there is
 //!   nothing to hold it to.
 //!
 //! - **The server keeps the character on the player's stand-in** (server authority, stage
 //!   0, online-server.md §25): a character read back or sent is put on the player's actor
 //!   in the server's world (`CoopPlayer::put_on_actor`, once the actor exists), with each
-//!   part from its owner (`coop::ownership`: stage 0, the position the server's, the rest
+//!   part from its owner (`online::ownership`: stage 0, the position the server's, the rest
 //!   the client's). The level, XP, perks and the rest of [`fnv_game::coop::Character`]
 //!   have no place on an actor that is not the game's own player: the server keeps them
 //!   beside it ([`Kept::last`]). The server saves each player itself from its stand-in
@@ -120,19 +120,19 @@ pub struct Kept {
     broken: bool,
     /// The client: its character went as it left.
     sent_leaving: bool,
-    /// The server: the containers the database keeps, read at start, for `coop::stash`.
+    /// The server: the containers the database keeps, read at start, for `online::stash`.
     kept_containers: Option<Vec<(String, Vec<nvf_store::ItemRow>)>>,
-    /// The server: players with no character kept here, for `coop::life`'s first join.
+    /// The server: players with no character kept here, for `online::life`'s first join.
     new_here: Vec<u8>,
     /// The server: players whose kept character came back, with where it was last (cell,
-    /// feet, yaw), for `coop::life` to put them there.
+    /// feet, yaw), for `online::life` to put them there.
     returning: Vec<(u8, FormId, [f32; 3], f32)>,
     /// The server: players whose character may be kept (one came back, or its sheet was
-    /// taken), and those making one (`coop::creation`).
+    /// taken), and those making one (`online::creation`).
     keeps: std::collections::BTreeSet<u8>,
     making: std::collections::BTreeSet<u8>,
     /// The client: the server keeps no character for its account: one is made first
-    /// (`coop::creation`).
+    /// (`online::creation`).
     to_make: bool,
     /// The server: its own moves of players' items not yet on their stand-ins
     /// ([`Kept::moved`]): player, form, count (+ to it, - from it).
@@ -140,12 +140,12 @@ pub struct Kept {
     /// The server: the newest intents' number taken from each player, its checksums that
     /// parted in a row, the worn items told of that its stand-in does not hold (logged
     /// once), and its shots and ammunition spent since its last checksum
-    /// (`coop::holdings`).
+    /// (`online::holdings`).
     intents_seen: std::collections::BTreeMap<u8, u32>,
     parted: std::collections::BTreeMap<u8, u8>,
     worn_told: std::collections::BTreeSet<(u8, u32)>,
     shots: std::collections::BTreeMap<u8, (u16, i64)>,
-    /// The client: its watch over its items (`coop::holdings`), and the forged item of a
+    /// The client: its watch over its items (`online::holdings`), and the forged item of a
     /// test (`NVF_COOP_TEST_FORGE`) added.
     tracker: super::holdings::Tracker,
     forged: bool,
@@ -195,7 +195,7 @@ impl Kept {
     }
 
     /// The client: a hit of `n` whose armour step the server took is coming: its fall in
-    /// health is the server's, not a hurt of this player's own world (`coop::holdings`).
+    /// health is the server's, not a hurt of this player's own world (`online::holdings`).
     pub(super) fn health_excuse(&mut self, n: f32) {
         self.tracker.health_excuse(n);
     }
@@ -215,7 +215,7 @@ impl Kept {
     }
 
     /// The client: a move the server makes itself took `n` of `form` from this player
-    /// (`coop::holdings`): its fall is not the player's own use.
+    /// (`online::holdings`): its fall is not the player's own use.
     pub(super) fn excuse(&mut self, form: u32, n: i32) {
         self.tracker.excuse(form, n, clock());
     }
@@ -239,7 +239,7 @@ impl Kept {
     }
 
     /// The server: player `id`'s sheet was taken: its character is kept from now on, and
-    /// it starts at the first-join point (`coop::life`).
+    /// it starts at the first-join point (`online::life`).
     pub(super) fn made_here(&mut self, id: u8) {
         self.making.remove(&id);
         self.keeps.insert(id);
@@ -263,12 +263,12 @@ impl Kept {
         self.ready = Some(Instant::now());
     }
 
-    /// The players new here since last asked (`coop::life`).
+    /// The players new here since last asked (`online::life`).
     pub(super) fn take_new_here(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.new_here)
     }
 
-    /// The players back since last asked, with where they were (`coop::life`).
+    /// The players back since last asked, with where they were (`online::life`).
     pub(super) fn take_returning(&mut self) -> Vec<(u8, FormId, [f32; 3], f32)> {
         std::mem::take(&mut self.returning)
     }
@@ -279,7 +279,7 @@ impl Kept {
     }
 }
 
-/// Seconds since the first call: the clock of `coop::holdings`'s watch.
+/// Seconds since the first call: the clock of `online::holdings`'s watch.
 fn clock() -> f32 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_secs_f32()
@@ -348,7 +348,7 @@ impl SyncBody {
     }
 }
 
-/// A [`SyncBody`] as the parts of a `CharSync` (`coop::holdings`).
+/// A [`SyncBody`] as the parts of a `CharSync` (`online::holdings`).
 fn sync_parts(to: u8, serial: u32, body: &SyncBody) -> Vec<net::Progress> {
     let bytes = body.to_bytes();
     let chunks = nvf_coop::parts::pack(&bytes);
@@ -434,7 +434,7 @@ fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut 
 }
 
 /// Put `p` on stand-in `r` (module notes), keeping what the stand-in itself sets on its
-/// actor (`coop::stand_ins`: its AI off, sneaking as its player, a test's ghost).
+/// actor (`online::stand_ins`: its AI off, sneaking as its player, a test's ghost).
 fn put_on_stand_in(g: &mut fnv_game::Game, r: FormId, p: &fnv_game::coop::CoopPlayer) -> Result<(), String> {
     let own = g.extra.get(&r).map(|x| (x.ai_off, x.ghost, x.force_sneak));
     p.put_on_actor(g, r)?;
@@ -493,7 +493,7 @@ fn truth<'a>(k: &'a mut std::collections::BTreeMap<u8, Last>, world: &'a mut fnv
     }
 }
 
-/// The server (module notes, `coop::holdings`): its own moves on the stand-ins, then each
+/// The server (module notes, `online::holdings`): its own moves on the stand-ins, then each
 /// player's intents (taken when the stand-in has the item, else answered with the
 /// server's counts) and checksums (one that parts twice in a row is answered with the
 /// whole inventory); the worn items a player's state names that its stand-in does not
@@ -672,7 +672,7 @@ fn server_holdings(
             k.shots.insert(id, (st.attacks, 0));
             // Its health as its state shows it (percent) against the stand-in's: two that
             // part in a row are answered with the server's (stage 2).
-            // Not while the server holds it dead (`coop::life`): its game shows the downed
+            // Not while the server holds it dead (`online::life`): its game shows the downed
             // screen until it comes back [observed: the live check of 2026-12-01].
             if let (Some(a), true, false) = (actor.filter(|a| !rt.game.is_dead(*a)), k.last.get(&id).is_some_and(|l| !l.to_put), st.health == net::HEALTH_UNKNOWN) {
                 let (now, full) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(a));
@@ -827,7 +827,7 @@ fn server_progress(
     out
 }
 
-/// The client (module notes, `coop::holdings`): the server's counts taken as they are, its
+/// The client (module notes, `online::holdings`): the server's counts taken as they are, its
 /// own uses told, its checksum sent, and a test's forged item added.
 fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(u8, net::Progress)>, levelups: Vec<fnv_game::coop_rules::LevelUpChoice>, out: &mut Vec<net::Progress>) {
     let p = FormId::PLAYER_REF;
@@ -915,7 +915,7 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     }
     k.special_seen = Some(special);
     // The activators the player used lately, with their scripts: a rise one of them gives
-    // is a harvest asked of the server (`coop::holdings`).
+    // is a harvest asked of the server (`online::holdings`).
     let mut sources: Vec<(u32, FormId)> = Vec::new();
     for &(r, _) in &k.activated {
         let base = sim.world.peek(FormId(r)).map(|s| s.base).or_else(|| sim.world.placed.get(FormId(r)).map(|p| p.base));
@@ -1017,7 +1017,7 @@ pub fn keep_characters(
         k.keeps.retain(|id| coop.peers.contains_key(id));
         k.making.retain(|id| coop.peers.contains_key(id));
         // Characters players sent, and their requests. A character is its account's and goes
-        // by its name (`coop::accounts`, one session an account): a player logged in to
+        // by its name (`online::accounts`, one session an account): a player logged in to
         // none keeps nothing.
         let (heard, intents): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         for (id, what) in heard {
@@ -1046,9 +1046,9 @@ pub fn keep_characters(
             // Kept only when it reads back as a character.
             match serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole) {
                 Ok(mut player) => {
-                    // Each part from its owner (`coop::ownership`): the server's from its
+                    // Each part from its owner (`online::ownership`): the server's from its
                     // copy on the player's stand-in (where it is, as the server holds its
-                    // actor, `coop::authority`, not as its game says: where it comes back;
+                    // actor, `online::authority`, not as its game says: where it comes back;
                     // its items, stage 1), else from its last kept character.
                     let on_stand_in = k.last.get(&id).is_some_and(|l| !l.to_put);
                     let stand_in = coop.peers.get(&id).and_then(|p| p.actor).filter(|_| on_stand_in);
@@ -1082,7 +1082,7 @@ pub fn keep_characters(
                             }
                         }
                         // A new character's first copy is its game's (its sheet was checked,
-                        // `coop::creation`) [design].
+                        // `online::creation`) [design].
                         None => info!("characters: {name}'s first character here is as its game made it"),
                     }
                     let place = coop.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
@@ -1184,7 +1184,7 @@ pub fn keep_characters(
             }
         }
         // The server's own moves, then the players' intents and checksums (module notes,
-        // `coop::holdings`).
+        // `online::holdings`).
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             let actors: std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)> = coop.peers.iter().map(|(id, p)| (*id, (p.actor, p.samples.back().map(|s| s.1)))).collect();
             let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
@@ -1213,7 +1213,7 @@ pub fn keep_characters(
                 continue;
             }
             if total == 0 {
-                // A character is made first, and the server checks it (`coop::creation`).
+                // A character is made first, and the server checks it (`online::creation`).
                 info!("characters: the server keeps no character for this account: one is made first");
                 k.to_make = true;
                 continue;

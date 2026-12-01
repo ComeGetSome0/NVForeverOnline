@@ -31,7 +31,7 @@ impl Plugin for MateHeadsPlugin {
 /// player's camera, each 5 seconds: its reference, base, place, and whether it is a
 /// player's puppet or a host's NPC, to tell what a body with no name tag is.
 #[allow(clippy::type_complexity)]
-fn trace_bodies(time: Res<Time>, mut last: Local<f32>, cams: Query<(&Camera, &GlobalTransform), With<Camera3d>>, rigs: Query<(&ActorRig, &GlobalTransform, &InheritedVisibility, Has<crate::coop::Puppet>, Has<crate::coop::Remote>)>) {
+fn trace_bodies(time: Res<Time>, mut last: Local<f32>, cams: Query<(&Camera, &GlobalTransform), With<Camera3d>>, rigs: Query<(&ActorRig, &GlobalTransform, &InheritedVisibility, Has<crate::online::Puppet>, Has<crate::online::Remote>)>) {
     let now = time.elapsed_secs();
     if now - *last < 5.0 {
         return;

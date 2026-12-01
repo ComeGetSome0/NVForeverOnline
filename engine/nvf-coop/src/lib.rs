@@ -1,7 +1,8 @@
-//! Co-op prototype for a private fork of NVForever: a host and up to five guests, each
-//! playing their own game and seeing the others as NPCs. `net` is the link, `code` the
-//! lobby codes, `reach` how the host's router is asked to let friends in, `steam` how
-//! Steam's relays let them in instead; the game side is `engine/nvforever/src/coop.rs`.
+//! The online server's network (private fork of NVForever): an online server and up to
+//! `net::MAX_GUESTS` players, each running its own game and seeing the others as NPCs.
+//! `net` is the link and its messages, `rel` the reliable stream, `secure` the encrypted
+//! handshake, `repl` the replication stream's items and `parts` a message cut in parts;
+//! the game side is `engine/nvforever/src/online.rs`.
 
 pub mod net;
 pub mod parts;

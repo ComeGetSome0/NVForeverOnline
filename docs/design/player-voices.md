@@ -42,7 +42,7 @@ Decisions taken with the owner (2026-11-05 planning session):
 - **Co-op lines** `engine/nvf-coop/src/net.rs`: `Msg::Lines` sends `LineView { speaker,
   target, topic, info, remaining, flags }` from the host to guests. Players already have
   speaker ids (`LineView::HOST`, `LineView::guest(id)`). Looks travel as `Msg::Look`
-  (`encode_look` in `engine/nvforever/src/coop.rs`). The protocol is at `VERSION` 15.
+  (`encode_look` in `engine/nvforever/src/online.rs`). The protocol is at `VERSION` 15.
 - **Character creator** `engine/nvf-play/src/creator.rs`, rows and tabs in
   `creator/model.rs`. The look it edits is `fnv_game::chargen::Look` (serde, saved with
   the game).

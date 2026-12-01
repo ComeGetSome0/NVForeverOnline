@@ -3,7 +3,7 @@
 //! makes one in the engine's own menus, opened one after another without the opening's
 //! quest, and the server checks the sheet by the menus' rules before it keeps anything.
 //!
-//! - **The client** (`coop::characters` tells it none is kept) opens the race menu (the
+//! - **The client** (`online::characters` tells it none is kept) opens the race menu (the
 //!   character creator, 1036, drawn in its studio: not in the world it has not joined
 //!   yet), the name (1051), a plain S.P.E.C.I.A.L. window (`nvf_play::special_window`,
 //!   in place of the Vigor Tester's menu 1074: the owner, 2026-12-01), the tag skills
@@ -15,7 +15,7 @@
 //!   different taggable skills, at most the load order's number of traits, a name, a
 //!   playable adult race of the actor records), and answers. A taken sheet lets the
 //!   player's character be kept (`characters::Kept::made_here`) and brings it to the
-//!   first-join point with the starting kit (`coop::life`); a refused one is in the audit.
+//!   first-join point with the starting kit (`online::life`); a refused one is in the audit.
 //!
 //! Test aid `NVF_COOP_TEST_SHEET=<JSON>`: what the sheet says in place of the menus'
 //! (any of `name`, `special`, `tags`, `traits`), put on the player before it is sent; a

@@ -139,9 +139,7 @@ pub fn admin(
     mut exit: MessageWriter<AppExit>,
     (streamer, phys, world, loc, player): Running,
 ) {
-    if !super::server() {
-        return;
-    }
+    // Added by the server only (`online::server`).
     let start = start_place(sim.as_deref(), loc.as_deref(), player.as_deref());
     let active = Active { streamer: streamer.as_deref(), phys: phys.as_deref(), world: world.as_ref().map(|w| w.world), start };
     let admin = &mut *admin;

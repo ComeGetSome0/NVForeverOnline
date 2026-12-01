@@ -159,7 +159,7 @@ mod weapons;
 mod lodgen;
 mod nav;
 // Co-op prototype (private fork): --host / --join.
-mod coop;
+mod online;
 // B42 Inject / Interact item animations, seen by co-op players too (consume_anims.rs).
 mod consume_anims;
 // The drinking contest's win shot: one camera on the dancing winner, lit (drink_stage.rs).
@@ -1318,8 +1318,8 @@ fn main() -> AppExit {
     let _ = COMMAND_LINE.set(line);
     // An online server (coop.rs `server`): hosts at once, nobody plays, nothing to hear.
     if args.server {
-        coop::set_server();
-        args.host = args.host.or(Some(coop::DEFAULT_PORT));
+        online::set_server();
+        args.host = args.host.or(Some(online::DEFAULT_PORT));
         args.god = true;
         args.no_music = true;
         args.no_sound = true;
@@ -1327,7 +1327,7 @@ fn main() -> AppExit {
         if args.coop_name == "Courier" {
             args.coop_name = "Server".into();
         }
-        eprintln!("server: an online server on port {} (--server)", args.host.unwrap_or(coop::DEFAULT_PORT));
+        eprintln!("server: an online server on port {} (--server)", args.host.unwrap_or(online::DEFAULT_PORT));
     }
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -1505,30 +1505,30 @@ fn main() -> AppExit {
     heap_stats::mark("plugins opened");
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
     // Co-op replication: the official masters' quests are the host's story.
-    coop::set_story_plugins(&args.plugins, &MASTERS);
-    coop::accounts::set_client(args.account.as_deref(), args.register);
+    online::set_story_plugins(&args.plugins, &MASTERS);
+    online::accounts::set_client(args.account.as_deref(), args.register);
     if args.server {
         // What only a player at the screen needs does not run (`nvf_play::own_player`);
         // `NVF_SERVER_KEEP_PLAYER_SYSTEMS` keeps it, for measuring what that saves.
         let keep = std::env::var_os("NVF_SERVER_KEEP_PLAYER_SYSTEMS").is_some();
         nvf_play::ONLINE_SERVER.store(!keep, std::sync::atomic::Ordering::Relaxed);
-        coop::set_server_timescale(args.timescale);
-        coop::predict::set_predict(args.predict);
+        online::set_server_timescale(args.timescale);
+        online::predict::set_predict(args.predict);
         // A path search gives up sooner on a server: its navmesh spans every player's area,
         // and one that finds no way expanded most of it (online-server.md §25, P8's profile).
         fnv_nav::path::set_search_cap(SERVER_PATH_CAP);
         eprintln!("server: path searches stop after {SERVER_PATH_CAP} triangles a leg");
         // PvP is on on a server unless it says otherwise (co-op's Friendly Fire is off).
-        std::env::set_var(coop::FRIENDLY_FIRE_ENV, if args.pvp == "on" { "1" } else { "0" });
+        std::env::set_var(online::FRIENDLY_FIRE_ENV, if args.pvp == "on" { "1" } else { "0" });
         eprintln!("server: PvP {}", args.pvp);
-        std::env::set_var(coop::UNLOCK_ENV, &args.unlock);
+        std::env::set_var(online::UNLOCK_ENV, &args.unlock);
         eprintln!("server: locks open for anyone: {}", args.unlock);
-        coop::snapshot::set_minutes(args.snapshot_minutes.max(1.0));
-        if let Err(e) = coop::life::set_settings(args.spawn_points.as_deref(), args.first_join.as_deref(), args.start_kit.as_deref(), args.corpse_minutes) {
+        online::snapshot::set_minutes(args.snapshot_minutes.max(1.0));
+        if let Err(e) = online::life::set_settings(args.spawn_points.as_deref(), args.first_join.as_deref(), args.start_kit.as_deref(), args.corpse_minutes) {
             error!("online server: {e}");
             std::process::exit(2);
         }
-        if let Err(e) = coop::zones::set_file(args.safe_zones.as_deref()) {
+        if let Err(e) = online::zones::set_file(args.safe_zones.as_deref()) {
             error!("online server: {e}");
             std::process::exit(2);
         }
@@ -1581,9 +1581,9 @@ fn main() -> AppExit {
     if let Some(why) = &load_failed {
         eprintln!("load: {why}; opening the main menu");
     }
-    // An online server comes back from its newest world snapshot (`coop::snapshot`).
+    // An online server comes back from its newest world snapshot (`online::snapshot`).
     if args.server && args.load.is_none() {
-        if let Some(p) = coop::snapshot::restore() {
+        if let Some(p) = online::snapshot::restore() {
             args.load = Some(p.display().to_string());
         }
     }
@@ -1593,7 +1593,7 @@ fn main() -> AppExit {
             // A server whose snapshot does not load starts on a new world, not the menu.
             Err(why) if args.server => {
                 eprintln!("server: the world snapshot cannot be loaded ({why}); a new world");
-                coop::snapshot::not_restored();
+                online::snapshot::not_restored();
                 args.load = None;
                 None
             }
@@ -2551,7 +2551,7 @@ fn main() -> AppExit {
             app.add_plugins(pose_watch::PoseWatchPlugin);
             app.add_plugins(actor_twins::ActorTwinsPlugin);
             // Co-op (private fork): idle until a lobby is opened or joined.
-            app.add_plugins(coop::CoopPlugin(coop::Config { host: args.host, join: args.join.clone(), name: args.coop_name.clone(), base: args.coop_base, max_players: args.max_players }));
+            app.add_plugins(online::OnlinePlugin(online::Config { host: args.host, join: args.join.clone(), name: args.coop_name.clone(), base: args.coop_base, max_players: args.max_players }));
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).

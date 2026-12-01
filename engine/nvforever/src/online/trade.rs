@@ -11,8 +11,8 @@
 //!   container the server's own world gives it (`nvf_play::menu::merchant_stock`), that
 //!   container still holds what is bought and the caps it pays, and the caps paid are
 //!   within [`price_bound`]. It moves the goods and caps in the merchant's container (kept
-//!   in the database as `coop::stash` keeps a container) and the player's side on its
-//!   stand-in (`coop::characters`: the server's items are the truth, stage 1). A recipe is
+//!   in the database as `online::stash` keeps a container) and the player's side on its
+//!   stand-in (`online::characters`: the server's items are the truth, stage 1). A recipe is
 //!   made when the server's data has it with the same ingredients and outputs; its
 //!   ingredients and outputs go on the stand-in. Every trade is in the audit.
 //! - A player's own side short of what its stand-in holds (what it sells, the caps it

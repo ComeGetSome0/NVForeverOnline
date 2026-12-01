@@ -258,7 +258,7 @@ type Seats<'w> = (Option<Res<'w, nvf_play::armwrestle::ArmTable>>, Option<Res<'w
 
 /// The bodies that may sit on a seat: the rig, its furniture, its place, and whether it is
 /// another player's puppet.
-type SeatBodies = (Entity, &'static ActorRig, Option<&'static crate::furniture::OnFurniture>, &'static GlobalTransform, Has<crate::coop::Puppet>);
+type SeatBodies = (Entity, &'static ActorRig, Option<&'static crate::furniture::OnFurniture>, &'static GlobalTransform, Has<crate::online::Puppet>);
 
 /// Each frame, before the match poses the arms (`armwrestle_arm::arms`, which blends from
 /// this): a body on one of the arm-wrestling table's seats rests both forearms on the top.

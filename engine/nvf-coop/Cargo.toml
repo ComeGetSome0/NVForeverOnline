@@ -6,8 +6,8 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# Nothing of Bevy or the game: engine/nvforever/src/coop.rs draws the other players and
-# keeps guests on the host's leash.
+# Nothing of Bevy or the game: engine/nvforever/src/online.rs draws the other players and
+# runs the server's side.
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # The link's encryption (online-server.md §17.1): the Noise protocol, its NX pattern with

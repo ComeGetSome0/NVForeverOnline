@@ -160,19 +160,51 @@ mod leave;
 mod revive;
 mod syncing;
 pub mod predict;
+mod server;
+mod client;
 
 /// The port `--join` uses when the address names none (and a code without a port means).
 pub const DEFAULT_PORT: u16 = nvf_coop::net::DEFAULT_PORT;
 
-/// This run is an online server (`--server`, docs/design/online-server.md §3, phase P1):
-/// it hosts with nobody at it. Set once, before the app is built.
-static SERVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What this run is in the online game: the server (`--server`, docs/design/online-server.md
+/// §3) or a player's game (every other run, which may join a server from the main menu).
+/// Set once, before the app is built ([`set_server`]), and never changed: the systems of
+/// one role are added by its own plugin part ([`server::add`], [`client::add`]), so none
+/// asks it. Also a resource, for a system shared by both that does one thing on each.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Server,
+    Player,
+}
 
-/// Make this run an online server ([`SERVER`]).
+/// The run's [`Role`] (none set: a player's game).
+static ROLE: std::sync::OnceLock<Role> = std::sync::OnceLock::new();
+
+/// This run's [`Role`].
+pub fn role() -> Role {
+    ROLE.get().copied().unwrap_or(Role::Player)
+}
+
+/// Make this run an online server ([`Role::Server`]); before the app is built.
 pub fn set_server() {
-    SERVER.store(true, std::sync::atomic::Ordering::Relaxed);
+    if ROLE.set(Role::Server).is_err() {
+        warn!("online: the role was set already: {:?}", role());
+    }
     // No player of its own (phase G, online-server.md §20): `nvf_play::no_own_player`.
     nvf_play::NO_OWN_PLAYER.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The frame's online work, in this order (after the physics): what came in and what this
+/// game sends, the server's world round its players, the replication stream, a player's
+/// game following the server's world, then the progress and the screens. Each role's
+/// systems go in these sets ([`server::add`], [`client::add`]).
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum OnlineSet {
+    Inbound,
+    World,
+    Replicate,
+    Follow,
+    Progress,
 }
 
 /// Whether this game's host is an online server that predicts its players' movement
@@ -193,19 +225,18 @@ pub(crate) fn space_for(phys: &nvf_play::phys::PhysState, here: Place, place: Pl
     }
 }
 
-/// Movement predicted and reconciled (`predict`, §18.2): the server's run of its players'
-/// steps, a client's steps sent and the server's answers taken. A predicting client's
-/// physics runs at the server's rate (`predict::RATE`).
-fn predict_movement(mut commands: Commands, time: Res<Time>, mut coop: ResMut<Coop>, mut phys: Option<ResMut<nvf_play::phys::PhysState>>, loc: Option<Res<Location>>, forced: Option<Res<nvf_play::phys_rate::ForcedRate>>) {
+/// The server's run of its players' steps (`predict`, §18.2), when it predicts.
+fn predict_server(time: Res<Time>, mut coop: ResMut<Coop>, mut phys: Option<ResMut<nvf_play::phys::PhysState>>, loc: Option<Res<Location>>) {
+    let (Some(phys), true) = (phys.as_deref_mut(), predict::predicting()) else { return };
+    let Some(here) = loc.as_deref().map(place_of) else { return };
+    predict::server(&mut coop, phys, time.elapsed_secs(), |phys, place| space_for(phys, here, place));
+}
+
+/// A player's steps sent and the server's answers taken (`predict`, §18.2). A predicting
+/// player's physics runs at the server's rate (`predict::RATE`).
+fn predict_client(mut commands: Commands, time: Res<Time>, mut coop: ResMut<Coop>, mut phys: Option<ResMut<nvf_play::phys::PhysState>>, loc: Option<Res<Location>>, forced: Option<Res<nvf_play::phys_rate::ForcedRate>>) {
     let Some(phys) = phys.as_deref_mut() else { return };
     let now = time.elapsed_secs();
-    if server() {
-        if predict::predicting() {
-            let Some(here) = loc.as_deref().map(place_of) else { return };
-            predict::server(&mut coop, phys, now, |phys, place| space_for(phys, here, place));
-        }
-        return;
-    }
     let predicts = host_predicts(&coop);
     predict::client(&mut coop, phys, now, predicts, loc.as_deref().map(place_of));
     if coop.predict.on && forced.is_none() {
@@ -214,10 +245,11 @@ fn predict_movement(mut commands: Commands, time: Res<Time>, mut coop: ResMut<Co
     }
 }
 
-/// Whether this run is an online server ([`SERVER`]): no player of its own, no window
-/// (online-server.md §20, [`server_setup`]).
+/// Whether this run is an online server ([`Role::Server`]): no player of its own, no
+/// window (online-server.md §20, [`server_setup`]). For the code outside the systems
+/// (streaming, residents, the window); a system of one role is added by that role only.
 pub fn server() -> bool {
-    SERVER.load(std::sync::atomic::Ordering::Relaxed)
+    role() == Role::Server
 }
 /// How far behind the newest state the others are drawn, so there are two to blend.
 const DELAY: f32 = 0.1;
@@ -289,7 +321,7 @@ pub struct Config {
     pub max_players: usize,
 }
 
-pub struct CoopPlugin(pub Config);
+pub struct OnlinePlugin(pub Config);
 
 /// On a co-op puppet's root: the systems that would drive an NPC from the simulation
 /// (drawing its weapon in alarm, sneaking) leave it to the network.
@@ -387,7 +419,7 @@ const HIDE_AFTER: f32 = 3.0;
 /// host's, which it makes under the host's numbers ([`follow_looks`]).
 const GUEST_CREATED: u32 = 0xFF80_0000;
 
-impl Plugin for CoopPlugin {
+impl Plugin for OnlinePlugin {
     fn build(&self, app: &mut App) {
         let c = &self.0;
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
@@ -476,14 +508,15 @@ impl Plugin for CoopPlugin {
         }
         app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin, nvf_play::chat::ChatPlugin))
             .insert_resource(coop)
-            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates, share_npcs, areas::coop_areas, replication::replicate, follow_looks, follow_npcs, (syncing::syncing, syncing::join_flow).chain(), downed, revive::bodies, progress, duel_falls, replication::hud).chain().after(nvf_play::PlaySet::Physics))
+            .insert_resource(role())
+            // The frame's online work in order: what came in, the server's world round
+            // its players, the replication stream, a player's game following the
+            // server's world, then the progress and the screens.
+            .configure_sets(Update, (OnlineSet::Inbound, OnlineSet::World, OnlineSet::Replicate, OnlineSet::Follow, OnlineSet::Progress).chain().after(nvf_play::PlaySet::Physics))
+            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates).chain().in_set(OnlineSet::Inbound))
+            .add_systems(Update, replication::replicate.in_set(OnlineSet::Replicate))
+            .add_systems(Update, (downed, revive::bodies, progress, duel_falls, replication::hud).chain().in_set(OnlineSet::Progress))
             .add_systems(Update, peer_emotes.after(social_mates))
-            // An online server's players hear only those near them (P4, [`share_interest`]).
-            .add_systems(Update, share_interest.after(take_events))
-            // A player's movement predicted and reconciled (`predict`, §18.2), before its
-            // stand-in is put where the server holds it.
-            .add_systems(Update, predict_movement.after(take_events).before(stand_ins))
-            .add_systems(Update, server_setup.before(nvf_play::PlaySet::Scripts))
             // An online server's characters (`characters`), after the link's progress.
             .add_systems(Update, characters::keep_characters.after(progress))
             // An online server's accounts (`accounts`): a log-in before a character is kept.
@@ -496,31 +529,20 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, trade::trades.after(replication::replicate))
             // The chat (`chat`).
             .add_systems(Update, chat::chat.after(replication::replicate))
-            // A trip's arrival on an online server: also while the loading screen holds the
-            // game (the frame's other co-op systems wait for it to end).
-            .add_systems(Update, syncing::arrive.after(replication::replicate))
             // An online server's deaths and respawns (`life`): a dead player's things go
             // to its body before the stash's moves are read.
             .add_systems(Update, life::lives.after(replication::replicate).before(stash::share_containers))
-            // An online server's world kept in its database (`snapshot`).
-            .add_systems(Update, snapshot::take_snapshots)
-            // The server's commands and its status line (`admin`, §26).
-            .init_resource::<admin::Admin>()
-            .add_systems(Update, admin::admin.before(snapshot::take_snapshots))
             // An online server's safe zones (`zones`): who entered or left one.
             .add_systems(Update, zones::safe_zones.after(replication::replicate))
-            // The host's NPCs' health, for the bars over their heads here (`world_marks`).
-            .add_systems(Update, npc_health_heard.after(replication::replicate))
-            .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
-            .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate), replication::grass_fire_out.before(replication::replicate), replication::grass_fire_in.after(replication::replicate)))
-            .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
-            .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
-            // On the slide marker before the camera is placed, so the frame shows its view.
-            .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
-            .add_systems(Last, leave::host_ends)
             .add_systems(Last, characters::send_on_leaving.before(leave::host_ends))
             .add_message::<PuppetShot>()
             .add_systems(Update, (stand_ins, draw, peer_lights, pipboy_share, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test));
+        // What only the server runs, or only a player's game (the role is set before the
+        // app is built and never changes).
+        match role() {
+            Role::Server => server::add(app),
+            Role::Player => client::add(app),
+        }
     }
 }
 
@@ -1164,7 +1186,7 @@ impl Peer {
 /// passes a player's state, look and animations on only to those
 /// (`nvf_coop::net::Session::set_interest`).
 fn share_interest(time: Res<Time>, coop: Res<Coop>, mut at: Local<f32>) {
-    let Some(link) = coop.link.as_ref().filter(|l| l.is_host() && server()) else { return };
+    let Some(link) = coop.link.as_ref().filter(|l| l.is_host()) else { return };
     let now = time.elapsed_secs();
     if now - *at < HEARING_EVERY {
         return;
@@ -2225,11 +2247,7 @@ fn take_events(
 /// `player` with no subject names nobody (`fnv_game::Game::no_player`), and no cells are
 /// loaded for it (`Game::set_no_player`, `world::stream`, `nvf_play::no_own_player`): the
 /// world runs round the players only. Its clock runs at `--timescale` (§11, D4).
-///
-/// A player of an online server (once it heard the server's state) is offered the masters' service lines though their quests are barred there
-/// (`fnv_game::Game::online_services`, online-server.md §4, D2).
 fn server_setup(
-    coop: Res<Coop>,
     time: Res<Time>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
@@ -2238,7 +2256,7 @@ fn server_setup(
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     // The server's clock runs at its `--timescale` (online-server.md §11, D4).
-    if let (true, Some(sim)) = (server(), sim.as_deref_mut()) {
+    if let Some(sim) = sim.as_deref_mut() {
         let want = *SERVER_TIMESCALE.get().unwrap_or(&1.0);
         if sim.world.time_scale().is_some_and(|s| (s as f32 - want).abs() > 1e-3) {
             match sim.world.set_time_scale(want) {
@@ -2246,16 +2264,6 @@ fn server_setup(
                 Err(e) => warn_once!("online server: TimeScale cannot be set: {e}"),
             }
         }
-    }
-    if !server() {
-        let online = coop.server_heard();
-        // Test aid: every talk goes to the server (`fnv_game::remote_talk`).
-        rt.game.remote_talk_all = online && std::env::var_os("NVF_PLAY_TEST_REMOTE_TALK").is_some();
-        if rt.game.online_services != online {
-            rt.game.online_services = online;
-            info!("co-op: {}", if online { "a server's player: vendors' and doctors' lines are offered though their quests are barred there" } else { "no server: service lines need their quest running" });
-        }
-        return;
     }
     // `IsOnlineServer`, and the players are the stand-ins only (`fnv_game::online_fns`).
     rt.game.online_server = true;
@@ -2283,6 +2291,20 @@ fn server_setup(
         if !std::mem::replace(&mut *told, true) {
             info!("online server: 0x14 is seen by no actor (tdetect): it is the start place, not a player");
         }
+    }
+}
+
+/// A player's game: a server's player (once it heard the server's state) is offered the
+/// masters' service lines though their quests are barred there
+/// (`fnv_game::Game::online_services`, online-server.md §4, D2).
+fn player_setup(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    let online = coop.server_heard();
+    // Test aid: every talk goes to the server (`fnv_game::remote_talk`).
+    rt.game.remote_talk_all = online && std::env::var_os("NVF_PLAY_TEST_REMOTE_TALK").is_some();
+    if rt.game.online_services != online {
+        rt.game.online_services = online;
+        info!("co-op: {}", if online { "a server's player: vendors' and doctors' lines are offered though their quests are barred there" } else { "no server: service lines need their quest running" });
     }
 }
 
@@ -4268,7 +4290,7 @@ fn shared_of(what: net::Progress) -> nvf_play::coop_progress::Shared {
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
-        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } | net::Progress::LevelUp { .. } | net::Progress::Special { .. } => unreachable!("taken by coop::characters"),
+        net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } | net::Progress::LevelUp { .. } | net::Progress::Special { .. } => unreachable!("taken by online::characters"),
         net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
     }
 }

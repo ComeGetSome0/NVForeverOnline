@@ -40,11 +40,11 @@ What the co-op fork already has, and what each part gives the server [observed]:
 | Part | Where | What it gives |
 |---|---|---|
 | The host runs the world, guests draw it | `engine/nvf-coop/src/net.rs` module notes | The server is a host. Players are guests. |
-| Change log, reliable stream, compact actor stream (replication phases 1-3) | `engine/nvforever/src/coop/replication.rs`, `engine/nvf-coop/src/{repl,rel}.rs` | A guest's world changes only because the host said so. Actors are sent at 20, 10 or 3 Hz by distance, 18 bytes each. |
+| Change log, reliable stream, compact actor stream (replication phases 1-3) | `engine/nvforever/src/online/replication.rs`, `engine/nvf-coop/src/{repl,rel}.rs` | A guest's world changes only because the host said so. Actors are sent at 20, 10 or 3 Hz by distance, 18 bytes each. |
 | A guest runs no world logic | `Game::world_logic_off`, `crates/fnv-game/src/game.rs:1897` | Clients already run no quest, object or AI scripts. |
-| Areas around guests away from the host | `engine/nvforever/src/coop/areas.rs` | The host loads 5 x 5 cells around each guest for scripts, packages and AI. |
-| Fights away from the host | `engine/nvforever/src/coop/far_combat.rs` | Settled by numbers: the host has collision only around its own player. |
-| Each other player is an actor in the host's world | `stand_ins`, `engine/nvforever/src/coop.rs:2506` | A player's place in the world, its hits, its death. |
+| Areas around guests away from the host | `engine/nvforever/src/online/areas.rs` | The host loads 5 x 5 cells around each guest for scripts, packages and AI. |
+| Fights away from the host | `engine/nvforever/src/online/far_combat.rs` | Settled by numbers: the host has collision only around its own player. |
+| Each other player is an actor in the host's world | `stand_ins`, `engine/nvforever/src/online.rs:2506` | A player's place in the world, its hits, its death. |
 | Players' characters in a save | `CoopPlayer`, `crates/fnv-game/src/coop.rs:225` | Actor, actor values, character, effects of players 2-4. |
 | Quests of the official masters told apart from mods' | `Game::story_plugins`, `crates/fnv-game/src/game.rs:1926` | The base for "no original quests" (§4). |
 | Kill credit shared by everyone in the fight | `crates/fnv-game/src/coop_kills.rs` | The base for "reward everyone who took part" (§7). |
@@ -63,7 +63,7 @@ What the server lacks [observed]:
 - **The game clock stops for the host.** Waiting, sleeping and fast travel move it for
   everyone, and the host's menus and VATS change time.
 - **A guest's hit is trusted.** The guest computes its damage and sends the number
-  (`decode_hit`, `engine/nvforever/src/coop.rs:2137`).
+  (`decode_hit`, `engine/nvforever/src/online.rs:2137`).
 
 ## 3. The model: the server is a host with no player
 
@@ -151,7 +151,7 @@ Already settled for co-op: every player is "the player" for friendship and enmit
 (`Game::as_player`, `crates/fnv-game/src/coop.rs:875`) [observed]. On the server that
 stays: the players are one side for the world's actors. Players hurt each other by the
 PvP rule (§9.5, D6), which co-op's Friendly Fire switch already gates
-(`engine/nvforever/src/coop.rs`, `friendly_fire`). Factions among players are a later
+(`engine/nvforever/src/online.rs`, `friendly_fire`). Factions among players are a later
 design.
 
 ### 5.3 Characters

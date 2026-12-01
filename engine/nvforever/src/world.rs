@@ -280,11 +280,11 @@ pub struct Streamer {
     /// (`destroyed.rs`): kept here so a cell drawn again draws them so.
     pub model_overrides: HashMap<u32, String>,
     /// Co-op replication, the host's: its guests' surroundings, away from the host's own
-    /// (`coop::replication`). Not drawn here; their residents run in the high process as
+    /// (`online::replication`). Not drawn here; their residents run in the high process as
     /// those drawn do (`residents::simulated`).
     pub coop_areas: Vec<fnv_ai::LoadedArea>,
     /// An online server's players' interiors drawn beside its own place, each its one
-    /// cell (P8; `coop::areas`): their actors are drawn and fight there.
+    /// cell (P8; `online::areas`): their actors are drawn and fight there.
     pub extra_interiors: HashMap<u32, Entity>,
     /// Door travels so far ([`travel`]): what drew the place left must go (the full-detail
     /// ring, full_detail.rs, clears itself when it changes).
@@ -441,7 +441,7 @@ pub fn stream(
     // An online server draws its players' interiors beside its own place (P8): each its one
     // cell, at its own coordinates (they overlap this place's; nobody sees the server's
     // window), its collision in a space of its own (`nvf_play::phys`).
-    let want_inside: Vec<u32> = if crate::coop::server() {
+    let want_inside: Vec<u32> = if crate::online::server() {
         streamer.coop_areas.iter().filter_map(|a| match a.space { fnv_nav::Space::Interior(c) if Some(c) != streamer.interior => Some(c), _ => None }).collect()
     } else {
         Vec::new()
@@ -484,11 +484,11 @@ pub fn stream(
     let r = streamer.radius;
     // An online server has no player (phase G, §20): once its start is in it draws round
     // its players only; its start place is nobody's.
-    let own = !(crate::coop::server() && streamer.settled);
+    let own = !(crate::online::server() && streamer.settled);
     let mut want: HashSet<(i32, i32)> =
         if own { (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect() } else { HashSet::new() };
     // An online server draws its players' surroundings in this worldspace too, so their
-    // actors have rigs and bodies and fight for real there (P8; `coop::areas`); they are
+    // actors have rigs and bodies and fight for real there (P8; `online::areas`); they are
     // read ahead as its own are.
     let extra = server_centres(&streamer, world.world);
     if streamer.ahead.also != extra {
@@ -506,7 +506,7 @@ pub fn stream(
     // spawned is dropped at once: it has not been shown.
     let far: Vec<(i32, i32)> = streamer.loaded.keys().filter(|c| steps(c) > r + 1).copied().collect();
     // A server draws nothing: a square no player wants goes at once (its actors with it).
-    let fading = streamer.fade_secs > 0.0 && !crate::coop::server();
+    let fading = streamer.fade_secs > 0.0 && !crate::online::server();
     for c in far {
         if fading {
             streamer.fades.entry(c).or_insert(CellFade::new(1.0, true)).leaving = true;
@@ -979,9 +979,9 @@ fn loaded_models(_: &LoadOrder, _: &Placement, base: &BaseObject) -> bool {
 
 /// Start reading ahead the cells within `ring` steps of `centre` that are not drawn or
 /// The centres an online server draws besides its own player's (P8): its players' squares
-/// outdoors in `world` (`Streamer::coop_areas`, set by `coop::areas`); none elsewhere.
+/// outdoors in `world` (`Streamer::coop_areas`, set by `online::areas`); none elsewhere.
 fn server_centres(streamer: &Streamer, world: u32) -> Vec<(i32, i32)> {
-    if !crate::coop::server() {
+    if !crate::online::server() {
         return Vec::new();
     }
     streamer

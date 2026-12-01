@@ -577,7 +577,7 @@ pub(crate) fn show_actor(
     if let Some(mut lo) = lo {
         let step = t.translation.truncate() - before.0.truncate();
         // Put there, not walked: a step longer than any frame's walk or run (a script's
-        // move, a co-op guest's jump to where the host has it, `coop::NpcTrack::pose`)
+        // move, a co-op guest's jump to where the host has it, `online::NpcTrack::pose`)
         // has no speed, so no walk clip is asked for and no slide is measured (laptop
         // 1110e: one "moves with no movement clip" line per actor at its enable).
         let placed = step.length() > PLACED_STEP.max(PLACED_SPEED * dt);

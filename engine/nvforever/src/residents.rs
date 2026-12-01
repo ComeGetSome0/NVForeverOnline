@@ -1483,7 +1483,7 @@ pub struct Residents {
     /// The game state of the package choice without `--play`.
     own: Option<Box<Game<'static>>>,
     core: Core,
-    /// A co-op guest's (`crate::coop`): the host runs the world, so no actor here thinks
+    /// A co-op guest's (`crate::online`): the host runs the world, so no actor here thinks
     /// (no package, walk or fight); each is drawn where the host draws it, by reference.
     /// An actor the host has not drawn stays where it is. `None` in any other game.
     pub remote: Option<HashMap<u32, RemotePose>>,
@@ -1509,14 +1509,14 @@ impl Residents {
     }
 
     /// The fastest an actor runs here (its alert or calm run speed, units/s), for a
-    /// guest to tell a host NPC's script move from its run (`coop::NpcTrack::pose`).
+    /// guest to tell a host NPC's script move from its run (`online::NpcTrack::pose`).
     pub fn top_speed(&self, id: u32) -> Option<f32> {
         let id = FormId(id);
         self.core.ai.agents.contains_key(&id).then(|| self.core.ai.alert_speeds(id).run.max(self.core.ai.calm_speeds(id).run))
     }
 
     /// Where actor `id`'s AI has it now (space, feet, heading), when it is a resident
-    /// this game runs (`coop::share_npcs`: an NPC the host stopped drawing, item 179).
+    /// this game runs (`online::share_npcs`: an NPC the host stopped drawing, item 179).
     pub fn walker_of(&self, id: u32) -> Option<(Space, [f32; 3], f32)> {
         let a = self.core.ai.agents.get(&FormId(id))?;
         Some((a.walker.space, a.walker.feet, a.walker.heading))
@@ -1537,7 +1537,7 @@ impl Residents {
 
     /// The furniture actor `id`'s AI has it on where it stands (a seat, a bed, a cross),
     /// when it is a resident this game runs and is there, not on its way: the host sends
-    /// it for one it does not draw (`coop::share_npcs`), so a guest seats it there.
+    /// it for one it does not draw (`online::share_npcs`), so a guest seats it there.
     pub fn furniture_of(&self, id: u32) -> Option<u32> {
         let a = self.core.ai.agents.get(&FormId(id))?;
         seated_by_ai(a.activity, a.using.map(|f| f.0))
@@ -2112,7 +2112,7 @@ impl Core {
             None => streamer.loaded.keys().map(|g| CellKey::Exterior(*g)).collect(),
         };
         // A co-op host: the cells around each guest away from it are simulated too
-        // (`crate::coop::areas`), so their actors join as the host's own cells' do. Before
+        // (`crate::online::areas`), so their actors join as the host's own cells' do. Before
         // (night of 2026-11-09) only the host's cells and the interiors behind their doors
         // were taken: a guest at Primm found it empty. Exterior cells of the worldspace the
         // host draws go by its grid (`WorldData::grid_cell`); those of any other worldspace
@@ -3727,7 +3727,7 @@ fn drawn(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -
         (Space::Interior(c), _) if streamer.extra_interiors.contains_key(&c) => true,
         // An online server's players in other worldspaces: their squares' actors are drawn
         // there (no cell is drawn, its collision is in a space of its own, P8).
-        (Space::World(w), _) if w != world.world && crate::coop::server() && streamer.coop_areas.iter().any(|a| a.space == Space::World(w) && a.cells.contains(&fnv_world::cell_of(feet[0], feet[1]))) => true,
+        (Space::World(w), _) if w != world.world && crate::online::server() && streamer.coop_areas.iter().any(|a| a.space == Space::World(w) && a.cells.contains(&fnv_world::cell_of(feet[0], feet[1]))) => true,
         (Space::Interior(c), Some(i)) => c == i,
         (Space::World(w), None) => w == world.world && streamer.loaded.contains_key(&fnv_world::cell_of(feet[0], feet[1])),
         _ => false,
@@ -3866,7 +3866,7 @@ pub fn drive(
     // An online server updates its calm actors less often ([`SERVER_CALM_FRAMES`]), and
     // leaves its actors at rest out of the physics steps (`nvf_play::phys::NPCS_REST`).
     static CALM: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let calm = if crate::coop::server() { *CALM.get_or_init(|| std::env::var("NVF_SERVER_CALM_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(SERVER_CALM_FRAMES)) } else { 0 };
+    let calm = if crate::online::server() { *CALM.get_or_init(|| std::env::var("NVF_SERVER_CALM_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(SERVER_CALM_FRAMES)) } else { 0 };
     if res.core.ai.calm_frames != calm {
         res.core.ai.calm_frames = calm;
         nvf_play::phys::NPCS_REST.store(calm > 1, std::sync::atomic::Ordering::Relaxed);
@@ -4349,7 +4349,7 @@ pub fn drive(
 const BODY_CHECK_EVERY: f32 = 2.0;
 
 /// The bodies [`one_body_each`] counts: every actor rig but the other players' puppets.
-type DrawnBodies<'w, 's> = Query<'w, 's, (Entity, &'static crate::limbs::ActorRig, &'static GlobalTransform, Has<crate::coop::Remote>, Has<crate::locomotion::Dying>), Without<crate::coop::Puppet>>;
+type DrawnBodies<'w, 's> = Query<'w, 's, (Entity, &'static crate::limbs::ActorRig, &'static GlobalTransform, Has<crate::online::Remote>, Has<crate::locomotion::Dying>), Without<crate::online::Puppet>>;
 
 /// Each placed actor is drawn once (queue item 124: a co-op guest saw a second copy of an
 /// NPC standing in the first): every [`BODY_CHECK_EVERY`] seconds, the references with more

@@ -1,10 +1,10 @@
 //! Who owns each part of an online server's character (private fork,
 //! docs/design/online-server.md §25, server authority, stage 0): the server or the
 //! player's game. The server keeps each player's character on the player's stand-in actor
-//! (`coop::characters`); a character a client sends is kept with the server's parts taken
+//! (`online::characters`); a character a client sends is kept with the server's parts taken
 //! from the stand-in ([`compose`]), and the stand-in takes the client's parts from it, so
 //! it is always current. Stage 0 moved the position to the server (it already was:
-//! `coop::authority`), stage 1 the inventory; the stages after it move a part at a time by
+//! `online::authority`), stage 1 the inventory; the stages after it move a part at a time by
 //! changing [`OWNERS`].
 
 use fnv_game::coop::CoopPlayer;
@@ -30,7 +30,7 @@ pub enum Part {
     /// (`actor.actor_values`, `character.skill_points`, `tag_skills`, `tag_slots`, `perks`).
     Abilities,
     /// Karma and reputation: karma goes with [`Part::Values`] (changed by the server's
-    /// events only, `coop::characters`); reputation is the shared game's
+    /// events only, `online::characters`); reputation is the shared game's
     /// (`PlayerState`), not a character's. Listed so its owner is decided here; no field
     /// of its own yet.
     Standing,
@@ -54,8 +54,8 @@ pub enum Owner {
 }
 
 /// Each part's owner. Stage 0: the client's, but the position (the server holds the
-/// player's actor where its moves were right, `coop::authority`). Stage 1: the inventory
-/// too (`coop::holdings`). Stage 2: health and the effects of what was taken or hit.
+/// player's actor where its moves were right, `online::authority`). Stage 1: the inventory
+/// too (`online::holdings`). Stage 2: health and the effects of what was taken or hit.
 /// Stage 3: the progression (level, XP, perks, skills, S.P.E.C.I.A.L.), karma, the other
 /// actor values and every effect; only [`Part::Other`] and the needs (radiation,
 /// dehydration, hunger, sleep, [`NEEDS`]), which the client's world runs, stay the

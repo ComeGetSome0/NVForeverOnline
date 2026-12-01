@@ -1,6 +1,6 @@
 //! An online server's log-in gate (private fork, docs/design/online-server.md §25, server
 //! authority, stage 0): until a player is logged in to an account
-//! (`coop::accounts`), the server takes from it only the link's own messages and its
+//! (`online::accounts`), the server takes from it only the link's own messages and its
 //! account's; every action (chat, a dropped or picked-up item, a shared container, a
 //! barter, a death, a shot or hit, an unlock, a door, a character's parts...) is dropped,
 //! logged at most once a second a player. One table ([`admitted`]) for every system, so
@@ -9,7 +9,7 @@
 //! Admitted before log-in [design]: the handshake and presence (joining, losing and
 //! regaining the link, leaving, its name), and its movement (its state, look and
 //! steps): the server places and checks a player's actor from its state
-//! (`coop::authority`), and holding it back would only leave the actor out of the world
+//! (`online::authority`), and holding it back would only leave the actor out of the world
 //! while the log-in screen is up; nothing a player gains comes through them.
 
 use nvf_coop::net::Event;

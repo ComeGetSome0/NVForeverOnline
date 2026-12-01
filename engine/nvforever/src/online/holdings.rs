@@ -1,6 +1,6 @@
 //! A player's items on an online server, kept by the server (private fork,
 //! docs/design/online-server.md §25, server authority, stage 1). The server's copy, on the
-//! player's stand-in actor, is the truth (`coop::ownership`: the inventory is the
+//! player's stand-in actor, is the truth (`online::ownership`: the inventory is the
 //! server's); the player's game says what it did with its items and the server checks it.
 //!
 //! - **The client** ([`Tracker`]) looks at its player's items four times a second. A fall
@@ -15,7 +15,7 @@
 //!   asked of the server (`net::Progress::Gain`), which checks the reference and gives it
 //!   on the stand-in. Every [`CHECK_EVERY`] seconds, with nothing held back, it
 //!   sends its inventory's checksum (`net::Progress::InvCheck`).
-//! - **The server** (`coop::characters`) takes each intent on the stand-in when the
+//! - **The server** (`online::characters`) takes each intent on the stand-in when the
 //!   stand-in has the item ([`apply`]; a use by the game's rules, `Game::consume`), and
 //!   answers one it cannot take with the server's counts of that item
 //!   (`net::Progress::CharDelta`); a checksum that parts from its own twice in a row with
@@ -26,7 +26,7 @@
 //!   hit does not explain (a fall, drowning, a trap) goes as a hurt
 //!   (`net::Progress::Hurt`, at most [`HURT_MAX`]); a client whose health parts from
 //!   the stand-in's twice in a row is told the server's (`CharDelta::health`). The server
-//!   says when a player dies (`coop::life`).
+//!   says when a player dies (`online::life`).
 
 use fnv_sim::{FormId, Inventory};
 use nvf_coop::net::{self, intent};

@@ -3,7 +3,7 @@
 //! it (or the one named on its command line), and shows what the server says of itself
 //! once a second (players, NPCs, frame time, traffic, the game's clock, memory), its
 //! players, its log, and the answers to the commands typed below. The commands are the
-//! server's own (`help` lists them; engine/nvforever/src/coop/admin.rs); the buttons send
+//! server's own (`help` lists them; engine/nvforever/src/online/admin.rs); the buttons send
 //! the same commands. Closing the window stops the server.
 //!
 //! Test aid: `NVF_SERVER_WINDOW_TEST="<seconds>:<what>;…"` does each thing at its time

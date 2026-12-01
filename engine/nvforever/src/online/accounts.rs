@@ -1,6 +1,6 @@
 //! An online server's accounts (private fork, docs/design/online-server.md §17.2, phase
 //! A1): a player logs in (or registers) before the server keeps its character, which then
-//! belongs to the account and goes by its name (`coop::characters`).
+//! belongs to the account and goes by its name (`online::characters`).
 //!
 //! - **The client** logs in with the account its log-in screen takes
 //!   (`nvf_play::account_screen`, shown once the server has welcomed it and again after a
@@ -89,7 +89,7 @@ pub struct Accounts {
     sent: bool,
     creds: Option<Client>,
     creds_read: bool,
-    /// New characters' sheets and their answers heard, for `coop::creation`.
+    /// New characters' sheets and their answers heard, for `online::creation`.
     sheets: Vec<(u8, Account)>,
     pub answered: Option<Result<String, String>>,
 }
@@ -107,7 +107,7 @@ impl Accounts {
         self.answered = None;
     }
 
-    /// The sheets heard since last asked (`coop::creation`).
+    /// The sheets heard since last asked (`online::creation`).
     pub(super) fn take_sheets(&mut self) -> Vec<(u8, Account)> {
         std::mem::take(&mut self.sheets)
     }

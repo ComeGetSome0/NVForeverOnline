@@ -97,7 +97,7 @@ pub fn share_containers(
                 coop.stash.kept_put = true;
                 let mut put = 0;
                 // A run-time reference's rows hold only on the world they were kept in: the
-                // snapshot (`coop::snapshot`); a new world's references of those numbers are
+                // snapshot (`online::snapshot`); a new world's references of those numbers are
                 // others.
                 let snapshot = super::snapshot::restored();
                 for (name, rows) in &kept {
