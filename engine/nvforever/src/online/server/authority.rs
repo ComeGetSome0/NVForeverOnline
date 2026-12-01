@@ -82,7 +82,7 @@ pub const FORGE_ENV: &str = "NVF_COOP_TEST_FORGE";
 
 /// The forging test aid's numbers: (damage times, speed).
 pub fn forged() -> (Option<f32>, Option<f32>) {
-    let Ok(v) = std::env::var(FORGE_ENV) else { return (None, None) };
+    let Some(v) = nvf_play::online_aid(FORGE_ENV) else { return (None, None) };
     let mut out = (None, None);
     for part in v.split(',') {
         match part.split_once(':') {
@@ -375,6 +375,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(feature = "online-test-aids"), ignore = "a build without the online test aids reads none")]
     fn the_forging_aid_reads_its_numbers() {
         std::env::set_var(FORGE_ENV, "damage:50,speed:3000");
         assert_eq!(forged(), (Some(50.0), Some(3000.0)));

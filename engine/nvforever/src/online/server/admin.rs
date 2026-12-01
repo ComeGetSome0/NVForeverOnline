@@ -183,7 +183,7 @@ pub fn admin(
             })
             .ok();
         info!("admin: the server takes commands on its console (help lists them) and writes its status every {STATUS_EVERY} s");
-        admin.script = std::env::var(COMMANDS_ENV).map(|t| scripted(&t)).unwrap_or_default();
+        admin.script = nvf_play::online_aid(COMMANDS_ENV).map(|t| scripted(&t)).unwrap_or_default();
         admin.began = time.elapsed_secs();
         if !admin.script.is_empty() {
             info!("admin: {} commands from {COMMANDS_ENV} (a test aid)", admin.script.len());

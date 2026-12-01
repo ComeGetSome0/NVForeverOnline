@@ -3866,7 +3866,7 @@ pub fn drive(
     // An online server updates its calm actors less often ([`SERVER_CALM_FRAMES`]), and
     // leaves its actors at rest out of the physics steps (`nvf_play::phys::NPCS_REST`).
     static CALM: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let calm = if crate::online::server() { *CALM.get_or_init(|| std::env::var("NVF_SERVER_CALM_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(SERVER_CALM_FRAMES)) } else { 0 };
+    let calm = if crate::online::server() { *CALM.get_or_init(|| nvf_play::online_aid("NVF_SERVER_CALM_FRAMES").and_then(|v| v.parse().ok()).unwrap_or(SERVER_CALM_FRAMES)) } else { 0 };
     if res.core.ai.calm_frames != calm {
         res.core.ai.calm_frames = calm;
         nvf_play::phys::NPCS_REST.store(calm > 1, std::sync::atomic::Ordering::Relaxed);

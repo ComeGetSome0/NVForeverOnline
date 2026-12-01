@@ -2319,7 +2319,7 @@ fn stand_ins(
                     info!("co-op: {} is {r} in this world", label(id, &p.name));
                     // Test aid (a server's load test in calm places): its players are
                     // ghosts, which no enemy detects or fights (SetGhost).
-                    if server() && std::env::var_os("NVF_SERVER_TEST_UNSEEN").is_some() {
+                    if server() && nvf_play::online_aid("NVF_SERVER_TEST_UNSEEN").is_some() {
                         rt.game.extra.entry(r).or_default().ghost = true;
                         info!("co-op: {} is a ghost (NVF_SERVER_TEST_UNSEEN): no enemy detects it", label(id, &p.name));
                     }

@@ -559,12 +559,12 @@ fn social_aid(
     player: Option<ResMut<Player>>,
     control: Res<crate::control::PlayerControl>,
 ) {
-    let steps = steps.get_or_insert_with(|| match std::env::var("NVF_PLAY_TEST_SOCIAL") {
-        Ok(v) => aid_steps(&v).unwrap_or_else(|e| {
+    let steps = steps.get_or_insert_with(|| match crate::online_aid("NVF_PLAY_TEST_SOCIAL") {
+        Some(v) => aid_steps(&v).unwrap_or_else(|e| {
             warn!("test aid: NVF_PLAY_TEST_SOCIAL: {e}");
             Vec::new()
         }),
-        Err(_) => Vec::new(),
+        None => Vec::new(),
     });
     if steps.is_empty() {
         return;

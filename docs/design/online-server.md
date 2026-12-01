@@ -1922,6 +1922,23 @@ behind a build feature. Done in stages, each its own commit:
   `NVF_NETBOT_FLOOD=<steps a round>`, passed on to the bots by the server's `bots`. Not yet:
   scenarios for a logged-in player (picking up, barter, death), which need a netbot that
   registers and makes a character.
+- **Stage 6, the online test aids behind a build feature**: `online-test-aids` (nvf-play
+  and nvforever, on by default, so the smoke runs and the checks work as before) is the
+  one way the online game reads its test aids, `nvf_play::online_aid(name)`: in a build
+  without it each reads as unset. Behind it: `NVF_SERVER_TEST_UNSEEN`,
+  `NVF_SERVER_TEST_COMMANDS`, `NVF_SERVER_CALM_FRAMES`, `NVF_SERVER_KEEP_PLAYER_SYSTEMS`,
+  `NVF_SERVER_HZ`, `NVF_COOP_TEST_FORGE`, `NVF_COOP_TEST_SHEET`, `NVF_COOP_KILL_IN_TALK`,
+  `NVF_PLAY_TEST_REMOTE_TALK`, `NVF_PLAY_TEST_CHAT`, `NVF_PLAY_TEST_LOBBY`,
+  `NVF_PLAY_TEST_SOCIAL`, `NVF_PLAY_TEST_DRINK_COOP`, `NVF_PLAY_TEST_ARMWRESTLE_COOP`. A
+  build for players and servers may leave them out (`cargo build --release
+  --no-default-features --features intro-video` in `engine/nvforever`). Not behind it, on
+  purpose: what the command line sets through the environment (`NVF_COOP_FRIENDLY_FIRE`
+  from `--pvp`, `NVF_COOP_UNLOCK` from `--unlock`), the account's password
+  (`NVF_ACCOUNT_PASSWORD`, `--account`'s), the token (`NVF_COOP_TOKEN`), the leaving
+  run's notes (`NVF_COOP_ENDED`, `NVF_COOP_NO_LOBBY`), the logs' own switches
+  (`NVF_REPLICATION_HUD`, `NVF_REPLICATION_PERF`, `NVF_COOP_NPC_TRACE`), the engine's own
+  `NVF_PLAY_TEST_*` (the smoke runs' aids for the whole game, not the online part's) and
+  the window's `NVF_SERVER_WINDOW_TEST` (the root workspace's `nvf-server`).
 
 ## 18. Containers and prediction
 

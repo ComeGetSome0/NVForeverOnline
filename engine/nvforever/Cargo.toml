@@ -111,7 +111,11 @@ winresource = "0.1"
 nvf-play = { workspace = true, features = ["test-support", "report-test-support"] }
 
 [features]
-default = ["intro-video"]
+default = ["intro-video", "online-test-aids"]
+# The online game's test aids (`nvf_play::online_aid`: NVF_SERVER_TEST_*, NVF_COOP_TEST_*,
+# NVF_SERVER_HZ...), docs/design/online-server.md §26.1 stage 6. A build for players and
+# servers may leave them out: `--no-default-features --features intro-video`.
+online-test-aids = ["nvf-play/online-test-aids"]
 # The intro film before a new game (nvf-play's `intro-video`: a GPL-3.0-or-later decoder,
 # as NVForever is).
 intro-video = ["nvf-play/intro-video"]

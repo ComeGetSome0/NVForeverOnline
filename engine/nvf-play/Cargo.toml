@@ -53,7 +53,10 @@ jiff = "1"
 [features]
 # [design, #2403] Synthetic private-screen fixtures for cross-crate reports tests only.
 report-test-support = []
-default = ["intro-video"]
+default = ["intro-video", "online-test-aids"]
+# The online game's test aids (`online_aid`: NVF_PLAY_TEST_CHAT, NVF_PLAY_TEST_LOBBY...),
+# docs/design/online-server.md §26.1 stage 6; a build without it reads none of them.
+online-test-aids = []
 # [design, #2652] Synthetic runtime fixtures for downstream engine tests.
 test-support = []
 # The intro film before a new game (src/intro.rs); its Bink decoder is GPL-3.0-or-later,

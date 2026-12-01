@@ -161,7 +161,7 @@ pub struct LobbyPlugin;
 impl Plugin for LobbyPlugin {
     fn build(&self, app: &mut App) {
         let mut aid = Vec::new();
-        if let Ok(v) = std::env::var("NVF_PLAY_TEST_LOBBY") {
+        if let Some(v) = crate::online_aid("NVF_PLAY_TEST_LOBBY") {
             for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
                 match part.split_once(':').and_then(|(t, a)| Some((t.trim().parse::<f32>().ok()?, a.trim().to_string()))) {
                     Some(x) => aid.push(x),

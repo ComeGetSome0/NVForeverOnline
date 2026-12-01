@@ -508,7 +508,7 @@ pub(in crate::online) fn player_setup(coop: Res<Coop>, mut script: Option<ResMut
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let online = coop.server_heard();
     // Test aid: every talk goes to the server (`fnv_game::remote_talk`).
-    rt.game.remote_talk_all = online && std::env::var_os("NVF_PLAY_TEST_REMOTE_TALK").is_some();
+    rt.game.remote_talk_all = online && nvf_play::online_aid("NVF_PLAY_TEST_REMOTE_TALK").is_some();
     if rt.game.online_services != online {
         rt.game.online_services = online;
         info!("co-op: {}", if online { "a server's player: vendors' and doctors' lines are offered though their quests are barred there" } else { "no server: service lines need their quest running" });

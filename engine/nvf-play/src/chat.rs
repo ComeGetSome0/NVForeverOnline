@@ -94,7 +94,7 @@ pub struct ChatPlugin;
 
 impl Plugin for ChatPlugin {
     fn build(&self, app: &mut App) {
-        let mut aid: Vec<(f32, u8, String)> = std::env::var("NVF_PLAY_TEST_CHAT")
+        let mut aid: Vec<(f32, u8, String)> = crate::online_aid("NVF_PLAY_TEST_CHAT")
             .unwrap_or_default()
             .split(';')
             .filter_map(|s| {

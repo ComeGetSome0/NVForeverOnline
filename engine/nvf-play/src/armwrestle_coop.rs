@@ -915,7 +915,7 @@ struct AidState {
 /// Plays [`Aid`]: sits, taps at its rate while this player's match pulls, asks again,
 /// gets up (what the table's screen does for a player at the keys).
 fn arm_aid(time: Res<Time<Real>>, mut seat: ResMut<ArmSeat>, tables: Option<Res<Tables>>, mut st: Local<AidState>) {
-    let aid = st.aid.get_or_insert_with(|| std::env::var("NVF_PLAY_TEST_ARMWRESTLE_COOP").ok().and_then(|v| Aid::parse(&v))).clone();
+    let aid = st.aid.get_or_insert_with(|| crate::online_aid("NVF_PLAY_TEST_ARMWRESTLE_COOP").and_then(|v| Aid::parse(&v))).clone();
     let Some(aid) = aid else { return };
     let now = time.elapsed_secs();
     if let Some(t) = aid.sit.filter(|t| now >= *t && !st.did[0]) {

@@ -1617,7 +1617,7 @@ struct AidState {
 
 #[allow(clippy::too_many_arguments)]
 fn drink_aid(mut commands: Commands, time: Res<Time<Real>>, mut page: ResMut<StakePage>, mut activate: MessageWriter<DrinkActivate>, (screen, mut link): (Res<DrinkScreen>, ResMut<DrinkLink>), mut coop: ResMut<DrinkCoop>, mut st: Local<AidState>) {
-    let aid = st.aid.get_or_insert_with(|| std::env::var("NVF_PLAY_TEST_DRINK_COOP").ok().and_then(|v| Aid::parse(&v))).clone();
+    let aid = st.aid.get_or_insert_with(|| crate::online_aid("NVF_PLAY_TEST_DRINK_COOP").and_then(|v| Aid::parse(&v))).clone();
     let Some(aid) = aid else { return };
     let now = time.elapsed_secs();
     coop.aid_skill = Some(aid.skill);

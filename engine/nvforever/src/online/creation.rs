@@ -53,9 +53,9 @@ pub struct Creation {
 
 /// The test aid's sheet over the menus' (module notes).
 fn with_test_aid(sheet: Sheet) -> Sheet {
-    match std::env::var(SHEET_ENV) {
-        Ok(json) => sheet_over(sheet, &json),
-        Err(_) => sheet,
+    match nvf_play::online_aid(SHEET_ENV) {
+        Some(json) => sheet_over(sheet, &json),
+        None => sheet,
     }
 }
 
@@ -177,7 +177,7 @@ pub fn make_characters_client(
         if let Some(c) = corner.as_deref_mut() {
             c.push(format!("Character refused: {why}").into());
         }
-        if std::env::var_os(SHEET_ENV).is_some() {
+        if nvf_play::online_aid(SHEET_ENV).is_some() {
             st.stopped = true;
         } else {
             st.step = 0;
@@ -197,7 +197,7 @@ pub fn make_characters_client(
                 return;
             };
             match (w.is_open(), st.opened) {
-                (false, false) if std::env::var_os(SHEET_ENV).is_some() => st.step += 1,
+                (false, false) if nvf_play::online_aid(SHEET_ENV).is_some() => st.step += 1,
                 (false, false) => {
                     let sheet = nvf_play::script::with_world(rt, sim, |rt| fnv_game::chargen::SpecialSheet::for_menu(&mut rt.game));
                     w.open(sheet);

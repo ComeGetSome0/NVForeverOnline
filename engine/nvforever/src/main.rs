@@ -1510,7 +1510,7 @@ fn main() -> AppExit {
     if args.server {
         // What only a player at the screen needs does not run (`nvf_play::own_player`);
         // `NVF_SERVER_KEEP_PLAYER_SYSTEMS` keeps it, for measuring what that saves.
-        let keep = std::env::var_os("NVF_SERVER_KEEP_PLAYER_SYSTEMS").is_some();
+        let keep = nvf_play::online_aid("NVF_SERVER_KEEP_PLAYER_SYSTEMS").is_some();
         nvf_play::ONLINE_SERVER.store(!keep, std::sync::atomic::Ordering::Relaxed);
         online::set_server_timescale(args.timescale);
         online::predict::set_predict(args.predict);
@@ -2220,9 +2220,9 @@ fn main() -> AppExit {
         // default), 60 for another headless run; `NVF_SERVER_HZ` over either (0: as fast
         // as it goes, for measuring what a frame costs, P8's load test).
         let own = if args.server { f64::from(args.tick_hz) } else { 60.0 };
-        let hz = std::env::var("NVF_SERVER_HZ").ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(own);
+        let hz = nvf_play::online_aid("NVF_SERVER_HZ").and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(own);
         if args.server {
-            eprintln!("server: {hz} frames a second{}", if std::env::var_os("NVF_SERVER_HZ").is_some() { " (NVF_SERVER_HZ)" } else { "" });
+            eprintln!("server: {hz} frames a second{}", if nvf_play::online_aid("NVF_SERVER_HZ").is_some() { " (NVF_SERVER_HZ)" } else { "" });
         }
         let wait = if hz > 0.0 { std::time::Duration::from_secs_f64(1.0 / hz) } else { std::time::Duration::ZERO };
         plugins.disable::<bevy::winit::WinitPlugin>().add(bevy::app::ScheduleRunnerPlugin::run_loop(wait))

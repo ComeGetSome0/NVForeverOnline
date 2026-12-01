@@ -125,6 +125,17 @@ pub fn own_player() -> bool {
 /// players ([`no_own_player`]).
 pub static NO_OWN_PLAYER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// An online test aid's value (docs/design/online-server.md §26.1, stage 6): the
+/// environment's in a build with the `online-test-aids` feature (the default); none in a
+/// build without it, so a build for players and servers can leave every one out.
+pub fn online_aid(name: &str) -> Option<String> {
+    if cfg!(feature = "online-test-aids") {
+        std::env::var(name).ok()
+    } else {
+        None
+    }
+}
+
 /// Whether this game has no player of its own at all ([`NO_OWN_PLAYER`]).
 pub fn no_own_player() -> bool {
     NO_OWN_PLAYER.load(std::sync::atomic::Ordering::Relaxed)
