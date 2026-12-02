@@ -2101,6 +2101,12 @@ games, progress). What it left open, and what was done (protocol 166):
   as they ended. One that flies on its own is now sent as it leaves (`Msg::Flights`: from
   where, at what velocity) and flown in the other games for show: harmless, no reference,
   nothing left on the ground; its game's explosion takes it away.
+- **Checked** (2026-12-02, `--release`): the engine tests of nvf-coop, nvf-play and
+  nvforever (2607 and 2267 in the last two) and fnv-game's 569 pass; a server with two
+  headless clients: a frag grenade and a Super Mutant's missile flew on the other's game,
+  a scorpion's and a Fiend's blows were played and showed their impact, each Fiend's
+  Switchblade lay once, and a level-up with Retention was taken by the server. The
+  subtitles are checked by tests only. A player's puppet drops nothing either.
 
 ## 18. Containers and prediction
 
