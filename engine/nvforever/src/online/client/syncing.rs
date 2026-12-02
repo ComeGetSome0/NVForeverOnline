@@ -30,6 +30,7 @@ use nvf_coop::repl::{self, Effect};
 use nvf_play::coop_downed::SyncingScreen;
 use nvf_play::loading::Loading;
 use nvf_play::Location;
+use std::collections::HashSet;
 
 /// The guest asks this long (seconds) after its loading screen came down.
 const ASK_AFTER: f32 = 0.5;
@@ -78,6 +79,7 @@ pub(in crate::online) fn syncing(
     mut coop: ResMut<Coop>,
     loading: Option<Res<Loading>>,
     loc: Option<Res<Location>>,
+    player: Option<Res<nvf_play::player::Player>>,
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
     mut screen: ResMut<SyncingScreen>,
     mut st: Local<Sync>,
@@ -141,8 +143,9 @@ pub(in crate::online) fn syncing(
             return;
         }
         let serial = st.asked.map_or(1, |(s, _)| s + 1);
+        let (Some(place), Some(feet)) = (loc.as_deref().map(place_of), player.as_deref().map(|p| p.feet)) else { return };
         if let Some(link) = coop.link.as_ref() {
-            for item in repl::pack_effects(&[Effect::Sync { serial, done: false }], 1000) {
+            for item in repl::pack_effects(&[Effect::Sync { serial, done: false, place, feet }], 1000) {
                 link.send_reliable(None, item);
             }
             info!("co-op: syncing: asked the host for its world here ({serial})");
@@ -212,81 +215,141 @@ pub(in crate::online) struct JoinFlow {
 /// game started, seconds.
 const JOIN_PLACE_WAIT: f32 = 6.0;
 
-/// A trip to another place on an online server (the owner, 2026-12-01: entering an
-/// interior showed its NPCs and items as this game's own data has them for a moment): the
-/// loading screen waits ([`nvf_play::loading::Loading::server_busy`]) until the server has
-/// sent this player's new area whole and answered (the syncing screen's hand-shake,
-/// `Effect::Sync`), at most [`ARRIVE_GIVE_UP`] (real seconds: the game's clock stands
-/// still behind a loading screen).
+/// A trip to another place on an online server (online-server.md 26.4): the loading
+/// screen waits ([`nvf_play::loading::Loading::server_busy`]) until the server holds this
+/// player there, has the place loaded and has sent its state and its NPCs, and they are
+/// heard here; at most [`ARRIVE_GIVE_UP`] (real seconds: the game's clock stands still
+/// behind a loading screen).
 #[derive(Default)]
 pub(in crate::online) struct Arrive {
-    /// The place last synced (or played in).
+    /// The place last synced (or played in), and this player's feet a frame before.
     place: Option<Place>,
-    /// The place being arrived in, since when this game has been there, and the serial
-    /// asked (with when).
+    feet: Option<[f32; 3]>,
     going: Option<Going>,
     serial: u32,
 }
 
-/// A place being arrived in: the place, since when this game has been there, and the
-/// serial asked (with when).
-type Going = (Place, f32, Option<(u32, f32)>);
+/// A place being arrived in: since when this game has been there, the serial asked, and
+/// when the answer came.
+#[derive(Clone, Copy)]
+struct Going {
+    place: Place,
+    since: f32,
+    digest: bool,
+    asked: Option<u32>,
+    answered: Option<f32>,
+}
 
-/// How long after this game is in its new place the ask goes (its state, with the new
-/// place, has reached the server by then), seconds.
-const ARRIVE_ASK_AFTER: f32 = 0.3;
+/// Where this player is arriving or arrived, for the rest of the online work.
+#[derive(Default)]
+pub(in crate::online) struct Arrival {
+    /// The place arrived in behind the loading screen that is up: this player's state goes
+    /// to the server from there (before, none was sent until the screen was down, and the
+    /// server answered about the place left).
+    pub at: Option<Place>,
+    /// The place the server answered about, when (seconds of `Time`), and its NPCs there.
+    pub synced: Option<(Place, f32, HashSet<u32>)>,
+}
+
+impl Arrival {
+    /// When the server answered about `here`, and its NPCs there.
+    pub fn synced_in(&self, here: Option<Place>) -> Option<(f32, &HashSet<u32>)> {
+        self.synced.as_ref().filter(|(p, ..)| Some(*p) == here).map(|(_, at, npcs)| (*at, npcs))
+    }
+}
+
+/// The ask goes this long after this game is in its new place, seconds (its digest first).
+const ARRIVE_ASK_AFTER: f32 = 0.05;
 /// The longest the loading screen waits for the server's answer, seconds.
 const ARRIVE_GIVE_UP: f32 = 5.0;
+/// After the answer, the NPCs it listed are waited for this long at most, seconds.
+const ARRIVE_NPCS: f32 = 1.2;
 /// Serials of these asks start here, apart from the first join's.
 const ARRIVE_SERIALS: u32 = 1 << 20;
+/// Farther than this in one frame in the same worldspace, behind a loading screen, is a
+/// trip too (a fast travel, a script's move).
+const ARRIVE_JUMP: f32 = 4000.0;
 
-pub(in crate::online) fn arrive(time: Res<Time<Real>>, coop: Res<Coop>, loading: Option<ResMut<Loading>>, loc: Option<Res<Location>>, mut st: Local<Arrive>) {
+pub(in crate::online) fn arrive(
+    time: Res<Time<Real>>,
+    game_time: Res<Time>,
+    mut coop: ResMut<Coop>,
+    loading: Option<ResMut<Loading>>,
+    loc: Option<Res<Location>>,
+    player: Option<Res<nvf_play::player::Player>>,
+    mut st: Local<Arrive>,
+) {
     let Some(mut loading) = loading else { return };
+    let coop = &mut *coop;
     let online = coop.server_heard() && coop.link.as_ref().and_then(|l| l.id()).is_some();
     let here = loc.as_deref().map(place_of);
-    if !online || here.is_none() {
+    let feet = player.as_deref().map(|p| p.feet);
+    let (Some(here), Some(feet), true) = (here, feet, online) else {
         st.going = None;
         st.place = here;
+        st.feet = feet;
+        coop.arrival = Arrival::default();
         if loading.server_busy {
             loading.server_busy = false;
         }
         return;
-    }
+    };
     let now = time.elapsed_secs();
-    let here = here.expect("checked");
-    // A new place, behind a loading screen: its state is asked for.
-    if st.place != Some(here) && loading.active() && st.going.is_none_or(|(p, ..)| p != here) {
-        st.going = Some((here, now, None));
+    if !loading.active() {
+        coop.arrival.at = None;
+    }
+    let jumped = matches!(here, Place::Exterior(_)) && st.feet.is_some_and(|f| (f[0] - feet[0]).hypot(f[1] - feet[1]) > ARRIVE_JUMP);
+    st.feet = Some(feet);
+    let new = st.place != Some(here);
+    // A new place, behind a loading screen: its state is asked for. What was heard of the
+    // place left is not this one's.
+    if loading.active() && ((new && st.going.is_none_or(|g| g.place != here)) || (jumped && st.going.is_none())) {
+        st.going = Some(Going { place: here, since: now, digest: false, asked: None, answered: None });
         loading.server_busy = true;
+        coop.npcs.clear();
+        coop.unheard.clear();
+        coop.arrival = Arrival { at: Some(here), synced: None };
         info!("co-op: arriving in {here:?}: the loading screen waits for the server's state of it");
     }
     st.place = Some(here);
-    let Some((place, since, asked)) = st.going else {
+    let Some(mut g) = st.going else {
         loading.server_busy = false;
         return;
     };
-    let done = |why: &str, st: &mut Arrive, loading: &mut Loading| {
-        info!("co-op: arriving in {place:?}: {why} after {:.1} s", now - since);
+    let mut done = None;
+    if now - g.since >= ARRIVE_GIVE_UP {
+        done = Some("gave up waiting for the server's state".to_string());
+    } else if let Some(serial) = g.asked {
+        if g.answered.is_none() && coop.repl.sync_done == Some(serial) {
+            g.answered = Some(now);
+            let npcs = if coop.repl.here_in.0 == serial { std::mem::take(&mut coop.repl.here_in.1) } else { HashSet::new() };
+            coop.arrival.synced = Some((here, game_time.elapsed_secs(), npcs));
+        }
+        if let (Some(at), Some((_, npcs))) = (g.answered, coop.arrival.synced_in(Some(here))) {
+            let missing = npcs.iter().filter(|r| !coop.npcs.contains_key(r)).count();
+            if missing == 0 || now - at >= ARRIVE_NPCS {
+                done = Some(format!("the server's state came ({} NPCs, {missing} not heard)", npcs.len()));
+            }
+        }
+    } else if !g.digest {
+        // What this game holds there from an earlier visit, for the server to set right.
+        coop.repl.digest_now();
+        g.digest = true;
+    } else if now - g.since >= ARRIVE_ASK_AFTER {
+        st.serial = st.serial.wrapping_add(1);
+        let serial = ARRIVE_SERIALS + st.serial;
+        if let Some(link) = coop.link.as_ref() {
+            for item in repl::pack_effects(&[Effect::Sync { serial, done: false, place: here, feet }], 1000) {
+                link.send_reliable(None, item);
+            }
+        }
+        g.asked = Some(serial);
+    }
+    st.going = Some(g);
+    if let Some(why) = done {
+        info!("co-op: arriving in {:?}: {why} after {:.2} s", g.place, now - g.since);
         st.going = None;
         loading.server_busy = false;
-    };
-    if now - since >= ARRIVE_GIVE_UP {
-        done("gave up waiting for the server's state", &mut st, &mut loading);
-        return;
-    }
-    match asked {
-        None if now - since >= ARRIVE_ASK_AFTER => {
-            st.serial = st.serial.wrapping_add(1);
-            let serial = ARRIVE_SERIALS + st.serial;
-            if let Some(link) = coop.link.as_ref() {
-                for item in repl::pack_effects(&[Effect::Sync { serial, done: false }], 1000) {
-                    link.send_reliable(None, item);
-                }
-            }
-            st.going = Some((place, since, Some((serial, now))));
-        }
-        Some((serial, _)) if coop.repl.sync_done == Some(serial) => done("the server's state came", &mut st, &mut loading),
-        _ => {}
     }
 }
 

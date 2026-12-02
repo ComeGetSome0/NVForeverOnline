@@ -446,6 +446,7 @@ impl Plugin for OnlinePlugin {
             ai_was_off: None,
             joining_held: false,
             host_place: None,
+            arrival: Default::default(),
             downed_at: None,
             told_respawn: false,
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
@@ -664,6 +665,8 @@ pub(crate) struct Coop {
     joining_held: bool,
     /// A guest's: the host's place, and since when it has been there (seconds of `Time`).
     host_place: Option<(Place, f32)>,
+    /// A player's: the place it is arriving in, and the one the server answered about.
+    arrival: client::syncing::Arrival,
     /// This player is down: since when (seconds of `Time`), and whether it was told it
     /// can respawn.
     downed_at: Option<f32>,
@@ -1589,8 +1592,9 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     if at_main_menu(main_menu.as_deref()) {
         return;
     }
-    // Behind a loading screen the place is the one being left: keep the last state sent.
-    if state.as_ref().is_some_and(|s| *s.get() == PlayState::Loading) {
+    // Behind a loading screen the place is the one being left (keep the last state sent)
+    // until the trip is made: then the server is told at once (`client::syncing::arrive`).
+    if state.as_ref().is_some_and(|s| *s.get() == PlayState::Loading) && coop.arrival.at != Some(place_of(&loc)) {
         return;
     }
     let mut s = PlayerState::at(place_of(&loc), player.feet, player.heading);

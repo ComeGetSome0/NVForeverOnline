@@ -665,6 +665,16 @@ fn knocks(
     ws.tracked.retain(|id, _| seen.contains(id));
 }
 
+/// Whether reference `r` is in interior `interior` (None: outdoors).
+fn same_space(sim: &SimState, r: FormId, interior: Option<u32>) -> bool {
+    let cell = sim.world.peek(r).map_or_else(|| sim.refs.get(r).and_then(|p| p.cell), |s| s.cell);
+    match (cell, interior) {
+        (Some(c), Some(i)) => c.0 == i,
+        (Some(c), None) => sim.world.placed.world_of(c).is_some(),
+        (None, _) => true,
+    }
+}
+
 /// Pick-ups, drops, containers, activators and the sounds scripts ask for.
 #[allow(clippy::too_many_arguments)]
 fn objects(
@@ -682,10 +692,14 @@ fn objects(
     panel: Option<Res<crate::message_menu::MessagePanel>>,
     mut ui: MessageReader<crate::ui_sounds::UiSound>,
     mut out: MessageWriter<PlaySound>,
-    mut script_sounds: ResMut<crate::sfx::ScriptSounds>,
+    (mut script_sounds, loc): (ResMut<crate::sfx::ScriptSounds>, Option<Res<crate::Location>>),
 ) {
     let ws = &mut *ws;
     let sfx = sfx.as_deref();
+    // A server's player behind a loading screen: what the server sends of the new place
+    // changed before this player came, and what was asked for is not heard from there.
+    let follows = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest);
+    let arriving = follows && *state.get() == PlayState::Loading;
     // Take All plays one sound of its own instead of every item's (`crate::ui_sounds`).
     let take_all = ui.read().any(|u| u.event == crate::ui_sounds::UiEvent::TakeAll);
     for i in impacts.read() {
@@ -706,7 +720,7 @@ fn objects(
             continue;
         }
         // In the save as picked up or dropped: heard before it.
-        if restored {
+        if restored || arriving {
             if s.deleted() {
                 ws.picked.insert(id);
             } else if id >= 0xFF00_0000 {
@@ -906,6 +920,14 @@ fn objects(
     let eye = player.as_deref().map(Player::eye);
     let mut held = Vec::new();
     for r in std::mem::take(&mut ws.held) {
+        // The server's script sounds go to every player: one-shots of a place this player
+        // is not in (or has just left) are not heard (their coordinates can overlap).
+        if let Some(on) = r.at.filter(|&a| follows && !r.system && a != FormId::PLAYER_REF) {
+            let looping = sfx.and_then(|s| s.forms.sounds.get(&r.sound)).is_some_and(|s| s.has("Loop"));
+            if !looping && (arriving || !loc.as_deref().is_none_or(|l| same_space(&sim, on, l.interior))) {
+                continue;
+            }
+        }
         if !in_game && !r.system {
             held.push(r);
             continue;

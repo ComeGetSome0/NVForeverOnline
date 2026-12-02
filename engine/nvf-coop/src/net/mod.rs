@@ -139,7 +139,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 166 (the guard, online-server.md §26.2): a host answers a handshake's first message
 /// with a cookie (`crate::secure::kind::COOKIE`) before it keeps anything, and the first
 /// message comes again with it; a 165 game never gets past the cookie.
-pub const VERSION: u16 = 166;
+/// 167 (arriving in a place, online-server.md 26.4): `Effect::Sync` carries the place and
+/// feet, and the host lists its NPCs there (`Effect::Here`) before it answers.
+pub const VERSION: u16 = 167;
 
 mod codec;
 #[doc(hidden)]

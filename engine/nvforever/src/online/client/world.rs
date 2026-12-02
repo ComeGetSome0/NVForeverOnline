@@ -152,6 +152,9 @@ pub(in crate::online) fn hold_joining_world(mut coop: ResMut<Coop>, joining: Opt
     }
 }
 
+/// How long after the server's answer (seconds) actors it did not list are hidden at once.
+const HIDE_AT_ONCE: f32 = 1.0;
+
 /// A guest's game following the host's world (module notes): its actors' AI off, its
 /// hits on them sent to the host, and its NPCs drawn as the host draws them.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -229,7 +232,10 @@ pub(in crate::online) fn follow_npcs(
     let Some(g) = game else { return };
     // Where the server's scripts put the NPCs it draws here, they are here too.
     let here = loc.as_deref().map(place_of);
-    let settled = coop.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
+    // A server has no place of its own (its state's is only the start's): a place it has
+    // answered about is settled at once, its NPCs there heard afresh.
+    let synced = coop.arrival.synced_in(here).map(|(at, _)| at);
+    let settled = synced.map(|at| at - HOST_SETTLE).or(coop.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since));
     // The host's disables come before its NPC samples (item 186: the Strip crowd the
     // host's scene disabled was enabled here again from the samples sent just before, and
     // 6 of 7 stayed standing): an NPC the host disabled is forgotten here, so the disable
@@ -299,12 +305,27 @@ pub(in crate::online) fn follow_npcs(
         *streamed_since = None;
     }
     let centre = match (settled.filter(|s| now - s >= HIDE_AFTER), coop.host, *streamed_since, mine) {
+        (Some(_), _, _, Some(me)) if synced.is_some() => Some(me),
         (Some(_), Some(host), _, _) => Some(host.feet),
         (None, _, Some(since), Some(me)) if now - since >= HIDE_AFTER => Some(me),
         _ => None,
     };
+    // Behind an interior's loading screen and just after: this game's own actors there the
+    // server did not list are hidden at once, not after [`HIDE_AFTER`].
+    if let (Some(sim), Some(Place::Interior(c)), Some((at, listed))) = (sim.as_deref_mut(), here, coop.arrival.synced_in(here)) {
+        if now - at <= HIDE_AT_ONCE {
+            for (_, v, ..) in &actors {
+                let id = FormId(v.0);
+                if is_puppet(v.0) || listed.contains(&v.0) || coop.npcs.contains_key(&v.0) || space_of_ref(&sim.world, id) != c || !coop.hidden.insert(id) {
+                    continue;
+                }
+                info!("co-op: {} is not in the server's world here: hidden before it is seen", g.data.name(id));
+                let _ = sim.world.set_enabled(id, false);
+            }
+        }
+    }
     match (sim.as_deref_mut(), centre) {
-        (Some(sim), Some(centre)) if !coop.npcs.is_empty() => {
+        (Some(sim), Some(centre)) if synced.is_some() || !coop.npcs.is_empty() => {
             let drawn: Vec<(u32, [f32; 3])> = actors.iter().map(|(_, v, _, _, _, _, t)| (v.0, t.translation.to_array())).collect();
             let heard: HashSet<u32> = coop.npcs.keys().copied().collect();
             let missing = not_in_hosts_world(&drawn, &heard, centre, HIDE_REACH);

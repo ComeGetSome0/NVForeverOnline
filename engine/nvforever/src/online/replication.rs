@@ -76,10 +76,35 @@ fn solo_perf() -> bool {
 impl Repl {
     /// A guest's digest goes on its next frame (the syncing screen's ask follows it on
     /// the same stream, so what its own save changed in its area is sent back first).
+    /// The host's: whether a guest waits for its place's state.
+    pub(super) fn sync_waits(&self) -> bool {
+        !self.sync_asked.is_empty()
+    }
+
     pub(super) fn digest_now(&mut self) {
         self.last_digest = f32::MIN;
     }
 }
+
+/// A guest's ask for its place's state (`Effect::Sync`): where it stands, when it came,
+/// and since when the host holds the guest there with the place loaded.
+#[derive(Clone, Copy)]
+struct SyncAsk {
+    id: u8,
+    serial: u32,
+    place: Place,
+    feet: [f32; 3],
+    at: f32,
+    there: Option<f32>,
+}
+
+/// An ask is answered this long (seconds) after the host has the guest in its place, loaded
+/// (the NPCs of that place are in the actor stream by then) ...
+const SYNC_SETTLE: f32 = 0.1;
+/// ... and after this long whatever is missing.
+const SYNC_WAIT: f32 = 3.5;
+/// How near its asked feet the host must hold the guest.
+const SYNC_NEAR: f32 = 2000.0;
 
 #[derive(Default)]
 pub(super) struct Repl {
@@ -127,7 +152,12 @@ pub(super) struct Repl {
     grass_for: Vec<u8>,
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
     /// with their serial: their whole area goes again at the next sweep, then the answer.
-    sync_asked: Vec<(u8, u32)>,
+    sync_asked: Vec<SyncAsk>,
+    /// The host's: players' interiors loaded with their NPCs drawn (`areas::coop_areas`;
+    /// looked at only while a guest waits for an answer).
+    pub(super) inside_ready: HashSet<u32>,
+    /// A guest's: the NPCs the host listed for the answer of this serial (`Effect::Here`).
+    pub(super) here_in: (u32, HashSet<u32>),
     /// A guest's: the serial of the host's last answer to its `Effect::Sync`.
     pub sync_done: Option<u32>,
     /// A guest's: when the stream last set each reference's enabled flag. The host's
@@ -646,17 +676,10 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                             r.grass_asked.push(nvf_play::grass_fire::Landed { point: pos, item: FormId(item), by: None });
                             continue;
                         }
-                        if let Effect::Sync { serial, done: false } = e {
-                            info!("replication: player {} asks to be synced ({serial}): its whole area goes again", id + 1);
-                            r.shadows.remove(&id);
-                            r.sent_at.remove(&id);
-                            r.poses.remove(&id);
-                            r.sync_asked.retain(|(g, _)| *g != id);
-                            r.sync_asked.push((id, serial));
-                            if !r.grass_for.contains(&id) {
-                                r.grass_for.push(id);
-                            }
-                            r.last_sweep = f32::MIN;
+                        if let Effect::Sync { serial, done: false, place, feet } = e {
+                            info!("replication: player {} asks to be synced in {place:?} ({serial})", id + 1);
+                            r.sync_asked.retain(|a| a.id != id);
+                            r.sync_asked.push(SyncAsk { id, serial, place, feet, at: now, there: None });
                         }
                     }
                 } else if let Some(d) = repl::unpack_digest(&item) {
@@ -686,6 +709,38 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     }
     r.last_tick = now;
     r.dirty.extend(sim.world.take_touched());
+    // Answered only once the host holds the player in the place it asked about, that place
+    // is loaded and its NPCs are drawn (an answer before was about the place it left).
+    let mut answer: Vec<SyncAsk> = Vec::new();
+    let inside_ready = &r.inside_ready;
+    r.sync_asked.retain_mut(|a| {
+        let there = guests.iter().any(|g| g.0 == a.id && g.1 == a.place && (g.2[0] - a.feet[0]).hypot(g.2[1] - a.feet[1]) <= SYNC_NEAR);
+        let loaded = match a.place {
+            Place::Interior(c) => inside_ready.contains(&c),
+            Place::Exterior(_) => true,
+        };
+        if !(there && loaded) {
+            a.there = None;
+        }
+        let ready = there && loaded && now - *a.there.get_or_insert(now) >= SYNC_SETTLE;
+        if ready || now - a.at >= SYNC_WAIT {
+            if !ready {
+                warn!("replication: player {} is answered ({}) with its place not ready here after {SYNC_WAIT} s ({})", a.id + 1, a.serial, if there { "not loaded" } else { "the player not there yet" });
+            }
+            answer.push(*a);
+            return false;
+        }
+        true
+    });
+    for a in &answer {
+        r.shadows.remove(&a.id);
+        r.sent_at.remove(&a.id);
+        r.poses.remove(&a.id);
+        if !r.grass_for.contains(&a.id) {
+            r.grass_for.push(a.id);
+        }
+        r.last_sweep = f32::MIN;
+    }
     let sweep = now - r.last_sweep >= SWEEP;
     if sweep {
         r.last_sweep = now;
@@ -696,11 +751,15 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         let shadow = r.shadows.entry(id).or_default();
         let forced = r.forced.remove(&id).unwrap_or_default();
         let mut changes = Vec::new();
+        let asked = answer.iter().find(|a| a.id == id);
+        // An interior asked about goes whole: what this world changed and put back too (a
+        // guest may hold it as it was at an earlier visit).
+        let whole = asked.is_some_and(|a| matches!(a.place, Place::Interior(_)));
         let mut consider = |rf: FormId, changes: &mut Vec<Change>, force: bool| {
             let Some(values) = world_values(&sim.world, rf) else { return };
             for v in values {
                 let new = shadow.of(rf.0).all(|s| s.comp() != v.comp());
-                if !force && new && is_authored(&sim.world, rf, &v) {
+                if !force && !whole && new && is_authored(&sim.world, rf, &v) {
                     continue;
                 }
                 if shadow.take(rf.0, &v) || force {
@@ -726,7 +785,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             }
         }
         for &f in forced.iter().filter(|&&f| !r.dirty.contains(&FormId(f))) {
-            if !sweep {
+            if !sweep || !in_area(&sim.world, FormId(f), place, feet) {
                 consider(FormId(f), &mut changes, true);
             }
         }
@@ -762,13 +821,13 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             }
         }
         // The syncing screen's answer, after the sweep's changes on the same stream.
-        if sweep {
-            if let Some(i) = r.sync_asked.iter().position(|(g, _)| *g == id) {
-                let (_, serial) = r.sync_asked.remove(i);
-                info!("replication: player {} is synced ({serial}): {} changes of its area sent before the answer", id + 1, changes.len());
-                for item in repl::pack_effects(&[Effect::Sync { serial, done: true }], ITEM) {
-                    link.send_reliable(Some(id), item);
-                }
+        if let Some(a) = asked {
+            let near: Vec<u32> = r.host_npcs.iter().filter(|n| n.space != 0 && npc_near(n, place, feet)).map(|n| n.reference).collect();
+            info!("replication: player {} is synced ({}) after {:.2} s: {} changes of its area and {} NPCs sent before the answer", id + 1, a.serial, now - a.at, changes.len(), near.len());
+            let mut effects: Vec<Effect> = near.chunks(200).map(|c| Effect::Here { serial: a.serial, npcs: c.to_vec() }).collect();
+            effects.push(Effect::Sync { serial: a.serial, done: true, place: a.place, feet: a.feet });
+            for item in repl::pack_effects(&effects, ITEM) {
+                link.send_reliable(Some(id), item);
             }
         }
         // The compact actor stream.
@@ -944,7 +1003,13 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 Effect::GrassFire { .. } => r.grass_lit.push(e),
                                 // Guest to host only.
                                 Effect::GrassLanded { .. } => {}
-                                Effect::Sync { serial, done } => {
+                                Effect::Here { serial, npcs } => {
+                                    if r.here_in.0 != serial {
+                                        r.here_in = (serial, HashSet::new());
+                                    }
+                                    r.here_in.1.extend(npcs);
+                                }
+                                Effect::Sync { serial, done, .. } => {
                                     if done {
                                         info!("replication: the host's answer {serial}: this game holds the host's world here");
                                         r.sync_done = Some(serial);

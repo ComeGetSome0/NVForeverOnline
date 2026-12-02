@@ -2108,6 +2108,38 @@ games, progress). What it left open, and what was done (protocol 166):
   Switchblade lay once, and a level-up with Retention was taken by the server. The
   subtitles are checked by tests only. A player's puppet drops nothing either.
 
+### 26.4 Arriving in a place (2026-12-02)
+
+The owner: entering a building showed its old state and played old sounds for a moment.
+A player's game sent no state while its loading screen was up, so the server answered the
+arrival's ask (`Effect::Sync`) about the place the player had left, and learned the new
+one only when the screen was down [observed: home-Pavel's log of 2026-12-02, the general
+store: answered 12:02:28.332, the interior known to the server .969, the screen down
+.905, Chet put 520 units on at .246 of the next second]. Now (protocol 167) [design]:
+
+- **The state goes at once** once the trip is made (`syncing::arrive`, `Arrival::at`,
+  `online::send`), behind the screen. A jump over 4000 units in one worldspace (a fast
+  travel) is a trip too.
+- **The ask names the place and feet.** The server answers when it holds the player there
+  and, for an interior, has it loaded with everyone present in it in the actor stream
+  (`areas`, `Residents::present_in`), or after 3.5 s; then it sends the area, its NPCs
+  there (`Effect::Here`) and the answer. The client waits for those NPCs too (1.2 s at
+  most), 5 s in all.
+- **An earlier visit's state.** The client's digest goes before the ask, and an interior's
+  changed references go whole, those put back as authored too.
+- **NPCs.** The tracks of the place left are dropped; a place answered about counts as
+  settled (`place_like_host` needed the host's own place, which a server has not), and an
+  interior's own actors the server did not list are hidden behind the screen. Outdoors the
+  6 s rule stays.
+- **Sounds.** The server's script sounds go to every player: a one-shot of another space,
+  or asked while the screen is up, is not played (loops are kept: they sound at their
+  reference). Items taken or dropped behind the screen make no sound.
+- **Checked** (--release; a server and one headless client): six trips between
+  Goodsprings, the general store and the saloon: the server answered 0.13-0.49 s after the
+  ask, every listed NPC was heard, every put-on happened behind the screen, which was up
+  0.70-1.15 s (0.99 and 1.32 s in the owner's log). The sounds are not checked live (no
+  ear on a headless client), nor with a second player or many bots.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

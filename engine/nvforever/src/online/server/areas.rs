@@ -181,6 +181,26 @@ pub(in crate::online) fn coop_areas(
     if streamer.coop_areas != areas {
         streamer.coop_areas = areas;
     }
+    // The interiors a player waiting for its place's state (`replication`) may be answered
+    // about: loaded, and everyone present there in the actor stream.
+    coop.repl.inside_ready.clear();
+    if coop.repl.sync_waits() {
+        let sent: std::collections::HashSet<u32> = coop.repl.host_npcs.iter().map(|n| n.reference).collect();
+        for (_, place, _) in &coop.areas.last {
+            let Place::Interior(c) = *place else { continue };
+            let cell = nvf_play::phys::cells::PhysCell::Interior(c);
+            let loaded = streamer.extra_interiors.contains_key(&c) && phys.as_deref().is_none_or(|p| p.cells.contains_key(&cell));
+            if loaded && residents.as_deref().is_none_or(|r| r.present_in(c).all(|x| sent.contains(&x))) {
+                coop.repl.inside_ready.insert(c);
+            }
+        }
+        // The start place's own interior (a server started indoors).
+        if let Place::Interior(c) = here {
+            if phys.as_deref().is_none_or(|p| p.loading_done()) {
+                coop.repl.inside_ready.insert(c);
+            }
+        }
+    }
     game.set_coop_cells(cells);
     // The cost: frame time, the process's memory and each area's actors, now and then.
     let a = &mut coop.areas;

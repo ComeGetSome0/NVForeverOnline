@@ -1522,6 +1522,11 @@ impl Residents {
         Some((a.walker.space, a.walker.feet, a.walker.heading))
     }
 
+    /// The residents present in interior `c`, drawn or to be drawn.
+    pub fn present_in(&self, c: u32) -> impl Iterator<Item = u32> + '_ {
+        self.core.list.iter().filter(move |r| r.joined && !r.failed && r.present && self.core.ai.agents.get(&r.actor).is_some_and(|a| a.walker.space == Space::Interior(c))).map(|r| r.actor.0)
+    }
+
     /// The furniture actor `id` is being put on at once (wanted so, or told so and not
     /// on it yet): drawn but without `OnFurniture` for a frame or two, a co-op host sends
     /// it as on it, not as off (item 204d: after a load the host drew the crucified a

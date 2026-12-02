@@ -7,6 +7,7 @@
 //!
 //! An item on the reliable stream is a kind byte, then its records. Little-endian.
 
+use crate::net::Place;
 use std::collections::HashMap;
 
 /// Reliable item kinds.
@@ -1011,7 +1012,12 @@ pub enum Effect {
     /// come back after going down asks (`done` false) once it stands in its place; the
     /// host sends that guest its whole area again and then answers (`done` true) with the
     /// same `serial`, after those changes on the same ordered stream.
-    Sync { serial: u32, done: bool },
+    /// `place` and `feet`: where the guest stands, which the host must hold it at before it
+    /// answers (online-server.md 26.4); the answer says them back.
+    Sync { serial: u32, done: bool, place: Place, feet: [f32; 3] },
+    /// Host to guest, before the answer `serial`: NPCs the host has near the guest in that
+    /// place (in parts; one may be empty).
+    Here { serial: u32, npcs: Vec<u32> },
     /// A grass patch the host's fire lit (`nvf_play::grass_fire::LitPatch`): patch
     /// `(x, y)` with its ground at `z`, of fire `fire`, started with object effect `item`
     /// by `by` (0: a player), burning `secs`. Each guest burns the same patch: the host
@@ -1067,10 +1073,27 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                     rec.extend_from_slice(&v.to_le_bytes());
                 }
             }
-            Effect::Sync { serial, done } => {
+            Effect::Sync { serial, done, place, feet } => {
                 rec.push(8);
                 rec.extend_from_slice(&serial.to_le_bytes());
                 rec.push(u8::from(*done));
+                let (kind, form) = match place {
+                    Place::Interior(c) => (0u8, *c),
+                    Place::Exterior(w) => (1, *w),
+                };
+                rec.push(kind);
+                rec.extend_from_slice(&form.to_le_bytes());
+                for v in feet {
+                    rec.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Effect::Here { serial, npcs } => {
+                rec.push(11);
+                rec.extend_from_slice(&serial.to_le_bytes());
+                rec.extend_from_slice(&(npcs.len() as u16).to_le_bytes());
+                for n in npcs {
+                    rec.extend_from_slice(&n.to_le_bytes());
+                }
             }
             Effect::GrassFire { x, y, z, fire, item, by, secs } => {
                 rec.push(9);
@@ -1127,7 +1150,19 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
                 point: [r.f32()?, r.f32()?, r.f32()?],
                 dir: [r.f32()?, r.f32()?, r.f32()?],
             },
-            8 => Effect::Sync { serial: r.u32()?, done: r.u8()? != 0 },
+            8 => {
+                let (serial, done) = (r.u32()?, r.u8()? != 0);
+                let place = match (r.u8()?, r.u32()?) {
+                    (0, c) => Place::Interior(c),
+                    (1, w) => Place::Exterior(w),
+                    _ => return None,
+                };
+                Effect::Sync { serial, done, place, feet: [r.f32()?, r.f32()?, r.f32()?] }
+            }
+            11 => {
+                let (serial, n) = (r.u32()?, r.u16()?);
+                Effect::Here { serial, npcs: (0..n).map(|_| r.u32()).collect::<Option<Vec<u32>>>()? }
+            }
             10 => Effect::GrassLanded { pos: [r.f32()?, r.f32()?, r.f32()?], item: r.u32()? },
             9 => Effect::GrassFire { x: r.u32()? as i32, y: r.u32()? as i32, z: r.f32()?, fire: r.u32()?, item: r.u32()?, by: r.u32()?, secs: r.f32()? },
             _ => return None,
@@ -1520,8 +1555,10 @@ mod tests {
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },
             Effect::Dismember { actor: 0x0008_D74C, data: 0x0001_3F0B, part: 1, location: 1, exploded: true, point: [26574.0, -33489.0, 7043.0], dir: [0.0, -1.0, 0.0] },
-            Effect::Sync { serial: 7, done: false },
-            Effect::Sync { serial: 7, done: true },
+            Effect::Sync { serial: 7, done: false, place: Place::Interior(0x0010_57F1), feet: [-14.0, 599.0, 544.5] },
+            Effect::Sync { serial: 7, done: true, place: Place::Exterior(0x000D_A726), feet: [0.0; 3] },
+            Effect::Here { serial: 7, npcs: vec![0x0010_4C79, 0xFF00_0001] },
+            Effect::Here { serial: 8, npcs: Vec::new() },
             Effect::GrassFire { x: -1052, y: 21, z: 8123.5, fire: 3, item: 0x0004_4B30, by: 0, secs: 6.25 },
             Effect::GrassFire { x: 4, y: -9, z: -12.0, fire: 1, item: 0x0004_4B30, by: 0x0010_4C80, secs: 0.0 },
             Effect::GrassLanded { pos: [-67900.5, 1630.0, 8410.25], item: 0x0004_4B30 },
