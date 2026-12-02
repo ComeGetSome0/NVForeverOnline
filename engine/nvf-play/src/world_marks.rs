@@ -251,12 +251,35 @@ struct Shown {
 /// while nothing solid stands between the eye and its head (a ray against the static
 /// collision); drawn each frame over the actor's drawn body, not over the position read
 /// with the bars (the owner, 2026-12-01: bars over every NPC, through walls, jerky).
+///
+/// Each has its level and name over it and is red, as a foe's crosshair is
+/// (online-server.md 26.5; the owner's picture, 2026-12-02).
 #[derive(Resource, Default, Debug)]
 pub struct OverheadHealth {
-    pub actors: Vec<(u32, [f32; 3], u8)>,
+    pub actors: Vec<NpcBar>,
     next: f32,
     /// The NPCs this player struck, and when (this run's seconds).
     attacked: std::collections::HashMap<u32, f32>,
+}
+
+/// One NPC's bar ([`OverheadHealth`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NpcBar {
+    pub reference: u32,
+    /// The top of its head as last read (game space).
+    pub top: [f32; 3],
+    /// Percent.
+    pub health: u8,
+    /// Its level and name ([`bar_label`]).
+    pub label: String,
+}
+
+/// The line over an NPC's bar: its level and its name; nothing for one with no name.
+fn bar_label(level: f64, name: &str) -> String {
+    match name.trim() {
+        "" => String::new(),
+        n => format!("Lvl.{level:.0} {n}"),
+    }
 }
 
 /// How long a bar stays over an NPC after this player's last hit on it, seconds [design].
@@ -275,9 +298,42 @@ pub struct NpcHealthHeard(pub std::collections::HashMap<u32, u8>);
 /// [`OverheadHealth`]'s count and pace.
 pub const BARS_MAX: usize = 12;
 pub const BARS_EVERY: f32 = 0.25;
-/// A health bar's size (logical pixels) and the gap under a name (pixels).
-const BAR_SIZE: Vec2 = Vec2::new(64.0, 6.0);
+/// A health bar's size within its frame and the gap under it (interface units), the
+/// frame's two rings (a dark edge round a light one), and the lit and shaded strips of its
+/// fill as parts of its height [design: the owner's picture, 2026-12-02].
+const BAR_SIZE: Vec2 = Vec2::new(132.0, 9.0);
 const BAR_GAP: f32 = 3.0;
+const BAR_EDGE: f32 = 1.5;
+const BAR_RING: f32 = 1.5;
+const BAR_FRAME: f32 = BAR_EDGE + BAR_RING;
+const BAR_STRIP: f32 = 0.3;
+/// How far the dark copies of a mark's words stand off them (interface units).
+const WORD_EDGE: f32 = 1.25;
+
+/// The fill's width for `health` percent (interface units); a live one never shows empty.
+fn bar_fill(health: u8) -> f32 {
+    let w = BAR_SIZE.x * f32::from(health.min(100)) / 100.0;
+    if health > 0 { w.max(2.0) } else { 0.0 }
+}
+
+/// A health bar in its frame, from `top` (the frame's) down, its middle on the mark's point.
+fn bar_nodes(p: &mut ChildSpawnerCommands, top: f32, health: u8, color: Color, alpha: f32) {
+    let left = -BAR_SIZE.x / 2.0 - BAR_FRAME;
+    let black = |a: f32| BackgroundColor(Color::BLACK.with_alpha(a * alpha));
+    // Each ring's box, `inset` from the frame's outer edge.
+    let ringed = |inset: f32| at(left + inset, top + inset, BAR_SIZE.x + 2.0 * (BAR_FRAME - inset), BAR_SIZE.y + 2.0 * (BAR_FRAME - inset));
+    p.spawn((ringed(0.0), black(0.85)));
+    p.spawn((ringed(BAR_EDGE), BackgroundColor(Color::srgba(0.42, 0.40, 0.38, 0.9 * alpha))));
+    p.spawn((ringed(BAR_FRAME), black(0.6)));
+    let fill = bar_fill(health);
+    if fill > 0.0 {
+        let strip = BAR_SIZE.y * BAR_STRIP;
+        let (x, y) = (left + BAR_FRAME, top + BAR_FRAME);
+        p.spawn((at(x, y, fill, BAR_SIZE.y), BackgroundColor(color)));
+        p.spawn((at(x, y, fill, strip), BackgroundColor(Color::WHITE.with_alpha(0.22 * alpha))));
+        p.spawn((at(x, y + BAR_SIZE.y - strip, fill, strip), black(0.3)));
+    }
+}
 
 /// A mark's root node on the screen.
 #[derive(Component)]
@@ -556,8 +612,8 @@ fn draw(
             }
             // The NPCs' bars, over each one's drawn body this frame (the bars' own read is
             // a quarter second old: drawn there, they jerked behind it).
-            for &(r, read, health) in &bars.actors {
-                let top = bodies.iter().find(|(v, _)| v.0 == r).map_or(read, |(_, t)| {
+            for bar in &bars.actors {
+                let top = bodies.iter().find(|(v, _)| v.0 == bar.reference).map_or(bar.top, |(_, t)| {
                     let f = space::to_game(t.translation());
                     [f[0], f[1], f[2] + HEAD_HEIGHT]
                 });
@@ -566,7 +622,7 @@ fn draw(
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
                 }
-                want.push((Shown { kind: MarkKind::Health, label: String::new(), distance: None, focus: focus(s), fade, health: Some(health) }, s));
+                want.push((Shown { kind: MarkKind::Health, label: bar.label.clone(), distance: None, focus: focus(s), fade, health: Some(bar.health) }, s));
             }
         }
         for p in pings.0.iter().filter(|p| p.msg.here(loc)) {
@@ -597,28 +653,33 @@ fn draw(
             *s = (p + d) / size;
         }
     }
-    let same = want.len() == last.len() && want.iter().zip(last.iter()).all(|(a, b)| a.0 == b.0);
-    if same {
-        // Only moved: place the roots again.
-        for ((_, s), (_, e)) in want.iter().zip(last.iter()) {
-            commands.entity(*e).insert(root_node(*s, size));
-        }
-        return;
-    }
-    for (_, e) in last.drain(..) {
+    let kept = want.len().min(last.len());
+    for (_, e) in last.drain(kept..) {
         commands.entity(e).despawn();
     }
     if want.is_empty() {
         return;
     }
     let Some(kit) = kit.as_ref() else { return };
-    for (shown, s) in &want {
+    for (k, (shown, s)) in want.iter().enumerate() {
+        // Only moved: its root placed again; only the marks that changed are made again.
+        if let Some((was, e)) = last.get(k) {
+            if was == shown {
+                commands.entity(*e).insert(root_node(*s, size));
+                continue;
+            }
+            commands.entity(*e).despawn();
+        }
         let alpha = if shown.focus { 1.0 } else { AWAY_ALPHA } * shown.fade.0;
-        let color = amber(255.0).with_alpha(alpha);
+        // An NPC's bar in the hostile red; the players' tags and pings in the HUD's colour.
+        let color = if shown.kind == MarkKind::Health { crate::reticle::crime_colour() } else { amber(255.0) }.with_alpha(alpha);
         let line_h = kit.face.font.size.max(16.0);
         let base = crate::interface::line_base(&kit.face);
         let root = commands.spawn((MarkRoot, crate::safe_zone::SafeZoneIgnore, root_node(*s, size), UiTransform::from_scale(Vec2::splat(shown.fade.1)), GlobalZIndex(3))).id();
-        last.push((shown.clone(), root));
+        match last.get_mut(k) {
+            Some(l) => *l = (shown.clone(), root),
+            None => last.push((shown.clone(), root)),
+        }
         commands.entity(root).with_children(|p| {
             let mut top = 0.0;
             if shown.kind == MarkKind::Ping {
@@ -642,17 +703,20 @@ fn draw(
                     }
                 }
             }
-            // The health bar, under the name (or alone, an NPC's): its frame, faint, and
-            // its fill, in the HUD's colour.
+            // The health bar, under the name.
             if let Some(h) = shown.health {
-                top -= BAR_SIZE.y + BAR_GAP;
-                p.spawn((at(-BAR_SIZE.x / 2.0, top, BAR_SIZE.x, BAR_SIZE.y), BackgroundColor(amber(255.0).with_alpha(alpha * 0.25))));
-                let fill = BAR_SIZE.x * f32::from(h.min(100)) / 100.0;
-                p.spawn((at(-BAR_SIZE.x / 2.0, top, fill, BAR_SIZE.y), BackgroundColor(color)));
+                top -= BAR_SIZE.y + 2.0 * BAR_FRAME + BAR_GAP;
+                bar_nodes(p, top, h, color, alpha);
             }
             for text in shown.distance.iter().chain(std::iter::once(&shown.label)).filter(|t| !t.trim().is_empty()) {
                 let Some(line) = kit.face.font.lines(text.trim(), None).into_iter().next() else { continue };
                 top -= line_h;
+                // With a bar, dark edges: read against a bright sky.
+                if shown.health.is_some() {
+                    for d in [-WORD_EDGE, WORD_EDGE] {
+                        set_line(p, &kit.face, &line, -line.width / 2.0 + d, top + base + d, Color::BLACK.with_alpha(alpha));
+                    }
+                }
                 set_line(p, &kit.face, &line, -line.width / 2.0, top + base, color);
             }
         });
@@ -708,7 +772,7 @@ fn overhead_health(
     let far = tags.far;
     let found = crate::script::with_world(rt, &mut sim, |rt| {
         let g = &mut rt.game;
-        let mut v: Vec<(u32, [f32; 3], u8, f32)> = refs
+        let mut v: Vec<(u32, [f32; 3], u8, f32, f64)> = refs
             .iter()
             .filter(|&&r| r != fnv_sim::FormId::PLAYER_REF.0 && !crate::hitvol::is_player_puppet(r) && !mates.mates.iter().any(|m| m.reference == r))
             // Only over an NPC this player attacked lately.
@@ -726,11 +790,11 @@ fn overhead_health(
                 let top = [feet[0], feet[1], feet[2] + HEAD_HEIGHT];
                 // As the host's world has it, when it told (a co-op guest).
                 if let Some(&h) = heard.0.get(&r).filter(|h| **h <= 100) {
-                    return Some((r, top, h, d));
+                    return Some((r, top, h, d, g.actor_level(id)));
                 }
                 let max = g.max_health(id);
                 let health = fnv_game::functions::actor_health(g, id).ok()?;
-                (max > 0.0).then(|| (r, top, ((health / max).clamp(0.0, 1.0) * 100.0).round() as u8, d))
+                (max > 0.0).then(|| (r, top, ((health / max).clamp(0.0, 1.0) * 100.0).round() as u8, d, g.actor_level(id)))
             })
             .collect();
         v.sort_by(|a, b| a.3.total_cmp(&b.3));
@@ -750,9 +814,16 @@ fn overhead_health(
         let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, ..Default::default() };
         phys.ray(eye, dir, len, filter).is_none_or(|h| h.distance >= len - BAR_WALL_SLACK)
     };
-    let now_bars: Vec<(u32, [f32; 3], u8)> = found.into_iter().filter(|&(_, top, _, _)| seen(&mut phys, top)).map(|(r, top, h, _)| (r, top, h)).collect();
+    let now_bars: Vec<NpcBar> = found
+        .into_iter()
+        .filter(|b| seen(&mut phys, b.1))
+        .map(|(reference, top, health, _, level)| {
+            let name = sim.ref_shown_name(Some(&rt.game), reference).unwrap_or_default();
+            NpcBar { reference, top, health, label: bar_label(level, name) }
+        })
+        .collect();
     if now_bars.len() != bars.actors.len() {
-        info!("world marks: health bars over {} NPC(s): {}", now_bars.len(), now_bars.iter().map(|(r, _, h)| format!("{r:08X} {h}%")).collect::<Vec<_>>().join(", "));
+        info!("world marks: health bars over {} NPC(s): {}", now_bars.len(), now_bars.iter().map(|b| format!("{:08X} {}% \"{}\"", b.reference, b.health, b.label)).collect::<Vec<_>>().join(", "));
     }
     bars.actors = now_bars;
 }
@@ -772,8 +843,8 @@ fn mark_box(kit: &Kit, shown: &Shown) -> Rect {
         }
     }
     if shown.health.is_some() {
-        top -= BAR_SIZE.y + BAR_GAP;
-        half = half.max(BAR_SIZE.x / 2.0);
+        top -= BAR_SIZE.y + 2.0 * BAR_FRAME + BAR_GAP;
+        half = half.max(BAR_SIZE.x / 2.0 + BAR_FRAME);
     }
     for text in shown.distance.iter().chain(std::iter::once(&shown.label)).filter(|t| !t.trim().is_empty()) {
         let Some(line) = kit.face.font.lines(text.trim(), None).into_iter().next() else { continue };
@@ -873,6 +944,14 @@ fn root_node(s: Vec2, size: Vec2) -> Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bar_tells_level_name_and_health() {
+        assert_eq!(bar_label(20.0, "Super Mutant"), "Lvl.20 Super Mutant");
+        assert_eq!(bar_label(20.0, " "), "", "no name: the bar alone");
+        assert_eq!((bar_fill(0), bar_fill(50), bar_fill(100), bar_fill(255)), (0.0, BAR_SIZE.x / 2.0, BAR_SIZE.x, BAR_SIZE.x));
+        assert!(bar_fill(1) >= 2.0, "a live one's fill is seen");
+    }
 
     /// The tag's gap over the head: as drawn at a normal distance, capped close by or in a
     /// split-screen half (the 2026-11-20 relay frame: 115 of 720 pixels).
