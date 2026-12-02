@@ -436,10 +436,13 @@ pub(in crate::online) fn follow_npcs(
         }
         let weapon = (s.weapon != 0).then_some(FormId(s.weapon));
         let sights = s.has(npc_flag::SIGHTS);
-        let fighting = drawn && (s.has(npc_flag::AIMING) || attacked || t.attacked_at.is_some_and(|at| now - at < AIM_AFTER_ATTACK));
+        // A creature's own attack and bare fists have no weapon drawn (`npc_flag::DRAWN` is a
+        // held weapon's): their blows were never played (§26.3).
+        let fists = is_melee(actor_world.as_deref(), weapon);
+        let fighting = (drawn || fists) && (s.has(npc_flag::AIMING) || attacked || t.attacked_at.is_some_and(|at| now - at < AIM_AFTER_ATTACK));
         fighters.set_puppet(r, fighting.then_some(PuppetPose { pitch: s.pitch, weapon, sights, crouched: s.has(npc_flag::SNEAKING) }));
         if fighting && attacked {
-            let melee = is_melee(actor_world.as_deref(), weapon);
+            let melee = fists;
             attacks.write(PlayAttack { actor: r, weapon, melee, sights: sights && !melee, kind: Move::Attack, power: None, swing: melee.then(SwingPick::default) });
             // Its shot, heard as the host's NPC's is there (no shot is fired here).
             if let Some(snd) = weapon.filter(|_| !melee).and_then(|w| shot_sound(sfx.as_deref(), listener.as_deref(), w, s.feet)) {

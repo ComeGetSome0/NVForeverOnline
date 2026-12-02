@@ -2062,7 +2062,7 @@ games, progress). What it left open, and what was done (protocol 166):
   costs one hash and a 23-byte answer: cheaper than what the flood itself sends), a ban
   list of addresses, and a proof of work.
 
-### 26.3 Three faults of the owner's playtest (2026-12-02)
+### 26.3 Five faults of the owner's playtest (2026-12-02)
 
 - **Two weapons from one dead NPC.** A player's game ran the solo death drop too
   (`combat::death_drops`): its own copy of the weapon (0xFF80....) lay beside the server's
@@ -2092,6 +2092,15 @@ games, progress). What it left open, and what was done (protocol 166):
     for the menu.
   - Level-up tweaks (perks a level, skill points, level cap...) of one game only: online
     they are off on both sides (`Tweaks::for_online`); the XP multiplier is the server's.
+- **NPCs' blows not seen.** A player's game played an NPC's attack only with a weapon
+  drawn (`npc_flag::DRAWN`, a held weapon's), so creatures and bare fists never swung; a
+  blow without a weapon no longer needs it. A blow that lands (an NPC's on the server, a
+  player's in its own game) goes to the others (`coop_social` `Msg::Blows`): its impact
+  (blood, sound) on the one struck. Staggers stay the server's (not sent).
+- **Grenades, rockets and thrown weapons not seen.** Only shots found at once were sent,
+  as they ended. One that flies on its own is now sent as it leaves (`Msg::Flights`: from
+  where, at what velocity) and flown in the other games for show: harmless, no reference,
+  nothing left on the ground; its game's explosion takes it away.
 
 ## 18. Containers and prediction
 

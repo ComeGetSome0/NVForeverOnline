@@ -1128,6 +1128,13 @@ struct Flying {
     space: u8,
 }
 
+impl Flying {
+    /// Another game's, flown here for show ([`Combat::remote_flights`]).
+    fn remote(&self) -> bool {
+        self.id & REMOTE_SHOT_IDS != 0
+    }
+}
+
 /// A hit waiting for its delivery time (hitscan: distance ÷ speed).
 struct Pending {
     due: f32,
@@ -1321,6 +1328,18 @@ pub struct Combat {
     /// Another game's shots: drawn as they fly ([`Ghost`]) with their impact where they
     /// ended, their hits that game's.
     pub remote_shots: Vec<ShotCopy>,
+    /// The projectiles this game launched that fly on their own (grenades, rockets, thrown
+    /// weapons: not found at once), for the other players' games to draw: as a [`ShotCopy`],
+    /// but its last is the velocity it left with (online-server.md §26.3).
+    pub sent_flights: Vec<ShotCopy>,
+    /// Another game's such projectiles: flown here for show, doing nothing.
+    pub remote_flights: Vec<ShotCopy>,
+    /// The blows that landed in this game (its player's, on a server its actors'), for the
+    /// others to show: the one struck, the weapon (0: a creature's own attack), who struck,
+    /// where, which way (online-server.md §26.3).
+    pub sent_blows: Vec<ShotCopy>,
+    /// Another game's blows.
+    pub remote_blows: Vec<ShotCopy>,
     /// A co-op host's: its NPCs' shots go to the guests too (nvforever `coop` sets it).
     pub share_npc_shots: bool,
     remote_shot_serial: u64,
@@ -2790,6 +2809,10 @@ pub(crate) fn init_combat(mut commands: Commands, d: Res<PlayWorld>) {
         remote_booms: Vec::new(),
         sent_shots: Vec::new(),
         remote_shots: Vec::new(),
+        sent_flights: Vec::new(),
+        remote_flights: Vec::new(),
+        sent_blows: Vec::new(),
+        remote_blows: Vec::new(),
         share_npc_shots: false,
         remote_shot_serial: 0,
         remote_impacts: 0,
@@ -5270,6 +5293,9 @@ fn melee(
                 if h.part == Some(WEAPON_PART) {
                     continue;
                 }
+                if let Some(a) = actor.filter(|_| c.sent_blows.len() < SENT_SHOTS_MAX) {
+                    c.sent_blows.push((FormId(actor_ref(a)), id, FormId::PLAYER_REF, h.point, dir));
+                }
                 let (impact, material) = impact_for(s, script.as_deref(), &sim, id, actor, h.material);
                 match impact {
                     Some(impact) => {
@@ -5434,6 +5460,9 @@ pub const SENT_SHOTS_MAX: usize = 24;
 /// The ids of [`Ghost`]s drawn for another game's shots (the high bit: never a shot of
 /// this game's).
 const REMOTE_SHOT_IDS: u64 = 1 << 63;
+/// Another game's explosion takes away its projectile flown here when it is this near
+/// (units): the two flights part a little (a bounce, the delay) [design].
+const REMOTE_FLIGHT_OFF: f32 = 1500.0;
 /// How far past another game's shot's end this game looks for what it struck (units).
 const REMOTE_IMPACT_PAST: f32 = 24.0;
 /// This game's explosions kept for the other co-op players at most (out of co-op nobody
@@ -5782,6 +5811,9 @@ fn actor_attacks(
         if let Some(sound) = sfx.as_deref().and_then(|x| b.weapon.and_then(|w| x.forms.weapons.get(&w))).and_then(|f| f.shoot_3d.or(f.shoot_2d)) {
             sounds.write(PlaySound { sound, at: Some(b.point) });
         }
+        if c.share_npc_shots && c.sent_blows.len() < SENT_SHOTS_MAX {
+            c.sent_blows.push((b.target, b.weapon.filter(|_| b.creature_damage.is_none()).unwrap_or(FormId(0)), b.attacker, b.point, b.dir));
+        }
         // Its impact on the one struck, as the player's blows (item 24); a creature's own
         // attack by its CREA CNAM impact data set (docs/spec-notes/actor-fields.md §2).
         if let Some(s) = sfx.as_deref() {
@@ -6022,7 +6054,7 @@ fn fly(
             };
             let shooter = if actor == FormId::PLAYER_REF { Some(PLAYER) } else { Some(actor.0 as ActorId) };
             let mut n = 0;
-            for f in c.flying.iter_mut().filter(|f| f.p.shooter == shooter) {
+            for f in c.flying.iter_mut().filter(|f| f.p.shooter == shooter && !f.remote()) {
                 if let Some(ProjEvent::Explode { explosion, point, normal }) = f.p.detonate() {
                     c.boom.push((explosion, point, Some(Cause::of(&f.by)), normal));
                     n += 1;
@@ -6101,6 +6133,54 @@ fn fly(
     // Another game's shots, drawn from its muzzle to where they ended (`sent_shots`), with
     // their impact there: what this game's collision has at that point (the owner's test
     // of 2026-11-29: the others' shots showed nothing but their attack clip).
+    // Another game's blows: their impact on the one struck, with its sound and the swing's.
+    for (target, weapon, by, point, dir) in std::mem::take(&mut c.remote_blows) {
+        let Some(s) = sfx.as_deref() else { continue };
+        let own = (weapon.0 == 0).then(|| model_base(script.as_deref(), &sim, by.0)).flatten().and_then(|b| s.forms.creature_impact_set(b));
+        let id = if weapon.0 == 0 { c.fists.unwrap_or(weapon) } else { weapon };
+        let (impact, material) = match own {
+            Some(set) => {
+                let material = actor_material(s, script.as_deref(), &sim, target.0);
+                (s.forms.impact_id(set, material), material)
+            }
+            None => impact_for(s, script.as_deref(), &sim, id, Some(target.0 as ActorId), None),
+        };
+        // (The player's own swings are heard in its game as they begin; here as they land.)
+        if let Some(sound) = s.forms.weapons.get(&weapon).and_then(|f| f.shoot_3d.or(f.shoot_2d)) {
+            effects.0.write(PlaySound { sound, at: Some(point) });
+        }
+        if let Some(impact) = impact {
+            c.remote_impacts += 1;
+            if c.remote_impacts <= 10 || c.remote_impacts.is_power_of_two() {
+                info!("combat: another game's blow by {by} struck {target} ({material}): its impact {impact} here ({} so far)", c.remote_impacts);
+            }
+            show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: by, point, normal: vec::scale(dir, -1.0), dir, actor: Some(target.0), no_spray: false, no_decal: false, splatter: false }, &mut effects.0, &mut effects.1);
+        }
+    }
+    // Another game's grenades and rockets: flown here for show, harmless, with no reference
+    // of their own; what they set off comes as that game's explosion.
+    for (proj, weapon, shooter, from, vel) in std::mem::take(&mut c.remote_flights) {
+        let Some(stats) = c.forms.projectiles.get(&proj) else { continue };
+        let own = if shooter == FormId::PLAYER_REF { PLAYER } else { shooter.0 as ActorId };
+        let mut p = Projectile::spawn(stats, stats.explodes(), from, vel, Some(own), phys.world.params.gravity, &c.tuning);
+        (p.vel, p.speed) = (vel, vec::len(vel));
+        let edid = stats.edid.clone();
+        c.remote_shot_serial += 1;
+        let id = REMOTE_SHOT_IDS | c.remote_shot_serial;
+        if c.remote_shot_serial <= 20 || c.remote_shot_serial.is_power_of_two() {
+            info!("combat: another game's {} by {shooter} flies here from ({:.0}, {:.0}, {:.0})", edid.as_deref().unwrap_or("?"), from[0], from[1], from[2]);
+        }
+        let by = By { actor: shooter, weapon, ammo: None, harmless: true, sure: None, vats: false, sneaking: false };
+        c.flying.push(Flying { p, vats_aim: None, nearest: f32::INFINITY, told_off: false, id, proj, shown: true, dir: vec::normalize(vel), from_muzzle: false, origin: from, seen: Seen::ON_PATH, tracer: false, projectiles_per_shot: 1, force: 0.0, by, rref: None, registered: true, speed_mult: 1.0, ended_at: None, gassed: Vec::new(), space: 0 });
+    }
+    // One whose game set it off is gone here too.
+    for (id, at) in c.remote_booms.clone() {
+        let near = |f: &&mut Flying| vec::len(vec::sub(f.p.pos, at));
+        if let Some(f) = c.flying.iter_mut().filter(|f| f.remote() && f.p.explosion == Some(id)).min_by(|a, b| near(a).total_cmp(&near(b))).filter(|f| near(f) < REMOTE_FLIGHT_OFF) {
+            f.p.alive = false;
+        }
+    }
+    c.flying.retain(|f| f.p.alive || !f.remote());
     let remote = std::mem::take(&mut c.remote_shots);
     let mut struck = Vec::new();
     if !remote.is_empty() {
@@ -6172,7 +6252,8 @@ fn fly(
             let follow = at_once && f.from_muzzle && f.by.actor == FormId::PLAYER_REF && !detached;
             // A thrown weapon lands where its flight ends (`crate::thrown`): the weapon
             // thrown, else the PROJ's Default Weapon Source.
-            let lands = c.forms.projectiles.get(&f.proj).filter(|p| p.lands_as_weapon()).and_then(|p| {
+            let remote = f.remote();
+            let lands = c.forms.projectiles.get(&f.proj).filter(|p| !remote && p.lands_as_weapon()).and_then(|p| {
                 let thrown = c.forms.weapons.get(&f.by.weapon).is_some_and(|w| w.projectile == Some(f.proj));
                 if thrown { Some(f.by.weapon) } else { p.default_weapon }
             });
@@ -6181,6 +6262,10 @@ fn fly(
             let line = move |to: V3, life: f32| Mark { follow, ..Mark::tracer(seen_before, to, life) };
             let touched_before = f.p.first_contact.is_some();
             let first = f.p.age == 0.0;
+            // One that flies on its own goes to the others as it leaves.
+            if first && !remote && f.shown && !instant(&f.p) && (owner == FormId::PLAYER_REF || c.share_npc_shots) && c.sent_flights.len() < SENT_SHOTS_MAX {
+                c.sent_flights.push((proj, f.by.weapon, owner, seen_before, f.p.vel));
+            }
             world.only.set(f.by.sure.map(|t| if t == FormId::PLAYER_REF { PLAYER } else { t.0 as ActorId }));
             world.space.set(f.space);
             let events = f.p.step(&world, dt);
@@ -6282,6 +6367,7 @@ fn fly(
                     // A harmless shot sets nothing off [design].
                     ProjEvent::Explode { explosion, point, normal } if !f.by.harmless => c.boom.push((explosion, point, Some(Cause::of(&f.by)), normal)),
                     ProjEvent::Explode { .. } => {}
+                    ProjEvent::Settled { .. } if remote => {}
                     ProjEvent::Settled { point, .. } => c.settled.push(SettledMine { proj: f.proj, point, dir: f.dir, actor: f.by.actor }),
                     ProjEvent::Splash { point, dir } => {
                         let delay = if at_once && !beam && speed > 0.0 { vec::len(vec::sub(point, f.origin)) / speed } else { 0.0 };
@@ -8046,6 +8132,10 @@ mod tests {
                 remote_booms: Vec::new(),
                 sent_shots: Vec::new(),
                 remote_shots: Vec::new(),
+                sent_flights: Vec::new(),
+                remote_flights: Vec::new(),
+                sent_blows: Vec::new(),
+                remote_blows: Vec::new(),
                 share_npc_shots: false,
                 remote_shot_serial: 0,
                 remote_impacts: 0,
@@ -8278,6 +8368,10 @@ mod tests {
                 remote_booms: Vec::new(),
                 sent_shots: Vec::new(),
                 remote_shots: Vec::new(),
+                sent_flights: Vec::new(),
+                remote_flights: Vec::new(),
+                sent_blows: Vec::new(),
+                remote_blows: Vec::new(),
                 share_npc_shots: false,
                 remote_shot_serial: 0,
                 remote_impacts: 0,

@@ -185,6 +185,10 @@ pub struct Social {
     pub blasts: Vec<(u32, [f32; 3])>,
     /// Shots heard (projectile, from, to), for [`blasts`] to hand to the combat.
     pub shots: Vec<crate::combat::ShotCopy>,
+    /// Projectiles that fly on their own, and blows, heard (`Combat::sent_flights`,
+    /// `Combat::sent_blows`).
+    pub flights: Vec<crate::combat::ShotCopy>,
+    pub blows: Vec<crate::combat::ShotCopy>,
     /// Attacks begun by this player as last seen (`combat::WeaponAnim::attacks`).
     attacks: Option<u32>,
     /// Caps to give back (buys the other could not honour), and sales to carry out
@@ -919,6 +923,23 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
                     (FormId(p), FormId(w), FormId(by), a.map(|v| v as f32), b.map(|v| v as f32))
                 }));
             }
+            Msg::Flights { shots, .. } => {
+                let body = mates.get(from).map_or(0, |m| m.reference);
+                s.flights.extend(shots.into_iter().map(|w| heard_shot(w, body, 1.0)));
+            }
+            Msg::Blows { shots, .. } => {
+                let body = mates.get(from).map_or(0, |m| m.reference);
+                let puppets = crate::hitvol::PLAYER_PUPPETS.start;
+                s.blows.extend(shots.into_iter().map(|w| heard_shot(w, body, 1e-3)).map(|(t, w, by, at, d)| {
+                    // The one struck is this player, or another's body here.
+                    let t = match t.0.checked_sub(puppets).filter(|_| crate::hitvol::is_player_puppet(t.0)).map(|id| id as u8) {
+                        Some(id) if mates.me == Some(id) => FormId::PLAYER_REF,
+                        Some(id) => mates.get(id).map_or(t, |m| FormId(m.reference)),
+                        None => t,
+                    };
+                    (t, w, by, at, d)
+                }));
+            }
             Msg::Thrown { velocity, .. } => {
                 let velocity = velocity.map(|v| v as f32);
                 info!("co-op social: player {} was thrown at ({:.0}, {:.0}, {:.0}) units/s in its own game", from + 1, velocity[0], velocity[1], velocity[2]);
@@ -1119,6 +1140,18 @@ fn duel_step(
     }
 }
 
+/// A heard [`wire::WireShot`]: the sender's own player is its `body` here; the last of it is
+/// times `scale`.
+fn heard_shot((p, w, by, a, b): wire::WireShot, body: u32, scale: f32) -> crate::combat::ShotCopy {
+    let by = if by == FormId::PLAYER_REF.0 { body } else { by };
+    (FormId(p), FormId(w), FormId(by), a.map(|v| v as f32), b.map(|v| v as f32 * scale))
+}
+
+/// A [`crate::combat::ShotCopy`] to send, the last of it times `scale`.
+fn wire_shot(&(p, w, by, a, b): &crate::combat::ShotCopy, scale: f32) -> wire::WireShot {
+    (p.0, w.0, by.0, a.map(|v| v.round() as i32), b.map(|v| (v * scale).round() as i32))
+}
+
 /// Explosions between the players' games (playtest 119 item 162): the ones this game
 /// set off go to every other player; the ones heard go to this game's combat, which draws
 /// and hears them and pushes loose objects (the damage is the sender's game's).
@@ -1131,6 +1164,9 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
     let heard = std::mem::take(&mut social.blasts);
     let shots = std::mem::take(&mut combat.sent_shots);
     let shots_heard = std::mem::take(&mut social.shots);
+    let flights = std::mem::take(&mut combat.sent_flights);
+    let blows = std::mem::take(&mut combat.sent_blows);
+    let (flights_heard, blows_heard) = (std::mem::take(&mut social.flights), std::mem::take(&mut social.blows));
     let Some(me) = tables.me.filter(|_| tables.on) else { return };
     for (explosion, point) in heard {
         combat.remote_booms.push((FormId(explosion), point));
@@ -1149,6 +1185,17 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
         fired.write(crate::combat::ShotFired { projectile, weapon, mods: 0, shooter, at: Some(from), dir: Some(d.map(|v| v / len)) });
     }
     combat.remote_shots.extend(shots_heard);
+    // A server draws nothing: it takes none of them.
+    if !combat.share_npc_shots {
+        // Another player's launcher flashes and is heard (an NPC's is by its attack,
+        // nvforever `online`).
+        for &(projectile, weapon, shooter, from, vel) in flights_heard.iter().filter(|f| crate::hitvol::is_player_puppet(f.2 .0)) {
+            let len = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt().max(1e-3);
+            fired.write(crate::combat::ShotFired { projectile, weapon, mods: 0, shooter, at: Some(from), dir: Some(vel.map(|v| v / len)) });
+        }
+        combat.remote_flights.extend(flights_heard);
+        combat.remote_blows.extend(blows_heard);
+    }
     let others: Vec<u8> = mates.mates.iter().map(|m| m.id).filter(|&id| id != me).collect();
     if others.is_empty() {
         return;
@@ -1164,6 +1211,20 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
             for &to in &others {
                 tables.send(u32::from(to), game::SOCIAL, m.encode());
             }
+        }
+    }
+    for chunk in flights.chunks(wire::SHOTS_MAX) {
+        let m = Msg::Flights { nonce: 0, shots: chunk.iter().map(|s| wire_shot(s, 1.0)).collect() };
+        for &to in &others {
+            tables.send(u32::from(to), game::SOCIAL, m.encode());
+        }
+    }
+    for chunk in blows.chunks(wire::SHOTS_MAX) {
+        // A player struck goes by its number (its actor here is another's there).
+        let number = |r: FormId| mates.mates.iter().find(|m| m.reference == r.0).map_or(r, |m| FormId(crate::hitvol::PLAYER_PUPPETS.start + u32::from(m.id)));
+        let m = Msg::Blows { nonce: 0, shots: chunk.iter().map(|&(t, w, by, at, d)| wire_shot(&(number(t), w, by, at, d), 1000.0)).collect() };
+        for &to in &others {
+            tables.send(u32::from(to), game::SOCIAL, m.encode());
         }
     }
     for (explosion, point) in mine {
