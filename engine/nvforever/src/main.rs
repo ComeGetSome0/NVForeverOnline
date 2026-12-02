@@ -1259,6 +1259,12 @@ static COMMAND_LINE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new
 /// [design: a 5 x 5 cells area's navmesh is a few tens of thousands of triangles].
 const SERVER_PATH_CAP: usize = 40_000;
 
+/// How long an online server remembers a path search that found no way
+/// ([`fnv_nav::path::set_failure_memory`]; any change to the navmesh's doors, switches or
+/// obstacles forgets it sooner) [design: the profile of 2026-12-02 counted most failures
+/// asked again within 5 s].
+const SERVER_PATH_FAILURE_SECONDS: f32 = 5.0;
+
 /// This run's arguments after the program name, as acted on (`COMMAND_LINE`).
 fn command_line() -> Vec<String> {
     COMMAND_LINE.get().map_or_else(|| std::env::args().skip(1).collect(), |a| a[1..].to_vec())
@@ -1525,7 +1531,10 @@ fn main() -> AppExit {
         // A path search gives up sooner on a server: its navmesh spans every player's area,
         // and one that finds no way expanded most of it (online-server.md §25, P8's profile).
         fnv_nav::path::set_search_cap(SERVER_PATH_CAP);
-        eprintln!("server: path searches stop after {SERVER_PATH_CAP} triangles a leg");
+        // And a search that found no way is not run again while nothing changed: its
+        // actors ask again and again (online-server.md §25, the profile of 2026-12-02).
+        fnv_nav::path::set_failure_memory(SERVER_PATH_FAILURE_SECONDS);
+        eprintln!("server: path searches stop after {SERVER_PATH_CAP} triangles a leg; one that finds no way is remembered {SERVER_PATH_FAILURE_SECONDS} s");
         // PvP is on on a server unless it says otherwise (co-op's Friendly Fire is off).
         std::env::set_var(online::FRIENDLY_FIRE_ENV, if args.pvp == "on" { "1" } else { "0" });
         eprintln!("server: PvP {}", args.pvp);

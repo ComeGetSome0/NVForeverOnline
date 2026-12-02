@@ -787,6 +787,36 @@ fn locked_doors_that_open_in_place_close_the_way_without_the_key() {
 }
 
 #[test]
+fn a_failure_remembered_holds_until_the_graph_changes() {
+    // An online server's failure memory (`set_failure_memory`, online-server.md §25):
+    // the same search that found no way gets the same answer, until the door is
+    // unlocked; another start, goal or parameters search afresh.
+    use crate::graph::DoorLock;
+    let mut g = corridor_with_door(Some(DoorLock { level: 50, key: Some(0x4B) }));
+    g.set_failure_memory(60.0);
+    let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
+    let to = Place { space: W, pos: [950.0, 50.0, 0.0] };
+    let first = g.find_path(from, to, &PathParams::default());
+    assert!(matches!(first, Err(PathError::Unreachable { .. })), "{first:?}");
+    // The lock taken off behind the graph's back (no method of its own, so nothing
+    // forgotten): the failure still holds, which only a memory explains.
+    g.door_locks.remove(&0xD00);
+    assert_eq!(g.find_path(from, to, &PathParams::default()), first);
+    let keyed = PathParams { keys: vec![0x4B], ..Default::default() };
+    assert!(g.find_path(from, to, &keyed).is_ok(), "other parameters search afresh");
+    assert!(g.find_path(from, Place { space: W, pos: [350.0, 50.0, 0.0] }, &PathParams::default()).is_ok());
+    // Unlocked by the graph's own method: forgotten.
+    g.set_door_lock(0xD00, None);
+    assert!(g.find_path(from, to, &PathParams::default()).is_ok());
+    // Off: nothing is remembered.
+    g.set_failure_memory(0.0);
+    g.set_door_lock(0xD00, Some(DoorLock { level: 50, key: Some(0x4B) }));
+    assert!(g.find_path(from, to, &PathParams::default()).is_err());
+    g.door_locks.remove(&0xD00);
+    assert!(g.find_path(from, to, &PathParams::default()).is_ok());
+}
+
+#[test]
 fn a_door_that_opens_in_place_and_is_not_in_the_world_bars_nothing() {
     // #2405, Point Lookout's mansion: two doors in one doorway, the quest's spawn door
     // (opened by its stage) and a locked one placed initially disabled for later. The

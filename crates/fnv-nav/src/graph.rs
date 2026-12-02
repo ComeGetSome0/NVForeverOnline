@@ -227,6 +227,9 @@ pub struct NavGraph {
     /// Triangle lists of each space's buckets ([`BUCKET`]-unit squares).
     buckets: HashMap<Space, HashMap<(i32, i32), Vec<u32>>>,
     pub stats: BuildStats,
+    /// The searches that found no way lately (`crate::path::set_failure_memory`),
+    /// forgotten at every change of the graph ([`NavGraph::changed`]).
+    pub(crate) failures: std::sync::Mutex<crate::path::Failures>,
 }
 
 /// A door's lock (XLOC) [documented: xEdit REFR XLOC]. A door with lock data starts
@@ -540,6 +543,7 @@ impl NavGraph {
     /// triangles) and index the doors leaving each. Run again after enabling or disabling
     /// navmeshes or joining doors.
     pub fn compute_areas(&mut self) {
+        self.changed();
         self.area = vec![NONE; self.tris.len()];
         self.area_space.clear();
         let mut stack = Vec::new();
@@ -633,6 +637,7 @@ impl NavGraph {
     /// Set (or clear) a door's lock: the game calls this when a door is unlocked or
     /// locked at run time.
     pub fn set_door_lock(&mut self, door: u32, lock: Option<DoorLock>) {
+        self.changed();
         match lock {
             Some(l) => self.door_locks.insert(door, l),
             None => self.door_locks.remove(&door),
@@ -671,6 +676,9 @@ impl NavGraph {
                 }
             }
         }
+        if !out.locked.is_empty() || !out.unlocked.is_empty() {
+            self.changed();
+        }
         out
     }
 
@@ -701,7 +709,16 @@ impl NavGraph {
                 out.gone.push(d);
             }
         }
+        if !out.back.is_empty() || !out.gone.is_empty() {
+            self.changed();
+        }
         out
+    }
+
+    /// The graph changed in a way a path may notice: the failures remembered are
+    /// forgotten (`crate::path::set_failure_memory`).
+    pub(crate) fn changed(&mut self) {
+        self.failures.get_mut().unwrap_or_else(|e| e.into_inner()).forget();
     }
 
     /// The three corners of a triangle.

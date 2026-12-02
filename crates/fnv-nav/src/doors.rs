@@ -251,6 +251,7 @@ impl NavGraph {
         }
         self.in_place.clear();
         self.door_tris.clear();
+        self.changed();
         for d in doors {
             let (lo, hi) = d.bounds;
             let reach = d.scale.max(0.0) * (0..3).map(|k| lo[k].abs().max(hi[k].abs())).fold(0.0, f32::max) * 1.5;

@@ -29,21 +29,243 @@ pub fn set_search_cap(cap: usize) {
     DEFAULT_CAP.store(cap.max(1), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// How long a search that found no way is remembered, milliseconds; 0 (the default):
+/// never ([`set_failure_memory`]).
+static FAILURE_MEMORY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Remember for `seconds` each search that found no way (no route, or the cap reached),
+/// in every graph built from now on ([`NavGraph::set_failure_memory`] for one graph):
+/// the same search asked again within that time (the same start and goal triangles, the
+/// same parameters, the graph unchanged) gets the same answer at once. For an online
+/// server, where the actors that cannot reach a player ask again and again (the profile
+/// of 50 players apart, 2026-12-02: 97 % of the time in path searches went to failures
+/// of a search that had failed less than 5 s before) [design]. Any change to the graph
+/// (a door locked or unlocked, enabled or disabled, a navmesh switched, an obstacle)
+/// forgets every failure. 0 turns it off; solo games leave it off.
+pub fn set_failure_memory(seconds: f32) {
+    let ms = if seconds.is_finite() && seconds > 0.0 { (seconds * 1000.0) as u64 } else { 0 };
+    FAILURE_MEMORY_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [`set_failure_memory`]'s time, when on.
+fn failure_memory() -> Option<std::time::Duration> {
+    let ms = FAILURE_MEMORY_MS.load(std::sync::atomic::Ordering::Relaxed);
+    (ms > 0).then(|| std::time::Duration::from_millis(ms))
+}
+
+/// A search remembered by [`Failures`]: start and goal triangles, [`fingerprint`].
+type FailureKey = (u32, u32, u64);
+
+/// The searches that found no way lately ([`set_failure_memory`]), each with its answer
+/// and until when it holds.
+#[derive(Debug)]
+pub(crate) struct Failures {
+    /// How long a failure holds; `None`: none is remembered.
+    keep: Option<std::time::Duration>,
+    map: HashMap<FailureKey, (std::time::Instant, PathError)>,
+}
+
+impl Default for Failures {
+    fn default() -> Self {
+        Failures { keep: failure_memory(), map: HashMap::new() }
+    }
+}
+
+impl Failures {
+    /// The answer of a failure of `key` still held.
+    fn recall(&mut self, key: FailureKey) -> Option<PathError> {
+        let (until, e) = self.map.get(&key)?;
+        if std::time::Instant::now() < *until {
+            Some(e.clone())
+        } else {
+            self.map.remove(&key);
+            None
+        }
+    }
+
+    /// Hold `e`, a search's failure. Only a search's own failures (no route, the cap
+    /// reached) are held: not a missing triangle, which costs nothing.
+    fn note(&mut self, key: FailureKey, e: &PathError) {
+        let Some(keep) = self.keep else { return };
+        if !matches!(e, PathError::Unreachable { .. } | PathError::TooFar { .. }) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.map.len() >= 4096 {
+            self.map.retain(|_, (until, _)| now < *until);
+        }
+        self.map.insert(key, (now + keep, e.clone()));
+    }
+
+    /// The graph changed: no failure holds.
+    pub(crate) fn forget(&mut self) {
+        self.map.clear();
+    }
+}
+
+/// Every parameter a search reads, as one number ([`Failures`]' key).
+fn fingerprint(p: &PathParams) -> u64 {
+    use std::hash::{Hash, Hasher};
+    // Every field named, so a new one cannot be left out unseen.
+    let PathParams {
+        radius,
+        large,
+        doors,
+        ledges,
+        safe_drop_max,
+        ledge_rise_max,
+        preferred_cost,
+        water_cost,
+        avoid,
+        avoid_cost,
+        water,
+        door_cost,
+        max_expanded,
+        open_locked,
+        max_slope_deg,
+        keys,
+        owned_doors,
+        open_doors,
+        opens_doors,
+        refused_doors,
+        through_disabled,
+    } = p;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in [radius, ledge_rise_max, preferred_cost, water_cost, avoid_cost, door_cost] {
+        f.to_bits().hash(&mut h);
+    }
+    for f in [safe_drop_max, max_slope_deg] {
+        f.map(f32::to_bits).hash(&mut h);
+    }
+    for (at, r) in avoid {
+        at.map(f32::to_bits).hash(&mut h);
+        r.to_bits().hash(&mut h);
+    }
+    (large, doors, ledges, water, open_locked, opens_doors, through_disabled).hash(&mut h);
+    (max_expanded, keys, owned_doors, open_doors, refused_doors).hash(&mut h);
+    h.finish()
+}
+
 pub mod probe {
+    use std::cell::Cell;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::sync::Mutex;
+    use std::time::Instant;
 
     static ON: AtomicBool = AtomicBool::new(false);
     static SEARCHES: AtomicU64 = AtomicU64::new(0);
     static FOUND: AtomicU64 = AtomicU64::new(0);
+    static UNREACHABLE: AtomicU64 = AtomicU64::new(0);
+    static TOO_FAR: AtomicU64 = AtomicU64::new(0);
+    static NO_TRIANGLE: AtomicU64 = AtomicU64::new(0);
+    static EXPANDED: AtomicU64 = AtomicU64::new(0);
+    static NANOS: AtomicU64 = AtomicU64::new(0);
+    static FAIL_NANOS: AtomicU64 = AtomicU64::new(0);
+    static DIAG: AtomicU64 = AtomicU64::new(0);
+    static DIAG_NANOS: AtomicU64 = AtomicU64::new(0);
+    static REPEATS: AtomicU64 = AtomicU64::new(0);
+    static REPEAT_NANOS: AtomicU64 = AtomicU64::new(0);
+    static REMEMBERED: AtomicU64 = AtomicU64::new(0);
+    /// A search's key for telling a repeated failure: its start and goal triangles, the
+    /// clearance radius and the switches that most change a search.
+    type Key = (u32, u32, u32, u8);
+    /// The failures of the last [`REPEAT_SECONDS`] by key.
+    static RECENT: Mutex<Option<HashMap<Key, Instant>>> = Mutex::new(None);
+    /// A failure asked again within this many seconds is a repeat.
+    const REPEAT_SECONDS: f32 = 5.0;
 
-    pub(crate) fn searched(found: bool) {
-        if !ON.load(Relaxed) {
+    thread_local! {
+        /// This thread's search under way: its key once it is snapped onto the navmesh.
+        static PAIR: Cell<Option<Key>> = const { Cell::new(None) };
+        /// Inside a search made only to explain a failure ([`diagnostic`]).
+        static IN_DIAG: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn on() -> bool {
+        ON.load(Relaxed)
+    }
+
+    /// The triangles a search was snapped to.
+    pub(crate) fn pair(start: u32, goal: u32, p: &super::PathParams) {
+        if on() {
+            let bits = (p.large as u8) | (p.opens_doors as u8) << 1 | (p.water as u8) << 2 | (p.doors as u8) << 3 | (p.ledges as u8) << 4;
+            PAIR.with(|c| c.set(Some((start, goal, p.radius.to_bits(), bits))));
+        }
+    }
+
+    /// A search starts: its clock, when counting.
+    pub(crate) fn begin() -> Option<Instant> {
+        on().then(|| {
+            PAIR.with(|c| c.set(None));
+            Instant::now()
+        })
+    }
+
+    /// A search ended (`started` from [`begin`]).
+    pub(crate) fn searched(started: Option<Instant>, found: &Result<super::Path, super::PathError>) {
+        let Some(t0) = started else { return };
+        let nanos = t0.elapsed().as_nanos() as u64;
+        SEARCHES.fetch_add(1, Relaxed);
+        NANOS.fetch_add(nanos, Relaxed);
+        if IN_DIAG.with(Cell::get) {
+            DIAG.fetch_add(1, Relaxed);
+            DIAG_NANOS.fetch_add(nanos, Relaxed);
+        }
+        let expanded = match found {
+            Ok(p) => {
+                FOUND.fetch_add(1, Relaxed);
+                p.expanded
+            }
+            Err(e) => {
+                FAIL_NANOS.fetch_add(nanos, Relaxed);
+                match e {
+                    super::PathError::Unreachable { expanded } => {
+                        UNREACHABLE.fetch_add(1, Relaxed);
+                        *expanded
+                    }
+                    super::PathError::TooFar { expanded } => {
+                        TOO_FAR.fetch_add(1, Relaxed);
+                        *expanded
+                    }
+                    super::PathError::NoTriangle { .. } => {
+                        NO_TRIANGLE.fetch_add(1, Relaxed);
+                        0
+                    }
+                }
+            }
+        };
+        EXPANDED.fetch_add(expanded as u64, Relaxed);
+        if found.is_ok() {
             return;
         }
-        SEARCHES.fetch_add(1, Relaxed);
-        if found {
-            FOUND.fetch_add(1, Relaxed);
+        let Some(key) = PAIR.with(Cell::get) else { return };
+        let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        let map = recent.get_or_insert_with(HashMap::new);
+        let now = Instant::now();
+        if map.get(&key).is_some_and(|t| now.duration_since(*t).as_secs_f32() < REPEAT_SECONDS) {
+            REPEATS.fetch_add(1, Relaxed);
+            REPEAT_NANOS.fetch_add(nanos, Relaxed);
         }
+        map.insert(key, now);
+        if map.len() > 4096 {
+            map.retain(|_, t| now.duration_since(*t).as_secs_f32() < REPEAT_SECONDS);
+        }
+    }
+
+    /// A search answered by a failure remembered (`set_failure_memory`).
+    pub(crate) fn remembered() {
+        if on() {
+            REMEMBERED.fetch_add(1, Relaxed);
+        }
+    }
+
+    /// Runs `f`, a search made only to explain a failure: counted apart as well.
+    pub(crate) fn diagnostic<T>(f: impl FnOnce() -> T) -> T {
+        let was = IN_DIAG.with(|c| c.replace(true));
+        let out = f();
+        IN_DIAG.with(|c| c.set(was));
+        out
     }
 
     /// Count from now on (the engine's `NVF_PLAY_TEST_PROFILE_COUNTS`).
@@ -54,6 +276,72 @@ pub mod probe {
     /// (searches, searches that found a path) so far.
     pub fn searches() -> (u64, u64) {
         (SEARCHES.load(Relaxed), FOUND.load(Relaxed))
+    }
+
+    /// The searches so far by outcome, with their time.
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct Counts {
+        pub searches: u64,
+        pub found: u64,
+        pub unreachable: u64,
+        pub too_far: u64,
+        pub no_triangle: u64,
+        /// Triangles expanded, every search.
+        pub expanded: u64,
+        pub nanos: u64,
+        /// The time of the searches that found no path.
+        pub fail_nanos: u64,
+        /// Searches made only to explain a failure, and their time.
+        pub diag: u64,
+        pub diag_nanos: u64,
+        /// Failures with the key of a failure less than [`REPEAT_SECONDS`] before, and
+        /// their time.
+        pub repeats: u64,
+        pub repeat_nanos: u64,
+        /// Searches answered by a failure remembered (`set_failure_memory`).
+        pub remembered: u64,
+    }
+
+    impl Counts {
+        /// `self` less `before`.
+        pub fn since(&self, before: &Counts) -> Counts {
+            let d = |a: u64, b: u64| a.saturating_sub(b);
+            Counts {
+                searches: d(self.searches, before.searches),
+                found: d(self.found, before.found),
+                unreachable: d(self.unreachable, before.unreachable),
+                too_far: d(self.too_far, before.too_far),
+                no_triangle: d(self.no_triangle, before.no_triangle),
+                expanded: d(self.expanded, before.expanded),
+                nanos: d(self.nanos, before.nanos),
+                fail_nanos: d(self.fail_nanos, before.fail_nanos),
+                diag: d(self.diag, before.diag),
+                diag_nanos: d(self.diag_nanos, before.diag_nanos),
+                repeats: d(self.repeats, before.repeats),
+                repeat_nanos: d(self.repeat_nanos, before.repeat_nanos),
+                remembered: d(self.remembered, before.remembered),
+            }
+        }
+    }
+
+    /// [`Counts`] so far.
+    pub fn counts() -> Counts {
+        let l = |a: &AtomicU64| a.load(Relaxed);
+        Counts {
+            searches: l(&SEARCHES),
+            found: l(&FOUND),
+            unreachable: l(&UNREACHABLE),
+            too_far: l(&TOO_FAR),
+            no_triangle: l(&NO_TRIANGLE),
+            expanded: l(&EXPANDED),
+            nanos: l(&NANOS),
+            fail_nanos: l(&FAIL_NANOS),
+            diag: l(&DIAG),
+            diag_nanos: l(&DIAG_NANOS),
+            repeats: l(&REPEATS),
+            repeat_nanos: l(&REPEAT_NANOS),
+            remembered: l(&REMEMBERED),
+        }
     }
 }
 
@@ -259,6 +547,51 @@ struct Node {
     /// Where the path enters the triangle (estimate used for costs).
     at: [f32; 3],
     closed: bool,
+}
+
+/// [`NavGraph::search`]'s nodes by triangle: arrays as long as the graph's triangles,
+/// kept between searches on each thread, a node counting only when its stamp is the
+/// search's own. In place of a map from triangle to node, whose hashing was most of a
+/// search's time on an online server's navmesh (P8's profile: path searches 36 of the
+/// AI's 49 ms a frame with 50 players apart) [design]. The search itself is unchanged:
+/// the same nodes in the same order, so the same paths.
+#[derive(Default)]
+struct Scratch {
+    stamp: Vec<u32>,
+    now: u32,
+    nodes: Vec<Node>,
+}
+
+impl Scratch {
+    /// A new search over `tris` triangles: every node forgotten.
+    fn begin(&mut self, tris: usize) {
+        if self.stamp.len() < tris {
+            self.stamp.resize(tris, 0);
+            self.nodes.resize(tris, Node { g: 0.0, via: Via::Start, at: [0.0; 3], closed: false });
+        }
+        self.now = self.now.wrapping_add(1);
+        if self.now == 0 {
+            self.stamp.fill(0);
+            self.now = 1;
+        }
+    }
+
+    fn get(&self, t: u32) -> Option<&Node> {
+        (self.stamp[t as usize] == self.now).then(|| &self.nodes[t as usize])
+    }
+
+    fn insert(&mut self, t: u32, n: Node) {
+        self.stamp[t as usize] = self.now;
+        self.nodes[t as usize] = n;
+    }
+
+    fn close(&mut self, t: u32) {
+        self.nodes[t as usize].closed = true;
+    }
+}
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
 }
 
 /// A float with a total order (for heaps).
@@ -487,7 +820,7 @@ impl NavGraph {
             open_doors: self.in_place.keys().copied().collect(),
             ..p.clone()
         };
-        let path = self.find_path(from, to, &all).ok()?;
+        let path = probe::diagnostic(|| self.find_path(from, to, &all)).ok()?;
         let mut out: Vec<u32> = Vec::new();
         for l in &path.legs {
             for s in &l.door_stops {
@@ -571,6 +904,14 @@ impl NavGraph {
         None
     }
 
+    /// Remember each search that found no way for `seconds` in this graph (0: none), in
+    /// place of what [`set_failure_memory`] gave it when it was made.
+    pub fn set_failure_memory(&mut self, seconds: f32) {
+        let f = self.failures.get_mut().unwrap_or_else(|e| e.into_inner());
+        f.keep = (seconds.is_finite() && seconds > 0.0).then(|| std::time::Duration::from_secs_f32(seconds));
+        f.forget();
+    }
+
     /// A path from `from` to `to` (each snapped onto the navmesh of its space within
     /// [`SNAP_RADIUS`]). Within one walkable area: A* over triangles. Across areas
     /// (other spaces, other islands): the door route first ([`NavGraph::door_route`]),
@@ -583,8 +924,9 @@ impl NavGraph {
         // A span for profiling and a count for diagnostics ([`probe`]); the search is
         // the same.
         let _span = tracing::info_span!("nav::find_path").entered();
+        let started = probe::begin();
         let found = self.search_path(from, to, p);
-        probe::searched(found.is_ok());
+        probe::searched(started, &found);
         found
     }
 
@@ -601,6 +943,7 @@ impl NavGraph {
         }
         let (start, s_at) = self.nearest(from.space, from.pos, SNAP_RADIUS).ok_or(PathError::NoTriangle { which: "start", at: from.pos })?;
         let (goal, g_at) = self.nearest(to.space, to.pos, SNAP_RADIUS).ok_or(PathError::NoTriangle { which: "goal", at: to.pos })?;
+        probe::pair(start, goal, p);
         // [design, #2716] Test the points against every refusing oriented footprint,
         // then exempt only these two triangles throughout this path's leg searches.
         if !self.door_endpoint_open(start, s_at, p) || !self.door_endpoint_open(goal, g_at, p) {
@@ -622,8 +965,39 @@ impl NavGraph {
         } else {
             p
         };
-        let (chain, expanded) = if p.ledges || p.safe_drop_max.is_some() {
-            self.search(start, s_at, goal, g_at, to.space, p, p.doors, &door_endpoints)?
+        // A failure remembered ([`set_failure_memory`]): the same answer at once.
+        let failures = || self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        let key = failures().keep.is_some().then(|| (start, goal, fingerprint(p)));
+        if let Some(e) = key.and_then(|k| failures().recall(k)) {
+            probe::remembered();
+            return Err(e);
+        }
+        let (chain, expanded) = match self.chain_between(start, s_at, goal, g_at, to.space, p, &door_endpoints) {
+            Ok(found) => found,
+            Err(e) => {
+                if let Some(k) = key {
+                    failures().note(k, &e);
+                }
+                return Err(e);
+            }
+        };
+        let legs = self.legs_of(&chain, s_at, g_at, from.space, to.space, p);
+        // [design, #2716] Check the final geometry after funneling, shortcuts and door
+        // approaches: exempt endpoint triangles can straddle the same closed door.
+        if legs.iter().any(|l| !self.door_segments_open(&l.corridor, &l.points, p)) {
+            return Err(PathError::Unreachable { expanded });
+        }
+        let length = legs.iter().map(|l| l.points.windows(2).map(|w| dist(w[0], w[1])).sum::<f32>()).sum();
+        Ok(Path { legs, length, expanded, start_snap: dist(from.pos, s_at), goal_snap: dist(to.pos, g_at) })
+    }
+
+    /// The triangles of a way from `start` to `goal` (each snapped onto the navmesh) and
+    /// how each was entered, with the triangles expanded: [`NavGraph::find_path`]'s
+    /// search once its ends are known.
+    #[allow(clippy::too_many_arguments)]
+    fn chain_between(&self, start: u32, s_at: [f32; 3], goal: u32, g_at: [f32; 3], to_space: Space, p: &PathParams, door_endpoints: &[u32]) -> Result<(Vec<(u32, Via)>, usize), PathError> {
+        if p.ledges || p.safe_drop_max.is_some() {
+            self.search(start, s_at, goal, g_at, to_space, p, p.doors, door_endpoints)
         } else {
             let mut excluded: Vec<(u32, usize)> = Vec::new();
             let mut expanded = 0usize;
@@ -637,11 +1011,11 @@ impl NavGraph {
                 let mut failed = None;
                 for &(f, i) in route.iter().chain(std::iter::once(&(NONE, 0))) {
                     let (target, target_at, space) = if f == NONE {
-                        (goal, g_at, to.space)
+                        (goal, g_at, to_space)
                     } else {
-                        (f, self.centre(f), self.space_of_tri(f).unwrap_or(to.space))
+                        (f, self.centre(f), self.space_of_tri(f).unwrap_or(to_space))
                     };
-                    match self.search(t, at, target, target_at, space, p, false, &door_endpoints) {
+                    match self.search(t, at, target, target_at, space, p, false, door_endpoints) {
                         Ok((mut c, n)) => {
                             expanded += n;
                             // This leg starts by the door that ended the last one.
@@ -669,28 +1043,31 @@ impl NavGraph {
                     }
                 }
                 match failed {
-                    None => break (chain, expanded),
+                    None => break Ok((chain, expanded)),
                     // The leg to the goal itself cannot be walked: no door helps.
                     Some((NONE, _)) => return Err(PathError::Unreachable { expanded }),
                     Some(d) if excluded.len() < 16 => excluded.push(d),
                     Some(_) => return Err(PathError::Unreachable { expanded }),
                 }
             }
-        };
-        let legs = self.legs_of(&chain, s_at, g_at, from.space, to.space, p);
-        // [design, #2716] Check the final geometry after funneling, shortcuts and door
-        // approaches: exempt endpoint triangles can straddle the same closed door.
-        if legs.iter().any(|l| !self.door_segments_open(&l.corridor, &l.points, p)) {
-            return Err(PathError::Unreachable { expanded });
         }
-        let length = legs.iter().map(|l| l.points.windows(2).map(|w| dist(w[0], w[1])).sum::<f32>()).sum();
-        Ok(Path { legs, length, expanded, start_snap: dist(from.pos, s_at), goal_snap: dist(to.pos, g_at) })
     }
 
     /// A* from triangle `start` (entered at `s_at`) to `goal` (`g_at`, in `goal_space`):
     /// the triangles and how each was entered, and how many were expanded.
     #[allow(clippy::too_many_arguments)]
     fn search(&self, start: u32, s_at: [f32; 3], goal: u32, g_at: [f32; 3], goal_space: Space, p: &PathParams, doors: bool, door_endpoints: &[u32]) -> Result<(Vec<(u32, Via)>, usize), PathError> {
+        SCRATCH.with(|cell| match cell.try_borrow_mut() {
+            Ok(mut nodes) => self.search_in(&mut nodes, start, s_at, goal, g_at, goal_space, p, doors, door_endpoints),
+            // A search within a search (none today): arrays of its own.
+            Err(_) => self.search_in(&mut Scratch::default(), start, s_at, goal, g_at, goal_space, p, doors, door_endpoints),
+        })
+    }
+
+    /// [`NavGraph::search`] with its nodes in `nodes`.
+    #[allow(clippy::too_many_arguments)]
+    fn search_in(&self, nodes: &mut Scratch, start: u32, s_at: [f32; 3], goal: u32, g_at: [f32; 3], goal_space: Space, p: &PathParams, doors: bool, door_endpoints: &[u32]) -> Result<(Vec<(u32, Via)>, usize), PathError> {
+        nodes.begin(self.tris.len());
         let min_factor = p.preferred_cost.min(1.0).min(p.water_cost).max(0.01);
         let h = |t: u32, at: [f32; 3]| {
             if self.space_of_tri(t) == Some(goal_space) {
@@ -699,18 +1076,17 @@ impl NavGraph {
                 0.0
             }
         };
-        let mut nodes: HashMap<u32, Node> = HashMap::new();
         let mut open = BinaryHeap::new();
         nodes.insert(start, Node { g: 0.0, via: Via::Start, at: s_at, closed: false });
         open.push(Open(h(start, s_at), start));
         let mut expanded = 0usize;
         let mut found = false;
         while let Some(Open(_, t)) = open.pop() {
-            let node = nodes[&t];
+            let node = *nodes.get(t).expect("open node");
             if node.closed {
                 continue;
             }
-            nodes.get_mut(&t).expect("open node").closed = true;
+            nodes.close(t);
             if t == goal {
                 found = true;
                 break;
@@ -720,9 +1096,9 @@ impl NavGraph {
                 return Err(PathError::TooFar { expanded });
             }
             let factor = self.cost_factor(t, p);
-            let mut relax = |n: u32, via: Via, at: [f32; 3], step: f32, nodes: &mut HashMap<u32, Node>| {
+            let mut relax = |n: u32, via: Via, at: [f32; 3], step: f32, nodes: &mut Scratch| {
                 let g = node.g + step;
-                let better = nodes.get(&n).is_none_or(|o| !o.closed && g < o.g);
+                let better = nodes.get(n).is_none_or(|o| !o.closed && g < o.g);
                 if better {
                     nodes.insert(n, Node { g, via, at, closed: false });
                     open.push(Open(g + h(n, at), n));
@@ -746,7 +1122,7 @@ impl NavGraph {
                 let (sl, sr) = self.shrunk_portal(t, e, p.radius);
                 let at = lerp(sl, sr, 0.5);
                 let step = dist(node.at, at) * factor;
-                relax(n, Via::Edge(t, e as u8), at, step, &mut nodes);
+                relax(n, Via::Edge(t, e as u8), at, step, nodes);
             }
             if doors {
                 for (i, d) in self.doors.get(&t).map_or(&[][..], |v| v.as_slice()).iter().enumerate() {
@@ -754,7 +1130,7 @@ impl NavGraph {
                         continue;
                     }
                     let step = dist(node.at, self.centre(t)) * factor + p.door_cost;
-                    relax(d.to, Via::Door(t, i), d.arrival, step, &mut nodes);
+                    relax(d.to, Via::Door(t, i), d.arrival, step, nodes);
                 }
             }
         }
@@ -765,7 +1141,7 @@ impl NavGraph {
         let mut chain: Vec<(u32, Via)> = Vec::new();
         let mut t = goal;
         loop {
-            let via = nodes[&t].via;
+            let via = nodes.get(t).expect("reached").via;
             chain.push((t, via));
             match via {
                 Via::Start => break,

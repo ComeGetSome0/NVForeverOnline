@@ -940,6 +940,7 @@ struct CountsWindow {
     frames: u32,
     phys: fnv_phys::RefreshStats,
     nav: (u64, u64),
+    nav_counts: fnv_nav::path::probe::Counts,
     apart: (u64, u64, u64),
     ai: [u64; AI_COUNTS],
 }
@@ -965,7 +966,9 @@ fn report_counts(time: Res<Time<Real>>, phys: Option<Res<nvf_play::phys::PhysSta
     let apart = fnv_ai::apart::probe::separations();
     let ai: [u64; AI_COUNTS] = std::array::from_fn(|i| AI[i].load(Relaxed));
     info!("{}", ai_counts_line(secs, frames, (nav.0 - w.nav.0, nav.1 - w.nav.1), (apart.0 - w.apart.0, apart.1 - w.apart.1, apart.2 - w.apart.2), &std::array::from_fn(|i| ai[i] - w.ai[i])));
-    *w = CountsWindow { phys: w.phys, nav, apart, ai, ..default() };
+    let nav_counts = fnv_nav::path::probe::counts();
+    info!("{}", nav_counts_line(secs, frames, &nav_counts.since(&w.nav_counts)));
+    *w = CountsWindow { phys: w.phys, nav, nav_counts, apart, ai, ..default() };
 }
 
 /// `phys-refresh: secs=<s> frames=<n> refreshes=<n> by_consumer=player:<n>/npc:<n>/step:<n>/cast:<n>
@@ -1008,6 +1011,32 @@ fn phys_refresh_line(secs: f32, frames: u32, now: &fnv_phys::RefreshStats, befor
 /// coming_scans=<n> path_points_tested=<n> level_changes=<n> nav_polls=<n>
 /// switches_polled=<n> switches_changed=<n> lock_serial_changes=<n> locks_changed=<n>
 /// obstacles_polled=<n> obstacles_changed=<n> spawns=<n> root_scans=<n>`.
+/// `nav-counts: secs=<s> frames=<n> searches=<n> found=<n> unreachable=<n> too_far=<n>
+/// no_triangle=<n> expanded=<n> ms=<x> fail_ms=<x> diag=<n> diag_ms=<x> repeats=<n>
+/// repeat_ms=<x> remembered=<n>`: the path searches of the window by outcome, with their time; `diag`
+/// the searches made only to explain a failure, `repeats` the failures of a start, goal
+/// and parameters that failed less than 5 s before, `remembered` those answered by a
+/// failure remembered (`fnv_nav::path::probe`).
+fn nav_counts_line(secs: f32, frames: u32, c: &fnv_nav::path::probe::Counts) -> String {
+    let ms = |n: u64| n as f64 / 1e6;
+    format!(
+        "nav-counts: secs={secs:.1} frames={frames} searches={} found={} unreachable={} too_far={} no_triangle={} expanded={} ms={:.1} fail_ms={:.1} diag={} diag_ms={:.1} repeats={} repeat_ms={:.1} remembered={}",
+        c.searches,
+        c.found,
+        c.unreachable,
+        c.too_far,
+        c.no_triangle,
+        c.expanded,
+        ms(c.nanos),
+        ms(c.fail_nanos),
+        c.diag,
+        ms(c.diag_nanos),
+        c.repeats,
+        ms(c.repeat_nanos),
+        c.remembered,
+    )
+}
+
 fn ai_counts_line(secs: f32, frames: u32, nav: (u64, u64), apart: (u64, u64, u64), ai: &[u64; AI_COUNTS]) -> String {
     let c = |k: AiCount| ai[k as usize];
     format!(

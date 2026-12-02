@@ -1793,6 +1793,40 @@ and three headless clients (`--play --headless --join`, each with an account and
   frame is the pace in both (its work is under the budget with light bots); 30 halves the
   processor time.
 
+**P8, failed path searches remembered (2026-12-02).** The owner took performance up again.
+The searches' own counts first (`fnv_nav::path::probe`, a `nav-counts:` line beside
+`ai-counts:` with `NVF_PLAY_TEST_PROFILE_COUNTS`: searches by outcome, their time, those
+made only to explain a failure, and failures of the same start and goal triangles and
+parameters asked again within 5 s). [observed 2026-12-02, one 12-thread machine, a
+`--features profile` build, a headless server unpaced (`NVF_SERVER_HZ=0`) with 50
+netbots 16,384 units apart (`bots 50 200 16384`), 15 s windows once their areas were
+in: about 90 searches a second, about half finding no way; the searches 3.2-5.4 s of
+each 15 s, 99.8 % of it in failures and 96-97 % in failures asked again; none made to
+explain a failure (`why_unreachable`'s search did not run: the failures were not
+packages' walks). The frame 72-108 ms, `nav::find_path` 16-38 ms of it, `residents::drive`
+26-52.] So:
+- **A failure is remembered** (`fnv_nav::path::set_failure_memory`, main.rs
+  `SERVER_PATH_FAILURE_SECONDS`, 5 s; an online server only): a search that found no
+  way (no route, or the cap reached) gives the same answer at once while asked again
+  with the same start and goal triangles and the same parameters (every field of
+  `PathParams`, `fingerprint`), and any change of the graph that a path may notice
+  forgets every failure (`NavGraph::changed`: the areas worked out again, a door's lock
+  or presence, a navmesh switched, the doors that open in place, an obstacle). Solo
+  games remember nothing. A unit test (`a_failure_remembered_holds_until_the_graph_changes`).
+- **A\* keeps its nodes in arrays** (`path::Scratch`, one per thread, a stamp telling
+  this search's nodes) rather than a map from triangle to node; the same nodes in the
+  same order, so the same paths (the nav and AI tests unchanged). For solo games too.
+- Not done, by the numbers: the searches made to explain a failure (none ran), and a
+  budget of searches a frame (what is left of the searches is about 1 % of the frame).
+
+[observed 2026-12-02, the same test after: the searches 0.07-0.34 s of each 15 s (from
+3.2-5.4), 650-1,860 answers a window from a failure remembered; the frame 49-60 ms (from
+72-108), `residents::drive` 10-13 ms (from 26-52), `nav::find_path` out of the costliest
+spans; 50 bots joined.] What a frame spends now is the characters' physics
+(`cast_shape` and `move_shape` 12-18 ms, `detect_grounded_status_and_apply_friction`
+7-11, `phys::npc_plan` 5-8, `phys::query_refresh` 5-8), the AI's own 8-11 and the
+scripts' 8: the physics is the next measurement.
+
 ## 26. Server tools: settings file, commands, window
 
 The owner asked (2026-11-30) for a server that is easier to run: its settings in a file,
