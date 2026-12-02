@@ -32,13 +32,27 @@ impl CoopPlayer {
     pub fn as_player<R>(&self, g: &mut Game, f: impl FnOnce(&mut Game) -> R) -> Result<(R, CoopPlayer), String> {
         let own = CoopPlayer::copy_of_player(g, self.slot).ok_or("the game has no player of its own")?;
         let own_state = g.player.clone();
-        self.put_on_game(g)?;
-        let r = f(g);
-        let mut after = CoopPlayer::copy_of_player(g, self.slot).ok_or("the player is gone")?;
-        (after.actor.cell, after.actor.pos, after.actor.rot, after.heading_deg, after.pitch_deg) = (self.actor.cell, self.actor.pos, self.actor.rot, self.heading_deg, self.pitch_deg);
-        own.put_on_game(g)?;
+        // The character is the player for the call: on a server with no player of its own a
+        // condition run on `0x14` would name nobody (`Game::as_subject`), so every perk
+        // with a requirement would be refused and every perk's effect with a condition
+        // left out [observed: the owner's server log of 2026-12-02, Retention (INT 5)
+        // refused].
+        let none = std::mem::replace(&mut g.no_player, false);
+        let subject = g.subject.take();
+        let done = (|| {
+            self.put_on_game(g)?;
+            g.sync_player_level();
+            let r = f(g);
+            let mut after = CoopPlayer::copy_of_player(g, self.slot).ok_or("the player is gone")?;
+            (after.actor.cell, after.actor.pos, after.actor.rot, after.heading_deg, after.pitch_deg) = (self.actor.cell, self.actor.pos, self.actor.rot, self.heading_deg, self.pitch_deg);
+            Ok((r, after))
+        })();
+        let back = own.put_on_game(g);
         g.player = own_state;
-        Ok((r, after))
+        g.sync_player_level();
+        (g.no_player, g.subject) = (none, subject);
+        back?;
+        done
     }
 }
 

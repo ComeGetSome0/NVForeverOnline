@@ -2559,6 +2559,20 @@ fn death_drops(
     if died.is_empty() {
         return;
     }
+    // A player's game on an online server: the server's world drops the weapon and sends
+    // it (nvforever `online::replication`). Here it only leaves the hand, and the body's
+    // copy of its things, with nothing laid on the ground (online-server.md §26.3).
+    if rt.game.coop_guest {
+        for (actor, item) in died {
+            if sim.forms.item(item).is_some_and(|it| it.cant_drop) {
+                continue;
+            }
+            let _ = sim.world.remove_item(actor, item, 1);
+            info!("combat: {actor} died holding its {} ({item}): the server's world drops it", item_name(&sim, item));
+            broken.write(WeaponBroken { form_id: actor.0, weapon: item, dropped: None });
+        }
+        return;
+    }
     let chance = sim.forms.setting_f32("iDeathDropWeaponChance").unwrap_or(DEATH_DROP_CHANCE);
     let live = rt.game.tweaks.npcs_drop_live_grenades;
     for (actor, item) in died {
@@ -4491,6 +4505,11 @@ pub fn wear_weapon(
     at: Option<V3>,
 ) -> Option<Wear> {
     if keeps_condition(actor, god_mode()) {
+        return None;
+    }
+    // On an online server the others' weapons wear and break in the server's world: one
+    // broken here would leave a copy only this player sees (online-server.md §26.3).
+    if actor != FormId::PLAYER_REF && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest) {
         return None;
     }
     // The player's tweak: the companions' weapons do not wear [design: docs/design/tweaks.md].

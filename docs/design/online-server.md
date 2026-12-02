@@ -2062,6 +2062,37 @@ games, progress). What it left open, and what was done (protocol 166):
   costs one hash and a 23-byte answer: cheaper than what the flood itself sends), a ban
   list of addresses, and a proof of work.
 
+### 26.3 Three faults of the owner's playtest (2026-12-02)
+
+- **Two weapons from one dead NPC.** A player's game ran the solo death drop too
+  (`combat::death_drops`): its own copy of the weapon (0xFF80....) lay beside the server's
+  (0xFF00....), seen by that player only [observed: home-Pavel's log of 2026-12-02]. On a
+  server's client the weapon now only leaves the hand and the body's things; what lies on
+  the ground is the server's. Others' weapons no longer wear or break there either (a
+  broken one fell the same way).
+- **The others' dialogue subtitles.** A player's choices in a conversation are no longer
+  sent or shown (`coop_subtitles`, table action 12), and the server's line whose listener
+  is another player has no subtitle here (its voice is still heard nearby). A line said
+  with a subject set is said to the subject's actor, not `0x14`, so the others know whose
+  it is. Lines to nobody or between NPCs show as before.
+- **The level-up that came again and again.** Four causes:
+  - On a server with no player of its own a condition on `0x14` names nobody
+    (`Game::as_subject`), so every perk with a requirement was refused and every perk
+    effect with a condition (Educated, Swift Learner) left out: a menu answered with such
+    a perk, or any level-up of a character with such an effect, could never be taken
+    [observed: "perk 0x0010F09E cannot be taken at level 2", Retention].
+    `CoopPlayer::as_player` now makes the character the player for the call, and puts the
+    server's own level back after.
+  - Experience the server does not give (places found, locks, terminals, the master's
+    own scripts in this game) counted in the player's game only, so it reached a level the
+    server refused. It no longer counts there, and the server tells its total
+    (`CharDelta::xp`) 2 s after a change. **Not yet**: the server giving experience for
+    those itself.
+  - A character sent while the menu was open was answered with the level before; it waits
+    for the menu.
+  - Level-up tweaks (perks a level, skill points, level cap...) of one game only: online
+    they are off on both sides (`Tweaks::for_online`); the XP multiplier is the server's.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

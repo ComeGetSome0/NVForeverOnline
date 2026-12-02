@@ -162,6 +162,9 @@ pub struct Kept {
     /// used lately (for a use's gain, an empty bottle); the characters to check at their
     /// first load by this build, and those found suspect (name, what).
     progress_in: Vec<(u8, f64, f64)>,
+    /// The server: players whose XP is to be told them again, and since when
+    /// ([`XP_TOLD_AFTER`]).
+    xp_due: std::collections::BTreeMap<u8, Instant>,
     special_points: std::collections::BTreeMap<u8, u8>,
     used: std::collections::BTreeMap<(u8, u32), Instant>,
     to_check: Vec<u8>,
@@ -361,6 +364,10 @@ fn sync_parts(to: u8, serial: u32, body: &SyncBody) -> Vec<net::Progress> {
     let total = chunks.len() as u16;
     chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharSync { to, serial, index: i as u16, total, bytes: c }).collect()
 }
+
+/// How long after a player's XP changed on the server it is told its total: past the
+/// event's own message (a kill's credit), which the player's game adds itself [design].
+const XP_TOLD_AFTER: Duration = Duration::from_secs(2);
 
 /// The name `--coop-name` gives when none is chosen: shared by every such player, so no
 /// character is kept under it [design: the review of 2026-11-27; accounts, A1, end it].
@@ -779,7 +786,11 @@ fn server_progress(
             Ok((gained, g.player.xp))
         });
         match got {
-            Ok((gained, total)) => debug!("characters: {} earned {gained} XP ({xp} before perks, {total} now) and {karma} karma", name(k, id)),
+            Ok((gained, total)) => {
+                // Told once the player's game took the event's own message.
+                k.xp_due.insert(id, Instant::now());
+                debug!("characters: {} earned {gained} XP ({xp} before perks, {total} now) and {karma} karma", name(k, id));
+            }
             Err(e) => debug!("characters: {}'s XP and karma not kept: {e}", name(k, id)),
         }
     }
@@ -795,6 +806,7 @@ fn server_progress(
                 match taken {
                     Ok((level, points)) => {
                         *k.special_points.entry(id).or_default() += points;
+                        k.xp_due.insert(id, Instant::now());
                         info!("characters: {} reached level {level} (the server's rules){}", name(k, id), if points > 0 { format!(", {points} attribute point(s) to give") } else { String::new() });
                         if let Some(store) = k.store.as_ref() {
                             store.audit("level", &name(k, id), &format!("level {level}"));
@@ -830,6 +842,14 @@ fn server_progress(
             }
         }
     }
+    // The XP the server holds, once nothing more came for a while.
+    let due: Vec<u8> = k.xp_due.iter().filter(|(_, t)| t.elapsed() >= XP_TOLD_AFTER).map(|(id, _)| *id).collect();
+    for id in due {
+        k.xp_due.remove(&id);
+        if let Some(last) = k.last.get(&id) {
+            out.push(net::Progress::CharDelta { to: id, items: Vec::new(), health: None, xp: Some(last.player.character.xp as i32) });
+        }
+    }
     out
 }
 
@@ -861,7 +881,12 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
                     }
                 }
             }
-            net::Progress::CharDelta { to, items, health, .. } if Some(to) == me => {
+            net::Progress::CharDelta { to, items, health, xp } if Some(to) == me => {
+                // The server's XP is the player's (stage 3).
+                if let Some(xp) = xp.map(f64::from).filter(|x| *x != rt.game.player.xp) {
+                    info!("holdings: the server's XP taken: {xp} (it was {} here)", rt.game.player.xp);
+                    rt.game.player.xp = xp;
+                }
                 // The server's health is the player's (stage 2; a god's test keeps its own).
                 if let (Some(h), false) = (health, god()) {
                     nvf_play::script::with_world(rt, sim, |rt| super::holdings::set_health(&mut rt.game, p, f64::from(h)));
@@ -1080,6 +1105,9 @@ pub fn keep_characters(
                                 store.audit("items-parted", &name, &more.join(", "));
                             }
                             let (a, b) = (&sent.character, &player.character);
+                            if a.xp != b.xp {
+                                k.xp_due.entry(id).or_insert_with(Instant::now);
+                            }
                             if a.level != b.level || a.perks != b.perks || a.skill_points != b.skill_points || sent.actor.actor_values != player.actor.actor_values {
                                 warn!("characters: {name}'s character parts from the server's (level {:?} against {:?}): the server's is sent", a.level, b.level);
                                 store.audit("parted", &name, &format!("level {:?} against {:?}", a.level, b.level));
@@ -1177,6 +1205,7 @@ pub fn keep_characters(
         k.health_parted.retain(|id, _| coop.peers.contains_key(id));
         k.special_points.retain(|id, _| coop.peers.contains_key(id));
         k.used.retain(|(id, _), t| coop.peers.contains_key(id) && t.elapsed() < USE_GAIN_WINDOW);
+        k.xp_due.retain(|id, _| coop.peers.contains_key(id));
         k.progress_in.retain(|(id, _, _)| coop.peers.contains_key(id));
         // Characters to put on their players' stand-ins, once those exist.
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
@@ -1254,7 +1283,12 @@ pub fn keep_characters(
                 Some(t) => t.elapsed() >= SAVE_EVERY,
                 None => ready.elapsed() >= Duration::from_secs(5),
             };
-            if due && !k.sent_leaving {
+            // Not while the level-up menu is open: the level is raised here and not yet asked
+            // of the server, which would answer with the one before, and the menu's answer
+            // would then be a level this game no longer has (§26.3).
+            use fnv_game::game::menus::LEVEL_UP;
+            let leveling = [rt.game.menu, rt.game.menu_under].contains(&Some(LEVEL_UP));
+            if due && !k.sent_leaving && !leveling {
                 out.extend(own_parts(k, rt, sim.as_deref_mut()));
                 k.sent = Some(Instant::now());
             }

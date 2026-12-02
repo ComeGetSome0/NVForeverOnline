@@ -328,6 +328,12 @@ pub(crate) fn hud_subtitle_texts(hud: &ScriptHud, game: &fnv_game::Game<'_>, sim
     subtitles(hud, game, sim, player).on_screen
 }
 
+/// Whether the server's line `s` is said to another player: its listener is that player's
+/// puppet here. The puppets' first is the server, which has no player: nobody's.
+fn said_to_another(s: &fnv_game::game::Speech) -> bool {
+    s.remote && s.target.is_some_and(|t| t.0 > crate::hitvol::PLAYER_PUPPETS.start && crate::hitvol::is_player_puppet(t.0))
+}
+
 fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Option<&crate::player::Player>) -> Subtitles {
     let mut subs = Vec::new();
     let mut on_screen = Vec::new();
@@ -352,6 +358,11 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
         // distance attenuation (`crate::voice::in_reach`).
         let heard = crate::voice::audible_line(sim, player, s.place(), s.through.is_some(), (reach > 0.0).then_some(reach));
         if !heard && !g.always_subtitles(s.speaker) && !s.force_subtitles && !s.two_d {
+            continue;
+        }
+        // Online, a line said to another player is that player's talk: heard here, its
+        // subtitle is on that player's screen only (owner, 2026-12-02).
+        if said_to_another(s) {
             continue;
         }
         let Some(texts) = hud.lines.get(&s.info.0) else { continue };
@@ -558,6 +569,22 @@ mod tests {
         let b = pending_box(&events, FormId(0)).expect("the form-less box");
         assert_eq!((b.message, b.text.as_str(), b.buttons.as_slice()), (0, "Heartbeat Sensor Framework missing requirement!", &["Ok".to_string()][..]), "the first one queued is the one on screen");
         assert!(pending_box(&events, FormId(0x1234)).is_none());
+    }
+
+    /// The server's line to another player has no subtitle here; to this one, to an actor,
+    /// to nobody or to the server's own number it has.
+    #[test]
+    fn a_line_said_to_another_player_has_no_subtitle() {
+        let line = |remote: bool, target: Option<u32>| {
+            let mut s: fnv_game::game::Speech = serde_json::from_value(serde_json::json!({ "speaker": "0x00104C3A", "topic": "0x00000001", "info": "0x00000002", "remaining": 3.0 })).unwrap();
+            (s.remote, s.target) = (remote, target.map(fnv_sim::FormId));
+            s
+        };
+        let puppets = crate::hitvol::PLAYER_PUPPETS.start;
+        assert!(said_to_another(&line(true, Some(puppets + 2))));
+        for (remote, target) in [(true, None), (true, Some(0x14)), (true, Some(0x0010_4C1D)), (true, Some(puppets)), (false, Some(puppets + 2))] {
+            assert!(!said_to_another(&line(remote, target)), "{target:?}");
+        }
     }
 
     #[test]

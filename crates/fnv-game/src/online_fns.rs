@@ -199,7 +199,7 @@ impl Game<'_> {
     /// karma, an item added or taken as AddItem and RemoveItem do. The XP gained.
     pub fn take_player_change(&mut self, c: &PlayerChange) -> Result<f64, String> {
         let me = FormId::PLAYER_REF;
-        let gained = if c.xp != 0.0 { crate::experience::award(self, crate::experience::Source::Script, c.xp) } else { 0.0 };
+        let gained = if c.xp != 0.0 { crate::experience::award(self, crate::experience::Source::Server, c.xp) } else { 0.0 };
         if c.karma != 0.0 {
             self.change_karma(c.karma, "the server's script");
         }
@@ -241,7 +241,7 @@ impl Game<'_> {
     pub fn take_reward(&mut self, xp: f64, caps: i32) -> Result<f64, String> {
         /// Bottle caps [observed: FalloutNV.esm MISC Caps001 0x0000000F].
         const CAPS: FormId = FormId(0x0000_000F);
-        let gained = if xp > 0.0 { crate::experience::award(self, crate::experience::Source::Script, xp.trunc()) } else { 0.0 };
+        let gained = if xp > 0.0 { crate::experience::award(self, crate::experience::Source::Server, xp.trunc()) } else { 0.0 };
         if caps > 0 {
             let added = self.world.add_item(FormId::PLAYER_REF, CAPS, caps).map_err(|e| e.to_string())?;
             for (item, count) in added {

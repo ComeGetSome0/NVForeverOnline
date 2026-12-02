@@ -45,6 +45,8 @@ pub enum Source {
     Discovery,
     /// `RewardXP` (quests, challenges, dialogue result scripts).
     Script,
+    /// An online server's event or script (`crate::online_fns`): it counts it too.
+    Server,
     /// A Pip-Boy repair (the Repairs Give XP tweak, `crate::tweaks`).
     Repair,
     /// A pocket picked (the Pickpocket Overhaul tweak's Reward XP, `crate::pickpocket`).
@@ -61,6 +63,7 @@ impl Source {
             Source::SpeechChallenge => "a speech challenge",
             Source::Discovery => "a place found",
             Source::Script => "a script",
+            Source::Server => "the server",
             Source::Repair => "a repair",
             Source::Pickpocket => "a pocket picked",
         }
@@ -87,6 +90,13 @@ pub fn award(g: &mut Game, source: Source, amount: f64) -> f64 {
     // with that player's perks (`crate::online_fns::PlayerChange`).
     if let Some(player) = g.subject.filter(|_| g.online_server) {
         g.queue_player_change(crate::online_fns::PlayerChange { player, xp: amount, ..Default::default() });
+        return 0.0;
+    }
+    // An online server holds its players' experience: what it does not give (a place
+    // found, a lock picked in this game...) would be shown here and not count there, and
+    // the level it reached here would be refused (online-server.md §26.3).
+    if g.coop_guest && !matches!(source, Source::Kill | Source::Server) {
+        tracing::info!("xp: {amount} from {} not counted: the server gives this player's experience", source.name());
         return 0.0;
     }
     let (gained, by) = if amount > 0.0 {

@@ -1650,11 +1650,12 @@ impl<'a> Game<'a> {
             return;
         }
         let Some(line) = c.line.take() else { return };
+        let target = self.listening_player(Some(FormId::PLAYER_REF));
         let lengths = self.response_lengths(actor, info);
         let later: f64 = def.response_order().iter().skip(line.response + 1).map(|&r| lengths.get(r).copied().unwrap_or(0.0)).sum();
         self.speech.push(Speech {
             speaker: actor,
-            target: Some(FormId::PLAYER_REF),
+            target,
             topic,
             info,
             remaining: line.remaining + later,

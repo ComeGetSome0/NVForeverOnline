@@ -162,3 +162,51 @@ fn a_level_up_needs_its_experience_and_comes_one_at_a_time() {
     g.player.xp = 0.0;
     assert_eq!(level_lines(&mut g), 1, "a level its experience does not reach");
 }
+
+/// On a server with no player of its own the character is the player while its rules run,
+/// and nobody is again after: a perk's conditions on `0x14` read the character.
+#[test]
+fn a_character_is_the_player_while_the_rules_run() {
+    let f = fixture();
+    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let p = saved();
+    if CoopPlayer::copy_of_player(&g, 2).is_none() && g.world.get(FormId::PLAYER_REF).is_err() {
+        return;
+    }
+    g.no_player = true;
+    g.subject = Some(FormId(0x0002_0000));
+    let was = g.player_level();
+    let (inside, _) = p.as_player(&mut g, |g| (g.as_subject(FormId::PLAYER_REF), g.player_level())).unwrap();
+    assert_eq!(inside, (FormId::PLAYER_REF, 5.0));
+    assert!(g.no_player);
+    assert_eq!((g.subject, g.player_level()), (Some(FormId(0x0002_0000)), was));
+}
+
+/// On an online server's client only what the server gives counts as experience.
+#[test]
+fn a_clients_own_experience_does_not_count() {
+    use crate::experience::{award, Source};
+    let f = fixture();
+    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    g.coop_guest = true;
+    for s in [Source::Discovery, Source::PickLock, Source::HackTerminal, Source::Script] {
+        assert_eq!(award(&mut g, s, 50.0), 0.0);
+    }
+    assert_eq!(g.player.xp, 0.0);
+    assert_eq!(award(&mut g, Source::Server, 30.0), 30.0);
+    assert_eq!(award(&mut g, Source::Kill, 10.0), 10.0);
+    g.coop_guest = false;
+    assert_eq!(award(&mut g, Source::Discovery, 5.0), 5.0);
+    assert_eq!(g.player.xp, 45.0);
+}
+
+/// Online the level-up's tweaks are off in every game, the rest as they were.
+#[test]
+fn online_the_level_up_is_the_originals() {
+    let t = crate::tweaks::Tweaks { xp_multiplier: 3.0, perks_per_level: 2, max_level: 80, subtitle_names: true, ..Default::default() };
+    let (server, client) = (t.for_online(true), t.for_online(false));
+    assert_eq!((server.xp_multiplier, client.xp_multiplier), (3.0, 1.0));
+    for o in [&server, &client] {
+        assert_eq!((o.perks_per_level, o.max_level, o.subtitle_names), (crate::levelup::PERKS_PER_LEVEL, 0, true));
+    }
+}

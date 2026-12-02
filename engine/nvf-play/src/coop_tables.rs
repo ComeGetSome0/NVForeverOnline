@@ -46,9 +46,7 @@ pub mod game {
     /// A player's quip, for the others to hear (`crate::party_quips`; actions only, to
     /// everyone, table 0).
     pub const VOICE: u8 = 11;
-    /// A player's choice in a conversation, for the others' subtitles
-    /// (`crate::coop_subtitles`; actions only, to everyone, table 0).
-    pub const CHOICE: u8 = 12;
+    // 12 was a player's choice in a conversation, for the others' subtitles (gone 2026-12-02).
     /// The actor a player is in a conversation with, 0 for none (`crate::coop_talk`;
     /// actions only, table 0).
     pub const TALK: u8 = 40;

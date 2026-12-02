@@ -6079,9 +6079,21 @@ impl<'a> Game<'a> {
         self.say_line_through(speaker, target, topic, info, kind, None)
     }
 
+    /// The listener of a line: `0x14` while a subject is set (`crate::personal`) is the
+    /// subject's actor.
+    pub(crate) fn listening_player(&self, target: Option<FormId>) -> Option<FormId> {
+        match (target, self.subject) {
+            (Some(FormId::PLAYER_REF), Some(s)) => Some(s),
+            _ => target,
+        }
+    }
+
     /// [`Game::say_line`] for a line `speaker` says through the talking activator
     /// `through` ([`Speech::through`], [`Game::say`]), marked before its begin script runs.
     pub(crate) fn say_line_through(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, info: FormId, kind: LineKind, through: Option<FormId>) {
+        // A line to the player of an online server's subject is to that player's actor: the
+        // others' games must know whose it is (online-server.md §26.3).
+        let target = self.listening_player(target);
         let data = self.data;
         let dv = self.dialogue_view();
         let Some(def) = dv.info(&info) else { return };
@@ -6256,7 +6268,7 @@ impl<'a> Game<'a> {
     /// combat state (Alert, Combat, Lost): the line then ends as if said to the end
     /// (`Game::update_speech_of`) and it fights.
     pub fn greets_player(&self, actor: FormId) -> bool {
-        !self.awareness.state(actor).in_combat() && self.speech.iter().any(|s| s.speaker == actor && s.greeting && s.target == Some(FormId::PLAYER_REF))
+        !self.awareness.state(actor).in_combat() && self.speech.iter().any(|s| s.speaker == actor && s.greeting && s.target.is_some_and(|t| t == FormId::PLAYER_REF || self.is_coop_actor(t)))
     }
 
     /// One frame of dialogue (game time only, like script time [hypothesis: a line does
