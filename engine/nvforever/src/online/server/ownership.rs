@@ -31,8 +31,8 @@ pub enum Part {
     Abilities,
     /// Karma and reputation: karma goes with [`Part::Values`] (changed by the server's
     /// events only, `online::characters`); reputation is the shared game's
-    /// (`PlayerState`), not a character's. Listed so its owner is decided here; no field
-    /// of its own yet.
+    /// (`PlayerState`), not a character's. Its winnings at the casinos
+    /// (`character.casino_earnings`, `casino_levels`, `online::wagers`).
     Standing,
     /// Where it is: cell, position and rotation (`actor.cell`, `pos`, `rot`).
     Position,
@@ -128,7 +128,10 @@ fn take(into: &mut CoopPlayer, from: &CoopPlayer, part: Part) {
             into.character.tag_slots.clone_from(&from.character.tag_slots);
             into.character.perks.clone_from(&from.character.perks);
         }
-        Part::Standing => {}
+        Part::Standing => {
+            into.character.casino_earnings.clone_from(&from.character.casino_earnings);
+            into.character.casino_levels.clone_from(&from.character.casino_levels);
+        }
         Part::Position => {
             (into.actor.cell, into.actor.pos, into.actor.rot) = (from.actor.cell, from.actor.pos, from.actor.rot);
         }

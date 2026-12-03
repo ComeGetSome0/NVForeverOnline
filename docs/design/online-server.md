@@ -2140,6 +2140,59 @@ store: answered 12:02:28.332, the interior known to the server .969, the screen 
   0.70-1.15 s (0.99 and 1.32 s in the owner's log). The sounds are not checked live (no
   ear on a headless client), nor with a second player or many bots.
 
+### 26.6 Gains the server keeps, ways between places, plugins (2026-12-03)
+
+The owner approved three fixes of the server's authority (protocol 168) [design]:
+
+- **Theft and gambling kept, and counted by the server.** A player's items are the
+  server's (§25 stage 1), and what its game alone knew of was taken back at the next sync:
+  a pocket picked, a win at a table, a thing bought of another player.
+  - *Pockets* (`stash`, `Stash::Steal`): the server rolls, with the player's character and
+    the game's chance; the menu moves nothing until the answer. It must sneak, stand in
+    reach, and the actor may be pickpocketed. The pocket lists the server's things but what
+    the actor wears. Caught: the actor fights that player and lets that account try no more
+    this run. A plain take from a living actor (which asked for no roll) and a look in
+    another player's pockets are refused. Quick Loot is off on a server: its moves were
+    never told.
+  - *Stakes and wins* (`wagers`, nvf-play `wager`): each game tells its moves; a stake
+    comes off the stand-in, a win is given only against a stake and within limits. Slots:
+    exactly what the server's own roll paid. Blackjack and roulette: at most the best bet's
+    pay, and the casino's own limit, kept with the character (`casino_earnings`), bans it.
+    Caravan against an NPC: out of the NPC's money in the server's world. Poker, darts,
+    pool and fillet against made-up opponents: at most three times the stake (poker: the
+    seats' stacks) and 5000 caps an hour an account. Between players (caravan, darts, pool,
+    fillet, drinking, duels): only out of what they put up. Trades between players go
+    through the same book: goods up for the buyer, caps for the seller.
+  - *Not yet*: the cards and the roulette wheel are still rolled by the client, so a forged
+    client may win within those limits; a live explosive put in a pocket is still the
+    client's; ammunition casings a shot gives (`combat::spent_ammo_item`) are still lost at
+    a sync.
+- **Changes of place checked** (`authority::judge_place`, `passages`). Another place, or a
+  jump of over 4000 units a run does not explain, is taken only through a door the player
+  stood by, as a fast travel from outdoors (a map marker, another player), as a move some
+  script makes of a player, or where the server sent it (join, respawn, pull back). Any
+  other is as if not heard: no area is run there, no state of it is sent, the others do not
+  see it, and the player is put back with a notice. A joining player's first place is where
+  its character is. Not checked: that a marker is discovered, that a door is unlocked, which
+  script ran. Aid `NVF_SERVER_TEST_ANY_MOVE`; the server's own netbots are let be.
+- **`Sync` answered only when ready.** No answer after 3.5 s whatever is missing: the server
+  waits until it holds the player there with the interior loaded and its actors in the
+  stream (slow ones logged every 5 s, forgotten after 40 s); the client waits 30 s.
+- **Pockets were not open to a server's player at all** (found in the live check): the
+  prompt on an NPC was its name only (`activate`, a guest's few talks came first). Now the
+  steal comes before them.
+- **Checked** (2026-12-03, --release; a server and a client): a game short of two plugins
+  refused, by name; a door out and back taken; `coc` to a casino and a door from another
+  place refused and the player back in about 1 s; asks answered in 0.13-1.2 s; a pocket
+  picked (8 rounds) and a hand caught, nothing lost at the next checks; slots: 800 chips
+  won, 5 lost, 10 won, the server's count the same. fnv-game's 569 tests and the engine's.
+  By unit tests only: caravan, poker, darts, pool, fillet, drinking, duels, trades; not
+  tried live: blackjack, roulette.
+- **Plugins compared at the log-in** (`plugins`). The client sends its load order (names,
+  and each header's record count) before its log-in; a log-in or registration is refused
+  with what to turn on, off or move. Counts are compared for mods only (the game's masters
+  differ by language).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

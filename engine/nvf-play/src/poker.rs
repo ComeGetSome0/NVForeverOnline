@@ -1102,7 +1102,10 @@ fn close(mut screen: ResMut<PokerScreen>, mut sim: ResMut<SimState>, mut stats: 
     let delta = settlement(stack, s.buy_in);
     let before = caps(&mut sim);
     match settle(&mut sim, delta) {
-        Ok(()) => info!("poker: settled: left with {stack} of a {} buy-in, {delta:+} caps ({before} -> {}); {} hands, {} won", s.buy_in, caps(&mut sim), s.hands, s.won),
+        Ok(()) => {
+            crate::wager::settled(POKER, s.buy_in, stack);
+            info!("poker: settled: left with {stack} of a {} buy-in, {delta:+} caps ({before} -> {}); {} hands, {} won", s.buy_in, caps(&mut sim), s.hands, s.won);
+        }
         Err(e) => warn!("poker: could not settle {delta:+} caps: {e}"),
     }
     stats.won += s.won;

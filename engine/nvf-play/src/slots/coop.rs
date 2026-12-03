@@ -11,8 +11,10 @@
 //! spins are rolled where they are made. The others see the reels turn and stop on that
 //! machine through the slots view (`super::machines`), which carries the same stops.
 //!
-//! [design] A guest that hears nothing for [`ROLL_WAIT`] (a host of an older build, a
-//! lost packet) rolls the spin itself, with a warning, so the menu never hangs.
+//! [design] A guest that hears nothing for [`ROLL_WAIT`] (a lost packet) has its bet back
+//! and spins again when it likes: a roll of its own the server would not pay (§26.6). The
+//! test aid's line is the server's to allow (`NVF_SERVER_TEST_LINES`, behind the online test
+//! aids).
 
 use super::{rules, sounds, Phase, Session, SlotsScreen, SlotsSpin, SlotsStats, REELS};
 use crate::coop_tables::{game, SlotsAction, SlotsPlay, Tables};
@@ -24,9 +26,8 @@ use fnv_sim::FormId;
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 
-/// How long a guest waits for the host's roll before rolling itself, seconds [design: the
-/// actions go out every frame; a round trip on a LAN or Steam relay is well under this].
-pub const ROLL_WAIT: f32 = 1.5;
+/// How long a guest waits for the host's roll before its bet comes back, seconds [design].
+pub const ROLL_WAIT: f32 = 4.0;
 
 /// A spin asked of the host and not answered yet.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +77,7 @@ pub(super) fn exchange(
     mut stats: ResMut<SlotsStats>,
     (mut sounds, mut spin_out): (MessageWriter<PlaySound>, MessageWriter<SlotsSpin>),
     mut rng: Local<Option<ChaCha8Rng>>,
+    mut sim: ResMut<crate::sim::SimState>,
 ) {
     let now = time.elapsed_secs();
     let mut rolled: Option<SlotsPlay> = None;
@@ -96,9 +98,11 @@ pub(super) fn exchange(
                         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
                         ChaCha8Rng::seed_from_u64(t ^ 0x5107_5107)
                     });
+                    let forced = forced.filter(|_| crate::online_aid("NVF_SERVER_TEST_LINES").is_some());
                     let to = roll(g, &reel, forced);
                     let line = to.map(|x| reel.get(x % reel.len().max(1)).copied().unwrap_or(0));
                     let play = SlotsPlay { machine, player: from, spin, bet, to: to.map(|x| x as u8), multiple: rules::multiple(line) };
+                    t.rolls.push(play);
                     let names = line.map(|x| rules::NAMES[x as usize]);
                     info!(
                         "slots coop: rolled spin {spin} for {} at machine {machine:08X}: bet {bet}, the reels stop on {} {} {}, pays {} x{}",
@@ -136,8 +140,14 @@ pub(super) fn exchange(
             return;
         }
         None if now - a.since > ROLL_WAIT => {
-            warn!("slots coop: no roll from the host for spin {} after {ROLL_WAIT}s; rolled here", a.spin);
-            roll(&mut s.rng, &s.reel, a.forced)
+            warn!("slots coop: no roll from the host for spin {} after {ROLL_WAIT}s: the bet of {} is back", a.spin, a.bet);
+            s.asked = None;
+            if sim.world.add_item(FormId::PLAYER_REF, s.chip, a.bet as i32).is_ok() {
+                s.chips += a.bet;
+                crate::wager::casino(game::SLOTS, s.casino, s.chip, i64::from(a.bet));
+            }
+            s.status = Some("The machine does not answer. Your bet is back.".into());
+            return;
         }
         None => return,
     };

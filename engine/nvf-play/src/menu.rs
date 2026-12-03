@@ -242,7 +242,7 @@ impl Plugin for MenuPlugin {
             .init_resource::<WheelHold>()
             .init_resource::<LiveMenu>()
             .init_resource::<OnlineTrade>()
-            .add_systems(Update, online_barters.before(apply_input))
+            .add_systems(Update, (online_barters, online_steals).chain().before(apply_input))
             .add_message::<MenuInput>()
             .add_message::<OpenInventory>()
             .add_message::<OpenNearestContainer>()
@@ -1068,6 +1068,11 @@ pub struct OnlineTrade {
     pub answers: Vec<(u32, Option<String>)>,
     /// Barters asked, awaiting their answer.
     barters: std::collections::BTreeMap<u32, model::Trade>,
+    /// A pocket's moves asked of the server, not yet sent, and its answers, by serial
+    /// (`steals`: the one awaited).
+    pub steal_asks: Vec<(u32, model::StealAsk)>,
+    pub steal_answers: Vec<(u32, model::StealAnswer)>,
+    steals: Option<u32>,
     /// Recipes asked (recipe, times), awaiting their answer.
     crafts: std::collections::BTreeMap<u32, (FormId, u32)>,
 }
@@ -1169,6 +1174,59 @@ fn online_barters(mut ot: ResMut<OnlineTrade>, mut active: ResMut<ActiveMenu>, m
             }
             let _ = m.refresh(&mut sim.world);
             m.status = Some(line);
+        }
+    }
+}
+
+/// An online server's player's pocket ([`OnlineTrade`], online-server.md §26.6): a move the
+/// menu asks for goes to the server; its answer moves the item here, or the victim noticed.
+#[allow(clippy::too_many_arguments)]
+fn online_steals(
+    mut ot: ResMut<OnlineTrade>,
+    mut active: ResMut<ActiveMenu>,
+    mut sim: ResMut<SimState>,
+    mut script: Option<ResMut<crate::script::ScriptState>>,
+    combat: Option<Res<crate::combat::Combat>>,
+    mut stolen: MessageWriter<crate::pickpocket::Pickpocketed>,
+    state: Res<State<PlayState>>,
+    mut next: ResMut<NextState<PlayState>>,
+) {
+    let ot = &mut *ot;
+    let Some(m) = active.0.as_mut().filter(|m| m.steal.is_some()) else {
+        ot.steal_answers.clear();
+        ot.steals = None;
+        return;
+    };
+    if let Some(a) = m.steal_ask.take() {
+        let s = ot.serial();
+        info!("pickpocket: asked the server: {} {} x{} of {}", if a.put { "place" } else { "take" }, a.item, a.count, a.victim);
+        ot.steal_asks.push((s, a));
+        ot.steals = Some(s);
+    }
+    for (s, answer) in std::mem::take(&mut ot.steal_answers) {
+        if ot.steals != Some(s) {
+            continue;
+        }
+        ot.steals = None;
+        let victim = m.steal.as_ref().map_or(FormId(0), |s| s.victim);
+        let a = m.steal_answered(&mut sim.world, answer);
+        info!("pickpocket: the server's answer: {answer:?}: {}", m.status.as_deref().unwrap_or(""));
+        let mut placed = Vec::new();
+        if !a.given.is_empty() {
+            if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                let c = combat.as_deref();
+                let short: Vec<FormId> = a.given.iter().map(|g| g.0).filter(|&item| c.is_some_and(|c| crate::pickpocket::under_skill(rt, &mut sim, c, item))).collect();
+                placed = crate::pickpocket::arm_given(rt, &mut sim, Some(&mut *m), |item| c.filter(|_| !short.contains(&item)).and_then(|c| crate::pickpocket::explosive_of(c, item)), victim, &a.given);
+            }
+        }
+        if !a.taken.is_empty() || !a.given.is_empty() || a.caught.is_some() {
+            stolen.write(crate::pickpocket::Pickpocketed { victim, taken: a.taken.clone(), given: a.given.clone(), placed, caught: a.caught });
+        }
+        if a.close {
+            if *state.get() == PlayState::Menu {
+                next.set(PlayState::Playing);
+            }
+            return;
         }
     }
 }

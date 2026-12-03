@@ -1076,6 +1076,10 @@ fn duel_step(
     if s.duel_caps != 0 {
         let v = std::mem::take(&mut s.duel_caps);
         let done = if v < 0 { sim.world.remove_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, (-v) as i32).is_ok() } else { sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, v as i32).is_ok() };
+        if done {
+            let with: Vec<u8> = s.duel.iter().map(|d| d.with).collect();
+            crate::wager::players(game::SOCIAL, fnv_game::caravan::CAPS, v, &with);
+        }
         info!("co-op social: duel stake: {} {} caps{}; the player has {} caps", if v < 0 { "held" } else { "paid" }, v.abs(), if done { "" } else { " (failed)" }, caps_of(&sim));
     }
     let Some(player) = player else { return };
@@ -1312,17 +1316,22 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
     // Caps given back.
     if s.refund > 0 {
         let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, s.refund as i32);
+        crate::wager::players(crate::wager::TRADE, fnv_game::caravan::CAPS, i64::from(s.refund), &[]);
         s.refund = 0;
     }
     // Sold: the items go and the caps come.
     for (item, count, each) in std::mem::take(&mut s.sales) {
         let _ = sim.world.remove_item(FormId::PLAYER_REF, FormId(item), count as i32);
         let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, (each * count as u32) as i32);
+        let with: Vec<u8> = s.trade.iter().map(|t| t.book.with).collect();
+        crate::wager::players(crate::wager::TRADE, FormId(item), -i64::from(count), &with);
+        crate::wager::players(crate::wager::TRADE, fnv_game::caravan::CAPS, i64::from(each) * i64::from(count), &[]);
     }
     let Some(t) = s.trade.as_mut() else { return };
     // Bought: the items come, once (the ask is done with).
     for a in t.book.asks.iter_mut().filter(|a| a.state == trade::AskState::Bought) {
         let _ = sim.world.add_item(FormId::PLAYER_REF, FormId(a.item), a.count as i32);
+        crate::wager::players(crate::wager::TRADE, FormId(a.item), i64::from(a.count), &[]);
         a.count = 0;
     }
     t.book.asks.retain(|a| a.count > 0);
@@ -1338,6 +1347,7 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
             if held > 0 {
                 info!("co-op social: trade: {held} caps of unanswered buys given back");
                 let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, held as i32);
+                crate::wager::players(crate::wager::TRADE, fnv_game::caravan::CAPS, i64::from(held), &[]);
             }
             s.trade = None;
         }
@@ -1403,6 +1413,7 @@ fn trade_screen(
                     }
                     barter::Effect::TakeCaps(n) => {
                         let _ = sim.world.remove_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, n as i32);
+                        crate::wager::players(crate::wager::TRADE, fnv_game::caravan::CAPS, -i64::from(n), &[with]);
                         info!("co-op social: trade: buying from player {} for {n} caps (held until they answer)", with + 1);
                     }
                     barter::Effect::Say(line) => {

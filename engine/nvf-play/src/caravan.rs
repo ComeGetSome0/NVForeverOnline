@@ -798,7 +798,7 @@ fn purse_of(world: &mut fnv_sim::World<'_>, forms: &fnv_sim::forms::FormStore, h
 
 /// Take `amount` from `holders` (in that order) by [`pay_plan`]; the change goes to the
 /// first. Returns the payment for the log.
-fn pay(world: &mut fnv_sim::World<'_>, forms: &fnv_sim::forms::FormStore, holders: &[FormId], amount: u32) -> Payment {
+pub fn pay(world: &mut fnv_sim::World<'_>, forms: &fnv_sim::forms::FormStore, holders: &[FormId], amount: u32) -> Payment {
     let plan = pay_plan(&purse_of(world, forms, holders), amount);
     let mut take = |item: FormId, mut n: u32| {
         for &h in holders {
@@ -820,6 +820,21 @@ fn pay(world: &mut fnv_sim::World<'_>, forms: &fnv_sim::forms::FormStore, holder
         }
     }
     plan
+}
+
+/// The player's ante `p` told to an online server (`crate::wager`): each kind of money, then
+/// the change of the last note.
+fn wager_payment(opponent: FormId, p: &Payment) {
+    let g = crate::coop_tables::game::CARAVAN;
+    if p.caps > 0 {
+        crate::wager::npc(g, opponent, CAPS, -i64::from(p.caps));
+    }
+    for &(item, n) in &p.notes {
+        crate::wager::npc(g, opponent, item, -i64::from(n));
+    }
+    if p.change > 0 {
+        crate::wager::npc(g, opponent, CAPS, i64::from(p.change));
+    }
 }
 
 /// A payment for the log: "54 caps", "18 caps, 3 x 0x0013A4D7 (change 2 caps)".
@@ -1230,6 +1245,7 @@ fn apply(
                             with_world(rt, &mut sim, |rt| {
                                 let _ = rt.game.world.remove_item(FormId::PLAYER_REF, CAPS, ante as i32);
                             });
+                            crate::wager::players(crate::coop_tables::game::CARAVAN, CAPS, -i64::from(ante), &[p.mate]);
                             p.held = ante;
                             s.staked = true;
                             info!("caravan: the player's stake of {ante} caps held (pot {}); the player has {} caps", ante * 2, player_caps(&mut sim));
@@ -1292,6 +1308,7 @@ fn start_game(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimSta
     let forms = sim.forms;
     let paid = with_world(rt, sim, |rt| pay(&mut rt.game.world, forms, &[FormId::PLAYER_REF], ante));
     info!("caravan: the player's ante {ante} paid with {}", payment_text(&paid, forms));
+    wager_payment(s.opponent, &paid);
     s.staked = true;
     let player_forms = if s.better.mod_card_count > 0 {
         let modified = rules::apply_deck_mod(&s.deck, &s.owned, s.better.mod_card_mode, s.better.mod_card_count, &mut s.rng);
@@ -1521,6 +1538,7 @@ fn pvp_step(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState
                         with_world(rt, sim, |rt| {
                             let _ = rt.game.world.add_item(FormId::PLAYER_REF, CAPS, back as i32);
                         });
+                        crate::wager::players(crate::coop_tables::game::CARAVAN, CAPS, i64::from(back), &[]);
                     }
                     info!("caravan: {} left before the deal: the player's stake {held} back, theirs {theirs} won; the player has {} caps", s.opponent_name, player_caps(sim));
                     s.status = Some(if theirs > 0 { format!("{} left the game. You win {theirs} caps.", s.opponent_name) } else { format!("{} left the game.", s.opponent_name) });
@@ -1799,6 +1817,7 @@ fn settle(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, 
             with_world(rt, sim, |rt| {
                 let _ = rt.game.world.add_item(FormId::PLAYER_REF, CAPS, (held + ante) as i32);
             });
+            crate::wager::players(crate::coop_tables::game::CARAVAN, CAPS, i64::from(held + ante), &[]);
         }
         // The results screen's winnings and losses count the stake as the NPC game's ante.
         if winner == PLAYER {
@@ -1848,6 +1867,7 @@ fn settle(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, 
             None
         }
     });
+    crate::wager::npc(crate::coop_tables::game::CARAVAN, opponent, CAPS, if winner == PLAYER { i64::from(ante) * 2 } else { 0 });
     if let Some(p) = paid {
         info!("caravan: the opponent's ante {ante} paid with {}", payment_text(&p, forms));
     }

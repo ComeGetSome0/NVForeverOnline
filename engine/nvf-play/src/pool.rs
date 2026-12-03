@@ -557,6 +557,7 @@ fn settle_stake(p: &mut Pool, rt: Option<&mut crate::script::Runtime>, sim: &mut
     if p.won_by(mine) {
         if let Some(rt) = rt {
             give_caps(rt, sim, share as i64);
+            crate::wager::players(game::POOL, crate::minigames::CAPS, i64::from(share), &[]);
         }
         p.status = format!("You win {} caps.", share - v);
     } else {
@@ -580,6 +581,7 @@ fn stake_left(p: &mut Pool, gone: usize, rt: Option<&mut crate::script::Runtime>
     }
     if let Some(rt) = rt {
         give_caps(rt, sim, share as i64);
+        crate::wager::players(game::POOL, crate::minigames::CAPS, i64::from(share), &[]);
     }
     p.status = format!("A player left and loses their stake. You win {} caps.", share - v);
     info!("pool: {gone} left the staked game: stake {v}, this player paid {share}");
@@ -616,6 +618,7 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
     if let (Some(v), false) = (st.agreed, ts.taken) {
         if v > 0 {
             give_caps(rt, sim, -(v as i64));
+            crate::wager::players(game::POOL, crate::minigames::CAPS, -i64::from(v), &crate::minigames::other_players(&p.players, me));
         }
         (ts.taken, ts.held) = (true, v);
         p.stake = v;
@@ -855,6 +858,7 @@ fn keys(
                     return;
                 }
                 give_caps(rt, &mut sim, -(p.bet as i64));
+                crate::wager::house(game::POOL, -i64::from(p.bet));
                 p.stake = p.bet;
                 start_game(p, Foe::Opponent, &mut files);
                 info!("pool: a match against the opponent for {} caps (difficulty {})", p.stake, pool::difficulty(p.stake));
@@ -1017,6 +1021,7 @@ fn step(
                 if let (Some(v), false) = (st.agreed, ts.taken) {
                     if v > 0 {
                         give_caps(rt, &mut sim, -(v as i64));
+                        crate::wager::players(game::POOL, crate::minigames::CAPS, -i64::from(v), &crate::minigames::other_players(&p.players, p.me.unwrap_or(0)));
                     }
                     (ts.taken, ts.held) = (true, v);
                     begin_players(p, &mut files);
@@ -1213,7 +1218,10 @@ fn step(
         if w == 0 && p.stake > 0 {
             if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                 give_caps(rt, &mut sim, 2 * p.stake as i64);
+                crate::wager::house(game::POOL, 2 * i64::from(p.stake));
             }
+        } else if p.stake > 0 {
+            crate::wager::house(game::POOL, 0);
         }
         info!("pool: game over, side {w} won (stake {})", p.stake);
     }

@@ -106,6 +106,9 @@ pub struct Tables {
     pub seen: HashMap<u8, (u32, u8, Vec<u8>, f32)>,
     /// Actions from the others for this player's tables: from, table, game, blob.
     pub actions_in: Vec<(u8, u32, u8, Vec<u8>)>,
+    /// An online server's: the slots it rolled for its players (`online::wagers` pays only
+    /// what they paid).
+    pub rolls: Vec<SlotsPlay>,
 }
 
 impl Tables {

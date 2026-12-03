@@ -126,6 +126,7 @@ pub fn item(bytes: &[u8]) {
     let _ = repl::unpack_stash(bytes);
     let _ = repl::unpack_life(bytes);
     let _ = repl::unpack_account(bytes);
+    let _ = repl::unpack_wager(bytes);
     let _ = repl::unpack_notice(bytes);
     let _ = repl::unpack_effects(bytes);
 }
@@ -235,6 +236,9 @@ mod tests {
         let seeds: Vec<Vec<u8>> = vec![
             repl::pack_chat(&repl::Chat::Say { channel: repl::chat_channel::GLOBAL, text: "hello".into() }),
             repl::pack_account(&repl::Account::LogIn { name: "six".into(), password: "pw".into() }),
+            repl::pack_account(&repl::Account::PluginsPart { serial: 1, index: 0, total: 1, bytes: vec![1, 2] }),
+            repl::pack_wager(&repl::Wager { game: 1, payer: 3, place: 7, item: 15, change: -20, with: vec![2, 3] }),
+            repl::pack_stash(&repl::Stash::Steal { serial: 1, victim: 7, item: 15, count: 3, put: false }),
             repl::pack_notice("Safe zone"),
         ];
         for _ in 0..20_000 {

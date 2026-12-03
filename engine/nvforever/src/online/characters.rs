@@ -165,6 +165,10 @@ pub struct Kept {
     /// The server: players whose XP is to be told them again, and since when
     /// ([`XP_TOLD_AFTER`]).
     xp_due: std::collections::BTreeMap<u8, Instant>,
+    /// The server: thefts to judge (player, victim, item, count).
+    stolen: Vec<(u8, FormId, FormId, i32)>,
+    /// The server: counts to tell again (player, form), [`Kept::recount`].
+    recounts: Vec<(u8, u32)>,
     special_points: std::collections::BTreeMap<u8, u8>,
     used: std::collections::BTreeMap<(u8, u32), Instant>,
     to_check: Vec<u8>,
@@ -211,6 +215,35 @@ impl Kept {
         }
     }
 
+    /// The server: player `id` is told the server's count of `form` (`online::wagers`
+    /// refused a move its game made).
+    pub(super) fn recount(&mut self, id: u8, form: u32) {
+        self.recounts.push((id, form));
+    }
+
+    /// The server: player `id`'s net winnings at `casino`.
+    pub(super) fn casino_net(&self, id: u8, casino: FormId) -> i64 {
+        self.last.get(&id).and_then(|l| l.player.character.casino_earnings.get(&casino)).copied().unwrap_or(0)
+    }
+
+    /// The server: player `id` won `net` (lost, below 0) at `casino`, whose limit is `max`:
+    /// kept with its character.
+    pub(super) fn casino_won(&mut self, id: u8, casino: FormId, net: i64, max: u32) {
+        let Some(l) = self.last.get_mut(&id) else { return };
+        let c = &mut l.player.character;
+        let e = c.casino_earnings.entry(casino).or_insert(0);
+        *e += net;
+        let level = fnv_game::casino::winnings_level(*e, max);
+        let was = c.casino_levels.entry(casino).or_insert(0);
+        *was = (*was).max(level);
+    }
+
+    /// The server: player `id` stole `count` of `item` from `victim`'s pocket unnoticed: its
+    /// karma is judged by the game's rules.
+    pub(super) fn stole(&mut self, id: u8, victim: u32, item: u32, count: i32) {
+        self.stolen.push((id, FormId(victim), FormId(item), count));
+    }
+
     /// The server: player `id`'s character is on its stand-in (its health and items there
     /// are the truth).
     pub(super) fn on_stand_in(&self, id: u8) -> bool {
@@ -240,6 +273,12 @@ impl Kept {
     /// its movement is taken and the others see it only then (`online::server::gate`).
     pub(super) fn kept(&self, id: u8) -> bool {
         self.keeps.contains(&id)
+    }
+
+    /// The server: whether player `id` is yet to be sent to its place (its first join's or
+    /// where it was), `online::life`'s next frame.
+    pub(super) fn place_pending(&self, id: u8) -> bool {
+        self.new_here.contains(&id) || self.returning.iter().any(|r| r.0 == id)
     }
 
     /// The server: whether player `id` is making a character (its sheet is wanted).
@@ -298,9 +337,13 @@ fn clock() -> f32 {
 /// count (its last kept character's while that is not on it yet) and the server's moves
 /// not yet on it; `None` before any character of the player is known here.
 pub(super) fn held(coop: &Coop, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
-    let k = &coop.characters;
+    held_by(&coop.characters, coop.peers.get(&id).and_then(|p| p.actor), world, id, form)
+}
+
+/// [`held`], with the player's stand-in `actor`.
+pub(super) fn held_by(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
     let last = k.last.get(&id)?;
-    let inv = match coop.peers.get(&id).and_then(|p| p.actor).filter(|_| !last.to_put).and_then(|a| world.peek(a)) {
+    let inv = match actor.filter(|_| !last.to_put).and_then(|a| world.peek(a)) {
         Some(s) => s.inventory.as_ref(),
         None => last.player.actor.inventory.as_ref(),
     };
@@ -533,6 +576,12 @@ fn server_holdings(
             }
         }
     }
+    for (id, form) in std::mem::take(&mut k.recounts) {
+        let actor = actors.get(&id).and_then(|a| a.0);
+        if let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) {
+            out.push(net::Progress::CharDelta { to: id, items: vec![(form, inv.count(FormId(form)))], health: None, xp: None });
+        }
+    }
     let mut checks = Vec::new();
     for (id, what) in heard {
         match what {
@@ -733,6 +782,20 @@ fn server_character(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::
     }
 }
 
+/// The chance (percent) player `id` moves things worth `value` and weighing `weight` in or
+/// out of `victim`'s pocket unnoticed, by the game's rules with its character as the player.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pocket_chance(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, victim: FormId, value: f64, weight: f64) -> Result<i32, String> {
+    let base = server_character(k, id, actor, rt, sim).ok_or("no character known")?;
+    nvf_play::script::with_world(rt, sim, |rt| {
+        base.as_player(&mut rt.game, |g| match g.pickpocket_overhaul(victim) {
+            Some(o) => o.chance(&g.pickpocket_settings(), value, weight, false),
+            None => g.pickpocket_chance(victim, value),
+        })
+    })
+    .map(|r| r.0)
+}
+
 /// `f` on player `id`'s character by the game's rules (`CoopPlayer::as_player`): taken
 /// when it is `Ok` (put on the stand-in again), left as it was when not.
 fn on_character<R>(k: &mut Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> Result<R, String>) -> Result<R, String> {
@@ -792,6 +855,16 @@ fn server_progress(
                 debug!("characters: {} earned {gained} XP ({xp} before perks, {total} now) and {karma} karma", name(k, id));
             }
             Err(e) => debug!("characters: {}'s XP and karma not kept: {e}", name(k, id)),
+        }
+    }
+    for (id, victim, item, count) in std::mem::take(&mut k.stolen) {
+        let actor = actors.get(&id).and_then(|a| a.0);
+        let done = on_character(k, id, actor, rt, sim, |g| {
+            g.pickpocket_took(victim, item, count);
+            Ok(())
+        });
+        if let Err(e) = done {
+            debug!("characters: {}'s theft not judged: {e}", name(k, id));
         }
     }
     for (id, what) in heard {
@@ -1207,6 +1280,7 @@ pub fn keep_characters(
         k.used.retain(|(id, _), t| coop.peers.contains_key(id) && t.elapsed() < USE_GAIN_WINDOW);
         k.xp_due.retain(|id, _| coop.peers.contains_key(id));
         k.progress_in.retain(|(id, _, _)| coop.peers.contains_key(id));
+        k.stolen.retain(|s| coop.peers.contains_key(&s.0));
         // Characters to put on their players' stand-ins, once those exist.
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             for (id, last) in k.last.iter_mut().filter(|(_, l)| l.to_put) {

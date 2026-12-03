@@ -146,6 +146,8 @@ mod trade;
 pub mod chat;
 pub mod life;
 pub mod zones;
+mod plugins;
+mod wagers;
 mod replication;
 mod leave;
 pub mod predict;
@@ -157,7 +159,7 @@ use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
 pub use server::{admin, snapshot};
-use server::{areas, authority, far_combat, gate, holdings, ownership};
+use server::{areas, authority, far_combat, gate, holdings, ownership, passages};
 pub(crate) use areas::private_mb;
 use client::revive;
 use client::world::*;
@@ -480,6 +482,8 @@ impl Plugin for OnlinePlugin {
             gate: Default::default(),
             creation: Default::default(),
             authority: Default::default(),
+            passages: None,
+            ledger: Default::default(),
             predict: Default::default(),
             chats: Default::default(),
             zones: Default::default(),
@@ -737,6 +741,10 @@ pub(crate) struct Coop {
     creation: creation::Creation,
     /// An online server's checks of its players' hits and moves ([`authority`]).
     authority: authority::Authority,
+    /// The server: the ways between places, read once the world is (`passages`).
+    passages: Option<passages::Passages>,
+    /// The server: stakes and trades between players (`wagers`).
+    ledger: wagers::Ledger,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
     /// The chat (`chat`).
@@ -1764,7 +1772,11 @@ fn take_events(
         coop.gate.keep(|id| here.contains(&id));
         coop.gate.log_guard(link.guard_counts(), wall);
         coop.gate.let_in(link, &here, |id| coop.characters.kept(id));
+        if let (None, Some(rt), Some(sim)) = (coop.passages.as_ref(), rt.as_deref(), sim.as_deref()) {
+            coop.passages = Some(passages::Passages::read(sim.refs, rt.game.data));
+        }
     }
+    let any_move = gated && nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some();
     for e in link.events() {
         if gated && !coop.gate.admit(&e, |id| coop.accounts.account_of(id).is_some(), |id| coop.characters.kept(id), wall) {
             continue;
@@ -1797,6 +1809,16 @@ fn take_events(
                     coop.host = Some(state);
                     if coop.host_place.is_none_or(|(p, _)| p != state.place) {
                         coop.host_place = Some((state.place, now));
+                    }
+                }
+                // A change of place is taken only by a way there (`authority`, §26.6).
+                if gated && id != 0 {
+                    if coop.characters.place_pending(id) {
+                        continue;
+                    }
+                    let free = any_move || coop.accounts.is_netbot(id, link.peer_addr(id));
+                    if !free && !coop.authority.judge_place(coop.passages.as_ref(), id, state.place, state.feet, now) {
+                        continue;
                     }
                 }
                 let p = coop.peers.entry(id).or_default();
@@ -2394,7 +2416,7 @@ fn stand_ins(
                     _ => false,
                 }
             });
-        let taken = !server() || coop.authority.check_move(id, place, feet, now, walled);
+        let taken = !server() || nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some() || coop.authority.check_move(id, place, feet, now, walled);
         if let Ok(s) = sim.world.get(r).map_err(|_| ()).and_then(|s| if taken { Ok(s) } else { Err(()) }) {
             s.pos = feet;
             s.rot = [0.0, 0.0, yaw];
@@ -2413,8 +2435,15 @@ fn stand_ins(
     // on its own screen too (`authority`, P8): its game would go on from where the server
     // does not hold it.
     if server() {
-        for (id, place, feet) in coop.authority.pull_backs(now) {
+        // Nor is what a player says of where it is passed on while that is refused.
+        if let Some(link) = coop.link.as_ref() {
+            link.hold(coop.peers.keys().copied().filter(|id| coop.authority.is_astray(*id)).collect());
+        }
+        let back: Vec<_> = coop.authority.pull_backs(now).into_iter().map(|b| (b, "that move was too fast")).collect();
+        let home: Vec<_> = coop.authority.returns(now).into_iter().map(|b| (b, "there is no way there")).collect();
+        for ((id, place, feet), why) in back.into_iter().chain(home) {
             let Some(link) = coop.link.as_ref() else { break };
+            coop.authority.expect(id, place, feet, now);
             let yaw = coop.peers.get(&id).and_then(|p| p.samples.back()).map_or(0.0, |&(_, s)| s.yaw);
             let (world, interior) = match place {
                 Place::Exterior(w) => (w, 0),
@@ -2422,7 +2451,7 @@ fn stand_ins(
             };
             warn!("authority: player {} pulled back to where it last moved right: {place:?} ({:.0}, {:.0}, {:.0})", id + 1, feet[0], feet[1], feet[2]);
             link.send_reliable(Some(id), nvf_coop::repl::pack_life(&nvf_coop::repl::Life::SpawnAt { world, interior, pos: feet, yaw, kit: Vec::new() }));
-            link.send_reliable(Some(id), nvf_coop::repl::pack_notice("The server moved you back: that move was too fast."));
+            link.send_reliable(Some(id), nvf_coop::repl::pack_notice(&format!("The server moved you back: {why}.")));
         }
     }
 }

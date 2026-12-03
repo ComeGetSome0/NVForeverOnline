@@ -319,6 +319,34 @@ fn rolls(sure: bool) -> fnv_game::pickpocket::Rules {
     fnv_game::pickpocket::Rules { min_chance: c, max_chance: c, ..Default::default() }
 }
 
+/// On an online server a steal waits for the server, and moves only the player's side (the
+/// pocket follows the server's view).
+#[test]
+fn an_online_steal_moves_nothing_until_the_server_answers() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = pocket(&mut w, true);
+    m.online = true;
+    let had = count(&mut w, 0x14, RIFLE);
+    let there = count(&mut w, BOX_REF, RIFLE);
+    m.apply(&mut w, Command::Focus(Side::Container));
+    select(&mut m, Side::Container, "Varmint Rifle");
+    m.apply(&mut w, Command::One);
+    let ask = m.steal_ask.take().expect("asked");
+    assert_eq!((ask.count, ask.put), (1, false));
+    assert_eq!(count(&mut w, 0x14, RIFLE), had, "nothing moved yet");
+    m.apply(&mut w, Command::One);
+    assert!(m.steal_ask.is_none(), "one at a time");
+    let a = m.steal_answered(&mut w, StealAnswer::Done);
+    assert_eq!(a.taken.len(), 1);
+    assert_eq!(count(&mut w, 0x14, RIFLE), had + 1);
+    assert_eq!(count(&mut w, BOX_REF, RIFLE), there, "the server's view empties the pocket");
+    m.apply(&mut w, Command::One);
+    let a = m.steal_answered(&mut w, StealAnswer::Caught);
+    assert!(a.close && a.caught.is_some() && a.taken.is_empty());
+    assert_eq!(count(&mut w, 0x14, RIFLE), had + 1);
+}
+
 #[test]
 fn an_explosive_armed_in_the_open_pocket_is_listed_and_refused_at_once() {
     // #1640 (review): the menu moves the item as an ordinary one; arming it

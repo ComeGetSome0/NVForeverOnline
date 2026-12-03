@@ -20,6 +20,15 @@
 //!   the server where it last was right (its hits and reach are judged from there), and
 //!   refused for [`PULL_AFTER`] seconds on end, the player is put back there on its own
 //!   screen too ([`Authority::pull_backs`], P8), with a notice.
+//! - **Changes of place** (§26.6, [`Authority::judge_place`]): a state in another place, or
+//!   a jump of more than [`TELEPORT`] units that a run does not explain, is taken only by a
+//!   way the world has (`passages`: a door, a fast travel, a script's move) or where the
+//!   server itself put the player ([`Authority::expect`]: a join, a respawn, a pull back).
+//!   Any other is not taken at all: the server goes on as if it had not come (its area, its
+//!   stand-in, what the others are sent), and the player is put back. A player's first
+//!   state is where the server sends its character. The server's own netbots are let be.
+//!   Test aid `NVF_SERVER_TEST_ANY_MOVE` (the server's): every change of place is taken,
+//!   for checks that move a player by its game's test aids.
 //!
 //! **Lag compensation** (§18.2, P6): a hit's reach or range is judged against where its
 //! target stood over the last [`LAG_BACK`] seconds as well as now (the NPCs' places noted
@@ -33,6 +42,7 @@
 
 use bevy::prelude::*;
 use fnv_sim::FormId;
+use super::passages::{near, Passages, ARRIVE};
 use nvf_coop::net::Place;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -50,6 +60,11 @@ pub const SETTLE: f32 = 1.5;
 /// (P8: its game is told, `Life::SpawnAt`), at most once in [`PULL_EVERY`] [design].
 pub const PULL_AFTER: f32 = 0.75;
 pub const PULL_EVERY: f32 = 2.0;
+/// How long a joining player may be heard where its game started before it is sent again
+/// to where the server has its character, and how often one is put back for a change of
+/// place refused (its loading screen takes a while) [design].
+const FIRST_PLACE: f32 = 8.0;
+const RETURN_EVERY: f32 = 5.0;
 /// How high above the feet a move is checked against walls ([`through_wall`]): a
 /// player's chest, clear of steps and kerbs [design].
 const CHEST: f32 = 64.0;
@@ -112,6 +127,11 @@ pub struct Authority {
     moves: BTreeMap<u8, Move>,
     /// Players whose moves are being refused: since when, and when last pulled back.
     held: BTreeMap<u8, (f32, f32)>,
+    /// Each player's last state taken (§26.6), where the server last put it and when, and
+    /// those whose state is refused: since when, and when last put back.
+    at: BTreeMap<u8, (Place, [f32; 3], f32)>,
+    expected: BTreeMap<u8, (Place, [f32; 3], f32)>,
+    astray: BTreeMap<u8, (f32, f32)>,
     /// Refusals by player and kind: how many, and when last logged.
     refused: BTreeMap<(u8, &'static str), (u32, f32)>,
     /// The NPCs' recent places (when, feet), for lag compensation, and when last noted.
@@ -126,6 +146,85 @@ impl Authority {
         self.moves.retain(|id, _| here(*id));
         self.held.retain(|id, _| here(*id));
         self.refused.retain(|(id, _), _| here(*id));
+        self.at.retain(|id, _| here(*id));
+        self.expected.retain(|id, _| here(*id));
+        self.astray.retain(|id, _| here(*id));
+    }
+
+    /// The server puts player `id` at `feet` in `place` (module notes): its arrival there
+    /// is right.
+    pub(in crate::online) fn expect(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32) {
+        self.expected.insert(id, (place, feet, now));
+    }
+
+    /// Whether the server takes player `id`'s state at `feet` in `place` (module notes).
+    pub(in crate::online) fn judge_place(&mut self, ways: Option<&Passages>, id: u8, place: Place, feet: [f32; 3], now: f32) -> bool {
+        if !feet.iter().all(|x| x.is_finite()) {
+            return false;
+        }
+        let to = (place, feet);
+        let mut how = None;
+        if self.expected.get(&id).is_some_and(|e| near((e.0, e.1), to, ARRIVE)) {
+            self.expected.remove(&id);
+            // The trip's own settling, also a short one in the same place (a pull back).
+            self.moves.insert(id, Move { place, feet, at: now, settle_until: now + SETTLE });
+            how = Some("the server put it there");
+        }
+        let ok = how.is_some()
+            || match self.at.get(&id) {
+                // The first one: where the server sends it, once it said.
+                None => !self.expected.contains_key(&id),
+                Some(&(p, f, at)) => {
+                    let d = (f[0] - feet[0]).hypot(f[1] - feet[1]);
+                    (p == place && (d < TELEPORT || d <= MAX_SPEED * (now - at))) || {
+                        let others: Vec<(Place, [f32; 3])> = self.at.iter().filter(|(o, _)| **o != id).map(|(_, a)| (a.0, a.1)).collect();
+                        how = match ways {
+                            Some(w) => w.way((p, f), to, &others),
+                            None => Some("the world is not read yet"),
+                        };
+                        how.is_some()
+                    }
+                }
+            };
+        if ok {
+            if let Some(how) = how {
+                info!("authority: player {} is in {place:?} at ({:.0}, {:.0}, {:.0}): {how}", id + 1, feet[0], feet[1], feet[2]);
+            }
+            self.at.insert(id, (place, feet, now));
+            self.astray.remove(&id);
+            return true;
+        }
+        let from = self.at.get(&id).map_or("nowhere yet".to_string(), |a| format!("{:?} ({:.0}, {:.0}, {:.0})", a.0, a.1[0], a.1[1], a.1[2]));
+        self.refuse(id, "change of place", &format!("{place:?} ({:.0}, {:.0}, {:.0}) from {from}: no way there", feet[0], feet[1], feet[2]), now);
+        self.astray.entry(id).or_insert((now, f32::MIN));
+        false
+    }
+
+    /// Whether player `id`'s states are being refused for where they are.
+    pub(in crate::online) fn is_astray(&self, id: u8) -> bool {
+        self.astray.contains_key(&id)
+    }
+
+    /// The players to put back for a change of place refused ([`Authority::judge_place`]):
+    /// where the server last had them, or where it is sending them.
+    pub(in crate::online) fn returns(&mut self, now: f32) -> Vec<(u8, Place, [f32; 3])> {
+        let mut out = Vec::new();
+        for (&id, (since, put)) in self.astray.iter_mut() {
+            // A joining player's game says where it started until the trip is made.
+            let (wait, to) = match (self.at.get(&id), self.expected.get(&id)) {
+                (Some(a), _) => (PULL_AFTER, (a.0, a.1)),
+                (None, Some(e)) => (FIRST_PLACE, (e.0, e.1)),
+                (None, None) => continue,
+            };
+            if now - *since >= wait && now - *put >= RETURN_EVERY {
+                *put = now;
+                out.push((id, to.0, to.1));
+            }
+        }
+        for (id, place, feet) in &out {
+            self.expected.insert(*id, (*place, *feet, now));
+        }
+        out
     }
 
     /// Log a refusal (once a second a player and kind, with how many since).
@@ -338,6 +437,34 @@ mod tests {
         assert_eq!(a.last(0), Some((Place::Interior(7), [400.0, 5.0, 0.0])), "held where it last was right");
         assert!(a.check_move(0, Place::Interior(8), [0.0, 0.0, 0.0], 5.3, true), "another place is a door's trip");
         assert!(a.check_move(0, Place::Interior(8), [100.0, 0.0, 0.0], 5.4, true), "settling after it");
+    }
+
+    /// A change of place is taken by a way there or the server's word only (§26.6).
+    #[test]
+    fn a_change_of_place_needs_a_way() {
+        let (out, shop) = (Place::Exterior(1), Place::Interior(7));
+        let ways = Passages::of(vec![((out, [0.0; 3]), (shop, [50.0, 0.0, 0.0]))], Vec::new(), Vec::new());
+        let mut a = Authority::default();
+        // Its character's place first: the game's own start is not taken.
+        a.expect(0, out, [100.0, 0.0, 0.0], 0.0);
+        assert!(!a.judge_place(Some(&ways), 0, out, [-60_000.0, 0.0, 0.0], 0.1));
+        assert!(a.returns(1.0).is_empty(), "its trip is under way");
+        assert_eq!(a.returns(9.0), vec![(0, out, [100.0, 0.0, 0.0])], "sent again");
+        assert!(a.judge_place(Some(&ways), 0, out, [120.0, 0.0, 0.0], 9.5));
+        assert!(!a.is_astray(0));
+        // A run, then the door.
+        assert!(a.judge_place(Some(&ways), 0, out, [400.0, 0.0, 0.0], 10.0));
+        assert!(a.judge_place(Some(&ways), 0, shop, [50.0, 0.0, 0.0], 12.0), "the door");
+        // Elsewhere with no way: refused, and put back where it was.
+        assert!(!a.judge_place(Some(&ways), 0, Place::Interior(9), [0.0; 3], 13.0));
+        assert!(!a.judge_place(Some(&ways), 0, Place::Interior(9), [0.0; 3], 14.0));
+        assert_eq!(a.returns(14.0), vec![(0, shop, [50.0, 0.0, 0.0])]);
+        assert!(a.returns(15.0).is_empty(), "not again so soon");
+        assert!(a.judge_place(Some(&ways), 0, shop, [55.0, 0.0, 0.0], 15.0), "back");
+        // A jump in one place, then one long silence a run explains.
+        assert!(!a.judge_place(Some(&ways), 0, shop, [9_000.0, 0.0, 0.0], 15.1));
+        assert!(a.judge_place(Some(&ways), 0, shop, [9_000.0, 0.0, 0.0], 25.0));
+        assert!(!a.judge_place(Some(&ways), 0, shop, [f32::NAN, 0.0, 0.0], 26.0));
     }
 
     /// Lag compensation: the NPCs' places of the last LAG_BACK seconds are kept, no older.

@@ -35,6 +35,50 @@ pub mod kind {
     pub const TRADE: u8 = 10;
     /// Both ways: an online server's chat ([`Chat`]).
     pub const CHAT: u8 = 11;
+    /// Client to server: what a player staked, won, sold to or bought of another
+    /// ([`Wager`]).
+    pub const WAGER: u8 = 12;
+}
+
+/// A move of a player's items in a game of chance, or between two players (online-server.md
+/// §26.6; nvf-play `wager`): `change` of `item` to it (+) or from it (-), 0 a stake lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wager {
+    pub game: u8,
+    pub payer: u8,
+    pub place: u32,
+    pub item: u32,
+    pub change: i32,
+    pub with: Vec<u8>,
+}
+
+/// The most players a [`Wager`] names.
+pub const WAGER_WITH: usize = 16;
+
+pub fn pack_wager(w: &Wager) -> Vec<u8> {
+    let mut b = vec![kind::WAGER, w.game, w.payer];
+    for v in [w.place, w.item, w.change as u32] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    let with = &w.with[..w.with.len().min(WAGER_WITH)];
+    b.push(with.len() as u8);
+    b.extend_from_slice(with);
+    b
+}
+
+pub fn unpack_wager(item: &[u8]) -> Option<Wager> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::WAGER {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let (game, payer, place, form, change) = (r.u8()?, r.u8()?, r.u32()?, r.u32()?, r.u32()? as i32);
+    let n = r.u8()? as usize;
+    if n > WAGER_WITH {
+        return None;
+    }
+    let with = r.take(n)?.to_vec();
+    (r.0.is_empty() && change != i32::MIN).then_some(Wager { game, payer, place, item: form, change, with })
 }
 
 /// An online server's chat (the owner, 2026-12-01): a player says something to every
@@ -674,6 +718,23 @@ pub enum Stash {
     /// player's inventory (`put` false: a take) or into it (`put` true). `gone`: another
     /// player took it first; else the player was out of reach.
     Refused { container: u32, item: u32, count: i32, put: bool, gone: bool },
+    /// Client to server: the player, sneaking, would take `count` of `item` from `victim`'s
+    /// pocket (`put`: place it there). Nothing moved in its game yet.
+    Steal { serial: u32, victim: u32, item: u32, count: i32, put: bool },
+    /// Server to client: what came of the asked steal `serial` ([`stolen`]).
+    Stolen { serial: u32, how: u8 },
+}
+
+/// What came of a [`Stash::Steal`].
+pub mod stolen {
+    /// Unnoticed: the server moved it, the client's game does.
+    pub const DONE: u8 = 0;
+    /// The victim noticed; nothing moved.
+    pub const CAUGHT: u8 = 1;
+    /// The server does not allow it (out of reach, not sneaking, no such item there).
+    pub const REFUSED: u8 = 2;
+    /// The victim has caught this player before.
+    pub const CAUGHT_BEFORE: u8 = 3;
 }
 
 /// Stacks one [`Stash::View`] page carries at most (8 bytes each).
@@ -722,6 +783,19 @@ pub fn pack_stash(m: &Stash) -> Vec<u8> {
             u(*count as u32);
             u(u32::from(*put) | u32::from(*gone) << 1);
         }
+        Stash::Steal { serial, victim, item, count, put } => {
+            u(6);
+            u(*serial);
+            u(*victim);
+            u(*item);
+            u(*count as u32);
+            u(u32::from(*put));
+        }
+        Stash::Stolen { serial, how } => {
+            u(7);
+            u(*serial);
+            u(u32::from(*how));
+        }
     }
     b
 }
@@ -750,6 +824,8 @@ pub fn unpack_stash(item: &[u8]) -> Option<Stash> {
             let (container, item, count, flags) = (r.u32()?, r.u32()?, r.u32()? as i32, r.u32()?);
             Stash::Refused { container, item, count, put: flags & 1 != 0, gone: flags & 2 != 0 }
         }
+        6 => Stash::Steal { serial: r.u32()?, victim: r.u32()?, item: r.u32()?, count: r.u32()? as i32, put: r.u32()? != 0 },
+        7 => Stash::Stolen { serial: r.u32()?, how: u8::try_from(r.u32()?).ok()? },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -883,10 +959,13 @@ pub enum Account {
     SheetPart { serial: u32, index: u16, total: u16, bytes: Vec<u8> },
     /// Server to client: the sheet is taken (`why` empty), or why not.
     SheetAnswer { why: String },
+    /// Client to server: part `index` of `total` of the plugins its game loads (`serial`;
+    /// nvforever `online::plugins`' list, packed by `crate::parts`), before its log-in.
+    PluginsPart { serial: u32, index: u16, total: u16, bytes: Vec<u8> },
 }
 
 /// The longest name, password and answer an [`Account`] message carries (bytes).
-pub const ACCOUNT_TEXT_MAX: usize = 128;
+pub const ACCOUNT_TEXT_MAX: usize = 240;
 
 pub fn pack_account(m: &Account) -> Vec<u8> {
     let mut b = vec![kind::ACCOUNT];
@@ -911,8 +990,8 @@ pub fn pack_account(m: &Account) -> Vec<u8> {
             text(&mut b, name);
             text(&mut b, why);
         }
-        Account::SheetPart { serial, index, total, bytes } => {
-            b.push(3);
+        Account::SheetPart { serial, index, total, bytes } | Account::PluginsPart { serial, index, total, bytes } => {
+            b.push(if matches!(m, Account::SheetPart { .. }) { 3 } else { 5 });
             b.extend_from_slice(&serial.to_le_bytes());
             b.extend_from_slice(&index.to_le_bytes());
             b.extend_from_slice(&total.to_le_bytes());
@@ -951,9 +1030,14 @@ pub fn unpack_account(item: &[u8]) -> Option<Account> {
                 _ => Account::Answer { name: a, why: b },
             }
         }
-        3 => {
+        3 | 5 => {
             let (serial, index, total, n) = (r.u32()?, r.u16()?, r.u16()?, r.u16()? as usize);
-            Account::SheetPart { serial, index, total, bytes: r.take(n)?.to_vec() }
+            let bytes = r.take(n)?.to_vec();
+            if tag == 3 {
+                Account::SheetPart { serial, index, total, bytes }
+            } else {
+                Account::PluginsPart { serial, index, total, bytes }
+            }
         }
         4 => Account::SheetAnswer { why: text(&mut r)? },
         _ => return None,
@@ -1449,6 +1533,7 @@ mod tests {
             Account::Answer { name: "Cass".into(), why: String::new() },
             Account::Answer { name: String::new(), why: "wrong name or password".into() },
             Account::SheetPart { serial: 3, index: 1, total: 2, bytes: vec![1, 2, 3] },
+            Account::PluginsPart { serial: 4, index: 0, total: 1, bytes: vec![9, 8] },
             Account::SheetAnswer { why: String::new() },
             Account::SheetAnswer { why: "the attributes add up to 70, not 40".into() },
         ];

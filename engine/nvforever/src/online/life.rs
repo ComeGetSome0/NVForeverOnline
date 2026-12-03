@@ -214,6 +214,14 @@ fn spawn_at(world: &fnv_sim::World<'_>, point: Option<FormId>, fell: Option<(For
     Some((Life::SpawnAt { world: w, interior, pos, yaw, kit: kit.iter().map(|(f, n)| (f.0, *n)).collect() }, cell))
 }
 
+/// The server sends player `id` where `m` says: its arrival there is right (`authority`).
+fn expect(authority: &mut super::authority::Authority, id: u8, m: &Life, now: f32) {
+    if let Life::SpawnAt { world, interior, pos, .. } = m {
+        let place = if *interior != 0 { nvf_coop::net::Place::Interior(*interior) } else { nvf_coop::net::Place::Exterior(*world) };
+        authority.expect(id, place, *pos, now);
+    }
+}
+
 /// The server, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
 pub fn lives_server(
@@ -266,6 +274,7 @@ pub fn lives_server(
             for (f, n) in &res.kit {
                 coop.characters.moved(id, f.0, *n);
             }
+            expect(&mut coop.authority, id, &m, now);
             link.send_reliable(Some(id), repl::pack_life(&m));
         }
     }
@@ -276,7 +285,9 @@ pub fn lives_server(
             None => (0, cell.0),
         };
         info!("life: {} comes back where it was: {cell} at ({:.0}, {:.0}, {:.0})", name(id), pos[0], pos[1], pos[2]);
-        link.send_reliable(Some(id), repl::pack_life(&Life::SpawnAt { world: w, interior, pos, yaw, kit: Vec::new() }));
+        let m = Life::SpawnAt { world: w, interior, pos, yaw, kit: Vec::new() };
+        expect(&mut coop.authority, id, &m, now);
+        link.send_reliable(Some(id), repl::pack_life(&m));
     }
     // Deaths are the server's word (module notes): a stand-in out of health.
     st.dead.retain(|id| coop.peers.contains_key(id));
@@ -365,6 +376,7 @@ pub fn lives_server(
                 if let Some(store) = coop.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                 }
+                expect(&mut coop.authority, id, &m, now);
                 link.send_reliable(Some(id), repl::pack_life(&m));
             }
             _ => {}
