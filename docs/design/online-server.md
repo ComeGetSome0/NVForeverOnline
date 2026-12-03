@@ -2260,6 +2260,32 @@ looked for `Thrown`), so even its weak hits were refused.
   `PLAYER_REF` count of `game.rs` and `coop_actor_tests.rs`, which this branch leaves as they
   were. Not tried live: launchers, mines, a grenade at another player's real client.
 
+### 26.10 A name is asked for once (2026-12-03)
+
+The owner: a name is asked for only when an account is made. It was asked for three times:
+in `join.cmd` (`--coop-name`), at registration, and in the new character's name menu.
+
+- **One name**: the account's is the player's and its character's.
+- **The server** calls a player by its account's name from the log-in on
+  (`Session::name_guest`: the list of names, chat, the server window). It does not take a
+  name from a Hello, a look, a sheet or a sent character. Before the log-in the `players`
+  command and the window say "(not logged in)".
+- **The client** has no `--coop-name` and no name menu (the menus are: look, S.P.E.C.I.A.L.,
+  tag skills, traits). It puts its account's name on its own player.
+- **Old characters** made under another name go by their account's name at the next log-in.
+- **The test build's `join.cmd`** asks for the address only. The home folder no longer has
+  the player's name: it is `home-player`, or `home-player2` while the first is in use (two
+  games in one folder would share a session token and be one player). A second argument
+  still names a folder: `join.cmd localhost Alice` uses `home-Alice`.
+- The protocol stays 168 (no message changed), but `--coop-name` is gone: an old `join.cmd`
+  does not start the new game.
+- **Checked** (54d1d4806, release-quick: the owner asked for a quick build; a server and two
+  headless clients): both registered and made characters with no name menu, a test sheet's
+  name "Forged" was not taken, each saw the other's account name in the list and the chat;
+  characters renamed "Courier" and "OldName" in the database came back under their account
+  names, and were kept so. Tests of nvf-coop (60), nvf-play (2610) and nvforever (2276) pass.
+  Not looked at: the character menus in a window.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
