@@ -2224,6 +2224,20 @@ decided anew.
   player lost and back before its place is freed is still logged in: its plugins are not
   compared again.
 
+### 26.8 A player is never healed as an NPC is (2026-12-03)
+
+A player's character used Stimpaks by itself after being hurt [observed: the owner's server
+log of 2026-12-03, `npc stimpak: 0xFF00003A uses Stimpak`]. A player is an NPC_ actor in the
+server's world, and the rule by which NPCs use the Stimpaks they carry
+(`fnv_game::npc_stimpaks`) left out `0x14` only. Since the server owns a player's items and
+health, the Stimpak was really used up.
+
+- **Fix**: `Game::heals_itself` leaves out every player (`Game::is_any_player`). NPCs and
+  companions heal as before. The protocol stays 168; only the server has to be updated.
+- **Looked for the same elsewhere** (code that takes or uses an actor's items by itself):
+  eating packages leave players out (`ai.rs`), and grenades are thrown only by an actor the
+  combat AI runs, which no log of the owner's server shows for a player.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

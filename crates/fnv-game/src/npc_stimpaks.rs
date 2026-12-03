@@ -2,7 +2,8 @@
 //! request 2026-10-25). The rules are **[design]** unless tagged: combat is not a parity
 //! target (docs/design/combat.md).
 //!
-//! - **Who**: a living NPC (NPC_, not a creature, not the player) that is not knocked
+//! - **Who**: a living NPC (NPC_, not a creature, no player: an online server's players
+//!   are actors in its world too, and heal only when they choose) that is not knocked
 //!   out, on furniture or in a conversation, while it is in Combat or within
 //!   [`HURT_WINDOW`] seconds of its health last falling ("when they take damage"). An NPC
 //!   hurt before anyone watched it (a quest's wounded soldier) is left as it is.
@@ -119,13 +120,18 @@ impl Game<'_> {
         self.npc_stimpaks.using.contains_key(&actor)
     }
 
+    /// Whether `actor` is one that decides for itself to use a stimpak: an NPC, never a
+    /// player's character ([`Game::is_any_player`]).
+    pub fn heals_itself(&self, actor: FormId) -> bool {
+        !self.is_any_player(actor) && crate::functions::base_of(self, actor).and_then(|b| self.data.sig(b)) == Some(*b"NPC_")
+    }
+
     /// Look at a drawn NPC (every frame): note when its health falls, and say which
     /// stimpak it should use now and the idle to play for it, by the module's rules.
     /// `free`: nothing the engine plays on it stands in the way (an idle a script or a
     /// scene asked for, a reload, a blow under way).
     pub fn stimpak_wanted(&mut self, actor: FormId, free: bool) -> Option<(FormId, FormId)> {
-        let npc = crate::functions::base_of(self, actor).and_then(|b| self.data.sig(b)) == Some(*b"NPC_");
-        if actor == FormId::PLAYER_REF || !npc {
+        if !self.heals_itself(actor) {
             return None;
         }
         let now = self.time;

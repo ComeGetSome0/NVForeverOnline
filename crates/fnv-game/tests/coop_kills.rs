@@ -185,3 +185,13 @@ fn a_host_kill_after_a_guests_damage_still_earns() {
     assert_eq!(out.xp, full);
     assert_eq!(g.take_coop_kill_credits()[0].xp, share_of(full));
 }
+
+/// An online server's players are actors in its world: none of them is healed as an NPC is.
+#[test]
+fn a_player_never_uses_a_stimpak_by_itself() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.online_server = true;
+    assert!(!g.heals_itself(GUEST_A) && !g.heals_itself(GUEST_B) && !g.heals_itself(FormId::PLAYER_REF));
+    assert!(g.heals_itself(STRANGER), "an NPC of the same kind still does");
+}

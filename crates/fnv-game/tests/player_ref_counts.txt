@@ -70,7 +70,6 @@ crates/fnv-game/src/lockpick.rs 4
 crates/fnv-game/src/magic_archetypes.rs 4
 crates/fnv-game/src/needs.rs 4
 crates/fnv-game/src/nif_blocks.rs 2
-crates/fnv-game/src/npc_stimpaks.rs 1
 crates/fnv-game/src/nvse_actor.rs 1
 crates/fnv-game/src/nvse_actor_queries.rs 5
 crates/fnv-game/src/nvse_anim.rs 12
