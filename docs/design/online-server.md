@@ -2238,6 +2238,21 @@ health, the Stimpak was really used up.
   eating packages leave players out (`ai.rs`), and grenades are thrown only by an actor the
   combat AI runs, which no log of the owner's server shows for a player.
 
+### 26.9 Grenades and rockets hurt (2026-12-03)
+
+A player's grenades hurt nobody. The server takes a hit only if the weapon can deal it
+(`authority::judge_hit`), and it counted the weapon's own damage alone: a grenade's is 1
+(its limit came to 56), the rest is its explosion's. So a close blast was refused. A second
+fault: the last grenade of a stack was "not in hand" (its kind is `Grenade Throw`, the check
+looked for `Thrown`), so even its weak hits were refused.
+
+- **Fix**: a blast may deal what its explosion does, with any ammunition of the weapon; a
+  grenade may have left the hand; a launcher whose rocket still flies need only be carried;
+  one blast may strike up to 20 more targets a second.
+- **Not yet**: a relayed blast still brings no limb damage, no knockdown and no burning on
+  the server, and what it does to placed things that can be destroyed stays in the thrower's
+  game.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

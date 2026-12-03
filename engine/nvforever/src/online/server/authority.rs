@@ -9,7 +9,8 @@
 //!   (a gun), the hits come no faster than the weapon fires (its shots a second times its
 //!   projectiles, with a margin), and the damage is not above what the weapon can deal
 //!   (its damage and critical damage with a margin for skills, perks, ammunition and
-//!   sneak criticals).
+//!   sneak criticals; for a blast its explosion's damage too, which may strike many at once
+//!   and whose launcher may have been put away meanwhile).
 //! - **Moves** ([`Authority::check_move`]): in the same space, a player's speed over a
 //!   sample is not above [`MAX_SPEED`], and the move does not go through a wall of the
 //!   server's own collision (P8: [`through_wall`], a ray at chest height from where the
@@ -86,6 +87,9 @@ const ARMOUR_TAKEN_MAX: f32 = 200.0;
 /// A melee hit's reach margin and a gun's range floor (units).
 const REACH_MARGIN: f32 = 300.0;
 const GUN_RANGE: f32 = 12000.0;
+/// The hits a second a weapon whose shots explode may make besides its shots': one blast
+/// strikes everyone near it [design].
+const BLAST_TARGETS: f32 = 20.0;
 /// How far back a hit's target is looked for (seconds) [design: §18.2, "at most 200 ms
 /// back (a setting)"].
 pub const LAG_BACK: f32 = 0.2;
@@ -352,6 +356,13 @@ pub(in crate::online) fn through_wall(phys: &mut nvf_play::phys::PhysState, spac
     phys.world.queries().ray(a, dir, len, &filter).is_some_and(|h| h.distance < len - WALL_SLACK)
 }
 
+/// The most damage the explosion of a shot or throw of `w` does, with any ammunition it
+/// takes; `None` when nothing it fires explodes.
+fn blast_damage(forms: &fnv_combat::data::CombatForms, w: &fnv_combat::data::WeaponStats) -> Option<f32> {
+    let of = |ammo| forms.chain_with(FormId(0), w, ammo).explosion.and_then(|e| forms.explosions.get(&e)).map(|x| x.damage.max(0.0));
+    forms.ammo_choices(w).into_iter().map(Some).chain([None]).filter_map(of).reduce(f32::max)
+}
+
 /// [`Authority::check_hit`]'s rules; `times` the player's recent hits.
 #[allow(clippy::too_many_arguments)]
 fn judge_hit(c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, past: &[[f32; 3]], times: &mut VecDeque<f32>, now: f32) -> Result<(), String> {
@@ -360,18 +371,24 @@ fn judge_hit(c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, by: FormI
         return Err(format!("{:?} is no weapon", h.weapon));
     };
     let anim = ws.anim_type.as_deref().unwrap_or("");
-    let thrown = anim.contains("Thrown") || anim.contains("Mine");
+    // "Grenade Throw (1 Hand)", "Land Mine (1 Hand)", "Mine Drop (1 Hand)", "Thrown (1 Hand)".
+    let thrown = anim.contains("Throw") || anim.contains("Mine");
+    // The blast of what it fires or throws: next to all of a grenade's damage is its
+    // explosion's, not the weapon's own, and a blast strikes no body part (location -1).
+    let burst = blast_damage(&c.forms, ws).filter(|_| h.location == -1);
     let melee = anim.contains("Melee") || anim.contains("HandToHand") || h.weapon.is_none();
     // The weapon in hand (a thrown weapon or a mine may have left it).
     let in_hand = Some(shown).filter(|&s| s != 0).map(FormId).or(c.fists_id());
-    if !thrown && weapon != in_hand {
+    // A rocket may still fly when its launcher has been put away: carried is enough then.
+    let carried = || weapon.is_some_and(|w| world.peek(by).and_then(|s| s.inventory.as_ref()).is_some_and(|i| i.count(w) > 0));
+    if !thrown && weapon != in_hand && !(burst.is_some() && carried()) {
         return Err(format!("hit with {weapon:?}, holding {in_hand:?}"));
     }
     // Damage.
     if !h.dealt.is_finite() || h.dealt < 0.0 {
         return Err(format!("damage {}", h.dealt));
     }
-    let most = (ws.base_damage.max(0) as f32 + ws.crit_damage as f32) * DAMAGE_MARGIN + DAMAGE_FLOOR;
+    let most = (ws.base_damage.max(0) as f32 + ws.crit_damage as f32 + burst.unwrap_or(0.0)) * DAMAGE_MARGIN + DAMAGE_FLOOR;
     if h.dealt > most {
         return Err(format!("{:.0} damage, more than {most:.0} for {weapon:?}", h.dealt));
     }
@@ -406,7 +423,7 @@ fn judge_hit(c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, by: FormI
         times.pop_front();
     }
     let shots = if ws.automatic && ws.fire_rate > 0.0 { ws.fire_rate } else if ws.attack_shots_per_sec > 0.0 { ws.attack_shots_per_sec } else { 3.0 };
-    let most = shots * ws.projectile_count.max(1) as f32 * 2.0 + 3.0;
+    let most = shots * ws.projectile_count.max(1) as f32 * 2.0 + 3.0 + if burst.is_some() { BLAST_TARGETS } else { 0.0 };
     if times.len() as f32 >= most {
         return Err(format!("{} hits in a second, more than {most:.0}", times.len() + 1));
     }
@@ -465,6 +482,19 @@ mod tests {
         assert!(!a.judge_place(Some(&ways), 0, shop, [9_000.0, 0.0, 0.0], 15.1));
         assert!(a.judge_place(Some(&ways), 0, shop, [9_000.0, 0.0, 0.0], 25.0));
         assert!(!a.judge_place(Some(&ways), 0, shop, [f32::NAN, 0.0, 0.0], 26.0));
+    }
+
+    /// A grenade's damage is its explosion's, the weapon's own is 1 (§26.9).
+    #[test]
+    fn a_grenades_damage_is_its_explosions() {
+        use fnv_combat::data::{CombatForms, ExplosionStats, ProjectileStats, WeaponStats};
+        let mut f = CombatForms::default();
+        f.explosions.insert(FormId(3), ExplosionStats { damage: 125.0, ..Default::default() });
+        f.projectiles.insert(FormId(2), ProjectileStats { explosion: Some(FormId(3)), flags: vec!["Explosion".into()], ..Default::default() });
+        f.projectiles.insert(FormId(4), ProjectileStats::default());
+        let grenade = WeaponStats { base_damage: 1, projectile: Some(FormId(2)), ..Default::default() };
+        assert_eq!(blast_damage(&f, &grenade), Some(125.0));
+        assert_eq!(blast_damage(&f, &WeaponStats { projectile: Some(FormId(4)), ..Default::default() }), None, "a gun's shot does not explode");
     }
 
     /// Lag compensation: the NPCs' places of the last LAG_BACK seconds are kept, no older.
