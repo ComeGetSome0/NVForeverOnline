@@ -2140,6 +2140,21 @@ store: answered 12:02:28.332, the interior known to the server .969, the screen 
   0.70-1.15 s (0.99 and 1.32 s in the owner's log). The sounds are not checked live (no
   ear on a headless client), nor with a second player or many bots.
 
+### 26.5 The health bar's look (2026-12-03)
+
+The owner asked for a better-looking bar and gave a picture (2026-12-02). In
+`nvf_play::world_marks`, client only, no protocol change [design]:
+
+- **An NPC's bar** has its level and name over it ("Lvl.20 Super Mutant"), its name from
+  the data files, and is the hostile crosshair's red (`reticle::crime_colour`). The level
+  is this game's own (`Game::actor_level`): one that follows the player's level is
+  reckoned from this player's.
+- **The bar** is 132 x 9 interface units in a dark and a light ring, with a lit and a
+  shaded strip on the fill; the words have dark edges. The other players' bars have the
+  same frame in the HUD's colour, their names as before.
+- When it shows is as before: over an NPC this player struck in the last 20 s, not through
+  walls. Only the marks that changed are made again, no longer all of them.
+
 ### 26.6 Gains the server keeps, ways between places, plugins (2026-12-03)
 
 The owner approved three fixes of the server's authority (protocol 168) [design]:
@@ -2192,6 +2207,12 @@ The owner approved three fixes of the server's authority (protocol 168) [design]
   and each header's record count) before its log-in; a log-in or registration is refused
   with what to turn on, off or move. Counts are compared for mods only (the game's masters
   differ by language).
+
+### 26.7 The branches put together (2026-12-03)
+
+`online/hp-bar-pipboy` (26.5) and `online/server-checks-0` (26.6) were merged into
+`online/p1-server`, protocol 168. They touch no file in common but this one, so nothing was
+decided anew.
 
 ## 18. Containers and prediction
 
