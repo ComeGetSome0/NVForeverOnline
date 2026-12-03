@@ -824,6 +824,7 @@ fn start_spin(s: &mut Session, sim: &mut SimState, since: f32, clip: u8, pocket:
             warn!("roulette: the stake of {staked} chips not taken: {e:?}");
             return false;
         }
+        crate::wager::casino(game::ROULETTE, s.casino, s.chip, -i64::from(staked));
     }
     s.chips = s.chips.saturating_sub(staked);
     s.status = None;
@@ -922,6 +923,9 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
                     warn!("roulette: winnings of {back} chips not given: {e:?}");
                 }
                 sounds.write(PlaySound { sound: sounds::WIN, at: None });
+            }
+            if staked > 0 {
+                crate::wager::casino(game::ROULETTE, s.casino, s.chip, i64::from(back));
             }
             s.chips = carried(&sim, s.chip);
             if net >= 0 {

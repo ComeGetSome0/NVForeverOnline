@@ -774,6 +774,7 @@ pub(crate) fn follow(
     (wheel, vats, creator, driven, kill_cam, locks, hud_hidden): Overlays,
     (mut taken, mut stolen, mut changed, mut sounds): Out,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
+    online: Option<Res<crate::menu::OnlineTrade>>,
 ) {
     let mut script = script;
     let busy = wheel.is_some_and(|w| w.holds_input())
@@ -785,6 +786,9 @@ pub(crate) fn follow(
         // Not drawn, so not holding the keys either (module notes).
         || hud_hidden.is_some_and(|h| h.on);
     let t = target.0.as_ref().filter(|_| ON.load(Ordering::Relaxed) && !busy);
+    // On an online server a container's and a pocket's contents are the server's, asked of
+    // it by the container menu alone (nvforever `online::stash`): no list here.
+    let t = t.filter(|_| !online.as_deref().is_some_and(|o| o.on));
     if ql.closed_on.is_some() && t.map(|t| t.form_id) != ql.closed_on {
         ql.closed_on = None;
     }

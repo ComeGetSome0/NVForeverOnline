@@ -31,6 +31,8 @@ pub(super) fn add(app: &mut App) {
         // The chat box's lines sent and shown (`chat`).
         .add_systems(Update, chat::chat_client.after(replication::replicate))
         .add_systems(Update, trade::trades_client.after(replication::replicate))
+        // What this player stakes, wins and trades (`wagers`, §26.6).
+        .add_systems(Update, wagers::wagers_client.after(replication::replicate).before(characters::keep_characters))
         // The server's notices (`zones`).
         .add_systems(Update, zones::safe_zones_client.after(replication::replicate))
         // The accounts (`accounts`): a log-in before a character is kept.

@@ -811,6 +811,7 @@ fn apply(
                     continue;
                 }
                 s.chips = s.chips.saturating_sub(bet);
+                crate::wager::casino(crate::coop_tables::game::SLOTS, s.casino, s.chip, -i64::from(bet));
                 let forced = s.forced.take();
                 // Co-op guest at a machine: the host rolls the reels (`coop`); they turn
                 // when its answer comes.
@@ -880,6 +881,7 @@ fn step(
                 }
                 stats.wins += 1;
             }
+            crate::wager::casino(crate::coop_tables::game::SLOTS, s.casino, s.chip, i64::from(back));
             sounds.write(PlaySound { sound: win_sound(multiple), at: None });
             s.chips = carried(&sim, s.chip);
             if net >= 0 {

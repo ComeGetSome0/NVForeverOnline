@@ -245,6 +245,12 @@ pub struct Character {
     pub power_armor: bool,
     #[serde(skip_serializing_if = "crate::caravan::CaravanState::is_empty", default)]
     pub caravan: crate::caravan::CaravanState,
+    /// Net winnings and the levels reached at each casino: an online server's, which keeps
+    /// them with the character (online-server.md §26.6).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    pub casino_earnings: BTreeMap<FormId, i64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    pub casino_levels: BTreeMap<FormId, i32>,
     /// The character's stable ID: it travels with the character into its own save.
     #[serde(skip_serializing_if = "crate::game::is_zero_u64", default)]
     pub character_id: u64,
@@ -270,6 +276,8 @@ impl Character {
             notes: p.notes.clone(),
             power_armor: p.power_armor,
             caravan: p.caravan.clone(),
+            casino_earnings: p.casino_earnings.clone(),
+            casino_levels: p.casino_levels.clone(),
             character_id: p.character_id,
         }
     }
@@ -296,6 +304,8 @@ impl Character {
         p.notes = self.notes.clone();
         p.power_armor = self.power_armor;
         p.caravan = self.caravan.clone();
+        p.casino_earnings = self.casino_earnings.clone();
+        p.casino_levels = self.casino_levels.clone();
         p.character_id = self.character_id;
     }
 }

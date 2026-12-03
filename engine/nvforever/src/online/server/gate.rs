@@ -76,12 +76,14 @@ const NAME: Rule = row("name", Class::Link, 2.0, 5.0, 0);
 const LOOK: Rule = row("look", Class::Link, 2.0, 5.0, net::LOOK_MAX);
 /// A predicting player's steps: a few a packet, at its physics rate.
 const INPUTS: Rule = row("movement steps", Class::Movement, 120.0, 120.0, net::INPUTS_MAX);
-const ACCOUNT: Rule = row("account", Class::Account, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
+/// A log-in, and the list of plugins and the sheet before it, each in a few parts.
+const ACCOUNT: Rule = row("account", Class::Account, 4.0, 32.0, nvf_coop::rel::ITEM_MAX);
 /// The chat takes one line each half second itself (`online::chat`).
 const CHAT: Rule = row("chat", Class::Action, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
 const ITEMS: Rule = row("item dropped or taken", Class::Action, 30.0, 60.0, nvf_coop::rel::ITEM_MAX);
 const STASH: Rule = row("container", Class::Action, 30.0, 60.0, nvf_coop::rel::ITEM_MAX);
 const TRADE: Rule = row("barter or crafting", Class::Action, 10.0, 20.0, nvf_coop::rel::ITEM_MAX);
+const WAGER: Rule = row("wager", Class::Action, 10.0, 40.0, nvf_coop::rel::ITEM_MAX);
 const LIFE: Rule = row("death or respawn", Class::Action, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
 const CARRY: Rule = row("object carried", Class::Action, 60.0, 60.0, nvf_coop::rel::ITEM_MAX);
 /// A digest goes every few seconds, in parts over a big area.
@@ -115,6 +117,7 @@ pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
                 Some(repl::kind::STASH) => STASH,
                 Some(repl::kind::TRADE) => TRADE,
                 Some(repl::kind::LIFE) => LIFE,
+                Some(repl::kind::WAGER) => WAGER,
                 Some(repl::kind::CARRY) => CARRY,
                 Some(repl::kind::DIGEST) => DIGEST,
                 Some(repl::kind::EFFECTS) => EFFECTS,
@@ -390,7 +393,7 @@ mod tests {
     /// Every kind a player may send has a row with a sane rate (the table is whole).
     #[test]
     fn every_row_is_sane() {
-        for r in [STATE, NAME, LOOK, INPUTS, ACCOUNT, CHAT, ITEMS, STASH, TRADE, LIFE, CARRY, DIGEST, EFFECTS, RELIABLE, HIT, UNLOCK, DOOR, CAMPFIRE, TABLE, ANIM, PROGRESS] {
+        for r in [STATE, NAME, LOOK, INPUTS, ACCOUNT, CHAT, ITEMS, STASH, TRADE, WAGER, LIFE, CARRY, DIGEST, EFFECTS, RELIABLE, HIT, UNLOCK, DOOR, CAMPFIRE, TABLE, ANIM, PROGRESS] {
             assert!(r.rate > 0.0 && r.burst >= r.rate.min(r.burst) && r.burst >= 1.0, "{r:?}");
         }
     }

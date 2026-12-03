@@ -54,8 +54,9 @@ pub(in crate::online) struct Sync {
     since: f32,
     /// Since when the loading screen has been down (None: up, or not yet seen).
     settled: Option<f32>,
-    /// The serial asked, and when.
+    /// The serial asked, and when; the place it named.
     asked: Option<(u32, f32)>,
+    asked_in: Option<Place>,
     /// When this game's digest was asked to go before the ask.
     digest: Option<f32>,
     /// When the answer came.
@@ -131,7 +132,7 @@ pub(in crate::online) fn syncing(
             info!("co-op: syncing: the host's answer came {:.1} s after the ask", now - st.asked.map_or(now, |(_, at)| at));
         }
     }
-    if st.answered.is_none() && now - settled >= ASK_AFTER && st.asked.is_none_or(|(_, at)| now - at >= ASK_AGAIN) {
+    if st.answered.is_none() && now - settled >= ASK_AFTER && (st.asked.is_none_or(|(_, at)| now - at >= ASK_AGAIN) || st.asked_in.is_some() && st.asked_in != loc.as_deref().map(place_of)) {
         // This game's digest first (the host sends back what its own save changed here),
         // then, on a later frame, the ask behind it on the same stream.
         if st.digest.is_none_or(|at| st.asked.is_some_and(|(_, asked)| asked >= at)) {
@@ -150,6 +151,7 @@ pub(in crate::online) fn syncing(
             }
             info!("co-op: syncing: asked the host for its world here ({serial})");
             st.asked = Some((serial, now));
+            st.asked_in = Some(place);
         }
     }
     let here = loc.as_deref().map(place_of);
@@ -260,8 +262,9 @@ impl Arrival {
 
 /// The ask goes this long after this game is in its new place, seconds (its digest first).
 const ARRIVE_ASK_AFTER: f32 = 0.05;
-/// The longest the loading screen waits for the server's answer, seconds.
-const ARRIVE_GIVE_UP: f32 = 5.0;
+/// The longest the loading screen waits for the server's answer, seconds: the server
+/// answers once it has the place loaded, however long that takes (§26.6).
+const ARRIVE_GIVE_UP: f32 = 30.0;
 /// After the answer, the NPCs it listed are waited for this long at most, seconds.
 const ARRIVE_NPCS: f32 = 1.2;
 /// Serials of these asks start here, apart from the first join's.

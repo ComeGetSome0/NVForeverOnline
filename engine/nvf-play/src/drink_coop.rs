@@ -892,6 +892,7 @@ fn run(
                     let n = if mine { payout(me, wid, tk.stake, tk.drinkers.len()) } else { 0 };
                     if n > 0 {
                         give(&mut script, &mut sim, n as i64);
+                        crate::wager::players(game::DRINK, crate::minigames::CAPS, i64::from(n), &[]);
                     }
                     let caps = caps_now(&mut script, &mut sim);
                     info!("drink: winner {} (slot {slot:?}), pot {pot}; {} caps to this player, caps now {caps}", winner.map(|w| name_of(tables.as_deref(), w, &sim)).unwrap_or_else(|| "none (a draw)".into()), n);
@@ -946,6 +947,7 @@ fn run(
                 info!("drink: leaves the stake page{}", if p.staked { format!(" ({} caps back)", p.paid) } else { String::new() });
                 if p.paid > 0 {
                     give(&mut script, &mut sim, p.paid as i64);
+                    crate::wager::players(game::DRINK, crate::minigames::CAPS, i64::from(p.paid), &[]);
                 }
                 if here {
                     if let Some(b) = coop.book.as_mut().filter(|b| b.bottle == key) {
@@ -1051,6 +1053,10 @@ fn run(
             } else {
                 p.status.clear();
                 give(&mut script, &mut sim, -(s as i64));
+                // Alone with NPC drinkers it still stakes against someone: itself.
+                let mut near = vec![me];
+                near.extend(tables.as_deref().into_iter().flat_map(|t| t.near.iter().copied()).take(15));
+                crate::wager::players(game::DRINK, crate::minigames::CAPS, -i64::from(s), &near);
                 p.paid = s;
                 p.staked = true;
                 coop.stake_at = f32::MIN;

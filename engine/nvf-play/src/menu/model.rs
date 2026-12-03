@@ -952,6 +952,29 @@ pub struct MenuModel {
     pub asked: Option<Trade>,
     /// The asked trade's answer is awaited: the menu takes no command but closing.
     pub waiting: bool,
+    /// An online server's player picking a pocket (online-server.md §26.6): the move asked
+    /// of the server, for `crate::menu`'s online steals to send, and the row it is for until
+    /// the answer.
+    pub steal_ask: Option<StealAsk>,
+    stealing: Option<(Row, Side, i32)>,
+}
+
+/// A pocket's move asked of an online server ([`MenuModel::steal_ask`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StealAsk {
+    pub victim: FormId,
+    pub item: FormId,
+    pub count: i32,
+    /// Placed in the pocket, not taken from it.
+    pub put: bool,
+}
+
+/// An online server's answer to a [`StealAsk`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StealAnswer {
+    Done,
+    Caught,
+    Refused,
 }
 
 /// The barter menu's line while an online server makes the trade [design: NVForever's own
@@ -1229,7 +1252,49 @@ impl MenuModel {
             online: false,
             asked: None,
             waiting: false,
+            steal_ask: None,
+            stealing: None,
         }
+    }
+
+    /// The server's answer to the pocket's move asked of it ([`MenuModel::steal_ask`]): the
+    /// item moves, or the victim noticed (the menu closes), or nothing happens.
+    pub fn steal_answered(&mut self, world: &mut World<'_>, answer: StealAnswer) -> Applied {
+        let mut out = Applied::default();
+        self.waiting = false;
+        self.amount = None;
+        let Some((r, side, want)) = self.stealing.take() else { return out };
+        let chance = self.steal.as_ref().map_or(0, |st| st.chance(&r, want));
+        self.status = Some(match answer {
+            StealAnswer::Caught => {
+                out.caught = Some(r.item);
+                out.close = true;
+                format!("Caught! ({} x{want}, {chance}%)", r.name)
+            }
+            StealAnswer::Refused => "You can't do that now".into(),
+            StealAnswer::Done => {
+                // Only the player's side: the server's view of the pocket, after the move,
+                // may be here already or comes next.
+                let moved = if side == Side::Container { world.add_item(PLAYER, r.item, want).map(|_| want) } else { world.remove_item(PLAYER, r.item, want) };
+                match moved {
+                    Ok(n) if n > 0 => {
+                        out.changed = true;
+                        if side == Side::Container {
+                            out.taken.push((r.item, n));
+                        } else {
+                            out.given.push((r.item, n));
+                        }
+                        format!("{} {} x{n}", if side == Side::Container { "Took" } else { "Stored" }, r.name)
+                    }
+                    Ok(_) => format!("Cannot find {} in the inventory", r.name),
+                    Err(e) => plain_error(world.forms, &e),
+                }
+            }
+        });
+        if let Err(e) = self.refresh(world) {
+            self.status = Some(format!("Cannot list the inventories: {e}"));
+        }
+        out
     }
 
     pub fn list(&self, side: Side) -> &Listing {
@@ -1852,6 +1917,16 @@ impl MenuModel {
                     }
                 }
                 let want = self.want(cmd == Command::One, &r);
+                // On an online server the roll is the server's, and nothing moves until it
+                // answers.
+                if let Some(victim) = self.steal.as_ref().filter(|_| self.online).map(|s| s.victim) {
+                    if self.stealing.is_none() && r.reference.is_none() {
+                        self.steal_ask = Some(StealAsk { victim, item: r.item, count: want, put: self.focus == Side::Player });
+                        self.stealing = Some((r, self.focus, want));
+                        self.waiting = true;
+                    }
+                    return Ok(WAITING_LINE.into());
+                }
                 if let Some(st) = self.steal.as_mut() {
                     let chance = st.chance(&r, want);
                     if !st.unnoticed(chance) {

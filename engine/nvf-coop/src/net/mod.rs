@@ -141,7 +141,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// message comes again with it; a 165 game never gets past the cookie.
 /// 167 (arriving in a place, online-server.md 26.4): `Effect::Sync` carries the place and
 /// feet, and the host lists its NPCs there (`Effect::Here`) before it answers.
-pub const VERSION: u16 = 167;
+/// 168 (online-server.md 26.6): the plugins a game loads before its log-in
+/// (`repl::Account::PluginsPart`), what a player staked and won or sold and bought
+/// (`repl::Wager`), and a pocket picked by the server's rolls (`repl::Stash::Steal`).
+pub const VERSION: u16 = 168;
 
 mod codec;
 #[doc(hidden)]
@@ -322,6 +325,8 @@ pub struct Session {
     /// A host's guard (module notes): the players let in (`None`: no log-in gate), the
     /// most players from one address, the joins refused for it, the last prune.
     admitted: Option<std::collections::HashSet<u8>>,
+    /// A host's: guests whose state it does not take now ([`Session::hold`]).
+    held: std::collections::HashSet<u8>,
     per_address: usize,
     refused_address: u64,
     last_prune: Option<Instant>,
@@ -388,7 +393,7 @@ impl Session {
     }
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
-        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, admitted: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None })
+        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), per_address: MAX_GUESTS, refused_address: 0, last_prune: None })
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -433,6 +438,12 @@ impl Session {
     /// A host takes a player in only once [`Session::admit`] lets it (module notes).
     pub fn set_log_in_gate(&mut self, on: bool) {
         self.admitted = on.then(Default::default);
+    }
+
+    /// The guests whose state is not passed on now (a host that does not take where they
+    /// say they are).
+    pub fn hold(&mut self, held: std::collections::HashSet<u8>) {
+        self.held = held;
     }
 
     /// Let player `id` in (module notes); a new player in its slot is not.
@@ -1130,7 +1141,7 @@ impl Session {
                 }
                 p.last_seq = Some(seq);
                 let relay = Msg::State { id, seq, state };
-                for addr in self.hearers(id) {
+                for addr in if self.held.contains(&id) { Vec::new() } else { self.hearers(id) } {
                     self.sock_send(&relay, addr);
                 }
                 self.events.push(Event::State { id, state });
@@ -1648,6 +1659,11 @@ impl Link {
     /// [`Session::set_log_in_gate`].
     pub fn set_log_in_gate(&self, on: bool) {
         self.with(|s| s.set_log_in_gate(on));
+    }
+
+    /// [`Session::hold`].
+    pub fn hold(&self, held: std::collections::HashSet<u8>) {
+        self.with(|s| s.hold(held));
     }
 
     /// [`Session::admit`].

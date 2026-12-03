@@ -228,7 +228,13 @@ impl Game<'_> {
 
     /// Whether the player may pickpocket `r` now (module notes); `None`: it may.
     pub fn pickpocket_refusal(&mut self, r: FormId) -> Option<Refusal> {
-        if r == FormId::PLAYER_REF || self.is_dead(r) || !self.present(r) || self.is_ghost(r) {
+        self.pickpocket_refusal_by(r, FormId::PLAYER_REF)
+    }
+
+    /// [`Game::pickpocket_refusal`] for `thief`: the player, or another player's actor in
+    /// an online server's world (online-server.md §26.6).
+    pub fn pickpocket_refusal_by(&mut self, r: FormId, thief: FormId) -> Option<Refusal> {
+        if self.is_any_player(r) || self.is_dead(r) || !self.present(r) || self.is_ghost(r) {
             return Some(Refusal::NotAllowed);
         }
         if self.extra.get(&r).is_some_and(|e| e.teammate || e.out_cold()) {
@@ -239,10 +245,10 @@ impl Game<'_> {
                 return Some(Refusal::NotAllowed);
             }
         }
-        let fighting_player = self.awareness.get(r).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF));
+        let fighting_player = self.awareness.get(r).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&thief));
         // The player's tweak lets a fleeing actor's pockets be picked [design: docs/design/tweaks.md].
         let fleeing = self.tweaks.pickpocket_fleeing && self.awareness.tactics.flights.contains_key(&r);
-        if !fleeing && (fighting_player || self.would_attack(r, FormId::PLAYER_REF)) {
+        if !fleeing && (fighting_player || self.would_attack(r, thief)) {
             return Some(Refusal::NotAllowed);
         }
         // The player's tweak lets the player try again [design: docs/design/tweaks.md].

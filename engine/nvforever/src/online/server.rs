@@ -11,6 +11,7 @@ pub(super) mod far_combat;
 pub(super) mod gate;
 pub(super) mod holdings;
 pub(super) mod ownership;
+pub(super) mod passages;
 pub mod snapshot;
 pub(super) mod world;
 
@@ -38,6 +39,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, chat::chat_server.after(replication::replicate))
         // Barter and crafting the server makes (`trade`, §18.3).
         .add_systems(Update, trade::trades_server.after(replication::replicate))
+        // Stakes, wins and trades between players (`wagers`, §26.6).
+        .add_systems(Update, wagers::wagers_server.after(replication::replicate).before(characters::keep_characters))
         // The safe zones (`zones`): who entered or left one.
         .add_systems(Update, zones::safe_zones_server.after(replication::replicate))
         // The accounts (`accounts`): a log-in before a character is kept.

@@ -959,6 +959,7 @@ fn follow_shared(
                         let _ = rt.game.world.add_item(FormId::PLAYER_REF, chip, back as i32);
                     });
                     s.chips += back;
+                    crate::wager::casino(game::BLACKJACK, s.casino, chip, i64::from(back));
                 }
             }
             info!("blackjack: the shared table's owner is gone ({back} chips back)");
@@ -1165,6 +1166,7 @@ fn take_chips(rt: &mut crate::script::Runtime, sim: &mut SimState, s: &mut Sessi
         let _ = rt.game.world.remove_item(FormId::PLAYER_REF, chip, n as i32);
     });
     s.chips = s.chips.saturating_sub(n);
+    crate::wager::casino(game::BLACKJACK, s.casino, chip, -i64::from(n));
 }
 
 /// A round's events, put on the table one after another from `t`; the chips won paid and
@@ -1215,6 +1217,7 @@ fn schedule(s: &mut Session, events: Vec<Event>, mut t: f32, stats: &mut Blackja
                     });
                     s.chips += paid;
                 }
+                crate::wager::casino(game::BLACKJACK, s.casino, chip, i64::from(paid));
                 s.earnings = rules::add_earnings(&mut rt.game, s.casino, net, s.max_winnings);
                 let level = rules::winnings_level(s.earnings, s.max_winnings);
                 let line = result_line(&outcomes, dealer, net);

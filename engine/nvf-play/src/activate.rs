@@ -640,6 +640,13 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
         let who = if g.coop_guest { g.coop_host_name.clone().unwrap_or_else(|| "the host".into()) } else { "the other player".into() };
         return Action::HostOnly { host: who };
     }
+    // Sneaking, the player picks pockets instead (`crate::pickpocket`); one that caught
+    // the player before still shows Steal and says so on E. Before a server's player's few
+    // talks below: the server judges its steals (online-server.md 26.6).
+    let shift = SHIFT_TALKS.load(std::sync::atomic::Ordering::Relaxed);
+    if !shift && g.is_sneaking(FormId::PLAYER_REF) && g.pickpocket_refusal(r) != Some(fnv_game::pickpocket::Refusal::NotAllowed) {
+        return Action::Steal;
+    }
     // A co-op guest talks only to trade, to play and to change chips at a cashier
     // (`fnv_game::Game::guest_lines`).
     if g.coop_guest {
@@ -653,12 +660,6 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
             }
         };
         return if talks { Action::Talk } else { Action::Name };
-    }
-    // Sneaking, the player picks pockets instead (`crate::pickpocket`); one that caught
-    // the player before still shows Steal and says so on E.
-    let shift = SHIFT_TALKS.load(std::sync::atomic::Ordering::Relaxed);
-    if !shift && g.is_sneaking(FormId::PLAYER_REF) && g.pickpocket_refusal(r) != Some(fnv_game::pickpocket::Refusal::NotAllowed) {
-        return Action::Steal;
     }
     if !creature {
         return Action::Talk;

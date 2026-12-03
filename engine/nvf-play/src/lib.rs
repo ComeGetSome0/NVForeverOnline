@@ -255,6 +255,7 @@ pub mod voice;
 pub mod party_quips;
 pub mod player_voice;
 pub mod voice_filter;
+pub mod wager;
 pub mod wait;
 pub mod world_sounds;
 pub mod xp_meter;

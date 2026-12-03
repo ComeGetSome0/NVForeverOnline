@@ -96,13 +96,18 @@ struct SyncAsk {
     feet: [f32; 3],
     at: f32,
     there: Option<f32>,
+    /// When it was last logged as slow.
+    told: f32,
 }
 
 /// An ask is answered this long (seconds) after the host has the guest in its place, loaded
 /// (the NPCs of that place are in the actor stream by then) ...
 const SYNC_SETTLE: f32 = 0.1;
-/// ... and after this long whatever is missing.
-const SYNC_WAIT: f32 = 3.5;
+/// ... never before (§26.6): one that waits longer is logged this often, with what is
+/// missing, and forgotten after [`SYNC_FORGET`] (the player has long given up: its game
+/// asks again at its next trip).
+const SYNC_SLOW: f32 = 5.0;
+const SYNC_FORGET: f32 = 40.0;
 /// How near its asked feet the host must hold the guest.
 const SYNC_NEAR: f32 = 2000.0;
 
@@ -118,6 +123,8 @@ pub(super) struct Repl {
     pub stash_in: Vec<(u8, repl::Stash)>,
     /// An online server's barters and crafting heard, by sender (`online::trade`).
     pub trade_in: Vec<(u8, repl::Trade)>,
+    /// An online server's wagers heard, by sender (`online::wagers`).
+    pub wager_in: Vec<(u8, repl::Wager)>,
     /// An online server's chat heard, by sender (`online::chat`).
     pub chat_in: Vec<(u8, repl::Chat)>,
     /// An online server's deaths and respawns heard, by sender (`online::life`).
@@ -662,6 +669,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     r.stash_in.push((id, m));
                 } else if let Some(m) = repl::unpack_trade(&item) {
                     r.trade_in.push((id, m));
+                } else if let Some(m) = repl::unpack_wager(&item) {
+                    r.wager_in.push((id, m));
                 } else if let Some(m) = repl::unpack_chat(&item) {
                     r.chat_in.push((id, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
@@ -679,7 +688,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         if let Effect::Sync { serial, done: false, place, feet } = e {
                             info!("replication: player {} asks to be synced in {place:?} ({serial})", id + 1);
                             r.sync_asked.retain(|a| a.id != id);
-                            r.sync_asked.push(SyncAsk { id, serial, place, feet, at: now, there: None });
+                            r.sync_asked.push(SyncAsk { id, serial, place, feet, at: now, there: None, told: now });
                         }
                     }
                 } else if let Some(d) = repl::unpack_digest(&item) {
@@ -723,14 +732,15 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             a.there = None;
         }
         let ready = there && loaded && now - *a.there.get_or_insert(now) >= SYNC_SETTLE;
-        if ready || now - a.at >= SYNC_WAIT {
-            if !ready {
-                warn!("replication: player {} is answered ({}) with its place not ready here after {SYNC_WAIT} s ({})", a.id + 1, a.serial, if there { "not loaded" } else { "the player not there yet" });
-            }
+        if ready {
             answer.push(*a);
             return false;
         }
-        true
+        if now - a.told >= SYNC_SLOW {
+            a.told = now;
+            warn!("replication: player {} waits {:.0} s to be synced ({}): {}", a.id + 1, now - a.at, a.serial, if there { "its place is not loaded here" } else { "the server does not hold it there" });
+        }
+        now - a.at < SYNC_FORGET
     });
     for a in &answer {
         r.shadows.remove(&a.id);

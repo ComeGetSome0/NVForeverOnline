@@ -189,7 +189,10 @@ pub(in crate::online) fn coop_areas(
         for (_, place, _) in &coop.areas.last {
             let Place::Interior(c) = *place else { continue };
             let cell = nvf_play::phys::cells::PhysCell::Interior(c);
-            let loaded = streamer.extra_interiors.contains_key(&c) && phys.as_deref().is_none_or(|p| p.cells.contains_key(&cell));
+            // With every physics space taken the interior is simulated undrawn: nothing of
+            // it is loaded, and its actors in the stream are all there is to wait for.
+            let apart = phys.as_deref().is_none_or(|p| p.extra_interiors.contains_key(&c) || free_space(|t| p.extra_interiors.values().any(|u| *u == t) || p.extra_worlds.values().any(|e| e.0 == t)).is_some());
+            let loaded = !apart || (streamer.extra_interiors.contains_key(&c) && phys.as_deref().is_none_or(|p| p.cells.contains_key(&cell)));
             if loaded && residents.as_deref().is_none_or(|r| r.present_in(c).all(|x| sent.contains(&x))) {
                 coop.repl.inside_ready.insert(c);
             }

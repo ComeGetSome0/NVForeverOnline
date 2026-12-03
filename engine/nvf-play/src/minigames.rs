@@ -465,6 +465,20 @@ pub(crate) fn give_caps(rt: &mut crate::script::Runtime, sim: &mut SimState, n: 
     });
 }
 
+/// `players` but this one, for a stake told to an online server (`crate::wager`).
+pub(crate) fn other_players(players: &[u8], me: u8) -> Vec<u8> {
+    players.iter().copied().filter(|p| *p != me).collect()
+}
+
+/// The players near and `rivals`: who may win a fillet race's stake (a matcher does not know
+/// the other matchers yet).
+fn near_players(tables: Option<&Tables>, rivals: &[u8]) -> Vec<u8> {
+    let mut v = rivals.to_vec();
+    v.extend(tables.into_iter().flat_map(|t| t.near.iter().copied()).filter(|p| !rivals.contains(p)));
+    v.truncate(16);
+    v
+}
+
 /// E on a board or a knife of the mods opens its game.
 #[allow(clippy::too_many_arguments)]
 fn open(
@@ -649,6 +663,7 @@ fn settle_bets(d: &mut Darts, rt: Option<&mut crate::script::Runtime>, sim: &mut
     if w == d.mine() {
         if let Some(rt) = rt {
             give_caps(rt, sim, share as i64);
+            crate::wager::players(game::DARTS, CAPS, i64::from(share), &[]);
         }
         d.status = format!("You win {} caps.", share - v);
     } else {
@@ -687,6 +702,7 @@ fn bets_left(d: &mut Darts, gone: usize, rt: Option<&mut crate::script::Runtime>
     let share = left_share(v, n as u32, gone as u32);
     if let Some(rt) = rt {
         give_caps(rt, sim, share as i64);
+        crate::wager::players(game::DARTS, CAPS, i64::from(share), &[]);
     }
     d.status = format!("The match is off: a player left and loses their stake. You win {} caps.", share - v);
     info!("darts: {gone} left the staked match: stake {v}, this player paid {share}");
@@ -727,6 +743,7 @@ fn guest_bets(d: &mut Darts, b: &crate::coop_tables::StakeView, owner: u8, me: u
     if let (Some(v), false) = (st.agreed, d.bets_taken) {
         if v > 0 {
             give_caps(rt, sim, -(v as i64));
+            crate::wager::players(game::DARTS, CAPS, -i64::from(v), &other_players(&d.players, me));
         }
         (d.bets_taken, d.held, d.stake) = (true, v, v);
         d.status = if v > 0 { format!("Stake agreed: {v} caps each.") } else { "No stake: the match is for nothing.".into() };
@@ -919,6 +936,7 @@ fn darts_keys(
                     return;
                 }
                 give_caps(rt, &mut sim, -(d.bet as i64));
+                crate::wager::house(game::DARTS, -i64::from(d.bet));
                 d.stake = d.bet;
                 info!("darts: a match against the opponent for {} caps", d.stake);
                 start_match(d, Foe::Opponent, now);
@@ -1421,6 +1439,7 @@ fn darts_step(
             if let Some(v) = st.agreed {
                 if v > 0 {
                     give_caps(rt, &mut sim, -(v as i64));
+                    crate::wager::players(game::DARTS, CAPS, -i64::from(v), &other_players(&d.players, d.me.unwrap_or(0)));
                 }
                 let first = d.players.get(1).copied().unwrap_or(0);
                 (d.bets_taken, d.held, d.stake) = (true, v, v);
@@ -1483,9 +1502,11 @@ fn darts_step(
                 let back = darts::payout(d.stake);
                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                     give_caps(rt, &mut sim, back as i64);
+                    crate::wager::house(game::DARTS, i64::from(back));
                 }
                 d.status = format!("You win {} caps.", d.stake);
             } else {
+                crate::wager::house(game::DARTS, 0);
                 d.status = format!("You lose {} caps.", d.stake);
             }
             info!("darts: match over, side {w} won (stake {})", d.stake);
@@ -1556,6 +1577,7 @@ fn fillet_keys(
                 return;
             }
             give_caps(rt, &mut sim, -(bet as i64));
+            crate::wager::players(game::FILLET, CAPS, -i64::from(bet), &near_players(tables.as_deref(), &[p]));
             if let Some(t) = tables.as_deref_mut() {
                 t.send(f.knife, game::FILLET, FilletAction::Match { bet, seed }.encode());
             }
@@ -1613,6 +1635,7 @@ fn fillet_keys(
                     return;
                 }
                 give_caps(rt, &mut sim, -(f.bet as i64));
+                crate::wager::house(game::FILLET, -i64::from(f.bet));
                 f.game = Some(fillet::Game::new(f.bet, f.key));
                 f.settled = false;
                 f.page = FPage::Play;
@@ -1756,6 +1779,7 @@ fn fillet_step(
                 continue;
             }
             give_caps(rt, &mut sim, -(bet as i64));
+            crate::wager::players(game::FILLET, CAPS, -i64::from(bet), &near_players(tables, &rivals));
             start_race_of(f, bet, seed, &rivals, want, now);
         }
     }
@@ -1822,6 +1846,7 @@ fn fillet_step(
                 d.won = won;
                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                     give_caps(rt, &mut sim, won as i64);
+                    crate::wager::players(game::FILLET, CAPS, i64::from(won), &[]);
                 }
                 f.status = match (d.result, d.bet) {
                     (Some(Ordering::Less), _) => format!("You: {}. Beaten.", race_end(&a)),
@@ -1840,6 +1865,7 @@ fn fillet_step(
                 // The other side never raced this one (gone, or it took another match).
                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                     give_caps(rt, &mut sim, bet as i64);
+                    crate::wager::players(game::FILLET, CAPS, i64::from(bet), &[]);
                 }
                 f.status = if bet > 0 { "The race did not start: your bet is back.".into() } else { "The race did not start.".into() };
                 info!("fillet: the race against {name} did not start");
@@ -1850,6 +1876,7 @@ fn fillet_step(
                 d.result = Some(Ordering::Greater);
                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                     give_caps(rt, &mut sim, payout(Ordering::Greater) as i64);
+                    crate::wager::players(game::FILLET, CAPS, i64::from(payout(Ordering::Greater)), &[]);
                 }
                 f.status = if bet > 0 { format!("{name} left the race and loses their stake: you win {} caps.", payout(Ordering::Greater) - bet) } else { format!("{name} left the race.") };
                 info!("fillet: {name} left the race");
@@ -1858,6 +1885,7 @@ fn fillet_step(
                 d.result = Some(r);
                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                     give_caps(rt, &mut sim, payout(r) as i64);
+                    crate::wager::players(game::FILLET, CAPS, i64::from(payout(r)), &[]);
                 }
                 let verdict = match (r, bet) {
                     (Ordering::Greater, 0) => "You win the race.".to_string(),
@@ -1880,6 +1908,7 @@ fn fillet_step(
             let back = g.settle();
             if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                 give_caps(rt, &mut sim, back as i64);
+                crate::wager::house(game::FILLET, i64::from(back));
             }
             f.status = match (g.state == FState::Won, g.stake) {
                 (true, 0) => "Practice won: no finger lost.".into(),
@@ -1904,6 +1933,7 @@ fn close(mut d: ResMut<DartsScreen>, mut f: ResMut<FilletScreen>, mut script: Op
         if let Some(d) = f.duel.as_ref().filter(|d| d.foe.is_some() && !d.confirmed && d.result.is_none()) {
             if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                 give_caps(rt, &mut sim, d.bet as i64);
+                crate::wager::players(game::FILLET, CAPS, i64::from(d.bet), &[]);
             }
             info!("fillet: left before the race began, {} caps back", d.bet);
         }
@@ -1912,6 +1942,7 @@ fn close(mut d: ResMut<DartsScreen>, mut f: ResMut<FilletScreen>, mut script: Op
             if back > 0 {
                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                     give_caps(rt, &mut sim, back as i64);
+                    crate::wager::house(game::FILLET, i64::from(back));
                 }
             }
             info!("fillet: closed mid-game, {back} caps back");
