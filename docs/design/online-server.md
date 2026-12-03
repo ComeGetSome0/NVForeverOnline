@@ -2252,6 +2252,13 @@ looked for `Thrown`), so even its weak hits were refused.
 - **Not yet**: a relayed blast still brings no limb damage, no knockdown and no burning on
   the server, and what it does to placed things that can be destroyed stays in the thrower's
   game.
+- **Checked** (e59316347, --release, 26.8 too; a server, a netbot and a headless client, the
+  same run on 92b8a02 to compare): the old build used a hurt netbot's Stimpak (health 60 to
+  98) and refused grenades ("115 damage, more than 56", "holding 0x1F4"); the new one used
+  none, a settler was killed by a grenade (115.3) and the netbot hit for 109.4. The engine's
+  tests and fnv-game's 569 pass. fnv-game's integration tests: 1288 pass, one fails, the
+  `PLAYER_REF` count of `game.rs` and `coop_actor_tests.rs`, which this branch leaves as they
+  were. Not tried live: launchers, mines, a grenade at another player's real client.
 
 ## 18. Containers and prediction
 
