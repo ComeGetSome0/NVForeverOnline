@@ -2214,6 +2214,16 @@ The owner approved three fixes of the server's authority (protocol 168) [design]
 `online/p1-server`, protocol 168. They touch no file in common but this one, so nothing was
 decided anew.
 
+- **Checked** (92b8a0219, --release): clippy of nvforever, nvf-play and nvf-coop, the
+  engine's tests, the four online smoke scenarios, and a server with three netbots and a
+  headless client: registered, made its character, came back to it; refused with a plugin
+  missing. The health bar was not looked at again (its code is as on its branch).
+- **Found, not fixed**: the syncing screen (z 150) comes up at the welcome, over the log-in
+  form (z 125), and the server answers no ask before the log-in, so it stands its whole
+  30 s (`GIVE_UP`) each join: three of the owner's logs show it, builds before 26.6 too. A
+  player lost and back before its place is freed is still logged in: its plugins are not
+  compared again.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
