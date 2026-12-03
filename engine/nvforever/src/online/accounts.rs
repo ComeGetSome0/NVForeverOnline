@@ -9,6 +9,10 @@
 //!   command line goes to the log). It sends `nvf_coop::repl::Account::LogIn` (or
 //!   `Register`) on the encrypted link, again after a server that started again welcomes
 //!   it anew.
+//! - **The name** (§26.10): asked for once, at registration. The account's name is the
+//!   player's and its character's: the server calls the player by it from the log-in on
+//!   (its list of names, chat, its window), whatever its game says; the client puts it on
+//!   its own player.
 //! - **The server** answers once the store's thread has checked it (Argon2id, off the
 //!   frame): the account's name as kept, or why not. One session per account. Limits
 //!   [design: §17.2's "a few registrations per address per hour, and a pause after failed
@@ -142,6 +146,11 @@ impl Accounts {
         self.answered = None;
     }
 
+    /// The client: the account it is logged in to.
+    pub(super) fn name(&self) -> Option<&str> {
+        self.answered.as_ref()?.as_deref().ok()
+    }
+
     /// The sheets heard since last asked (`online::creation`).
     pub(super) fn take_sheets(&mut self) -> Vec<(u8, Account)> {
         std::mem::take(&mut self.sheets)
@@ -229,11 +238,6 @@ pub fn accounts_server(mut coop: ResMut<Coop>, world: Option<Res<crate::world::W
                         continue;
                     }
                 }
-                // The default name of `--coop-name` is no account's [design].
-                if register && name.eq_ignore_ascii_case(super::characters::DEFAULT_NAME) {
-                    refuse("that name is taken");
-                    continue;
-                }
                 // One session an account.
                 if st.logged.values().any(|a| a.eq_ignore_ascii_case(&name)) {
                     refuse("that account is playing already");
@@ -298,6 +302,10 @@ pub fn accounts_server(mut coop: ResMut<Coop>, world: Option<Res<crate::world::W
                 info!("accounts: player {} {} {name}", p.id, if p.register { "registered and logged in as" } else { "logged in as" });
                 store.audit(what, name, "");
                 st.logged.insert(p.id, name.clone());
+                link.name_guest(p.id, name);
+                if let Some(peer) = coop.peers.get_mut(&p.id) {
+                    peer.name.clone_from(name);
+                }
                 link.send_reliable(Some(p.id), repl::pack_account(&Account::Answer { name: name.clone(), why: String::new() }));
                 if p.register {
                     if let Some(a) = ip(p.id) {
@@ -334,6 +342,7 @@ pub fn accounts_client(
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     mut screen: Option<ResMut<nvf_play::account_screen::AccountScreen>>,
     mut submits: MessageReader<nvf_play::account_screen::AccountSubmit>,
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     world: Option<Res<crate::world::WorldData>>,
 ) {
     let submitted: Vec<nvf_play::account_screen::AccountSubmit> = submits.read().cloned().collect();
@@ -402,8 +411,18 @@ pub fn accounts_client(
                 if let Some(s) = screen.as_deref_mut() {
                     s.hide();
                 }
+                coop.name.clone_from(&name);
                 st.answered = Some(Ok(name));
             }
+        }
+    }
+    // The character goes by its account's name (module notes): one made here, one kept
+    // under another name before, one a script would rename.
+    let Some(name) = st.name() else { return };
+    if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.player.name.as_deref() != Some(name)) {
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            info!("accounts: this character goes by its account's name, {name} (was {:?})", rt.game.player.name);
+            rt.game.player.name = Some(name.to_string());
         }
     }
 }

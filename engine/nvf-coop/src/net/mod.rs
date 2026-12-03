@@ -210,6 +210,8 @@ struct Peer {
     /// Its name: the host's record of a guest's (its Hello), a guest's of another player's
     /// (the host's [`Msg::Names`]).
     name: String,
+    /// The host: [`Session::name_guest`] named it; a Hello does not.
+    named: bool,
     /// The ids of a guest's newest hits (host only).
     hits: VecDeque<u16>,
     /// The host's reliable stream with this guest, and its number (host only).
@@ -219,7 +221,7 @@ struct Peer {
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), hits: VecDeque::new(), rel: Reliable::new(), epoch: 0 }
+        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Reliable::new(), epoch: 0 }
     }
 
     /// Keep `look`; whether it is new.
@@ -450,6 +452,18 @@ impl Session {
     pub fn admit(&mut self, id: u8) {
         if let Some(a) = &mut self.admitted {
             a.insert(id);
+        }
+    }
+
+    /// A host's: player `id` is called `name` (its account's), whatever its Hellos say.
+    pub fn name_guest(&mut self, id: u8, name: &str) {
+        let name = truncate(name);
+        if let Some(p) = self.peers.iter_mut().find(|p| p.id == id) {
+            p.named = true;
+            if p.name != name {
+                p.name = name;
+                self.last_names = None;
+            }
         }
     }
 
@@ -1080,7 +1094,9 @@ impl Session {
                     p.last_heard = now;
                     // A game started again counts its states from the start.
                     p.last_seq = None;
-                    p.name = truncate(&name);
+                    if !p.named {
+                        p.name = truncate(&name);
+                    }
                     self.last_names = None;
                     let id = p.id;
                     // A Hello starts the reliable stream again (the guest may have started
@@ -1669,6 +1685,11 @@ impl Link {
     /// [`Session::admit`].
     pub fn admit(&self, id: u8) {
         self.with(|s| s.admit(id));
+    }
+
+    /// [`Session::name_guest`].
+    pub fn name_guest(&self, id: u8, name: &str) {
+        self.with(|s| s.name_guest(id, name));
     }
 
     /// [`Session::guard_counts`].

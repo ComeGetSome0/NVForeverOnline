@@ -674,9 +674,6 @@ struct Args {
     /// 47960).
     #[arg(long, requires = "play")]
     join: Option<String>,
-    /// Co-op prototype: the name the other players see.
-    #[arg(long, default_value = "Courier")]
-    coop_name: String,
     /// Online server's client (online-server.md §17.2, A1): the account to log in to; its
     /// password comes from NVF_ACCOUNT_PASSWORD, never the command line. The server keeps
     /// the character by it.
@@ -1338,9 +1335,6 @@ fn main() -> AppExit {
         args.no_music = true;
         args.no_sound = true;
         args.no_voice = true;
-        if args.coop_name == "Courier" {
-            args.coop_name = "Server".into();
-        }
         eprintln!("server: an online server on port {} (--server)", args.host.unwrap_or(online::DEFAULT_PORT));
     }
     // Taking over a load: tell the old run at once that this run takes part (#1903).
@@ -2568,7 +2562,7 @@ fn main() -> AppExit {
             app.add_plugins(pose_watch::PoseWatchPlugin);
             app.add_plugins(actor_twins::ActorTwinsPlugin);
             // Co-op (private fork): idle until a lobby is opened or joined.
-            app.add_plugins(online::OnlinePlugin(online::Config { host: args.host, join: args.join.clone(), name: args.coop_name.clone(), base: args.coop_base, max_players: args.max_players, per_address: args.players_per_address, login_seconds: args.login_seconds }));
+            app.add_plugins(online::OnlinePlugin(online::Config { host: args.host, join: args.join.clone(), name: if args.server { "Server".into() } else { String::new() }, base: args.coop_base, max_players: args.max_players, per_address: args.players_per_address, login_seconds: args.login_seconds }));
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).

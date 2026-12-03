@@ -720,3 +720,24 @@ fn a_guest_rides_out_a_quiet_host() {
     a.tick(clock);
     assert!(a.take_events().contains(&Event::HostGone));
 }
+
+/// A host's name for a guest (its account's) is the one the others hear, and a Hello sent
+/// again (the guest came back) does not change it.
+#[test]
+fn the_hosts_name_for_a_guest_stands() {
+    let (mut host, mut g, _) = host_and(2);
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| {
+        seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_)))
+    });
+    let ida = a.id().unwrap();
+    host.name_guest(ida, "Cass");
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[2].contains(&Event::Named { id: ida, name: "Cass".into() }));
+    let p = host.peers.iter().find(|p| p.id == ida).unwrap();
+    let (token, addr) = (p.token, p.addr.unwrap());
+    host.host_handle(Msg::Hello { token, name: "Other".into() }, addr, clock);
+    assert_eq!(host.peers.iter().find(|p| p.id == ida).unwrap().name, "Cass");
+}

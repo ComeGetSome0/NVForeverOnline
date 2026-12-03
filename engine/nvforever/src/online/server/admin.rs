@@ -250,7 +250,7 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             }
             for (id, p) in &coop.peers {
                 let at = p.samples.back().map(|(_, s)| place_text(s, script.as_deref())).unwrap_or_else(|| "nowhere yet".into());
-                reply(format!("{id:>3}  {}  {at}{}", p.name, if p.lost { "  (lost)" } else { "" }));
+                reply(format!("{id:>3}  {}  {at}{}", if p.name.is_empty() { "(not logged in)" } else { p.name.as_str() }, if p.lost { "  (lost)" } else { "" }));
             }
         }
         "suspects" => {
@@ -560,7 +560,7 @@ fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>,
         let state = p.samples.back().map(|(_, s)| s);
         players.push(serde_json::json!({
             "id": id,
-            "name": p.name,
+            "name": if p.name.is_empty() { "(not logged in)" } else { p.name.as_str() },
             "place": state.map(|s| place_text(s, script)),
             "feet": state.map(|s| [s.feet[0].round(), s.feet[1].round(), s.feet[2].round()]),
             "actor": p.actor.map(|a| format!("{:08X}", a.0)),

@@ -63,7 +63,7 @@ def main():
         os.makedirs(bh, exist_ok=True)
         benv = dict(env, NVFOREVER_HOME=bh, NVF_PLAY_TEST_GOD="1", NVF_PLAY_TEST_SCRIPT=f"10:moveto:player:{ref}:{off}", NVF_PLAY_TEST_MOVE=MOVES)
         bots.append(subprocess.Popen(
-            [EXE, "--data", DATA, "--play", "--headless", "--join", f"localhost:{port}", "--cell", "Goodsprings", "--coop-name", f"Bot{i + 1}", "--no-music", "--no-voice", "--run-seconds", str(secs)],
+            [EXE, "--data", DATA, "--play", "--headless", "--join", f"localhost:{port}", "--cell", "Goodsprings", "--no-music", "--no-voice", "--run-seconds", str(secs)],
             cwd=bh, env=benv, stdout=open(os.path.join(bh, "out.txt"), "wb"), stderr=subprocess.STDOUT))
         time.sleep(3)
     for b in bots:

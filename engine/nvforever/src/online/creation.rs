@@ -5,10 +5,11 @@
 //!
 //! - **The client** (`online::characters` tells it none is kept) opens the race menu (the
 //!   character creator, 1036, drawn in its studio: not in the world it has not joined
-//!   yet), the name (1051), a plain S.P.E.C.I.A.L. window (`nvf_play::special_window`,
+//!   yet), a plain S.P.E.C.I.A.L. window (`nvf_play::special_window`,
 //!   in place of the Vigor Tester's menu 1074: the owner, 2026-12-01), the tag skills
 //!   (1048) and the traits (1084), each once the one before it closed; then it sends the
-//!   sheet (`fnv_game::chargen::Sheet`, in parts) and waits. Taken: its character is kept
+//!   sheet (`fnv_game::chargen::Sheet`, in parts) and waits. No name menu: the character
+//!   has its account's name (§26.10), which the server puts on the sheet itself. Taken: its character is kept
 //!   from then on. Refused: it is told why and the menus open again.
 //! - **The server** takes a sheet only from a player logged in to an account with no
 //!   character, checks it (`Sheet::check_in`: attributes 1 to 10 adding up to 40, three
@@ -18,12 +19,11 @@
 //!   first-join point with the starting kit (`online::life`); a refused one is in the audit.
 //!
 //! Test aid `NVF_COOP_TEST_SHEET=<JSON>`: what the sheet says in place of the menus'
-//! (any of `name`, `special`, `tags`, `traits`), put on the player before it is sent; a
+//! (any of `special`, `tags`, `traits`), put on the player before it is sent; a
 //! refused one is not made again.
 //!
 //! Not yet [design]: a later character's values checked against its sheet (P6: the
-//! server holds the character), a name unique on the server, several characters an
-//! account. Log: `creation: ...`.
+//! server holds the character), several characters an account. Log: `creation: ...`.
 
 use super::Coop;
 use bevy::prelude::*;
@@ -32,7 +32,7 @@ use fnv_game::game::menus;
 use nvf_coop::repl::{self, Account};
 
 /// The menus a new character goes through, in order.
-const STEPS: [u16; 5] = [menus::RACE, menus::NAME, menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS];
+const STEPS: [u16; 4] = [menus::RACE, menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS];
 
 /// The test aid (module notes).
 const SHEET_ENV: &str = "NVF_COOP_TEST_SHEET";
@@ -59,13 +59,10 @@ fn with_test_aid(sheet: Sheet) -> Sheet {
     }
 }
 
-/// `json`'s fields (any of `name`, `special`, `tags`, `traits`) over `sheet`'s; JSON that
+/// `json`'s fields (any of `special`, `tags`, `traits`) over `sheet`'s; JSON that
 /// does not read leaves the sheet as it is.
 fn sheet_over(mut sheet: Sheet, json: &str) -> Sheet {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return sheet };
-    if let Some(n) = v.get("name").and_then(|n| n.as_str()) {
-        sheet.name = n.to_string();
-    }
     if let Some(s) = v.get("special").and_then(|s| serde_json::from_value::<[i32; 7]>(s.clone()).ok()) {
         sheet.special = s;
     }
@@ -104,7 +101,8 @@ pub fn make_characters_server(
             continue;
         }
         let sheet = match serde_json::from_slice::<Sheet>(&whole) {
-            Ok(s) => s,
+            // The name is the account's, whatever the sheet says.
+            Ok(s) => Sheet { name: account.clone(), ..s },
             Err(e) => {
                 answer(format!("the sheet does not read ({e})"));
                 continue;
@@ -239,7 +237,10 @@ pub fn make_characters_client(
     }
     // The sheet, in parts.
     let sheet = nvf_play::script::with_world(rt, sim, |rt| {
-        let sheet = with_test_aid(Sheet::of_player(&mut rt.game));
+        let mut sheet = with_test_aid(Sheet::of_player(&mut rt.game));
+        if let Some(n) = coop.accounts.name() {
+            sheet.name = n.to_string();
+        }
         sheet.apply(&mut rt.game);
         sheet
     });
@@ -266,8 +267,8 @@ mod tests {
     /// JSON that does not read changes nothing.
     #[test]
     fn the_test_sheet_puts_what_it_names() {
-        let s = sheet_over(sheet(), r#"{"name":"Cass","special":[10,10,10,1,1,4,4]}"#);
-        assert_eq!(s.name, "Cass");
+        let s = sheet_over(sheet(), r#"{"special":[10,10,10,1,1,4,4]}"#);
+        assert_eq!(s.name, "Six", "the account's, not the aid's");
         assert_eq!(s.special, [10, 10, 10, 1, 1, 4, 4]);
         assert_eq!(s.tags, vec![32, 33, 34], "not named: kept");
         assert_eq!(sheet_over(sheet(), "not json"), sheet());

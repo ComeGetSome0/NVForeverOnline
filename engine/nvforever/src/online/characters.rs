@@ -19,8 +19,7 @@
 //!   a kept one and a leaving player loses nothing of its last minute.
 //! - **What is sent**: `CoopPlayer::copy_of_player` as JSON, in parts (`nvf_coop::parts`:
 //!   compressed, limited in count, size and inflation).
-//! - **Names**: none is kept under the default name ([`DEFAULT_NAME`]) or a name another
-//!   player here has, and a client that cannot put its kept character on sends none that
+//! - **Names**: a character goes by its account's name (§26.10), and a client that cannot put its kept character on sends none that
 //!   run (the review of 2026-11-27).
 //!
 //! - **The items are the server's** (server authority, stage 1, `online::holdings`): the
@@ -411,10 +410,6 @@ fn sync_parts(to: u8, serial: u32, body: &SyncBody) -> Vec<net::Progress> {
 /// How long after a player's XP changed on the server it is told its total: past the
 /// event's own message (a kill's credit), which the player's game adds itself [design].
 const XP_TOLD_AFTER: Duration = Duration::from_secs(2);
-
-/// The name `--coop-name` gives when none is chosen: shared by every such player, so no
-/// character is kept under it [design: the review of 2026-11-27; accounts, A1, end it].
-pub const DEFAULT_NAME: &str = "Courier";
 
 /// A character as the database keeps it: its inventory taken out as rows (one per
 /// inventory group: form, count and what sets the group apart), level and XP beside it,
@@ -1160,6 +1155,8 @@ pub fn keep_characters(
                         (Some(a), Some(rt), Some(sim)) => copy_of_stand_in(rt, sim, a).map(|c| fnv_game::coop::CoopPlayer { character: k.last.get(&id).map(|l| l.player.character.clone()).unwrap_or_default(), ..c }),
                         _ => None,
                     };
+                    // Its account's name, whatever its game says (§26.10).
+                    player.character.name = Some(name.clone());
                     let sent = player.clone();
                     // The server's moves not yet on the stand-in go on after it is put on again.
                     let server_copy = server_copy.or_else(|| k.last.get(&id).map(|l| l.player.clone()));
@@ -1229,8 +1226,10 @@ pub fn keep_characters(
             };
             done.push(i);
             match row.map(|r| join_items(&r).map(|p| (p, r.items.len(), r.rev))) {
-                Some(Ok((player, rows, rev))) => {
+                Some(Ok((mut player, rows, rev))) => {
                     k.keeps.insert(l.id);
+                    // One made when a name was asked for goes by its account's now (§26.10).
+                    player.character.name = Some(l.name.clone());
                     // Kept before the server checked progressions: checked now (stage 3).
                     if rev < nvf_store::CHARACTER_REV && l.first {
                         k.to_check.push(l.id);

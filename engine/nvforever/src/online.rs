@@ -1110,9 +1110,6 @@ struct Peer {
     /// Its look, once heard: `Some(None)` for the player record's own (no character
     /// creator look).
     look: Option<Option<Look>>,
-    /// Its character's name, once its look brought one: then its `name`, whatever
-    /// co-op name it joined with.
-    character: Option<String>,
     /// The head it chose for the others' maps (`nvf_play::coop_heads`), empty for the
     /// plain Vault Boy.
     head: String,
@@ -1696,7 +1693,7 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     // The link sends it again only when it changes (and every LOOK_EVERY).
     let rt = doing.script.as_deref().and_then(|s| s.rt.as_ref());
     let look = rt.and_then(|rt| rt.game.player.look.as_ref());
-    // The character's own name (the name menu's), for the others to call this player by.
+    // The character's own name (its account's).
     let name = rt.and_then(|rt| rt.game.player.name.as_deref()).unwrap_or_default();
     let head = doing.head.as_deref().map_or("", |h| h.0.as_str());
     link.set_look(encode_look(look, name, head));
@@ -1797,7 +1794,8 @@ fn take_events(
             }
             Event::Joined { id, name } => {
                 let p = coop.peers.entry(id).or_default();
-                if !name.is_empty() && p.character.is_none() {
+                // On the server a player's name is its account's (`accounts`).
+                if !name.is_empty() && !is_host {
                     p.name = name;
                 }
                 if is_host {
@@ -1843,15 +1841,12 @@ fn take_events(
             }
             Event::Named { id, name } => {
                 info!("co-op: player {} is {name}", id + 1);
-                // Once its character's name came (its look), that is its name: "Wait for
-                // <the host's name>" (owner, 2026-11-20).
-                let p = coop.peers.entry(id).or_default();
-                if p.character.is_none() {
-                    p.name = name;
-                }
+                // The server's word: its account's name (online-server.md §26.10).
+                coop.peers.entry(id).or_default().name = name;
             }
             Event::Look { id, look } => {
-                let Some((look, character, head)) = decode_look(&look) else {
+                // The name in a look is the player's own word: not what it is called by.
+                let Some((look, _, head)) = decode_look(&look) else {
                     warn!("co-op: {} sent a look this game cannot read", label(id, &coop.peers.get(&id).map_or(String::new(), |p| p.name.clone())));
                     continue;
                 };
@@ -1873,13 +1868,6 @@ fn take_events(
                     }
                 }
                 let p = coop.peers.entry(id).or_default();
-                // Called by its character's name from here on (the name menu's), not the
-                // co-op name it joined with.
-                if !character.is_empty() && p.character.as_deref() != Some(character.as_str()) {
-                    info!("co-op: {} is called {character}", label(id, &p.name));
-                    p.name = character.clone();
-                    p.character = Some(character);
-                }
                 if p.head != head {
                     info!("co-op: {} shows on the map as {}", label(id, &p.name), if head.is_empty() { "the plain Vault Boy" } else { head.as_str() });
                     p.head = head;
