@@ -2543,6 +2543,20 @@ and players get them from the server; the game's folder is never touched [design
   a wrong one thrown away, an unknown hash refused; the plan with files (fetched, counted
   on from the plugins, too big, a path out of the folder), the server's folder built with
   links and nothing else; names in quotes in server.ini.
+- Live check [observed 2026-12-04, release-quick, server on 27995, HTTP 27996]: a server
+  home with a folder package (`LiveSample.esp`, a v104 `LiveSample.bsa`, a loose texture,
+  `content/` and `scripts/`, and a copy of `CaravanPack - Main.bsa` renamed) and a zipped
+  one depending on it. The server logged both packages in order, mounted them ("archives
+  LiveSample - Main.bsa, LiveSample.bsa"; the zip from `mod-cache`), left the game's
+  archive out of the list ("a file of the game's own: never handed out") and sent 4 files
+  over HTTP, not `content/` or `scripts/`. A game with the masters only fetched the 4 over
+  HTTP (SHA-256 checked), started again once with the server's folder mounted ("archives
+  LiveSample.bsa; 2 loose files") and logged in; started again by hand without `--plugins`,
+  it opened the remembered list and folder at once and logged in with no second start. A
+  game with a text-changed `CaravanPack.esm` and `FalloutNV_lang.esp` did the same (the
+  language plugin kept as its own); one with an ARMO field changed was refused ("its ARMO
+  records differ"). Every run passed `--data` and `NVF_REPORTS=0`. A setup line now says
+  what each package or server folder mounted over Data.
 
 ## 18. Containers and prediction
 

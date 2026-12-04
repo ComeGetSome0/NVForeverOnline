@@ -1799,6 +1799,16 @@ fn main() -> AppExit {
         Ok(g) => g,
         Err(e) => return fail(e),
     };
+    // What each package or server folder laid over Data (§26.17), for the log.
+    for root in &content_roots {
+        let archives: Vec<&str> = game.vfs.archives().filter(|a| game.vfs.archive_path(a).is_some_and(|p| p.starts_with(root))).collect();
+        let loose = game.vfs.paths(|_| true).iter().filter(|p| game.vfs.loose_path(p).is_some_and(|l| l.starts_with(root))).count();
+        eprintln!(
+            "setup: {} mounted over Data: archives {}; {loose} loose files",
+            root.display(),
+            if archives.is_empty() { "none".to_string() } else { archives.join(", ") }
+        );
+    }
     // NVForever's own pictures (the co-op perks' and the interaction wheel's icons,
     // `Interface\Icons\NVForever`) ship in `coop-assets` beside the exe, laid over the data
     // as loose files, so a plain install has them without a mod manager [design: owner
