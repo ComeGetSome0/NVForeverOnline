@@ -363,7 +363,9 @@ impl Game<'_> {
         // The permanent value, as before the other actor values were read
         // [hypothesis: whether damage to Endurance lowers the maximum].
         let end = actor::actor_value_base(self, r, crate::actor_values::ENDURANCE);
-        if r == FormId::PLAYER_REF {
+        // A player's stand-in on a server is the player's character, at its level (the
+        // server sets it, SetLevel's way): its maximum is the player's game's (§26.13).
+        if self.is_any_player(r) {
             return setting(self, "fAVDHealthEnduranceOffset", 0.0)
                 + end * setting(self, "fAVDHealthEnduranceMult", 20.0)
                 + (level - 1.0).max(0.0) * setting(self, "fAVDHealthLevelMult", 5.0)

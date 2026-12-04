@@ -25,7 +25,7 @@ crates/fnv-game/src/breath.rs 1
 crates/fnv-game/src/camera_paths.rs 1
 crates/fnv-game/src/challenges.rs 4
 crates/fnv-game/src/chargen.rs 5
-crates/fnv-game/src/combat.rs 18
+crates/fnv-game/src/combat.rs 17
 crates/fnv-game/src/combat_lines.rs 12
 crates/fnv-game/src/combat_style_session_tests.rs 4
 crates/fnv-game/src/companion_wheel.rs 13
@@ -121,7 +121,7 @@ crates/fnv-game/src/nvse_vheyes.rs 1
 crates/fnv-game/src/online_fns.rs 6
 crates/fnv-game/src/perks.rs 6
 crates/fnv-game/src/personal.rs 2
-crates/fnv-game/src/pickpocket.rs 16
+crates/fnv-game/src/pickpocket.rs 14
 crates/fnv-game/src/player_voice.rs 12
 crates/fnv-game/src/players.rs 6
 crates/fnv-game/src/provocation.rs 19
