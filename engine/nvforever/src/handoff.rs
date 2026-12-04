@@ -247,7 +247,20 @@ pub struct Handoff(Leaving, Option<String>, Option<String>);
 /// Where a game joining a server from the main menu starts (`nvf_play::lobby::JoinRun`):
 /// the server then puts the player where its character is [design: the test package's
 /// join.cmd starts there too].
-const JOIN_CELL: &str = "Goodsprings";
+pub(crate) const JOIN_CELL: &str = "Goodsprings";
+
+/// What the next join's new run adds (`online::plugin_sync`: a server's plugins): its
+/// arguments, in place of this run's `--plugins` and `--plugin-dir`, and variables of its
+/// environment.
+type JoinWith = (Vec<String>, Vec<(String, String)>);
+static JOIN_WITH: std::sync::Mutex<Option<JoinWith>> = std::sync::Mutex::new(None);
+
+/// Note what the next join's new run adds (then `nvf_play::lobby::JoinRun`).
+pub(crate) fn join_with(args: Vec<String>, env: Vec<(String, String)>) {
+    if let Ok(mut w) = JOIN_WITH.lock() {
+        *w = Some((args, env));
+    }
+}
 
 /// The new run's arguments: this run's without those the save or the window decide
 /// (`keep`), and what to open.
@@ -378,9 +391,16 @@ pub fn leave(
             let keep = crate::restart_args(&crate::command_line());
             let mut args = new_run_args(&keep, r.as_ref(), window.single().ok().map(|(e, w)| placement(w, e)), &file);
             args.extend(handoff.1.iter().map(|why| format!("--load-refused={why}")));
+            let mut env = Vec::new();
             if let (None, Some(at)) = (r.as_ref(), handoff.2.as_ref()) {
                 if let Some(i) = args.iter().position(|a| a == "--menu") {
                     args.splice(i..=i, ["--join".to_string(), at.clone(), "--cell".to_string(), JOIN_CELL.to_string()]);
+                }
+                // A server's plugins (`join_with`).
+                if let Some((extra, vars)) = JOIN_WITH.lock().ok().and_then(|mut w| w.take()) {
+                    args = crate::online::plugins::without_plugin_args(&args);
+                    args.extend(extra);
+                    env = vars;
                 }
             }
             let started = std::env::current_exe()
@@ -391,6 +411,7 @@ pub fn leave(
                     // The whole line, so a report shows what the new run was given (#1903).
                     info!("load: the new run's command line: {} {}", exe.display(), args.join(" "));
                     remove_driving_aids(&mut cmd, std::env::vars_os().map(|(key, _)| key));
+                    cmd.envs(env);
                     cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))
                 });
             match started {

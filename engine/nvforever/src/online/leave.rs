@@ -45,10 +45,13 @@ pub(super) fn host_ends(
 pub(super) fn guest_leaves(mut commands: Commands, mut coop: ResMut<Coop>, mut fighters: ResMut<Fighters>, mut to_menu: MessageReader<nvf_play::pause::MainMenuRequest>) {
     let quit = to_menu.read().last().is_some();
     if std::mem::take(&mut coop.ended) {
-        info!("co-op: the server ended the game: to the main menu");
+        // Why, when the server's plugins are not this game's (`plugin_sync`).
+        let why = coop.ended_why.take();
+        let text = why.as_deref().unwrap_or(ENDED_TEXT);
+        info!("co-op: the server ended the game: to the main menu, which says \"{text}\"");
         // Still in the server's world until the main menu is up (`follow_npcs`).
         coop.parting = true;
-        std::env::set_var(ENDED_ENV, ENDED_TEXT);
+        std::env::set_var(ENDED_ENV, text);
         std::env::set_var(NO_LOBBY_ENV, "1");
         coop.stop_joining(&mut commands, &mut fighters);
         // Through the commands: this system reads the same messages (one borrow).

@@ -43,6 +43,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, wagers::wagers_server.after(replication::replicate).before(characters::keep_characters))
         // The safe zones (`zones`): who entered or left one.
         .add_systems(Update, zones::safe_zones_server.after(replication::replicate))
+        // Its plugins to each player and handed out before the log-in (`plugin_sync`).
+        .add_systems(Update, plugin_sync::plugin_sync_server.after(replication::replicate).before(accounts::accounts_server))
         // The accounts (`accounts`): a log-in before a character is kept.
         .add_systems(Update, accounts::accounts_server.after(replication::replicate).before(characters::keep_characters))
         // A new character made in the menus and checked by the server (`creation`).

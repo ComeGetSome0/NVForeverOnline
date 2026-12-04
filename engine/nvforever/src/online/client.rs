@@ -35,6 +35,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, wagers::wagers_client.after(replication::replicate).before(characters::keep_characters))
         // The server's notices (`zones`).
         .add_systems(Update, zones::safe_zones_client.after(replication::replicate))
+        // The server's plugins checked and fetched before the log-in (`plugin_sync`).
+        .add_systems(Update, plugin_sync::plugin_sync_client.after(replication::replicate).before(accounts::accounts_client).before(syncing::syncing))
         // The accounts (`accounts`): a log-in before a character is kept.
         .add_systems(Update, accounts::accounts_client.after(replication::replicate).before(characters::keep_characters))
         // A new character made in the menus and checked by the server (`creation`).

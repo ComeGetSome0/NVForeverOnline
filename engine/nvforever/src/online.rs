@@ -146,7 +146,8 @@ mod trade;
 pub mod chat;
 pub mod life;
 pub mod zones;
-mod plugins;
+pub mod plugins;
+mod plugin_sync;
 mod wagers;
 mod replication;
 mod leave;
@@ -479,6 +480,7 @@ impl Plugin for OnlinePlugin {
             stash: Default::default(),
             key_refused: Default::default(),
             accounts: Default::default(),
+            plugin_sync: Default::default(),
             gate: Default::default(),
             creation: Default::default(),
             authority: Default::default(),
@@ -498,6 +500,7 @@ impl Plugin for OnlinePlugin {
             sent_npcs: HashMap::new(),
             repl_hud: None,
             ended: false,
+            ended_why: None,
             parting: false,
         };
         // The main menu's run after the server was left neither hosts nor joins, whatever
@@ -735,6 +738,8 @@ pub(crate) struct Coop {
     key_refused: std::collections::BTreeSet<std::net::SocketAddr>,
     /// An online server's accounts ([`accounts`]).
     accounts: accounts::Accounts,
+    /// The server's plugins checked and fetched before the log-in ([`plugin_sync`]).
+    plugin_sync: plugin_sync::PluginSync,
     /// An online server's log-in gate ([`gate`]).
     gate: gate::Gate,
     /// An online server's new characters ([`creation`]).
@@ -774,6 +779,9 @@ pub(crate) struct Coop {
     /// A guest's: the host ended the lobby (told, or gone too long), not yet acted on
     /// ([`leave::guest_leaves`]).
     ended: bool,
+    /// A guest's: why it cannot play on its server, for the main menu's box in place of
+    /// [`leave::ENDED_TEXT`] (its plugins: `plugin_sync`, `accounts`).
+    ended_why: Option<String>,
     /// A guest's way out is done (the link stopped) and the main menu is on its
     /// way: this game still stands in the host's world until then ([`follow_npcs`]).
     parting: bool,
@@ -1782,6 +1790,7 @@ fn take_events(
             Event::Welcomed(id) => {
                 // A server that started again knows this player no more: it logs in again.
                 coop.accounts.welcomed_again();
+                coop.plugin_sync.welcomed();
                 // Marked a server's player once its game runs (`nvf_play::save::JoinAsked`).
                 if !is_host {
                     commands.insert_resource(nvf_play::save::JoinAsked);
@@ -2088,6 +2097,8 @@ fn take_events(
                 // A player's stream started anew is told the rules at once (§26.2).
                 if let (true, Event::RelReset { id }) = (is_host, &e) {
                     replication::tell_rules(link, *id, coop.friendly_fire, coop.unlocked);
+                    // And its plugins (`plugin_sync`).
+                    coop.plugin_sync.stream_reset(*id);
                 }
                 coop.repl.inbox.push(e)
             }

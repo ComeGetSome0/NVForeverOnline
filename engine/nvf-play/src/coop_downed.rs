@@ -84,11 +84,16 @@ pub struct DownedScreen(pub Option<Downed>);
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SyncingScreen(pub bool);
 
+/// Written by `nvforever`'s `online::plugin_sync`: a line under the syncing screen's
+/// words (the server's plugins being fetched, and how far), `None` for none.
+#[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
+pub struct SyncingDetail(pub Option<String>);
+
 pub struct CoopDownedPlugin;
 
 impl Plugin for CoopDownedPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DownedScreen>().init_resource::<SyncingScreen>();
+        app.init_resource::<DownedScreen>().init_resource::<SyncingScreen>().init_resource::<SyncingDetail>();
         if app.world().contains_resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>() {
             app.add_systems(Update, (draw, draw_syncing).in_set(PlaySet::Ui));
         }
@@ -167,25 +172,26 @@ type MadeIcon = Option<Option<Handle<Image>>>;
 #[allow(clippy::too_many_arguments)]
 fn draw_syncing(
     mut commands: Commands,
-    screen: Res<SyncingScreen>,
+    (screen, detail): (Res<SyncingScreen>, Res<SyncingDetail>),
     roots: Query<Entity, With<SyncingRoot>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     (data, formats): (Option<Res<GameData>>, Option<Res<CompressedImageFormatSupport>>),
     mut images: ResMut<Assets<Image>>,
-    mut last: Local<Option<i32>>,
+    mut last: Local<Option<(i32, Option<String>)>>,
     (mut kit, mut icon): (Local<Option<Kit>>, Local<MadeIcon>),
 ) {
     let width = windows.single().map_or(1280.0, |w| 960.0 * w.width() / w.height().max(1.0));
-    let now = screen.0.then_some(width.round() as i32);
+    let now = screen.0.then(|| (width.round() as i32, detail.0.clone()));
     if now == *last {
         return;
     }
     let was = last.is_some();
+    let up = now.is_some();
     *last = now;
     for e in &roots {
         commands.entity(e).despawn();
     }
-    if now.is_none() {
+    if !up {
         if was {
             info!("co-op syncing screen: down");
         }
@@ -218,7 +224,11 @@ fn draw_syncing(
         if let Some(image) = icon {
             r.spawn((at(cx - ICON_SIZE / 2.0, top, ICON_SIZE, ICON_SIZE), ImageNode { color: bright, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
         }
-        crate::weapon_wheel::draw::text(r, &kit.large, SYNC_TEXT, cx, top + ICON_SIZE + 10.0, 0, bright);
+        let y = top + ICON_SIZE + 10.0;
+        crate::weapon_wheel::draw::text(r, &kit.large, SYNC_TEXT, cx, y, 0, bright);
+        if let Some(line) = &detail.0 {
+            crate::weapon_wheel::draw::text(r, &kit.small, line, cx, y + kit.large.font.size + 2.0, 0, bright.with_alpha(0.75));
+        }
     });
     if !was {
         info!("co-op syncing screen: up ({SYNC_TEXT})");

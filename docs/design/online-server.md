@@ -2330,6 +2330,70 @@ log-in under the account's name being checked as before.
   raised; the uses are to be taken out.
 - **Still open from 26.7**: the syncing screen over the log-in form for 30 s.
 
+### 26.13 The server's plugins, checked and fetched (2026-12-04)
+
+The owner's decisions (2026-12-04): a game whose plugins are not the server's does not play
+there, strictly; the server's own plugins are fetched from the server, not from the test
+build's zip. Protocol 169 [design].
+
+- **Before** [observed: the code at c7234e2]: a server took its plugins from `--plugins`
+  (server.ini `plugins`), opened each from the home's `mods` folder, else the game's Data
+  (`world::open_plugins`, `fnv_install::plugins::plugin_path_in`); a player's game the same
+  way, or from the home's `plugins.txt` on a player's start (`setup::plugin_list`). 26.6's
+  check sent the client's names and record counts and refused the log-in in words; the
+  masters' counts were not compared, and nothing was fetched. `net::VERSION` was the only
+  other check.
+- **A plugin is its bytes** (`online::plugins`): name, size and SHA-256 (`fnv_util::sha256`,
+  no new crate; `serde` added to nvforever, already nvf-play's), hashed once on a thread
+  (`start_hashing`: at the start of a server and of a run with `--join`).
+- **The server** sends its manifest (every plugin in load order and the largest it hands
+  out) to each player as its stream starts (`Account::ManifestPart`, zlib parts; again on a
+  new stream), and hands a plugin out in windows of 256 KB (`FileAsk`, `FileChunk` of 1 KB)
+  only before the log-in, only a plugin it hands out, read from the file it loaded. **The
+  game's masters (FalloutNV.esm and the nine add-ons) are never handed out**: they are
+  compared by name and hash only. `--plugin-share-mb` (server.ini `plugin-share-mb`, 256 by
+  default, 0: none) is the largest plugin handed out. A player asking for more than twice
+  what there is to fetch is sent away; each ask starts its log-in time again.
+- **The client** plans on a thread (`plugins::plan`): the same plugins, same order, same
+  bytes: it logs in. A master missing or other bytes (another version or language of the
+  game), or a plugin the server does not hand out: it does not play there, and the main
+  menu's box says which file and why (`Coop::ended_why`, `leave`). Otherwise it fetches what
+  it lacks into `<home>/server-plugins/<address>/` (never the game's folder or the
+  original's user folder: `fnv_install::guard_write`): only an `.esp`/`.esm` with a plain
+  name (`plugins::valid_name`: no folder, no `..`, no device name), at most 1 GB whatever
+  the server says, to `<name>.part`, its SHA-256 checked, then renamed; the syncing screen
+  says how far (`nvf_play::coop_downed::SyncingDetail`) and holds meanwhile. Then it starts
+  again with exactly the server's list: `--plugins` the server's, `--plugin-dir` that folder
+  (opened before the mods folder and Data, for plugins only), joined to the same server,
+  through a load's handoff with a window (`handoff::join_with`), at once headless. Its own
+  other plugins are not loaded there. A run started so whose list still differs does not
+  start again. The password of `--account` goes to the new run in its environment.
+- **The server does not trust it**: the client sends its own list with the hashes before its
+  log-in; if it is not the server's (`plugins::differs`, masters by hash now too), the
+  server answers why and sends the game away 3 s later (`accounts::KICK_AFTER`).
+- **Plugin reload in a running game** stays out (§15): the restart is the way.
+- Tests: manifests compared (`plugins`: same, restart, fetch, refusals, names, folder,
+  arguments, hashing in pieces), a fetch checked and a damaged one never kept, the windows
+  asked ahead, the manifest in parts (`plugin_sync`), the new messages' round trips
+  (nvf-coop).
+- **Checked** (--release; a server with `OnlineDailySample.esp` from its home's mods, two
+  headless clients with the game's masters only) [observed]: the server hashed its 11
+  plugins and handed out only the sample. Client A heard the manifest 2 s after its
+  welcome, fetched the sample in 0.05 s, its SHA-256 the server's, started again with the
+  server's 11 plugins and `--plugin-dir <home>/server-plugins/localhost`, was welcomed
+  again 5 s later, found the same bytes and registered as Alice; the server logged "loads
+  the server's 11 plugins, the same bytes". Client B, with a `CaravanPack.esm` in its home's
+  mods that differs in one byte of an editor ID, was refused 15 ms after the manifest:
+  "your CaravanPack.esm is not the server's: another version or language of the game", and
+  left for the main menu. Headless, the main menu's run is not started (the handoff needs a
+  window), so its box was not seen; the text goes to it as `leave`'s other ending does.
+- **Not checked live**: the server's own refusal and sending away (a forged list; unit tests
+  only), a fetch of several megabytes, a windowed restart's handoff. A new account's
+  syncing screen still waits its 30 s (26.7, no character made in that run).
+- **A player now starts twice** when joining with fewer plugins than the server: once with
+  its own, once with the server's. The test build's `join.cmd` loads the masters only and
+  no longer copies the sample plugin.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

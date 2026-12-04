@@ -960,9 +960,24 @@ pub enum Account {
     /// Server to client: the sheet is taken (`why` empty), or why not.
     SheetAnswer { why: String },
     /// Client to server: part `index` of `total` of the plugins its game loads (`serial`;
-    /// nvforever `online::plugins`' list, packed by `crate::parts`), before its log-in.
+    /// nvforever `online::plugins`' list with each file's size and SHA-256, packed by
+    /// `crate::parts`), before its log-in.
     PluginsPart { serial: u32, index: u16, total: u16, bytes: Vec<u8> },
+    /// Server to client: part `index` of `total` of the server's plugins (`serial`;
+    /// nvforever `online::plugins::Manifest`, packed by `crate::parts`), sent once its
+    /// stream starts, before any log-in (protocol 169).
+    ManifestPart { serial: u32, index: u16, total: u16, bytes: Vec<u8> },
+    /// Client to server: send plugin `file` (its place in the manifest) from byte `offset`
+    /// on, a window of it (nvforever `online::plugin_sync`).
+    FileAsk { file: u16, offset: u64 },
+    /// Server to client: `bytes` of plugin `file` from byte `offset`, at most
+    /// [`FILE_CHUNK`] of them.
+    FileChunk { file: u16, offset: u64, bytes: Vec<u8> },
 }
+
+/// The most bytes of a plugin one [`Account::FileChunk`] carries (a reliable item holds
+/// `crate::rel::ITEM_MAX`).
+pub const FILE_CHUNK: usize = 1024;
 
 /// The longest name, password and answer an [`Account`] message carries (bytes).
 pub const ACCOUNT_TEXT_MAX: usize = 240;
@@ -990,8 +1005,12 @@ pub fn pack_account(m: &Account) -> Vec<u8> {
             text(&mut b, name);
             text(&mut b, why);
         }
-        Account::SheetPart { serial, index, total, bytes } | Account::PluginsPart { serial, index, total, bytes } => {
-            b.push(if matches!(m, Account::SheetPart { .. }) { 3 } else { 5 });
+        Account::SheetPart { serial, index, total, bytes } | Account::PluginsPart { serial, index, total, bytes } | Account::ManifestPart { serial, index, total, bytes } => {
+            b.push(match m {
+                Account::SheetPart { .. } => 3,
+                Account::PluginsPart { .. } => 5,
+                _ => 6,
+            });
             b.extend_from_slice(&serial.to_le_bytes());
             b.extend_from_slice(&index.to_le_bytes());
             b.extend_from_slice(&total.to_le_bytes());
@@ -1002,6 +1021,19 @@ pub fn pack_account(m: &Account) -> Vec<u8> {
         Account::SheetAnswer { why } => {
             b.push(4);
             text(&mut b, why);
+        }
+        Account::FileAsk { file, offset } => {
+            b.push(7);
+            b.extend_from_slice(&file.to_le_bytes());
+            b.extend_from_slice(&offset.to_le_bytes());
+        }
+        Account::FileChunk { file, offset, bytes } => {
+            b.push(8);
+            b.extend_from_slice(&file.to_le_bytes());
+            b.extend_from_slice(&offset.to_le_bytes());
+            let n = bytes.len().min(FILE_CHUNK);
+            b.extend_from_slice(&(n as u16).to_le_bytes());
+            b.extend_from_slice(&bytes[..n]);
         }
     }
     b
@@ -1030,16 +1062,29 @@ pub fn unpack_account(item: &[u8]) -> Option<Account> {
                 _ => Account::Answer { name: a, why: b },
             }
         }
-        3 | 5 => {
+        3 | 5 | 6 => {
             let (serial, index, total, n) = (r.u32()?, r.u16()?, r.u16()?, r.u16()? as usize);
             let bytes = r.take(n)?.to_vec();
-            if tag == 3 {
-                Account::SheetPart { serial, index, total, bytes }
-            } else {
-                Account::PluginsPart { serial, index, total, bytes }
+            match tag {
+                3 => Account::SheetPart { serial, index, total, bytes },
+                5 => Account::PluginsPart { serial, index, total, bytes },
+                _ => Account::ManifestPart { serial, index, total, bytes },
             }
         }
         4 => Account::SheetAnswer { why: text(&mut r)? },
+        7 | 8 => {
+            let file = r.u16()?;
+            let offset = r.take(8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default()))?;
+            if tag == 7 {
+                Account::FileAsk { file, offset }
+            } else {
+                let n = r.u16()? as usize;
+                if n > FILE_CHUNK {
+                    return None;
+                }
+                Account::FileChunk { file, offset, bytes: r.take(n)?.to_vec() }
+            }
+        }
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -1536,8 +1581,13 @@ mod tests {
             Account::PluginsPart { serial: 4, index: 0, total: 1, bytes: vec![9, 8] },
             Account::SheetAnswer { why: String::new() },
             Account::SheetAnswer { why: "the attributes add up to 70, not 40".into() },
+            Account::ManifestPart { serial: 5, index: 2, total: 3, bytes: vec![7; 900] },
+            Account::FileAsk { file: 12, offset: 300 << 20 },
+            Account::FileChunk { file: 12, offset: 5 << 30, bytes: vec![0xAB; FILE_CHUNK] },
+            Account::FileChunk { file: 0, offset: 0, bytes: Vec::new() },
         ];
         for m in all {
+            assert!(pack_account(&m).len() <= crate::rel::ITEM_MAX, "fits a reliable item");
             let b = pack_account(&m);
             assert_eq!(unpack_account(&b), Some(m));
             assert_eq!(unpack_account(&b[..b.len() - 1]), None);

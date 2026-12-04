@@ -111,6 +111,12 @@ pub(in crate::online) fn syncing(
         return;
     }
     screen.0 = true;
+    // The server's plugins checked, fetched or the game starting again with them
+    // (`plugin_sync`): held, and not given up on meanwhile.
+    if coop.plugin_sync.busy() {
+        st.since = now;
+        return;
+    }
     if now - st.since >= GIVE_UP {
         let what = match (st.answered, coop.presence.complete) {
             (None, _) => "no answer from the host",

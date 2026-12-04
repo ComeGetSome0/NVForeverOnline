@@ -19,9 +19,11 @@
 //!   log-ins"]: [`REGISTER_PER_HOUR`] registrations per address an hour; after
 //!   [`FAILS_BEFORE_PAUSE`] failed log-ins of an account or from an address, [`PAUSE`] of
 //!   refusals; the server's own PC (a loopback address) makes accounts unlimited. Each registration, log-in and refusal is in the audit, never the password.
-//! - **Its plugins first** (`online::plugins`, §26.6): the list goes before the log-in, and
-//!   a log-in or a registration from a game whose plugins are not the server's is refused
-//!   with what to change. The server's own netbots have no game: they are let through
+//! - **Its plugins first** (`online::plugins`, §26.6, §26.13): the client logs in only once
+//!   its plugins are the server's (`online::plugin_sync`), and its list, with each file's
+//!   size and SHA-256, goes before the log-in. A log-in or a registration from a game
+//!   whose list is not the server's is refused with what differs, and that game is sent
+//!   away [`KICK_AFTER`] later. The server's own netbots have no game: they are let through
 //!   (`NetBot<n>` from this PC, with the password only its `bots` command knows).
 //! - **Before log-in** (online-server.md §26.2) the gate drops a player's movement and
 //!   actions (`online::server::gate`), and its link lets it in (`nvf_coop::net::Session::
@@ -50,6 +52,9 @@ pub const REGISTER_PER_HOUR: usize = 3;
 pub const FAILS_BEFORE_PAUSE: u32 = 5;
 /// How long log-ins are refused after that.
 pub const PAUSE: Duration = Duration::from_secs(60);
+/// A game whose plugins are refused is sent away this long after its refusal went, so the
+/// words reach it first.
+pub const KICK_AFTER: Duration = Duration::from_secs(3);
 
 /// The client's account, from the command line and the environment (main).
 #[derive(Clone)]
@@ -60,6 +65,13 @@ struct Client {
 }
 
 static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+
+/// The command line's account and its password, for a run started again with the server's
+/// plugins (`online::plugin_sync`): its `--account` stays on the command line, the
+/// password goes in the new run's environment.
+pub(super) fn client_password() -> Option<String> {
+    CLIENT.get().cloned().flatten().map(|c| c.password)
+}
 
 /// Note the client's account (main, at start): `--account`, `--register`, and the
 /// password from `NVF_ACCOUNT_PASSWORD` (taken out of the environment, so a game it starts
@@ -115,8 +127,8 @@ pub struct Accounts {
     /// the same as the server's, or why not (`online::plugins`).
     plugin_parts: nvf_coop::parts::Reassembly,
     plugins: BTreeMap<u8, Result<(), String>>,
-    /// The server's own list, once read.
-    own_plugins: Option<Vec<super::plugins::Entry>>,
+    /// The server: players whose plugins were refused, sent away at this time.
+    kick_at: BTreeMap<u8, Instant>,
     /// The client: the number of its list last sent.
     plugins_serial: u32,
 }
@@ -166,6 +178,14 @@ impl Accounts {
     pub(super) fn tell_needs_account(&mut self, id: u8) -> bool {
         self.told.insert(id)
     }
+
+    /// The server: player `id` is fetching the server's plugins (`online::plugin_sync`):
+    /// its time to log in starts again.
+    pub(super) fn busy(&mut self, id: u8, now: Instant) {
+        if !self.logged.contains_key(&id) {
+            self.joined.insert(id, now);
+        }
+    }
 }
 
 /// Whether `fails` pauses log-ins now.
@@ -183,7 +203,7 @@ fn fail(map: &mut BTreeMap<String, (u32, Instant)>, key: &str, now: Instant) {
 }
 
 /// The server, each frame (module notes).
-pub fn accounts_server(mut coop: ResMut<Coop>, world: Option<Res<crate::world::WorldData>>) {
+pub fn accounts_server(mut coop: ResMut<Coop>) {
     let coop = &mut *coop;
     let (sheets, heard): (Vec<_>, Vec<_>) = std::mem::take(&mut coop.repl.account_in).into_iter().partition(|(_, m)| matches!(m, Account::SheetPart { .. } | Account::SheetAnswer { .. }));
     coop.accounts.sheets.extend(sheets);
@@ -198,8 +218,14 @@ pub fn accounts_server(mut coop: ResMut<Coop>, world: Option<Res<crate::world::W
     st.told.retain(|id| coop.peers.contains_key(id));
     st.plugins.retain(|id, _| coop.peers.contains_key(id));
     st.plugin_parts.retain(|id| coop.peers.contains_key(&id));
-    if st.own_plugins.is_none() {
-        st.own_plugins = world.as_deref().map(|w| super::plugins::list(w.lo));
+    st.kick_at.retain(|id, _| coop.peers.contains_key(id));
+    // Games whose plugins were refused, once their refusal had time to reach them.
+    let due: Vec<u8> = st.kick_at.iter().filter(|(_, at)| now >= **at).map(|(id, _)| *id).collect();
+    for id in due {
+        st.kick_at.remove(&id);
+        if link.kick(id) {
+            info!("accounts: player {id} was sent away: its plugins are not the server's");
+        }
     }
     // A player logged in to no account in time is sent away (module notes).
     st.joined.retain(|id, _| coop.peers.contains_key(id));
@@ -266,8 +292,8 @@ pub fn accounts_server(mut coop: ResMut<Coop>, world: Option<Res<crate::world::W
             }
             Account::PluginsPart { serial, index, total, bytes } => {
                 let Some(whole) = st.plugin_parts.take(id, serial, index, total, bytes) else { continue };
-                let Some(ours) = st.own_plugins.as_ref() else { continue };
-                let said = match super::plugins::from_bytes(&whole) {
+                let Some(ours) = super::plugins::local() else { continue };
+                let said = match super::plugins::list_from_bytes(&whole) {
                     Some(theirs) => match super::plugins::differs(ours, &theirs) {
                         None => Ok(theirs.len()),
                         Some(why) => Err(why),
@@ -275,8 +301,14 @@ pub fn accounts_server(mut coop: ResMut<Coop>, world: Option<Res<crate::world::W
                     None => Err("your game's list of plugins does not read: update it".to_string()),
                 };
                 match &said {
-                    Ok(n) => info!("accounts: player {id} loads the server's {n} plugins"),
-                    Err(why) => info!("accounts: player {id}: {why}"),
+                    Ok(n) => info!("accounts: player {id} loads the server's {n} plugins, the same bytes"),
+                    Err(why) => {
+                        // Told why, then sent away (module notes): the server does not
+                        // trust the game's own check.
+                        info!("accounts: player {id}: {why}; sent away in {} s", KICK_AFTER.as_secs());
+                        refuse(why);
+                        st.kick_at.entry(id).or_insert(now + KICK_AFTER);
+                    }
                 }
                 st.plugins.insert(id, said.map(|_| ()));
             }
@@ -343,7 +375,6 @@ pub fn accounts_client(
     mut screen: Option<ResMut<nvf_play::account_screen::AccountScreen>>,
     mut submits: MessageReader<nvf_play::account_screen::AccountSubmit>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
-    world: Option<Res<crate::world::WorldData>>,
 ) {
     let submitted: Vec<nvf_play::account_screen::AccountSubmit> = submits.read().cloned().collect();
     let coop = &mut *coop;
@@ -357,6 +388,8 @@ pub fn accounts_client(
     if !coop.server_heard() {
         return;
     }
+    // Not before its plugins are the server's (`plugin_sync`).
+    let plugins_ready = coop.plugin_sync.ready();
     let st = &mut coop.accounts;
     if !st.creds_read {
         st.creds_read = true;
@@ -367,12 +400,11 @@ pub fn accounts_client(
         st.creds = Some(Client { name: s.name, password: s.password, register: s.register });
         st.sent = false;
     }
-    if !st.sent && link.id().is_some() && st.answered.as_ref().is_none_or(|a| a.is_err()) {
+    if plugins_ready && !st.sent && link.id().is_some() && st.answered.as_ref().is_none_or(|a| a.is_err()) {
         match &st.creds {
             Some(c) => {
                 // The plugins this game loads, before the log-in on the same stream.
-                let Some(world) = world.as_deref() else { return };
-                let list = super::plugins::list(world.lo);
+                let Some(list) = super::plugins::local() else { return };
                 let parts = nvf_coop::parts::pack(&super::plugins::to_bytes(&list));
                 let total = parts.len() as u16;
                 st.plugins_serial = st.plugins_serial.wrapping_add(1);
@@ -401,6 +433,10 @@ pub fn accounts_client(
                 c.push(line.into());
             }
             if name.is_empty() {
+                // The reason, should the server send this game away for it (`leave`).
+                if why.starts_with(super::plugins::REFUSAL) {
+                    coop.ended_why = Some(why.clone());
+                }
                 // Asked again, with the server's words.
                 st.creds = None;
                 if let Some(s) = screen.as_deref_mut() {
