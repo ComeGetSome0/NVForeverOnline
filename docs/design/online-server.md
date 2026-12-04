@@ -2596,6 +2596,15 @@ server's address and the game's folder be remembered [design].
   the zip holds both. A friend needs only the launcher in an empty folder.
 - Tests: the launcher's addresses, paths kept inside and off the player's own, the list
   read; the server's list made without the player's own files.
+- Live check [observed 2026-12-04, build 8974b1c, release-quick]: a server started from the
+  test build's folder (its server.ini, `--host 27990`, a home of its own, `NVF_REPORTS=0`)
+  said "build: the test build 8974b1c (47 files, 280.5 MB) goes out over HTTP"; its
+  server.ini, ads_sway.ini and home-* folders were not listed. `nvfo-launcher.exe --update
+  localhost:27990` in an empty folder holding only itself and `home-live\keep.txt` fetched
+  46 of 47 files in 6 s, exit 0, every file's SHA-256 the same as the build's, keep.txt
+  untouched, no server.ini, ads_sway.ini or home-* came; a second run said "0 of 47 files
+  differ"; with one file deleted, the next run fetched just it. The window opened
+  ("NVForever Online") and closed.
 
 ## 18. Containers and prediction
 
