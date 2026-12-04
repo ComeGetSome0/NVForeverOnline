@@ -453,6 +453,44 @@ fn fingerprint_masters(paths: &[(String, PathBuf)], list: &mut [Entry]) {
     }
 }
 
+/// The file in a server's folder of the home naming the plugins a game loaded there last
+/// (§26.16): a game joining that server starts with them, so it starts once.
+pub const REMEMBERED: &str = "load-order.txt";
+/// This run took its plugins from [`REMEMBERED`] (not started again by a server).
+static REMEMBERED_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The plugins a game loaded last on the server whose folder is `dir`, if it noted them
+/// and every name is a plugin's.
+pub fn remembered(dir: &Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(dir.join(REMEMBERED)).ok()?;
+    let names: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    (!names.is_empty() && names.len() <= MOST && names.iter().all(|n| valid_name(n))).then_some(names)
+}
+
+/// Note the plugins this game loads on the server whose folder is `dir` ([`REMEMBERED`]).
+pub fn remember(dir: &Path, names: &[String]) -> Result<(), String> {
+    let dest = dir.join(REMEMBERED);
+    if remembered(dir).is_some_and(|l| l == names) {
+        return Ok(());
+    }
+    fnv_install::guard_write(&dest, None).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let part = dir.join(format!("{REMEMBERED}.part"));
+    std::fs::write(&part, names.join("\n") + "\n").map_err(|e| format!("{}: {e}", part.display()))?;
+    std::fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))
+}
+
+/// Note that this run's plugins are the remembered ones (main).
+pub fn set_remembered_start() {
+    REMEMBERED_START.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// This run was started again by its server's plan (`--plugin-dir` given, not
+/// remembered): a list that still differs is not fixed by starting again.
+pub fn restarted() -> bool {
+    plugin_dir().is_some() && !REMEMBERED_START.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// This run's plugins with their hashes, once they are ([`start_hashing`], started here
 /// if it was not).
 pub fn local() -> Option<&'static [Entry]> {
@@ -625,6 +663,18 @@ mod tests {
     fn plugin_arguments_are_taken_out_for_the_servers() {
         let a: Vec<String> = ["--data", "D", "--plugins", "A.esm", "B.esp", "--play", "--plugin-dir", "X", "--plugins=C.esp", "--plugin-dir=Y", "--no-music"].map(String::from).to_vec();
         assert_eq!(without_plugin_args(&a), ["--data", "D", "--play", "--no-music"]);
+    }
+
+    #[test]
+    fn the_last_servers_plugins_are_remembered_in_its_folder() {
+        let dir = std::env::temp_dir().join(format!("nvf-plugin-remember-{}", std::process::id()));
+        let names: Vec<String> = ["FalloutNV.esm", "New Vegas Additions.esm", "Mod.esp", "FalloutNV_lang.esp"].map(String::from).to_vec();
+        assert_eq!(remembered(&dir), None);
+        remember(&dir, &names).unwrap();
+        assert_eq!(remembered(&dir), Some(names));
+        std::fs::write(dir.join(REMEMBERED), "FalloutNV.esm\n..\\x.esp\n").unwrap();
+        assert_eq!(remembered(&dir), None, "a name with a folder is not taken");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

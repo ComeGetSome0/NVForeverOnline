@@ -380,7 +380,7 @@ pub fn plugin_sync_client(
             (Some(m), Some(dir)) => {
                 info!("plugins: the server loads {} plugins: checking this game's", m.plugins.len());
                 let (tx, rx) = std::sync::mpsc::channel();
-                let restarted = plugins::plugin_dir().is_some();
+                let restarted = plugins::restarted();
                 let for_thread = (m.clone(), dir);
                 let _ = std::thread::Builder::new().name("plugin-check".into()).spawn(move || {
                     let _ = tx.send(check(for_thread.0, for_thread.1, restarted));
@@ -405,6 +405,14 @@ pub fn plugin_sync_client(
                 }
                 Ok(Plan::Same) => {
                     info!("plugins: this game loads the server's {} plugins, the same bytes: logging in", manifest.plugins.len());
+                    // Its next start for this server loads them at once (§26.16).
+                    if let (Some(dir), Some(l)) = (dir.as_deref(), plugins::local()) {
+                        let names: Vec<String> = l.iter().map(|e| e.name.clone()).collect();
+                        match plugins::remember(dir, &names) {
+                            Ok(()) => info!("plugins: noted in {} for the next start", dir.join(plugins::REMEMBERED).display()),
+                            Err(e) => warn!("plugins: the list could not be noted: {e}"),
+                        }
+                    }
                     Client::Ready
                 }
                 Ok(Plan::Refuse(why)) => {

@@ -2474,6 +2474,25 @@ master does not, and is told which record types differ. Protocol 170 [design].
   If it does, the friend's report says which fields, and the refusal says which types;
   the check is not loosened without that.
 
+### 26.16 One start instead of two (2026-12-04)
+
+26.14 started a player's game twice when it joined with other plugins than the server's
+(its own list, then the server's). The owner's decision (2026-12-04): the game remembers
+the last server's list and starts with it; it starts again only when the server's list
+changed [design].
+
+- When a game's plan finds the server's plugins, the same bytes (`plugins::plan` → `Same`),
+  it writes the list it loads into the server's folder of its home,
+  `<home>/server-plugins/<address>/load-order.txt` (`plugins::remember`, through
+  `fnv_install::guard_write`, written to `.part` and renamed).
+- A run with `--join <address>` whose folder has that file (every name a plugin's,
+  `plugins::remembered`) starts with that list and that folder as `--plugin-dir`, over
+  `--plugins` (join.cmd's masters) and over the home's own list; `--plugin-dir` given (a
+  run started again by its server's plan) or Mod Organizer 2 keeps its own (main).
+- Such a run is not one "started again" (`plugins::restarted`): if the server's list
+  changed since, its plan fetches and starts again as 26.14's does.
+- Tests: the list written, read back, and a name with a folder refused.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

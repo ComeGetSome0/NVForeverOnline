@@ -1478,6 +1478,18 @@ fn main() -> AppExit {
             eprintln!("setup: playing without the add-ons not installed; masters: {}", args.plugins.join(", "));
         }
     }
+    // A game joining a server it played on starts with the plugins it loaded there last
+    // (online-server.md §26.16), over `--plugins` (join.cmd's masters), so it does not
+    // start twice; one the server's list no longer matches starts again as before.
+    if let (true, None, Some(at), Some(home)) = (mo2.is_none(), &args.plugin_dir, args.join.as_deref(), fnv_install::EngineHome::default_root()) {
+        let dir = online::plugins::server_dir(&home, at.trim());
+        if let Some(list) = online::plugins::remembered(&dir) {
+            eprintln!("setup: the plugins this game loaded last on {} ({}), from {}", at.trim(), list.len(), dir.display());
+            args.plugins = list;
+            args.plugin_dir = Some(dir);
+            online::plugins::set_remembered_start();
+        }
+    }
     // The run log and crash reports in NVForever's home (crash.rs).
     crash::install(args.data(), args.handoff.is_some());
     // Player reports: the player's choice, asked once on a player's start (reports/).
