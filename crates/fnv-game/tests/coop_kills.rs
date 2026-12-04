@@ -195,3 +195,26 @@ fn a_player_never_uses_a_stimpak_by_itself() {
     assert!(!g.heals_itself(GUEST_A) && !g.heals_itself(GUEST_B) && !g.heals_itself(FormId::PLAYER_REF));
     assert!(g.heals_itself(STRANGER), "an NPC of the same kind still does");
 }
+
+/// A player's stand-in on a server has its player's maximum health: the player's formula
+/// at the character's level the server put on it, as the player's own game reckons it
+/// (online-server.md §26.13), not an NPC's.
+#[test]
+fn a_players_stand_in_has_the_players_maximum_health() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.online_server = true;
+    g.player.level = Some(5);
+    g.extra.entry(GUEST_A).or_default().level = Some(5);
+    g.extra.entry(STRANGER).or_default().level = Some(5);
+    let player = g.max_health(FormId::PLAYER_REF);
+    assert_eq!(g.max_health(GUEST_A), player);
+    assert_ne!(g.max_health(STRANGER), player, "an NPC of the same kind keeps the NPC formula");
+    // Its skills are its character's, set beside (tags and spent points).
+    let medicine = fnv_game::actor_values::MEDICINE;
+    let npc = g.base_actor_value(STRANGER, medicine).unwrap();
+    let mut skills = [0.0; 14];
+    skills[(medicine - fnv_game::actor_values::BARTER) as usize] = npc + 15.0;
+    g.extra.entry(GUEST_A).or_default().player_skills = Some(skills);
+    assert_eq!(g.base_actor_value(GUEST_A, medicine).unwrap(), npc + 15.0);
+}

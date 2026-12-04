@@ -144,7 +144,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 168 (online-server.md 26.6): the plugins a game loads before its log-in
 /// (`repl::Account::PluginsPart`), what a player staked and won or sold and bought
 /// (`repl::Wager`), and a pocket picked by the server's rolls (`repl::Stash::Steal`).
-/// 169 (online-server.md 26.13, plugins sync): the server's plugins with their sizes and
+/// 169 (online-server.md 26.14, plugins sync): the server's plugins with their sizes and
 /// SHA-256 before the log-in (`repl::Account::ManifestPart`), a game's list with its
 /// hashes (`PluginsPart`), and the server's plugins handed out (`FileAsk`, `FileChunk`).
 pub const VERSION: u16 = 169;

@@ -84,6 +84,12 @@ const REGROW: Duration = Duration::from_secs(30 * 60);
 pub const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// How often a client asks for its character until the server answers.
 pub const ASK_EVERY: Duration = Duration::from_secs(3);
+/// How long a client holds its character back after asking the server for a level-up,
+/// so that the server judges the level-up before it compares the character (§26.13).
+const LEVEL_ASK_HOLD: Duration = Duration::from_secs(10);
+/// How long at most a client holds its character back while its level is above the
+/// one the server last confirmed (a level-up taken here, its menu not yet done).
+const LEVEL_AHEAD_HOLD: Duration = Duration::from_secs(120);
 
 /// A read the server queued for a player's request: who asked, under which name, whether
 /// it is the player's first this visit, and where the answer comes.
@@ -119,6 +125,11 @@ pub struct Kept {
     broken: bool,
     /// The client: its character went as it left.
     sent_leaving: bool,
+    /// The client: the level the server last gave or was asked for (§26.13), since when
+    /// this game's level is above it, and when a level-up was last asked of the server.
+    level_known: Option<i32>,
+    level_ahead: Option<Instant>,
+    level_asked: Option<Instant>,
     /// The server: the containers the database keeps, read at start, for `online::stash`.
     kept_containers: Option<Vec<(String, Vec<nvf_store::ItemRow>)>>,
     /// The server: players with no character kept here, for `online::life`'s first join.
@@ -304,10 +315,11 @@ impl Kept {
         self.ready.is_some() || self.broken
     }
 
-    /// The client: the server took the new character: it is kept from now on.
-    pub(super) fn made(&mut self) {
+    /// The client: the server took the new character, at `level`: it is kept from now on.
+    pub(super) fn made(&mut self, level: i32) {
         self.to_make = false;
         self.ready = Some(Instant::now());
+        self.level_known = Some(level);
     }
 
     /// The players new here since last asked (`online::life`).
@@ -493,13 +505,31 @@ fn put_on_stand_in(g: &mut fnv_game::Game, r: FormId, p: &fnv_game::coop::CoopPl
         let x = g.extra.entry(r).or_default();
         (x.ai_off, x.ghost, x.force_sneak) = (ai_off, ghost, sneak);
     }
+    // The character's level, which the stand-in's maximum health and the like follow as
+    // the player's game's do (`Game::actor_level`, `Game::max_health`; §26.13).
+    // And its skills, tags and spent points with them, which a Stimpak's heal and the
+    // like read (the player's game's base skills, worked out with the character as the
+    // game's own player).
+    let skills = p.as_player(g, |g| {
+        let mut s = [0.0; 14];
+        for (v, code) in s.iter_mut().zip(fnv_game::actor_values::SKILLS) {
+            *v = g.base_actor_value(FormId::PLAYER_REF, code).unwrap_or(0.0);
+        }
+        s
+    });
+    let x = g.extra.entry(r).or_default();
+    x.level = Some(p.character.level.unwrap_or(1).max(1));
+    x.player_skills = skills.ok().map(|(s, _)| s);
     Ok(())
 }
 
 /// The server's copy of a player's character from its stand-in `r`, or `None` when
 /// there is none to read.
 pub(super) fn copy_of_stand_in(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, r: FormId) -> Option<fnv_game::coop::CoopPlayer> {
-    nvf_play::script::with_world(rt, sim, |rt| fnv_game::coop::CoopPlayer::copy_of_actor(&rt.game, r, 2))
+    let mut p = nvf_play::script::with_world(rt, sim, |rt| fnv_game::coop::CoopPlayer::copy_of_actor(&rt.game, r, 2))?;
+    // The level and skills put on the stand-in are the character's, kept beside (`put_on_stand_in`).
+    (p.extra.level, p.extra.player_skills) = (None, None);
+    Some(p)
 }
 
 /// The server saves player `id` itself (module notes): its last kept character with the
@@ -935,6 +965,7 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
                         if let Some(c) = &body.character {
                             c.put_on(&mut rt.game.player);
                             rt.game.sync_player_level();
+                            k.level_known = Some(rt.game.player_level() as i32);
                             info!("holdings: the server's character taken (level {:?}, {} XP)", c.level, c.xp);
                         }
                         if let (Some(sp), Ok(s)) = (body.special, sim.world.get(p)) {
@@ -995,6 +1026,8 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     for c in levelups {
         k.tracker.serial += 1;
         info!("holdings: level {} taken here: asked of the server", c.level);
+        k.level_known = Some(c.level);
+        k.level_asked = Some(Instant::now());
         out.push(net::Progress::LevelUp { serial: k.tracker.serial, bytes: serde_json::to_vec(&c).unwrap_or_default() });
     }
     if !k.tracker.due(now) {
@@ -1336,6 +1369,7 @@ pub fn keep_characters(
             match put {
                 Ok(()) => {
                     info!("characters: the server's kept character is this player's now (level {:?}, {} XP)", rt.game.player.level, rt.game.player.xp);
+                    k.level_known = Some(rt.game.player_level() as i32);
                     k.ready = Some(Instant::now());
                 }
                 // Not ready: this run never sends its own, so the kept one stays as it is.
@@ -1361,7 +1395,13 @@ pub fn keep_characters(
             // would then be a level this game no longer has (§26.3).
             use fnv_game::game::menus::LEVEL_UP;
             let leveling = [rt.game.menu, rt.game.menu_under].contains(&Some(LEVEL_UP));
-            if due && !k.sent_leaving && !leveling {
+            // Nor while this game's level is above the one the server knows (a level-up
+            // taken, its menu not yet done), nor just after one was asked: the server would
+            // answer with its level before, and the game would level up again (§26.13).
+            let ahead = k.level_known.is_some_and(|l| rt.game.player_level() as i32 > l);
+            k.level_ahead = if ahead { k.level_ahead.or(Some(Instant::now())) } else { None };
+            let held = k.level_ahead.is_some_and(|t| t.elapsed() < LEVEL_AHEAD_HOLD) || k.level_asked.is_some_and(|t| t.elapsed() < LEVEL_ASK_HOLD);
+            if due && !k.sent_leaving && !leveling && !held {
                 out.extend(own_parts(k, rt, sim.as_deref_mut()));
                 k.sent = Some(Instant::now());
             }

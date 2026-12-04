@@ -19,7 +19,7 @@
 //!   log-ins"]: [`REGISTER_PER_HOUR`] registrations per address an hour; after
 //!   [`FAILS_BEFORE_PAUSE`] failed log-ins of an account or from an address, [`PAUSE`] of
 //!   refusals; the server's own PC (a loopback address) makes accounts unlimited. Each registration, log-in and refusal is in the audit, never the password.
-//! - **Its plugins first** (`online::plugins`, §26.6, §26.13): the client logs in only once
+//! - **Its plugins first** (`online::plugins`, §26.6, §26.14): the client logs in only once
 //!   its plugins are the server's (`online::plugin_sync`), and its list, with each file's
 //!   size and SHA-256, goes before the log-in. A log-in or a registration from a game
 //!   whose list is not the server's is refused with what differs, and that game is sent

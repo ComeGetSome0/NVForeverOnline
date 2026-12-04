@@ -697,12 +697,12 @@ struct Args {
     /// account before the server sends it away (0: no limit).
     #[arg(long, requires = "server", default_value_t = 180)]
     login_seconds: u32,
-    /// Online server (online-server.md §26.13): the largest plugin, in MB, it hands out to
+    /// Online server (online-server.md §26.14): the largest plugin, in MB, it hands out to
     /// a player that lacks it (0: none). The game's own masters are never handed out.
     #[arg(long, requires = "server", default_value_t = online::plugins::DEFAULT_SHARE_MB)]
     plugin_share_mb: u64,
     /// A folder whose plugins are opened before the mods folder's and the game's Data
-    /// (online-server.md §26.13: a server's plugins, which the game names when it starts
+    /// (online-server.md §26.14: a server's plugins, which the game names when it starts
     /// again to play there with the server's --plugins).
     #[arg(long)]
     plugin_dir: Option<PathBuf>,
@@ -1518,7 +1518,7 @@ fn main() -> AppExit {
     } else {
         None
     };
-    // A server's plugins first (`--plugin-dir`, online-server.md §26.13), for the plugins
+    // A server's plugins first (`--plugin-dir`, online-server.md §26.14), for the plugins
     // only: no archive or loose file is taken from there.
     let plugin_roots: Vec<PathBuf> = args.plugin_dir.iter().cloned().chain(mods.iter().cloned()).collect();
     if let Some(d) = &args.plugin_dir {

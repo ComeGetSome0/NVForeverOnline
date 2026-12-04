@@ -1,5 +1,5 @@
 //! The plugins a player's game loads against the server's (private fork,
-//! docs/design/online-server.md §26.6, §26.13). Every FormID on the wire is a load-order
+//! docs/design/online-server.md §26.6, §26.14). Every FormID on the wire is a load-order
 //! one, so a game with other plugins, or other bytes in a plugin of the same name, names
 //! other things by the same numbers. The owner's decision (2026-12-04): a game that does
 //! not load exactly the server's plugins does not play there, and the plugins the server

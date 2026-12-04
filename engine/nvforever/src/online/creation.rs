@@ -167,7 +167,7 @@ pub fn make_characters_client(
             if let Some(c) = corner.as_deref_mut() {
                 c.push("Character made".into());
             }
-            coop.characters.made();
+            coop.characters.made(rt.game.player_level() as i32);
             st.step = 0;
             return;
         }

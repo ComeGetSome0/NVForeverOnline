@@ -1,5 +1,5 @@
 //! A server's plugins, checked and fetched before the log-in (private fork,
-//! docs/design/online-server.md §26.13; owner decisions 2026-12-04: a game with other
+//! docs/design/online-server.md §26.14; owner decisions 2026-12-04: a game with other
 //! plugins does not play, and the server's plugins are fetched from the server itself).
 //!
 //! - **The server** sends each player its [`Manifest`] (`online::plugins`: every plugin's

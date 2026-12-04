@@ -2330,7 +2330,43 @@ log-in under the account's name being checked as before.
   raised; the uses are to be taken out.
 - **Still open from 26.7**: the syncing screen over the log-in form for 30 s.
 
-### 26.13 The server's plugins, checked and fetched (2026-12-04)
+### 26.13 Health and level-ups the server counts (2026-12-04)
+
+The owner: a Stimpak's heal and damage are often not counted, and a level-up repeats
+itself. The logs of 2026-12-03 show two causes.
+
+- **Health** [observed: home-server log 215816]: a player's stand-in took the NPC formula
+  for its maximum health (`Game::max_health`: 120 for a fresh character), the player's
+  game the player's (215). The server compared the two as percentages and sent its own
+  health back every ~10 s ("38 %, the server's is 68 % (82)"), so a heal or a hurt was
+  undone and a Stimpak healed the stand-in only up to 120. Now the stand-in carries its
+  character's level (`put_on_stand_in` sets it, SetLevel's way; the copy read back drops
+  it) and `max_health` takes the player's formula for anyone `is_any_player` names, so
+  both sides reckon the same maximum. Test: `a_players_stand_in_has_the_players_maximum_health`.
+- **Level-ups** [observed: home-player log 202948]: the game raises the level when the
+  level-up is taken, before its menu opens; the client's minute's character went out at
+  the new level, the server answered with its own at the old one, and the game, its XP
+  still enough, levelled up again, the server then refusing "level 2 after level 2". The
+  client now holds its character back while its level is above the one the server last
+  gave or was asked for (at most 2 min), and for 10 s after asking for a level-up, so the
+  server judges the level-up before it compares the character.
+- **Skills** [observed: the live check below]: the stand-in's skills came from its
+  record, without its character's tags and spent points, so a Stimpak healed 38 on the
+  server and 49 in the game (Medicine tagged). `put_on_stand_in` now works out the
+  character's base skills with it as the game's own player and puts them beside the
+  stand-in (`ActorExtra::player_skills`, never saved; the copy read back drops them),
+  which `base_skill` takes first.
+- A new character (made, not kept) also starts the client's known level (`Kept::made`).
+- `player_ref_counts.txt` lowered: combat.rs 17, pickpocket.rs 14 (the latter already so).
+- **Checked** (--release, server + headless client, a fresh account; the old build
+  c7234e2 beside it): 60 damage on the server, then a Stimpak in the game. Old: the server
+  sent its health eleven times in 3 min (30 % against 52 %), the character "parts from
+  the server's (level Some(2) against None)" after `advance`. New: one "health shows"
+  line (the server's own damage, then the same), 165 to 214 of 225 in the game and 160
+  to 209 of 220 on the server (95 % both, the game a level ahead); no character sent
+  while the level-up was not the server's, no "parts" line.
+
+### 26.14 The server's plugins, checked and fetched (2026-12-04)
 
 The owner's decisions (2026-12-04): a game whose plugins are not the server's does not play
 there, strictly; the server's own plugins are fetched from the server, not from the test
