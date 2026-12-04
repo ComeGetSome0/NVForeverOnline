@@ -315,10 +315,11 @@ impl Kept {
         self.ready.is_some() || self.broken
     }
 
-    /// The client: the server took the new character: it is kept from now on.
-    pub(super) fn made(&mut self) {
+    /// The client: the server took the new character, at `level`: it is kept from now on.
+    pub(super) fn made(&mut self, level: i32) {
         self.to_make = false;
         self.ready = Some(Instant::now());
+        self.level_known = Some(level);
     }
 
     /// The players new here since last asked (`online::life`).
@@ -506,7 +507,19 @@ fn put_on_stand_in(g: &mut fnv_game::Game, r: FormId, p: &fnv_game::coop::CoopPl
     }
     // The character's level, which the stand-in's maximum health and the like follow as
     // the player's game's do (`Game::actor_level`, `Game::max_health`; §26.13).
-    g.extra.entry(r).or_default().level = Some(p.character.level.unwrap_or(1).max(1));
+    // And its skills, tags and spent points with them, which a Stimpak's heal and the
+    // like read (the player's game's base skills, worked out with the character as the
+    // game's own player).
+    let skills = p.as_player(g, |g| {
+        let mut s = [0.0; 14];
+        for (v, code) in s.iter_mut().zip(fnv_game::actor_values::SKILLS) {
+            *v = g.base_actor_value(FormId::PLAYER_REF, code).unwrap_or(0.0);
+        }
+        s
+    });
+    let x = g.extra.entry(r).or_default();
+    x.level = Some(p.character.level.unwrap_or(1).max(1));
+    x.player_skills = skills.ok().map(|(s, _)| s);
     Ok(())
 }
 
@@ -514,8 +527,8 @@ fn put_on_stand_in(g: &mut fnv_game::Game, r: FormId, p: &fnv_game::coop::CoopPl
 /// there is none to read.
 pub(super) fn copy_of_stand_in(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, r: FormId) -> Option<fnv_game::coop::CoopPlayer> {
     let mut p = nvf_play::script::with_world(rt, sim, |rt| fnv_game::coop::CoopPlayer::copy_of_actor(&rt.game, r, 2))?;
-    // The level put on the stand-in is the character's, kept beside (`put_on_stand_in`).
-    p.extra.level = None;
+    // The level and skills put on the stand-in are the character's, kept beside (`put_on_stand_in`).
+    (p.extra.level, p.extra.player_skills) = (None, None);
     Some(p)
 }
 

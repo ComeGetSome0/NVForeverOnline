@@ -210,4 +210,11 @@ fn a_players_stand_in_has_the_players_maximum_health() {
     let player = g.max_health(FormId::PLAYER_REF);
     assert_eq!(g.max_health(GUEST_A), player);
     assert_ne!(g.max_health(STRANGER), player, "an NPC of the same kind keeps the NPC formula");
+    // Its skills are its character's, set beside (tags and spent points).
+    let medicine = fnv_game::actor_values::MEDICINE;
+    let npc = g.base_actor_value(STRANGER, medicine).unwrap();
+    let mut skills = [0.0; 14];
+    skills[(medicine - fnv_game::actor_values::BARTER) as usize] = npc + 15.0;
+    g.extra.entry(GUEST_A).or_default().player_skills = Some(skills);
+    assert_eq!(g.base_actor_value(GUEST_A, medicine).unwrap(), npc + 15.0);
 }

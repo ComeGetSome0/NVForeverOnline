@@ -2350,7 +2350,21 @@ itself. The logs of 2026-12-03 show two causes.
   client now holds its character back while its level is above the one the server last
   gave or was asked for (at most 2 min), and for 10 s after asking for a level-up, so the
   server judges the level-up before it compares the character.
+- **Skills** [observed: the live check below]: the stand-in's skills came from its
+  record, without its character's tags and spent points, so a Stimpak healed 38 on the
+  server and 49 in the game (Medicine tagged). `put_on_stand_in` now works out the
+  character's base skills with it as the game's own player and puts them beside the
+  stand-in (`ActorExtra::player_skills`, never saved; the copy read back drops them),
+  which `base_skill` takes first.
+- A new character (made, not kept) also starts the client's known level (`Kept::made`).
 - `player_ref_counts.txt` lowered: combat.rs 17, pickpocket.rs 14 (the latter already so).
+- **Checked** (--release, server + headless client, a fresh account; the old build
+  c7234e2 beside it): 60 damage on the server, then a Stimpak in the game. Old: the server
+  sent its health eleven times in 3 min (30 % against 52 %), the character "parts from
+  the server's (level Some(2) against None)" after `advance`. New: one "health shows"
+  line (the server's own damage, then the same), 165 to 214 of 225 in the game and 160
+  to 209 of 220 on the server (95 % both, the game a level ahead); no character sent
+  while the level-up was not the server's, no "parts" line.
 
 ## 18. Containers and prediction
 

@@ -430,6 +430,9 @@ impl<'a> Game<'a> {
             let spent = self.player.skill_points.get(&skill).copied().unwrap_or(0.0);
             return self.derived_skill(r, skill) + tag + spent;
         }
+        if let Some(s) = self.extra.get(&r).and_then(|e| e.player_skills) {
+            return s[i];
+        }
         let d = self.stats_def(r);
         if let Some(values) = d.and_then(|d| d.skills) {
             let offset = d.and_then(|d| d.skill_offsets).map_or(0, |o| o[i]);

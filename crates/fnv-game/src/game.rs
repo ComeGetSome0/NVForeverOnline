@@ -498,6 +498,11 @@ pub struct RefExtra {
     /// SetLevel of an actor other than the player.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub level: Option<i32>,
+    /// A player's stand-in on an online server: the base skills its player's character
+    /// has (tags and spent points the stand-in's record cannot know), Barter to Unarmed,
+    /// set where the character is put on it (online-server.md §26.13). Never saved.
+    #[serde(skip)]
+    pub player_skills: Option<[f64; 14]>,
     /// AgeRace: the race in place of the record's (`crate::appearance`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub race: Option<FormId>,
