@@ -2717,6 +2717,12 @@ each first (`online::server::checks`) [design]; an honest player loses nothing:
   leaves the client's own terminal screen hacked until it is opened again; a locked shared
   container and a locked door as a passage were not tried live; the client putting back a
   refused lock or door (the state sent again) was checked by reading only.
+- **On the combined branch** [observed, 2026-12-05, build 1c7f561, release-quick]: clippy
+  again, then the same live run gave the same refusals and takes, line for line, and the
+  test build (`NVForever-online-test-1c7f561.zip`) was made from it. The run's test aid
+  `NVF_PLAY_TEST_ACCOUNT` must wait for the log-in screen, which now opens only after the
+  plugins are checked (`10:register,...`; at `1:` its fields were filled before the screen
+  and lost, on d9d4b80 as well).
 
 ## 18. Containers and prediction
 
