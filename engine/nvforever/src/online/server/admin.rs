@@ -101,6 +101,15 @@ fn reply(text: impl AsRef<str>) {
     }
 }
 
+/// The server's load order and a line for each plugin moved or left out, for `plugins`.
+static LOAD_ORDER: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
+
+/// The server opened `plugins` (load order); `notes`: those moved after their masters or
+/// left out (online-server.md §26.18).
+pub fn note_load_order(plugins: Vec<String>, notes: Vec<String>) {
+    let _ = LOAD_ORDER.set((plugins, notes));
+}
+
 /// The commands, for `help`.
 const HELP: &str = "commands:
   help                              this list
@@ -114,6 +123,7 @@ const HELP: &str = "commands:
   run [on <player>] <script line>   a console line on the server's game (`player` is the player)
   time <hour>                       set the hour (0 to 24)
   cells                             which cells run, each player's and the start place's
+  plugins                           the load order, and the plugins moved or left out
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
   bots stop                         the bots leave
   save                              keep the world in the database now
@@ -243,6 +253,15 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
         "status" => {
             reply(format!("{} of {} players, {} bots started", coop.peers.len(), PORT.get().map_or(0, |p| p.1), admin.bots.len()));
             reply(format!("script cells loaded {}; memory {} MB", script.as_ref().and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.loaded_cells.len()), crate::online::areas::private_mb().unwrap_or(0)));
+        }
+        "plugins" => {
+            let (list, notes) = LOAD_ORDER.get().ok_or("the plugins are not open yet")?;
+            for (i, p) in list.iter().enumerate() {
+                reply(format!("{i:>3}  {p}"));
+            }
+            for n in notes {
+                reply(n.clone());
+            }
         }
         "players" => {
             if coop.peers.is_empty() {
@@ -609,7 +628,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "bots", "save", "suspects", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "suspects", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

@@ -168,6 +168,52 @@ pub fn drop_unloadable(plugins: Vec<Plugin>) -> (Vec<Plugin>, Vec<DroppedPlugin>
     (kept, dropped)
 }
 
+/// `plugins` with each moved after the masters it names that are in the list, the order
+/// kept otherwise (a stable topological sort), and a line for each moved: an online
+/// server's list, whose plugins load after their masters rather than being left out
+/// (online-server.md §26.18). A missing master, a second copy or a loop moves nothing:
+/// [`drop_unloadable`] says why that plugin goes.
+pub fn after_masters(plugins: Vec<Plugin>) -> (Vec<Plugin>, Vec<String>) {
+    let masters: Vec<Vec<&str>> = plugins.iter().map(|p| p.header.masters.iter().map(|m| m.name.as_str()).collect()).collect();
+    let names: Vec<&str> = plugins.iter().map(|p| p.name.as_str()).collect();
+    let (order, moved) = master_order(&names, &masters);
+    let mut slots: Vec<Option<Plugin>> = plugins.into_iter().map(Some).collect();
+    (order.into_iter().filter_map(|i| slots[i].take()).collect(), moved)
+}
+
+/// [`after_masters`] on names: the new order (indices) and a line for each plugin moved.
+fn master_order(names: &[&str], masters: &[Vec<&str>]) -> (Vec<usize>, Vec<String>) {
+    let lower: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
+    // The first copy of each name is the one ordered; a later copy stays where it is.
+    let first = |n: &str| lower.iter().position(|l| l == n);
+    let needs: Vec<Vec<usize>> = masters
+        .iter()
+        .enumerate()
+        .map(|(i, ms)| ms.iter().filter_map(|m| first(&m.to_ascii_lowercase())).filter(|&j| j != i).collect())
+        .collect();
+    let mut placed = vec![false; names.len()];
+    let mut order = Vec::with_capacity(names.len());
+    while order.len() < names.len() {
+        // The first plugin, in the list's order, whose masters are all placed; in a loop,
+        // the first left (it goes where it was, and drop_unloadable says why).
+        let next = (0..names.len())
+            .find(|&i| !placed[i] && needs[i].iter().all(|&j| placed[j]))
+            .or_else(|| (0..names.len()).find(|&i| !placed[i]))
+            .expect("a plugin is left");
+        placed[next] = true;
+        order.push(next);
+    }
+    let mut moved = Vec::new();
+    for (at, &i) in order.iter().enumerate() {
+        // A plugin moved down: it named a master listed after it.
+        if at > i && needs[i].iter().any(|&j| j > i) {
+            let late: Vec<&str> = needs[i].iter().filter(|&&j| j > i).map(|&j| names[j]).collect();
+            moved.push(format!("{} moved after its master{} {}", names[i], if late.len() == 1 { "" } else { "s" }, late.join(", ")));
+        }
+    }
+    (order, moved)
+}
+
 /// [`drop_unloadable`] on names: which to keep, and why the others go.
 fn loadable(names: &[&str], masters: &[Vec<&str>]) -> (Vec<bool>, Vec<DroppedPlugin>) {
     let lower: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
@@ -231,6 +277,39 @@ mod tests {
         assert_eq!(keep, [true, false, true, false]);
         assert_eq!(why[0], "A.esp requires master B.esm, which loads after it");
         assert_eq!(why[1], "b.esm appears twice in the load order");
+    }
+
+    fn sorted(list: &[(&str, &[&str])]) -> (Vec<String>, Vec<String>) {
+        let names: Vec<&str> = list.iter().map(|(n, _)| *n).collect();
+        let masters: Vec<Vec<&str>> = list.iter().map(|(_, m)| m.to_vec()).collect();
+        let (order, moved) = master_order(&names, &masters);
+        (order.iter().map(|&i| names[i].to_string()).collect(), moved)
+    }
+
+    #[test]
+    fn a_plugin_listed_before_its_master_moves_after_it() {
+        let (order, moved) = sorted(&[
+            ("FalloutNV.esm", &[]),
+            ("NewVegasAdditions.esm", &["FalloutNV.esm", "DeadMoney.esm"]),
+            ("DeadMoney.esm", &["FalloutNV.esm"]),
+            ("HonestHearts.esm", &["FalloutNV.esm"]),
+            ("Mod.esp", &["NewVegasAdditions.esm"]),
+        ]);
+        assert_eq!(order, ["FalloutNV.esm", "DeadMoney.esm", "NewVegasAdditions.esm", "HonestHearts.esm", "Mod.esp"]);
+        assert_eq!(moved, ["NewVegasAdditions.esm moved after its master DeadMoney.esm"]);
+        let (keep, _) = run(&[("FalloutNV.esm", &[]), ("DeadMoney.esm", &["FalloutNV.esm"]), ("NewVegasAdditions.esm", &["FalloutNV.esm", "DeadMoney.esm"])]);
+        assert!(keep.iter().all(|k| *k));
+    }
+
+    #[test]
+    fn an_ordered_list_a_missing_master_a_copy_or_a_loop_moves_nothing() {
+        let list: &[(&str, &[&str])] = &[("FalloutNV.esm", &[]), ("A.esm", &["FalloutNV.esm"]), ("B.esp", &["A.esm", "Gone.esm"]), ("a.esm", &[])];
+        let (order, moved) = sorted(list);
+        assert_eq!(order, ["FalloutNV.esm", "A.esm", "B.esp", "a.esm"]);
+        assert!(moved.is_empty());
+        let (order, moved) = sorted(&[("X.esp", &["Y.esp"]), ("Y.esp", &["X.esp"]), ("Z.esp", &[])]);
+        assert_eq!(order, ["X.esp", "Y.esp", "Z.esp"]);
+        assert!(moved.is_empty(), "{moved:?}");
     }
 
     #[test]

@@ -1535,6 +1535,25 @@ fn main() -> AppExit {
     } else {
         None
     };
+    // An online server with no plugins line (online-server.md §26.18): the game's masters in
+    // Data, then every plugin lying in the home's mods folder itself (masters first, then by
+    // name; the packages' follow below), each moved after its own masters when opened.
+    let plugins_given = command_line().iter().any(|a| a == "--plugins" || a.starts_with("--plugins="));
+    if let (true, None, false, Some(m)) = (args.server, &mo2, plugins_given, mods.first()) {
+        let addons = install.addon_masters();
+        args.plugins = MASTERS.iter().filter(|n| **n == MASTERS[0] || addons.contains(n)).map(|n| n.to_string()).collect();
+        let own: Vec<String> = online::packages::loose_plugins(m)
+            .into_iter()
+            .filter(|n| !online::plugins::is_official(n) && !online::plugins::is_language(n))
+            .collect();
+        eprintln!(
+            "server: no plugins line: the game's masters in Data ({}), then the plugins in {} ({})",
+            args.plugins.len(),
+            m.display(),
+            if own.is_empty() { "none".to_string() } else { own.join(", ") }
+        );
+        args.plugins.extend(own);
+    }
     // A server's packages (online-server.md §26.17): the folders (and zips) with a mod.toml
     // in its home's mods folder, in the order their dependencies give; their plugins after
     // the server's list, their archives and loose files mounted over Data.
@@ -1592,9 +1611,14 @@ fn main() -> AppExit {
         eprintln!("server: language plugins left out ({}): each player loads its own after the server's list", lang.join(", "));
         args.plugins = rest;
     }
-    let opened = world::open_plugins(args.data(), &plugin_roots, &args.plugins);
+    // A server's list is put in its masters' order rather than losing a plugin (§26.18).
+    let opened = world::open_plugins(args.data(), &plugin_roots, &args.plugins, args.server);
     heap_stats::mark("plugins opened");
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
+    if args.server {
+        eprintln!("server: load order ({}): {}", args.plugins.len(), args.plugins.join(", "));
+        online::note_load_order(args.plugins.clone(), opened.moved.iter().chain(&opened.dropped).cloned().collect());
+    }
     // Where each was opened from, hashed for an online server and its players
     // (`online::plugins`): a server's at once, a player's when it joins.
     online::plugins::set_paths(args.plugins.iter().map(|n| (n.clone(), fnv_install::plugins::plugin_path_in(args.data(), &plugin_roots, n))).collect());

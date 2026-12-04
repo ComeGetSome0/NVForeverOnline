@@ -51,6 +51,8 @@ pub struct WorldData {
 pub struct OpenedPlugins {
     pub plugins: Vec<EsmPlugin>,
     pub dropped: Vec<String>,
+    /// Plugins moved after their masters (`sort`), a line each.
+    pub moved: Vec<String>,
 }
 
 /// Open the plugins `names` (load order) for the game: from the mods folder `mods` when it
@@ -59,7 +61,9 @@ pub struct OpenedPlugins {
 /// load order would refuse: a missing master, a master that loads after it, a second
 /// copy, past the 255th (`fnv_esm::loadorder::drop_unloadable`). The game goes on without
 /// them; a line for each is printed now (the log is not up yet) and kept for the log.
-pub fn open_plugins(data_dir: &Path, mods: &[PathBuf], names: &[String]) -> OpenedPlugins {
+/// With `sort` (an online server's list, online-server.md §26.18) a plugin listed before
+/// one of its masters is first moved after it instead (`fnv_esm::loadorder::after_masters`).
+pub fn open_plugins(data_dir: &Path, mods: &[PathBuf], names: &[String], sort: bool) -> OpenedPlugins {
     let mut dropped = Vec::new();
     let mut plugins = Vec::with_capacity(names.len());
     for n in names {
@@ -74,12 +78,16 @@ pub fn open_plugins(data_dir: &Path, mods: &[PathBuf], names: &[String]) -> Open
             Err(e) => dropped.push(format!("plugin {n} left out: cannot be read: {e}")),
         }
     }
+    let (plugins, moved) = if sort { fnv_esm::loadorder::after_masters(plugins) } else { (plugins, Vec::new()) };
+    for m in &moved {
+        eprintln!("warning: plugin {m} (the list named it before)");
+    }
     let (plugins, refused) = fnv_esm::loadorder::drop_unloadable(plugins);
     dropped.extend(refused.into_iter().map(|d| format!("plugin {} left out: {}", d.plugin, d.reason)));
     for d in &dropped {
         eprintln!("warning: {d}");
     }
-    OpenedPlugins { plugins, dropped }
+    OpenedPlugins { plugins, dropped, moved }
 }
 
 /// Per-session random seed for Base Object Swapper `chanceR(...)` rolls [design].
@@ -110,7 +118,7 @@ impl WorldData {
     pub fn open(schema_dir: &Path, opened: OpenedPlugins, world: &str, bos_sources: Vec<(String, String)>) -> Result<WorldData, String> {
         let schema: &'static EsmSchema =
             Box::leak(Box::new(EsmSchema::load_dir(schema_dir).map_err(|e| format!("{}: {e}", schema_dir.display()))?));
-        let OpenedPlugins { plugins, dropped: dropped_plugins } = opened;
+        let OpenedPlugins { plugins, dropped: dropped_plugins, .. } = opened;
         let plugins: &'static [EsmPlugin] = Box::leak(plugins.into_boxed_slice());
         let lo: &'static LoadOrder<'static> = Box::leak(Box::new(LoadOrder::new(plugins).map_err(|e| e.to_string())?));
         let mut built = WorldIndex::build(lo, schema);

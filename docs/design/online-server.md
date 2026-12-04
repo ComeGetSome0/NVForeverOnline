@@ -2558,6 +2558,49 @@ and players get them from the server; the game's folder is never touched [design
   records differ"). Every run passed `--data` and `NVF_REPORTS=0`. A setup line now says
   what each package or server folder mounted over Data.
 
+### 26.18 No plugins line to write (2026-12-04)
+
+The owner (2026-12-04): a server whose `plugins` line listed `NewVegasAdditions.esm` before
+`DeadMoney.esm`, its master, ran without it [observed: the owner's server log, "requires
+master DeadMoney.esm, which loads after it"]; "we wanted the plugins not to be written in
+the ini".
+
+- **Without a `plugins` line** (no `--plugins`), a server builds its list: the game's
+  masters in Data (FalloutNV.esm, then the add-ons present, in their fixed order), then the
+  plugins lying in its home's mods folder itself (`packages::loose_plugins`: `.esm` first,
+  then by name; language and official names left out), then the packages' (26.17).
+- **Each plugin after its masters**: a server's opened list is sorted by the masters each
+  names in its header (`fnv_esm::loadorder::after_masters`, a stable topological sort: the
+  list's order otherwise), with a warning for each plugin moved ("moved after its master
+  DeadMoney.esm"). A list given in server.ini is sorted the same way instead of losing the
+  plugin. A plugin whose master is in neither list nor folder is still left out
+  (`drop_unloadable`, "requires master …, which is not in the load order"), a line in the
+  log and so in the server window's console.
+- **What it loads**: a `server: load order (n): …` line at the start, and the console
+  command `plugins` (the order, then each plugin moved or left out).
+- The template server.ini has the line commented out, with the above; an owner's own line
+  still works. Players are unchanged: they load the list the server sends.
+- **Fixed: a mod in Data was taken for the game's own file.** 26.17's guard hashed every
+  `.esm` and `.bsa` in Data of a size it hands out, so `NewVegasAdditions.esm` in the
+  server's mods folder, the same bytes as Data's `New Vegas Additions.esm`, was never handed
+  out and a player without it got "the server answered 404" [observed: live check, below].
+  The guard now hashes the official masters and archives only (`plugins::
+  is_official_archive`: `Fallout - *.bsa`, `Update.bsa`, `<master> - *.bsa` [observed: the
+  Steam Data folder]); a file the server still does not hand out is named to the player
+  ("the server does not hand out X").
+- Tests (written, not run at the owner's request): the order moved after a master listed
+  later; an ordered list, a missing master, a second copy and a loop moved nothing; only
+  the game's own archives are official.
+- Live check [observed 2026-12-04, release-quick]: a server with no plugins line and, in
+  its mods folder, `NewVegasAdditions.esm`, `OnlineDailySample.esp`, `Raiderbase.esp` and
+  `Orphan.esp` (a copy naming a master `FalloutNX.esm`) loaded the 10 masters, then
+  NewVegasAdditions.esm, OnlineDailySample.esp, Raiderbase.esp, left Orphan.esp out with its
+  reason, and `plugins` (the test aid's console command) listed the same. A game with the
+  masters only fetched the 3 over HTTP, started again once and logged in. A server given
+  `--plugins FalloutNV.esm NewVegasAdditions.esm DeadMoney.esm HonestHearts.esm` moved
+  NewVegasAdditions.esm after DeadMoney.esm and HonestHearts.esm and then left it out for
+  its master OldWorldBlues.esm, which that list did not have.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

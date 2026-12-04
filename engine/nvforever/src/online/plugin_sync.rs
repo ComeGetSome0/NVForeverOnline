@@ -314,7 +314,8 @@ fn http_fetch(base: &str, m: &Manifest, left: &[usize], blobs: &Path, progress: 
                 warn!("plugins: {why}; over the game's link instead");
                 return HttpEnd::Fallback(left.to_vec());
             }
-            Err(why) => return HttpEnd::Failed(why),
+            Err(why) if why.contains(" 404 ") => return HttpEnd::Failed(format!("the server does not hand out {name} (a file of the game's own, or gone from its folder)")),
+            Err(why) => return HttpEnd::Failed(format!("{name}: {why}")),
         }
     }
     HttpEnd::Done

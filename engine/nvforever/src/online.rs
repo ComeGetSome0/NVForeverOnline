@@ -159,6 +159,7 @@ mod server;
 mod client;
 mod wire;
 pub use wire::{decode_look, encode_look};
+pub use server::admin::note_load_order;
 use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.

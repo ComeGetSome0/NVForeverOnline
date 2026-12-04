@@ -119,6 +119,17 @@ pub fn is_official(name: &str) -> bool {
     OFFICIAL.contains(&name.to_lowercase().as_str())
 }
 
+/// Whether `name` is one of the game's own archives: `Fallout - <part>.bsa`, `Update.bsa`, or
+/// a master's `<master> - <part>.bsa` (`DeadMoney - Main.bsa`) [observed: the Steam
+/// install's Data folder, 2026-12-04]. A mod's archive beside them in Data is not
+/// (online-server.md §26.18: a mod's `.esm` or `.bsa` in Data is still handed out).
+pub fn is_official_archive(name: &str) -> bool {
+    let low = name.to_lowercase();
+    let Some(stem) = low.strip_suffix(".bsa") else { return false };
+    stem == "update"
+        || stem.split_once(" - ").is_some_and(|(owner, _)| owner == "fallout" || OFFICIAL.iter().any(|m| m.strip_suffix(".esm") == Some(owner)))
+}
+
 /// Whether `name` is a language plugin of one of the game's masters (module notes).
 pub fn is_language(name: &str) -> bool {
     fnv_install::plugins::is_language_plugin(name)
@@ -638,7 +649,9 @@ fn hash_assets(list: &[Entry]) {
         for e in std::fs::read_dir(data).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_ascii_lowercase();
             let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-            if (name.ends_with(".bsa") || name.ends_with(".esm")) && sizes.contains(&size) {
+            // The game's own files only: a mod lying in Data (its .esm or .bsa) is a file
+            // the server may hand out (§26.18).
+            if (is_official_archive(&name) || is_official(&name)) && sizes.contains(&size) {
                 if let Ok((_, h)) = hash_file(&e.path()) {
                     game.insert(h);
                 }
@@ -752,6 +765,16 @@ pub fn local() -> Option<&'static [Entry]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_games_own_archives_are_official() {
+        for n in ["Fallout - Meshes.bsa", "fallout - textures2.BSA", "Update.bsa", "DeadMoney - Main.bsa", "CaravanPack - Main.bsa", "OldWorldBlues - Sounds.bsa"] {
+            assert!(is_official_archive(n), "{n}");
+        }
+        for n in ["LiveSample - Main.bsa", "NVA - Main.bsa", "Fallout.bsa", "DeadMoney.esm", "New Vegas Additions.esm", "Update.esm"] {
+            assert!(!is_official_archive(n), "{n}");
+        }
+    }
 
     fn e(name: &str, size: u64, h: &str) -> Entry {
         Entry { name: name.into(), size, sha256: h.into(), ..Default::default() }
