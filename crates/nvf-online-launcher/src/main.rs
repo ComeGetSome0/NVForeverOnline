@@ -1,0 +1,297 @@
+//! NVForever online test build's launcher (docs/design/online-server.md §26.18): one small
+//! window that keeps the build in its own folder the same as the server's and starts the
+//! game there.
+//!
+//! - It remembers the server's address and the Fallout: New Vegas folder in
+//!   `nvfo-launcher.ini` beside it.
+//! - **Update and play** asks the server's HTTP port (the game's port + 1) for its build's
+//!   list, fetches the files that differ into this folder (the first time: all of them, so a
+//!   folder holding only the launcher becomes the build), then starts `join.cmd <address>`
+//!   with `FNV` set to the game's folder. **Check** only says what differs.
+//! - The player's own files are never touched: `home-*` folders, ads_sway.ini, server.ini,
+//!   the launcher's settings.
+//! - When the list holds a newer launcher, it replaces itself and starts again.
+//! - `--update <address>` / `--check <address>`: the same without a window, into
+//!   `nvfo-launcher.log` (exit code 0 or 1).
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod update;
+
+use eframe::egui::{self, Color32, RichText};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
+use update::Note;
+
+const ICON: &[u8] = include_bytes!("../../nvf-launcher/assets/icon-64.png");
+const DEFAULT_GAME: &str = r"C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas";
+
+/// `nvfo-launcher --update <address>` (or `--check <address>`): no window, the work of
+/// **Update** (or **Check**) on this folder, its lines in `nvfo-launcher.log` beside it; the
+/// exit code is 0 when it went through, 1 when not (for scripts and the live check).
+fn headless(apply: bool, address: String) -> std::process::ExitCode {
+    let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
+    let (tx, rx) = channel();
+    let worker_dir = dir.clone();
+    let worker = std::thread::spawn(move || update::run(worker_dir, address, apply, tx));
+    let mut log = String::new();
+    let mut ok = false;
+    for n in rx {
+        match n {
+            Note::Line(l) => log.push_str(&format!("{l}\n")),
+            Note::Progress(..) => {}
+            Note::Checked { id, files, bytes } => {
+                log.push_str(&format!("checked: the server's build {id}: {files} files to fetch ({})\n", update::megabytes(bytes)));
+                ok = true;
+            }
+            Note::Done { id, fetched, relaunch } => {
+                log.push_str(&format!("done: the server's build {id}, {fetched} files fetched{}\n", if relaunch { ", the launcher replaced" } else { "" }));
+                ok = true;
+            }
+            Note::Failed(e) => log.push_str(&format!("failed: {e}\n")),
+        }
+    }
+    let _ = worker.join();
+    let _ = std::fs::write(dir.join("nvfo-launcher.log"), log);
+    if ok {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, address] = args.as_slice() {
+        if flag == "--update" || flag == "--check" {
+            return headless(flag == "--update", address.clone());
+        }
+    }
+    match window() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(_) => std::process::ExitCode::FAILURE,
+    }
+}
+
+fn window() -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default().with_title("NVForever Online").with_inner_size([620.0, 420.0]).with_min_inner_size([480.0, 340.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native("NVForever Online", options, Box::new(|_| Ok(Box::new(App::new()))))
+}
+
+#[derive(PartialEq)]
+enum After {
+    Nothing,
+    Play,
+}
+
+struct App {
+    dir: PathBuf,
+    server: String,
+    game: String,
+    log: Vec<String>,
+    progress: Option<(u64, u64)>,
+    work: Option<(Receiver<Note>, After)>,
+    error: bool,
+}
+
+/// `key = value` lines.
+fn read_settings(path: &Path) -> (String, String) {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut server = String::new();
+    let mut game = String::new();
+    for l in text.lines() {
+        if let Some((k, v)) = l.split_once('=') {
+            match k.trim() {
+                "server" => server = v.trim().to_string(),
+                "game" => game = v.trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+    (server, game)
+}
+
+fn game_ok(game: &str) -> bool {
+    Path::new(game).join("Data").join("FalloutNV.esm").is_file()
+}
+
+impl App {
+    fn new() -> App {
+        let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
+        // What a replaced launcher left.
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::remove_file(exe.with_extension("exe.old"));
+        }
+        let (server, mut game) = read_settings(&dir.join(update::SETTINGS));
+        if game.is_empty() && game_ok(DEFAULT_GAME) {
+            game = DEFAULT_GAME.to_string();
+        }
+        let installed = std::fs::read_to_string(dir.join(update::BUILD_ID)).ok().map(|s| s.lines().next().unwrap_or("").trim().to_string());
+        let log = vec![match installed {
+            Some(id) => format!("build in this folder: {id}"),
+            None => "no build in this folder yet: Update and play fetches it from the server".into(),
+        }];
+        App { dir, server, game, log, progress: None, work: None, error: false }
+    }
+
+    fn save_settings(&self) {
+        let text = format!("# NVForever online launcher's settings\nserver = {}\ngame = {}\n", self.server.trim(), self.game.trim());
+        let _ = std::fs::write(self.dir.join(update::SETTINGS), text);
+    }
+
+    fn start(&mut self, apply: bool, after: After) {
+        self.save_settings();
+        self.error = false;
+        self.progress = None;
+        let (tx, rx) = channel();
+        let (dir, server) = (self.dir.clone(), self.server.trim().to_string());
+        std::thread::spawn(move || update::run(dir, server, apply, tx));
+        self.work = Some((rx, after));
+    }
+
+    fn play(&mut self) {
+        let join = self.dir.join("join.cmd");
+        if !join.is_file() {
+            self.fail("join.cmd is not in this folder: press Update and play first".into());
+            return;
+        }
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.arg("/C").arg(&join).arg(self.server.trim()).env("FNV", self.game.trim()).current_dir(&self.dir);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_CONSOLE: u32 = 0x10;
+            cmd.creation_flags(CREATE_NEW_CONSOLE);
+        }
+        match cmd.spawn() {
+            Ok(_) => self.log.push("the game starts (its console is the game's log)".into()),
+            Err(e) => self.fail(format!("join.cmd cannot be started: {e}")),
+        }
+    }
+
+    fn fail(&mut self, msg: String) {
+        self.log.push(msg);
+        self.error = true;
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some((rx, _)) = &self.work else { return };
+        let mut finished = None;
+        let mut notes = Vec::new();
+        while let Ok(n) = rx.try_recv() {
+            notes.push(n);
+        }
+        for n in notes {
+            match n {
+                Note::Line(l) => self.log.push(l),
+                Note::Progress(a, b) => self.progress = Some((a, b)),
+                Note::Checked { id, files, bytes } => {
+                    self.log.push(if files == 0 { format!("up to date with the server's build {id}") } else { format!("the server's build {id}: {files} files to fetch ({})", update::megabytes(bytes)) });
+                    finished = Some(false);
+                }
+                Note::Done { id, fetched, relaunch } => {
+                    self.log.push(if fetched == 0 { format!("up to date with the server's build {id}") } else { format!("updated to the server's build {id} ({fetched} files)") });
+                    if relaunch {
+                        self.log.push("the launcher was updated: it starts again".into());
+                        if let Ok(exe) = std::env::current_exe() {
+                            if std::process::Command::new(exe).current_dir(&self.dir).spawn().is_ok() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                        finished = Some(false);
+                    } else {
+                        finished = Some(true);
+                    }
+                }
+                Note::Failed(e) => {
+                    self.fail(e);
+                    finished = Some(false);
+                }
+            }
+        }
+        if let Some(ok) = finished {
+            let after = self.work.take().map(|(_, a)| a);
+            self.progress = None;
+            if ok && after == Some(After::Play) {
+                self.play();
+            }
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_settings();
+        }
+        let busy = self.work.is_some();
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading("NVForever Online");
+            ui.add_space(8.0);
+            egui::Grid::new("fields").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                ui.label("Server");
+                ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.server).hint_text("IP or name, :port if not 47960").desired_width(f32::INFINITY));
+                ui.end_row();
+                ui.label("Fallout: New Vegas");
+                ui.horizontal(|ui| {
+                    #[cfg(windows)]
+                    if ui.add_enabled(!busy, egui::Button::new("Browse…")).clicked() {
+                        if let Some(d) = rfd::FileDialog::new().set_title("Your Fallout: New Vegas folder").pick_folder() {
+                            self.game = d.display().to_string();
+                            self.save_settings();
+                        }
+                    }
+                    ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.game).hint_text("the folder with FalloutNV.exe").desired_width(f32::INFINITY));
+                });
+                ui.end_row();
+                ui.label("");
+                if game_ok(&self.game) {
+                    ui.label(RichText::new("game found").color(Color32::from_rgb(120, 200, 120)));
+                } else {
+                    ui.label(RichText::new("Data\\FalloutNV.esm is not in this folder").color(Color32::from_rgb(230, 170, 80)));
+                }
+                ui.end_row();
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let can_play = !busy && !self.server.trim().is_empty() && game_ok(&self.game);
+                if ui.add_enabled(can_play, egui::Button::new(RichText::new("Update and play").size(18.0))).clicked() {
+                    self.start(true, After::Play);
+                }
+                if ui.add_enabled(!busy && !self.server.trim().is_empty(), egui::Button::new("Update")).clicked() {
+                    self.start(true, After::Nothing);
+                }
+                if ui.add_enabled(!busy && !self.server.trim().is_empty(), egui::Button::new("Check")).clicked() {
+                    self.start(false, After::Nothing);
+                }
+                if ui.add_enabled(!busy && game_ok(&self.game), egui::Button::new("Play without updating")).clicked() {
+                    self.save_settings();
+                    self.play();
+                }
+            });
+            if let Some((a, b)) = self.progress {
+                ui.add(egui::ProgressBar::new(if b == 0 { 1.0 } else { a as f32 / b as f32 }).text(format!("{} of {}", update::megabytes(a), update::megabytes(b))));
+            } else if busy {
+                ui.spinner();
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("Folder: {}", self.dir.display())).weak());
+            ui.separator();
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                let n = self.log.len();
+                for (i, l) in self.log.iter().enumerate() {
+                    let t = RichText::new(l).monospace();
+                    ui.label(if self.error && i + 1 == n { t.color(Color32::from_rgb(240, 110, 110)) } else { t });
+                }
+            });
+        });
+    }
+}

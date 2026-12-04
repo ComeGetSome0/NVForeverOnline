@@ -1,0 +1,23 @@
+[package]
+name = "nvf-online-launcher"
+description = "NVForever online test build's launcher: brings the build in its folder up to the server's over the server's HTTP port, remembers the server and the game's folder, and starts join.cmd (docs/design/online-server.md §26.18)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nvfo-launcher"
+path = "src/main.rs"
+
+[dependencies]
+# The window, as the launcher and the server window have it: egui through eframe on OpenGL
+# (glow). No new crate: the workspace already has every one below.
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
+# Plain HTTP to the game server's file port (no TLS: the server serves http only).
+ureq = { version = "3", default-features = false }
+# Each file's SHA-256, as the server lists it.
+sha2 = "0.10"
+
+# The game-folder picker, as the launcher has it (Windows only: see nvf-launcher's Cargo.toml).
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }

@@ -7,6 +7,11 @@
 //!   else: never a file of the game's (`plugin_sync` keeps those out of the list), never a
 //!   path. `Range: bytes=<from>-` resumes a fetch. Each connection is one request on a thread
 //!   of its own, at most [`MOST_AT_ONCE`] at a time.
+//! - **The test build** (§26.18): when the server's own folder holds `build-id.txt`, the
+//!   server also lists that folder's files at `GET /build/manifest` (text: `nvf-build 1`,
+//!   `id <the build's name>`, then `<sha256> <size> <path>` a line) and hands each out at
+//!   `GET /files/<sha256>`, for the online launcher (crates/nvf-online-launcher). The
+//!   players' own files are never listed ([`build_keeps_out`]).
 //! - **The client** ([`fetch`]) writes into `<blob>.part`, resumes one already there, and
 //!   keeps the file only when its SHA-256 is the one the list gave.
 
@@ -28,6 +33,76 @@ const IDLE: Duration = Duration::from_secs(20);
 /// What the server hands out: SHA-256 → file.
 static FILES: OnceLock<RwLock<HashMap<String, PathBuf>>> = OnceLock::new();
 static OPEN: AtomicUsize = AtomicUsize::new(0);
+/// The test build the server hands out (module notes): its list's text, and SHA-256 → file.
+type Build = (String, HashMap<String, PathBuf>);
+static BUILD: OnceLock<RwLock<Build>> = OnceLock::new();
+/// The file naming a test build, in the server's own folder: only such a folder is handed out.
+pub const BUILD_ID: &str = "build-id.txt";
+/// The most files a build may hold (a guard against a folder that is not a build).
+const BUILD_MOST_FILES: usize = 20_000;
+
+fn build() -> &'static RwLock<Build> {
+    BUILD.get_or_init(Default::default)
+}
+
+/// A file of the build's folder (its path there, `/` between folders) the server never lists:
+/// the players' own (`home-*` folders, ads_sway.ini, server.ini, the launcher's settings) and
+/// what is not the build (zips, half-fetched files, locks, logs).
+pub fn build_keeps_out(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    let first = lower.split('/').next().unwrap_or("");
+    let top = !lower.contains('/');
+    first.starts_with("home-")
+        || (top && matches!(lower.as_str(), "ads_sway.ini" | "server.ini" | "nvfo-launcher.ini"))
+        || [".zip", ".part", ".lock", ".log", ".old", ".tmp", ".pdb"].iter().any(|e| lower.ends_with(e))
+}
+
+fn walk_build(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        let path = entry.path();
+        let Ok(rel) = path.strip_prefix(root) else { continue };
+        let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let rel = rel.join("/");
+        if ft.is_symlink() || build_keeps_out(&rel) {
+            continue;
+        }
+        if ft.is_dir() {
+            walk_build(root, &path, out)?;
+        } else if ft.is_file() {
+            out.push((rel, path));
+            if out.len() > BUILD_MOST_FILES {
+                return Err(format!("more than {BUILD_MOST_FILES} files: not a test build's folder"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// List the test build in `dir` (when it holds [`BUILD_ID`]) and hand it out: its name,
+/// files and bytes; `None` when the folder is no build.
+pub fn share_build(dir: &Path) -> Result<Option<(String, usize, u64)>, String> {
+    let Ok(id) = std::fs::read_to_string(dir.join(BUILD_ID)) else { return Ok(None) };
+    let id = id.lines().next().unwrap_or("").trim().to_string();
+    let mut list = Vec::new();
+    walk_build(dir, dir, &mut list)?;
+    list.sort();
+    let mut text = format!("nvf-build 1\nid {id}\n");
+    let mut map = HashMap::new();
+    let mut bytes = 0;
+    for (rel, path) in list {
+        let (size, sha) = super::plugins::hash_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        text.push_str(&format!("{sha} {size} {rel}\n"));
+        bytes += size;
+        map.insert(sha, path);
+    }
+    let n = map.len();
+    if let Ok(mut b) = build().write() {
+        *b = (text, map);
+    }
+    Ok(Some((id, n, bytes)))
+}
 
 fn files() -> &'static RwLock<HashMap<String, PathBuf>> {
     FILES.get_or_init(Default::default)
@@ -90,11 +165,19 @@ fn answer(mut s: TcpStream) -> std::io::Result<()> {
         }
     }
     let fail = |s: &mut TcpStream, code: u16| write!(s, "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status_line(code));
+    if head.lines().next().is_some_and(|l| l.split_whitespace().take(2).eq(["GET", "/build/manifest"])) {
+        let text = build().read().map(|b| b.0.clone()).unwrap_or_default();
+        if text.is_empty() {
+            return fail(&mut s, 404);
+        }
+        write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n{text}", text.len())?;
+        return s.flush();
+    }
     let (hash, from) = match parse_request(&head) {
         Ok(x) => x,
         Err(code) => return fail(&mut s, code),
     };
-    let path = files().read().ok().and_then(|f| f.get(&hash).cloned());
+    let path = files().read().ok().and_then(|f| f.get(&hash).cloned()).or_else(|| build().read().ok().and_then(|b| b.1.get(&hash).cloned()));
     let Some(path) = path else { return fail(&mut s, 404) };
     let mut f = std::fs::File::open(&path)?;
     let size = f.metadata()?.len();
@@ -234,6 +317,27 @@ mod tests {
         assert!(!other.exists() && !other.with_extension("part").exists());
         // Not handed out: refused.
         assert!(fetch(&base, &"cd".repeat(32), 10, &dir.join("blob3"), &got).unwrap_err().contains("404"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_build_is_listed_without_the_players_own() {
+        assert!(build_keeps_out("home-player/x.ini") && build_keeps_out("server.ini") && build_keeps_out("ads_sway.ini") && build_keeps_out("x.zip"));
+        assert!(!build_keeps_out("nvforever.exe") && !build_keeps_out("server/server.ini") && !build_keeps_out("schemas/fnv/a.json"));
+        let dir = std::env::temp_dir().join(format!("nvf-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(share_build(&dir), Ok(None));
+        for (p, b) in [("build-id.txt", "abc123\n"), ("game.exe", "exe"), ("schemas/a.json", "{}"), ("home-player/save.txt", "mine"), ("server.ini", "mine")] {
+            let f = dir.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b).unwrap();
+        }
+        let (id, n, bytes) = share_build(&dir).unwrap().unwrap();
+        assert_eq!((id.as_str(), n, bytes), ("abc123", 3, 12));
+        let text = build().read().unwrap().0.clone();
+        assert!(text.starts_with("nvf-build 1\nid abc123\n"));
+        assert!(text.contains(" 3 game.exe\n") && text.contains(" 2 schemas/a.json\n") && text.contains(" 7 build-id.txt\n"));
+        assert!(!text.contains("home-player") && !text.contains("server.ini"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

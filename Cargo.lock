@@ -2443,6 +2443,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvf-online-launcher"
+version = "0.8.1"
+dependencies = [
+ "eframe",
+ "rfd",
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "nvf-server"
 version = "0.8.1"
 dependencies = [
