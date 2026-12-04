@@ -36976,8 +36976,8 @@ env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 3 30 
 run_seconds = 30
 expect = [
   { text = "NVF-REPLY 3 bots join for 30 s, 2048 units apart", label = "the bots start" },
-  { re = 'co-op: NetBot1 joined', label = "a bot joins" },
-  { re = 'co-op: NetBot3 joined', label = "every bot joins" },
+  { re = 'co-op: Player 2 joined', label = "a bot joins (its account's name comes later, §26.10)" },
+  { re = 'co-op: Player 4 joined', label = "every bot joins" },
   { re = 'accounts: player \d+ (registered and )?logged in as NetBot\d', label = "a bot logs in to its account (§26.2: movement only after a log-in)" },
   { re = 'gate: player \d+ has its character: the others see it now', label = "a bot makes its character and is let in (§26.2)" },
   { re = 'co-op areas: player \d+ is away from the host, in .*: its surroundings are simulated here', label = "a bot's area is simulated" },
@@ -36997,7 +36997,7 @@ args = ["--play", "--server", "--host", "27995", "--cell", "Goodsprings", "--hou
 env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 20 2048", NVF_NETBOT_CHAT = "2", NVF_NETBOT_FLOOD = "20", NVF_NETBOT_NO_ACCOUNT = "1" }
 run_seconds = 25
 expect = [
-  { re = 'co-op: NetBot1 joined', label = "a bot joins" },
+  { re = 'co-op: Player 2 joined', label = "a bot joins (its account's name comes later, §26.10)" },
   { re = 'accounts: player \d+ (registered and )?logged in as NetBot2', label = "the second bot logs in" },
   { re = 'gate: player \d+: \d+ message\(s\) dropped \(.*chat: logged in to no account', label = "chat without a log-in is dropped" },
   { re = 'gate: player \d+: \d+ message\(s\) dropped \(.*state: logged in to no account', label = "movement without a log-in is dropped (§26.2)" },
@@ -37021,7 +37021,7 @@ env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 4 20 
 run_seconds = 28
 expect = [
   { text = "co-op: the guard: 2 players an address, this PC's too (NVF_SERVER_TEST_GUARD_LOOPBACK, a test aid), 8 s to log in", label = "the guard's settings" },
-  { re = 'co-op: NetBot1 joined', label = "a bot joins" },
+  { re = 'co-op: Player 2 joined', label = "a bot joins (its account's name comes later, §26.10)" },
   { re = 'guard: .*joins refused: too many players from one address', label = "one address's players are limited" },
   { re = 'guard: .*first messages answered with a cookie', label = "first messages are answered with a cookie" },
   { re = 'guard: .*handshakes refused: too many from one address', label = "a flood of handshakes is cut to one address's rate" },

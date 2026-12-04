@@ -2312,6 +2312,24 @@ stand inside buildings, which is why it looked tied to going in.
   (108 combat lines after the boxes) and the world was saved twice. Clippy of nvforever
   passes; the engine tests were not run.
 
+### 26.12 The second merge (2026-12-04)
+
+`online/stimpak-0` (26.8-26.9), `online/name-once-0` (26.10) and `online/menu-freeze-0`
+(26.11) follow one another, so `online/p1-server` moved up to cf3a380 with no merge
+commit. The online smoke scenarios looked for a bot's name in its "joined" line, which a
+player no longer has before its log-in (26.10): they look for "Player 2 joined" now, the
+log-in under the account's name being checked as before.
+
+- **Checked** (--release): clippy of nvforever, nvf-play and nvf-coop; the engine's tests;
+  the four online smoke scenarios; a server with two netbots and a headless client that
+  made its account and its character under one name; `run ShowMessage PrimmMeyersDead`
+  answered without opening, the same box opened by force closed 14 ms later, the world
+  saved twice after it.
+- **Failing, not new**: fnv-game's `player_ref_guard` (game.rs 37 uses of 36 allowed,
+  `listening_player`; coop_actor_tests.rs 7 of 4), since b59283c (26.3). The list is never
+  raised; the uses are to be taken out.
+- **Still open from 26.7**: the syncing screen over the log-in form for 30 s.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
