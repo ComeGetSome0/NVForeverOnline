@@ -555,8 +555,8 @@ fn npcs_reach_guests_and_hits_reach_the_host_once() {
     assert!(seen[0].contains(&Event::Unlocked { id, reference: 0x0001_2345, terminal: false }));
 }
 
-/// A door a guest opens reaches the host and the other guest, naming the guest, and
-/// not back to it; one the host closes reaches the guests.
+/// A door a guest opens reaches the host alone, naming the guest (the host checks it and
+/// sends on what it takes, online-server.md §26.19); one the host sends reaches the guests.
 #[test]
 fn doors_reach_everyone() {
     let (mut host, mut g, _) = host_and(2);
@@ -568,10 +568,15 @@ fn doors_reach_everyone() {
     let ida = a.id().unwrap();
     a.send_door(0x0001_D002, true);
     let door = |seen: &[Event]| seen.iter().any(|e| matches!(e, Event::Door { .. }));
-    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| door(&seen[0]) && door(&seen[2]));
+    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| door(&seen[0]));
     assert!(seen[0].contains(&Event::Door { id: ida, reference: 0x0001_D002, open: true }));
-    assert!(seen[2].contains(&Event::Door { id: 0, reference: 0x0001_D002, open: true }));
-    assert!(!door(&seen[1]), "not back to the guest");
+    // A few rounds more: nothing reaches the guests from the link itself.
+    let mut rounds = 0;
+    let later = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |_| {
+        rounds += 1;
+        rounds >= 30
+    });
+    assert!(!seen[1..].iter().chain(later[1..].iter()).any(|s| door(s)), "not passed on by the link");
     host.send_door(0x0001_D002, false);
     let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| door(&seen[1]) && door(&seen[2]));
     assert!(seen[1..].iter().all(|s| s.contains(&Event::Door { id: 0, reference: 0x0001_D002, open: false })));

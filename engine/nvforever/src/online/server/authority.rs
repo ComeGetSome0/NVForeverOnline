@@ -162,7 +162,10 @@ impl Authority {
     }
 
     /// Whether the server takes player `id`'s state at `feet` in `place` (module notes).
-    pub(in crate::online) fn judge_place(&mut self, ways: Option<&Passages>, id: u8, place: Place, feet: [f32; 3], now: f32) -> bool {
+    /// `passable`: whether the player may pass a door that leads elsewhere (unlocked here,
+    /// or its key held: `checks::passable`).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::online) fn judge_place(&mut self, ways: Option<&Passages>, passable: &dyn Fn(FormId) -> bool, id: u8, place: Place, feet: [f32; 3], now: f32) -> bool {
         if !feet.iter().all(|x| x.is_finite()) {
             return false;
         }
@@ -183,7 +186,7 @@ impl Authority {
                     (p == place && (d < TELEPORT || d <= MAX_SPEED * (now - at))) || {
                         let others: Vec<(Place, [f32; 3])> = self.at.iter().filter(|(o, _)| **o != id).map(|(_, a)| (a.0, a.1)).collect();
                         how = match ways {
-                            Some(w) => w.way((p, f), to, &others),
+                            Some(w) => w.way((p, f), to, &others, passable),
                             None => Some("the world is not read yet"),
                         };
                         how.is_some()
@@ -199,7 +202,11 @@ impl Authority {
             return true;
         }
         let from = self.at.get(&id).map_or("nowhere yet".to_string(), |a| format!("{:?} ({:.0}, {:.0}, {:.0})", a.0, a.1[0], a.1[1], a.1[2]));
-        self.refuse(id, "change of place", &format!("{place:?} ({:.0}, {:.0}, {:.0}) from {from}: no way there", feet[0], feet[1], feet[2]), now);
+        let locked = match (ways, self.at.get(&id)) {
+            (Some(w), Some(a)) => w.locked_door((a.0, a.1), to, passable),
+            _ => false,
+        };
+        self.refuse(id, "change of place", &format!("{place:?} ({:.0}, {:.0}, {:.0}) from {from}: {}", feet[0], feet[1], feet[2], if locked { "its door is locked, its key not held" } else { "no way there" }), now);
         self.astray.entry(id).or_insert((now, f32::MIN));
         false
     }
@@ -464,24 +471,35 @@ mod tests {
         let mut a = Authority::default();
         // Its character's place first: the game's own start is not taken.
         a.expect(0, out, [100.0, 0.0, 0.0], 0.0);
-        assert!(!a.judge_place(Some(&ways), 0, out, [-60_000.0, 0.0, 0.0], 0.1));
+        assert!(!a.judge_place(Some(&ways), &|_| true, 0, out, [-60_000.0, 0.0, 0.0], 0.1));
         assert!(a.returns(1.0).is_empty(), "its trip is under way");
         assert_eq!(a.returns(9.0), vec![(0, out, [100.0, 0.0, 0.0])], "sent again");
-        assert!(a.judge_place(Some(&ways), 0, out, [120.0, 0.0, 0.0], 9.5));
+        assert!(a.judge_place(Some(&ways), &|_| true, 0, out, [120.0, 0.0, 0.0], 9.5));
         assert!(!a.is_astray(0));
         // A run, then the door.
-        assert!(a.judge_place(Some(&ways), 0, out, [400.0, 0.0, 0.0], 10.0));
-        assert!(a.judge_place(Some(&ways), 0, shop, [50.0, 0.0, 0.0], 12.0), "the door");
+        assert!(a.judge_place(Some(&ways), &|_| true, 0, out, [400.0, 0.0, 0.0], 10.0));
+        assert!(a.judge_place(Some(&ways), &|_| true, 0, shop, [50.0, 0.0, 0.0], 12.0), "the door");
         // Elsewhere with no way: refused, and put back where it was.
-        assert!(!a.judge_place(Some(&ways), 0, Place::Interior(9), [0.0; 3], 13.0));
-        assert!(!a.judge_place(Some(&ways), 0, Place::Interior(9), [0.0; 3], 14.0));
+        assert!(!a.judge_place(Some(&ways), &|_| true, 0, Place::Interior(9), [0.0; 3], 13.0));
+        assert!(!a.judge_place(Some(&ways), &|_| true, 0, Place::Interior(9), [0.0; 3], 14.0));
         assert_eq!(a.returns(14.0), vec![(0, shop, [50.0, 0.0, 0.0])]);
         assert!(a.returns(15.0).is_empty(), "not again so soon");
-        assert!(a.judge_place(Some(&ways), 0, shop, [55.0, 0.0, 0.0], 15.0), "back");
+        assert!(a.judge_place(Some(&ways), &|_| true, 0, shop, [55.0, 0.0, 0.0], 15.0), "back");
         // A jump in one place, then one long silence a run explains.
-        assert!(!a.judge_place(Some(&ways), 0, shop, [9_000.0, 0.0, 0.0], 15.1));
-        assert!(a.judge_place(Some(&ways), 0, shop, [9_000.0, 0.0, 0.0], 25.0));
-        assert!(!a.judge_place(Some(&ways), 0, shop, [f32::NAN, 0.0, 0.0], 26.0));
+        assert!(!a.judge_place(Some(&ways), &|_| true, 0, shop, [9_000.0, 0.0, 0.0], 15.1));
+        assert!(a.judge_place(Some(&ways), &|_| true, 0, shop, [9_000.0, 0.0, 0.0], 25.0));
+        assert!(!a.judge_place(Some(&ways), &|_| true, 0, shop, [f32::NAN, 0.0, 0.0], 26.0));
+    }
+
+    /// A door that leads elsewhere is no way while it is locked to the player (§26.19).
+    #[test]
+    fn a_locked_door_is_no_way() {
+        let (out, shop) = (Place::Exterior(1), Place::Interior(7));
+        let ways = Passages::of(vec![((out, [0.0; 3]), (shop, [50.0, 0.0, 0.0]))], Vec::new(), Vec::new());
+        let mut a = Authority::default();
+        assert!(a.judge_place(Some(&ways), &|_| false, 0, out, [100.0, 0.0, 0.0], 0.0));
+        assert!(!a.judge_place(Some(&ways), &|_| false, 0, shop, [50.0, 0.0, 0.0], 1.0), "locked, no key");
+        assert!(a.judge_place(Some(&ways), &|_| true, 0, shop, [50.0, 0.0, 0.0], 2.0), "unlocked, or its key held");
     }
 
     /// A grenade's damage is its explosion's, the weapon's own is 1 (§26.9).
