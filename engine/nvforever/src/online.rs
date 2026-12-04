@@ -164,7 +164,7 @@ use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
 pub use server::{admin, snapshot};
-use server::{areas, authority, far_combat, gate, holdings, ownership, passages};
+use server::{areas, authority, checks, far_combat, gate, holdings, ownership, passages};
 pub(crate) use areas::private_mb;
 use client::revive;
 use client::world::*;
@@ -488,6 +488,7 @@ impl Plugin for OnlinePlugin {
             gate: Default::default(),
             creation: Default::default(),
             authority: Default::default(),
+            checks: Default::default(),
             passages: None,
             ledger: Default::default(),
             predict: Default::default(),
@@ -750,6 +751,9 @@ pub(crate) struct Coop {
     creation: creation::Creation,
     /// An online server's checks of its players' hits and moves ([`authority`]).
     authority: authority::Authority,
+    /// An online server's checks of its players' drops, pickups, unlocks and doors
+    /// ([`checks`], §26.20).
+    checks: checks::Checks,
     /// The server: the ways between places, read once the world is (`passages`).
     passages: Option<passages::Passages>,
     /// The server: stakes and trades between players (`wagers`).
@@ -1779,6 +1783,7 @@ fn take_events(
     if gated {
         let here: Vec<u8> = coop.peers.keys().copied().collect();
         coop.gate.keep(|id| here.contains(&id));
+        coop.checks.keep(|id| here.contains(&id));
         coop.gate.log_guard(link.guard_counts(), wall);
         coop.gate.let_in(link, &here, |id| coop.characters.kept(id));
         if let (None, Some(rt), Some(sim)) = (coop.passages.as_ref(), rt.as_deref(), sim.as_deref()) {
@@ -1828,7 +1833,12 @@ fn take_events(
                         continue;
                     }
                     let free = any_move || coop.accounts.is_netbot(id, link.peer_addr(id));
-                    if !free && !coop.authority.judge_place(coop.passages.as_ref(), id, state.place, state.feet, now) {
+                    // A door that leads elsewhere is a way only unlocked here, or with its key
+                    // held (`checks`, §26.20).
+                    let actor = coop.peers.get(&id).and_then(|p| p.actor);
+                    let (k, world) = (&coop.characters, sim.as_deref().map(|s| &s.world));
+                    let passable = |d: FormId| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, id, key.0).unwrap_or(0) > 0));
+                    if !free && !coop.authority.judge_place(coop.passages.as_ref(), &passable, id, state.place, state.feet, now) {
                         continue;
                     }
                 }
@@ -2068,8 +2078,33 @@ fn take_events(
             }
             Event::Unlocked { id, reference, terminal } => {
                 if let (Some(rt), Some(sim)) = (rt.as_deref_mut(), sim.as_deref_mut()) {
+                    // The server checks it first, and passes on only what it takes and was
+                    // still locked here (`checks`, §26.20: a message comes in copies); the
+                    // link passes no player's unlock on itself.
+                    let mut pass_on = None;
+                    if gated {
+                        let actor = coop.peers.get(&id).and_then(|p| p.actor);
+                        let who = label(id, &coop.peers.get(&id).map_or(String::new(), |p| p.name.clone()));
+                        match checks::unlock(&coop.characters, actor, sim, rt, id, FormId(reference), terminal) {
+                            Err(why) => {
+                                let what = format!("{} {reference:#010X}{}: {why}", sim.ref_name(None, reference).unwrap_or("?"), if terminal { " (a terminal)" } else { "" });
+                                coop.checks.refuse(coop.characters.store(), &who, id, "unlock", &what, now);
+                                coop.repl.resend(id, reference);
+                                continue;
+                            }
+                            Ok(how) => {
+                                pass_on = Some(how);
+                                if !terminal && how == "picked" {
+                                    coop.characters.crime(id, characters::Crime::Lock(FormId(reference)));
+                                }
+                            }
+                        }
+                    }
                     if unlock(sim, &mut rt.game, FormId(reference), terminal) {
-                        info!("co-op: {} unlocked {reference:#010X}{}", label(id, &coop.peers.get(&id).map_or(String::new(), |p| p.name.clone())), if terminal { " (a terminal)" } else { "" });
+                        if pass_on.is_some() {
+                            link.send_unlock(reference, terminal);
+                        }
+                        info!("co-op: {} unlocked {reference:#010X}{}{}", label(id, &coop.peers.get(&id).map_or(String::new(), |p| p.name.clone())), if terminal { " (a terminal)" } else { "" }, pass_on.map_or(String::new(), |h| format!(", checked: {h}")));
                     }
                 }
             }
@@ -2695,8 +2730,32 @@ fn share_doors(
         coop.door_used.insert(u.reference, now);
     }
     coop.door_used.retain(|_, at| now - *at < DOOR_HELD);
-    for (id, r, open) in coop.doors_in.drain(..) {
+    let checked = is_host && server();
+    for (id, r, open) in std::mem::take(&mut coop.doors_in) {
         let r = FormId(r);
+        // The server checks a player's door first (`checks`, §26.20), and passes on only
+        // what it takes; the link passes no player's door on itself.
+        if checked && id != 0 {
+            let actor = coop.peers.get(&id).and_then(|p| p.actor);
+            let k = &coop.characters;
+            let world = &sim.world;
+            match checks::door(world, actor, r, open, |key| characters::held_by(k, actor, world, id, key.0).unwrap_or(0) > 0) {
+                Err(why) => {
+                    let who = label(id, &coop.peers.get(&id).map_or(String::new(), |p| p.name.clone()));
+                    let what = format!("{} door {r}: {why}", if open { "opened" } else { "closed" });
+                    coop.checks.refuse(coop.characters.store(), &who, id, "door", &what, now);
+                    coop.repl.resend(id, r.0);
+                    continue;
+                }
+                Ok(keyed) => {
+                    if keyed {
+                        let _ = sim.world.unlock(r);
+                        info!("checks: player {} opened door {r} with its key: unlocked", id + 1);
+                    }
+                    link.send_door(r.0, open);
+                }
+            }
+        }
         if door_open(&sim.world, r).is_some_and(|was| was != open) {
             if !is_host {
                 coop.doors_was.entry(r).or_insert(!open);

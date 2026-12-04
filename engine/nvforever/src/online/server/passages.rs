@@ -3,7 +3,8 @@
 //! in one, only by one of them; before, any was taken. Read once from the load order.
 //!
 //! - **A door** that leads elsewhere: the player last stood by it ([`LEAVE`]) and arrives
-//!   where it leads ([`ARRIVE`]).
+//!   where it leads ([`ARRIVE`]); the door unlocked in the server's world, or its key held
+//!   (`checks::passable`, §26.20).
 //! - **A fast travel**, from outdoors: to a map marker (or the reference it lands at,
 //!   [`MARKER`]), or beside another player outdoors.
 //! - **A script's move of the player** (`player.MoveTo`, `MoveToMarkerWithFade`: a lift, a
@@ -45,7 +46,7 @@ fn place_of_cell(refs: &RefTable, cell: FormId) -> Place {
 /// Every way (module notes).
 #[derive(Default)]
 pub struct Passages {
-    doors: Vec<(Spot, Spot)>,
+    doors: Vec<(FormId, Spot, Spot)>,
     markers: Vec<Spot>,
     scripted: Vec<Spot>,
 }
@@ -54,10 +55,10 @@ impl Passages {
     pub fn read(refs: &RefTable, data: &GameData) -> Passages {
         let mut p = Passages::default();
         let at = |id: FormId| refs.get(id).and_then(|r| Some((place_of_cell(refs, r.cell?), r.pos)));
-        for r in refs.refs.values() {
+        for (&id, r) in &refs.refs {
             let Some(here) = r.cell.map(|c| (place_of_cell(refs, c), r.pos)) else { continue };
             if let Some((t, cell)) = r.teleport.as_ref().and_then(|t| Some((t, refs.teleport_cell(t)?))) {
-                p.doors.push((here, (place_of_cell(refs, cell), t.pos)));
+                p.doors.push((id, here, (place_of_cell(refs, cell), t.pos)));
             }
             if r.map_marker.is_some() {
                 p.markers.push(here);
@@ -83,10 +84,12 @@ impl Passages {
         p
     }
 
-    /// How a player gets from `from` to `to` (`others`: where the other players are), in
-    /// words; `None`: no way.
-    pub fn way(&self, from: Spot, to: Spot, others: &[Spot]) -> Option<&'static str> {
-        if self.doors.iter().any(|(a, b)| near(*b, to, ARRIVE) && near(*a, from, LEAVE)) {
+    /// How a player gets from `from` to `to` (`others`: where the other players are;
+    /// `passable`: whether it may pass a door, unlocked or with its key), in words; `None`:
+    /// no way.
+    pub fn way(&self, from: Spot, to: Spot, others: &[Spot], passable: &dyn Fn(FormId) -> bool) -> Option<&'static str> {
+        let doors = || self.doors.iter().filter(|(_, a, b)| near(*b, to, ARRIVE) && near(*a, from, LEAVE));
+        if doors().any(|(d, _, _)| passable(*d)) {
             return Some("a door");
         }
         let outdoors = |s: Spot| matches!(s.0, Place::Exterior(_));
@@ -101,8 +104,14 @@ impl Passages {
         self.scripted.iter().any(|m| near(*m, to, ARRIVE)).then_some("a script's move")
     }
 
+    /// Whether a door from `from` to `to` is there but locked to the player (`passable`).
+    pub fn locked_door(&self, from: Spot, to: Spot, passable: &dyn Fn(FormId) -> bool) -> bool {
+        self.doors.iter().any(|(d, a, b)| near(*b, to, ARRIVE) && near(*a, from, LEAVE) && !passable(*d))
+    }
+
     #[cfg(test)]
     pub fn of(doors: Vec<(Spot, Spot)>, markers: Vec<Spot>, scripted: Vec<Spot>) -> Passages {
+        let doors = doors.into_iter().enumerate().map(|(i, (a, b))| (FormId(0x100 + i as u32), a, b)).collect();
         Passages { doors, markers, scripted }
     }
 }
@@ -115,7 +124,7 @@ mod tests {
     fn a_door_a_marker_and_a_scripts_move_are_ways_and_nothing_else_is() {
         let (out, shop, lift) = (Place::Exterior(1), Place::Interior(7), Place::Interior(8));
         let p = Passages::of(vec![((out, [0.0; 3]), (shop, [50.0, 0.0, 0.0]))], vec![(out, [90_000.0, 0.0, 0.0])], vec![(lift, [10.0, 0.0, 0.0])]);
-        let by = |from, to| p.way(from, to, &[(out, [-70_000.0, 0.0, 0.0])]);
+        let by = |from, to| p.way(from, to, &[(out, [-70_000.0, 0.0, 0.0])], &|_| true);
         assert_eq!(by((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0])), Some("a door"));
         assert_eq!(by((out, [5000.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0])), None, "too far from the door");
         assert_eq!(by((out, [300.0, 0.0, 0.0]), (shop, [4000.0, 5.0, 0.0])), None, "not where the door leads");
@@ -125,5 +134,10 @@ mod tests {
         assert_eq!(by((out, [0.0; 3]), (out, [-70_100.0, 0.0, 0.0])), Some("a fast travel to a player"));
         assert_eq!(by((shop, [0.0; 3]), (lift, [0.0; 3])), Some("a script's move"));
         assert_eq!(by((out, [0.0; 3]), (out, [40_000.0, 0.0, 0.0])), None);
+        // A door locked to the player is no way (§26.20).
+        let locked = |d: FormId| d != FormId(0x100);
+        assert_eq!(p.way((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &[], &locked), None);
+        assert!(p.locked_door((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &locked));
+        assert!(!p.locked_door((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &|_| true));
     }
 }

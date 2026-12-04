@@ -84,6 +84,16 @@ impl Repl {
     pub(super) fn digest_now(&mut self) {
         self.last_digest = f32::MIN;
     }
+
+    /// The server: reference `reference`'s state goes to player `id` again on the next
+    /// round, whether it thinks the player has it or not (a refused act of the player's own
+    /// game changed its copy, `online::server::checks`).
+    pub(super) fn resend(&mut self, id: u8, reference: u32) {
+        if let Some(s) = self.shadows.get_mut(&id) {
+            s.forget(reference);
+        }
+        self.forced.entry(id).or_default().insert(reference);
+    }
 }
 
 /// A guest's ask for its place's state (`Effect::Sync`): where it stands, when it came,
@@ -113,9 +123,12 @@ const SYNC_NEAR: f32 = 2000.0;
 
 #[derive(Default)]
 pub(super) struct Repl {
-    /// An online server's items picked up from the ground by its players, and dropped
-    /// (player, form, count: - dropped), for their stand-ins (`online::characters`).
-    pub picked_up: Vec<(u8, u32, i32)>,
+    /// An online server's drops and pickups heard, checked after the stream is read
+    /// (`online::server::checks`).
+    loose_in: Vec<(u8, Loose)>,
+    /// A client: the forging test aid's acts sent (`checks::forged_acts`), and since when
+    /// its character is ready.
+    forge: (usize, Option<f32>),
     /// A client of an online server: its player's items that left by a move the server
     /// makes (dropped, a pickup given back), for `online::holdings` (form, count).
     pub excuses: Vec<(u32, i32)>,
@@ -439,9 +452,7 @@ pub(super) fn replicate(
     send_carry(coop, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
         let moved = host_side(coop, sim, script.as_deref_mut(), actor_world.as_deref(), now);
-        for (id, form, count) in std::mem::take(&mut coop.repl.picked_up) {
-            coop.characters.moved(id, form, count);
-        }
+        host_loose(coop, sim, now);
         moved
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::JoinedServer`,
@@ -461,6 +472,7 @@ pub(super) fn replicate(
             info!("replication: this game is kept as the guest's own; the host's stream ({} messages waiting) is applied", coop.repl.inbox.len());
         }
         let moved = guest_side(&mut commands, coop, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
+        forge(coop, sim, now);
         for (form, n) in std::mem::take(&mut coop.repl.excuses) {
             coop.characters.excuse(form, n);
         }
@@ -664,7 +676,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         }
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
-                    host_loose(link, r, sim, id, l);
+                    r.loose_in.push((id, l));
                 } else if let Some(m) = repl::unpack_stash(&item) {
                     r.stash_in.push((id, m));
                 } else if let Some(m) = repl::unpack_trade(&item) {
@@ -1218,46 +1230,126 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
 const DROP_REST: f32 = 0.5;
 const DROP_STILL: f32 = 1.0;
 
-/// The host: a guest's dropped item or pickup (queue item 135, module notes).
-fn host_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, id: u8, l: Loose) {
-    match l {
-        Loose::Dropped { local, base, count, cell, pos, rot } => match sim.world.place(FormId(base), (cell != 0).then_some(FormId(cell)), pos, rot, count) {
-            Ok(made) => {
-                if let Ok(s) = sim.world.get(made) {
-                    s.player_drop = true;
+/// The server: its players' dropped items and pickups (queue item 135, module notes),
+/// each checked first (`online::server::checks`, §26.20): a drop only of what the
+/// player's stand-in holds and near it, a pickup only within its reach.
+fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
+    use super::server::checks::{self, Spot};
+    let Some(link) = coop.link.as_ref() else { return };
+    let heard = std::mem::take(&mut coop.repl.loose_in);
+    let r = &mut coop.repl;
+    for (id, l) in heard {
+        let actor = coop.peers.get(&id).and_then(|p| p.actor);
+        let who = coop.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
+        let at: Option<Spot> = actor.and_then(|a| checks::spot_of(&sim.world, a));
+        match l {
+            Loose::Dropped { local, base, count, cell, pos, rot } => {
+                let cell = (cell != 0).then_some(FormId(cell));
+                let held = super::characters::held_by(&coop.characters, actor, &sim.world, id, base);
+                let judged = checks::drop_count(held, count).and_then(|n| {
+                    if !pos.iter().chain(rot.iter()).all(|x| x.is_finite()) {
+                        return Err("not a place".into());
+                    }
+                    checks::within(at, Some((checks::space(&sim.world, cell), pos)), checks::DROP_REACH).map(|_| n)
+                });
+                let n = match judged {
+                    Ok(n) => n,
+                    Err(why) => {
+                        let what = format!("{} x{count} ({base:#010X}): {why}", sim.name(FormId(base)).unwrap_or("?"));
+                        coop.checks.refuse(coop.characters.store(), &who, id, "drop", &what, now);
+                        // Its game takes its own copy away, and is told what it holds.
+                        link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference: local, base, count: 0 }));
+                        coop.characters.recount(id, base);
+                        continue;
+                    }
+                };
+                match sim.world.place(FormId(base), cell, pos, rot, n) {
+                    Ok(made) => {
+                        if let Ok(s) = sim.world.get(made) {
+                            s.player_drop = true;
+                        }
+                        r.loose += 1;
+                        // Off the player's stand-in (`online::characters`).
+                        coop.characters.moved(id, base, -n);
+                        if n < count {
+                            coop.checks.refuse(coop.characters.store(), &who, id, "drop", &format!("{} x{count} ({base:#010X}): its stand-in held {n}, which alone is placed", sim.name(FormId(base)).unwrap_or("?")), now);
+                            coop.characters.recount(id, base);
+                        }
+                        info!("replication: player {} dropped {} x{n}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"));
+                        link.send_reliable(Some(id), repl::pack_loose(&Loose::Made { local, host: made.0 }));
+                    }
+                    Err(e) => {
+                        warn!("replication: player {}'s dropped {base:#010X} cannot be made here: {e:?}", id + 1);
+                        link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference: local, base, count: 0 }));
+                        coop.characters.recount(id, base);
+                    }
                 }
+            }
+            Loose::Took { reference } => {
+                let rf = FormId(reference);
+                // Online, any loose item of the world (one the plugins placed too): it is read in
+                // (`get`: not yet changed, it has no state of its own).
+                let online = online_loot() && sim.world.forms.item(sim.world.peek(rf).map(|s| s.base).or_else(|| sim.world.placed.get(rf).map(|p| p.base)).unwrap_or(FormId(0))).is_some();
+                if online {
+                    let _ = sim.world.get(rf);
+                }
+                let lying = sim.world.peek(rf).filter(|s| s.player_drop || online).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled(), s.player_drop));
                 r.loose += 1;
-                // Off the player's stand-in (`online::characters`).
-                r.picked_up.push((id, base, -count.max(1)));
-                info!("replication: player {} dropped {} x{count}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"));
-                link.send_reliable(Some(id), repl::pack_loose(&Loose::Made { local, host: made.0 }));
-            }
-            Err(e) => warn!("replication: player {}'s dropped {base:#010X} cannot be made here: {e:?}", id + 1),
-        },
-        Loose::Took { reference } => {
-            let rf = FormId(reference);
-            // Online, any loose item of the world (one the plugins placed too): it is read in
-            // (`get`: not yet changed, it has no state of its own).
-            let online = online_loot() && sim.world.forms.item(sim.world.peek(rf).map(|s| s.base).or_else(|| sim.world.placed.get(rf).map(|p| p.base)).unwrap_or(FormId(0))).is_some();
-            if online {
-                let _ = sim.world.get(rf);
-            }
-            let lying = sim.world.peek(rf).filter(|s| s.player_drop || online).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled()));
-            r.loose += 1;
-            match lying {
-                Some((base, count, true)) => {
-                    let _ = sim.world.set_deleted(rf, true);
-                    r.picked_up.push((id, base, count.max(1)));
-                    info!("replication: player {} took {} x{count} {rf}: gone for every player", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
+                match lying {
+                    Some((base, count, true, dropped)) => {
+                        if let Err(why) = checks::within(at, checks::spot_of(&sim.world, rf), checks::PICK_REACH) {
+                            let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
+                            coop.checks.refuse(coop.characters.store(), &who, id, "pickup", &what, now);
+                            link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
+                            r.resend(id, reference);
+                            continue;
+                        }
+                        let _ = sim.world.set_deleted(rf, true);
+                        coop.characters.moved(id, base, count.max(1));
+                        // A world item another owns is a theft by the game's rules.
+                        if !dropped {
+                            coop.characters.crime(id, super::characters::Crime::Took { reference: rf, item: FormId(base), count: count.max(1) });
+                        }
+                        info!("replication: player {} took {} x{count} {rf}: gone for every player", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
+                    }
+                    Some((base, count, false, _)) => {
+                        info!("replication: player {} took {} {rf}, but it was already taken: it gives it back", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
+                        link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
+                    }
+                    None => warn!("replication: player {} took {rf}, which is no player's dropped item here", id + 1),
                 }
-                Some((base, count, false)) => {
-                    info!("replication: player {} took {} {rf}, but it was already taken: it gives it back", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
-                    link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
-                }
-                None => warn!("replication: player {} took {rf}, which is no player's dropped item here", id + 1),
             }
+            Loose::Made { .. } | Loose::Refused { .. } => {}
         }
-        Loose::Made { .. } | Loose::Refused { .. } => {}
+    }
+}
+
+/// A client: the forging test aid's acts (`online::server::checks` module notes), one
+/// every [`checks::FORGE_EVERY`] seconds once its character is ready, whatever its own
+/// world holds.
+fn forge(coop: &mut Coop, sim: &nvf_play::sim::SimState, now: f32) {
+    use super::server::checks::{self, Act};
+    static ACTS: std::sync::OnceLock<Vec<Act>> = std::sync::OnceLock::new();
+    let acts = ACTS.get_or_init(checks::forged_acts);
+    let n = coop.repl.forge.0;
+    let (Some(&act), Some(link), true) = (acts.get(n), coop.link.as_ref(), coop.characters.made_or_kept()) else { return };
+    let since = *coop.repl.forge.1.get_or_insert(now);
+    if now < since + checks::FORGE_AFTER + checks::FORGE_EVERY * n as f32 {
+        return;
+    }
+    coop.repl.forge.0 += 1;
+    warn!("checks: test aid: this player forges {act:?}");
+    match act {
+        Act::Drop { form, count, far } => {
+            let Some((cell, mut pos)) = sim.world.peek(FormId::PLAYER_REF).map(|s| (s.cell.map_or(0, |c| c.0), s.pos)) else { return };
+            if far {
+                pos[0] += 5000.0;
+            }
+            link.send_reliable(None, repl::pack_loose(&Loose::Dropped { local: 0xFF8F_0000 + n as u32, base: form, count, cell, pos, rot: [0.0; 3] }));
+        }
+        Act::Take(reference) => link.send_reliable(None, repl::pack_loose(&Loose::Took { reference })),
+        Act::Unlock { reference, terminal } => link.send_unlock(reference, terminal),
+        Act::Door { reference, open } => link.send_door(reference, open),
     }
 }
 
@@ -1291,11 +1383,19 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
                 }
             }
         }
+        // Its own drop the server did not take (`online::server::checks`): its copy goes,
+        // and the server tells what it holds.
+        Loose::Refused { reference, count: 0, .. } if reference >= GUEST_CREATED => {
+            r.loose += 1;
+            let _ = sim.world.set_deleted(FormId(reference), true);
+            moved.push(reference);
+            info!("replication: the server did not take this player's drop {reference:#010X}: taken away here");
+        }
         Loose::Refused { reference, base, count } => {
             r.loose += 1;
             let back = sim.world.remove_item(FormId::PLAYER_REF, FormId(base), count).unwrap_or(0);
             r.excuses.push((base, back));
-            info!("replication: another player took {} {reference:#010X} first: {back} of {count} given back", sim.name(FormId(base)).unwrap_or("?"));
+            info!("replication: the server did not give this player {} {reference:#010X} (another player took it first, or it was out of reach): {back} of {count} given back", sim.name(FormId(base)).unwrap_or("?"));
         }
         Loose::Dropped { .. } | Loose::Took { .. } => {}
     }

@@ -2605,7 +2605,6 @@ server's address and the game's folder be remembered [design].
   untouched, no server.ini, ads_sway.ini or home-* came; a second run said "0 of 47 files
   differ"; with one file deleted, the next run fetched just it. The window opened
   ("NVForever Online") and closed.
-
 ### 26.19 No plugins line to write (2026-12-04)
 
 The owner (2026-12-04): a server whose `plugins` line listed `NewVegasAdditions.esm` before
@@ -2648,6 +2647,76 @@ the ini".
   `--plugins FalloutNV.esm NewVegasAdditions.esm DeadMoney.esm HonestHearts.esm` moved
   NewVegasAdditions.esm after DeadMoney.esm and HonestHearts.esm and then left it out for
   its master OldWorldBlues.esm, which that list did not have.
+
+### 26.20 Drops, pickups, locks and doors checked (2026-12-04)
+
+Built on online/server-checks-1 (from p1-server, where it is §26.13) and merged onto
+online/launcher-0 as online/checks-launcher-0 (§26.19 there), then onto online/test-combined as
+online/checks-combined (2026-12-05), for the test build.
+
+The owner approved four fixes (2026-12-04): the server took a player's drop, pickup, unlock
+and door on its game's word. A forged client could place in the world any item it never
+held (the stand-in's count only warned after), take any loose item from anywhere, open any
+lock and hack any terminal, and open any door from anywhere; the link itself passed its
+unlocks and doors on to the other players before the server saw them. Now the server checks
+each first (`online::server::checks`) [design]; an honest player loses nothing:
+
+- **Drops** (`replication::host_loose`). Only what the player's stand-in holds (the server's
+  count with its moves not yet on it, `characters::held_by`), at most that much (a drop of
+  more places what it holds), and only within 2500 units of where the server has the player
+  (a throw and its fall; the client tells a drop once it lies still, up to 10 s). Refused:
+  the client's own copy is taken away (`Loose::Refused` with count 0 for its own reference:
+  an older client ignores it) and the server's count is told it (`Kept::recount`), so the
+  item is back in its inventory.
+- **Pickups** (`Loose::Took`). The stand-in within 600 units of the item (the reach of a
+  shared container's take, four times the game's activation reach, for the stand-in's lag).
+  Refused: `Loose::Refused` (the client gives it back) and the item sent to that player
+  again (`Repl::resend`). A world item (not a player's drop) another owns is a theft by the
+  game's rules on the player's character (`Kept::crime`, `Game::player_stole`: karma; audit
+  `crime`).
+- **Unlocks** (online.rs `Event::Unlocked`). The stand-in within 600 units. A lock: its key
+  held, or the character's Lockpick (by the game's rules on its character,
+  `characters::as_character`) at the lock's level with a bobby pin held (`lockpick::may_pick`;
+  the pins a picking breaks are the client's intents as before, none is taken here). A
+  terminal: open to the player already (unlocked, hacked, its password held), or the
+  character's Science at its difficulty (`hacking::may_hack`). Taken: unlocked in the
+  server's world and sent on to every player by the server; an owned lock picked costs karma
+  (`Game::player_opened_lock`). Refused: the lock's state is sent to that player again.
+- **Doors** (`share_doors`). The stand-in within 600 units, and a door the server holds locked
+  is not opened unless the player holds its key (then it is unlocked for good, as the game's
+  activation leaves it). Refused: the door's state sent to that player again. A door that
+  leads elsewhere is a way (`passages`, §26.6) only when it is unlocked here or its key is
+  held (`a locked door is no way`; the refusal says "its door is locked").
+- **The link** (`nvf_coop::net`) passes no player's unlock or door on itself any more: the
+  server sends on what it takes. No message changed; the protocol stays as it was (168 on p1-server, 170 with the launcher).
+- **Containers** (`stash`). One the server holds locked is neither shown nor taken from or
+  put in; a take out of one another owns (not a body) is a theft as above.
+- **Log and audit**: `checks: player N (name)'s drop refused (k so far): why`, at most once a
+  second a player and kind, audited then (`refused-drop`, `refused-pickup`,
+  `refused-unlock`, `refused-door`).
+- **Test aid** (a client's, behind `online-test-aids`): `NVF_COOP_TEST_FORGE` takes the
+  parts `drop:<form>:<n>`, `fardrop:<form>:<n>`, `take:<ref>`, `unlock:<ref>`, `hack:<ref>`,
+  `door:<ref>:<0|1>` (hexadecimal): sent as messages, one every 3 s from 8 s after the
+  character is ready, whatever the client's world holds.
+- **Checked** [observed, 2026-12-04]: clippy (`-D warnings`) of nvforever, nvf-play and
+  nvf-coop; a release-quick build; a live run in Goodsprings (a server with FalloutNV.esm
+  only, 2 netbots, a headless client registering and forging the acts above). Refused, each
+  logged and audited: a drop of Moonshine ("its stand-in holds none"), a drop 5000 units away
+  ("more than 2500"), a pickup of Moonshine 0x00108BAC 1627 units away ("more than 600"), the
+  Floor Safe 0x0010873F ("Lockpick 17, the lock needs 75"), a terminal in another cell ("not in
+  the player's space"), a door 1737 units away, and door 0x00108BC7 while locked ("locked
+  here"). Taken: a drop of 5 caps (placed, the client's copy replaced), the Paperweight
+  0x00108732 (a theft from GSTrudy's: karma -5, audit `crime`), terminal 0x0010872F ("checked:
+  hacked"), door 0x00108BC7 unlocked ("checked: picked", an owned lock: karma -5) then opened,
+  door 0x00108BC8 opened. Each unlock comes three times (the link's copies): the server sends
+  on only the one that changed its world. The engine's tests were not run (the owner's wish
+  that day); the new unit tests (`checks`, `authority`, `passages`, nvf-coop's
+  `doors_reach_everyone`) wait for the next test run.
+- **Not yet**: the owner of a stolen item or picked lock does not turn on the player (the
+  game's detection does not run for a stand-in: only karma and the audit); a refused hack
+  leaves the client's own terminal screen hacked until it is opened again; a locked shared
+  container and a locked door as a passage were not tried live; the client putting back a
+  refused lock or door (the state sent again) was checked by reading only.
 
 ## 18. Containers and prediction
 
