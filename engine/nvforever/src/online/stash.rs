@@ -27,8 +27,13 @@
 //!   the theft are the server's. A plain take from a living actor that is not a companion
 //!   is refused.
 //!
+//! - **Locks and owners** (§26.13): a container the server holds locked is neither shown
+//!   nor taken from or put in (a player's picking is checked first, `checks::unlock`); a
+//!   take out of one another owns is a theft by the game's rules on the player's character
+//!   (`characters::Crime`).
+//!
 //! Not yet [design]: an item's condition and mods (the view carries form and count; a
-//! taken weapon is whole); locked and owned containers' rules (`crate::crime`), a menu
+//! taken weapon is whole); the owner's side that sees a theft turning on the player, a menu
 //! that waits for the server's contents before it lists, refilling (§18.1), players'
 //! bodies (§11.1). Log: `stash: ...`.
 
@@ -88,6 +93,11 @@ fn shown(sim: &nvf_play::sim::SimState, rt: Option<&nvf_play::script::Runtime>, 
 fn alive(sim: &nvf_play::sim::SimState, rt: &nvf_play::script::Runtime, c: u32) -> bool {
     let base = sim.world.peek(FormId(c)).map(|s| s.base).or_else(|| sim.base_of(c));
     (rt.game.is_coop_actor(FormId(c)) || base.and_then(|b| sim.forms.sig(b)).is_some_and(|s| matches!(&s, b"NPC_" | b"CREA"))) && !rt.game.is_dead(FormId(c))
+}
+
+/// Whether the server holds container `c` locked (a lock no player opened here).
+fn locked(sim: &nvf_play::sim::SimState, c: u32) -> bool {
+    sim.world.lock_of(FormId(c)).is_some_and(|l| l.locked)
 }
 
 /// A container's database owner name.
@@ -174,6 +184,13 @@ pub fn share_containers_server(
                     warn!("stash: {} opened {container:#010X}, which holds nothing here", name(id));
                     continue;
                 }
+                // One the server holds locked is not shown (§26.13): its lock was not
+                // opened here (`checks::unlock`).
+                if locked(sim, container) {
+                    warn!("stash: {} opened {} {container:#010X}, locked here: not shown", name(id), sim.ref_name(None, container).unwrap_or("?"));
+                    coop.repl.resend(id, container);
+                    continue;
+                }
                 if let Some(s) = sim.world.peek(FormId(container)) {
                     info!("stash: {} opened {} {container:#010X} (base {}, cell {:?}, placed {}): {} stacks here", name(id), sim.ref_name(None, container).unwrap_or("?"), s.base, s.cell, sim.world.placed.get(FormId(container)).is_some(), s.inventory.as_ref().map_or(0, |i| i.len()));
                 }
@@ -199,6 +216,8 @@ pub fn share_containers_server(
                     Some(rt) if reach.is_ok() && alive(sim, rt, container) && !rt.game.is_teammate(FormId(container)) => Err("a living actor's".to_string()),
                     _ => reach,
                 };
+                // Locked here: its lock was not opened (§26.13).
+                let reach = reach.and_then(|d| if locked(sim, container) { Err("locked here".to_string()) } else { Ok(d) });
                 let reached = reach.is_ok();
                 let done = match reach {
                     Err(why) => {
@@ -220,6 +239,12 @@ pub fn share_containers_server(
                     moved.entry(container).or_default().entry(name(id)).or_default().push((item, if put { -done } else { done }));
                     // The player's ledger (`characters`, no dupes).
                     coop.characters.moved(id, item, if put { -done } else { done });
+                    // Out of what another owns: a theft by the game's rules (§26.13). An
+                    // actor's inventory (a body searched) is not owned through its cell.
+                    let actor_inv = sim.world.placed.get(c).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) || container >= 0xFF00_0000;
+                    if !put && !actor_inv {
+                        coop.characters.crime(id, super::characters::Crime::TookFrom { container: c, item: i, count: done });
+                    }
                     info!("stash: {} {} {done} of {} {} {}", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, sim.ref_name(None, container).unwrap_or("?"));
                     if let Some(store) = coop.characters.store() {
                         store.audit(if put { "put" } else { "take" }, &name(id), &format!("{done} of {item:#010X} {} {container:#010X}", if put { "in" } else { "from" }));

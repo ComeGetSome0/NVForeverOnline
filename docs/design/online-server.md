@@ -2330,6 +2330,53 @@ log-in under the account's name being checked as before.
   raised; the uses are to be taken out.
 - **Still open from 26.7**: the syncing screen over the log-in form for 30 s.
 
+### 26.13 Drops, pickups, locks and doors checked (2026-12-04)
+
+The owner approved four fixes (2026-12-04): the server took a player's drop, pickup, unlock
+and door on its game's word. A forged client could place in the world any item it never
+held (the stand-in's count only warned after), take any loose item from anywhere, open any
+lock and hack any terminal, and open any door from anywhere; the link itself passed its
+unlocks and doors on to the other players before the server saw them. Now the server checks
+each first (`online::server::checks`) [design]; an honest player loses nothing:
+
+- **Drops** (`replication::host_loose`). Only what the player's stand-in holds (the server's
+  count with its moves not yet on it, `characters::held_by`), at most that much (a drop of
+  more places what it holds), and only within 2500 units of where the server has the player
+  (a throw and its fall; the client tells a drop once it lies still, up to 10 s). Refused:
+  the client's own copy is taken away (`Loose::Refused` with count 0 for its own reference:
+  an older client ignores it) and the server's count is told it (`Kept::recount`), so the
+  item is back in its inventory.
+- **Pickups** (`Loose::Took`). The stand-in within 600 units of the item (the reach of a
+  shared container's take, four times the game's activation reach, for the stand-in's lag).
+  Refused: `Loose::Refused` (the client gives it back) and the item sent to that player
+  again (`Repl::resend`). A world item (not a player's drop) another owns is a theft by the
+  game's rules on the player's character (`Kept::crime`, `Game::player_stole`: karma; audit
+  `crime`).
+- **Unlocks** (online.rs `Event::Unlocked`). The stand-in within 600 units. A lock: its key
+  held, or the character's Lockpick (by the game's rules on its character,
+  `characters::as_character`) at the lock's level with a bobby pin held (`lockpick::may_pick`;
+  the pins a picking breaks are the client's intents as before, none is taken here). A
+  terminal: open to the player already (unlocked, hacked, its password held), or the
+  character's Science at its difficulty (`hacking::may_hack`). Taken: unlocked in the
+  server's world and sent on to every player by the server; an owned lock picked costs karma
+  (`Game::player_opened_lock`). Refused: the lock's state is sent to that player again.
+- **Doors** (`share_doors`). The stand-in within 600 units, and a door the server holds locked
+  is not opened unless the player holds its key (then it is unlocked for good, as the game's
+  activation leaves it). Refused: the door's state sent to that player again. A door that
+  leads elsewhere is a way (`passages`, §26.6) only when it is unlocked here or its key is
+  held (`a locked door is no way`; the refusal says "its door is locked").
+- **The link** (`nvf_coop::net`) passes no player's unlock or door on itself any more: the
+  server sends on what it takes. No message changed; the protocol stays 168.
+- **Containers** (`stash`). One the server holds locked is neither shown nor taken from or
+  put in; a take out of one another owns (not a body) is a theft as above.
+- **Log and audit**: `checks: player N (name)'s drop refused (k so far): why`, at most once a
+  second a player and kind, audited then (`refused-drop`, `refused-pickup`,
+  `refused-unlock`, `refused-door`).
+- **Test aid** (a client's, behind `online-test-aids`): `NVF_COOP_TEST_FORGE` takes the
+  parts `drop:<form>:<n>`, `fardrop:<form>:<n>`, `take:<ref>`, `unlock:<ref>`, `hack:<ref>`,
+  `door:<ref>:<0|1>` (hexadecimal): sent as messages, one every 3 s from 8 s after the
+  character is ready, whatever the client's world holds.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

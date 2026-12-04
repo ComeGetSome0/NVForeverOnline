@@ -7,6 +7,7 @@ use super::*;
 pub mod admin;
 pub(super) mod areas;
 pub(super) mod authority;
+pub(super) mod checks;
 pub(super) mod far_combat;
 pub(super) mod gate;
 pub(super) mod holdings;

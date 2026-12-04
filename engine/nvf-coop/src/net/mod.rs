@@ -24,7 +24,8 @@
 //! The NPCs' hits on a guest go the other way ([`Session::send_hit_to`]). The host's
 //! game clock ([`ClockView`], [`CLOCK_EVERY`]: one time of day in every game), and an unlocked
 //! door or terminal goes to everyone ([`Session::send_unlock`]), and so does a door one
-//! opens or closes ([`Session::send_door`]); the host's world's presence and its doors'
+//! opens or closes ([`Session::send_door`]): a guest's to the host alone, which checks it
+//! and sends on what it takes (online-server.md §26.13); the host's world's presence and its doors'
 //! open flags go to the guests as lists ([`Msg::Presence`]). A player another revives
 //! is told so through the host ([`Session::send_revive`]). An animation a player plays
 //! for an item (eating, a stimpak, skinning) goes to everyone through the host
@@ -1204,14 +1205,11 @@ impl Session {
                 p.hits.push_back(hit_id);
                 self.events.push(Event::Hit { id: p.id, hit });
             }
-            // Applied here and passed on to the other guests.
+            // For the host's game, which checks it and sends on what it takes
+            // (online-server.md §26.13): not passed on to the other guests here.
             Msg::Unlock { reference, terminal } => {
                 let Some(id) = self.sender(from) else { return };
                 self.events.push(Event::Unlocked { id, reference, terminal });
-                let msg = Msg::Unlock { reference, terminal };
-                for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
-                    self.sock_send(&msg, addr);
-                }
             }
             Msg::Campfire { reference } => {
                 let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
@@ -1220,10 +1218,6 @@ impl Session {
             Msg::Door { reference, open } => {
                 let Some(id) = self.sender(from) else { return };
                 self.events.push(Event::Door { id, reference, open });
-                let msg = Msg::Door { reference, open };
-                for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
-                    self.sock_send(&msg, addr);
-                }
             }
             Msg::Revive { target, by, perks } => {
                 // From a known guest only; for the host, or passed on to its guest.

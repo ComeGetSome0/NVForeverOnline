@@ -166,6 +166,9 @@ pub struct Kept {
     xp_due: std::collections::BTreeMap<u8, Instant>,
     /// The server: thefts to judge (player, victim, item, count).
     stolen: Vec<(u8, FormId, FormId, i32)>,
+    /// The server: what players took or opened that another may own (`online::server::checks`),
+    /// judged by the game's crime rules on their characters.
+    crimes: Vec<(u8, Crime)>,
     /// The server: counts to tell again (player, form), [`Kept::recount`].
     recounts: Vec<(u8, u32)>,
     special_points: std::collections::BTreeMap<u8, u8>,
@@ -182,6 +185,17 @@ pub struct Kept {
     leaving: Vec<(u8, Option<fnv_game::coop::CoopPlayer>)>,
     /// The server: when it last saved its players itself.
     saved_at: Option<Instant>,
+}
+
+/// What a player took or opened that another may own ([`Kept::crime`]).
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Crime {
+    /// `count` of `item` lying at `reference`, taken from the world.
+    Took { reference: FormId, item: FormId, count: i32 },
+    /// `count` of `item` taken out of `container`.
+    TookFrom { container: FormId, item: FormId, count: i32 },
+    /// The lock of `reference` picked open.
+    Lock(FormId),
 }
 
 /// A player's character as the server last kept it ([`Kept::last`]).
@@ -241,6 +255,13 @@ impl Kept {
     /// karma is judged by the game's rules.
     pub(super) fn stole(&mut self, id: u8, victim: u32, item: u32, count: i32) {
         self.stolen.push((id, FormId(victim), FormId(item), count));
+    }
+
+    /// The server: player `id` took or opened what another may own (`online::server::checks`):
+    /// judged by the game's crime rules (karma; the owner's side that sees it) on its
+    /// character.
+    pub(super) fn crime(&mut self, id: u8, c: Crime) {
+        self.crimes.push((id, c));
     }
 
     /// The server: player `id`'s character is on its stand-in (its health and items there
@@ -791,6 +812,14 @@ pub(super) fn pocket_chance(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nv
     .map(|r| r.0)
 }
 
+/// `f` on player `id`'s character as the game's player (`CoopPlayer::as_player`), which
+/// keeps nothing of what `f` does to it: a reading of its skills and items by the game's
+/// rules (`online::server::checks`).
+pub(super) fn as_character<R>(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> R) -> Result<R, String> {
+    let base = server_character(k, id, actor, rt, sim).ok_or("no character known")?;
+    nvf_play::script::with_world(rt, sim, |rt| base.as_player(&mut rt.game, f)).map(|r| r.0)
+}
+
 /// `f` on player `id`'s character by the game's rules (`CoopPlayer::as_player`): taken
 /// when it is `Ok` (put on the stand-in again), left as it was when not.
 fn on_character<R>(k: &mut Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> Result<R, String>) -> Result<R, String> {
@@ -860,6 +889,35 @@ fn server_progress(
         });
         if let Err(e) = done {
             debug!("characters: {}'s theft not judged: {e}", name(k, id));
+        }
+    }
+    for (id, c) in std::mem::take(&mut k.crimes) {
+        let actor = actors.get(&id).and_then(|a| a.0);
+        // Only what someone owns is judged on the character (its copy put on again after).
+        let of = match c {
+            Crime::Took { reference, .. } | Crime::Lock(reference) => reference,
+            Crime::TookFrom { container, .. } => container,
+        };
+        if !nvf_play::script::with_world(rt, sim, |rt| rt.game.ownership(of).is_some()) {
+            continue;
+        }
+        let done = on_character(k, id, actor, rt, sim, |g| {
+            let owner = match c {
+                Crime::Took { reference, item, count } => g.player_stole(Some(reference), None, item, count).then(|| g.ownership(reference).map(|o| o.owner)).flatten(),
+                Crime::TookFrom { container, item, count } => g.player_stole(None, Some(container), item, count).then(|| g.ownership(container).map(|o| o.owner)).flatten(),
+                Crime::Lock(r) => g.player_opened_lock(r).map(|o| o.owner),
+            };
+            Ok(owner)
+        });
+        match done {
+            Ok(Some(owner)) => {
+                info!("characters: {}: {c:?}, owned by {owner}: a crime by the game's rules", name(k, id));
+                if let Some(store) = k.store.as_ref() {
+                    store.audit("crime", &name(k, id), &format!("{c:?}, owner {owner}"));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => debug!("characters: {}'s {c:?} not judged: {e}", name(k, id)),
         }
     }
     for (id, what) in heard {
@@ -1280,6 +1338,7 @@ pub fn keep_characters(
         k.xp_due.retain(|id, _| coop.peers.contains_key(id));
         k.progress_in.retain(|(id, _, _)| coop.peers.contains_key(id));
         k.stolen.retain(|s| coop.peers.contains_key(&s.0));
+        k.crimes.retain(|s| coop.peers.contains_key(&s.0));
         // Characters to put on their players' stand-ins, once those exist.
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             for (id, last) in k.last.iter_mut().filter(|(_, l)| l.to_put) {
