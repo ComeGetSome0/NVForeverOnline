@@ -2286,6 +2286,32 @@ in `join.cmd` (`--coop-name`), at registration, and in the new character's name 
   names, and were kept so. Tests of nvf-coop (60), nvf-play (2610) and nvforever (2276) pass.
   Not looked at: the character menus in a window.
 
+### 26.11 No menu stays open on a server (2026-12-04)
+
+The owner: NPCs all over the map stopped moving and fighting, often just after someone went
+into a building. The cause was a message box, not the change of place [observed: the
+owner's six server logs of 2026-12-03]. Killing Meyers (NCRCF) or Major Knight (Mojave
+Outpost) runs a script that shows "... has died!". On the server that box opened as the
+game's menu 1001, and nobody sits at the server to press OK, so it stayed open. While a menu
+is open the NPCs' combat (`npc_combat::fight`) does nothing, hellos and chats stop, and the
+world is not saved ("not now: a script's menu or message box is open"). In each log the
+NPCs' combat lines stop within the second the box opened and never come back. Both NPCs
+stand inside buildings, which is why it looked tied to going in.
+
+- **Fix** (`online::server::world::server_setup`) [design]: a server answers a box that asks
+  nothing with OK as it is shown (`GameConfig::answer_ok_boxes`, as `--no-messages`), so it
+  never opens. Any menu a script opens anyway (a box with buttons, the tutorial, a level-up)
+  is closed on the next frame as CloseAllMenus closes it: a box gets its first button.
+  Each is logged ("online server: menu 1001 ... closed").
+- **Not yet**: a box that asks a question on the server is answered with its first button,
+  not by a player. Such boxes are best shown to the player whose act caused them
+  (`ShowMessageToPlayer`, §8).
+- **Checked** (release-quick; a server, two netbots and two Super Mutants spawned beside
+  them): `run ShowMessage PrimmMeyersDead` was answered without opening; the same box and
+  Major Knight's, opened by force (test aid), were closed 30 ms later; the mutants fought on
+  (108 combat lines after the boxes) and the world was saved twice. Clippy of nvforever
+  passes; the engine tests were not run.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

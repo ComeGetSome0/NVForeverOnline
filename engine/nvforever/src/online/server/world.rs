@@ -61,6 +61,25 @@ pub(in crate::online) fn server_setup(
     }
     // `IsOnlineServer`, and the players are the stand-ins only (`fnv_game::online_fns`).
     rt.game.online_server = true;
+    // Nobody sits at the server to close a menu: a box that asks nothing is answered with
+    // OK as it is shown, and any menu a script opens anyway (a box with buttons, the
+    // tutorial, a level-up) is closed as CloseAllMenus closes it (a box's button 0). An
+    // open menu holds the whole world: no NPC fought anywhere and the world was not
+    // saved until the server was restarted [observed: the owner's server logs of
+    // 2026-12-03, "Meyers has died!" and "Major Knight has died!", online-server.md 26.11].
+    // (`nvf_play::script` logs the boxes answered so.) This system runs before the scripts:
+    // a menu opened by this frame's scripts is closed on the next.
+    rt.game.cfg.answer_ok_boxes = true;
+    // Every box waiting behind the first too; bounded, in case a menu will not close.
+    for _ in 0..64 {
+        let Some(code) = rt.game.menu else { break };
+        let front = (code == fnv_game::game::menus::MESSAGE).then(|| rt.game.boxes.first().copied()).flatten();
+        rt.game.close_all_menus();
+        info!(
+            "online server: menu {code}{} closed (nobody sits at the server; a box gets its first button)",
+            front.map_or_else(String::new, |f| format!(" (message {})", rt.game.data.name(f)))
+        );
+    }
     // No player: 0x14 out of the world, a shared script's `player` with no subject names
     // nobody, and no cells loaded for it.
     {
