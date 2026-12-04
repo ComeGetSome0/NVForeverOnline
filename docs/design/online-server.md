@@ -2376,6 +2376,25 @@ each first (`online::server::checks`) [design]; an honest player loses nothing:
   parts `drop:<form>:<n>`, `fardrop:<form>:<n>`, `take:<ref>`, `unlock:<ref>`, `hack:<ref>`,
   `door:<ref>:<0|1>` (hexadecimal): sent as messages, one every 3 s from 8 s after the
   character is ready, whatever the client's world holds.
+- **Checked** [observed, 2026-12-04]: clippy (`-D warnings`) of nvforever, nvf-play and
+  nvf-coop; a release-quick build; a live run in Goodsprings (a server with FalloutNV.esm
+  only, 2 netbots, a headless client registering and forging the acts above). Refused, each
+  logged and audited: a drop of Moonshine ("its stand-in holds none"), a drop 5000 units away
+  ("more than 2500"), a pickup of Moonshine 0x00108BAC 1627 units away ("more than 600"), the
+  Floor Safe 0x0010873F ("Lockpick 17, the lock needs 75"), a terminal in another cell ("not in
+  the player's space"), a door 1737 units away, and door 0x00108BC7 while locked ("locked
+  here"). Taken: a drop of 5 caps (placed, the client's copy replaced), the Paperweight
+  0x00108732 (a theft from GSTrudy's: karma -5, audit `crime`), terminal 0x0010872F ("checked:
+  hacked"), door 0x00108BC7 unlocked ("checked: picked", an owned lock: karma -5) then opened,
+  door 0x00108BC8 opened. Each unlock comes three times (the link's copies): the server sends
+  on only the one that changed its world. The engine's tests were not run (the owner's wish
+  that day); the new unit tests (`checks`, `authority`, `passages`, nvf-coop's
+  `doors_reach_everyone`) wait for the next test run.
+- **Not yet**: the owner of a stolen item or picked lock does not turn on the player (the
+  game's detection does not run for a stand-in: only karma and the audit); a refused hack
+  leaves the client's own terminal screen hacked until it is opened again; a locked shared
+  container and a locked door as a passage were not tried live; the client putting back a
+  refused lock or door (the state sent again) was checked by reading only.
 
 ## 18. Containers and prediction
 

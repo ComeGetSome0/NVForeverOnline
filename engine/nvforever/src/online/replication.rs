@@ -1395,7 +1395,7 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
             r.loose += 1;
             let back = sim.world.remove_item(FormId::PLAYER_REF, FormId(base), count).unwrap_or(0);
             r.excuses.push((base, back));
-            info!("replication: another player took {} {reference:#010X} first: {back} of {count} given back", sim.name(FormId(base)).unwrap_or("?"));
+            info!("replication: the server did not give this player {} {reference:#010X} (another player took it first, or it was out of reach): {back} of {count} given back", sim.name(FormId(base)).unwrap_or("?"));
         }
         Loose::Dropped { .. } | Loose::Took { .. } => {}
     }

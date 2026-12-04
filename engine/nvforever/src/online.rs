@@ -2065,8 +2065,10 @@ fn take_events(
             }
             Event::Unlocked { id, reference, terminal } => {
                 if let (Some(rt), Some(sim)) = (rt.as_deref_mut(), sim.as_deref_mut()) {
-                    // The server checks it first, and passes on only what it takes (`checks`,
-                    // §26.13); the link passes no player's unlock on itself.
+                    // The server checks it first, and passes on only what it takes and was
+                    // still locked here (`checks`, §26.13: a message comes in copies); the
+                    // link passes no player's unlock on itself.
+                    let mut pass_on = None;
                     if gated {
                         let actor = coop.peers.get(&id).and_then(|p| p.actor);
                         let who = label(id, &coop.peers.get(&id).map_or(String::new(), |p| p.name.clone()));
@@ -2078,8 +2080,7 @@ fn take_events(
                                 continue;
                             }
                             Ok(how) => {
-                                info!("checks: {who} unlocked {} {reference:#010X}{} ({how})", sim.ref_name(None, reference).unwrap_or("?"), if terminal { " (a terminal)" } else { "" });
-                                link.send_unlock(reference, terminal);
+                                pass_on = Some(how);
                                 if !terminal && how == "picked" {
                                     coop.characters.crime(id, characters::Crime::Lock(FormId(reference)));
                                 }
@@ -2087,7 +2088,10 @@ fn take_events(
                         }
                     }
                     if unlock(sim, &mut rt.game, FormId(reference), terminal) {
-                        info!("co-op: {} unlocked {reference:#010X}{}", label(id, &coop.peers.get(&id).map_or(String::new(), |p| p.name.clone())), if terminal { " (a terminal)" } else { "" });
+                        if pass_on.is_some() {
+                            link.send_unlock(reference, terminal);
+                        }
+                        info!("co-op: {} unlocked {reference:#010X}{}{}", label(id, &coop.peers.get(&id).map_or(String::new(), |p| p.name.clone())), if terminal { " (a terminal)" } else { "" }, pass_on.map_or(String::new(), |h| format!(", checked: {h}")));
                     }
                 }
             }
