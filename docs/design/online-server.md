@@ -2558,7 +2558,55 @@ and players get them from the server; the game's folder is never touched [design
   records differ"). Every run passed `--data` and `NVF_REPORTS=0`. A setup line now says
   what each package or server folder mounted over Data.
 
-### 26.18 No plugins line to write (2026-12-04)
+### 26.18 The online launcher: the test build from the server (2026-12-04)
+
+The owner's ask (2026-12-04): a very simple launcher to update the test build, which friends
+unpacked from a zip by hand, though the server and every player must run the same build (the
+protocol changes). The owner chose to fetch it from the game server, and asked that the
+server's address and the game's folder be remembered [design].
+
+- **The server** (`online::content_http`): when its own folder (the folder of the running
+  `nvforever.exe`) holds `build-id.txt`, it lists that folder's files on its HTTP port
+  (26.17's, the game's port + 1 by default) at `GET /build/manifest`, as text: `nvf-build 1`,
+  `id <the first line of build-id.txt>`, then `<sha256> <size> <path>` a line (`/` between
+  folders), and hands each out at `GET /files/<sha256>` as it does the packages' files. The
+  list is made once, on a thread of its own, when the HTTP port opens; a folder without
+  `build-id.txt` (a developer's `target`) is never listed, nor one of more than 20 000 files.
+  Never listed: the players' own files (`home-*` folders, `ads_sway.ini`, `server.ini`,
+  `nvfo-launcher.ini`) and what is not the build (`.zip`, `.part`, `.lock`, `.log`, `.old`,
+  `.tmp`, `.pdb`). With `http-port = 0` there is no list.
+- **The launcher** (`crates/nvf-online-launcher`, `nvfo-launcher.exe`, egui as the server
+  window): one window with the server's address and the Fallout: New Vegas folder (a picker
+  on Windows), both kept in `nvfo-launcher.ini` beside it. **Update and play** fetches the
+  list, hashes the files of its own folder, fetches those that differ into `<file>.part`
+  (resumed from there, kept only with the list's SHA-256), puts them in place, then starts
+  `join.cmd <address>` with `FNV` set to the game's folder, in a console of its own.
+  **Update** and **Check** do the first part only; **Play without updating** the second.
+  `nvfo-launcher.exe --update <address>` (or `--check`) does the first part without a
+  window, its lines in `nvfo-launcher.log`, exit code 0 or 1.
+  A folder holding only the launcher becomes the whole build at its first update. Files the
+  list no longer names are left; paths outside the folder, with a drive, or naming the
+  player's own files are refused. A file in use (the game or the server running from the
+  folder) is said, and Update goes on where it stopped. A newer launcher in the list replaces
+  the running one (renamed `.exe.old`, removed at the next start) and starts again.
+- **The address** is `host` or `host:port` (the game's port); the HTTP port is that + 1, as
+  26.17's default. A server with another `http-port` is not reached by the launcher [design:
+  kept simple; the owner's server uses the default].
+- **The test build** gains `nvfo-launcher.exe` and `build-id.txt` (the commit's short hash);
+  the zip holds both. A friend needs only the launcher in an empty folder.
+- Tests: the launcher's addresses, paths kept inside and off the player's own, the list
+  read; the server's list made without the player's own files.
+- Live check [observed 2026-12-04, build 8974b1c, release-quick]: a server started from the
+  test build's folder (its server.ini, `--host 27990`, a home of its own, `NVF_REPORTS=0`)
+  said "build: the test build 8974b1c (47 files, 280.5 MB) goes out over HTTP"; its
+  server.ini, ads_sway.ini and home-* folders were not listed. `nvfo-launcher.exe --update
+  localhost:27990` in an empty folder holding only itself and `home-live\keep.txt` fetched
+  46 of 47 files in 6 s, exit 0, every file's SHA-256 the same as the build's, keep.txt
+  untouched, no server.ini, ads_sway.ini or home-* came; a second run said "0 of 47 files
+  differ"; with one file deleted, the next run fetched just it. The window opened
+  ("NVForever Online") and closed.
+
+### 26.19 No plugins line to write (2026-12-04)
 
 The owner (2026-12-04): a server whose `plugins` line listed `NewVegasAdditions.esm` before
 `DeadMoney.esm`, its master, ran without it [observed: the owner's server log, "requires

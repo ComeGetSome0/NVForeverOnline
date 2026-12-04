@@ -187,7 +187,17 @@ pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
             let n = files.len();
             super::content_http::set_files(files);
             match super::content_http::start(m.http_port) {
-                Ok(()) => info!("plugins: {n} files go out over HTTP on port {} (TCP)", m.http_port),
+                Ok(()) => {
+                    info!("plugins: {n} files go out over HTTP on port {} (TCP)", m.http_port);
+                    // The test build in the server's own folder, for the online launcher (§26.18).
+                    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
+                        let _ = std::thread::Builder::new().name("build-share".into()).spawn(move || match super::content_http::share_build(&dir) {
+                            Ok(Some((id, n, bytes))) => info!("build: the test build {id} ({n} files, {}) goes out over HTTP for the online launcher", plugins::megabytes(bytes)),
+                            Ok(None) => {}
+                            Err(e) => warn!("build: the test build cannot be listed: {e}"),
+                        });
+                    }
+                }
                 Err(e) => {
                     warn!("plugins: port {} cannot be had for the files over HTTP ({e}): they go over the game's link only", m.http_port);
                     m.http_port = 0;

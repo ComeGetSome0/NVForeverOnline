@@ -122,7 +122,7 @@ pub fn is_official(name: &str) -> bool {
 /// Whether `name` is one of the game's own archives: `Fallout - <part>.bsa`, `Update.bsa`, or
 /// a master's `<master> - <part>.bsa` (`DeadMoney - Main.bsa`) [observed: the Steam
 /// install's Data folder, 2026-12-04]. A mod's archive beside them in Data is not
-/// (online-server.md §26.18: a mod's `.esm` or `.bsa` in Data is still handed out).
+/// (online-server.md §26.19: a mod's `.esm` or `.bsa` in Data is still handed out).
 pub fn is_official_archive(name: &str) -> bool {
     let low = name.to_lowercase();
     let Some(stem) = low.strip_suffix(".bsa") else { return false };
@@ -650,7 +650,7 @@ fn hash_assets(list: &[Entry]) {
             let name = e.file_name().to_string_lossy().to_ascii_lowercase();
             let size = e.metadata().map(|m| m.len()).unwrap_or(0);
             // The game's own files only: a mod lying in Data (its .esm or .bsa) is a file
-            // the server may hand out (§26.18).
+            // the server may hand out (§26.19).
             if (is_official_archive(&name) || is_official(&name)) && sizes.contains(&size) {
                 if let Ok((_, h)) = hash_file(&e.path()) {
                     game.insert(h);

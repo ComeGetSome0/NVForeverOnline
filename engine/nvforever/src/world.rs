@@ -61,7 +61,7 @@ pub struct OpenedPlugins {
 /// load order would refuse: a missing master, a master that loads after it, a second
 /// copy, past the 255th (`fnv_esm::loadorder::drop_unloadable`). The game goes on without
 /// them; a line for each is printed now (the log is not up yet) and kept for the log.
-/// With `sort` (an online server's list, online-server.md §26.18) a plugin listed before
+/// With `sort` (an online server's list, online-server.md §26.19) a plugin listed before
 /// one of its masters is first moved after it instead (`fnv_esm::loadorder::after_masters`).
 pub fn open_plugins(data_dir: &Path, mods: &[PathBuf], names: &[String], sort: bool) -> OpenedPlugins {
     let mut dropped = Vec::new();

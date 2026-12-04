@@ -1535,7 +1535,7 @@ fn main() -> AppExit {
     } else {
         None
     };
-    // An online server with no plugins line (online-server.md §26.18): the game's masters in
+    // An online server with no plugins line (online-server.md §26.19): the game's masters in
     // Data, then every plugin lying in the home's mods folder itself (masters first, then by
     // name; the packages' follow below), each moved after its own masters when opened.
     let plugins_given = command_line().iter().any(|a| a == "--plugins" || a.starts_with("--plugins="));
@@ -1611,7 +1611,7 @@ fn main() -> AppExit {
         eprintln!("server: language plugins left out ({}): each player loads its own after the server's list", lang.join(", "));
         args.plugins = rest;
     }
-    // A server's list is put in its masters' order rather than losing a plugin (§26.18).
+    // A server's list is put in its masters' order rather than losing a plugin (§26.19).
     let opened = world::open_plugins(args.data(), &plugin_roots, &args.plugins, args.server);
     heap_stats::mark("plugins opened");
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();

@@ -171,7 +171,7 @@ pub fn drop_unloadable(plugins: Vec<Plugin>) -> (Vec<Plugin>, Vec<DroppedPlugin>
 /// `plugins` with each moved after the masters it names that are in the list, the order
 /// kept otherwise (a stable topological sort), and a line for each moved: an online
 /// server's list, whose plugins load after their masters rather than being left out
-/// (online-server.md §26.18). A missing master, a second copy or a loop moves nothing:
+/// (online-server.md §26.19). A missing master, a second copy or a loop moves nothing:
 /// [`drop_unloadable`] says why that plugin goes.
 pub fn after_masters(plugins: Vec<Plugin>) -> (Vec<Plugin>, Vec<String>) {
     let masters: Vec<Vec<&str>> = plugins.iter().map(|p| p.header.masters.iter().map(|m| m.name.as_str()).collect()).collect();

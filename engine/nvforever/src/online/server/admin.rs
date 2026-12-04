@@ -105,7 +105,7 @@ fn reply(text: impl AsRef<str>) {
 static LOAD_ORDER: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
 
 /// The server opened `plugins` (load order); `notes`: those moved after their masters or
-/// left out (online-server.md §26.18).
+/// left out (online-server.md §26.19).
 pub fn note_load_order(plugins: Vec<String>, notes: Vec<String>) {
     let _ = LOAD_ORDER.set((plugins, notes));
 }

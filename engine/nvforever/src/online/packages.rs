@@ -193,7 +193,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) {
 /// The plugins at the top of package folder `dir`: `.esm` then `.esp`, by name.
 /// The plugins lying in `dir` itself (not in its folders), masters (`.esm`) first, then by
 /// name: a package's, or those of a server's mods folder when no plugins line names its
-/// list (online-server.md §26.18).
+/// list (online-server.md §26.19).
 pub fn loose_plugins(dir: &Path) -> Vec<String> {
     plugins_in(dir)
 }
