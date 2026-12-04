@@ -10,7 +10,8 @@
 //! - A switch (`predict`) is on with `true`, `on`, `yes` or `1`, off with
 //!   `false`, `off`, `no`, `0` or nothing.
 //! - A file's path (`keep-quests`, `spawn-points`…) is relative to the settings file's
-//!   folder; `plugins` is a list split at spaces or commas; an empty value is left out.
+//!   folder; `plugins` is a list split at spaces or commas, a name with spaces in double
+//!   quotes (`"New Vegas Additions.esm"`); an empty value is left out.
 
 use std::path::{Path, PathBuf};
 
@@ -36,6 +37,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("players-per-address", "--players-per-address", Kind::Value),
     ("login-seconds", "--login-seconds", Kind::Value),
     ("plugin-share-mb", "--plugin-share-mb", Kind::Value),
+    ("http-port", "--http-port", Kind::Value),
     ("cell", "--cell", Kind::Value),
     ("hour", "--hour", Kind::Value),
     ("timescale", "--timescale", Kind::Value),
@@ -119,11 +121,46 @@ pub fn options(text: &str, dir: &Path, args: &[String]) -> Result<Vec<String>, S
             }
             Kind::List => {
                 out.push(flag.to_string());
-                out.extend(value.split([' ', ',', '\t']).filter(|s| !s.is_empty()).map(str::to_string));
+                out.extend(list(value).map_err(|e| format!("line {}: {key}: {e}", n + 1))?);
             }
         }
     }
     Ok(out)
+}
+
+/// A list's items: split at spaces, tabs or commas, an item in double quotes taken whole
+/// (spaces and commas in it).
+fn list(value: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in value.chars() {
+        match c {
+            '"' => {
+                if quoted || cur.is_empty() {
+                    quoted = !quoted;
+                    if !quoted {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                } else {
+                    return Err("a quote in the middle of a name".into());
+                }
+            }
+            ' ' | ',' | '\t' if !quoted => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if quoted {
+        return Err("a name in quotes is not closed".into());
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    Ok(out.into_iter().filter(|s| !s.trim().is_empty()).collect())
 }
 
 /// The command line with the options of the settings file it names added (module notes);
@@ -167,6 +204,16 @@ mod tests {
         let got = options(text, dir, &line(&["--server", "--max-players", "10"])).unwrap();
         let keep = dir.join("server/keep-quests.txt").display().to_string();
         assert_eq!(got, ["--host", "47961", "--timescale", "30", "--predict", "--plugins", "FalloutNV.esm", "DeadMoney.esm", "--keep-quests", &keep]);
+    }
+
+    #[test]
+    fn a_plugin_name_with_spaces_is_in_quotes() {
+        assert_eq!(list("FalloutNV.esm \"New Vegas Additions.esm\", Mod.esp").unwrap(), ["FalloutNV.esm", "New Vegas Additions.esm", "Mod.esp"]);
+        assert_eq!(list("\"a, b.esp\"").unwrap(), ["a, b.esp"]);
+        assert!(list("\"open.esp").is_err());
+        assert!(list("mi\"d.esp").is_err());
+        let got = options("plugins = FalloutNV.esm \"New Vegas Additions.esm\"\n", Path::new("."), &line(&[])).unwrap();
+        assert_eq!(got, ["--plugins", "FalloutNV.esm", "New Vegas Additions.esm"]);
     }
 
     #[test]

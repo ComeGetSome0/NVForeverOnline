@@ -2493,6 +2493,57 @@ changed [design].
   changed since, its plan fetches and starts again as 26.14's does.
 - Tests: the list written, read back, and a name with a folder refused.
 
+### 26.17 Mod packages and the server's files over HTTP (2026-12-04)
+
+The owner's decision (2026-12-04, the design artifact's "server mod package and file
+distribution"): a server's mods come as packages, with their meshes, textures and sounds,
+and players get them from the server; the game's folder is never touched [design].
+
+- **A package** (`online::packages`): a folder, or a `.zip` unpacked once into the server's
+  home (`mod-cache/<name>-<hash>/`, `online::zip`: stored or deflated entries, no ZIP64,
+  each path plain), in the server's home `mods` folder, with a `mod.toml`: `format = 1`,
+  `name`, `version`, `author`, `depends` (other packages by name), `plugins` (their order;
+  default `.esm` then `.esp` by name). Its top's plugins and `.bsa` archives (mounted when
+  named after one of its plugins, as the game does), and loose files in `meshes`,
+  `textures`, `sound`, `music`, `menus`, `fonts`, `shaders`, go to the players; `content/`,
+  `scripts/` and anything else stay on the server. `mod.toml` is read as a small part of
+  TOML (texts, numbers, lists of texts), with no new crate. A package naming the game's
+  master, one that needs a package not there, two of one name, or a loop of dependencies
+  is left out, said on the console.
+- **The load order**: server.ini's `plugins` (names with spaces now in double quotes, the
+  old line keeps working: `server_config::list`), then each package's plugins not named
+  there, packages after those they depend on, alphabetically otherwise
+  (`packages::load_order`). The server mounts its packages over Data (`Vfs` layers: the
+  home's mods folder, the packages in order).
+- **The list** goes as before in the manifest (`plugins::Manifest`), now with the packages'
+  other files (`Asset`: path, size, SHA-256) and the HTTP port. The server never lists or
+  hands out a file whose SHA-256 is one of the game's masters or archives (hashed when one
+  is the same size as a file it would hand out, `plugins::is_game_file`).
+- **The bytes** go over HTTP (`online::content_http`): `GET /files/<sha256>` only, for a
+  file handed out, with `Range: bytes=<from>-`; on server.ini's `http-port` (`--http-port`,
+  default the game's port + 1, TCP; 0: none), at most 32 connections at once. A player whose
+  HTTP fetch cannot reach the port at all takes the files over the game's link instead
+  (26.14's windows, now any file of the list by its place: plugins, then the other files).
+- **A player** keeps every fetched file once, under its hash, in
+  `<home>/server-content/files/` (written to `<hash>.part`, resumed from there over HTTP,
+  kept only with the list's SHA-256; never the game's folder: `fnv_install::guard_write`),
+  and the server's folder `<home>/server-content/servers/<address>/` holds hard links to
+  them by their paths (a copy where a link cannot be made), with its list `content.txt`
+  and 26.16's `load-order.txt` (moved there from `server-plugins`). The run started again
+  for that server opens its plugins and mounts its archives and loose files from there over
+  the home's mods folder and Data, for that server only (`--plugin-dir`). Before fetching,
+  the syncing screen says how much ("The server's files to get: 12.0 MB in 3 files"), then
+  how far. A run whose folder is already what the list asks for (`content.txt` at its
+  start) logs in; otherwise it starts again once (`plugins::plan_with`'s `view_current`).
+- **The rights**: the test build's README says the server's owner answers for the right to
+  hand out the mods it holds.
+- Tests: `mod.toml` read, packages ordered (dependencies, a missing one, a loop, two of one
+  name), what a package shares, plain paths, the load order; a zipped package unpacked
+  once, never outside its folder; `GET` parsed, a file fetched and resumed over HTTP and
+  a wrong one thrown away, an unknown hash refused; the plan with files (fetched, counted
+  on from the plugins, too big, a path out of the folder), the server's folder built with
+  links and nothing else; names in quotes in server.ini.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

@@ -701,11 +701,16 @@ struct Args {
     /// a player that lacks it (0: none). The game's own masters are never handed out.
     #[arg(long, requires = "server", default_value_t = online::plugins::DEFAULT_SHARE_MB)]
     plugin_share_mb: u64,
-    /// A folder whose plugins are opened before the mods folder's and the game's Data
-    /// (online-server.md §26.14: a server's plugins, which the game names when it starts
-    /// again to play there with the server's --plugins).
+    /// A folder whose plugins are opened before the mods folder's and the game's Data, and
+    /// whose archives and loose files are mounted over them (online-server.md §26.14,
+    /// §26.17: a server's folder, which the game names when it starts again to play there
+    /// with the server's --plugins).
     #[arg(long)]
     plugin_dir: Option<PathBuf>,
+    /// Online server (online-server.md §26.17): the TCP port its packages' files go out on
+    /// over HTTP (default: the game's port + 1; 0: over the game's link only).
+    #[arg(long, requires = "server")]
+    http_port: Option<u16>,
     /// Online server (private fork, docs/design/online-server.md): host on --host's port
     /// (47960 by default) with nobody at this game: no player of its own (§20), no window,
     /// no sound. The world starts at --cell (or --load), its start place, and then runs
@@ -1530,12 +1535,55 @@ fn main() -> AppExit {
     } else {
         None
     };
-    // A server's plugins first (`--plugin-dir`, online-server.md §26.14), for the plugins
-    // only: no archive or loose file is taken from there.
-    let plugin_roots: Vec<PathBuf> = args.plugin_dir.iter().cloned().chain(mods.iter().cloned()).collect();
+    // A server's packages (online-server.md §26.17): the folders (and zips) with a mod.toml
+    // in its home's mods folder, in the order their dependencies give; their plugins after
+    // the server's list, their archives and loose files mounted over Data.
+    let packages: Vec<online::packages::Package> = match (args.server && mo2.is_none(), mods.first(), fnv_install::EngineHome::user()) {
+        (true, Some(m), Some(home)) => {
+            let (found, dropped) = online::packages::discover(m, &home.root.join(online::packages::ZIP_CACHE));
+            for d in &dropped {
+                eprintln!("server: {d}");
+            }
+            for p in &found {
+                eprintln!(
+                    "server: package {} {}{}: plugins {}; {} files for the players",
+                    p.name,
+                    p.version,
+                    if p.author.is_empty() { String::new() } else { format!(" by {}", p.author) },
+                    if p.plugins.is_empty() { "none".to_string() } else { p.plugins.join(", ") },
+                    p.files.len()
+                );
+            }
+            found
+        }
+        _ => Vec::new(),
+    };
+    if !packages.is_empty() {
+        args.plugins = online::packages::load_order(&args.plugins, &packages);
+    }
+    // The folders mounted over Data besides the mods folder: a server's packages, or the
+    // server's folder a player's game loads (`--plugin-dir`).
+    let content_roots: Vec<PathBuf> = packages.iter().map(|p| p.dir.clone()).chain(args.plugin_dir.iter().cloned()).collect();
+    // A server's folder's plugins first (`--plugin-dir`, online-server.md §26.14), then the
+    // packages' (the last one's first), then the mods folder's.
+    let plugin_roots: Vec<PathBuf> = args.plugin_dir.iter().cloned().chain(packages.iter().rev().map(|p| p.dir.clone())).chain(mods.iter().cloned()).collect();
     if let Some(d) = &args.plugin_dir {
-        eprintln!("setup: plugins from {} first (--plugin-dir)", d.display());
+        eprintln!("setup: plugins, archives and loose files from {} first (--plugin-dir)", d.display());
         online::plugins::set_plugin_dir(d);
+        online::plugins::note_view_at_start(d);
+    }
+    if args.server {
+        // The packages' files for the players, a later package's over an earlier one's.
+        let mut assets: Vec<(String, PathBuf)> = Vec::new();
+        for p in &packages {
+            for rel in &p.files {
+                assets.retain(|(r, _)| !r.eq_ignore_ascii_case(rel));
+                assets.push((rel.clone(), p.dir.join(rel)));
+            }
+        }
+        online::plugins::set_assets(assets, args.data());
+        let port = args.http_port.unwrap_or_else(|| args.host.unwrap_or(online::DEFAULT_PORT).saturating_add(1));
+        online::plugins::set_http_port(port);
     }
     // A server loads no language plugin: they are its players' own text, which each loads
     // after the server's list (online-server.md §26.15).
@@ -1735,6 +1783,13 @@ fn main() -> AppExit {
         Some(l) => {
             // The test aids' folders as the highest layers, for this run only.
             let mut roots = l.mod_roots();
+            roots.extend(overs.iter().cloned());
+            GameData::open_for_plugins_layered(args.data(), &roots, &args.plugins, &args.nif_schema)
+        }
+        // A server's packages or the server's folder over the mods folder (§26.17).
+        None if !content_roots.is_empty() => {
+            let mut roots: Vec<PathBuf> = mods.first().cloned().into_iter().collect();
+            roots.extend(content_roots.iter().cloned());
             roots.extend(overs.iter().cloned());
             GameData::open_for_plugins_layered(args.data(), &roots, &args.plugins, &args.nif_schema)
         }

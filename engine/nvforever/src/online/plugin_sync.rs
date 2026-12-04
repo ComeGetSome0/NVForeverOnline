@@ -23,9 +23,18 @@
 //!     without one. Its own other plugins are not loaded there. A run started so whose
 //!     list still differs does not start again (`plugins::plan`'s `restarted`).
 //!
+//! - **A server's packages** (§26.17, `online::packages`): their other files (archives,
+//!   loose meshes, textures, sounds) are listed in the manifest too ([`Asset`]), never one of
+//!   the game's own (by hash). Their bytes, and those of the plugins handed out, come over
+//!   HTTP from the server's files port (`content_http`) where it answers, else over the game's
+//!   link as above. A client keeps each file once under its hash in
+//!   `<home>/server-content/files/`, and the server's folder
+//!   (`<home>/server-content/servers/<address>/`) holds links to those by their paths: the
+//!   run started again mounts it over the game's Data, for this server only.
+//!
 //! Log: `plugins: ...`.
 
-use super::plugins::{self, Entry, Manifest, Plan};
+use super::plugins::{self, Asset, Entry, Manifest, Plan};
 use super::Coop;
 use bevy::prelude::*;
 use nvf_coop::repl::{self, Account};
@@ -33,7 +42,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// What one [`Account::FileAsk`] gets (bytes); a client keeps two asked ahead.
@@ -54,6 +64,24 @@ struct Download {
     heard: Instant,
 }
 
+/// How a fetch over HTTP goes (its thread's, read each frame).
+#[derive(Default)]
+struct HttpProgress {
+    /// Bytes of the files done.
+    done: AtomicU64,
+    /// Bytes of the file under way.
+    now: Arc<AtomicU64>,
+    name: Mutex<String>,
+}
+
+/// How a fetch over HTTP ended.
+enum HttpEnd {
+    Done,
+    /// The server's HTTP port does not answer: these, over the game's link.
+    Fallback(Vec<usize>),
+    Failed(String),
+}
+
 /// The client's way through (module notes).
 #[derive(Default)]
 enum Client {
@@ -62,8 +90,11 @@ enum Client {
     Waiting,
     /// Its plan being made on a thread.
     Checking { manifest: Manifest, plan: Mutex<Receiver<Plan>> },
-    /// Fetching: the plugins left, the one under way, the bytes of all of them and done.
+    /// Fetching over the game's link: the files left, the one under way, the bytes of all
+    /// of them and done.
     Fetching { manifest: Manifest, left: Vec<usize>, now: Option<Box<Download>>, total: u64, done: u64 },
+    /// Fetching over HTTP, on a thread.
+    FetchingHttp { manifest: Manifest, end: Mutex<Receiver<HttpEnd>>, progress: Arc<HttpProgress>, total: u64 },
     /// Started again, or about to.
     Restarting,
     /// Its plugins are the server's: it logs in.
@@ -78,6 +109,8 @@ pub struct PluginSync {
     /// The server: its manifest once its plugins are hashed, the players sent it, the
     /// bytes each fetched, the serial of the parts.
     manifest: Option<Manifest>,
+    /// The files of the manifest's other files, in its order.
+    files: Vec<PathBuf>,
     sent: BTreeSet<u8>,
     served: BTreeMap<u8, u64>,
     serial: u32,
@@ -94,7 +127,7 @@ impl PluginSync {
 
     /// The client: checking, fetching or starting again (the syncing screen holds).
     pub(super) fn busy(&self) -> bool {
-        matches!(self.client, Client::Checking { .. } | Client::Fetching { .. } | Client::Restarting)
+        matches!(self.client, Client::Checking { .. } | Client::Fetching { .. } | Client::FetchingHttp { .. } | Client::Restarting)
     }
 
     /// The client was welcomed (again: a server that started again may load other
@@ -119,14 +152,48 @@ pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
     let st = &mut coop.plugin_sync;
     if st.manifest.is_none() {
         let Some(local) = plugins::local() else { return };
-        let m = Manifest { plugins: local.to_vec(), share_max: plugins::share_max() };
+        let mut assets = Vec::new();
+        for (a, path) in plugins::local_assets() {
+            if plugins::is_game_file(&a.sha256) {
+                warn!("plugins: {} ({}) is a file of the game's own: never handed out, left out of the list", a.path, path.display());
+                continue;
+            }
+            assets.push(a.clone());
+            st.files.push(path.clone());
+        }
+        let mut m = Manifest { plugins: local.to_vec(), share_max: plugins::share_max(), assets, http_port: plugins::http_port() };
         let shared: Vec<&str> = m.plugins.iter().filter(|e| plugins::shared(&m, e)).map(|e| e.name.as_str()).collect();
+        let other: u64 = m.assets.iter().filter(|a| plugins::shared_asset(&m, a)).map(|a| a.size).sum();
         info!(
-            "plugins: the server's {} plugins go to each player before its log-in; handed out ({} at most): {}",
+            "plugins: the server's {} plugins go to each player before its log-in; handed out ({} at most a file): {}; and {} other files of its packages ({})",
             m.plugins.len(),
             plugins::megabytes(m.share_max),
-            if shared.is_empty() { "none".to_string() } else { shared.join(", ") }
+            if shared.is_empty() { "none".to_string() } else { shared.join(", ") },
+            m.assets.len(),
+            plugins::megabytes(other)
         );
+        if m.http_port != 0 {
+            let mut files = std::collections::HashMap::new();
+            for (i, e) in m.plugins.iter().enumerate() {
+                if let (true, Some(p)) = (plugins::shared(&m, e) && plugins::is_hash(&e.sha256), plugins::path_of(i)) {
+                    files.insert(e.sha256.clone(), p.to_path_buf());
+                }
+            }
+            for (a, p) in m.assets.iter().zip(&st.files) {
+                if plugins::shared_asset(&m, a) {
+                    files.insert(a.sha256.clone(), p.clone());
+                }
+            }
+            let n = files.len();
+            super::content_http::set_files(files);
+            match super::content_http::start(m.http_port) {
+                Ok(()) => info!("plugins: {n} files go out over HTTP on port {} (TCP)", m.http_port),
+                Err(e) => {
+                    warn!("plugins: port {} cannot be had for the files over HTTP ({e}): they go over the game's link only", m.http_port);
+                    m.http_port = 0;
+                }
+            }
+        }
         st.manifest = Some(m);
     }
     let Some(m) = st.manifest.as_ref() else { return };
@@ -154,17 +221,18 @@ pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
         }
         _ => true,
     });
-    let budget = 2 * m.plugins.iter().filter(|e| plugins::shared(m, e)).map(|e| e.size).sum::<u64>() + 2 * WINDOW;
+    let items = m.plugins.len() + m.assets.len();
+    let budget = 2 * (0..items).filter(|&i| plugins::item_shared(m, i)).filter_map(|i| plugins::item(m, i)).map(|(_, size, _)| size).sum::<u64>() + 2 * WINDOW;
     let now = Instant::now();
     for (id, file, offset) in asks {
         if coop.accounts.account_of(id).is_some() {
             continue;
         }
-        let Some(e) = m.plugins.get(file).filter(|e| plugins::shared(m, e) && offset < e.size) else {
-            warn!("plugins: player {id} asked for plugin {file} at {offset}, which the server does not hand out");
+        let Some((name, size, _)) = plugins::item(m, file).filter(|(_, size, _)| plugins::item_shared(m, file) && offset < *size) else {
+            warn!("plugins: player {id} asked for file {file} at {offset}, which the server does not hand out");
             continue;
         };
-        let n = WINDOW.min(e.size - offset);
+        let n = WINDOW.min(size - offset);
         let served = st.served.entry(id).or_default();
         *served += n;
         if *served > budget {
@@ -173,18 +241,19 @@ pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
             continue;
         }
         coop.accounts.busy(id, now);
-        let read = plugins::path_of(file).ok_or_else(|| "no file".to_string()).and_then(|p| read_window(p, offset, n).map_err(|e| format!("{}: {e}", p.display())));
+        let path = if file < m.plugins.len() { plugins::path_of(file) } else { st.files.get(file - m.plugins.len()).map(PathBuf::as_path) };
+        let read = path.ok_or_else(|| "no file".to_string()).and_then(|p| read_window(p, offset, n).map_err(|e| format!("{}: {e}", p.display())));
         match read {
             Ok(bytes) => {
                 if offset == 0 {
-                    info!("plugins: player {id} fetches {} ({})", e.name, plugins::megabytes(e.size));
+                    info!("plugins: player {id} fetches {name} ({}) over the game's link", plugins::megabytes(size));
                 }
                 for (k, chunk) in bytes.chunks(repl::FILE_CHUNK).enumerate() {
                     let at = offset + (k * repl::FILE_CHUNK) as u64;
                     link.send_reliable(Some(id), repl::pack_account(&Account::FileChunk { file: file as u16, offset: at, bytes: chunk.to_vec() }));
                 }
             }
-            Err(why) => warn!("plugins: {} cannot be read for player {id}: {why}", e.name),
+            Err(why) => warn!("plugins: {name} cannot be read for player {id}: {why}"),
         }
     }
 }
@@ -200,7 +269,7 @@ fn read_window(path: &Path, offset: u64, n: u64) -> std::io::Result<Vec<u8>> {
 
 /// The client's plan, on a thread: its own plugins hashed (waited for), the server's
 /// folder looked in.
-fn check(manifest: Manifest, dir: PathBuf, restarted: bool) -> Plan {
+fn check(manifest: Manifest, dir: PathBuf, blobs: PathBuf, restarted: bool) -> Plan {
     let started = Instant::now();
     let ours = loop {
         if let Some(l) = plugins::local() {
@@ -211,11 +280,44 @@ fn check(manifest: Manifest, dir: PathBuf, restarted: bool) -> Plan {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let cached = |e: &Entry| {
-        let p = dir.join(&e.name);
-        plugins::valid_name(&e.name) && std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() == e.size) && plugins::hash_file(&p).is_ok_and(|(_, h)| h == e.sha256)
-    };
-    plugins::plan(&manifest, &ours, cached, restarted)
+    // A file fetched once is kept under its hash, checked as it was written.
+    let have = |sha: &str, size: u64| plugins::is_hash(sha) && std::fs::metadata(blobs.join(sha)).is_ok_and(|m| m.is_file() && m.len() == size);
+    let wanted = plugins::view_wanted(&manifest, have);
+    let at_start = plugins::view_at_start();
+    let view_current = (wanted.is_empty() && at_start.is_empty()) || (plugins::plugin_dir() == Some(dir.as_path()) && at_start == wanted.as_slice());
+    plugins::plan_with(&manifest, &ours, |e: &Entry| have(&e.sha256, e.size), |a: &Asset| have(&a.sha256, a.size), view_current, restarted)
+}
+
+/// The home's files fetched from servers, by hash.
+fn blobs() -> Option<PathBuf> {
+    Some(plugins::blob_dir(&fnv_install::EngineHome::default_root()?))
+}
+
+/// Fetch items `left` of `m` from `base` over HTTP, one after the other (a thread's).
+fn http_fetch(base: &str, m: &Manifest, left: &[usize], blobs: &Path, progress: &HttpProgress) -> HttpEnd {
+    for (k, &i) in left.iter().enumerate() {
+        let Some((name, size, sha)) = plugins::item(m, i) else { return HttpEnd::Failed("no such file".into()) };
+        if !plugins::is_hash(&sha) {
+            return HttpEnd::Failed(format!("{name}: its hash does not read"));
+        }
+        if let Ok(mut n) = progress.name.lock() {
+            *n = name.clone();
+        }
+        progress.now.store(0, Ordering::Relaxed);
+        match super::content_http::fetch(base, &sha, size, &blobs.join(&sha), &progress.now) {
+            Ok(()) => {
+                info!("plugins: {name} fetched over HTTP ({}), its SHA-256 the server's", plugins::megabytes(size));
+                progress.done.fetch_add(size, Ordering::Relaxed);
+                progress.now.store(0, Ordering::Relaxed);
+            }
+            Err(why) if k == 0 && why.starts_with(super::content_http::NO_ANSWER) => {
+                warn!("plugins: {why}; over the game's link instead");
+                return HttpEnd::Fallback(left.to_vec());
+            }
+            Err(why) => return HttpEnd::Failed(why),
+        }
+    }
+    HttpEnd::Done
 }
 
 /// The home folder this server's plugins go in.
@@ -223,16 +325,22 @@ fn folder(coop: &Coop) -> Option<PathBuf> {
     Some(plugins::server_dir(&fnv_install::EngineHome::default_root()?, coop.join_code.as_deref()?))
 }
 
-/// Start fetching plugin `file` of `m` into `dir`.
+/// Start fetching item `file` of `m` (`plugins::item`) into the home's files `dir`, under
+/// its hash.
 fn begin(m: &Manifest, file: usize, dir: &Path) -> Result<Download, String> {
-    let entry = m.plugins.get(file).cloned().ok_or("no such plugin")?;
-    if !plugins::valid_name(&entry.name) {
-        return Err(format!("{:?} is not a plugin's file name", entry.name));
+    let (name, size, sha256) = plugins::item(m, file).ok_or("no such file")?;
+    let plain = if file < m.plugins.len() { plugins::valid_name(&name) } else { super::packages::plain_path(&name) };
+    if !plain {
+        return Err(format!("{name:?} is not a plain file name"));
     }
+    if !plugins::is_hash(&sha256) {
+        return Err(format!("{name}: its hash does not read"));
+    }
+    let entry = Entry { name, size, sha256, ..Default::default() };
     fnv_install::guard_write(dir, None).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let dest = dir.join(&entry.name);
-    let part = dir.join(format!("{}.part", entry.name));
+    let dest = dir.join(&entry.sha256);
+    let part = dir.join(format!("{}.part", entry.sha256));
     fnv_install::guard_write(&part, None).map_err(|e| e.to_string())?;
     let out = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
     Ok(Download { file, entry, part, dest, out: std::io::BufWriter::new(out), hash: Default::default(), got: 0, asked: 0, heard: Instant::now() })
@@ -295,14 +403,19 @@ fn finish(d: Download) -> Result<(), String> {
 }
 
 /// The syncing screen's line while fetching.
-fn progress(m: &Manifest, d: Option<&Download>, total: u64, done: u64) -> String {
-    let name = d.and_then(|d| m.plugins.get(d.file)).map_or("", |e| e.name.as_str());
-    let got = done + d.map_or(0, |d| d.got);
-    format!("Getting the server's plugins: {name} ({} of {})", plugins::megabytes(got), plugins::megabytes(total))
+fn progress(name: &str, got: u64, total: u64) -> String {
+    let short: String = name.rsplit('/').next().unwrap_or(name).chars().take(48).collect();
+    format!("Getting the server's files: {short} ({} of {})", plugins::megabytes(got), plugins::megabytes(total))
 }
 
-/// Start this game again with the server's plugins, joined to it (module notes).
-fn restart(m: &Manifest, dir: &Path, at: &str, joins: &mut MessageWriter<nvf_play::lobby::JoinRun>, exit: &mut MessageWriter<AppExit>) {
+/// Start this game again with the server's plugins and files, joined to it (module notes):
+/// its folder made to hold them first.
+fn restart(m: &Manifest, dir: &Path, at: &str, joins: &mut MessageWriter<nvf_play::lobby::JoinRun>, exit: &mut MessageWriter<AppExit>) -> Result<(), String> {
+    let blobs = blobs().ok_or("NVForever's home folder is not known")?;
+    let have = |sha: &str, size: u64| std::fs::metadata(blobs.join(sha)).is_ok_and(|m| m.is_file() && m.len() == size);
+    let wanted = plugins::view_wanted(m, have);
+    plugins::build_view(dir, &blobs, &wanted)?;
+    info!("plugins: {} holds the server's {} files to load", dir.display(), wanted.len());
     let mut extra = vec!["--plugins".to_string()];
     extra.extend(m.plugins.iter().filter(|e| !plugins::is_language(&e.name)).map(|e| e.name.clone()));
     // This game's own language plugins after the server's list (`plugins` module notes).
@@ -317,7 +430,7 @@ fn restart(m: &Manifest, dir: &Path, at: &str, joins: &mut MessageWriter<nvf_pla
     if !nvf_play::loading::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
         crate::handoff::join_with(extra, env);
         joins.write(nvf_play::lobby::JoinRun(at.to_string()));
-        return;
+        return Ok(());
     }
     // No window to hand over: the new run starts and this one ends.
     let mut args = plugins::without_plugin_args(&crate::restart_args(&crate::command_line()));
@@ -329,13 +442,10 @@ fn restart(m: &Manifest, dir: &Path, at: &str, joins: &mut MessageWriter<nvf_pla
         cmd.args(&args).envs(env);
         cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))
     });
-    match started {
-        Ok(child) => {
-            info!("plugins: the new run is process {}; this one ends", child.id());
-            exit.write(AppExit::Success);
-        }
-        Err(e) => error!("plugins: {e}"),
-    }
+    let child = started?;
+    info!("plugins: the new run is process {}; this one ends", child.id());
+    exit.write(AppExit::Success);
+    Ok(())
 }
 
 /// The client, each frame (module notes).
@@ -381,9 +491,9 @@ pub fn plugin_sync_client(
                 info!("plugins: the server loads {} plugins: checking this game's", m.plugins.len());
                 let (tx, rx) = std::sync::mpsc::channel();
                 let restarted = plugins::restarted();
-                let for_thread = (m.clone(), dir);
+                let for_thread = (m.clone(), dir, blobs().unwrap_or_default());
                 let _ = std::thread::Builder::new().name("plugin-check".into()).spawn(move || {
-                    let _ = tx.send(check(for_thread.0, for_thread.1, restarted));
+                    let _ = tx.send(check(for_thread.0, for_thread.1, for_thread.2, restarted));
                 });
                 st.client = Client::Checking { manifest: m, plan: Mutex::new(rx) };
             }
@@ -420,17 +530,83 @@ pub fn plugin_sync_client(
                     Client::Refused
                 }
                 Ok(Plan::Restart) => match (dir.as_deref(), at.as_deref()) {
-                    (Some(dir), Some(at)) => {
-                        restart(&manifest, dir, at, &mut joins, &mut exit);
-                        Client::Restarting
-                    }
+                    (Some(dir), Some(at)) => match restart(&manifest, dir, at, &mut joins, &mut exit) {
+                        Ok(()) => Client::Restarting,
+                        Err(why) => {
+                            refuse(why, st, &mut coop.ended_why);
+                            Client::Refused
+                        }
+                    },
                     _ => Client::Refused,
                 },
                 Ok(Plan::Fetch(left)) => {
-                    let total = left.iter().filter_map(|&i| manifest.plugins.get(i)).map(|e| e.size).sum();
-                    let names: Vec<&str> = left.iter().filter_map(|&i| manifest.plugins.get(i)).map(|e| e.name.as_str()).collect();
-                    info!("plugins: fetching {} from the server ({})", names.join(", "), plugins::megabytes(total));
-                    Client::Fetching { manifest, left: left.into_iter().rev().collect(), now: None, total, done: 0 }
+                    let items: Vec<(String, u64, String)> = left.iter().filter_map(|&i| plugins::item(&manifest, i)).collect();
+                    let total: u64 = items.iter().map(|(_, size, _)| size).sum();
+                    let shown: Vec<&str> = items.iter().take(5).map(|(n, ..)| n.as_str()).collect();
+                    let more = if items.len() > 5 { format!(" and {} more", items.len() - 5) } else { String::new() };
+                    // Over HTTP where the server has it, else over the game's link.
+                    let base = at.as_deref().and_then(|at| plugins::http_base(at, manifest.http_port));
+                    info!(
+                        "plugins: fetching {} files from the server ({}): {}{more}, over {}",
+                        items.len(),
+                        plugins::megabytes(total),
+                        shown.join(", "),
+                        base.as_deref().unwrap_or("the game's link")
+                    );
+                    detail.0 = Some(format!("The server's files to get: {} in {} files", plugins::megabytes(total), items.len()));
+                    match (base, blobs()) {
+                        (Some(base), Some(blobs)) => {
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            let progress = Arc::new(HttpProgress::default());
+                            let (m, p) = (manifest.clone(), progress.clone());
+                            let _ = std::thread::Builder::new().name("content-fetch".into()).spawn(move || {
+                                let _ = tx.send(http_fetch(&base, &m, &left, &blobs, &p));
+                            });
+                            Client::FetchingHttp { manifest, end: Mutex::new(rx), progress, total }
+                        }
+                        _ => Client::Fetching { manifest, left: left.into_iter().rev().collect(), now: None, total, done: 0 },
+                    }
+                }
+            };
+        }
+        Client::FetchingHttp { manifest, end, progress: p, total } => {
+            let got = match end.lock() {
+                Ok(r) => r.try_recv(),
+                Err(_) => Err(TryRecvError::Disconnected),
+            };
+            st.client = match got {
+                Err(TryRecvError::Empty) => {
+                    let name = p.name.lock().map(|n| n.clone()).unwrap_or_default();
+                    let line = progress(&name, p.done.load(Ordering::Relaxed) + p.now.load(Ordering::Relaxed), total);
+                    if detail.0.as_deref() != Some(line.as_str()) {
+                        detail.0 = Some(line);
+                    }
+                    Client::FetchingHttp { manifest, end, progress: p, total }
+                }
+                Ok(HttpEnd::Fallback(left)) => {
+                    let done = p.done.load(Ordering::Relaxed);
+                    Client::Fetching { manifest, left: left.into_iter().rev().collect(), now: None, total, done }
+                }
+                Ok(HttpEnd::Failed(why)) => {
+                    refuse(why, st, &mut coop.ended_why);
+                    Client::Refused
+                }
+                Err(TryRecvError::Disconnected) => {
+                    refuse("the server's files could not be fetched".into(), st, &mut coop.ended_why);
+                    Client::Refused
+                }
+                Ok(HttpEnd::Done) => {
+                    detail.0 = Some("Starting again with the server's files".into());
+                    match (dir.as_deref(), at.as_deref()) {
+                        (Some(dir), Some(at)) => match restart(&manifest, dir, at, &mut joins, &mut exit) {
+                            Ok(()) => Client::Restarting,
+                            Err(why) => {
+                                refuse(why, st, &mut coop.ended_why);
+                                Client::Refused
+                            }
+                        },
+                        _ => Client::Refused,
+                    }
                 }
             };
         }
@@ -462,7 +638,7 @@ pub fn plugin_sync_client(
             }
             if failed.is_none() && now.is_none() {
                 if let Some(file) = left.pop() {
-                    match dir.as_deref().map(|dir| begin(&manifest, file, dir)) {
+                    match blobs().as_deref().map(|dir| begin(&manifest, file, dir)) {
                         Some(Ok(d)) => now = Some(Box::new(d)),
                         Some(Err(why)) => failed = Some(why),
                         None => failed = Some("NVForever's home folder is not known".into()),
@@ -480,16 +656,16 @@ pub fn plugin_sync_client(
                 }
                 refuse(why, st, &mut coop.ended_why);
             } else if now.is_none() && left.is_empty() {
-                detail.0 = Some("Starting again with the server's plugins".into());
+                detail.0 = Some("Starting again with the server's files".into());
                 match (dir.as_deref(), at.as_deref()) {
-                    (Some(dir), Some(at)) => {
-                        restart(&manifest, dir, at, &mut joins, &mut exit);
-                        st.client = Client::Restarting;
-                    }
+                    (Some(dir), Some(at)) => match restart(&manifest, dir, at, &mut joins, &mut exit) {
+                        Ok(()) => st.client = Client::Restarting,
+                        Err(why) => refuse(why, st, &mut coop.ended_why),
+                    },
                     _ => st.client = Client::Refused,
                 }
             } else {
-                let line = progress(&manifest, now.as_deref(), total, done);
+                let line = progress(now.as_deref().map_or("", |d| d.entry.name.as_str()), done + now.as_deref().map_or(0, |d| d.got), total);
                 if detail.0.as_deref() != Some(line.as_str()) {
                     detail.0 = Some(line);
                 }
@@ -516,15 +692,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nvf-plugin-fetch-{}", std::process::id()));
         let bytes: Vec<u8> = (0..(WINDOW as u32 * 2 + 300)).map(|i| (i % 251) as u8).collect();
         let good = Entry { name: "Mod.esp".into(), size: bytes.len() as u64, sha256: fnv_util::sha256::hex(&bytes), ..Default::default() };
-        let m = Manifest { plugins: vec![good.clone(), Entry { sha256: "00".into(), name: "Bad.esp".into(), ..good.clone() }, Entry { name: "../x.esp".into(), ..good }], share_max: 1 << 30 };
+        let other = fnv_util::sha256::hex(b"other bytes");
+        let m = Manifest {
+            plugins: vec![good.clone(), Entry { sha256: other.clone(), name: "Bad.esp".into(), ..good.clone() }, Entry { name: "../x.esp".into(), ..good.clone() }, Entry { sha256: "00".into(), name: "Odd.esp".into(), ..good.clone() }],
+            share_max: 1 << 30,
+            assets: vec![Asset { path: "../x.nif".into(), size: 1, sha256: other.clone() }],
+            ..Default::default()
+        };
         let mut d = begin(&m, 0, &dir).unwrap();
         for (k, c) in bytes.chunks(repl::FILE_CHUNK).enumerate() {
             let last = take(&mut d, (k * repl::FILE_CHUNK) as u64, c).unwrap();
             assert_eq!(last, (k + 1) * repl::FILE_CHUNK >= bytes.len());
         }
         finish(d).unwrap();
-        assert_eq!(std::fs::read(dir.join("Mod.esp")).unwrap(), bytes);
-        assert!(!dir.join("Mod.esp.part").exists());
+        assert_eq!(std::fs::read(dir.join(&good.sha256)).unwrap(), bytes, "kept under its hash");
+        assert!(!dir.join(format!("{}.part", good.sha256)).exists());
         // Out of order, and damaged.
         let mut d = begin(&m, 1, &dir).unwrap();
         assert!(take(&mut d, 5, &bytes[..5]).is_err());
@@ -536,8 +718,10 @@ mod tests {
             }
         }
         drop(d);
-        assert!(!dir.join("Bad.esp").exists() && !dir.join("Bad.esp.part").exists());
-        assert!(begin(&m, 2, &dir).is_err(), "no file out of the folder");
+        assert!(!dir.join(&other).exists() && !dir.join(format!("{other}.part")).exists());
+        assert!(begin(&m, 2, &dir).is_err(), "no plugin named with a folder");
+        assert!(begin(&m, 3, &dir).is_err(), "a hash that does not read is never a file's name");
+        assert!(begin(&m, 4, &dir).is_err(), "no file out of the package");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -554,7 +738,7 @@ mod tests {
 
     #[test]
     fn the_manifest_goes_in_parts_and_comes_back_whole() {
-        let m = Manifest { plugins: (0..200).map(|i| Entry { name: format!("Plugin number {i}.esp"), size: i * 1000, sha256: fnv_util::sha256::hex(&i.to_le_bytes()), ..Default::default() }).collect(), share_max: 5 };
+        let m = Manifest { plugins: (0..200).map(|i| Entry { name: format!("Plugin number {i}.esp"), size: i * 1000, sha256: fnv_util::sha256::hex(&i.to_le_bytes()), ..Default::default() }).collect(), share_max: 5, ..Default::default() };
         let parts = nvf_coop::parts::pack(&plugins::to_bytes(&m));
         assert!(parts.len() > 1, "a long one goes in more than one part");
         let mut r = nvf_coop::parts::Reassembly::default();

@@ -52,13 +52,28 @@ pub struct Entry {
     pub text_only: bool,
 }
 
+/// A file the server hands out besides its plugins: an archive or loose file of one of its
+/// packages (`online::packages`, §26.17), by its `/`-separated path in the package.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asset {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
 /// The server's plugins, as sent to its players.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub plugins: Vec<Entry>,
-    /// The largest plugin the server hands out (bytes; 0: none). Never one of the game's
-    /// own masters.
+    /// The largest file the server hands out (bytes; 0: none). Never one of the game's
+    /// own masters or archives.
     pub share_max: u64,
+    /// Its packages' other files (§26.17).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<Asset>,
+    /// The port its files come from over HTTP (0: over the game's link only).
+    #[serde(default)]
+    pub http_port: u16,
 }
 
 /// The most plugins a list may name (FormIDs have one byte for it).
@@ -68,8 +83,18 @@ const WORDS: usize = nvf_coop::repl::ACCOUNT_TEXT_MAX;
 /// How the server's refusal of a game's plugins begins (the client keeps such a refusal
 /// as the reason it was sent away, `online::leave`).
 pub const REFUSAL: &str = "your plugins are not the server's";
-/// The folder in NVForever's home the servers' plugins are kept in, one folder a server.
-pub const CACHE_DIR: &str = "server-plugins";
+/// The folder in NVForever's home the servers' files are kept in (§26.17): `files/<sha256>`
+/// once for every server, and `servers/<address>/` for each, the files it loads there by
+/// their paths (links to those).
+pub const CACHE_DIR: &str = "server-content";
+/// The files by hash, in [`CACHE_DIR`].
+pub const BLOBS: &str = "files";
+/// The servers' folders, in [`CACHE_DIR`].
+pub const SERVERS: &str = "servers";
+/// The most other files a manifest may name.
+pub const ASSETS_MOST: usize = 200_000;
+/// The list in a server's folder of what it holds (`<sha256> <path>` lines).
+pub const VIEW_LIST: &str = "content.txt";
 /// The largest plugin a game fetches, whatever its server says (bytes).
 pub const FETCH_MOST: u64 = 1 << 30;
 /// A server's default for the largest plugin it hands out (MB; `--plugin-share-mb`).
@@ -119,9 +144,37 @@ pub fn valid_name(name: &str) -> bool {
         && !device
 }
 
+/// Whether `s` is a SHA-256 as the manifests write one (64 lowercase hex digits): the name
+/// a fetched file is kept under.
+pub fn is_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Whether the server hands out plugin `e` of its manifest `m`.
 pub fn shared(m: &Manifest, e: &Entry) -> bool {
-    !is_official(&e.name) && valid_name(&e.name) && e.size <= m.share_max && e.size <= FETCH_MOST && !e.sha256.is_empty()
+    !is_official(&e.name) && valid_name(&e.name) && e.size <= m.share_max && e.size <= FETCH_MOST && !e.sha256.is_empty() && !is_game_file(&e.sha256)
+}
+
+/// Whether the server hands out file `a` of its manifest `m`.
+pub fn shared_asset(m: &Manifest, a: &Asset) -> bool {
+    super::packages::plain_path(&a.path) && is_hash(&a.sha256) && a.size <= m.share_max && a.size <= FETCH_MOST && !is_game_file(&a.sha256)
+}
+
+/// Item `i` of what a manifest hands out, its plugins then its other files: the name shown,
+/// its size and SHA-256.
+pub fn item(m: &Manifest, i: usize) -> Option<(String, u64, String)> {
+    match m.plugins.get(i) {
+        Some(e) => Some((e.name.clone(), e.size, e.sha256.clone())),
+        None => m.assets.get(i - m.plugins.len()).map(|a| (a.path.clone(), a.size, a.sha256.clone())),
+    }
+}
+
+/// Whether item `i` of `m` is handed out.
+pub fn item_shared(m: &Manifest, i: usize) -> bool {
+    match m.plugins.get(i) {
+        Some(e) => shared(m, e),
+        None => m.assets.get(i - m.plugins.len()).is_some_and(|a| shared_asset(m, a)),
+    }
 }
 
 /// A list or a manifest as bytes, and back (`None`: not one, or too long a one).
@@ -134,7 +187,7 @@ pub fn list_from_bytes(b: &[u8]) -> Option<Vec<Entry>> {
 }
 
 pub fn manifest_from_bytes(b: &[u8]) -> Option<Manifest> {
-    serde_json::from_slice::<Manifest>(b).ok().filter(|m| m.plugins.len() <= MOST && !m.plugins.is_empty())
+    serde_json::from_slice::<Manifest>(b).ok().filter(|m| m.plugins.len() <= MOST && !m.plugins.is_empty() && m.assets.len() <= ASSETS_MOST)
 }
 
 /// `names` in a few words: the first ones, and how many more.
@@ -251,7 +304,16 @@ pub fn megabytes(bytes: u64) -> String {
 /// whether a plugin of the server's is in this server's folder of the home already, the
 /// same bytes; `restarted`: this run was started again with that folder, so a list that
 /// still differs is not fixed by another restart.
+#[cfg(test)]
 pub fn plan(server: &Manifest, ours: &[Entry], cached: impl Fn(&Entry) -> bool, restarted: bool) -> Plan {
+    plan_with(server, ours, cached, |_| true, true, restarted)
+}
+
+/// [`plan`] with the server's other files (§26.17): `asset_cached` says whether one is in
+/// the home's files already; `view_current`: this run loads the server's folder as it is
+/// to be (its plugins and files), so nothing there calls for a start again. What a game
+/// lacks of either is fetched (their places counted on from the plugins', [`item`]).
+pub fn plan_with(server: &Manifest, ours: &[Entry], cached: impl Fn(&Entry) -> bool, asset_cached: impl Fn(&Asset) -> bool, view_current: bool, restarted: bool) -> Plan {
     let mut refused = Vec::new();
     let mut fetch = Vec::new();
     for (i, e) in server.plugins.iter().enumerate().filter(|(_, e)| !is_language(&e.name)) {
@@ -271,6 +333,15 @@ pub fn plan(server: &Manifest, ours: &[Entry], cached: impl Fn(&Entry) -> bool, 
             refused.push(format!("{} ({}) is needed and the server does not hand it out: get it from the server's owner", e.name, megabytes(e.size)));
         }
     }
+    let np = server.plugins.len();
+    for (i, a) in server.assets.iter().enumerate() {
+        if asset_cached(a) {
+        } else if shared_asset(server, a) {
+            fetch.push(np + i);
+        } else {
+            refused.push(format!("{} ({}) is needed and the server does not hand it out: get it from the server's owner", a.path, megabytes(a.size)));
+        }
+    }
     if !refused.is_empty() {
         return Plan::Refuse(fit(refused.join("; ")));
     }
@@ -278,18 +349,108 @@ pub fn plan(server: &Manifest, ours: &[Entry], cached: impl Fn(&Entry) -> bool, 
         return Plan::Fetch(fetch);
     }
     match differs(&server.plugins, ours) {
-        None => Plan::Same,
+        None if view_current => Plan::Same,
+        None if restarted => Plan::Refuse("the server's files did not load as the server has them".into()),
+        None => Plan::Restart,
         Some(why) if restarted => Plan::Refuse(fit(format!("the server's plugins did not load as the server has them ({why})"))),
         Some(_) => Plan::Restart,
     }
 }
 
-/// The folder of the home server `at` (its address as `--join` names it) keeps its
-/// plugins in: `<home>/server-plugins/<address with only letters, digits, '.' and '-'>`.
+/// What a server's folder is to hold for manifest `m` (`(sha256, path)`, by path): each of
+/// its plugins but the game's whose file is in the home's files (`have`), and every other
+/// file of its.
+pub fn view_wanted(m: &Manifest, have: impl Fn(&str, u64) -> bool) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> =
+        m.plugins.iter().filter(|e| !is_official(&e.name) && !is_language(&e.name) && valid_name(&e.name) && is_hash(&e.sha256) && have(&e.sha256, e.size)).map(|e| (e.sha256.clone(), e.name.clone())).collect();
+    out.extend(m.assets.iter().filter(|a| super::packages::plain_path(&a.path) && is_hash(&a.sha256)).map(|a| (a.sha256.clone(), a.path.clone())));
+    out.sort_by_key(|(_, p)| p.to_lowercase());
+    out.dedup_by(|a, b| a.1.eq_ignore_ascii_case(&b.1));
+    out
+}
+
+/// A server's folder's list as `content.txt` holds it.
+pub fn view_list_from_text(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = text.lines().filter_map(|l| l.split_once(' ')).filter(|(h, p)| is_hash(h) && super::packages::plain_path(p)).map(|(h, p)| (h.to_string(), p.to_string())).collect();
+    out.sort_by_key(|(_, p)| p.to_lowercase());
+    out
+}
+
+/// Make the server's folder `view` hold `wanted` (links to the home's files in `blobs`, a
+/// copy where a link cannot be made) and nothing else but its lists; whether anything
+/// changed.
+pub fn build_view(view: &Path, blobs: &Path, wanted: &[(String, String)]) -> Result<bool, String> {
+    fnv_install::guard_write(view, None).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(view).map_err(|e| format!("{}: {e}", view.display()))?;
+    let before = std::fs::read_to_string(view.join(VIEW_LIST)).map(|t| view_list_from_text(&t)).unwrap_or_default();
+    let keep: std::collections::BTreeSet<String> = wanted.iter().map(|(_, p)| p.to_lowercase()).collect();
+    // Files there that are not wanted go (the lists stay).
+    let mut changed = false;
+    let mut stack = vec![view.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let path = e.path();
+            let rel = path.strip_prefix(view).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+            if e.file_type().is_ok_and(|k| k.is_dir()) {
+                stack.push(path);
+            } else if rel != VIEW_LIST && rel != REMEMBERED && !keep.contains(&rel.to_lowercase()) {
+                let _ = std::fs::remove_file(&path);
+                changed = true;
+            }
+        }
+    }
+    for (sha, rel) in wanted {
+        let to = view.join(rel);
+        let blob = blobs.join(sha);
+        let size = std::fs::metadata(&blob).map_err(|e| format!("{}: {e}", blob.display()))?.len();
+        let there = before.iter().any(|(h, p)| h == sha && p.eq_ignore_ascii_case(rel)) && std::fs::metadata(&to).is_ok_and(|m| m.len() == size);
+        if there {
+            continue;
+        }
+        fnv_install::guard_write(&to, None).map_err(|e| e.to_string())?;
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let _ = std::fs::remove_file(&to);
+        if std::fs::hard_link(&blob, &to).is_err() {
+            std::fs::copy(&blob, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+        changed = true;
+    }
+    let text: String = wanted.iter().map(|(h, p)| format!("{h} {p}\n")).collect();
+    if before != view_list_from_text(&text) {
+        changed = true;
+    }
+    let list = view.join(VIEW_LIST);
+    fnv_install::guard_write(&list, None).map_err(|e| e.to_string())?;
+    std::fs::write(&list, text).map_err(|e| format!("{}: {e}", list.display()))?;
+    Ok(changed)
+}
+
+/// The folder of the home server `at` (its address as `--join` names it) keeps what it
+/// loads there in: `<home>/server-content/servers/<address with only letters, digits, '.'
+/// and '-'>`.
 pub fn server_dir(home: &Path, at: &str) -> PathBuf {
     let id: String = at.trim().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).take(80).collect();
     let id = if id.trim_matches(['.', '_']).is_empty() { "server".to_string() } else { id.trim_start_matches('.').to_string() };
-    home.join(CACHE_DIR).join(id)
+    home.join(CACHE_DIR).join(SERVERS).join(id)
+}
+
+/// The home's files fetched from servers, by hash (`<home>/server-content/files`).
+pub fn blob_dir(home: &Path) -> PathBuf {
+    home.join(CACHE_DIR).join(BLOBS)
+}
+
+/// The address of a server's files over HTTP: `--join`'s host and `port`.
+pub fn http_base(at: &str, port: u16) -> Option<String> {
+    let at = at.trim();
+    let host = match at.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() && !h.contains(':') => h,
+        _ if at.contains(':') => return None,
+        _ => at,
+    };
+    (port != 0 && !host.is_empty() && !host.contains(['/', '@', ' ', '?', '#'])).then(|| format!("http://{host}:{port}"))
 }
 
 /// `args` without `--plugins` and its values and without `--plugin-dir` and its value
@@ -340,6 +501,18 @@ pub fn hash_file(path: &Path) -> std::io::Result<(u64, String)> {
 
 /// This run's plugins in load order, where each was opened from (main).
 static PATHS: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
+/// A server's packages' other files: path in the package, file (main).
+static ASSET_PATHS: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
+/// Their entries and files, once hashed (before [`LOCAL`]).
+static LOCAL_ASSETS: OnceLock<Vec<(Asset, PathBuf)>> = OnceLock::new();
+/// The game's Data folder (a server's: its files are never handed out).
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// The hashes of the game's masters and archives a file handed out could be (same size).
+static GAME_FILES: OnceLock<std::collections::BTreeSet<String>> = OnceLock::new();
+/// The port a server's files go out on over HTTP (0: none).
+static HTTP_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+/// What the server's folder held when this run started (its `content.txt`).
+static VIEW_AT_START: OnceLock<Vec<(String, String)>> = OnceLock::new();
 /// Their entries, once hashed.
 static LOCAL: OnceLock<Vec<Entry>> = OnceLock::new();
 static HASHING: std::sync::Once = std::sync::Once::new();
@@ -351,6 +524,43 @@ static SHARE_MAX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// Note this run's plugins and their files (main, once they are opened).
 pub fn set_paths(paths: Vec<(String, PathBuf)>) {
     let _ = PATHS.set(paths);
+}
+
+/// Note a server's packages' other files and the game's Data folder (main).
+pub fn set_assets(list: Vec<(String, PathBuf)>, data: &Path) {
+    let _ = ASSET_PATHS.set(list);
+    let _ = DATA_DIR.set(data.to_path_buf());
+}
+
+/// The server's other files with their hashes and files, once hashed (with [`local`]).
+pub fn local_assets() -> &'static [(Asset, PathBuf)] {
+    LOCAL_ASSETS.get().map_or(&[], Vec::as_slice)
+}
+
+/// Whether `sha256` is one of the game's own masters or archives (a server never hands
+/// one out).
+pub fn is_game_file(sha256: &str) -> bool {
+    GAME_FILES.get().is_some_and(|s| s.contains(sha256))
+}
+
+/// Note the port a server's files go out on over HTTP (main; 0: none).
+pub fn set_http_port(port: u16) {
+    HTTP_PORT.store(port, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn http_port() -> u16 {
+    HTTP_PORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Note what the server's folder held as this run started (main, with `--plugin-dir`).
+pub fn note_view_at_start(dir: &Path) {
+    let list = std::fs::read_to_string(dir.join(VIEW_LIST)).map(|t| view_list_from_text(&t)).unwrap_or_default();
+    let _ = VIEW_AT_START.set(list);
+}
+
+/// What the server's folder held as this run started (empty without one).
+pub fn view_at_start() -> &'static [(String, String)] {
+    VIEW_AT_START.get().map_or(&[], Vec::as_slice)
 }
 
 /// The file plugin `i` of this run's load order was opened from.
@@ -396,10 +606,51 @@ pub fn start_hashing() {
             let bytes: u64 = list.iter().map(|e| e.size).sum();
             eprintln!("plugins: {} plugins hashed ({}) in {:.2} s", list.len(), megabytes(bytes), started.elapsed().as_secs_f64());
             fingerprint_masters(paths, &mut list);
+            hash_assets(&list);
             eprintln!("plugins: the game's masters fingerprinted, its language plugins checked, {:.2} s in all", started.elapsed().as_secs_f64());
             let _ = LOCAL.set(list);
         });
     });
+}
+
+/// A server's other files hashed ([`LOCAL_ASSETS`]), and the game's own files any file it
+/// hands out could be ([`GAME_FILES`]: its masters, and its archives of the same size as
+/// one handed out, hashed).
+fn hash_assets(list: &[Entry]) {
+    let started = std::time::Instant::now();
+    let assets: Vec<(Asset, PathBuf)> = ASSET_PATHS
+        .get()
+        .map(|l| {
+            l.iter()
+                .filter_map(|(rel, path)| match hash_file(path) {
+                    Ok((size, sha256)) => Some((Asset { path: rel.clone(), size, sha256 }, path.clone())),
+                    Err(e) => {
+                        eprintln!("warning: plugins: {} cannot be read to hash it: {e}", path.display());
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut game: std::collections::BTreeSet<String> = list.iter().filter(|e| is_official(&e.name) && !e.sha256.is_empty()).map(|e| e.sha256.clone()).collect();
+    let sizes: std::collections::BTreeSet<u64> = assets.iter().map(|(a, _)| a.size).chain(list.iter().filter(|e| !is_official(&e.name)).map(|e| e.size)).collect();
+    if let Some(data) = DATA_DIR.get() {
+        for e in std::fs::read_dir(data).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            if (name.ends_with(".bsa") || name.ends_with(".esm")) && sizes.contains(&size) {
+                if let Ok((_, h)) = hash_file(&e.path()) {
+                    game.insert(h);
+                }
+            }
+        }
+    }
+    let bytes: u64 = assets.iter().map(|(a, _)| a.size).sum();
+    if !assets.is_empty() {
+        eprintln!("plugins: {} other files of the server's packages hashed ({}) in {:.2} s", assets.len(), megabytes(bytes), started.elapsed().as_secs_f64());
+    }
+    let _ = GAME_FILES.set(game);
+    let _ = LOCAL_ASSETS.set(assets);
 }
 
 /// The game's masters' fingerprints and their language plugins' check, into `list` (a
@@ -522,7 +773,7 @@ mod tests {
         let patched = vec![fp("FalloutNV.esm", "f2", &["NPC_ 3 aa", "WEAP 2 b0"]), e("Mod.esp", 3, "cc")];
         let why = differs(&ours, &patched).unwrap();
         assert!(why.contains("another version of FalloutNV.esm (its WEAP records differ)"), "{why}");
-        let m = Manifest { plugins: ours.clone(), share_max: 0 };
+        let m = Manifest { plugins: ours.clone(), share_max: 0, ..Default::default() };
         assert!(matches!(plan(&m, &patched, |_| true, false), Plan::Refuse(w) if w.contains("its WEAP records differ")));
         assert_eq!(plan(&m, &russian, |_| false, false), Plan::Same);
     }
@@ -530,7 +781,7 @@ mod tests {
     #[test]
     fn a_language_plugin_that_changes_only_text_goes_after_the_servers_list() {
         let server_list = vec![fp("FalloutNV.esm", "f1", &[]), e("Mod.esp", 3, "cc")];
-        let m = Manifest { plugins: server_list.clone(), share_max: 0 };
+        let m = Manifest { plugins: server_list.clone(), share_max: 0, ..Default::default() };
         let middle = vec![server_list[0].clone(), lang("FalloutNV_lang.esp", true), server_list[1].clone()];
         assert_eq!(plan(&m, &middle, |_| false, false), Plan::Restart, "it would move Mod.esp's number");
         assert!(differs(&server_list, &middle).is_some());
@@ -542,7 +793,7 @@ mod tests {
         assert_eq!(plan(&m, &more, |_| false, false), Plan::Restart, "started again without it");
         assert_eq!(own_text(&more), (vec![], vec!["FalloutNV_lang.esp".to_string()]));
         assert_eq!(own_text(&after), (vec!["FalloutNV_lang.esp".to_string()], vec![]));
-        let with_servers_own = Manifest { plugins: vec![server_list[0].clone(), lang("FalloutNV_lang.esp", true), server_list[1].clone()], share_max: 0 };
+        let with_servers_own = Manifest { plugins: vec![server_list[0].clone(), lang("FalloutNV_lang.esp", true), server_list[1].clone()], share_max: 0, ..Default::default() };
         assert_eq!(plan(&with_servers_own, &server_list, |_| false, false), Plan::Same, "a server's own is not asked for");
     }
 
@@ -553,7 +804,7 @@ mod tests {
     fn server(extra: &[Entry]) -> Manifest {
         let mut plugins = masters();
         plugins.extend_from_slice(extra);
-        Manifest { plugins, share_max: 256 << 20 }
+        Manifest { plugins, share_max: 256 << 20, ..Default::default() }
     }
 
     #[test]
@@ -562,7 +813,7 @@ mod tests {
         assert_eq!(differs(&ours, &[e("falloutnv.ESM", 100, "aa"), e("mod.esp", 3, "cc")]), None);
         assert_eq!(list_from_bytes(&to_bytes(&ours)), Some(ours.clone()));
         assert_eq!(list_from_bytes(b"not a list"), None);
-        let m = Manifest { plugins: ours, share_max: 7 };
+        let m = Manifest { plugins: ours, share_max: 7, ..Default::default() };
         assert_eq!(manifest_from_bytes(&to_bytes(&m)), Some(m));
         assert_eq!(manifest_from_bytes(&to_bytes(&Manifest::default())), None, "an empty manifest is none");
     }
@@ -653,10 +904,15 @@ mod tests {
     #[test]
     fn a_servers_folder_is_named_by_its_address_only() {
         let home = Path::new("H");
-        assert_eq!(server_dir(home, "127.0.0.1:47960"), home.join(CACHE_DIR).join("127.0.0.1_47960"));
-        assert_eq!(server_dir(home, "..\\..\\x"), home.join(CACHE_DIR).join("_.._x"));
-        assert_eq!(server_dir(home, ".."), home.join(CACHE_DIR).join("server"));
-        assert_eq!(server_dir(home, ""), home.join(CACHE_DIR).join("server"));
+        let at = |id: &str| home.join(CACHE_DIR).join(SERVERS).join(id);
+        assert_eq!(server_dir(home, "127.0.0.1:47960"), at("127.0.0.1_47960"));
+        assert_eq!(server_dir(home, "..\\..\\x"), at("_.._x"));
+        assert_eq!(server_dir(home, ".."), at("server"));
+        assert_eq!(server_dir(home, ""), at("server"));
+        assert_eq!(http_base("1.2.3.4:47960", 47961).as_deref(), Some("http://1.2.3.4:47961"));
+        assert_eq!(http_base("localhost", 47961).as_deref(), Some("http://localhost:47961"));
+        assert_eq!(http_base("evil.com/x:1", 2), None);
+        assert_eq!(http_base("1.2.3.4:47960", 0), None);
     }
 
     #[test]
@@ -674,6 +930,52 @@ mod tests {
         assert_eq!(remembered(&dir), Some(names));
         std::fs::write(dir.join(REMEMBERED), "FalloutNV.esm\n..\\x.esp\n").unwrap();
         assert_eq!(remembered(&dir), None, "a name with a folder is not taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn asset(path: &str, size: u64, c: char) -> Asset {
+        Asset { path: path.into(), size, sha256: c.to_string().repeat(64) }
+    }
+
+    #[test]
+    fn a_packages_files_are_fetched_and_the_folder_loaded() {
+        let mut m = server(&[]);
+        m.assets = vec![asset("Sample.bsa", 10, 'a'), asset("meshes/x.nif", 5, 'b')];
+        assert_eq!(plan_with(&m, &masters(), |_| false, |_| false, false, false), Plan::Fetch(vec![2, 3]), "counted on from the plugins");
+        assert_eq!(plan_with(&m, &masters(), |_| false, |a| a.path == "Sample.bsa", false, false), Plan::Fetch(vec![3]));
+        assert_eq!(plan_with(&m, &masters(), |_| false, |_| true, false, false), Plan::Restart, "all there: started again with the folder");
+        assert_eq!(plan_with(&m, &masters(), |_| false, |_| true, true, false), Plan::Same);
+        assert!(matches!(plan_with(&m, &masters(), |_| false, |_| true, false, true), Plan::Refuse(_)), "not twice");
+        m.assets.push(asset("textures/big.dds", 300 << 20, 'c'));
+        assert!(matches!(plan_with(&m, &masters(), |_| false, |_| false, false, false), Plan::Refuse(w) if w.contains("textures/big.dds (300.0 MB)")));
+        m.assets = vec![asset("../x.nif", 5, 'd')];
+        assert!(matches!(plan_with(&m, &masters(), |_| false, |_| false, false, false), Plan::Refuse(_)), "never a path out of the folder");
+        assert_eq!(item(&server(&[]), 0).map(|i| i.0), Some("FalloutNV.esm".to_string()));
+    }
+
+    #[test]
+    fn a_servers_folder_holds_links_to_the_fetched_files() {
+        let dir = std::env::temp_dir().join(format!("nvf-plugin-view-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (blobs, view) = (dir.join("files"), dir.join("servers/x"));
+        std::fs::create_dir_all(&blobs).unwrap();
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        std::fs::write(blobs.join(&a), b"bsa").unwrap();
+        std::fs::write(blobs.join(&b), b"plugin").unwrap();
+        let mut m = server(&[Entry { sha256: b.clone(), ..e("Mod.esp", 6, "") }]);
+        m.assets = vec![Asset { path: "meshes/x/a.nif".into(), size: 3, sha256: a.clone() }];
+        let wanted = view_wanted(&m, |h, _| std::path::Path::new(&blobs.join(h)).exists());
+        assert_eq!(wanted, [(a.clone(), "meshes/x/a.nif".to_string()), (b.clone(), "Mod.esp".to_string())]);
+        std::fs::create_dir_all(&view).unwrap();
+        std::fs::write(view.join("Old.esp"), b"old").unwrap();
+        std::fs::write(view.join(REMEMBERED), "FalloutNV.esm\n").unwrap();
+        assert!(build_view(&view, &blobs, &wanted).unwrap());
+        assert_eq!(std::fs::read(view.join("meshes/x/a.nif")).unwrap(), b"bsa");
+        assert_eq!(std::fs::read(view.join("Mod.esp")).unwrap(), b"plugin");
+        assert!(!view.join("Old.esp").exists() && view.join(REMEMBERED).exists());
+        assert!(!build_view(&view, &blobs, &wanted).unwrap(), "nothing changed the second time");
+        assert_eq!(view_list_from_text(&std::fs::read_to_string(view.join(VIEW_LIST)).unwrap()), wanted);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
