@@ -147,7 +147,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 169 (online-server.md 26.14, plugins sync): the server's plugins with their sizes and
 /// SHA-256 before the log-in (`repl::Account::ManifestPart`), a game's list with its
 /// hashes (`PluginsPart`), and the server's plugins handed out (`FileAsk`, `FileChunk`).
-pub const VERSION: u16 = 169;
+/// 170 (26.15): the game's masters compared by fingerprint, language plugins marked.
+pub const VERSION: u16 = 170;
 
 mod codec;
 #[doc(hidden)]

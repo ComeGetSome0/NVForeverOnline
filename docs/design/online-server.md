@@ -2430,6 +2430,50 @@ build's zip. Protocol 169 [design].
   its own, once with the server's. The test build's `join.cmd` loads the masters only and
   no longer copies the sample plugin.
 
+### 26.15 The game's masters by fingerprint, language plugins (2026-12-04)
+
+The owner's friend could not join (26.14's hash of each master refuses a copy of the game
+in another language). The owner's decision (2026-12-04): masters are compared by what their
+records say but for their shown text; another language plays, another patch or an edited
+master does not, and is told which record types differ. Protocol 170 [design].
+
+- **A master's fingerprint** (`fnv_esm::fingerprint`, docs/spec-notes/plugin-fingerprint.md):
+  the SHA-256 of each record's type, flags, FormID, group and every subrecord that is not
+  shown text (names, descriptions, dialogue lines, string settings, terminal and message
+  text, quest log entries); by record type too. FalloutNV.esm takes 0.23 s [observed], on
+  the thread that hashes the plugins (`plugins::start_hashing`). `plugins::Entry` carries
+  it (`fingerprint`, `types`), and the masters are compared by it on both sides
+  (`plugins::same`); a refusal names the types that differ ("your FalloutNV.esm is not the
+  server's: another version of the game, or an edited one (its WEAP records differ)").
+  Masters are still never handed out.
+- **Language plugins** (`<master>_lang.esp`, a localized install's text, fonts.md §2.1): one
+  whose every record is its master's, the same but for its text (`fingerprint::text_only`)
+  is the player's own. A server loads none (main: "language plugins left out"); a player
+  loads its own after the server's list, where it moves no plugin's number (`restart`
+  puts them there); the server's check takes them off the end of a player's list
+  (`plugins::without_own_text`). One that changes more is left out when the game starts
+  for the server (logged with the types it changes).
+- **`fnvtool masters fingerprint --data <Data> [--fields]`**: a text report of each master's
+  file hash, fingerprint and per-type fingerprints (with `--fields`, per field, text marked),
+  and for each language plugin whether it changes only text. Counts and hashes only, none
+  of the game's data: a friend's report compared with the owner's says which types (and
+  fields) differ. The owner's install: 10 masters, FalloutNV.esm 465 016 records and
+  132 282 text fields left out; its `FalloutNV_lang.esp` has no records [observed].
+- **Checked** (release-quick, a server with the masters and `FalloutNV_lang.esp` listed,
+  two headless clients) [observed]: the server said "language plugins left out
+  (FalloutNV_lang.esp)" and sent its 10 plugins. A client whose `CaravanPack.esm` (in its
+  home's mods) differs in one letter of an armour's name, `FalloutNV_lang.esp` at the end
+  of its list, found "the same bytes" 17 ms after the manifest and registered. A client
+  whose `CaravanPack.esm` differs in one byte of an armour's `DATA` was refused: "your
+  CaravanPack.esm is not the server's: another version of the game, or an edited one (its
+  ARMO records differ)", the main menu's text set. `fnvtool masters fingerprint` gave the
+  first copy the original's fingerprint and the second another, its ARMO line differing.
+  The hashing thread's lines are now printed to the console (they came before the log).
+- **Not measured**: whether a copy of the game in another language differs from the owner's
+  in a field this does not count as text (only the owner's install is on this machine).
+  If it does, the friend's report says which fields, and the refusal says which types;
+  the check is not loosened without that.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

@@ -6,14 +6,20 @@
 //! may hand out are fetched from it.
 //!
 //! - **What a plugin is here** ([`Entry`]): its file name, its size and the SHA-256 of
-//!   its bytes. A game's list ([`local`]) is its load order, hashed once on a thread of
+//!   its bytes (the thread's lines go to the console: it may start before the log). A game's list ([`local`]) is its load order, hashed once on a thread of
 //!   its own ([`start_hashing`]: the game's masters are about 600 MB, under a second).
 //! - **The server's** ([`Manifest`]) goes to each player before its log-in
 //!   (`online::plugin_sync`), with the largest plugin it hands out.
 //! - **The game's own masters** ([`is_official`]: `FalloutNV.esm` and the add-ons) are
-//!   compared by name and hash, and never sent: they are the game's data, which the
-//!   project does not hand out (CLAUDE.md's charter). A player whose copy differs (another
-//!   version or language of the game) is told so and does not play there.
+//!   compared by name and fingerprint (§26.15: what their records say but for their shown
+//!   text, `fnv_esm::fingerprint`), and never sent: they are the game's data, which the
+//!   project does not hand out (CLAUDE.md's charter). A copy of the game in another
+//!   language plays; one of another patch, or an edited master, is told so (with the
+//!   record types that differ) and does not play there.
+//! - **Language plugins** (`<master>_lang.esp`, a localized install's text): one that
+//!   changes nothing of its master but shown text ([`Entry::text_only`]) is the player's own
+//!   business: a server loads none (main), and a player loads its own after the server's
+//!   list, where it moves no other plugin's number. One that changes more is left out.
 //! - **The client's plan** ([`plan`]): the same list, or a restart with the server's list
 //!   (its own extra plugins left out), after fetching what it lacks; or why it cannot.
 //! - **The server's check** ([`differs`]): the list the client sends before its log-in
@@ -28,11 +34,22 @@ use std::sync::OnceLock;
 
 /// One plugin: its file name, size in bytes and SHA-256 (lowercase hex; empty when the
 /// file could not be read).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
     pub size: u64,
     pub sha256: String,
+    /// A game master's fingerprint (module notes; empty for other plugins, or when it could
+    /// not be read).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    /// A game master's fingerprint by record type: `"<type> <records> <16 hex>"`, to say
+    /// which types differ.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
+    /// A language plugin that changes nothing of its master but shown text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_only: bool,
 }
 
 /// The server's plugins, as sent to its players.
@@ -75,6 +92,11 @@ const OFFICIAL: [&str; 10] = [
 /// Whether `name` is one of the game's own masters.
 pub fn is_official(name: &str) -> bool {
     OFFICIAL.contains(&name.to_lowercase().as_str())
+}
+
+/// Whether `name` is a language plugin of one of the game's masters (module notes).
+pub fn is_language(name: &str) -> bool {
+    fnv_install::plugins::is_language_plugin(name)
 }
 
 /// Whether `name` may be a file a game writes into its server's folder: an `.esp` or
@@ -133,12 +155,51 @@ fn fit(mut line: String) -> String {
 }
 
 fn same(a: &Entry, b: &Entry) -> bool {
-    a.name.eq_ignore_ascii_case(&b.name) && a.size == b.size && a.sha256 == b.sha256 && !a.sha256.is_empty()
+    if !a.name.eq_ignore_ascii_case(&b.name) {
+        return false;
+    }
+    if is_official(&a.name) && !a.fingerprint.is_empty() && !b.fingerprint.is_empty() {
+        return a.fingerprint == b.fingerprint;
+    }
+    a.size == b.size && a.sha256 == b.sha256 && !a.sha256.is_empty()
+}
+
+/// The record types whose fingerprints differ between two copies of a master, in words.
+fn types_differ(a: &Entry, b: &Entry) -> String {
+    let split = |l: &[String]| l.iter().filter_map(|t| t.split_once(' ').map(|(sig, rest)| (sig.to_string(), rest.to_string()))).collect::<std::collections::BTreeMap<_, _>>();
+    let (x, y) = (split(&a.types), split(&b.types));
+    let sigs: Vec<&str> = x.keys().chain(y.keys()).filter(|k| x.get(*k) != y.get(*k)).map(String::as_str).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    if sigs.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<&str> = sigs.iter().take(4).copied().collect();
+    match sigs.len().saturating_sub(4) {
+        0 => format!(" (its {} records differ)", shown.join(", ")),
+        n => format!(" (its {} and {n} more types of records differ)", shown.join(", ")),
+    }
+}
+
+/// `list` without the language plugins a game loads after the server's list: those at
+/// its end that change only text (module notes).
+pub fn without_own_text(list: &[Entry]) -> Vec<Entry> {
+    let tail = list.iter().rev().take_while(|e| is_language(&e.name)).count();
+    let (head, end) = list.split_at(list.len() - tail);
+    head.iter().cloned().chain(end.iter().filter(|e| !e.text_only).cloned()).collect()
+}
+
+/// A game's own text-only language plugins (put after the server's list when it starts
+/// again for it) and the language plugins it leaves out, changing more than text.
+pub fn own_text(list: &[Entry]) -> (Vec<String>, Vec<String>) {
+    let (keep, out): (Vec<&Entry>, Vec<&Entry>) = list.iter().filter(|e| is_language(&e.name)).partition(|e| e.text_only);
+    (keep.into_iter().map(|e| e.name.clone()).collect(), out.into_iter().map(|e| e.name.clone()).collect())
 }
 
 /// How `theirs` differs from `ours` (the server's), in words for the player; `None`: the
 /// same plugins in the same order, every one the same bytes.
 pub fn differs(ours: &[Entry], theirs: &[Entry]) -> Option<String> {
+    let ours: Vec<Entry> = ours.iter().filter(|e| !is_language(&e.name)).cloned().collect();
+    let theirs = without_own_text(theirs);
+    let (ours, theirs) = (ours.as_slice(), theirs.as_slice());
     let low = |l: &[Entry]| l.iter().map(|e| e.name.to_lowercase()).collect::<Vec<_>>();
     let (a, b) = (low(ours), low(theirs));
     let missing: Vec<&str> = ours.iter().zip(&a).filter(|(_, n)| !b.contains(n)).map(|(e, _)| e.name.as_str()).collect();
@@ -158,11 +219,10 @@ pub fn differs(ours: &[Entry], theirs: &[Entry]) -> Option<String> {
                 None => "a plugin is listed twice".into(),
             });
         } else {
-            let other: Vec<&str> = ours.iter().zip(theirs).filter(|(x, y)| !same(x, y)).map(|(x, _)| x.name.as_str()).collect();
-            if other.is_empty() {
-                return None;
-            }
-            words.push(format!("another version of {}", some(&other)));
+            let other: Vec<(&Entry, &Entry)> = ours.iter().zip(theirs).filter(|(x, y)| !same(x, y)).collect();
+            let (x, y) = other.first()?;
+            let names: Vec<&str> = other.iter().map(|(x, _)| x.name.as_str()).collect();
+            words.push(format!("another version of {}{}", some(&names), if other.len() == 1 { types_differ(x, y) } else { String::new() }));
         }
     }
     Some(fit(format!("{REFUSAL}: {}", words.join("; "))))
@@ -194,7 +254,7 @@ pub fn megabytes(bytes: u64) -> String {
 pub fn plan(server: &Manifest, ours: &[Entry], cached: impl Fn(&Entry) -> bool, restarted: bool) -> Plan {
     let mut refused = Vec::new();
     let mut fetch = Vec::new();
-    for (i, e) in server.plugins.iter().enumerate() {
+    for (i, e) in server.plugins.iter().enumerate().filter(|(_, e)| !is_language(&e.name)) {
         let mine = ours.iter().find(|o| o.name.eq_ignore_ascii_case(&e.name));
         if mine.is_some_and(|m| same(m, e)) {
             continue;
@@ -202,7 +262,7 @@ pub fn plan(server: &Manifest, ours: &[Entry], cached: impl Fn(&Entry) -> bool, 
         if is_official(&e.name) {
             refused.push(match mine {
                 None => format!("{} (a part of the game) is needed: install it", e.name),
-                Some(_) => format!("your {} is not the server's: another version or language of the game", e.name),
+                Some(m) => format!("your {} is not the server's: another version of the game, or an edited one{}", e.name, types_differ(e, m)),
             });
         } else if cached(e) {
         } else if shared(server, e) {
@@ -323,21 +383,74 @@ pub fn start_hashing() {
         let Some(paths) = PATHS.get() else { return };
         let _ = std::thread::Builder::new().name("plugin-hashes".into()).spawn(move || {
             let started = std::time::Instant::now();
-            let list: Vec<Entry> = paths
+            let mut list: Vec<Entry> = paths
                 .iter()
                 .map(|(name, path)| {
                     let (size, sha256) = hash_file(path).unwrap_or_else(|e| {
                         eprintln!("warning: plugins: {} cannot be read to hash it: {e}", path.display());
                         (0, String::new())
                     });
-                    Entry { name: name.clone(), size, sha256 }
+                    Entry { name: name.clone(), size, sha256, ..Default::default() }
                 })
                 .collect();
             let bytes: u64 = list.iter().map(|e| e.size).sum();
-            bevy::log::info!("plugins: {} plugins hashed ({}) in {:.2} s", list.len(), megabytes(bytes), started.elapsed().as_secs_f64());
+            eprintln!("plugins: {} plugins hashed ({}) in {:.2} s", list.len(), megabytes(bytes), started.elapsed().as_secs_f64());
+            fingerprint_masters(paths, &mut list);
+            eprintln!("plugins: the game's masters fingerprinted, its language plugins checked, {:.2} s in all", started.elapsed().as_secs_f64());
             let _ = LOCAL.set(list);
         });
     });
+}
+
+/// The game's masters' fingerprints and their language plugins' check, into `list` (a
+/// master read once for both).
+fn fingerprint_masters(paths: &[(String, PathBuf)], list: &mut [Entry]) {
+    for (i, (name, path)) in paths.iter().enumerate() {
+        if !is_official(name) {
+            continue;
+        }
+        let master = match fnv_esm::Plugin::open(path) {
+            Ok(mut p) => {
+                p.name = name.clone();
+                p
+            }
+            Err(e) => {
+                eprintln!("warning: plugins: {name} cannot be read to fingerprint it: {e}");
+                continue;
+            }
+        };
+        match fnv_esm::fingerprint::fingerprint(&master, false) {
+            Ok(fp) => {
+                list[i].fingerprint = fp.sha256;
+                list[i].types = fp.types.iter().map(|t| format!("{} {} {}", t.sig, t.records, &t.sha256[..16])).collect();
+            }
+            Err(e) => eprintln!("warning: plugins: {name} cannot be fingerprinted: {e}"),
+        }
+        let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
+        let lang = format!("{stem}_lang.esp");
+        for (j, (n, lpath)) in paths.iter().enumerate() {
+            if !n.eq_ignore_ascii_case(&lang) {
+                continue;
+            }
+            let checked = fnv_esm::Plugin::open(lpath).and_then(|l| fnv_esm::fingerprint::text_only(&l, &master));
+            match checked {
+                Ok(t) if t.is_text_only() => {
+                    eprintln!("plugins: {n} changes only {name}'s text ({} records): this game's own", t.records);
+                    list[j].text_only = true;
+                }
+                Ok(t) => {
+                    let other: Vec<String> = t.other_fields.iter().map(|(k, v)| format!("{k} {v}")).collect();
+                    eprintln!(
+                        "warning: plugins: {n} changes more of {name} than its text ({} of its {} records are not {name}'s; other fields changed: {}): an online server's game leaves it out",
+                        t.not_the_masters,
+                        t.records,
+                        if other.is_empty() { "none".to_string() } else { other.join(", ") }
+                    );
+                }
+                Err(e) => eprintln!("warning: plugins: {n} cannot be checked against {name}: {e}"),
+            }
+        }
+    }
 }
 
 /// This run's plugins with their hashes, once they are ([`start_hashing`], started here
@@ -352,7 +465,47 @@ mod tests {
     use super::*;
 
     fn e(name: &str, size: u64, h: &str) -> Entry {
-        Entry { name: name.into(), size, sha256: h.into() }
+        Entry { name: name.into(), size, sha256: h.into(), ..Default::default() }
+    }
+
+    fn fp(name: &str, fingerprint: &str, types: &[&str]) -> Entry {
+        Entry { fingerprint: fingerprint.into(), types: types.iter().map(|t| t.to_string()).collect(), ..e(name, 100, fingerprint) }
+    }
+
+    fn lang(name: &str, text_only: bool) -> Entry {
+        Entry { text_only, ..e(name, 56, "11") }
+    }
+
+    #[test]
+    fn a_master_in_another_language_is_the_same_by_its_fingerprint() {
+        let ours = vec![fp("FalloutNV.esm", "f1", &["NPC_ 3 aa", "WEAP 2 bb"]), e("Mod.esp", 3, "cc")];
+        let russian = vec![Entry { size: 999, sha256: "other bytes".into(), ..ours[0].clone() }, e("Mod.esp", 3, "cc")];
+        assert_eq!(differs(&ours, &russian), None, "other bytes, the same fingerprint");
+        let patched = vec![fp("FalloutNV.esm", "f2", &["NPC_ 3 aa", "WEAP 2 b0"]), e("Mod.esp", 3, "cc")];
+        let why = differs(&ours, &patched).unwrap();
+        assert!(why.contains("another version of FalloutNV.esm (its WEAP records differ)"), "{why}");
+        let m = Manifest { plugins: ours.clone(), share_max: 0 };
+        assert!(matches!(plan(&m, &patched, |_| true, false), Plan::Refuse(w) if w.contains("its WEAP records differ")));
+        assert_eq!(plan(&m, &russian, |_| false, false), Plan::Same);
+    }
+
+    #[test]
+    fn a_language_plugin_that_changes_only_text_goes_after_the_servers_list() {
+        let server_list = vec![fp("FalloutNV.esm", "f1", &[]), e("Mod.esp", 3, "cc")];
+        let m = Manifest { plugins: server_list.clone(), share_max: 0 };
+        let middle = vec![server_list[0].clone(), lang("FalloutNV_lang.esp", true), server_list[1].clone()];
+        assert_eq!(plan(&m, &middle, |_| false, false), Plan::Restart, "it would move Mod.esp's number");
+        assert!(differs(&server_list, &middle).is_some());
+        let after = vec![server_list[0].clone(), server_list[1].clone(), lang("FalloutNV_lang.esp", true)];
+        assert_eq!(differs(&server_list, &after), None);
+        assert_eq!(plan(&m, &after, |_| false, true), Plan::Same);
+        let more = vec![server_list[0].clone(), server_list[1].clone(), lang("FalloutNV_lang.esp", false)];
+        assert!(differs(&server_list, &more).unwrap().contains("turn off FalloutNV_lang.esp"));
+        assert_eq!(plan(&m, &more, |_| false, false), Plan::Restart, "started again without it");
+        assert_eq!(own_text(&more), (vec![], vec!["FalloutNV_lang.esp".to_string()]));
+        assert_eq!(own_text(&after), (vec!["FalloutNV_lang.esp".to_string()], vec![]));
+        let with_servers_own = Manifest { plugins: vec![server_list[0].clone(), lang("FalloutNV_lang.esp", true), server_list[1].clone()], share_max: 0 };
+        assert_eq!(plan(&with_servers_own, &server_list, |_| false, false), Plan::Same, "a server's own is not asked for");
     }
 
     fn masters() -> Vec<Entry> {

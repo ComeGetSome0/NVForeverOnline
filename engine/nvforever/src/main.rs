@@ -1525,6 +1525,13 @@ fn main() -> AppExit {
         eprintln!("setup: plugins from {} first (--plugin-dir)", d.display());
         online::plugins::set_plugin_dir(d);
     }
+    // A server loads no language plugin: they are its players' own text, which each loads
+    // after the server's list (online-server.md §26.15).
+    if args.server && args.plugins.iter().any(|n| online::plugins::is_language(n)) {
+        let (lang, rest): (Vec<String>, Vec<String>) = args.plugins.iter().cloned().partition(|n| online::plugins::is_language(n));
+        eprintln!("server: language plugins left out ({}): each player loads its own after the server's list", lang.join(", "));
+        args.plugins = rest;
+    }
     let opened = world::open_plugins(args.data(), &plugin_roots, &args.plugins);
     heap_stats::mark("plugins opened");
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();

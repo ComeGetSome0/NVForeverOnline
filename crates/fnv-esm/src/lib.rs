@@ -12,6 +12,7 @@
 pub mod decode;
 pub mod edit;
 pub mod encode;
+pub mod fingerprint;
 pub mod inventory;
 pub mod loadorder;
 pub mod plugin;

@@ -304,7 +304,13 @@ fn progress(m: &Manifest, d: Option<&Download>, total: u64, done: u64) -> String
 /// Start this game again with the server's plugins, joined to it (module notes).
 fn restart(m: &Manifest, dir: &Path, at: &str, joins: &mut MessageWriter<nvf_play::lobby::JoinRun>, exit: &mut MessageWriter<AppExit>) {
     let mut extra = vec!["--plugins".to_string()];
-    extra.extend(m.plugins.iter().map(|e| e.name.clone()));
+    extra.extend(m.plugins.iter().filter(|e| !plugins::is_language(&e.name)).map(|e| e.name.clone()));
+    // This game's own language plugins after the server's list (`plugins` module notes).
+    let (own, left_out) = plugins::own_text(plugins::local().unwrap_or_default());
+    if !left_out.is_empty() {
+        warn!("plugins: {} left out: changes more than text", left_out.join(", "));
+    }
+    extra.extend(own);
     extra.extend(["--plugin-dir".to_string(), dir.display().to_string()]);
     let env: Vec<(String, String)> = super::accounts::client_password().map(|p| ("NVF_ACCOUNT_PASSWORD".to_string(), p)).into_iter().collect();
     info!("plugins: starting again with the server's {} plugins (from {} and the game's)", m.plugins.len(), dir.display());
@@ -501,7 +507,7 @@ mod tests {
     fn a_fetched_file_is_checked_and_put_in_place_and_a_damaged_one_never() {
         let dir = std::env::temp_dir().join(format!("nvf-plugin-fetch-{}", std::process::id()));
         let bytes: Vec<u8> = (0..(WINDOW as u32 * 2 + 300)).map(|i| (i % 251) as u8).collect();
-        let good = Entry { name: "Mod.esp".into(), size: bytes.len() as u64, sha256: fnv_util::sha256::hex(&bytes) };
+        let good = Entry { name: "Mod.esp".into(), size: bytes.len() as u64, sha256: fnv_util::sha256::hex(&bytes), ..Default::default() };
         let m = Manifest { plugins: vec![good.clone(), Entry { sha256: "00".into(), name: "Bad.esp".into(), ..good.clone() }, Entry { name: "../x.esp".into(), ..good }], share_max: 1 << 30 };
         let mut d = begin(&m, 0, &dir).unwrap();
         for (k, c) in bytes.chunks(repl::FILE_CHUNK).enumerate() {
@@ -540,7 +546,7 @@ mod tests {
 
     #[test]
     fn the_manifest_goes_in_parts_and_comes_back_whole() {
-        let m = Manifest { plugins: (0..200).map(|i| Entry { name: format!("Plugin number {i}.esp"), size: i * 1000, sha256: fnv_util::sha256::hex(&i.to_le_bytes()) }).collect(), share_max: 5 };
+        let m = Manifest { plugins: (0..200).map(|i| Entry { name: format!("Plugin number {i}.esp"), size: i * 1000, sha256: fnv_util::sha256::hex(&i.to_le_bytes()), ..Default::default() }).collect(), share_max: 5 };
         let parts = nvf_coop::parts::pack(&plugins::to_bytes(&m));
         assert!(parts.len() > 1, "a long one goes in more than one part");
         let mut r = nvf_coop::parts::Reassembly::default();

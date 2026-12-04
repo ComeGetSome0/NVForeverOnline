@@ -3,6 +3,7 @@
 //! Exit codes: 0 success, 1 the input could not be processed, 2 usage error.
 
 mod activator_models;
+mod masters_cmd;
 mod actor_anims;
 mod actor_creature_weapons;
 mod ai_choice;
@@ -99,6 +100,10 @@ enum Cmd {
     /// ESM/ESP plugins.
     #[command(subcommand)]
     Esm(EsmCmd),
+    /// The game's masters: fingerprints to compare two installs (online servers compare
+    /// masters by them).
+    #[command(subcommand)]
+    Masters(masters_cmd::MastersCmd),
     /// NIF meshes and KF animations.
     #[command(subcommand)]
     Nif(NifCmd),
@@ -1245,6 +1250,7 @@ fn main() -> ExitCode {
         Cmd::Bsa(c) => bsa_cmd::run(c),
         Cmd::Vfs(c) => bsa_cmd::run_vfs(c),
         Cmd::Esm(c) => esm_cmd::run(c),
+        Cmd::Masters(c) => return masters_cmd::main(c),
         Cmd::Nif(c) => nif_cmd::run(c),
         Cmd::Dds(c) => dds_cmd::run(c),
         // `pbr check` and `pbr selftest` print their report and may still fail.
