@@ -3147,6 +3147,18 @@ plugins lay out (Base Health 0) never get a clock. [design] throughout:
   Respawn)") and the
   dropped items lying ("N dropped items lying (the oldest M min)"); `respawn now` brings
   back or clears the clocked ones as the others.
+- **Checked** (2026-12-05, release-quick d721ae5, server + one netbot near Goodsprings,
+  `items = on`, `item-hours = 10`, `unique-hours = 30`, `see-distance = 4500`): spare parts
+  0x0016AF13 (unseen) and 5.56 mm rounds 0x00177D3C (3344 units from the bot) taken by the
+  bot's stand-in got **taken** clocks; after `time +31` the parts lay at their place
+  again, the rounds waited "a player sees it"; Easy Pete 0x00104C80, killed, got a **died
+  (no Respawn)** clock, waited while the bot stood near, and came back alive at his place
+  with the rounds once the bot left [observed]. A raven 0x0014C44A killed got no clock: its
+  own script marks it for delete when it dies [observed]. **Not checked live**: dropped
+  items (a netbot cannot drop; `player_drop` comes only from a real client, `dropped_by`
+  from a death in combat), corpse cleanup (no non-persistent actor without Respawn or
+  self-deleting script was at hand; a spawned one's reference is not known in advance),
+  the database rows forgotten, a restart with clocks saved.
 - **Not yet** (R3): per-plugin overrides (`content/respawn.toml`), quest camps with a
   cooldown, line of sight.
 
