@@ -169,8 +169,9 @@ const GOD_KEPT_LIMBS: std::ops::RangeInclusive<u16> = 25..=30;
 /// effects are kept off before they get here (`nvf-play` `combat::hit_player`,
 /// `Game::change_value`), so this is the script functions' check only: `add_modifier` is
 /// also how an effect's modifier is held and released, and a release must still lower.
+/// An online server's player in godmode (`Game::coop_gods`) is kept whole the same way.
 pub(crate) fn god_keeps_whole(g: &Game, actor: FormId, code: u16) -> bool {
-    actor == FormId::PLAYER_REF && g.toggles.god_mode && (code == crate::actor_values::HEALTH || GOD_KEPT_LIMBS.contains(&code))
+    ((actor == FormId::PLAYER_REF && g.toggles.god_mode) || g.coop_gods.contains(&actor)) && (code == crate::actor_values::HEALTH || GOD_KEPT_LIMBS.contains(&code))
 }
 
 fn set_damage_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
