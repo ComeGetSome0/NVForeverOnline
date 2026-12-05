@@ -3108,6 +3108,48 @@ comes back on its own clock when nobody sees it. Stage R1 [design]:
   and of bodies that do not respawn, per-plugin overrides (`content/respawn.toml`), quest
   camps with a cooldown, line of sight.
 
+### 26.29 World respawn R2: taken items, dropped items, bodies that stay dead (2026-12-05)
+
+The owner said go for R2 (2026-12-05) on top of §26.28, and confirmed that the corpses the
+plugins lay out (Base Health 0) never get a clock. [design] throughout:
+
+- **Taken items come back** (`items = on|off`, off by default, as players would farm
+  them; `item-hours`, `iHoursToRespawnCell` when empty): an authored loose item reference
+  (placed in a plugin, not persistent, no script of its own, not a quest item:
+  `World::is_quest_item`) that is gone from the world (`deleted`: picked up) gets a
+  **taken** clock; run out and unseen, it lies at its placed spot again with its placed
+  count (`World::put_back_as_placed`). Its state is kept (not dropped), so the
+  replication stream sends the players its `Enabled` again. It cannot double an item: the
+  taker keeps what it took (its character's rows), and the world's reference was gone
+  until then; no row of the database holds a loose world item.
+- **Unique NPCs come back** (`unique = on|off`, **on by default**; `unique-hours`, 72
+  game hours; the owner confirmed it 2026-12-05 after Easy Pete never came back): a
+  placed actor (ACHR/ACRE in a plugin) whose base has no Respawn flag that died in play
+  gets a **died (no Respawn)** clock; run out and unseen, it comes back at its authored
+  place as a Respawn actor does (`Game::recreate`: factions, script, packages and
+  inventory as authored), its rows forgotten. Never a corpse the plugins lay out, never a
+  run-time actor. The original's cell reset does not bring these back, so they do not
+  wait for it. Quest scripts that test such an actor's death may see it alive again
+  [hypothesis: a stage already set stays set; a test made later reads it alive].
+- **Bodies that stay dead** (`corpse-cleanup-hours`, 72 game hours, 0 keeps them): an
+  actor that died in play and will not come back (with `unique` off a placed one without
+  Respawn; always one a script or `spawn` made) gets a **corpse** clock; run out and unseen (where its body
+  lies), it is taken out of the world (`deleted`) with what it still carries, and its
+  rows are forgotten as in §26.28. Not a player's stand-in (its own `corpse-minutes`), not
+  a persistent reference (a named NPC's body may hold what a quest needs), not a corpse
+  the plugins lay out.
+- **Dropped items go** (`dropped-minutes`, 30 real minutes, 0 keeps them): a loose item
+  made at run time that a player dropped (`player_drop`) or a dying actor dropped
+  (`dropped_by`: its weapon) goes once it has lain that long unseen, with a line
+  `respawn: dropped <item> <ref> cleared, 31 min after it was first seen lying`. Real
+  minutes from when this run first saw it lying: not saved, a restart counts again.
+- **`respawn`** lists the new clocks with the others ("was taken", "lay dead", "died (no
+  Respawn)") and the
+  dropped items lying ("N dropped items lying (the oldest M min)"); `respawn now` brings
+  back or clears the clocked ones as the others.
+- **Not yet** (R3): per-plugin overrides (`content/respawn.toml`), quest camps with a
+  cooldown, line of sight.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

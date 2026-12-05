@@ -66,6 +66,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("item-hours", "--respawn-item-hours", Kind::Value),
     ("dropped-minutes", "--respawn-dropped-minutes", Kind::Value),
     ("corpse-cleanup-hours", "--respawn-corpse-hours", Kind::Value),
+    ("unique", "--respawn-unique", Kind::Value),
+    ("unique-hours", "--respawn-unique-hours", Kind::Value),
 ];
 
 /// The settings file the command line names (`--server-config <file>` or

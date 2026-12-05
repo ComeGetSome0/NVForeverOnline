@@ -13,7 +13,9 @@
 //! - [`ClockKind::Unlocked`]: an authored lock was opened;
 //! - [`ClockKind::Taken`]: an authored loose item was taken (stage R2, off by default);
 //! - [`ClockKind::Corpse`]: an actor that will not come back died; its body goes when the
-//!   clock runs out (stage R2).
+//!   clock runs out (stage R2);
+//! - [`ClockKind::Unique`]: a placed actor without Respawn died; it comes back all the same
+//!   (an online server's `unique`, stage R2).
 //!
 //! This module only keeps the clocks (saved with the world, [`crate::Snapshot`]); the game
 //! layer decides when one has run out and what a reset does (`fnv_game::object_respawn`).
@@ -36,10 +38,12 @@ pub enum ClockKind {
     Taken,
     /// A body that will not come back lies there.
     Corpse,
+    /// A placed actor without Respawn died (an online server's `unique`, R2).
+    Unique,
 }
 
 impl ClockKind {
-    pub const ALL: [ClockKind; 5] = [ClockKind::Died, ClockKind::Opened, ClockKind::Unlocked, ClockKind::Taken, ClockKind::Corpse];
+    pub const ALL: [ClockKind; 6] = [ClockKind::Died, ClockKind::Opened, ClockKind::Unlocked, ClockKind::Taken, ClockKind::Corpse, ClockKind::Unique];
 
     /// A word for the log and the server's `respawn` command.
     pub fn word(self) -> &'static str {
@@ -49,6 +53,7 @@ impl ClockKind {
             ClockKind::Unlocked => "unlocked",
             ClockKind::Taken => "was taken",
             ClockKind::Corpse => "lay dead",
+            ClockKind::Unique => "died (no Respawn)",
         }
     }
 }
@@ -66,6 +71,8 @@ pub struct RespawnClock {
     pub taken: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpse: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique: Option<f32>,
 }
 
 impl RespawnClock {
@@ -77,6 +84,7 @@ impl RespawnClock {
             ClockKind::Unlocked => self.unlocked,
             ClockKind::Taken => self.taken,
             ClockKind::Corpse => self.corpse,
+            ClockKind::Unique => self.unique,
         }
     }
 
@@ -87,6 +95,7 @@ impl RespawnClock {
             ClockKind::Unlocked => &mut self.unlocked,
             ClockKind::Taken => &mut self.taken,
             ClockKind::Corpse => &mut self.corpse,
+            ClockKind::Unique => &mut self.unique,
         }
     }
 

@@ -26,7 +26,13 @@
 //!   spot again (`World::put_back_as_placed`); off by default, as players would farm it.
 //!   Never a quest item, a persistent reference or one with a script of its own [design:
 //!   a quest may count on it being gone].
-//! - **A body that will not come back** (an actor that died in play whose base has no
+//! - **A unique actor comes back** (the server's `unique`, on by default; owner's playtest
+//!   2026-12-05: Easy Pete never came back): a placed actor without Respawn that died in
+//!   play gets a [`ClockKind::Unique`] clock and comes back as a Respawn actor does, its
+//!   factions, script and packages as authored [hypothesis: as `Game::recreate` makes any
+//!   actor anew]. Never a corpse the plugins lay out, never a run-time actor. The cell
+//!   reset does not bring these back, so they do not wait for it.
+//! - **A body that will not come back** (with `unique` off, or a run-time actor) (an actor that died in play whose base has no
 //!   Respawn) goes ([`ClockKind::Corpse`]), its loot with it. Not a player's stand-in (its
 //!   own rule, the server's `corpse-minutes`), not a persistent reference [design: a named
 //!   NPC's body may hold what a quest needs].
@@ -55,12 +61,13 @@ pub struct RespawnHours {
     pub unlocked: f64,
     pub taken: f64,
     pub corpse: f64,
+    pub unique: f64,
 }
 
 impl RespawnHours {
     /// All three the same.
     pub fn all(hours: f64) -> RespawnHours {
-        RespawnHours { died: hours, opened: hours, unlocked: hours, taken: hours, corpse: hours }
+        RespawnHours { died: hours, opened: hours, unlocked: hours, taken: hours, corpse: hours, unique: hours }
     }
 
     pub fn of(&self, kind: ClockKind) -> f64 {
@@ -70,6 +77,7 @@ impl RespawnHours {
             ClockKind::Unlocked => self.unlocked,
             ClockKind::Taken => self.taken,
             ClockKind::Corpse => self.corpse,
+            ClockKind::Unique => self.unique,
         }
     }
 }
@@ -81,6 +89,8 @@ pub struct ScanRules {
     pub items: bool,
     /// Bodies that will not come back go.
     pub corpses: bool,
+    /// Placed actors without Respawn come back too (before `corpses`).
+    pub unique: bool,
 }
 
 /// A running clock, for the server's `respawn` command.
@@ -143,6 +153,8 @@ impl Game<'_> {
             }
             let kind = if placed_actor(r) && self.respawns(r) {
                 ClockKind::Died
+            } else if placed_actor(r) && rules.unique {
+                ClockKind::Unique
             } else if rules.corpses && !self.is_coop_actor(r) && !placed.get(r).is_some_and(|p| p.in_persistent_group) {
                 ClockKind::Corpse
             } else {
@@ -188,6 +200,9 @@ impl Game<'_> {
             if c.taken.is_some() && (!rules.items || self.world.peek(r).is_none_or(|s| !s.deleted())) {
                 self.world.stop_respawn_clock(r, ClockKind::Taken);
             }
+            if c.unique.is_some() && (!rules.unique || !self.is_dead(r)) {
+                self.world.stop_respawn_clock(r, ClockKind::Unique);
+            }
             if c.corpse.is_some() && (!rules.corpses || !self.is_dead(r) || self.world.peek(r).is_some_and(|s| s.deleted())) {
                 self.world.stop_respawn_clock(r, ClockKind::Corpse);
             }
@@ -219,7 +234,7 @@ impl Game<'_> {
         if let Some(p) = self.world.placed.get(r) {
             out.push((p.cell, p.pos));
         }
-        if matches!(kind, ClockKind::Died | ClockKind::Corpse) {
+        if matches!(kind, ClockKind::Died | ClockKind::Corpse | ClockKind::Unique) {
             if let Some(s) = self.world.peek(r) {
                 out.push((s.cell, s.pos));
             }
@@ -261,8 +276,8 @@ impl Game<'_> {
         let hours = self.world.respawn_clock_hours(r, kind).unwrap_or(0.0);
         let cell = self.world.placed.get(r).and_then(|p| p.cell).or_else(|| self.world.peek(r).and_then(|s| s.cell));
         let done = match kind {
-            ClockKind::Died => {
-                let ok = self.is_dead(r) && self.respawns(r) && cell.is_some();
+            ClockKind::Died | ClockKind::Unique => {
+                let ok = self.is_dead(r) && (kind == ClockKind::Unique || self.respawns(r)) && cell.is_some();
                 if ok {
                     self.recreate(r);
                     // The engine takes the corpse away (`cell_resets.rs`).

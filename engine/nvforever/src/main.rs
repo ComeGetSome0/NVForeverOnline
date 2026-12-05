@@ -821,6 +821,13 @@ struct Args {
     /// before it goes with what it carries, when no player sees it (0: never).
     #[arg(long, requires = "server", value_parser = respawn_hours, default_value_t = online::respawn::DEFAULT_CORPSE_HOURS)]
     respawn_corpse_hours: f64,
+    /// Online server (§26.29): a placed NPC whose plugin gives it no Respawn comes back all
+    /// the same, after --respawn-unique-hours, when no player sees it (on, the default), or
+    /// stays dead (off: its body goes after --respawn-corpse-hours).
+    #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
+    respawn_unique: String,
+    #[arg(long, requires = "server", value_parser = respawn_hours, default_value_t = online::respawn::DEFAULT_UNIQUE_HOURS)]
+    respawn_unique_hours: f64,
     /// Online server (online-server.md §9.5): where no player can hurt another, a line
     /// each: `cell:<EditorID> [name]`, or `<reference> [radius] [name]` (a sphere round a
     /// placed reference, 500 units by default), `#` for comments.
@@ -1715,6 +1722,8 @@ fn main() -> AppExit {
             item_hours: args.respawn_item_hours,
             dropped_minutes: args.respawn_dropped_minutes.max(0.0),
             corpse_hours: args.respawn_corpse_hours,
+            unique: args.respawn_unique == "on",
+            unique_hours: args.respawn_unique_hours,
         };
         online::respawn::set_settings(respawn);
         let h = |v: Option<f64>| v.map_or_else(|| "the plugins'".to_string(), |h| format!("{h}"));
@@ -1727,8 +1736,9 @@ fn main() -> AppExit {
             if respawn.zone_min { "minimum" } else { "first player's" }
         );
         eprintln!(
-            "server: taken items come back: {}; dropped items go after {} min (0: never); bodies that stay dead go after {} h (0: never)",
+            "server: taken items come back: {}; NPCs without Respawn come back: {}; dropped items go after {} min (0: never); bodies that stay dead go after {} h (0: never)",
             if respawn.items { format!("on, after {} h", h(respawn.item_hours)) } else { "off".into() },
+            if respawn.unique { format!("on, after {} h", respawn.unique_hours) } else { "off".into() },
             respawn.dropped_minutes,
             respawn.corpse_hours
         );

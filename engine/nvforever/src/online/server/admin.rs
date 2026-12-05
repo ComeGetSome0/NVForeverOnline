@@ -478,12 +478,13 @@ fn respawn_lines(game: &fnv_game::Game<'_>, players: &[(nvf_coop::net::Place, [f
     let mut pending = game.respawn_pending(hours);
     pending.sort_by(|a, b| a.left.total_cmp(&b.left));
     let mut out = vec![format!(
-        "{} respawn clocks (actors {:.0} h, containers {:.0} h, locks {:.0} h, taken items {:.0} h, bodies that stay dead {:.0} h)",
+        "{} respawn clocks (actors {:.0} h, containers {:.0} h, locks {:.0} h, taken items {:.0} h, actors without Respawn {:.0} h, bodies that stay dead {:.0} h)",
         pending.len(),
         hours.died,
         hours.opened,
         hours.unlocked,
         hours.taken,
+        hours.unique,
         hours.corpse
     )];
     let placed = game.world.placed;

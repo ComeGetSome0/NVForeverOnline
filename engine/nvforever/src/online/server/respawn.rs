@@ -17,7 +17,8 @@
 //!   container players changed, `stash`) are forgotten, so a restart does not put the old
 //!   contents back on the new ones.
 //! - **Stage R2** (§26.29): taken authored loose items come back after `item-hours` when
-//!   `items = on` (off by default); bodies that will not come back go after
+//!   `items = on` (off by default); placed actors without Respawn come back after
+//!   `unique-hours` when `unique = on` (the default); bodies that will not come back go after
 //!   `corpse-cleanup-hours` game hours (72; 0 keeps them); loose items dropped by players
 //!   or by the dead (`player_drop`, `dropped_by`) go after `dropped-minutes` real minutes
 //!   (30; 0 keeps them), unseen like the rest. The dropped items' minutes are counted from
@@ -61,10 +62,15 @@ pub struct Settings {
     pub dropped_minutes: f32,
     /// Game hours a body that will not come back lies before it goes (0: never).
     pub corpse_hours: f64,
+    /// Placed actors without Respawn come back too (`unique = on`), after `unique_hours`.
+    pub unique: bool,
+    pub unique_hours: f64,
 }
 
 /// `dropped-minutes` by default.
 pub const DEFAULT_DROPPED_MINUTES: f32 = 30.0;
+/// `unique-hours` by default.
+pub const DEFAULT_UNIQUE_HOURS: f64 = 72.0;
 /// `corpse-cleanup-hours` by default.
 pub const DEFAULT_CORPSE_HOURS: f64 = 72.0;
 
@@ -80,6 +86,8 @@ impl Default for Settings {
             item_hours: None,
             dropped_minutes: DEFAULT_DROPPED_MINUTES,
             corpse_hours: DEFAULT_CORPSE_HOURS,
+            unique: true,
+            unique_hours: DEFAULT_UNIQUE_HOURS,
         }
     }
 }
@@ -114,13 +122,13 @@ pub(in crate::online) fn zone_level_min() -> bool {
 pub(in crate::online) fn hours(game: &fnv_game::Game<'_>) -> RespawnHours {
     let s = settings();
     let cell = f64::from(game.world.respawn_hours());
-    RespawnHours { died: s.npc_hours.unwrap_or(cell), opened: s.container_hours.unwrap_or(cell), unlocked: s.lock_hours.unwrap_or(cell), taken: s.item_hours.unwrap_or(cell), corpse: s.corpse_hours }
+    RespawnHours { died: s.npc_hours.unwrap_or(cell), opened: s.container_hours.unwrap_or(cell), unlocked: s.lock_hours.unwrap_or(cell), taken: s.item_hours.unwrap_or(cell), corpse: s.corpse_hours, unique: s.unique_hours }
 }
 
 /// Which of stage R2's clocks run.
 fn rules() -> fnv_game::object_respawn::ScanRules {
     let s = settings();
-    fnv_game::object_respawn::ScanRules { items: s.items, corpses: s.corpse_hours > 0.0 }
+    fnv_game::object_respawn::ScanRules { items: s.items, corpses: s.corpse_hours > 0.0, unique: s.unique }
 }
 
 /// The dropped items seen lying, by reference, with when each was first seen (module
@@ -156,7 +164,7 @@ pub(in crate::online) fn seen(placed: &fnv_sim::refs::RefTable, players: &[(Plac
 /// A reset done: its log line, and its database rows forgotten.
 pub(in crate::online) fn after_reset(coop: &Coop, game: &fnv_game::Game<'_>, r: &ObjectReset, why: &str) {
     let what = match r.kind {
-        ClockKind::Died => "back alive at its place",
+        ClockKind::Died | ClockKind::Unique => "back alive at its place",
         ClockKind::Opened => "back to its contents",
         ClockKind::Unlocked => "locked again",
         ClockKind::Taken => "lies at its place again",
@@ -171,7 +179,7 @@ pub(in crate::online) fn after_reset(coop: &Coop, game: &fnv_game::Game<'_>, r: 
         r.kind.word(),
         if why.is_empty() { String::new() } else { format!(" ({why})") }
     );
-    if matches!(r.kind, ClockKind::Died | ClockKind::Opened | ClockKind::Corpse) {
+    if matches!(r.kind, ClockKind::Died | ClockKind::Opened | ClockKind::Corpse | ClockKind::Unique) {
         if let Some(store) = coop.characters.store() {
             store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.reference.0));
         }
