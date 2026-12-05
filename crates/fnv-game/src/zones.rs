@@ -122,8 +122,11 @@ impl<'a> Game<'a> {
         for &r in &refs {
             zones.extend(self.world.ref_own_zone(r));
         }
+        // An online server's zones take their minimum level, not the level of whichever
+        // player came first (`Game::zone_level_min`, online-server.md §26.28) [design].
+        let entering = if self.zone_level_min { 1 } else { player_level };
         for z in zones {
-            if let Some(level) = self.world.enter_zone(z, player_level) {
+            if let Some(level) = self.world.enter_zone(z, entering) {
                 self.zone_levels_set += 1;
                 let min_level = self.zone(z).map_or(0, |d| d.min_level);
                 self.push_level_news(LevelNews::Zone { zone: z, level, min_level, player_level });

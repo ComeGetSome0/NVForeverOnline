@@ -2012,6 +2012,10 @@ pub struct Game<'a> {
     /// Cell resets since the engine last took them ([`Game::take_cell_resets`],
     /// `crate::respawn`). Not saved.
     pub cell_resets: Vec<crate::respawn::CellReset>,
+    /// An online server's choice: an encounter zone entered for the first time takes its
+    /// minimum level, not the level of the player whose area loaded it (`crate::zones`,
+    /// nvforever online-server.md §26.28) [design]. Not saved.
+    pub zone_level_min: bool,
     /// Zone levels set and leveled actors fixed, not yet taken (`crate::zones`).
     pub(crate) level_news: Vec<crate::zones::LevelNews>,
     /// Actors ResurrectActor brought back since the engine last took them
@@ -3091,6 +3095,7 @@ impl<'a> Game<'a> {
             rotations: BTreeMap::new(),
             turned: BTreeSet::new(),
             cell_resets: Vec::new(),
+            zone_level_min: false,
             level_news: Vec::new(),
             resurrections: Vec::new(),
             appearance_changes: Vec::new(),

@@ -250,6 +250,7 @@ pub mod quest_targets;
 pub mod radiation;
 pub mod radio;
 pub mod repair;
+pub mod object_respawn;
 pub mod respawn;
 pub mod resurrect;
 pub mod rest;

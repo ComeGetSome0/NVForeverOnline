@@ -442,6 +442,10 @@ pub struct Snapshot {
     /// Default-open overrides set at run time ([`World::set_default_open`]); absent when none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub default_open: BTreeMap<FormId, bool>,
+    /// Per-object respawn clocks (an online server's, `crate::respawn_clocks`); absent
+    /// when none (and in older snapshots).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub respawn_clocks: BTreeMap<FormId, crate::respawn_clocks::RespawnClock>,
 }
 
 /// What a world keeps for the session and not in a save: the edits of functions
@@ -562,6 +566,8 @@ pub struct World<'a> {
     time_global_ids: TimeGlobalIds,
     /// Unloaded cells and the GameDaysPassed at which they were unloaded.
     detached_cells: BTreeMap<FormId, f32>,
+    /// Per-object respawn clocks (`crate::respawn_clocks`); saved.
+    pub(crate) respawn_clocks: BTreeMap<FormId, crate::respawn_clocks::RespawnClock>,
     /// Quest-item flags set at run time (`set_quest_object`); they replace the record's.
     quest_objects: BTreeMap<FormId, bool>,
     /// Default-open flags set at run time (`set_default_open`); they replace the placement's ONAM flag.
@@ -679,6 +685,7 @@ impl<'a> World<'a> {
             fine_clock: clock::FineClock::default(),
             time_global_ids: TimeGlobalIds { hour: forms.by_edid(clock::GAME_HOUR), days_passed: forms.by_edid(clock::GAME_DAYS_PASSED) },
             detached_cells: BTreeMap::new(),
+            respawn_clocks: BTreeMap::new(),
             quest_objects: BTreeMap::new(),
             default_open: BTreeMap::new(),
             leveled_added: BTreeMap::new(),
@@ -2272,16 +2279,37 @@ impl<'a> World<'a> {
             .copied()
             .filter(|id| self.refs.get(id).is_some_and(|s| self.container_respawns(s.base)))
             .collect();
-        for id in &reset {
-            if let Some(t) = self.touched.as_mut() {
-                t.insert(*id);
-            }
-            self.refs.remove(id);
-            self.presence_serial += 1;
-            // Made anew: its level is fixed again when the cell is entered.
-            self.ref_levels.remove(id);
+        for &id in &reset {
+            self.make_anew(id);
         }
         reset
+    }
+
+    /// The respawning container `id` goes back to its authored state now (contents rolled
+    /// again at its next use, its lock as placed), as a cell reset does it
+    /// ([`World::reset_containers`]); an online server's per-object reset
+    /// (`crate::respawn_clocks`). `false` when it is no respawning container with a state.
+    pub fn reset_container(&mut self, id: FormId) -> bool {
+        if !self.refs.get(&id).is_some_and(|s| self.container_respawns(s.base)) {
+            return false;
+        }
+        self.make_anew(id);
+        true
+    }
+
+    /// `id`'s state is dropped: it is as placed again.
+    fn make_anew(&mut self, id: FormId) {
+        if let Some(t) = self.touched.as_mut() {
+            t.insert(id);
+        }
+        self.refs.remove(&id);
+        self.presence_serial += 1;
+        self.lock_serial += 1;
+        // Made anew: its level is fixed again when the cell is entered.
+        self.ref_levels.remove(&id);
+        // Its contents and its lock are as authored: no clock of its runs on
+        // (`crate::respawn_clocks`), so a per-object reset does not come after.
+        self.respawn_clocks.remove(&id);
     }
 
     /// Whether `id`'s default open state is open: a runtime override ([`World::set_default_open`]),
@@ -2848,6 +2876,7 @@ impl<'a> World<'a> {
             carry_bonus: self.carry_bonus.clone(),
             weight_rules: self.weight_rules.clone(),
             default_open: self.default_open.iter().filter(|(id, _)| kept(id)).map(|(&k, &v)| (k, v)).collect(),
+            respawn_clocks: self.respawn_clocks.iter().filter(|(id, _)| kept(id)).map(|(&k, &v)| (k, v)).collect(),
             deleted_created,
         }
     }
@@ -2897,6 +2926,7 @@ impl<'a> World<'a> {
         w.carry_bonus = s.carry_bonus.clone();
         w.weight_rules = s.weight_rules.clone();
         w.default_open = s.default_open.clone();
+        w.respawn_clocks = s.respawn_clocks.clone();
         w.made_at_from_saved_place();
         Ok(w)
     }

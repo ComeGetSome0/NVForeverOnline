@@ -1,0 +1,209 @@
+//! World respawn per object: an online server's (nvforever docs/design/online-server.md
+//! §26.28, stage R1; owner decision 2026-12-05: "a timer per object, not per cell")
+//! [design].
+//!
+//! The original resets a cell when the player's loaded area takes it in again after
+//! `iHoursToRespawnCell` game hours away (`crate::respawn`). On a server some players are
+//! always somewhere: a busy cell never leaves every player's area and never resets. So the
+//! server gives each object a clock of its own (`fnv_sim::respawn_clocks`), started when
+//! it leaves its authored state, and resets the object when its clock has run out and no
+//! player can see it (the engine decides who sees what):
+//!
+//! - **An actor that died** comes back as a cell reset brings it back ([`Game::recreate`]:
+//!   alive, at its authored place, its inventory rolled again), when its base has Respawn
+//!   (the same rule as the cell's, [`Game::respawns`]). Merchants and quest NPCs are not
+//!   set apart (owner, 2026-12-05: they are mortal); the plugin's flag decides.
+//! - **A respawning container** (the Respawns flag, `World::container_respawns`) whose
+//!   contents a player changed goes back to its authored contents and lock
+//!   (`World::reset_container`).
+//! - **An authored lock** (a door's or a container's, placed locked) that was opened is
+//!   locked again at its placed level (`World::relock_as_authored`).
+//!
+//! What stays the original's:
+//!
+//! - A cell whose encounter zone has "Never Resets" resets nothing ([`Game::cell_never_resets`]).
+//! - An actor or container in a cell outside every player's loaded area is the cell
+//!   reset's: the per-object reset waits until the cell is loaded again, and a cell reset
+//!   stops the clocks of what it made anew (`Game::recreate`, `World::reset_containers`),
+//!   so the two never reset one object twice. Locks are only ever reset here (the cell
+//!   reset leaves them as they are).
+//! - The object's own script runs its OnReset block after its reset [hypothesis: the cell
+//!   reset's OnReset (`Game::cell_reset_blocks`) for the one object reset].
+
+use crate::game::Game;
+use crate::respawn::CellReset;
+use fnv_sim::respawn_clocks::ClockKind;
+use fnv_sim::FormId;
+
+/// Game hours each kind of clock runs before its object may be reset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RespawnHours {
+    pub died: f64,
+    pub opened: f64,
+    pub unlocked: f64,
+}
+
+impl RespawnHours {
+    /// All three the same.
+    pub fn all(hours: f64) -> RespawnHours {
+        RespawnHours { died: hours, opened: hours, unlocked: hours }
+    }
+
+    pub fn of(&self, kind: ClockKind) -> f64 {
+        match kind {
+            ClockKind::Died => self.died,
+            ClockKind::Opened => self.opened,
+            ClockKind::Unlocked => self.unlocked,
+        }
+    }
+}
+
+/// A running clock, for the server's `respawn` command.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pending {
+    pub reference: FormId,
+    pub kind: ClockKind,
+    /// Game hours since it started.
+    pub hours: f64,
+    /// Game hours left (0 once run out).
+    pub left: f64,
+}
+
+/// Why an object whose clock ran out is not reset now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// Its encounter zone never resets.
+    NeverResets,
+    /// Its cell is outside every loaded area: the cell reset's.
+    CellAway,
+}
+
+impl Wait {
+    pub fn word(self) -> &'static str {
+        match self {
+            Wait::NeverResets => "its zone never resets",
+            Wait::CellAway => "its cell is not loaded (the cell reset's)",
+        }
+    }
+}
+
+/// What a per-object reset did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectReset {
+    pub reference: FormId,
+    pub kind: ClockKind,
+    /// Game hours its clock ran.
+    pub hours: f64,
+    /// Its authored cell.
+    pub cell: Option<FormId>,
+}
+
+impl Game<'_> {
+    /// Start the clocks of what left its authored state and stop those of what is back
+    /// (module notes): dead actors with Respawn, opened authored locks. The containers'
+    /// clocks are started by whoever changes their contents (the server's shared
+    /// containers). Returns the clocks started.
+    pub fn scan_respawn_clocks(&mut self) -> usize {
+        let placed = self.world.placed;
+        let actor = |r: FormId| placed.get(r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
+        let dead: Vec<FormId> = self.extra.iter().filter(|(&r, e)| e.dead && actor(r)).map(|(&r, _)| r).collect();
+        let mut started = 0;
+        for r in dead {
+            if self.respawns(r) && self.world.start_respawn_clock(r, ClockKind::Died) {
+                started += 1;
+            }
+        }
+        let opened: Vec<FormId> = self.world.changed().filter(|(id, s)| placed.get(*id).is_some_and(|p| p.lock.is_some()) && s.lock.is_some_and(|l| !l.locked)).map(|(id, _)| id).collect();
+        for r in opened {
+            if self.world.start_respawn_clock(r, ClockKind::Unlocked) {
+                started += 1;
+            }
+        }
+        // Back by other means (a script's ResurrectActor or Lock): their clocks stop.
+        let clocks: Vec<(FormId, fnv_sim::respawn_clocks::RespawnClock)> = self.world.respawn_clocks().iter().map(|(&k, &v)| (k, v)).collect();
+        for (r, c) in clocks {
+            if c.died.is_some() && !self.is_dead(r) {
+                self.world.stop_respawn_clock(r, ClockKind::Died);
+            }
+            if c.unlocked.is_some() && self.world.peek(r).is_none_or(|s| s.lock.is_none_or(|l| l.locked)) {
+                self.world.stop_respawn_clock(r, ClockKind::Unlocked);
+            }
+        }
+        started
+    }
+
+    /// Every running clock with its hours, `hours` the time each kind runs.
+    pub fn respawn_pending(&self, hours: RespawnHours) -> Vec<Pending> {
+        let mut out = Vec::new();
+        for (&r, c) in self.world.respawn_clocks() {
+            for kind in ClockKind::ALL {
+                if c.since(kind).is_none() {
+                    continue;
+                }
+                let ran = self.world.respawn_clock_hours(r, kind).unwrap_or(0.0);
+                // The same slack as the cell reset's (GameDaysPassed is an f32).
+                let left = (hours.of(kind) - ran - 1e-3).max(0.0);
+                out.push(Pending { reference: r, kind, hours: ran, left });
+            }
+        }
+        out
+    }
+
+    /// Where an object's reset would be seen: its authored cell and place and, for an
+    /// actor, where its body lies now (the engine asks whether any player sees either).
+    pub fn respawn_places(&self, r: FormId, kind: ClockKind) -> Vec<(Option<FormId>, [f32; 3])> {
+        let mut out = Vec::new();
+        if let Some(p) = self.world.placed.get(r) {
+            out.push((p.cell, p.pos));
+        }
+        if kind == ClockKind::Died {
+            if let Some(s) = self.world.peek(r) {
+                out.push((s.cell, s.pos));
+            }
+        }
+        out
+    }
+
+    /// Why `r`'s run-out `kind` clock does not reset it now, if anything stops it apart
+    /// from being seen (module notes).
+    pub fn respawn_waits(&self, r: FormId, kind: ClockKind) -> Option<Wait> {
+        let cell = self.world.placed.get(r).and_then(|p| p.cell)?;
+        if self.cell_never_resets(cell) {
+            return Some(Wait::NeverResets);
+        }
+        if kind != ClockKind::Unlocked && !self.loaded_cells.contains(&cell) {
+            return Some(Wait::CellAway);
+        }
+        None
+    }
+
+    /// Reset `r` for its `kind` clock now (module notes), whether or not the clock ran out
+    /// (the engine checks that, and who sees it). `None` when there is nothing to reset:
+    /// the clock is stopped then (an actor alive again, a container that does not respawn).
+    pub fn respawn_object(&mut self, r: FormId, kind: ClockKind) -> Option<ObjectReset> {
+        let hours = self.world.respawn_clock_hours(r, kind).unwrap_or(0.0);
+        let cell = self.world.placed.get(r).and_then(|p| p.cell);
+        let done = match kind {
+            ClockKind::Died => {
+                let ok = self.is_dead(r) && self.respawns(r) && cell.is_some();
+                if ok {
+                    self.recreate(r);
+                    // The engine takes the corpse away (`cell_resets.rs`).
+                    self.cell_resets.push(CellReset { cell: cell.unwrap_or(r), hours_away: hours, respawned: vec![r], containers: Vec::new(), by_object: true });
+                }
+                ok
+            }
+            ClockKind::Opened => self.world.reset_container(r),
+            ClockKind::Unlocked => self.world.relock_as_authored(r),
+        };
+        self.world.stop_respawn_clock(r, kind);
+        if !done {
+            return None;
+        }
+        // Its OnReset block (module notes).
+        if self.present(r) && self.ref_script(r).is_some() {
+            self.ref_event(r, crate::game::event::ON_RESET, Some(fnv_script::vm::Value::Ref(r.0)), None);
+        }
+        Some(ObjectReset { reference: r, kind, hours, cell })
+    }
+}
