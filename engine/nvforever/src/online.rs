@@ -168,7 +168,7 @@ use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
 pub use server::{admin, snapshot};
-use server::{areas, authority, checks, far_combat, gate, hits, holdings, ownership, passages};
+use server::{areas, authority, checks, far_combat, gate, hits, holdings, needs, ownership, passages};
 pub(crate) use areas::private_mb;
 use client::revive;
 use client::world::*;
@@ -496,6 +496,7 @@ impl Plugin for OnlinePlugin {
             authority: Default::default(),
             checks: Default::default(),
             hits: Default::default(),
+            needs: Default::default(),
             passages: None,
             ledger: Default::default(),
             predict: Default::default(),
@@ -788,6 +789,8 @@ pub(crate) struct Coop {
     checks: checks::Checks,
     /// The server: its players' hits judged by its own rules (`hits`).
     hits: hits::Hits,
+    /// The players' needs (§26.29).
+    needs: needs::Needs,
     /// The server: the ways between places, read once the world is (`passages`).
     passages: Option<passages::Passages>,
     /// The server: stakes and trades between players (`wagers`).
@@ -1833,6 +1836,7 @@ fn take_events(
         coop.gate.keep(|id| here.contains(&id));
         coop.checks.keep(|id| here.contains(&id));
         coop.hits.keep(|id| here.contains(&id));
+        coop.needs.keep(|id| here.contains(&id));
         let spent = std::mem::take(&mut coop.characters.spent_in);
         coop.hits.spent(spent, now);
         coop.gate.log_guard(link.guard_counts(), wall);

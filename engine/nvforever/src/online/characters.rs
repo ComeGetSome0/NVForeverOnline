@@ -257,6 +257,12 @@ impl Kept {
 
     /// The server: player `id` is told the server's count of `form` (`online::wagers`
     /// refused a move its game made).
+    /// The client: this player's character goes to the server at once (a test's forged
+    /// needs, §26.29).
+    pub(super) fn send_soon(&mut self) {
+        self.sent = None;
+    }
+
     pub(super) fn recount(&mut self, id: u8, form: u32) {
         self.recounts.push((id, form));
     }
@@ -423,6 +429,9 @@ struct SyncBody {
     items: std::collections::BTreeMap<u32, i32>,
     character: Option<fnv_game::coop::Character>,
     special: Option<std::collections::BTreeMap<String, f32>>,
+    /// The server's needs (§26.29, `needs::ORDER`), which the player's game takes. An older
+    /// game reads past it.
+    needs: Option<[f64; 4]>,
 }
 
 impl SyncBody {
@@ -435,6 +444,9 @@ impl SyncBody {
         if let Some(sp) = &self.special {
             v["special"] = serde_json::to_value(sp).unwrap_or_default();
         }
+        if let Some(n) = &self.needs {
+            v["needs"] = serde_json::to_value(n).unwrap_or_default();
+        }
         serde_json::to_vec(&v).unwrap_or_default()
     }
 
@@ -444,12 +456,13 @@ impl SyncBody {
         let items = serde_json::from_value(v.get("items").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
         let character = v.get("character").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
         let special = v.get("special").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
-        Ok(SyncBody { items, character, special })
+        let needs = v.get("needs").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
+        Ok(SyncBody { items, character, special, needs })
     }
 
     /// The whole of `p`: its items, character and attributes.
     fn of(p: &fnv_game::coop::CoopPlayer) -> SyncBody {
-        SyncBody { items: super::holdings::counts(p.actor.inventory.as_ref()), character: Some(p.character.clone()), special: Some(p.actor.actor_values.clone()) }
+        SyncBody { items: super::holdings::counts(p.actor.inventory.as_ref()), character: Some(p.character.clone()), special: Some(p.actor.actor_values.clone()), needs: Some(super::needs::of_extra(&p.extra)) }
     }
 }
 
@@ -532,6 +545,12 @@ fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut 
         warn!("characters: this player's character could not be copied");
         return Vec::new();
     };
+    // Test aid: forged needs (§26.29), as a forged game would say them.
+    let mut p = p;
+    if let Some(v) = *super::server::checks::FORGED_NEEDS.lock().unwrap_or_else(|e| e.into_inner()) {
+        super::needs::set_extra(&mut p.extra, v);
+        warn!("characters: test aid: this player's character says needs {v:?}");
+    }
     let bytes = serde_json::to_vec(&p).unwrap_or_default();
     k.serial = k.serial.wrapping_add(1);
     info!("characters: this player's character sent to the server ({} bytes before packing)", bytes.len());
@@ -1082,6 +1101,11 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
                             s.actor_values = sp;
                             k.special_seen = None;
                         }
+                        // The server's needs are the player's (§26.29).
+                        if let Some(n) = body.needs {
+                            nvf_play::script::with_world(rt, sim, |rt| super::needs::set(&mut rt.game, p, n));
+                            debug!("holdings: the server's needs taken: rads {:.0}, water {:.0}, food {:.0}, sleep {:.0}", n[0], n[1], n[2], n[3]);
+                        }
                         (body.items, true)
                     }
                     Err(e) => {
@@ -1306,6 +1330,21 @@ pub fn keep_characters(
                     match server_copy {
                         Some(server) => {
                             player = super::ownership::compose(&server, &player);
+                            // The needs (§26.29): the server's, and the player's word on them
+                            // only as the world allows (`needs`).
+                            let (ours, theirs) = (super::needs::of_extra(&server.extra), super::needs::of_extra(&sent.extra));
+                            let (kept, not) = super::needs::merge(ours, theirs, coop.needs.allow(id, now));
+                            super::needs::set_extra(&mut player.extra, kept);
+                            for (code, why) in not {
+                                let i = super::needs::ORDER.iter().position(|c| *c == code).unwrap_or(0);
+                                coop.needs.refuse(Some(store), id, &name, code, theirs[i], kept[i], why, now);
+                            }
+                            let parted = kept.iter().zip(theirs).any(|(a, b)| (a - b).abs() > super::needs::PARTED);
+                            if coop.needs.tell(id, parted, super::server_hardcore(), now) {
+                                k.serial = k.serial.wrapping_add(1);
+                                let body = SyncBody { items: super::holdings::counts(player.actor.inventory.as_ref()), needs: Some(kept), ..SyncBody::default() };
+                                out.extend(sync_parts(id, k.serial, &body));
+                            }
                             // A progression that parts from the server's (stage 3): the
                             // client is sent the server's.
                             // The server's parts are never taken from a client (stage 4): more of an
@@ -1444,6 +1483,20 @@ pub fn keep_characters(
             let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
             out.extend(server_holdings(k, &actors, rt, sim, intents));
             out.extend(server_progress(k, &actors, rt, sim, progress));
+            // The needs (§26.29): the Hardcore needs rise on the stand-ins, and each player is
+            // told the server's now and then.
+            let placed: Vec<(u8, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| a.map(|a| (*id, a))).collect();
+            let hardcore = super::server_hardcore();
+            super::needs::tick(&mut coop.needs, &placed, hardcore, rt, sim, now);
+            for &(id, a) in &placed {
+                if !coop.needs.tell(id, false, hardcore, now) {
+                    continue;
+                }
+                let needs = nvf_play::script::with_world(rt, sim, |rt| super::needs::of(&mut rt.game, a));
+                let items = truth(&mut k.last, &mut sim.world, id, Some(a)).map(|i| super::holdings::counts(Some(i))).unwrap_or_default();
+                k.serial = k.serial.wrapping_add(1);
+                out.extend(sync_parts(id, k.serial, &SyncBody { items, needs: Some(needs), ..SyncBody::default() }));
+            }
         }
         // The server's own save, every SAVE_EVERY.
         if k.saved_at.get_or_insert_with(Instant::now).elapsed() >= SAVE_EVERY {
@@ -1611,7 +1664,7 @@ mod tests {
         }
         assert_eq!(SyncBody::from_bytes(&whole.unwrap()).unwrap(), body);
         // With the character and its attributes.
-        let whole = SyncBody { items: counts, character: Some(fnv_game::coop::Character { level: Some(7), xp: 2100.0, ..Default::default() }), special: Some([("Strength".to_string(), 6.0)].into_iter().collect()) };
+        let whole = SyncBody { items: counts, character: Some(fnv_game::coop::Character { level: Some(7), xp: 2100.0, ..Default::default() }), special: Some([("Strength".to_string(), 6.0)].into_iter().collect()), needs: Some([10.0, 120.5, 40.0, 0.0]) };
         assert_eq!(SyncBody::from_bytes(&whole.to_bytes()).unwrap(), whole);
     }
 

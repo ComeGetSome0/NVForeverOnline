@@ -1415,6 +1415,10 @@ fn forge(coop: &mut Coop, sim: &nvf_play::sim::SimState, now: f32) {
             }
         }
         Act::Campfire(reference) => link.send_campfire(reference),
+        Act::Needs(v) => {
+            *checks::FORGED_NEEDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.map(f64::from));
+            coop.characters.send_soon();
+        }
     }
 }
 

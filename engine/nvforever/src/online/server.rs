@@ -11,6 +11,7 @@ pub(super) mod checks;
 pub(super) mod far_combat;
 pub(super) mod gate;
 pub(super) mod hits;
+pub(super) mod needs;
 pub(super) mod holdings;
 pub(super) mod ownership;
 pub(super) mod passages;

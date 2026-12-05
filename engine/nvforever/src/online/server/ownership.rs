@@ -18,8 +18,8 @@ pub enum Part {
     /// Health: its damage and the limbs' (`extra.av_damage` of Health and the limb
     /// conditions), dead, unconscious.
     Health,
-    /// Every other actor value and the rest of `extra` (factions, karma), but the needs
-    /// ([`NEEDS`]).
+    /// Every other actor value and the rest of `extra` (factions, karma), the needs
+    /// ([`NEEDS`]) too since §26.29 (`needs`).
     Values,
     /// Magic effects on the character (`effects`): what it took and what hit it, the
     /// abilities of its perks and traits, its worn items' enchantments.
@@ -36,14 +36,14 @@ pub enum Part {
     Standing,
     /// Where it is: cell, position and rotation (`actor.cell`, `pos`, `rot`).
     Position,
-    /// Everything else: name, look, needs, statistics, notes, Caravan cards, scale, the
+    /// Everything else: name, look, statistics, notes, Caravan cards, scale, the
     /// view's heading and pitch. Always the client's: [`compose`] starts from its copy.
     Other,
 }
 
 /// The needs' actor values (radiation, dehydration, hunger, sleep deprivation): the
-/// client's world runs them, so they stay the client's [design: until the server runs a
-/// player's surroundings' radiation and the Hardcore needs].
+/// server's since §26.29, with [`Part::Values`]; what the player's game says of them is
+/// taken only as `needs::merge` allows.
 pub const NEEDS: [u16; 4] = [fnv_game::aid::RAD_LEVEL, fnv_game::aid::DEHYDRATION, fnv_game::aid::HUNGER, fnv_game::aid::SLEEP_DEPRIVATION];
 
 /// Who owns a part.
@@ -57,9 +57,8 @@ pub enum Owner {
 /// player's actor where its moves were right, `online::authority`). Stage 1: the inventory
 /// too (`online::holdings`). Stage 2: health and the effects of what was taken or hit.
 /// Stage 3: the progression (level, XP, perks, skills, S.P.E.C.I.A.L.), karma, the other
-/// actor values and every effect; only [`Part::Other`] and the needs (radiation,
-/// dehydration, hunger, sleep, [`NEEDS`]), which the client's world runs, stay the
-/// client's.
+/// actor values and every effect; only [`Part::Other`] stays the client's. The needs
+/// ([`NEEDS`]) went with the values in §26.29 (`needs`).
 pub const OWNERS: [(Part, Owner); 9] = [
     (Part::Inventory, Owner::Server),
     (Part::Health, Owner::Server),
@@ -99,22 +98,11 @@ fn take(into: &mut CoopPlayer, from: &CoopPlayer, part: Part) {
             (into.extra.dead, into.extra.unconscious) = (from.extra.dead, from.extra.unconscious);
         }
         Part::Values => {
-            // All but health's part (`Part::Health`) and the needs, which stay as they are.
+            // All but health's part (`Part::Health`), which stays as it is; the needs too
+            // (§26.29: the player's word on them is `needs::merge`'s).
             let kept = into.clone();
             into.extra.clone_from(&from.extra);
             take(into, &kept, Part::Health);
-            for c in NEEDS {
-                for (to, was) in [(&mut into.extra.actor_values, &kept.extra.actor_values), (&mut into.extra.av_permanent, &kept.extra.av_permanent), (&mut into.extra.av_damage, &kept.extra.av_damage)] {
-                    match was.get(&c) {
-                        Some(v) => {
-                            to.insert(c, *v);
-                        }
-                        None => {
-                            to.remove(&c);
-                        }
-                    }
-                }
-            }
         }
         Part::Effects => into.effects.clone_from(&from.effects),
         Part::Level => {
@@ -189,7 +177,7 @@ mod tests {
         assert_eq!(OWNERS.iter().filter(|(_, o)| *o == Owner::Server).count(), 8, "stage 3: all but the rest");
     }
 
-    /// Health, karma and every effect are the server's; the needs stay the client's.
+    /// Health, karma, every effect and the needs are the server's.
     #[test]
     fn health_and_taken_effects_are_the_servers() {
         let mut server = player(1.0, 0, 10.0, 0.0);
@@ -205,7 +193,7 @@ mod tests {
         let kept = compose(&server, &client);
         assert_eq!(kept.extra.av_damage.get(&fnv_game::actor_values::HEALTH), Some(&10.0));
         assert_eq!(kept.extra.av_damage.get(&fnv_game::actor_values::KARMA), None, "the server's other values");
-        assert_eq!(kept.extra.av_damage.get(&fnv_game::aid::RAD_LEVEL), Some(&120.0), "the client's radiation");
+        assert_eq!(kept.extra.av_damage.get(&fnv_game::aid::RAD_LEVEL), None, "the server's radiation (§26.29)");
         assert!(kept.extra.dead);
         assert_eq!(kept.effects.iter().map(|e| e.id).collect::<Vec<_>>(), vec![3, 4]);
     }

@@ -34,7 +34,8 @@
 //! it, criticals with `c`; forms and references hexadecimal), and for the world's checks
 //! (§26.29) `carry:<ref>` / `farcarry:<ref>` (carried and put down at the player's feet
 //! or 5000 units off), `grass:<item>` / `fargrass:<item>` (a burning landing there) and
-//! `campfire:<ref>` are sent as messages, one
+//! `campfire:<ref>`, and `needs:<rads>:<water>:<food>:<sleep>` (decimal: what its
+//! character says of its needs from then on, sent at once) are sent as messages, one
 //! every [`FORGE_EVERY`] seconds from [`FORGE_AFTER`] seconds after its character is
 //! ready, whatever its own world holds ([`forged_acts`]).
 
@@ -270,7 +271,13 @@ pub enum Act {
     Grass { item: u32, far: bool },
     /// Campfire `reference` lit, wherever the player is (§26.29).
     Campfire(u32),
+    /// The player's character says these needs from now on (radiation, dehydration,
+    /// hunger, sleep deprivation; §26.29), and goes to the server at once.
+    Needs([u16; 4]),
 }
+
+/// The needs a forged character says ([`Act::Needs`]).
+pub static FORGED_NEEDS: std::sync::Mutex<Option<[f64; 4]>> = std::sync::Mutex::new(None);
 
 /// The weapon a forged state shows in hand ([`Act::Wield`]), 0 for none.
 pub static WIELDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -299,6 +306,7 @@ fn parse_acts(v: &str) -> Vec<Act> {
             [k @ ("carry" | "farcarry"), r] => hex(r).map(|reference| Act::Carry { reference, far: *k == "farcarry" }),
             [k @ ("grass" | "fargrass"), item] => hex(item).map(|item| Act::Grass { item, far: *k == "fargrass" }),
             ["campfire", r] => hex(r).map(Act::Campfire),
+            ["needs", a, b, c, d] => [a, b, c, d].map(|v| v.parse::<u16>().ok()).into_iter().collect::<Option<Vec<u16>>>().map(|v| Act::Needs([v[0], v[1], v[2], v[3]])),
             ["hit", r, dealt, n, rest @ ..] if rest.len() <= 1 => hex(r).zip(dealt.parse().ok()).zip(n.parse().ok()).map(|((target, dealt), n)| Act::Hit { target, dealt, n, critical: rest.first() == Some(&"c") }),
             _ => None,
         };
@@ -353,7 +361,7 @@ mod tests {
 
     #[test]
     fn the_forging_aid_reads_its_acts() {
-        let acts = parse_acts("damage:3,drop:F:5,fardrop:0x1F4:1,take:0001A2B3,unlock:ABC,hack:DEF,door:123:1,door:124:0,bad:1,wield:E3778,hit:104C6C:30:2,hit:104C6C:30:4:c,carry:10,farcarry:11,grass:12,fargrass:13,campfire:14");
+        let acts = parse_acts("damage:3,drop:F:5,fardrop:0x1F4:1,take:0001A2B3,unlock:ABC,hack:DEF,door:123:1,door:124:0,bad:1,wield:E3778,hit:104C6C:30:2,hit:104C6C:30:4:c,carry:10,farcarry:11,grass:12,fargrass:13,campfire:14,needs:0:5:6:700");
         assert_eq!(
             acts,
             [
@@ -372,6 +380,7 @@ mod tests {
                 Act::Grass { item: 0x12, far: false },
                 Act::Grass { item: 0x13, far: true },
                 Act::Campfire(0x14),
+                Act::Needs([0, 5, 6, 700]),
             ]
         );
     }
