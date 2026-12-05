@@ -2820,6 +2820,21 @@ before:
   sneak attack are taken from the state's flags; which ammunition is loaded is not known
   (the best held is counted).
 
+### 26.23 The work branches merged into online/p1-server (2026-12-05)
+
+The owner asked for the work branches to be merged. online/p1-server (c7234e2) was an
+ancestor of online/hit-checks-0, which already held every later branch: hp-level-0,
+esp-sync, launcher-0, test-combined, server-checks-1 (but its last commit),
+checks-launcher-0, checks-combined, server-lean-1 and the hits' checks; hp-bar-pipboy
+and the older branches were in p1-server before. So online/p1-server was moved forward
+to efa925e, and online/server-checks-1's last commit (d5514d9, line ends only; the files
+are LF already) joined with the tree kept (82e59e0). Left out: online/server-lean-0, the
+wip that online/server-lean-1 replaced. Protocol 170.
+
+- **Checked**: the merged tree's code is that of test build 28b3ff7 (only this document
+  differs), which was built with release-quick and live-checked (§26.22) and is the test
+  build in the folder; no new build was made. Nothing pushed.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
