@@ -14,9 +14,10 @@
 //! - **Ammunition.** A shot's hit (a gun's: not a blow, not a throw) costs its share of the
 //!   weapon's Ammo Use (its rounds over its projectiles). It is paid out of what the player
 //!   spent, as its intents told the server (`characters`, which takes it off the stand-in);
-//!   beyond [`AMMO_SLACK`] seconds of the weapon's fire unpaid, the server spends the rounds
-//!   off the stand-in itself (and the player's intents of them, when they come, do not take
-//!   them again); with none paid and none held, the hit is refused. A blast's hits cost
+//!   a hit not paid so (it comes before its intents, which wait a second, `holdings::HOLD`)
+//!   the server spends off the stand-in itself at once (and the player's intents of those
+//!   rounds, when they come, do not take them again); with none paid and none held, the hit
+//!   is refused. So each hit costs a round the player holds, told or not. A blast's hits cost
 //!   nothing more (one shot strikes many) but need the ammunition held or paid. A thrown
 //!   weapon or a mine: held, or spent within [`THROWN_WINDOW`].
 //! - **Damage by the game's rules** on the player's character as the game's player
@@ -61,11 +62,6 @@ const PART_MULT_MAX: f32 = 3.0;
 pub const CRIT_SIGMAS: f32 = 3.0;
 pub const CRIT_FREE: f32 = 2.0;
 const CRIT_FADE: f32 = 0.99;
-/// The seconds of a weapon's fire its hits may run ahead of the player's spending told
-/// (its intents wait a second, `holdings::HOLD`), at least [`AMMO_SLACK_MIN`] rounds
-/// [design].
-pub const AMMO_SLACK: f32 = 3.0;
-const AMMO_SLACK_MIN: f32 = 3.0;
 /// How many magazines of rounds spent and not hit (misses) are kept to pay later hits
 /// [design].
 const PAID_CLIPS: f32 = 2.0;
@@ -134,9 +130,9 @@ impl Hits {
     }
 
     /// Pay a shot's hit: `choices` the weapon's ammunition, each with what the stand-in
-    /// holds; `cost` rounds; `slack` rounds unpaid before the server spends them itself.
+    /// holds; `cost` rounds; `cap` the most rounds spent and not hit kept to pay later.
     /// The rounds to take off the stand-in (form, count), or why it is refused.
-    pub(in crate::online) fn pay(&mut self, id: u8, choices: &[(u32, i32)], cost: f32, slack: f32, cap: f32) -> Result<Option<(u32, i32)>, String> {
+    pub(in crate::online) fn pay(&mut self, id: u8, choices: &[(u32, i32)], cost: f32, cap: f32) -> Result<Option<(u32, i32)>, String> {
         let paid = |h: &Hits, f: u32| h.paid.get(&(id, f)).copied().unwrap_or(0.0);
         // The kind paid most, else one held.
         let Some(&(form, held)) = choices.iter().filter(|(f, n)| paid(self, *f) >= cost || *n > 0).max_by(|a, b| paid(self, a.0).total_cmp(&paid(self, b.0)).then(a.1.cmp(&b.1))) else {
@@ -144,10 +140,11 @@ impl Hits {
         };
         let p = self.paid.entry((id, form)).or_default();
         *p = p.min(cap) - cost;
-        if *p >= -slack {
+        if *p >= -0.001 {
             return Ok(None);
         }
-        // Run ahead of its spending: the server spends the rounds itself.
+        // Ahead of its spending told: the server spends the rounds itself, at once (a
+        // round left unspent would pay a forged hit again).
         let take = ((-*p).ceil() as i32).min(held);
         if take <= 0 {
             *p += cost;
@@ -214,10 +211,8 @@ pub(in crate::online) fn judge(
                 }
             } else {
                 let cost = ws.ammo_use.max(1) as f32 / ws.projectile_count.max(1) as f32;
-                let rate = if ws.automatic && ws.fire_rate > 0.0 { ws.fire_rate } else if ws.attack_shots_per_sec > 0.0 { ws.attack_shots_per_sec } else { 3.0 };
-                let slack = (rate * AMMO_SLACK * ws.ammo_use.max(1) as f32).max(AMMO_SLACK_MIN);
-                let cap = (ws.clip_size.max(1) as f32 * PAID_CLIPS).max(slack);
-                match hits.pay(id, &choices, cost, slack, cap) {
+                let cap = ws.clip_size.max(1) as f32 * PAID_CLIPS;
+                match hits.pay(id, &choices, cost, cap) {
                     Ok(None) => {}
                     Ok(Some((form, n))) => {
                         kept.moved(id, form, -n);
@@ -267,7 +262,7 @@ pub(in crate::online) fn judge(
     let part = side.part.as_ref().map(|p| if p.damage_mult > 0.0 { p.damage_mult } else { 1.0 }).or(object.then_some(1.0));
     if let Some(why) = bound(h, &d, part, ws.limb_dmg_mult) {
         let who = kept.name_of(id);
-        hits.refuse(kept.store(), id, &who, "damage", &format!("on {} with {}: taken at the rules' damage ({why})", h.target, ws.edid.as_deref().unwrap_or("?")), now);
+        hits.refuse(kept.store(), id, &who, "damage", &format!("on {} with {}: taken, cut to the rules' damage with their slack ({why})", h.target, ws.edid.as_deref().unwrap_or("?")), now);
     }
     Ok(())
 }
@@ -295,7 +290,7 @@ pub fn bound(h: &mut RelayedHit, d: &fnv_combat::damage::Damage, part: Option<f3
     if let Some(a) = h.armour.as_mut() {
         let raw = most(d.armour_in.raw);
         if a.raw > raw || !a.raw.is_finite() {
-            cut.push(format!("{:.0} before armour, the rules give {:.0}", a.raw, d.armour_in.raw));
+            cut.push(format!("{:.0} before armour cut to {raw:.0} (the rules give {:.0})", a.raw, d.armour_in.raw));
             a.raw = raw;
         }
         a.floor_base = a.floor_base.min(a.raw);
@@ -322,7 +317,7 @@ pub fn bound(h: &mut RelayedHit, d: &fnv_combat::damage::Damage, part: Option<f3
     // an object, with no armour step).
     let dealt = most(d.armour_in.raw * part.unwrap_or(PART_MULT_MAX));
     if h.dealt > dealt || !h.dealt.is_finite() {
-        cut.push(format!("{:.0} dealt, the rules give at most {:.0}", h.dealt, d.armour_in.raw * part.unwrap_or(PART_MULT_MAX)));
+        cut.push(format!("{:.0} dealt cut to {dealt:.0} (the rules give at most {:.0})", h.dealt, d.armour_in.raw * part.unwrap_or(PART_MULT_MAX)));
         h.dealt = dealt;
     }
     if let Some(l) = h.limb.as_mut() {
@@ -358,16 +353,19 @@ mod tests {
         let ammo = 0xA0;
         // Spent 2, two hits paid.
         h.spent(vec![(1, ammo, 2)], 0.0);
-        assert_eq!(h.pay(1, &[(ammo, 0)], 1.0, 3.0, 24.0), Ok(None));
-        assert_eq!(h.pay(1, &[(ammo, 0)], 1.0, 3.0, 24.0), Ok(None));
+        assert_eq!(h.pay(1, &[(ammo, 0)], 1.0, 24.0), Ok(None));
+        assert_eq!(h.pay(1, &[(ammo, 0)], 1.0, 24.0), Ok(None));
         // None held, none paid: refused.
-        assert!(h.pay(1, &[(ammo, 0)], 1.0, 3.0, 24.0).is_err());
-        // Held but not told: three run ahead, the fourth is spent off the stand-in.
+        assert!(h.pay(1, &[(ammo, 0)], 1.0, 24.0).is_err());
+        // Held but not told: each hit's round is spent off the stand-in at once.
         let held = [(ammo, 10)];
-        for _ in 0..3 {
-            assert_eq!(h.pay(1, &held, 1.0, 3.0, 24.0), Ok(None));
+        assert_eq!(h.pay(1, &held, 1.0, 24.0), Ok(Some((ammo, 1))));
+        assert_eq!(h.pay(1, &held, 1.0, 24.0), Ok(Some((ammo, 1))));
+        // A shotgun's pellet: a fifth of a round each, one round spent for five.
+        assert_eq!(h.pay(1, &[(0xA1, 3)], 0.2, 24.0), Ok(Some((0xA1, 1))));
+        for _ in 0..4 {
+            assert_eq!(h.pay(1, &[(0xA1, 2)], 0.2, 24.0), Ok(None));
         }
-        assert_eq!(h.pay(1, &held, 1.0, 3.0, 24.0), Ok(Some((ammo, 4))));
         // A blast's or throw's: held or spent lately.
         assert!(h.has_spent(1, &held, 0.0, THROWN_WINDOW));
         assert!(!h.has_spent(2, &[(0xB0, 0)], 0.0, THROWN_WINDOW));

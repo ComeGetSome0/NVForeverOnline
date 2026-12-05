@@ -2741,10 +2741,10 @@ before:
   blast's hit (location -1) is not checked: where it went off is not in the message.
 - **Ammunition.** A gun's hit costs its Ammo Use over its projectiles, paid out of what
   the player's intents said it spent (`characters` takes that off the stand-in and tells
-  `hits`). Hits may run 3 seconds of the weapon's fire ahead of that (the intents wait a
-  second); beyond, the server spends the rounds off the stand-in itself, and the player's
-  intents of the same, when they come, do not take them again (`Kept::advanced`). None
-  paid and none held: refused. Rounds spent and not hit (misses) pay later hits, up to two
+  `hits`). A hit not paid so (it comes before its intents, which wait a second) the
+  server spends off the stand-in itself at once, and the player's intents of the same,
+  when they come, do not take them again (`Kept::advanced`); so each hit costs a round
+  held, told or not. None paid and none held: refused. Rounds spent and not hit (misses) pay later hits, up to two
   magazines. A blast's hit needs the ammunition held or spent; a thrown weapon's or a
   mine's, the item held or thrown in the last 2 minutes.
 - **Damage.** By the game's rules on the player's character as the game's player
@@ -2762,8 +2762,8 @@ before:
   count over about its last hundred hits, three deviations and two over. Beyond, the hit
   lands as no critical. A sneak attack's (the state sneaking) is always taken.
 - **Log and audit**: `hits: player N (name)'s hit refused (k so far): why`, `...'s critical
-  refused`, `...'s damage refused: ... taken at the rules' damage (...)` (the hit lands,
-  cut), at most once a second a player and kind, audited `refused-hit`; `hits: player N hit
+  refused`, `...'s damage refused: ... taken, cut to the rules' damage with their slack
+  (30 before armour cut to 25 (the rules give 15); ...)` (the hit lands, cut), at most once a second a player and kind, audited `refused-hit`; `hits: player N hit
   with X beyond what its game told it spent: the server spends n of F off its stand-in`.
   The server's netbots are let be. No message changed; the protocol stays 170.
 - **Test aid** (`NVF_COOP_TEST_FORGE`, §26.20): `wield:<form>` (the state shows it in hand
