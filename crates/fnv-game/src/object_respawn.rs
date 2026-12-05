@@ -9,7 +9,8 @@
 //! it leaves its authored state, and resets the object when its clock has run out and no
 //! player can see it (the engine decides who sees what):
 //!
-//! - **An actor that died** comes back as a cell reset brings it back ([`Game::recreate`]:
+//! - **An actor that died** in play (not a corpse the plugins lay out, Base Health 0:
+//!   500 of those, Respawn ticked on many, would all have come back alive) comes back as a cell reset brings it back ([`Game::recreate`]:
 //!   alive, at its authored place, its inventory rolled again), when its base has Respawn
 //!   (the same rule as the cell's, [`Game::respawns`]). Merchants and quest NPCs are not
 //!   set apart (owner, 2026-12-05: they are mortal); the plugin's flag decides.
@@ -109,7 +110,9 @@ impl Game<'_> {
         let dead: Vec<FormId> = self.extra.iter().filter(|(&r, e)| e.dead && actor(r)).map(|(&r, _)| r).collect();
         let mut started = 0;
         for r in dead {
-            if self.respawns(r) && self.world.start_respawn_clock(r, ClockKind::Died) {
+            // A corpse the plugins lay out (Base Health 0, `Game::starts_dead`) did not die
+            // in play: it stays a corpse here (the cell reset keeps its own rule).
+            if self.respawns(r) && !self.starts_dead(r) && self.world.start_respawn_clock(r, ClockKind::Died) {
                 started += 1;
             }
         }
@@ -122,7 +125,7 @@ impl Game<'_> {
         // Back by other means (a script's ResurrectActor or Lock): their clocks stop.
         let clocks: Vec<(FormId, fnv_sim::respawn_clocks::RespawnClock)> = self.world.respawn_clocks().iter().map(|(&k, &v)| (k, v)).collect();
         for (r, c) in clocks {
-            if c.died.is_some() && !self.is_dead(r) {
+            if c.died.is_some() && (!self.is_dead(r) || self.starts_dead(r)) {
                 self.world.stop_respawn_clock(r, ClockKind::Died);
             }
             if c.unlocked.is_some() && self.world.peek(r).is_none_or(|s| s.lock.is_none_or(|l| l.locked)) {
@@ -175,6 +178,19 @@ impl Game<'_> {
             return Some(Wait::CellAway);
         }
         None
+    }
+
+    /// A player's game on a server (a replication guest): the host's actor `r`, dead here,
+    /// came back there; it is made anew here as the host made it ([`Game::recreate`],
+    /// the corpse taken away by the engine). `false` when it is not dead here or not placed.
+    pub fn came_back_on_host(&mut self, r: FormId) -> bool {
+        let Some(cell) = self.world.placed.get(r).and_then(|p| p.cell) else { return false };
+        if !self.is_dead(r) {
+            return false;
+        }
+        self.recreate(r);
+        self.cell_resets.push(CellReset { cell, hours_away: 0.0, respawned: vec![r], containers: Vec::new(), by_object: true });
+        true
     }
 
     /// Reset `r` for its `kind` clock now (module notes), whether or not the clock ran out
