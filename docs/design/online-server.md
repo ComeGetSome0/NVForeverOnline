@@ -2893,6 +2893,35 @@ The owner's ask (2026-12-05): a player's meshes, textures and animations were ne
   name, order and fingerprint, voices-only ones skipped, an unread one never the same; what
   a server hands out loose; the report read back (nvforever `online::resources`); the
   game's archives known by name (fnvtool).
+- Live check [observed 2026-12-05, release-quick, the owner's Steam Data, server on 27985,
+  HTTP 27986; headless games, each with a fresh home, `--data` and `NVF_REPORTS=0`]:
+  - Server, the 10 masters: "543 files of the mods in Data and the mods folder go to the
+    players too (0 loose files the same as the game's own left out)", "523 files go out over
+    HTTP" (the same bytes once), "the game's 21 archives fingerprinted (21 read …) in
+    29.55 s"; started again with its home: "0 read … in 0.00 s".
+  - Player A (registering): "this game's own mods left out on a server …: archives none;
+    601 loose files", 21 archives in 15.49 s, 543 files (73.8 MB) fetched over HTTP in 5 s,
+    one start again with `--plugin-dir` ("543 loose files" mounted over Data; "0 read" this
+    time), then on the server "accounts: player 1 loads the server's 10 plugins, the same
+    bytes, and the game's 21 archives, the same fingerprints". The fetched
+    `meshes\characters\_1stperson\1hpAim.kf` in its server folder is a hard link to its blob
+    in `server-content\files`.
+  - One byte of that `.kf` changed (file and blob, one hard link), A started again: "…
+    1hpAim.kf is not what the server handed out (changed since): thrown away, fetched
+    again", "fetching 1 files …", a start again, logged in; the file's SHA-256 the server's.
+  - `NVF_ARCHIVE_ORDER` with `Fallout - Meshes.bsa` first: "the game's archives load in
+    another order (Fallout - Textures.bsa must be number 1): check the archive list …";
+    without it: "Fallout - Meshes.bsa (a part of the game) is needed: install it" (20
+    archives fingerprinted). Both before any fetch, both sent to the main menu.
+  - `--data` a folder of hard links to Data's top files with a copied `Update.bsa`, one byte
+    changed 200 000 bytes into `walllong.nif` (stored uncompressed): "your Update.bsa is not
+    the server's: another version of the game, or an edited one (its meshes differ)". Such a
+    folder must not hold the home or the program (the overlap check refuses the run, right).
+  - The main menu's words for an archive refusal open "This server's plugins are not this
+    game's: …" (the plugins' wording, 26.14), not quite right for an archive.
+  - `fnvtool masters archives --data <Data>`: 22 archives (with `Fallout - Invalidation.bsa`,
+    no file counted) in 55 s while a build ran. 2 netbots (protocol 171) joined, logged in
+    and had their characters taken.
 
 ## 18. Containers and prediction
 
