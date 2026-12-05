@@ -91,6 +91,8 @@ pub const PLAYER_DROP_RINGS: usize = 3;
 /// A place in a ring is taken while a dropped item stands within this distance of it,
 /// measured across the ground (the item may have fallen since).
 pub const PLAYER_DROP_CLEAR: f32 = 20.0;
+/// A lock's level that only its key opens (XLOC 255, "Requires Key").
+pub const KEY_ONLY_LEVEL: u8 = 255;
 
 /// Where [`World::drop_groups`] puts the new references.
 #[derive(Debug, Clone, Copy)]
@@ -2297,6 +2299,18 @@ impl<'a> World<'a> {
         true
     }
 
+    /// The placed container `id` goes back to its authored state now, whether or not it
+    /// respawns (an online server's event dungeon made anew, nvforever online-server.md
+    /// §26.32). `false` when it is no container, or has no state (untouched).
+    pub fn reset_container_any(&mut self, id: FormId) -> bool {
+        let is_container = self.placed.get(id).is_some_and(|p| self.forms.sig(p.base).as_ref() == Some(b"CONT"));
+        if !is_container || !self.refs.contains_key(&id) {
+            return false;
+        }
+        self.make_anew(id);
+        true
+    }
+
     /// `id`'s state is dropped: it is as placed again.
     fn make_anew(&mut self, id: FormId) {
         if let Some(t) = self.touched.as_mut() {
@@ -2773,8 +2787,11 @@ impl<'a> World<'a> {
                         self.unlock(target)?;
                         unlocked_with = Some(k);
                     }
-                    // Opens for anyone (an online server's choice): as if it was not locked.
-                    None if open_to_all => self.unlock(target)?,
+                    // Opens for anyone (an online server's choice): as if it was not locked,
+                    // but for a lock only its key opens (level 255: an online server's
+                    // sealed event door, nvforever online-server.md §26.32; the server's
+                    // own check refuses those without the key as well) [design].
+                    None if open_to_all && l.level != KEY_ONLY_LEVEL => self.unlock(target)?,
                     None => return Ok(done(Outcome::Locked { level: l.level }, None)),
                 }
             }

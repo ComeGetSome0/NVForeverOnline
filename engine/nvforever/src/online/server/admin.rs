@@ -126,6 +126,8 @@ const HELP: &str = "commands:
   time +<hours>                     move the game's clock on: respawns, cell resets and timers run out
   respawn                           the world's respawn clocks: what comes back, and when
   respawn now <reference>|all       bring it back now, seen or not
+  events                            the server's events (a dungeon's door): shut or open, and until when
+  event open|close <name>           open or shut an event's door now
   cells                             which cells run, each player's and the start place's
   plugins                           the load order, and the plugins moved or left out
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
@@ -418,6 +420,14 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
                 n
             });
             reply(format!("{n} objects back as authored"));
+        }
+        "events" if args.is_empty() => {
+            for l in crate::online::events::shown() {
+                reply(l);
+            }
+        }
+        "event" if args.len() == 2 && matches!(args[0].to_ascii_lowercase().as_str(), "open" | "close") => {
+            reply(crate::online::events::ask(args[1], args[0].eq_ignore_ascii_case("open"))?);
         }
         "time" if args.len() == 1 => {
             let hour: f32 = args[0].parse().ok().filter(|h| (0.0..=24.0).contains(h)).ok_or("time <hour>, 0 to 24")?;

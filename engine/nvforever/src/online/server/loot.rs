@@ -1,0 +1,210 @@
+//! Loot presets (private fork, docs/design/online-server.md §26.33): named sets of items
+//! with counts and chances that the server rolls into containers, an event dungeon's at
+//! each opening (`events`; owner, 2026-12-06: random loot in the crates, as presets).
+//!
+//! The file (server.ini's `loot`, `--loot <file>`; the template `tools/online/loot.txt`):
+//! one `[name]` block a preset, then a line an item: `<form> [count or a-b] [chance%]`
+//! (an Editor ID or a FormID; a leveled list is rolled by the game's AddItem as a script's
+//! is), and optionally `picks = a-b`:
+//!
+//! - without `picks`, each line rolls its own chance (100% when none is written);
+//! - with `picks`, that many lines (a number from a to b) are drawn, no line twice, the
+//!   chances as weights.
+//!
+//! A container a preset fills loses what it held first (`RemoveAllItems`), so the preset
+//! is its loot. Rolled with the server's own random source (not saved).
+
+use std::sync::OnceLock;
+
+/// A count or a range of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span(pub u32, pub u32);
+
+impl Span {
+    fn parse(s: &str) -> Option<Span> {
+        let (a, b) = s.split_once('-').unwrap_or((s, s));
+        let (a, b) = (a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?);
+        (a <= b && b <= 10_000).then_some(Span(a, b))
+    }
+
+    fn roll(self, rng: &mut Rng) -> u32 {
+        self.0 + rng.below(self.1 - self.0 + 1)
+    }
+}
+
+/// One line of a preset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub form: String,
+    pub count: Span,
+    /// Percent, 0 to 100.
+    pub chance: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    pub name: String,
+    pub picks: Option<Span>,
+    pub entries: Vec<Entry>,
+}
+
+/// The loot file read; an error names its line.
+pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
+    let mut out: Vec<Preset> = Vec::new();
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        let at = |e: String| format!("line {}: {e}", n + 1);
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            let name = name.trim();
+            if name.is_empty() || name.contains(char::is_whitespace) || out.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+                return Err(at(format!("a preset needs a name of its own, one word: [{name}]")));
+            }
+            out.push(Preset { name: name.to_string(), picks: None, entries: Vec::new() });
+            continue;
+        }
+        let Some(p) = out.last_mut() else { return Err(at("an item before the first [preset]".into())) };
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("picks") {
+                p.picks = Some(Span::parse(v.trim()).filter(|s| s.1 > 0).ok_or_else(|| at(format!("picks is a number or a-b, not {:?}", v.trim())))?);
+                continue;
+            }
+            return Err(at(format!("unknown key {:?}", k.trim())));
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let mut e = Entry { form: words[0].to_string(), count: Span(1, 1), chance: 100.0 };
+        for w in &words[1..] {
+            if let Some(c) = w.strip_suffix('%') {
+                e.chance = c.parse::<f32>().ok().filter(|c| (0.0..=100.0).contains(c)).ok_or_else(|| at(format!("not a chance: {w:?}")))?;
+            } else {
+                e.count = Span::parse(w).filter(|s| s.1 > 0).ok_or_else(|| at(format!("not a count: {w:?}")))?;
+            }
+        }
+        p.entries.push(e);
+    }
+    if let Some(p) = out.iter().find(|p| p.entries.is_empty()) {
+        return Err(format!("preset [{}] has no items", p.name));
+    }
+    Ok(out)
+}
+
+static PRESETS: OnceLock<Vec<Preset>> = OnceLock::new();
+
+/// Read the loot file (main, at start). No file: no presets.
+pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
+    let presets = match path {
+        Some(p) => parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?,
+        None => Vec::new(),
+    };
+    let n = presets.len();
+    let _ = PRESETS.set(presets);
+    Ok(n)
+}
+
+/// The preset `name`.
+pub fn preset(name: &str) -> Option<&'static Preset> {
+    PRESETS.get()?.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+}
+
+/// A small random source (xorshift64*), seeded from the clock.
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new() -> Rng {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x9E37_79B9, |d| d.as_nanos() as u64);
+        Rng(t | 1)
+    }
+
+    #[cfg(test)]
+    fn seeded(s: u64) -> Rng {
+        Rng(s | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// 0 to n-1.
+    fn below(&mut self, n: u32) -> u32 {
+        (self.next() % u64::from(n.max(1))) as u32
+    }
+
+    /// 0.0 to 100.0.
+    fn percent(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32 * 100.0
+    }
+}
+
+impl Default for Rng {
+    fn default() -> Self {
+        Rng::new()
+    }
+}
+
+/// One roll of `p` (module notes): the lines that came out, each with its count.
+pub fn roll<'a>(p: &'a Preset, rng: &mut Rng) -> Vec<(&'a str, u32)> {
+    let mut out = Vec::new();
+    match p.picks {
+        None => {
+            for e in &p.entries {
+                if rng.percent() < e.chance {
+                    out.push((e.form.as_str(), e.count.roll(rng)));
+                }
+            }
+        }
+        Some(span) => {
+            let mut left: Vec<&Entry> = p.entries.iter().filter(|e| e.chance > 0.0).collect();
+            for _ in 0..span.roll(rng) {
+                let total: f32 = left.iter().map(|e| e.chance).sum();
+                if left.is_empty() || total <= 0.0 {
+                    break;
+                }
+                let mut at = rng.percent() / 100.0 * total;
+                let i = left.iter().position(|e| {
+                    at -= e.chance;
+                    at < 0.0
+                });
+                let e = left.remove(i.unwrap_or(left.len() - 1));
+                out.push((e.form.as_str(), e.count.roll(rng)));
+            }
+        }
+    }
+    out.retain(|(_, n)| *n > 0);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loot_file_reads_presets_counts_and_chances() {
+        let p = parse("[ammo]\npicks = 2-3\nAmmoMicroFusionCell 20-40 60%  # cells\nStimpak 2\n[rare]\nWeapNVPlasmaRifle 1 15%\n").unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].picks, Some(Span(2, 3)));
+        assert_eq!(p[0].entries[0], Entry { form: "AmmoMicroFusionCell".into(), count: Span(20, 40), chance: 60.0 });
+        assert_eq!(p[0].entries[1].chance, 100.0);
+        assert!(parse("[a]\n").is_err());
+        assert!(parse("Stimpak\n").is_err());
+        assert!(parse("[a]\nStimpak 5-2\n").is_err());
+        assert!(parse("[a]\nStimpak 120%\n").is_err());
+    }
+
+    #[test]
+    fn picks_draw_distinct_lines_and_chances_hold() {
+        let p = parse("[a]\npicks = 2\nA 1\nB 1\nC 1\n").unwrap();
+        let mut rng = Rng::seeded(7);
+        for _ in 0..50 {
+            let got = roll(&p[0], &mut rng);
+            assert_eq!(got.len(), 2);
+            assert_ne!(got[0].0, got[1].0);
+        }
+        let p = parse("[b]\nA 1 0%\nB 3-3\n").unwrap();
+        assert_eq!(roll(&p[0], &mut rng), vec![("B", 3)]);
+    }
+}

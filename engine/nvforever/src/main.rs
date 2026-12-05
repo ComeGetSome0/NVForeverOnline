@@ -833,6 +833,15 @@ struct Args {
     /// placed reference, 500 units by default), `#` for comments.
     #[arg(long, requires = "server")]
     safe_zones: Option<std::path::PathBuf>,
+    /// Online server (online-server.md §26.32): the server's events, a `[name]` block each
+    /// (a dungeon's door that opens on a schedule, its warnings in the chat, the dungeon
+    /// made anew at each opening); the template is tools/online/events.txt.
+    #[arg(long, requires = "server")]
+    events: Option<std::path::PathBuf>,
+    /// Online server (online-server.md §26.33): loot presets, a `[name]` block each (items
+    /// with counts and chances) that events roll into containers; tools/online/loot.txt.
+    #[arg(long, requires = "server")]
+    loot: Option<std::path::PathBuf>,
     /// Online server: keep the hidden window and the GPU (rendering what is loaded), as
     /// before P8's headless server, for a check that needs them.
     #[arg(long, requires = "server")]
@@ -1752,6 +1761,20 @@ fn main() -> AppExit {
         if let Err(e) = online::zones::set_file(args.safe_zones.as_deref()) {
             error!("online server: {e}");
             std::process::exit(2);
+        }
+        match online::loot::set_file(args.loot.as_deref()) {
+            Ok(n) => eprintln!("server: {n} loot presets"),
+            Err(e) => {
+                error!("online server: loot: {e}");
+                std::process::exit(2);
+            }
+        }
+        match online::events::set_file(args.events.as_deref()) {
+            Ok(n) => eprintln!("server: {n} events"),
+            Err(e) => {
+                error!("online server: events: {e}");
+                std::process::exit(2);
+            }
         }
     }
     // An online server's `quests = own` (online-server.md §4): the masters' quests do not

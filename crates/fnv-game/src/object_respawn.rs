@@ -133,6 +133,86 @@ pub struct ObjectReset {
     pub cell: Option<FormId>,
 }
 
+/// What [`Game::reset_dungeon`] made anew.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DungeonReset {
+    /// Dead placed actors back alive at their places.
+    pub actors: Vec<FormId>,
+    /// Containers back to their authored contents and locks.
+    pub containers: Vec<FormId>,
+    /// Taken authored loose items lying at their places again.
+    pub items: Vec<FormId>,
+    /// Authored locks locked again.
+    pub locks: Vec<FormId>,
+    /// Loose items dropped there (by players or the dead) taken away.
+    pub cleared: Vec<FormId>,
+}
+
+impl DungeonReset {
+    /// Everything made anew, for its database rows (actors' and containers').
+    pub fn kept(&self) -> impl Iterator<Item = FormId> + '_ {
+        self.actors.iter().chain(&self.containers).copied()
+    }
+}
+
+impl Game<'_> {
+    /// An online server's event dungeon (nvforever online-server.md §26.32) is made anew
+    /// at once, whatever the clocks and who sees it (the server moves the players out
+    /// first) [design]: every placed actor of `cell` that died in play comes back alive as
+    /// authored ([`Game::recreate`], Respawn flag or not; never a corpse the plugins lay
+    /// out), every container it holds goes back to its authored contents and lock, taken
+    /// authored loose items (not quest items) lie at their places again, opened authored
+    /// locks are locked again, and the loose items players or the dead dropped there go.
+    /// The objects' clocks stop; the references' OnReset blocks run as a cell reset's.
+    pub fn reset_dungeon(&mut self, cell: FormId) -> DungeonReset {
+        let placed = self.world.placed;
+        let forms = self.world.forms;
+        let refs: Vec<FormId> = placed.by_cell.get(&cell).into_iter().flatten().copied().collect();
+        let mut done = DungeonReset::default();
+        for r in refs {
+            let Some(p) = placed.get(r) else { continue };
+            let sig = forms.sig(p.base);
+            if matches!(&p.sig, b"ACHR" | b"ACRE") {
+                if self.is_dead(r) && !self.starts_dead(r) {
+                    self.recreate(r);
+                    done.actors.push(r);
+                }
+            } else if sig.as_ref() == Some(b"CONT") {
+                if self.world.reset_container_any(r) {
+                    done.containers.push(r);
+                }
+            } else if forms.item(p.base).is_some() {
+                if self.world.peek(r).is_some_and(|s| s.deleted()) && !self.world.is_quest_item(p.base) && self.world.put_back_as_placed(r) {
+                    done.items.push(r);
+                }
+            }
+            if p.lock.is_some() && self.world.peek(r).is_some_and(|s| s.lock.is_some_and(|l| !l.locked)) && self.world.relock_as_authored(r) {
+                done.locks.push(r);
+            }
+            for kind in [ClockKind::Died, ClockKind::Unique, ClockKind::Corpse, ClockKind::Opened, ClockKind::Taken, ClockKind::Unlocked] {
+                self.world.stop_respawn_clock(r, kind);
+            }
+        }
+        let litter: Vec<FormId> = self
+            .world
+            .changed()
+            .filter(|(id, s)| id.is_dynamic() && s.cell == Some(cell) && !s.deleted() && (s.player_drop || s.dropped_by.is_some()) && forms.item(s.base).is_some())
+            .map(|(id, _)| id)
+            .collect();
+        for r in litter {
+            if self.world.set_deleted(r, true).is_ok() {
+                done.cleared.push(r);
+            }
+        }
+        if !done.actors.is_empty() || !done.containers.is_empty() {
+            // The engine takes the corpses away on every game (`cell_resets.rs`).
+            self.cell_resets.push(CellReset { cell, hours_away: 0.0, respawned: done.actors.clone(), containers: done.containers.clone(), by_object: true });
+        }
+        self.cell_reset_blocks(cell);
+        done
+    }
+}
+
 impl Game<'_> {
     /// Start the clocks of what left its authored state and stop those of what is back
     /// (module notes): dead actors with Respawn, opened authored locks. The containers'

@@ -8,6 +8,8 @@ pub mod admin;
 pub(super) mod areas;
 pub(super) mod authority;
 pub(super) mod checks;
+pub mod events;
+pub mod loot;
 pub(super) mod far_combat;
 pub(super) mod gate;
 pub(super) mod hits;
@@ -42,6 +44,10 @@ pub(super) fn add(app: &mut App) {
         // The world's objects come back on their own clocks (`respawn`, §26.28), once the
         // players' areas are known.
         .add_systems(Update, respawn::world_respawn.after(areas::coop_areas).before(replication::replicate))
+        // The server's events (`events`, §26.32): a dungeon's door on a schedule, after the
+        // respawn's round so a dungeon made anew is not undone by it.
+        .init_resource::<events::Events>()
+        .add_systems(Update, events::events_server.after(respawn::world_respawn).before(replication::replicate))
         .add_systems(Last, leave::host_ends)
         // The chat's lines passed on (`chat`).
         .add_systems(Update, chat::chat_server.after(replication::replicate))

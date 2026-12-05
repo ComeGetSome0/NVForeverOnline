@@ -1,0 +1,46 @@
+# NVForever online server events (server.ini's `events = server/events.txt`,
+# docs/design/online-server.md section 26.32). One [name] block an event (a name of one
+# word: the server's command `event open <name>` takes it), then `key = value` lines; "#"
+# starts a comment. Times are real minutes from the server's start; a restart starts the
+# schedule again with the door shut.
+#
+# A dungeon door: shut (a lock only a key opens, with no key) until it opens; while open
+# anyone passes; the door inside always lets players out.
+#
+#   door        the door outside: an Editor ID, a load-order FormID, or plugin.esp:<the
+#               door's FormID in the plugin> for a door with no Editor ID
+#   cell        the dungeon, an interior cell (empty: where the door leads)
+#   every       minutes from one opening to the next
+#   first       minutes from the server's start to the first opening
+#   open        minutes the door stays open (less than every)
+#   warn        minutes before the opening at which every player's chat is told
+#   close-warn  minutes before the closing at which every player's chat is told
+#   on-close    out: players still inside are moved out by the door when it shuts;
+#               stay: they stay and can still leave by the door inside (they are moved
+#               out at the next opening, before the dungeon is made anew)
+#   reset       on: at each opening dead guards come back alive, containers get their
+#               loot back, taken items lie at their places, locks are locked again and
+#               dropped items go; off: the dungeon stays as players left it
+#   name        how the chat names it (empty: the cell's name)
+#   say-warn, say-open, say-close-warn, say-close, say-moved
+#               the words said; {name} and {minutes} are filled in
+#   loot        <container>: <preset>, a line each: at each opening (with reset on) the
+#               container is emptied and given a roll of the preset from loot.txt. The
+#               container is a base (every one of it in the dungeon) or a placed one
+#               (plugin.esp:<FormID>); a line naming a placed one wins over its base's.
+
+[bunker]
+door = abbunker.esp:00096B
+cell = bunkermultiplayer1
+every = 120
+first = 5
+open = 30
+warn = 10 5 1
+close-warn = 5 1
+on-close = out
+reset = on
+name = The Enclave bunker
+loot = LockerEnclave01Empty: enclave-meds
+loot = EnclaveCrateContainer01: enclave-ammo
+loot = NVDuffleBagContainerEmpty: enclave-weapons
+loot = LootSafeEmpty: safe

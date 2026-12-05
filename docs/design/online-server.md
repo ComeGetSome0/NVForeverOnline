@@ -3282,6 +3282,92 @@ each refusal is a `Checks::refuse` line and a `refused-<kind>` audit row as in �
   for grass; where the server's collision differs from the player's (unloaded meshes) a
   false "hang" is possible.
 
+### 26.32 Server events: a dungeon door on a schedule (2026-12-06)
+
+The first server event (owner, 2026-12-06, through the coordinator): a dungeon whose door
+opens every so often, every player's chat warned before it opens and before it closes,
+the door open for a while, then shut again, and the dungeon's guards and loot made anew
+at each opening. Built on online/world-checks-0 (which holds the world respawn, §26.28-29,
+whose `fnv_game` code the reset reuses). [design] throughout:
+
+- **The rules** are a file of their own (server.ini's `events`, `--events <file>`, the
+  template `tools/online/events.txt`; `online::server::events`): one `[name]` block an
+  event, `door` (an Editor ID, a load-order FormID, or `plugin.esp:<FormID in the plugin>`
+  for a door without an Editor ID), `cell` (the dungeon; empty: where the door leads),
+  `every` / `first` / `open` (real minutes: opening to opening, start to the first opening,
+  how long it stays open), `warn` / `close-warn` (the minutes before at which the chat is
+  told), `on-close`, `reset`, `name` and the words said (`say-*`, with `{name}` and
+  `{minutes}`). An error in the file (an unknown key, `open` not less than `every`, no
+  door) stops the server with its line, as server.ini does; a door or cell not found in
+  the load order is logged and that event alone does not run.
+- **The owner's dungeon**: `abbunker.esp`'s interior `bunkermultiplayer1` (13 turrets and
+  a robobrain of the Enclave, 22 containers), entered by the BarracksDoor 0x0400096B in the
+  plugin (no Editor ID: `abbunker.esp:00096B`) in the Mojave near Goodsprings, its other
+  side 0x04000969 [observed: fnvtool world refs and esm decode of the owner's plugin,
+  2026-12-06]. Raiderbase.esp's `raiderCave` is the other candidate; one block each would
+  run both.
+- **Shut and open**: shut is a lock only a key opens (level 255) with no key, set on the
+  door outside in the server's world, so every player's game is sent it (the lock is
+  replicated with its level). The server's checks already refuse a key-only lock without
+  its key (§26.20: the door, the unlock, the way through the door); a player's game no
+  longer opens a key-only lock for anyone under `unlock = doors` either
+  (`fnv_sim::World::activate`, which matches the server's own check: before, such a door
+  opened on the player's screen and the server refused the way). The door inside gets a
+  lock of its own, open (a load door without a lock of its own reads its other side's,
+  `World::lock_source`), so the way out is never shut. Open is the outside lock opened; its
+  respawn clock (an authored lock's, §26.28) is stopped while the event holds it.
+- **The players inside** (`on-close`): `out` (the default, my choice) moves every player
+  still in the cell out by the door when it shuts (`Life::SpawnAt` to where the door inside
+  leads, `authority.expect` so the move is not refused, a notice), as the original moves
+  the player through a load door; with `stay` they stay and leave by the door inside when
+  they like. Either way the players still inside at the next opening are moved out first,
+  so nobody sees the guards stand up round them and nobody keeps a dungeon to themselves.
+- **Made anew** at each opening (`reset = on`, the default; `fnv_game::Game::reset_dungeon`,
+  at once, whatever the clocks, the cell loaded or not): every placed actor of the cell
+  that died in play comes back alive as authored (`Game::recreate`, Respawn flag or not;
+  never a corpse the plugins lay out), every container goes back to its authored contents
+  and lock (`World::reset_container_any`, the Respawns flag or not: these are the dungeon's
+  loot), taken authored loose items (not quest items) lie at their places again, opened
+  authored locks are locked again, and the loose items players or the dead dropped there
+  go. Their respawn clocks stop; the database rows of the actors and containers made anew
+  are forgotten (§26.28); the corpses go on every player's game (`cell_resets`); the
+  references' OnReset blocks run as a cell reset's.
+- **The chat**: each warning, the opening and the closing are a line on Everyone from
+  "Server" and a notice to every player, logged `event: said to N players: ...`. Only the
+  nearest warning due is said (a server started late skips the larger ones). The words
+  are English by default (our own, LEGAL.md); the owner's server may write them in its
+  players' language.
+- **Commands**: `events` (each event: shut or open, the minutes until it changes, the
+  players inside), `event open|close <name>` (now, for a check or a special opening; the
+  schedule goes on from the planned times).
+- **Not kept**: the schedule is real time from the server's start, not saved; a restart
+  shuts the door until `first`.
+
+### 26.33 Loot presets: random loot in an event's containers (2026-12-06)
+
+The owner asked (2026-12-06) for random loot in the dungeon's crates, and liked presets.
+Of the bunker's 22 containers, the 8 Enclave crates already roll leveled lists (their base
+holds LootAmmoEnclave100, LootMinePulse15, LootMinePlasma25), which the reset of §26.32
+rolls again at each opening; the 8 lockers, 2 safes and the duffle bag are empty bases
+(LockerEnclave01Empty, LootSafeEmpty, NVDuffleBagContainerEmpty) [observed: fnvtool esm
+decode, 2026-12-06]. [design]:
+
+- **Presets** (server.ini's `loot`, `--loot <file>`, the template `tools/online/loot.txt`,
+  `online::server::loot`): a `[name]` block each, an item a line `<form> [count or a-b]
+  [chance%]` (an Editor ID or FormID; a leveled list is rolled by the game's own AddItem).
+  Without `picks` each line rolls its own chance; with `picks = a-b` that many lines are
+  drawn, none twice, the chances as weights. An error in the file stops the server with its
+  line.
+- **Which containers** (events.txt's `loot = <container>: <preset>`, a line each): a base
+  (every container of it in the dungeon) or a placed one (`plugin.esp:<FormID>`, which wins
+  over its base's line). At each opening, after the reset, each such container is emptied
+  (`RemoveAllItems`) and given a roll (`AddItem`), as console lines on the server's game,
+  so leveled lists, the containers' replication and the shared containers' views work as
+  for any script's AddItem. A preset or form not found is logged and left out.
+- **Random source**: the server's own (xorshift seeded from the clock), not saved.
+- The template gives the bunker four presets (Enclave ammunition, medicine, weapons, the
+  safes' caps), our own choice of vanilla FalloutNV.esm items; the owner tunes them.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
