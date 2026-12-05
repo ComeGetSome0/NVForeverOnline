@@ -31,7 +31,10 @@
 //! `fardrop:<form>:<count>`, `take:<ref>`, `unlock:<ref>`, `hack:<ref>`,
 //! `door:<ref>:<0|1>`, and for the hits' checks (`hits`, §26.22) `wield:<form>` (the
 //! state shows it in hand from then on) and `hit:<ref>:<damage>:<n>[:c]` (`n` hits with
-//! it, criticals with `c`; forms and references hexadecimal) are sent as messages, one
+//! it, criticals with `c`; forms and references hexadecimal), and for the world's checks
+//! (§26.29) `carry:<ref>` / `farcarry:<ref>` (carried and put down at the player's feet
+//! or 5000 units off), `grass:<item>` / `fargrass:<item>` (a burning landing there) and
+//! `campfire:<ref>` are sent as messages, one
 //! every [`FORGE_EVERY`] seconds from [`FORGE_AFTER`] seconds after its character is
 //! ready, whatever its own world holds ([`forged_acts`]).
 
@@ -193,6 +196,61 @@ impl Checks {
     }
 }
 
+/// How far from the player's stand-in a carried object may be put (units) [design: a
+/// throw's flight and roll, as a drop's, [`DROP_REACH`]].
+pub const CARRY_REACH: f32 = DROP_REACH;
+/// How far from the player's stand-in its burning landing may light grass (units)
+/// [design: a thrown Molotov's or a flamer's reach, a grenade launcher's lob].
+pub const GRASS_REACH: f32 = 4000.0;
+
+/// What a carried reference is, for [`judge_carry`]: its base's record type, whether the
+/// base is an item, whether it is a living actor, and whether the server's physics holds
+/// it as a dynamic body (`None`: its collision is not loaded here).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Carried {
+    pub sig: Option<[u8; 4]>,
+    pub item: bool,
+    pub living: bool,
+    pub dynamic: Option<bool>,
+}
+
+/// Whether a player may carry (move for everyone, §26.29) a reference `kind` standing at
+/// `now` to `to`, the player's stand-in at `at`: a loose object or a body (not a living
+/// actor, a door or anything fixed), standing within [`PICK_REACH`] of the stand-in, put
+/// within [`CARRY_REACH`] of it.
+pub fn judge_carry(kind: Carried, at: Option<Spot>, now: Option<Spot>, to: [f32; 3]) -> Result<(), String> {
+    if !to.iter().all(|x| x.is_finite()) {
+        return Err("not a place".into());
+    }
+    if kind.living {
+        return Err("a living actor".into());
+    }
+    match (kind.sig.as_ref().map(|s| &s[..]), kind.dynamic) {
+        (Some(b"DOOR"), _) => return Err("a door".into()),
+        (_, Some(false)) => return Err("fixed in place (no loose body in the server's physics)".into()),
+        (Some(b"NPC_" | b"CREA"), None) => {}
+        (_, None) if !kind.item => return Err("not a loose object".into()),
+        _ => {}
+    }
+    within(at, now, PICK_REACH)?;
+    let space = now.and_then(|n| n.0);
+    within(at, Some((space, to)), CARRY_REACH).map(|_| ())
+}
+
+/// Whether a player's burning landing at `to` may light grass (§26.29): within
+/// [`GRASS_REACH`] of its stand-in at `at`, of an item it has in hand, holds or spent
+/// lately (`had`), or a blast or effect while it has a weapon in hand (`blast`: the
+/// chain from the weapon to the explosion is not followed) [design].
+pub fn judge_grass(at: Option<Spot>, to: Spot, had: bool, blast: bool) -> Result<(), String> {
+    if !to.1.iter().all(|x| x.is_finite()) {
+        return Err("not a place".into());
+    }
+    if !had && !blast {
+        return Err("nothing burning held, in hand or spent lately".into());
+    }
+    within(at, Some(to), GRASS_REACH).map(|_| ())
+}
+
 /// The forging test aid's messages (module notes).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Act {
@@ -205,6 +263,13 @@ pub enum Act {
     /// `n` hits at once on `target` with the weapon in hand, each of `dealt` (before
     /// armour too), at body part location 0 (the torso), criticals or not (`hits`).
     Hit { target: u32, dealt: u32, n: u8, critical: bool },
+    /// Reference `reference` carried and put down at the player's feet, or 5000 units
+    /// off with `far` (§26.29).
+    Carry { reference: u32, far: bool },
+    /// A burning landing of `item` at the player's feet, or 5000 units off (§26.29).
+    Grass { item: u32, far: bool },
+    /// Campfire `reference` lit, wherever the player is (§26.29).
+    Campfire(u32),
 }
 
 /// The weapon a forged state shows in hand ([`Act::Wield`]), 0 for none.
@@ -231,6 +296,9 @@ fn parse_acts(v: &str) -> Vec<Act> {
             [k @ ("unlock" | "hack"), r] => hex(r).map(|reference| Act::Unlock { reference, terminal: *k == "hack" }),
             ["door", r, open] => hex(r).map(|reference| Act::Door { reference, open: *open != "0" }),
             ["wield", form] => hex(form).map(Act::Wield),
+            [k @ ("carry" | "farcarry"), r] => hex(r).map(|reference| Act::Carry { reference, far: *k == "farcarry" }),
+            [k @ ("grass" | "fargrass"), item] => hex(item).map(|item| Act::Grass { item, far: *k == "fargrass" }),
+            ["campfire", r] => hex(r).map(Act::Campfire),
             ["hit", r, dealt, n, rest @ ..] if rest.len() <= 1 => hex(r).zip(dealt.parse().ok()).zip(n.parse().ok()).map(|((target, dealt), n)| Act::Hit { target, dealt, n, critical: rest.first() == Some(&"c") }),
             _ => None,
         };
@@ -285,7 +353,7 @@ mod tests {
 
     #[test]
     fn the_forging_aid_reads_its_acts() {
-        let acts = parse_acts("damage:3,drop:F:5,fardrop:0x1F4:1,take:0001A2B3,unlock:ABC,hack:DEF,door:123:1,door:124:0,bad:1,wield:E3778,hit:104C6C:30:2,hit:104C6C:30:4:c");
+        let acts = parse_acts("damage:3,drop:F:5,fardrop:0x1F4:1,take:0001A2B3,unlock:ABC,hack:DEF,door:123:1,door:124:0,bad:1,wield:E3778,hit:104C6C:30:2,hit:104C6C:30:4:c,carry:10,farcarry:11,grass:12,fargrass:13,campfire:14");
         assert_eq!(
             acts,
             [
@@ -299,7 +367,41 @@ mod tests {
                 Act::Wield(0xE3778),
                 Act::Hit { target: 0x104C6C, dealt: 30, n: 2, critical: false },
                 Act::Hit { target: 0x104C6C, dealt: 30, n: 4, critical: true },
+                Act::Carry { reference: 0x10, far: false },
+                Act::Carry { reference: 0x11, far: true },
+                Act::Grass { item: 0x12, far: false },
+                Act::Grass { item: 0x13, far: true },
+                Act::Campfire(0x14),
             ]
         );
+    }
+
+    /// A carry (§26.29): a loose object or a body near the player, put down near it.
+    #[test]
+    fn a_carry_is_a_loose_thing_near_the_player() {
+        let here = Some(FormId(7));
+        let at = Some((here, [0.0; 3]));
+        let near = Some((here, [200.0, 0.0, 0.0]));
+        let can = Carried { sig: Some(*b"MISC"), item: true, living: false, dynamic: Some(true) };
+        assert!(judge_carry(can, at, near, [100.0, 0.0, 0.0]).is_ok());
+        assert!(judge_carry(can, at, near, [5000.0, 0.0, 0.0]).unwrap_err().contains("5000 units"), "put down far");
+        assert!(judge_carry(can, at, Some((here, [2000.0, 0.0, 0.0])), [100.0, 0.0, 0.0]).is_err(), "picked up far");
+        assert!(judge_carry(Carried { living: true, ..can }, at, near, [0.0; 3]).is_err(), "a living actor");
+        assert!(judge_carry(Carried { sig: Some(*b"DOOR"), item: false, ..can }, at, near, [0.0; 3]).is_err(), "a door");
+        assert!(judge_carry(Carried { sig: Some(*b"STAT"), item: false, dynamic: Some(false), ..can }, at, near, [0.0; 3]).is_err(), "fixed");
+        assert!(judge_carry(Carried { sig: Some(*b"STAT"), item: false, dynamic: None, ..can }, at, near, [0.0; 3]).is_err(), "not known loose");
+        assert!(judge_carry(Carried { sig: Some(*b"NPC_"), item: false, dynamic: None, ..can }, at, near, [0.0; 3]).is_ok(), "a body");
+        assert!(judge_carry(can, at, near, [f32::NAN, 0.0, 0.0]).is_err());
+    }
+
+    /// A burning landing (§26.29): near the player, of something it had.
+    #[test]
+    fn grass_is_lit_near_the_player_by_what_it_had() {
+        let here = Some(FormId(7));
+        let at = Some((here, [0.0; 3]));
+        assert!(judge_grass(at, (here, [1000.0, 0.0, 0.0]), true, false).is_ok());
+        assert!(judge_grass(at, (here, [1000.0, 0.0, 0.0]), false, true).is_ok(), "a blast with a weapon in hand");
+        assert!(judge_grass(at, (here, [1000.0, 0.0, 0.0]), false, false).is_err());
+        assert!(judge_grass(at, (here, [9000.0, 0.0, 0.0]), true, false).is_err(), "far");
     }
 }

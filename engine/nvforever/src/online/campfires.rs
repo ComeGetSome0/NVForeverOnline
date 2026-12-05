@@ -21,6 +21,9 @@
 //!   already: one fire, nothing stacked) and lists it. Until the host's list has it, for
 //!   [`OWN_HELD`] seconds, the guest's own fire is not put out.
 //!
+//! On an online server a guest's campfire is lit only within reach of its stand-in
+//! (`checks::PICK_REACH`, §26.29; refused: `checks: player N (name)'s campfire refused`).
+//!
 //! Log: `co-op: campfire 0x… lit for <guest>: …`, `co-op: campfire 0x… burns in the
 //! host's game: lit here (5 fires)`, `co-op: campfire 0x…: out in the host's game, N
 //! fires out here`.
@@ -92,6 +95,22 @@ pub(super) fn share_campfires(mut coop: ResMut<Coop>, time: Res<Time>, sim: Opti
         let mut asked = std::mem::take(&mut c.asked);
         c.asked_at.retain(|_, at| now - *at < COPIES_WITHIN);
         asked.retain(|&k| c.asked_at.insert(k, now).is_none());
+        // An online server lights only a campfire within reach of the player's stand-in
+        // (§26.29).
+        if super::server() {
+            use super::server::checks;
+            let (refused, store) = (&mut coop.checks, coop.characters.store());
+            asked.retain(|&(id, r)| {
+                let at = peers.get(&id).and_then(|p| p.actor).and_then(|a| checks::spot_of(&sim.world, a));
+                match checks::within(at, checks::spot_of(&sim.world, FormId(r)), checks::PICK_REACH) {
+                    Ok(_) => true,
+                    Err(why) => {
+                        refused.refuse(store, &name(id), id, "campfire", &format!("{r:#010X}: {why}"), now);
+                        false
+                    }
+                }
+            });
+        }
         let remake = !asked.is_empty() || c.made.is_none_or(|at| now - at >= REMAKE);
         let list = nvf_play::script::with_world(rt, &mut sim, |rt| {
             for (id, r) in asked {

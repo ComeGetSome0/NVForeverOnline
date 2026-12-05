@@ -453,7 +453,7 @@ pub(super) fn replicate(
     // the host's to every guest.
     send_carry(coop, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
-        let moved = host_side(coop, sim, script.as_deref_mut(), actor_world.as_deref(), now);
+        let moved = host_side(coop, sim, script.as_deref_mut(), actor_world.as_deref(), phys.as_deref(), now);
         host_loose(coop, sim, now);
         moved
     } else if solo.is_none() {
@@ -566,7 +566,7 @@ pub(super) fn tell_rules(link: &Link, id: u8, friendly_fire: bool, unlocked: u8)
     }
 }
 
-fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, now: f32) -> Vec<u32> {
+fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
     sim.world.set_unlocked(coop.unlocked & repl::UNLOCK_DOORS != 0, coop.unlocked & repl::UNLOCK_CONTAINERS != 0);
     let mut moved = Vec::new();
@@ -661,6 +661,23 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     // has it; the other guests get it by the change log (the write
                     // touches it); the carrier is not sent its own move back.
                     let rf = FormId(c.reference);
+                    // An online server's check (§26.29): a loose object or a body near the
+                    // carrier, put down within reach of it.
+                    if super::server() {
+                        use super::server::checks;
+                        let actor = coop.peers.get(&id).and_then(|p| p.actor);
+                        let at = actor.and_then(|a| checks::spot_of(&sim.world, a));
+                        let base = sim.world.peek(rf).map(|s| s.base).or_else(|| sim.world.placed.get(rf).map(|p| p.base));
+                        let dynamic = phys.map(|p| p.world.ref_spins(rf.0)).filter(|b| !b.is_empty()).map(|b| b.iter().any(Option::is_some));
+                        let living = sim.is_actor(rf.0) && !script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(rf));
+                        let kind = checks::Carried { sig: base.and_then(|b| sim.forms.sig(b)), item: base.is_some_and(|b| sim.world.forms.item(b).is_some()), living, dynamic };
+                        if let Err(why) = checks::judge_carry(kind, at, checks::spot_of(&sim.world, rf), c.pos) {
+                            let who = coop.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
+                            coop.checks.refuse(coop.characters.store(), &who, id, "carry", &format!("{} {rf}: {why}", sim.ref_name(None, rf.0).unwrap_or("?")), now);
+                            r.resend(id, c.reference);
+                            continue;
+                        }
+                    }
                     let Ok(s) = sim.world.get(rf) else { continue };
                     s.pos = c.pos;
                     s.rot = c.rot;
@@ -698,6 +715,22 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     // at a sweep now, and then the answer.
                     for e in effects {
                         if let Effect::GrassLanded { pos, item } = e {
+                            // An online server's check (§26.29): near the player, of what it
+                            // holds, has in hand or spent lately.
+                            if super::server() {
+                                use super::server::checks;
+                                let actor = coop.peers.get(&id).and_then(|p| p.actor);
+                                let at = actor.and_then(|a| checks::spot_of(&sim.world, a));
+                                let in_hand = coop.peers.get(&id).and_then(|p| p.samples.back()).map_or(0, |(_, s)| s.weapon);
+                                let had = super::characters::held_by(&coop.characters, actor, &sim.world, id, item).is_some_and(|n| n > 0) || coop.hits.has_spent(id, &[(item, 0)], now, super::server::hits::THROWN_WINDOW);
+                                let blast = matches!(sim.forms.sig(FormId(item)).as_ref().map(|s| &s[..]), Some(b"EXPL" | b"ENCH" | b"PROJ"));
+                                let space = at.and_then(|a| a.0);
+                                if let Err(why) = checks::judge_grass(at, (space, pos), item == in_hand || had, blast && in_hand != 0) {
+                                    let who = coop.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
+                                    coop.checks.refuse(coop.characters.store(), &who, id, "grass fire", &format!("{item:#010X} at ({:.0}, {:.0}, {:.0}): {why}", pos[0], pos[1], pos[2]), now);
+                                    continue;
+                                }
+                            }
                             r.grass_asked.push(nvf_play::grass_fire::Landed { point: pos, item: FormId(item), by: None });
                             continue;
                         }
@@ -1368,6 +1401,20 @@ fn forge(coop: &mut Coop, sim: &nvf_play::sim::SimState, now: f32) {
                 link.send_hit(super::wire::encode_hit(&h));
             }
         }
+        Act::Carry { reference, far } | Act::Grass { item: reference, far } => {
+            let Some(mut pos) = sim.world.peek(FormId::PLAYER_REF).map(|s| s.pos) else { return };
+            if far {
+                pos[0] += 5000.0;
+            }
+            if let Act::Carry { .. } = act {
+                link.send_reliable(None, repl::pack_carry(&repl::Carry { reference, pos, rot: [0.0; 3], done: true }));
+            } else {
+                for item in repl::pack_effects(&[Effect::GrassLanded { pos, item: reference }], ITEM) {
+                    link.send_reliable(None, item);
+                }
+            }
+        }
+        Act::Campfire(reference) => link.send_campfire(reference),
     }
 }
 
