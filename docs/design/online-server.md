@@ -3162,6 +3162,61 @@ plugins lay out (Base Health 0) never get a clock. [design] throughout:
 - **Not yet** (R3): per-plugin overrides (`content/respawn.toml`), quest camps with a
   cooldown, line of sight.
 
+### 26.31 World checks: rises, carried objects, fires, falls, needs and limbs (2026-12-05)
+
+The owner's audit items 8, 9 and 10 (2026-12-05: "это можно сделать"). [design] throughout;
+each refusal is a `Checks::refuse` line and a `refused-<kind>` audit row as in §26.21.
+
+- **Rises (item 9)**: the move check (`authority::check_move`) now looks up as well as
+  across. A move that rises more than a jump and a climb allow (`JUMP_RISE` 185 units, then
+  `CLIMB_SPEED` 600 units/s) is refused ("rise"), and a player more than `GROUND_GAP` (48)
+  units above the server's floor (`floor_below`: a ray down through its own physics, actors
+  left out; none in water or over nothing) that has not dropped `HANG_DROP` (200) units in
+  `HANGING` (2 s) is refused ("hang"). A refused move pulls the player back (the notice now
+  says "too fast, through a wall or up in the air").
+- **Carried objects (item 10)**: a `Carry` (grabbing a world object) is judged by
+  `checks::judge_carry`: within `CARRY_REACH` (the drop reach) of its stand-in, a loose
+  object (an item, or a body the server's physics moves), never a living actor or a door;
+  a refused one is sent back where the server has it.
+- **Grass fires (item 10)**: a `GrassLanded` is judged by `checks::judge_grass`: within
+  `GRASS_REACH` (4000 units) of the stand-in, and from something burning the player holds,
+  has in hand or spent lately (`Hits::has_spent`; an explosive, enchantment or projectile
+  with a weapon in hand counts as a blast).
+- **Campfires (item 10)**: a player's lit campfire is taken only within `PICK_REACH` of
+  its stand-in (kind "campfire").
+- **Falls (item 8a)**: the server takes fall damage itself. A fall of more than a jump that
+  ends in a taken move is measured from its highest point; the damage is the game's
+  (`FallRules`, × the fall-damage multiplier), dealt to the stand-in with a leg hit
+  (`fall_leg`), none in godmode. Log: `falls: player N (who) landed from H units: D fall
+  damage on the server, health X/Y, leg L at C`. The player's own Hurt for the same fall
+  (within `FALL_HURT_WINDOW`, 3 s) is counted against it, so it is not taken twice; a game
+  that never reports its fall is still hurt.
+- **Needs (item 8b)**: the server keeps each player's radiation, hunger, thirst and sleep
+  (`server::needs`, ownership `Part::Values` now the server's). In Hardcore they rise on
+  the stand-in at the game's rates (`Game::need_rate`). A player's report is taken only
+  where it is possible: radiation no lower than the server's and no more than `RAD_RISE`
+  (20) a second above it; thirst lower only near placed water (`drink_waters`); sleep lower
+  only near a bed (FURN); hunger never lower (eating comes through the server's own item
+  use). Values not taken are logged (`needs: player N (name)'s <need> V not taken (the
+  server's W): why`) and the player is told the server's (`needs` in CharSync), also every
+  30 s in Hardcore.
+- **Limbs (item 8c)**: the limb damage a player's hit does to an NPC is the server's: the
+  game's limb rules on the part it hit, scaled by the share of the damage the server took
+  (`hits::server_limb`), not the player's figure.
+- **Test aids** (`NVF_COOP_TEST_FORGE`): `rise:N` (N units added to each sent height),
+  `carry:<ref>` / `farcarry:<ref>`, `grass:<item>` / `fargrass:<item>` (5000 units off),
+  `campfire:<ref>`, `needs:a:b:c:d` (rad, hunger, thirst, sleep sent).
+- **Tests** (written, not run, as the owner asked): a rise and hanging refused; carry and
+  grass judged; needs merged and read back; a limb's damage the server's; `SyncBody` with
+  needs.
+- **Not yet**: fire, traps and hazards are still the player's Hurt (within `HURT_MAX`);
+  the needs' stage effects are not applied on the stand-in, the world's radiation is not
+  run on the server, sleep hours near a bed are the player's, eating a corpse (cannibal) is
+  not seen; the player's own limbs from its world (traps) are not synced and limb
+  conditions are not sent to the player; a blast's chain from the weapon is not followed
+  for grass; where the server's collision differs from the player's (unloaded meshes) a
+  false "hang" is possible.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
