@@ -264,7 +264,21 @@ pub(in crate::online) fn judge(
         let who = kept.name_of(id);
         hits.refuse(kept.store(), id, &who, "damage", &format!("on {} with {}: taken, cut to the rules' damage with their slack ({why})", h.target, ws.edid.as_deref().unwrap_or("?")), now);
     }
+    // The limb's damage is the server's (§26.29): its rules' at the body part, as much of
+    // it as of the damage taken; the client's is not used.
+    let share = h.armour.map_or(1.0, |a| (a.raw / d.armour_in.raw.max(1e-3)).clamp(0.0, 1.0));
+    let ours = server_limb(nvf_play::combat::rules_limb(side.part.as_ref(), &d, &ws), share);
+    if h.limb.map(|l| (l.condition, l.damage.round())) != ours.map(|l| (l.condition, l.damage.round())) {
+        debug!("hits: player {}'s limb damage on {} is the server's: {:?} (its game said {:?})", id + 1, h.target, ours.map(|l| (l.condition, l.damage)), h.limb.map(|l| (l.condition, l.damage)));
+    }
+    h.limb = ours;
     Ok(())
+}
+
+/// The server's limb hit (`rules`, its rules' at the part) for a hit taken at `share` of
+/// the rules' damage.
+pub fn server_limb(rules: Option<fnv_game::combat::LimbHit>, share: f32) -> Option<fnv_game::combat::LimbHit> {
+    rules.map(|l| fnv_game::combat::LimbHit { damage: l.damage * f64::from(share.clamp(0.0, 1.0)), ..l })
 }
 
 /// Whether `seen` criticals are within what `expected` (and its `variance`) gives (module
@@ -345,6 +359,16 @@ mod tests {
         let mut h = Hits::default();
         assert!((0..50).all(|_| h.critical(2, 1.0, true)));
         assert!(crit_within(10.0, 9.0, 18.0) && !crit_within(10.0, 9.0, 22.0));
+    }
+
+    /// The limb's damage is the server's, scaled by the share of the damage taken
+    /// (§26.29).
+    #[test]
+    fn a_limbs_damage_is_the_servers() {
+        let rules = fnv_game::combat::LimbHit { condition: 29, health_percent: 0.0, damage: 40.0, points: false };
+        assert_eq!(server_limb(Some(rules), 0.5).map(|l| (l.condition, l.damage)), Some((29, 20.0)));
+        assert_eq!(server_limb(Some(rules), 3.0).map(|l| l.damage), Some(40.0), "never above the rules'");
+        assert!(server_limb(None, 1.0).is_none(), "no part, no limb, whatever the client said");
     }
 
     #[test]
