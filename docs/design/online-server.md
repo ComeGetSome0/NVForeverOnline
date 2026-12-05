@@ -2724,6 +2724,52 @@ each first (`online::server::checks`) [design]; an honest player loses nothing:
   plugins are checked (`10:register,...`; at `1:` its fields were filled before the screen
   and lost, on d9d4b80 as well).
 
+### 26.21 A player's hits judged by the server's rules (2026-12-05)
+
+The owner approved item 5 of the audit (2026-12-05): a client reckoned its own hits, and
+the server took their damage up to six times the weapon's with their range and rate
+checked (`authority`, P6); it did not look for walls, only logged the ammunition, and
+took the client's criticals and limb damage. A forged client dealt six times the damage,
+shot through walls and fired with no rounds. Now, after `authority`'s checks, the server
+judges each hit itself (`online::server::hits`) [design]; an honest player's hit lands as
+before:
+
+- **Sight.** A ray against the server's own collision in the player's area (walls, rocks,
+  the ground; doors, clutter and props left out, as for moves) from the shooter's eyes
+  where the server holds its actor (standing or crouching height) to the target's body
+  now or where it stood over the last 200 ms. All blocked: refused. A blow the same. A
+  blast's hit (location -1) is not checked: where it went off is not in the message.
+- **Ammunition.** A gun's hit costs its Ammo Use over its projectiles, paid out of what
+  the player's intents said it spent (`characters` takes that off the stand-in and tells
+  `hits`). Hits may run 3 seconds of the weapon's fire ahead of that (the intents wait a
+  second); beyond, the server spends the rounds off the stand-in itself, and the player's
+  intents of the same, when they come, do not take them again (`Kept::advanced`). None
+  paid and none held: refused. Rounds spent and not hit (misses) pay later hits, up to two
+  magazines. A blast's hit needs the ammunition held or spent; a thrown weapon's or a
+  mine's, the item held or thrown in the last 2 minutes.
+- **Damage.** By the game's rules on the player's character as the game's player
+  (`characters::as_character`, `nvf_play::combat::rules_hit`): the weapon's damage and
+  its condition on the stand-in, the character's skill, Strength, Luck, arms and damage
+  perks, the ammunition's effects (the most of the kinds held), the body part at the hit's
+  location (the target's own, or the most of that location when the server has no posed
+  parts for it), a power attack's multiplier when the state shows one and a sneak
+  attack's when it shows sneaking. The client's damage before armour, body part
+  multiplier, DT ignored, the ammunition's armour changes and limb damage are taken up to
+  that ×1.5 + 3 (weapon mods and effects the server does not see); the health damage is
+  then the server's own armour step on its actor (`RemoteHit::by_rules`,
+  `armoured_damage`), not the client's.
+- **Criticals.** Taken while the player's criticals stay within its chance: the expected
+  count over about its last hundred hits, three deviations and two over. Beyond, the hit
+  lands as no critical. A sneak attack's (the state sneaking) is always taken.
+- **Log and audit**: `hits: player N (name)'s hit refused (k so far): why`, `...'s critical
+  refused`, `...'s damage refused: ... taken at the rules' damage (...)` (the hit lands,
+  cut), at most once a second a player and kind, audited `refused-hit`; `hits: player N hit
+  with X beyond what its game told it spent: the server spends n of F off its stand-in`.
+  The server's netbots are let be. No message changed; the protocol stays 170.
+- **Test aid** (`NVF_COOP_TEST_FORGE`, §26.20): `wield:<form>` (the state shows it in hand
+  from then on) and `hit:<ref>:<damage>:<n>[:c]` (`n` hits with it at the torso, criticals
+  with `c`).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

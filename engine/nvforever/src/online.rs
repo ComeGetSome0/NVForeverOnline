@@ -164,7 +164,7 @@ use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
 pub use server::{admin, snapshot};
-use server::{areas, authority, checks, far_combat, gate, holdings, ownership, passages};
+use server::{areas, authority, checks, far_combat, gate, hits, holdings, ownership, passages};
 pub(crate) use areas::private_mb;
 use client::revive;
 use client::world::*;
@@ -489,6 +489,7 @@ impl Plugin for OnlinePlugin {
             creation: Default::default(),
             authority: Default::default(),
             checks: Default::default(),
+            hits: Default::default(),
             passages: None,
             ledger: Default::default(),
             predict: Default::default(),
@@ -754,6 +755,8 @@ pub(crate) struct Coop {
     /// An online server's checks of its players' drops, pickups, unlocks and doors
     /// ([`checks`], §26.20).
     checks: checks::Checks,
+    /// The server: its players' hits judged by its own rules (`hits`).
+    hits: hits::Hits,
     /// The server: the ways between places, read once the world is (`passages`).
     passages: Option<passages::Passages>,
     /// The server: stakes and trades between players (`wagers`).
@@ -1700,6 +1703,11 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
             s.more |= nvf_coop::net::more_flag::PREDICT;
         }
     }
+    // Test aid: a forged weapon in hand, for the server's checks of hits (`hits`).
+    let wielded = checks::WIELDED.load(std::sync::atomic::Ordering::Relaxed);
+    if wielded != 0 && !server() {
+        s.weapon = wielded;
+    }
     // Test aid: a forged speed, for the server's checks (`authority`).
     if let (false, (_, Some(v))) = (server(), authority::forged()) {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -1754,6 +1762,7 @@ fn take_events(
     (mut sim, mut script, _quest_lines): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::quest_messages::QuestMessages>>),
     (mut opened, real, mut tables, mut anims_out, mut anims_in): (MessageReader<LockOpened>, Res<Time<Real>>, Option<ResMut<Tables>>, MessageReader<crate::consume_anims::SendAnim>, MessageWriter<crate::consume_anims::PeerAnim>),
     (joined, mut knock, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
+    (mut phys, parts, loc): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>),
 ) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
@@ -1784,6 +1793,9 @@ fn take_events(
         let here: Vec<u8> = coop.peers.keys().copied().collect();
         coop.gate.keep(|id| here.contains(&id));
         coop.checks.keep(|id| here.contains(&id));
+        coop.hits.keep(|id| here.contains(&id));
+        let spent = std::mem::take(&mut coop.characters.spent_in);
+        coop.hits.spent(spent, now);
         coop.gate.log_guard(link.guard_counts(), wall);
         coop.gate.let_in(link, &here, |id| coop.characters.kept(id));
         if let (None, Some(rt), Some(sim)) = (coop.passages.as_ref(), rt.as_deref(), sim.as_deref()) {
@@ -2005,6 +2017,7 @@ fn take_events(
                     // player hurts nobody.
                     // An online server checks the hit first (`authority`): its weapon, damage,
                     // reach and rate.
+                    let mut by_rules = false;
                     if server() {
                         let shown = coop.peers.get(&id).and_then(|p| p.samples.back()).map_or(0, |&(_, s)| s.weapon);
                         // Where the target stood over the last moments (lag compensation):
@@ -2016,6 +2029,26 @@ fn take_events(
                         if let (Some(c), Some(sim)) = (combat.as_deref(), sim.as_deref()) {
                             if !coop.authority.check_hit(c, &sim.world, id, by, shown, &h, &past, now) {
                                 continue;
+                            }
+                        }
+                        // Then by its own rules (`hits`, §26.21): the target in sight, the
+                        // ammunition paid, the damage the game's rules give its character.
+                        // The server's own netbots are let be.
+                        if !coop.accounts.is_netbot(id, link.peer_addr(id)) {
+                            if let (Some(c), Some(sim), Some(rt)) = (combat.as_deref(), sim.as_deref_mut(), rt.as_deref_mut()) {
+                                let state = coop.peers.get(&id).and_then(|p| p.samples.back()).map(|&(_, s)| s);
+                                let space = match (phys.as_deref(), loc.as_deref(), coop.authority.last(id)) {
+                                    (Some(phys), Some(loc), Some((place, _))) => space_for(phys, place_of(loc), place),
+                                    _ => None,
+                                };
+                                match hits::judge(&mut coop.hits, &mut coop.characters, c, sim, rt, phys.as_deref_mut(), parts.as_deref(), space, (id, by, state), &mut h, &past, now) {
+                                    Ok(()) => by_rules = true,
+                                    Err((kind, why)) => {
+                                        let who = coop.characters.name_of(id);
+                                        coop.hits.refuse(coop.characters.store(), id, &who, kind, &why, now);
+                                        continue;
+                                    }
+                                }
                             }
                         }
                     }
@@ -2031,7 +2064,7 @@ fn take_events(
                         }
                     }
                     info!("co-op: player {} ({by}) hit {} for {:.1}", id + 1, h.target, h.dealt);
-                    remote_hits.write(RemoteHit { by, hit: h });
+                    remote_hits.write(RemoteHit { by, hit: h, by_rules });
                 }
                 None => warn!("co-op: player {} sent a hit this game cannot read", id + 1),
             },
@@ -2147,7 +2180,7 @@ fn take_events(
                     if h.taken {
                         coop.characters.health_excuse(h.dealt);
                     }
-                    remote_hits.write(RemoteHit { by: by.unwrap_or(FormId(0)), hit: RelayedHit { target: FormId::PLAYER_REF, ..h } });
+                    remote_hits.write(RemoteHit { by: by.unwrap_or(FormId(0)), hit: RelayedHit { target: FormId::PLAYER_REF, ..h }, by_rules: false });
                 }
                 None => warn!("co-op: the host sent a hit this game cannot read"),
             },

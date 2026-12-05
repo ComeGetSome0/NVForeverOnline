@@ -28,10 +28,12 @@
 //! `refused-pickup`, `refused-unlock`, `refused-door`).
 //!
 //! Test aid (a player's game): `NVF_COOP_TEST_FORGE` parts `drop:<form>:<count>`,
-//! `fardrop:<form>:<count>`, `take:<ref>`, `unlock:<ref>`, `hack:<ref>` and
-//! `door:<ref>:<0|1>` (hexadecimal) are sent as messages, one every
-//! [`FORGE_EVERY`] seconds from [`FORGE_AFTER`] seconds after its character is ready,
-//! whatever its own world holds ([`forged_acts`]).
+//! `fardrop:<form>:<count>`, `take:<ref>`, `unlock:<ref>`, `hack:<ref>`,
+//! `door:<ref>:<0|1>`, and for the hits' checks (`hits`, §26.21) `wield:<form>` (the
+//! state shows it in hand from then on) and `hit:<ref>:<damage>:<n>[:c]` (`n` hits with
+//! it, criticals with `c`; forms and references hexadecimal) are sent as messages, one
+//! every [`FORGE_EVERY`] seconds from [`FORGE_AFTER`] seconds after its character is
+//! ready, whatever its own world holds ([`forged_acts`]).
 
 use bevy::prelude::*;
 use fnv_sim::FormId;
@@ -198,7 +200,15 @@ pub enum Act {
     Take(u32),
     Unlock { reference: u32, terminal: bool },
     Door { reference: u32, open: bool },
+    /// The player's state shows `form` in hand from now on (`hits`, §26.21).
+    Wield(u32),
+    /// `n` hits at once on `target` with the weapon in hand, each of `dealt` (before
+    /// armour too), at body part location 0 (the torso), criticals or not (`hits`).
+    Hit { target: u32, dealt: u32, n: u8, critical: bool },
 }
+
+/// The weapon a forged state shows in hand ([`Act::Wield`]), 0 for none.
+pub static WIELDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Seconds after a player's character is ready before the first forged act, and between
 /// two.
@@ -220,6 +230,8 @@ fn parse_acts(v: &str) -> Vec<Act> {
             ["take", r] => hex(r).map(Act::Take),
             [k @ ("unlock" | "hack"), r] => hex(r).map(|reference| Act::Unlock { reference, terminal: *k == "hack" }),
             ["door", r, open] => hex(r).map(|reference| Act::Door { reference, open: *open != "0" }),
+            ["wield", form] => hex(form).map(Act::Wield),
+            ["hit", r, dealt, n, rest @ ..] if rest.len() <= 1 => hex(r).zip(dealt.parse().ok()).zip(n.parse().ok()).map(|((target, dealt), n)| Act::Hit { target, dealt, n, critical: rest.first() == Some(&"c") }),
             _ => None,
         };
         out.extend(act);
@@ -273,7 +285,7 @@ mod tests {
 
     #[test]
     fn the_forging_aid_reads_its_acts() {
-        let acts = parse_acts("damage:3,drop:F:5,fardrop:0x1F4:1,take:0001A2B3,unlock:ABC,hack:DEF,door:123:1,door:124:0,bad:1");
+        let acts = parse_acts("damage:3,drop:F:5,fardrop:0x1F4:1,take:0001A2B3,unlock:ABC,hack:DEF,door:123:1,door:124:0,bad:1,wield:E3778,hit:104C6C:30:2,hit:104C6C:30:4:c");
         assert_eq!(
             acts,
             [
@@ -284,6 +296,9 @@ mod tests {
                 Act::Unlock { reference: 0xDEF, terminal: true },
                 Act::Door { reference: 0x123, open: true },
                 Act::Door { reference: 0x124, open: false },
+                Act::Wield(0xE3778),
+                Act::Hit { target: 0x104C6C, dealt: 30, n: 2, critical: false },
+                Act::Hit { target: 0x104C6C, dealt: 30, n: 4, critical: true },
             ]
         );
     }

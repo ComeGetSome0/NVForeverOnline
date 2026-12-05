@@ -1350,6 +1350,16 @@ fn forge(coop: &mut Coop, sim: &nvf_play::sim::SimState, now: f32) {
         Act::Take(reference) => link.send_reliable(None, repl::pack_loose(&Loose::Took { reference })),
         Act::Unlock { reference, terminal } => link.send_unlock(reference, terminal),
         Act::Door { reference, open } => link.send_door(reference, open),
+        Act::Wield(form) => checks::WIELDED.store(form, std::sync::atomic::Ordering::Relaxed),
+        Act::Hit { target, dealt, n, critical } => {
+            let weapon = Some(checks::WIELDED.load(std::sync::atomic::Ordering::Relaxed)).filter(|&w| w != 0).map(FormId);
+            let dealt = dealt as f32;
+            let armour = fnv_combat::damage::ArmourIn { raw: dealt, floor_base: dealt, part_mult: 1.0, ..Default::default() };
+            let h = nvf_play::combat::RelayedHit { target: FormId(target), dealt, weapon, location: 0, critical, limb: None, armour: Some(armour), taken: false };
+            for _ in 0..n {
+                link.send_hit(super::wire::encode_hit(&h));
+            }
+        }
     }
 }
 

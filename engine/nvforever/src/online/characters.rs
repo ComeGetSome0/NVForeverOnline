@@ -155,6 +155,12 @@ pub struct Kept {
     parted: std::collections::BTreeMap<u8, u8>,
     worn_told: std::collections::BTreeSet<(u8, u32)>,
     shots: std::collections::BTreeMap<u8, (u16, i64)>,
+    /// The server: what each player spent (ammunition fired, a grenade thrown), as its
+    /// intents told it, for its hits (`online::server::hits`, §26.21): player, form, count;
+    /// and what the server spent itself for hits its game did not tell, which the
+    /// player's intents of the same, when they come, do not take again.
+    pub(super) spent_in: Vec<(u8, u32, i32)>,
+    pub(super) advanced: std::collections::BTreeMap<(u8, u32), i32>,
     /// The client: its watch over its items (`online::holdings`), and the forged item of a
     /// test (`NVF_COOP_TEST_FORGE`) added.
     tracker: super::holdings::Tracker,
@@ -293,6 +299,11 @@ impl Kept {
         if self.keeps.contains(&id) && self.last.contains_key(&id) {
             self.leaving.push((id, copy));
         }
+    }
+
+    /// The server: player `id`'s account's name (its number when none is known).
+    pub(super) fn name_of(&self, id: u8) -> String {
+        self.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone())
     }
 
     /// The server's database, once open.
@@ -660,11 +671,30 @@ fn server_holdings(
                         } else {
                             (0..value).try_for_each(|_| nvf_play::script::with_world(rt, sim, |rt| rt.game.consume(a, f).map(|_| ())))
                         }
+                    } else if kind == intent::SPENT && k.advanced.get(&(id, form)).is_some_and(|&a| a > 0) {
+                        // Spent already by the server for its hits (`hits`): only the rest.
+                        let a = k.advanced.entry((id, form)).or_default();
+                        let skip = (*a).min(value.max(0));
+                        *a -= skip;
+                        let rest = value - skip;
+                        if rest > 0 {
+                            let r = truth(&mut k.last, &mut sim.world, id, actor).map_or(Err("no character known".to_string()), |inv| super::holdings::apply(inv, kind, form, rest));
+                            if r.is_ok() {
+                                k.spent_in.push((id, form, rest));
+                            }
+                            r
+                        } else {
+                            Ok(())
+                        }
                     } else {
-                        match truth(&mut k.last, &mut sim.world, id, actor) {
+                        let r = match truth(&mut k.last, &mut sim.world, id, actor) {
                             Some(inv) => super::holdings::apply(inv, kind, form, value),
                             None => Err("no character known".into()),
+                        };
+                        if kind == intent::SPENT && r.is_ok() {
+                            k.spent_in.push((id, form, value));
                         }
+                        r
                     };
                     if kind == intent::USE && sig == Some(*b"ALCH") && taken.is_ok() {
                         k.used.insert((id, form), Instant::now());
@@ -1364,6 +1394,7 @@ pub fn keep_characters(
         k.intents_seen.retain(|id, _| coop.peers.contains_key(id));
         k.parted.retain(|id, _| coop.peers.contains_key(id));
         k.shots.retain(|id, _| coop.peers.contains_key(id));
+        k.advanced.retain(|(id, _), _| coop.peers.contains_key(id));
         k.worn_told.retain(|(id, _)| coop.peers.contains_key(id));
         k.health_parted.retain(|id, _| coop.peers.contains_key(id));
         k.special_points.retain(|id, _| coop.peers.contains_key(id));

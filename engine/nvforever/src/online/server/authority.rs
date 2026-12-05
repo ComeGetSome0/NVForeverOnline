@@ -10,7 +10,9 @@
 //!   projectiles, with a margin), and the damage is not above what the weapon can deal
 //!   (its damage and critical damage with a margin for skills, perks, ammunition and
 //!   sneak criticals; for a blast its explosion's damage too, which may strike many at once
-//!   and whose launcher may have been put away meanwhile).
+//!   and whose launcher may have been put away meanwhile). A hit these take is then judged
+//!   by the server's own rules (`hits`, §26.21: the target in sight, the ammunition paid,
+//!   the damage the game's rules give the player's character).
 //! - **Moves** ([`Authority::check_move`]): in the same space, a player's speed over a
 //!   sample is not above [`MAX_SPEED`], and the move does not go through a wall of the
 //!   server's own collision (P8: [`through_wall`], a ray at chest height from where the
@@ -349,18 +351,25 @@ impl Authority {
 /// [`WALL_LAYERS`] alone, meets one short of the end by more than [`WALL_SLACK`]. Where
 /// the server has no collision loaded, nothing is in the way.
 pub(in crate::online) fn through_wall(phys: &mut nvf_play::phys::PhysState, space: u8, from: [f32; 3], to: [f32; 3]) -> bool {
-    let a = [from[0], from[1], from[2] + CHEST];
-    let b = [to[0], to[1], to[2] + CHEST];
+    walled(phys, space, [from[0], from[1], from[2] + CHEST], [to[0], to[1], to[2] + CHEST], WALL_SLACK, true)
+}
+
+/// Whether a wall of the server's collision in physics space `space` stands between `a`
+/// and `b` ([`WALL_LAYERS`] alone, doors, clutter and props left out), short of `b` by
+/// more than `slack`; `terrain`: the ground leaves nothing in the way (a move's ray at
+/// chest height), else the ground counts too (a shot over a hill: `hits`). Where the
+/// server has no collision loaded, nothing is in the way.
+pub(in crate::online) fn walled(phys: &mut nvf_play::phys::PhysState, space: u8, a: [f32; 3], b: [f32; 3], slack: f32, no_terrain: bool) -> bool {
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if len < WALL_SLACK {
+    if len < slack {
         return false;
     }
     let dir = [d[0] / len, d[1] / len, d[2] / len];
     let others: Vec<u8> = (0..=u8::MAX).filter(|l| !WALL_LAYERS.contains(l)).collect();
-    let filter = fnv_phys::Filter { no_terrain: true, no_dynamic: true, no_actors: true, exclude_layers: fnv_phys::layers::LayerSet::from_layers(&others), space, ..Default::default() };
+    let filter = fnv_phys::Filter { no_terrain, no_dynamic: true, no_actors: true, exclude_layers: fnv_phys::layers::LayerSet::from_layers(&others), space, ..Default::default() };
     phys.world.update_queries();
-    phys.world.queries().ray(a, dir, len, &filter).is_some_and(|h| h.distance < len - WALL_SLACK)
+    phys.world.queries().ray(a, dir, len, &filter).is_some_and(|h| h.distance < len - slack)
 }
 
 /// The most damage the explosion of a shot or throw of `w` does, with any ammunition it

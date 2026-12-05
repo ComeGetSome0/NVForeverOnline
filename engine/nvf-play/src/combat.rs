@@ -940,6 +940,11 @@ pub const OBJECT_LOCATION: i32 = -1000;
 pub struct RemoteHit {
     pub by: FormId,
     pub hit: RelayedHit,
+    /// An online server judged the hit by its own rules (nvforever `online::server::hits`,
+    /// online-server.md §26.21): on an actor of its world its health damage is
+    /// `hit.armour` through the target's armour here ([`armoured_damage`]), not the
+    /// `dealt` the other game reckoned.
+    pub by_rules: bool,
 }
 
 /// Counts for the exit report.
@@ -4455,6 +4460,83 @@ pub fn vats_hit_estimate(c: &Combat, parts: &ActorParts, mut script: Option<&mut
     Some(hit + blast)
 }
 
+/// The target's side of another game's hit, as an online server judges it by its own rules
+/// (`RelayedHit`, nvforever `online::server::hits`, online-server.md §26.21): the body part
+/// at the hit's `location` (`GetHitLocation`'s numbering) and the condition of the weapon
+/// the shooter's actor here carries. The target's armour is not in it: the server takes
+/// the armour step itself when it applies the hit ([`RemoteHit::by_rules`]).
+pub struct RemoteSide {
+    pub part: Option<BodyPart>,
+    pub condition: f32,
+}
+
+/// [`RemoteSide`] of a hit by `by` with `weapon` on `target` at `location`. The body part
+/// is the target's own (its posed parts, `parts`), else the part of that location that
+/// multiplies most in any body part data of the load order [design: generous, for an
+/// actor not drawn here]; none for a location of no part (a blast's, -1).
+pub fn remote_side(c: &Combat, parts: Option<&ActorParts>, sim: &SimState, by: FormId, weapon: FormId, target: FormId, location: i32) -> RemoteSide {
+    let own = parts.and_then(|p| p.data_of(target.0)).and_then(|d| c.forms.body_parts.get(&d)).and_then(|b| b.parts.iter().find(|p| p.location() == location).cloned());
+    let part = own.or_else(|| c.forms.body_parts.values().flat_map(|b| b.parts.iter()).filter(|p| location >= 0 && p.location() == location).max_by(|a, b| a.damage_mult.total_cmp(&b.damage_mult)).cloned());
+    RemoteSide { part, condition: item_condition(sim, by, weapon) }
+}
+
+/// The most a power attack or a special move multiplies a blow of `w` by
+/// (`melee::PowerDir::damage`, the weapon's VATS special move's).
+pub fn power_most(c: &Combat, w: &WeaponStats) -> f32 {
+    use fnv_combat::melee::PowerDir;
+    let dir = [PowerDir::Stand, PowerDir::Forward, PowerDir::Back, PowerDir::Left].into_iter().map(|d| d.damage(&c.rules)).fold(1.0, f32::max);
+    dir * w.vats_special.as_ref().map_or(1.0, |s| s.dam_mult.max(1.0))
+}
+
+/// One hit of `weapon` (`w`) by the game's player, by the game's rules on `g`
+/// (`damage::hit`): the player's skill, Strength, Luck, arms and perks, with `side` (the
+/// target's, [`remote_side`]), `ammo`'s effects, `power` and, when `critical`, a critical
+/// (a sneak attack's when `sneaking`); before the target's armour (its `raw` and
+/// `armour_in` are the hit's, its `dealt` is against no armour). For an online server,
+/// with a player's character as the game's player (nvforever `online::server::hits`).
+#[allow(clippy::too_many_arguments)]
+pub fn rules_hit(c: &Combat, g: &mut fnv_game::Game, weapon: FormId, w: &WeaponStats, side: &RemoteSide, target: FormId, ammo: Option<FormId>, critical: bool, sneaking: bool, power: f32) -> damage::Damage {
+    use fnv_game::actor_values as avs;
+    use fnv_game::perks as pk;
+    let p = FormId::PLAYER_REF;
+    let d = Attacker::default();
+    let mut av = |code: u16| fnv_game::functions::actor_value_capped(g, p, code) as f32;
+    let (left, right) = (av(fnv_game::combat::LEFT_ARM) <= 0.0, av(fnv_game::combat::RIGHT_ARM) <= 0.0);
+    let (strength, luck, unarmed_skill) = (av(avs::STRENGTH), av(avs::LUCK), av(avs::UNARMED));
+    let skill = w.skill.as_deref().and_then(fnv_game::functions::av_by_name).map_or(d.skill, &mut av);
+    let (melee_av, crit_av) = (av(avs::MELEE_DAMAGE), av(avs::CRITICAL_CHANCE));
+    let unarmed_av = av(avs::UNARMED_DAMAGE);
+    let melee = damage::melee_damage_av(&c.rules, strength);
+    let unarmed = damage::unarmed_damage_av(&c.rules, unarmed_skill);
+    let crit = c.rules.crit_luck_base + c.rules.crit_luck_mult * luck;
+    let a = Attacker {
+        skill,
+        strength,
+        luck,
+        unarmed_skill,
+        melee_damage_bonus: melee_av - melee,
+        unarmed_damage_bonus: unarmed_av - unarmed,
+        crit_chance_bonus: crit_av - crit,
+        arm_condition: damage::arm_condition(w, left, right),
+        sneaking,
+        // VATS' bonus counts for the chance: a hit may come from VATS [design: generous].
+        in_vats: true,
+        ..d
+    };
+    let mine = [pk::CALCULATE_WEAPON_DAMAGE, pk::CALCULATE_MY_CRITICAL_HIT_CHANCE, pk::CALCULATE_MY_CRITICAL_HIT_DAMAGE, pk::MODIFY_DAMAGE_THRESHOLD_ATTACKER];
+    let ap = entry_ops(g, p, &mine, &[Some(weapon), Some(target)], Some(target));
+    let effects: Vec<&AmmoEffect> = c.forms.chain_with(weapon, w, ammo).ammo_effects.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
+    let part = side.part.as_ref().map_or_else(HitPart::default, BodyPart::hit_part);
+    let h = HitInput { weapon: w, projectiles: w.projectile_count.max(1), condition: side.condition, ammo_effects: &effects, part, power };
+    // A roll of 0 is always a critical, one of 1 never.
+    damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, if critical { 0.0 } else { 1.0 })
+}
+
+/// The limb damage of hit `d` on `part` with `w` ([`limb_hit`]).
+pub fn rules_limb(part: Option<&BodyPart>, d: &damage::Damage, w: &WeaponStats) -> Option<LimbHit> {
+    limb_hit(part, d, w)
+}
+
 /// The condition of the unit of `item` that `actor` uses; 1 when it carries none (the
 /// Fists).
 fn item_condition(sim: &SimState, actor: FormId, item: FormId) -> f32 {
@@ -4724,7 +4806,7 @@ fn remote_hits(
     mut messages: MessageWriter<ActorHit>,
     (mut combat, mut phys): (Option<ResMut<Combat>>, Option<ResMut<PhysState>>),
 ) {
-    for RemoteHit { by, hit } in remote.read().copied() {
+    for RemoteHit { by, hit, by_rules } in remote.read().copied() {
         // A shot on a placed object (not an actor): its hit blocks run, as `by`'s, and it
         // takes the damage, as a shot of this game's own does (the projectile branch).
         if hit.location == OBJECT_LOCATION && !sim.is_actor(hit.target.0) {
@@ -4753,6 +4835,12 @@ fn remote_hits(
         // is applied as it is; else this player's armour takes its part here.
         if let (FormId::PLAYER_REF, Some(c), false) = (hit.target, combat.as_deref(), hit.taken) {
             dealt = armoured_damage(c, script.as_deref_mut(), &mut sim, by, FormId::PLAYER_REF, &hit);
+        } else if let (true, Some(c), Some(_)) = (by_rules && !hit.taken, combat.as_deref(), hit.armour) {
+            // Judged by the server's rules: the armour step here, on its actor.
+            let is_coop = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_coop_actor(hit.target));
+            if !is_coop {
+                dealt = armoured_damage(c, script.as_deref_mut(), &mut sim, by, hit.target, &hit);
+            }
         }
         // Passed on (an online server's hit on another player's actor): its armour step
         // goes with it.
