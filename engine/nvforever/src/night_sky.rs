@@ -332,7 +332,7 @@ pub struct NightSkyPlugin;
 
 impl Plugin for NightSkyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, update_detail.after(crate::sky::update_night_sky));
+        app.add_systems(Update, update_detail.after(crate::sky::update_night_sky).run_if(nvf_play::own_player));
     }
 }
 

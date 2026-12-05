@@ -1257,14 +1257,16 @@ impl Plugin for LipsPlugin {
                 // Faces stand still while photo mode holds the view (co-op).
                 (drive.run_if(nvf_play::photo_mode::view_live), turn_heads)
                     .chain()
+                    // An online server draws no faces: nobody looks at them there.
+                    .run_if(nvf_play::own_player)
                     .after(nvf_play::PlaySet::Ui)
                     .after(crate::locomotion::drive)
                     .after(crate::head_look::track)
                     .after(crate::dialogue_look::turn_speaker)
                     .after(crate::speech_look::face),
             )
-            .add_systems(Update, mfg.before(drive))
-            .add_systems(PostUpdate, check_heads.before(bevy::transform::TransformSystems::Propagate))
+            .add_systems(Update, mfg.before(drive).run_if(nvf_play::own_player))
+            .add_systems(PostUpdate, check_heads.run_if(nvf_play::own_player).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(Last, report);
         match std::env::var("NVF_FACE_TEST_MORPHS").map(|v| parse_face_test(&v)) {
             Ok(Ok(m)) => {

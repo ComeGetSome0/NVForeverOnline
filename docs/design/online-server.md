@@ -2724,6 +2724,42 @@ each first (`online::server::checks`) [design]; an honest player loses nothing:
   plugins are checked (`10:register,...`; at `1:` its fields were filled before the screen
   and lost, on d9d4b80 as well).
 
+### 26.21 A server runs nothing only a screen needs (2026-12-05)
+
+On online/server-lean-1 (from online/checks-combined). The server is the same game run
+headless (§26.11 closed its message boxes); the owner asked (2026-12-05) that it stop running
+what exists only for someone at a screen, with the game's logic left as it is. Each is gated
+by `nvf_play::own_player` (false on an online server) rather than its plugin taken away, so
+the resources and messages the plugins register stay and no other system is skipped [design]:
+
+- **Sound**: the output thread opens no device on an online server (`audio_out::watch`,
+  logged `audio output: none on an online server`); the mix runs into nothing at the
+  real-time rate as it does without a device, so sounds still end when they would. Music,
+  the ambient loops and rumble do not run.
+- **Faces and bodies for the eye**: lip-sync, head turning, facial expressions (`mfg`,
+  `check_heads`, `combat_face`) and foot IK.
+- **The screen's effects**: shake, blood splatter on the screen, weather effects, decals and
+  the night sky.
+- **Menus and conversations never hold the world**: `Game::no_pause` is on for an online
+  server (as in a co-op session), the play state is never put in Menu by a script's menu
+  (`hold_player`), and the NPCs' fights (`npc_combat::fight`) no longer stop while a menu or a
+  conversation is open in the server's game: before, a conversation the server's game held
+  stopped every fight on the map until it closed.
+- **Checked** [observed, 2026-12-05]: clippy (`-D warnings`) of nvforever and nvf-play; a
+  release-quick build; a live run in Goodsprings (`NVF_SERVER_HZ=0`, 2 netbots, 4 super
+  mutants spawned beside them, a script box and a forced box, a save, a stop at 120 s), old
+  build 1c7f561 against the new, run side by side so the machine's other load (another
+  session's builds) fell on both alike. The new server opened no sound device, its boxes
+  were closed as before, its NPCs fought (409 and 684 combat lines, 164 and 128 hits on the
+  bots, against 531 and 496, 114 and 141). **The frame rate did not change**: 93.9 against
+  95.6 frames a second, then 69.6 against 70.0 (within the runs' noise). What the server's
+  frames cost is its AI, physics and animation, not the screen-only systems.
+- **Not yet**: the particles of effect shaders (`effect_particles::build`, a burning actor's
+  flames) and shot effects (`shot_fx`) are still built on the server; the cost of a frame
+  wants the span profile (`NVF_PLAY_TEST_PROFILE`, a `--features profile` build) before the
+  next step. The engine's tests were not run (the owner's wish).
+
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

@@ -595,7 +595,7 @@ impl Plugin for AmbientPlugin {
             // After sfx's prepare (the decodes finished, the voices playing, the
             // listener under water) and before its play, which plays the region sounds
             // asked for here in the same frame.
-            .add_systems(Update, (play, region_sounds).chain().in_set(crate::sfx::SfxStep::Ambient))
+            .add_systems(Update, (play, region_sounds).chain().in_set(crate::sfx::SfxStep::Ambient).run_if(crate::own_player))
             .add_systems(Last, (release_files, report));
     }
 }

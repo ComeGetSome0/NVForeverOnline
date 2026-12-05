@@ -343,7 +343,7 @@ pub struct ScreenSplatterPlugin;
 
 impl Plugin for ScreenSplatterPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ScreenSplatter>().add_systems(Update, (take_requests, take_hurts, age, draw).chain().in_set(PlaySet::Ui));
+        app.init_resource::<ScreenSplatter>().add_systems(Update, (take_requests, take_hurts, age, draw).chain().in_set(PlaySet::Ui).run_if(crate::own_player));
     }
 }
 

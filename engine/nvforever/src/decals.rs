@@ -172,7 +172,7 @@ pub struct DecalsPlugin;
 impl Plugin for DecalsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Decals>()
-            .add_systems(Update, (place, fade).chain().after(crate::shot_fx::ShotFxSet).run_if(resource_exists::<Combat>))
+            .add_systems(Update, (place, fade).chain().after(crate::shot_fx::ShotFxSet).run_if(resource_exists::<Combat>).run_if(nvf_play::own_player))
             .add_systems(Last, report);
     }
 }
