@@ -395,6 +395,11 @@ impl Store {
                         errors.push(format!("the items of {owner_kind} {owner} could not be kept: {e}"));
                     }
                 }
+                Op::ForgetItems { owner_kind, owner } => {
+                    if let Err(e) = tx.execute("DELETE FROM items WHERE owner_kind = ?1 AND owner = ?2", params![owner_kind, owner]) {
+                        errors.push(format!("the items of {owner_kind} {owner} could not be forgotten: {e}"));
+                    }
+                }
                 Op::MoveItems { owner_kind, owner, rows, moved } => {
                     if let Err(e) = move_items_in(&tx, &owner_kind, &owner, &rows, &moved) {
                         errors.push(format!("the move of items with {owner_kind} {owner} could not be kept: {e}"));
@@ -555,6 +560,9 @@ pub enum Op {
     SaveCharacter { name: String, row: CharacterRow },
     /// [`Store::save_items`].
     SaveItems { owner_kind: String, owner: String, items: Vec<ItemRow> },
+    /// No rows kept for `owner` of `owner_kind` any more (not even an emptied one's): a
+    /// container the world made anew (online-server.md §26.28).
+    ForgetItems { owner_kind: String, owner: String },
     /// [`Store::save_world`].
     SaveWorld { bytes: Vec<u8> },
     /// [`Store::move_items`].
@@ -616,6 +624,11 @@ impl StoreThread {
 
     pub fn save_items(&self, owner_kind: &str, owner: &str, items: Vec<ItemRow>) {
         self.send(Op::SaveItems { owner_kind: owner_kind.to_string(), owner: owner.to_string(), items });
+    }
+
+    /// [`Op::ForgetItems`].
+    pub fn forget_items(&self, owner_kind: &str, owner: &str) {
+        self.send(Op::ForgetItems { owner_kind: owner_kind.to_string(), owner: owner.to_string() });
     }
 
     pub fn move_items(&self, owner_kind: &str, owner: &str, rows: Vec<ItemRow>, moved: Vec<(String, Vec<(u32, i32)>)>) {

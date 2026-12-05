@@ -121,7 +121,11 @@ const HELP: &str = "commands:
   give <player> <item> [count]      an item into a player's inventory
   spawn <form> [count] [at <player>]  an NPC, a creature or an item beside a player (the first one without `at`)
   run [on <player>] <script line>   a console line on the server's game (`player` is the player)
+  time                              the game's date and hour
   time <hour>                       set the hour (0 to 24)
+  time +<hours>                     move the game's clock on: respawns, cell resets and timers run out
+  respawn                           the world's respawn clocks: what comes back, and when
+  respawn now <reference>|all       bring it back now, seen or not
   cells                             which cells run, each player's and the start place's
   plugins                           the load order, and the plugins moved or left out
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
@@ -378,6 +382,43 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             };
             reply(format!("{line} >> {ran}"));
         }
+        "time" if args.is_empty() => {
+            let sim = sim.ok_or("no world yet")?;
+            reply(clock_text(&sim.world)?);
+        }
+        "time" if args.len() == 1 && args[0].starts_with('+') => {
+            let hours: f64 = args[0][1..].parse().ok().filter(|h: &f64| *h > 0.0 && *h <= 24.0 * 365.0).ok_or("time +<hours>, more than 0 and at most a year")?;
+            let sim = sim.ok_or("no world yet")?;
+            // The players' games take the server's clock (`take_clock`).
+            sim.world.advance_hours(hours).map_err(|e| format!("{e:?}"))?;
+            reply(format!("the clock moved on {hours} h: {}", clock_text(&sim.world)?));
+        }
+        "respawn" if args.is_empty() => {
+            let players = crate::online::respawn::players(coop);
+            let (sim, rt) = game(sim, script)?;
+            let lines = nvf_play::script::with_world(rt, sim, |rt| respawn_lines(&rt.game, &players));
+            for l in lines {
+                reply(l);
+            }
+        }
+        "respawn" if args.len() == 2 && args[0].eq_ignore_ascii_case("now") => {
+            let (sim, rt) = game(sim, script)?;
+            let which = if args[1].eq_ignore_ascii_case("all") { None } else { Some(form_named(&rt.game, args[1]).ok_or_else(|| format!("no reference {:?}", args[1]))?) };
+            let n = nvf_play::script::with_world(rt, sim, |rt| {
+                let game = &mut rt.game;
+                let hours = crate::online::respawn::hours(game);
+                let due: Vec<(FormId, fnv_sim::respawn_clocks::ClockKind)> = game.respawn_pending(hours).into_iter().filter(|p| which.is_none_or(|w| w == p.reference)).map(|p| (p.reference, p.kind)).collect();
+                let mut n = 0;
+                for (r, kind) in due {
+                    if let Some(done) = game.respawn_object(r, kind) {
+                        crate::online::respawn::after_reset(coop, game, &done, "the operator's respawn now");
+                        n += 1;
+                    }
+                }
+                n
+            });
+            reply(format!("{n} objects back as authored"));
+        }
         "time" if args.len() == 1 => {
             let hour: f32 = args[0].parse().ok().filter(|h| (0.0..=24.0).contains(h)).ok_or("time <hour>, 0 to 24")?;
             let sim = sim.ok_or("no world yet")?;
@@ -420,6 +461,54 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
         _ => return Err(format!("{line:?}: not a command, or not its arguments (help lists them)")),
     }
     Ok(None)
+}
+
+/// The game's date and hour, in words.
+fn clock_text(world: &fnv_sim::World<'_>) -> Result<String, String> {
+    let c = world.calendar().map_err(|e| format!("{e:?}"))?;
+    Ok(format!("day {} of month {} of year {}, {:02}:{:02} (GameDaysPassed {:.3})", c.day, c.month + 1.0, c.year, c.hour as u32, (c.hour.fract() * 60.0) as u32, c.days_passed))
+}
+
+/// The most clocks `respawn` lists.
+const RESPAWN_LINES: usize = 60;
+
+/// `respawn`'s lines: each running clock, the soonest first, and what holds it.
+fn respawn_lines(game: &fnv_game::Game<'_>, players: &[(nvf_coop::net::Place, [f32; 3])]) -> Vec<String> {
+    let hours = crate::online::respawn::hours(game);
+    let mut pending = game.respawn_pending(hours);
+    pending.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mut out = vec![format!(
+        "{} respawn clocks (actors {:.0} h, containers {:.0} h, locks {:.0} h, taken items {:.0} h, actors without Respawn {:.0} h, bodies that stay dead {:.0} h)",
+        pending.len(),
+        hours.died,
+        hours.opened,
+        hours.unlocked,
+        hours.taken,
+        hours.unique,
+        hours.corpse
+    )];
+    let placed = game.world.placed;
+    let distance = crate::online::respawn::see_distance();
+    for p in pending.iter().take(RESPAWN_LINES) {
+        let name = game.data.name(placed.get(p.reference).map_or(p.reference, |x| x.base));
+        let cell = placed.get(p.reference).and_then(|x| x.cell).map_or_else(|| "?".into(), |c| game.data.name(c));
+        let state = if p.left > 0.0 {
+            format!("{:.1} h left", p.left)
+        } else if let Some(w) = game.respawn_waits(p.reference, p.kind) {
+            format!("due, waits: {}", w.word())
+        } else if game.respawn_places(p.reference, p.kind).into_iter().any(|(c, pos)| crate::online::respawn::seen(placed, players, c, pos, distance)) {
+            "due, waits: a player sees it".into()
+        } else {
+            "due".into()
+        };
+        out.push(format!("  {} {name} ({cell}): {} {:.1} h ago, {state}", p.reference, p.kind.word(), p.hours));
+    }
+    if pending.len() > RESPAWN_LINES {
+        out.push(format!("  and {} more", pending.len() - RESPAWN_LINES));
+    }
+    let (n, oldest) = crate::online::respawn::litter_summary();
+    out.push(format!("{n} dropped items lying (the oldest {oldest:.0} min); they go after {} min unseen", crate::online::respawn::dropped_minutes()));
+    out
 }
 
 /// The server's world and game, for a command that needs them.

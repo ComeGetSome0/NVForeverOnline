@@ -57,6 +57,17 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("admins", "--admins", Kind::List),
     ("hardcore", "--hardcore", Kind::Switch),
     ("xp-multiplier", "--xp-multiplier", Kind::Value),
+    ("npc-hours", "--respawn-npc-hours", Kind::Value),
+    ("container-hours", "--respawn-container-hours", Kind::Value),
+    ("lock-hours", "--respawn-lock-hours", Kind::Value),
+    ("see-distance", "--respawn-see-distance", Kind::Value),
+    ("zone-level", "--zone-level", Kind::Value),
+    ("items", "--respawn-items", Kind::Value),
+    ("item-hours", "--respawn-item-hours", Kind::Value),
+    ("dropped-minutes", "--respawn-dropped-minutes", Kind::Value),
+    ("corpse-cleanup-hours", "--respawn-corpse-hours", Kind::Value),
+    ("unique", "--respawn-unique", Kind::Value),
+    ("unique-hours", "--respawn-unique-hours", Kind::Value),
 ];
 
 /// The settings file the command line names (`--server-config <file>` or

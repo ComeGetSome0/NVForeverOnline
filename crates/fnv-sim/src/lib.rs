@@ -26,6 +26,7 @@ pub mod furniture_facts;
 pub mod inventory;
 pub mod leveled;
 pub mod refs;
+pub mod respawn_clocks;
 pub mod sample;
 pub mod settings;
 pub mod world;

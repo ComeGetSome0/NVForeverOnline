@@ -785,6 +785,49 @@ struct Args {
     /// default).
     #[arg(long, requires = "server", default_value_t = 1.0, value_parser = xp_multiplier)]
     xp_multiplier: f64,
+    /// Online server (§26.28): game hours after its death an actor whose base has Respawn
+    /// comes back, when no player sees it (the plugins' iHoursToRespawnCell, 72, without).
+    #[arg(long, requires = "server", value_parser = respawn_hours)]
+    respawn_npc_hours: Option<f64>,
+    /// Online server (§26.28): game hours after a player changed it a respawning container
+    /// goes back to its contents, when no player sees it (iHoursToRespawnCell without).
+    #[arg(long, requires = "server", value_parser = respawn_hours)]
+    respawn_container_hours: Option<f64>,
+    /// Online server (§26.28): game hours after it was opened an authored lock is locked
+    /// again, when no player sees it (iHoursToRespawnCell without).
+    #[arg(long, requires = "server", value_parser = respawn_hours)]
+    respawn_lock_hours: Option<f64>,
+    /// Online server (§26.28): units within which a player outdoors sees an object, which
+    /// then does not come back yet (an interior: any player in it).
+    #[arg(long, requires = "server", default_value_t = online::respawn::DEFAULT_SEE_DISTANCE)]
+    respawn_see_distance: f32,
+    /// Online server (§26.28): the level an encounter zone takes when first entered: its
+    /// minimum (min) or the first player's, as the original (first).
+    #[arg(long, requires = "server", value_parser = ["min", "first"], default_value = "min")]
+    zone_level: String,
+    /// Online server (§26.29): authored loose items players took come back (on), or not
+    /// (off, the default: they would be farmed).
+    #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "off")]
+    respawn_items: String,
+    /// Online server (§26.29): game hours after it was taken an authored item comes back,
+    /// when no player sees its place (iHoursToRespawnCell without).
+    #[arg(long, requires = "server", value_parser = respawn_hours)]
+    respawn_item_hours: Option<f64>,
+    /// Online server (§26.29): real minutes an item dropped by a player or by the dead lies
+    /// before it goes, when no player sees it (0: never).
+    #[arg(long, requires = "server", default_value_t = online::respawn::DEFAULT_DROPPED_MINUTES)]
+    respawn_dropped_minutes: f32,
+    /// Online server (§26.29): game hours the body of an NPC that will not come back lies
+    /// before it goes with what it carries, when no player sees it (0: never).
+    #[arg(long, requires = "server", value_parser = respawn_hours, default_value_t = online::respawn::DEFAULT_CORPSE_HOURS)]
+    respawn_corpse_hours: f64,
+    /// Online server (§26.29): a placed NPC whose plugin gives it no Respawn comes back all
+    /// the same, after --respawn-unique-hours, when no player sees it (on, the default), or
+    /// stays dead (off: its body goes after --respawn-corpse-hours).
+    #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
+    respawn_unique: String,
+    #[arg(long, requires = "server", value_parser = respawn_hours, default_value_t = online::respawn::DEFAULT_UNIQUE_HOURS)]
+    respawn_unique_hours: f64,
     /// Online server (online-server.md §9.5): where no player can hurt another, a line
     /// each: `cell:<EditorID> [name]`, or `<reference> [radius] [name]` (a sphere round a
     /// placed reference, 500 units by default), `#` for comments.
@@ -1318,6 +1361,11 @@ fn parse_frame_generation(value: &str) -> Result<frame_gen::FrameGenKind, String
     frame_gen::FrameGenKind::parse(value).ok_or_else(|| format!("{value:?} is none of fsr, dlss, off"))
 }
 
+/// `--respawn-*-hours`: game hours, from 0 to a year.
+fn respawn_hours(value: &str) -> Result<f64, String> {
+    value.parse::<f64>().ok().filter(|h| (0.0..=24.0 * 365.0).contains(h)).ok_or_else(|| format!("{value:?}: game hours from 0 to 8760"))
+}
+
 /// `--xp-multiplier`: a number from 0 to 100.
 fn xp_multiplier(value: &str) -> Result<f64, String> {
     value.parse::<f64>().ok().filter(|m| (0.0..=100.0).contains(m)).ok_or_else(|| format!("{value:?}: a number from 0 to 100"))
@@ -1664,6 +1712,36 @@ fn main() -> AppExit {
         online::roles::set_admins(&args.admins);
         online::set_server_rules(args.hardcore, args.xp_multiplier);
         eprintln!("server: Hardcore mode {}, XP x{}", if args.hardcore { "on" } else { "off" }, args.xp_multiplier);
+        let respawn = online::respawn::Settings {
+            npc_hours: args.respawn_npc_hours,
+            container_hours: args.respawn_container_hours,
+            lock_hours: args.respawn_lock_hours,
+            see_distance: args.respawn_see_distance.max(0.0),
+            zone_min: args.zone_level == "min",
+            items: args.respawn_items == "on",
+            item_hours: args.respawn_item_hours,
+            dropped_minutes: args.respawn_dropped_minutes.max(0.0),
+            corpse_hours: args.respawn_corpse_hours,
+            unique: args.respawn_unique == "on",
+            unique_hours: args.respawn_unique_hours,
+        };
+        online::respawn::set_settings(respawn);
+        let h = |v: Option<f64>| v.map_or_else(|| "the plugins'".to_string(), |h| format!("{h}"));
+        eprintln!(
+            "server: world respawn per object: actors after {} h, containers after {} h, locks after {} h, unseen beyond {} units; zones at their {} level",
+            h(respawn.npc_hours),
+            h(respawn.container_hours),
+            h(respawn.lock_hours),
+            respawn.see_distance,
+            if respawn.zone_min { "minimum" } else { "first player's" }
+        );
+        eprintln!(
+            "server: taken items come back: {}; NPCs without Respawn come back: {}; dropped items go after {} min (0: never); bodies that stay dead go after {} h (0: never)",
+            if respawn.items { format!("on, after {} h", h(respawn.item_hours)) } else { "off".into() },
+            if respawn.unique { format!("on, after {} h", respawn.unique_hours) } else { "off".into() },
+            respawn.dropped_minutes,
+            respawn.corpse_hours
+        );
         std::env::set_var(online::UNLOCK_ENV, &args.unlock);
         eprintln!("server: locks open for anyone: {}", args.unlock);
         online::snapshot::set_minutes(args.snapshot_minutes.max(1.0));

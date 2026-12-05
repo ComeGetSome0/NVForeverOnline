@@ -24,6 +24,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, syncing::arrive.after(replication::replicate))
         // The server's NPCs' health, for the bars over their heads here (`world_marks`).
         .add_systems(Update, npc_health_heard.after(replication::replicate))
+        // The server's NPCs that came back are made anew here (`respawned_npcs`, §26.28).
+        .add_systems(Update, respawned_npcs.after(replication::replicate))
         .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
         .add_systems(Update, (replication::dismember_in, replication::grass_fire_in, replication::corpses_in).after(replication::replicate))
         // On the slide marker before the camera is placed, so the frame shows its view.

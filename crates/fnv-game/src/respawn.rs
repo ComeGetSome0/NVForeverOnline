@@ -55,6 +55,10 @@ pub struct CellReset {
     pub respawned: Vec<FormId>,
     /// Containers back to their authored contents.
     pub containers: Vec<FormId>,
+    /// An online server's per-object reset of one object (`crate::object_respawn`), not
+    /// the cell's: the engine takes the corpse away and logs nothing of its own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_object: bool,
 }
 
 impl Game<'_> {
@@ -128,7 +132,7 @@ impl Game<'_> {
             // ResetInterior's reset: no actor comes back (module notes). `attach_cell`
             // reset nothing, its delay not having run out.
             let containers = self.world.reset_containers(cell);
-            let reset = CellReset { cell, hours_away: away.unwrap_or(0.0), respawned: Vec::new(), containers };
+            let reset = CellReset { cell, hours_away: away.unwrap_or(0.0), respawned: Vec::new(), containers, by_object: false };
             self.cell_resets.push(reset.clone());
             return Some(reset);
         };
@@ -144,13 +148,16 @@ impl Game<'_> {
         for &r in &dead {
             self.recreate(r);
         }
-        let reset = CellReset { cell, hours_away, respawned: dead, containers };
+        let reset = CellReset { cell, hours_away, respawned: dead, containers, by_object: false };
         self.cell_resets.push(reset.clone());
         Some(reset)
     }
 
     /// The reference `r` starts again as authored, alive (module notes).
-    fn recreate(&mut self, r: FormId) {
+    pub(crate) fn recreate(&mut self, r: FormId) {
+        // Back as authored: its per-object clock stops (`crate::object_respawn`), so a cell
+        // reset and the per-object one never both bring it back.
+        self.world.stop_respawn_clock(r, fnv_sim::respawn_clocks::ClockKind::Died);
         // The script it runs now (its pick's, a SetScript change included), before the
         // pick is made again.
         let before = self.ref_script(r);

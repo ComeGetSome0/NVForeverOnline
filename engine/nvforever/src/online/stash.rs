@@ -236,6 +236,11 @@ pub fn share_containers_server(
                 if done > 0 {
                     changed.insert(container);
                     st.moves += 1;
+                    // A placed container that respawns starts its clock (`respawn`, §26.28).
+                    let respawning = sim.world.placed.get(c).is_some_and(|p| &p.sig == b"REFR") && sim.world.peek(c).is_some_and(|s| sim.world.container_respawns(s.base));
+                    if respawning && sim.world.start_respawn_clock(c, fnv_sim::respawn_clocks::ClockKind::Opened) {
+                        info!("respawn: {} {c} was changed: its clock starts", sim.ref_name(None, container).unwrap_or("?"));
+                    }
                     moved.entry(container).or_default().entry(name(id)).or_default().push((item, if put { -done } else { done }));
                     // The player's ledger (`characters`, no dupes).
                     coop.characters.moved(id, item, if put { -done } else { done });

@@ -15,6 +15,7 @@ pub(super) mod needs;
 pub(super) mod holdings;
 pub(super) mod ownership;
 pub(super) mod passages;
+pub mod respawn;
 pub mod roles;
 pub mod snapshot;
 pub(super) mod world;
@@ -38,6 +39,9 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, admin::admin.before(snapshot::take_snapshots))
         .add_systems(Update, (replication::dismember_out, replication::grass_fire_out, replication::corpses_out).before(replication::replicate))
         .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
+        // The world's objects come back on their own clocks (`respawn`, §26.28), once the
+        // players' areas are known.
+        .add_systems(Update, respawn::world_respawn.after(areas::coop_areas).before(replication::replicate))
         .add_systems(Last, leave::host_ends)
         // The chat's lines passed on (`chat`).
         .add_systems(Update, chat::chat_server.after(replication::replicate))

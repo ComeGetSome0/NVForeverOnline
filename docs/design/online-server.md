@@ -3024,6 +3024,144 @@ it was moved forward to 561b677; no conflicts. The code is test build 07aeb6b's 
 this document differs since), which was live-checked and is the test build in the
 folder; no new build. Not pushed (the owner: merge only for now).
 
+### 26.28 World respawn, per object (R1) (2026-12-05)
+
+The engine already does the original's cell reset (`fnv_game::respawn`): a cell the
+player's loaded area takes in again after `iHoursToRespawnCell` game hours away (72 when no
+plugin sets it) brings back its dead actors whose base has Respawn and refills its
+respawning containers [documented: GECK wiki SetZoneRespawns, IsCellExpired,
+Category:NPC; see `crates/fnv-game/src/respawn.rs`]. On a server some player is nearly
+always somewhere: a busy cell never leaves every player's area and never resets. The
+owner chose (2026-12-05) "a timer per object, not per cell": each NPC, container and lock
+comes back on its own clock when nobody sees it. Stage R1 [design]:
+
+- **Clocks** (`fnv_sim::respawn_clocks`): a clock per object, in GameDaysPassed, started
+  when it leaves its authored state and saved with the world (`fnv_sim::Snapshot`, so in
+  the world snapshot of §16.2): **died** (a placed actor whose base has Respawn, the cell
+  reset's own rule `Game::respawns`, that died in play: the corpses the plugins lay out,
+  Base Health 0 (`Game::starts_dead`), stay corpses [design: a first run gave 512 clocks,
+  nearly all of them such corpses, Nightkin in the Rocket Lab among them, which would have
+  stood up alive]; the cell reset keeps its own rule for them), **opened** (a placed container with Respawns whose
+  contents a player changed, `stash`), **unlocked** (a lock placed locked, a door's or a
+  container's, that was opened). The first event counts; a clock stops when its object is
+  back by other means (a script's ResurrectActor or Lock). Every 2 s the server's game
+  starts and stops them (`Game::scan_respawn_clocks`, `online/server/respawn.rs`).
+- **When it comes back**: its clock has run `npc-hours`, `container-hours` or `lock-hours`
+  (server.ini `[respawn]`, `--respawn-*-hours`; each `iHoursToRespawnCell` when empty) and
+  no player sees it. Seen [design, a start]: indoors, a player is in the same interior;
+  outdoors, a player in its worldspace stands within `see-distance` units (4096 by
+  default, an exterior cell's width) of its authored place, or, for an actor, of where its
+  body lies. No line of sight is worked out yet.
+- **How it comes back** (`fnv_game::object_respawn`): an actor as the cell reset brings it
+  back (`Game::recreate`: alive at its authored place, its leveled pick and inventory
+  rolled again, its level fixed again), its corpse taken away on the server and on every
+  player's game (`cell_resets.rs`: the guest sees the host's Life go from dead to alive,
+  `respawned_npcs`, `Game::came_back_on_host`); a container back to its authored contents
+  and lock (`World::reset_container`); a lock locked again at its placed level and key, a
+  door it closes put back open or shut as placed (`World::relock_as_authored`). The
+  object's own OnReset block runs [hypothesis: the cell reset's OnReset for the one
+  object]. A reset actor's or container's rows in the database are forgotten
+  (`nvf_store::Op::ForgetItems`): a restart does not put the looted contents back on the
+  new ones. One log line a reset: `respawn: <name> <ref> (<cell>) back alive at its place,
+  73.0 h after it died`.
+- **Merchants and quest NPCs** are not set apart (owner, 2026-12-05: they are mortal): the
+  plugins' Respawn flag decides for them as for anyone.
+- **The cell reset stays** for cells nobody is in, and the two never reset one object
+  twice: an actor or container whose authored cell is outside every loaded area waits for
+  the cell reset ("its cell is not loaded"), and a cell reset stops the clocks of what it
+  made anew (`Game::recreate`, `World::reset_containers`). Locks are only reset here (the
+  cell reset leaves them). An encounter zone with "Never Resets" resets nothing either way.
+- **Zone level** (`zone-level`, `--zone-level`): `min` (the default) gives an encounter
+  zone entered for the first time its minimum level instead of the level of whichever
+  player's area loaded it first (`Game::zone_level_min`; a zone with no minimum is at level
+  1, one that matches the player below its minimum keeps 1); `first` keeps the original's
+  rule. A zone's level, once set, stays (the original's).
+- **Commands** (console and window): `respawn` lists the running clocks, the soonest
+  first, with what holds a due one ("a player sees it", "its cell is not loaded", "its zone
+  never resets"); `respawn now <reference>|all` brings them back now, seen or not. `time`
+  prints the game's date and hour; `time +<hours>` moves the server's clock on
+  (`World::advance_hours`: merchants restock, the clocks, cell resets and scripts' timers
+  run out), and the players' games take the new time (`take_clock`); `time <hour>` as
+  before.
+- **Checked** [observed 2026-12-05, release-quick build of this branch]: clippy (`-D
+  warnings`) of fnv-sim, fnv-game, nvforever and nvf-store; the engine's tests not run (the
+  owner's wish). A server in Goodsprings (the 10 masters, `container-hours = 24`,
+  `lock-hours = 48`, npc-hours the plugins' 72) with netbots, driven by
+  `NVF_SERVER_TEST_COMMANDS`. Run 1, 3 bots 9000 units apart (cells (-20,-2), (-18,-2),
+  (-16,-2)): `run 00157B38.Kill` (a coyote, VSpawnTier1CoyoteMed, Respawn through its
+  template's Base Data) and `time +73`: "respawn: VSpawnTier1CoyoteMed 0x00157B38 back alive
+  at its place, 73.1 h after it died" (its cell loaded, 7364 units from the nearest bot);
+  the coyotes killed in cells no area held "due, waits: its cell is not loaded"; corpses in
+  Never Resets zones "waits: its zone never resets". That run also gave 512 clocks, nearly
+  all corpses laid out by the plugins: those are left out since (above). Run 2, one bot in
+  Goodsprings, `see-distance = 4500`: the doors 0010901D (RamshackleScrapDoor01, 5044 units
+  away) and 00109040 (OffDoorMetalStatic, 4099 units away), both `GetLocked` 1, unlocked by
+  `run <ref>.Unlock`; a bighorner without Respawn killed: no clock (3 clocks in all). After
+  `time +49`: "RamshackleScrapDoor01 0x0010901D locked again, 49.1 h after it unlocked",
+  `GetLocked` 1; 00109040 "due, waits: a player sees it", `GetLocked` 0; after `bots stop`
+  "OffDoorMetalStatic 0x00109040 locked again", `GetLocked` 1. `time` and `time +<hours>`
+  answered with the date and GameDaysPassed. Not checked live: a container's clock (it is
+  started by a player's take through the shared containers, which netbots do not do), a
+  revived actor's corpse going on a real player's game, the zone's minimum level (nothing
+  logs a zone's level on the server), a restart with clocks in the snapshot.
+- **Not yet** (R2, R3): taken loose world items coming back, the cleanup of dropped items
+  and of bodies that do not respawn, per-plugin overrides (`content/respawn.toml`), quest
+  camps with a cooldown, line of sight.
+
+### 26.29 World respawn R2: taken items, dropped items, bodies that stay dead (2026-12-05)
+
+The owner said go for R2 (2026-12-05) on top of §26.28, and confirmed that the corpses the
+plugins lay out (Base Health 0) never get a clock. [design] throughout:
+
+- **Taken items come back** (`items = on|off`, off by default, as players would farm
+  them; `item-hours`, `iHoursToRespawnCell` when empty): an authored loose item reference
+  (placed in a plugin, not persistent, no script of its own, not a quest item:
+  `World::is_quest_item`) that is gone from the world (`deleted`: picked up) gets a
+  **taken** clock; run out and unseen, it lies at its placed spot again with its placed
+  count (`World::put_back_as_placed`). Its state is kept (not dropped), so the
+  replication stream sends the players its `Enabled` again. It cannot double an item: the
+  taker keeps what it took (its character's rows), and the world's reference was gone
+  until then; no row of the database holds a loose world item.
+- **Unique NPCs come back** (`unique = on|off`, **on by default**; `unique-hours`, 72
+  game hours; the owner confirmed it 2026-12-05 after Easy Pete never came back): a
+  placed actor (ACHR/ACRE in a plugin) whose base has no Respawn flag that died in play
+  gets a **died (no Respawn)** clock; run out and unseen, it comes back at its authored
+  place as a Respawn actor does (`Game::recreate`: factions, script, packages and
+  inventory as authored), its rows forgotten. Never a corpse the plugins lay out, never a
+  run-time actor. The original's cell reset does not bring these back, so they do not
+  wait for it. Quest scripts that test such an actor's death may see it alive again
+  [hypothesis: a stage already set stays set; a test made later reads it alive].
+- **Bodies that stay dead** (`corpse-cleanup-hours`, 72 game hours, 0 keeps them): an
+  actor that died in play and will not come back (with `unique` off a placed one without
+  Respawn; always one a script or `spawn` made) gets a **corpse** clock; run out and unseen (where its body
+  lies), it is taken out of the world (`deleted`) with what it still carries, and its
+  rows are forgotten as in §26.28. Not a player's stand-in (its own `corpse-minutes`), not
+  a persistent reference (a named NPC's body may hold what a quest needs), not a corpse
+  the plugins lay out.
+- **Dropped items go** (`dropped-minutes`, 30 real minutes, 0 keeps them): a loose item
+  made at run time that a player dropped (`player_drop`) or a dying actor dropped
+  (`dropped_by`: its weapon) goes once it has lain that long unseen, with a line
+  `respawn: dropped <item> <ref> cleared, 31 min after it was first seen lying`. Real
+  minutes from when this run first saw it lying: not saved, a restart counts again.
+- **`respawn`** lists the new clocks with the others ("was taken", "lay dead", "died (no
+  Respawn)") and the
+  dropped items lying ("N dropped items lying (the oldest M min)"); `respawn now` brings
+  back or clears the clocked ones as the others.
+- **Checked** (2026-12-05, release-quick d721ae5, server + one netbot near Goodsprings,
+  `items = on`, `item-hours = 10`, `unique-hours = 30`, `see-distance = 4500`): spare parts
+  0x0016AF13 (unseen) and 5.56 mm rounds 0x00177D3C (3344 units from the bot) taken by the
+  bot's stand-in got **taken** clocks; after `time +31` the parts lay at their place
+  again, the rounds waited "a player sees it"; Easy Pete 0x00104C80, killed, got a **died
+  (no Respawn)** clock, waited while the bot stood near, and came back alive at his place
+  with the rounds once the bot left [observed]. A raven 0x0014C44A killed got no clock: its
+  own script marks it for delete when it dies [observed]. **Not checked live**: dropped
+  items (a netbot cannot drop; `player_drop` comes only from a real client, `dropped_by`
+  from a death in combat), corpse cleanup (no non-persistent actor without Respawn or
+  self-deleting script was at hand; a spawned one's reference is not known in advance),
+  the database rows forgotten, a restart with clocks saved.
+- **Not yet** (R3): per-plugin overrides (`content/respawn.toml`), quest camps with a
+  cooldown, line of sight.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
@@ -3046,11 +3184,12 @@ online server [design]:
 - **An open container is watched.** While a player has a container's menu open, the
   server sends it each change of that container's contents by anyone, and the menu
   updates (an item another player took leaves the list, with a corner message).
-- **Refilling** [design; hypothesis on the original's rule]: a world container refills
-  as the original's cells reset: its cell unvisited by any player for `iHoursToRespawnCell`
-  game hours (72 by default, `docs/spec-notes/dead-on-spawn.md`), in a zone that resets.
-  A server setting, `container_respawn_hours`, may replace it with real hours. Players'
-  bodies and dropped items never refill: they go after `corpse_minutes` (§11.1).
+- **Refilling** [design; built in §26.28]: a world container with Respawns that a player
+  changed refills on its own clock, `container-hours` game hours after the first change
+  (`iHoursToRespawnCell`, 72, by default), once no player sees it, in a zone that resets;
+  the original's cell reset still refills the containers of a cell no player's area held
+  for that long. Players' bodies and dropped items never refill: they go after
+  `corpse_minutes` (§11.1).
 - **Stored**: every item in a container is a row of `items` (§16.2), owner the container;
   the world snapshot keeps the rest of the container's state (open, locked).
 
