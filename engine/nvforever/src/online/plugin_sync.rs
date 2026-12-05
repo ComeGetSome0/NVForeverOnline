@@ -161,7 +161,7 @@ pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
             assets.push(a.clone());
             st.files.push(path.clone());
         }
-        let mut m = Manifest { plugins: local.to_vec(), share_max: plugins::share_max(), assets, http_port: plugins::http_port() };
+        let mut m = Manifest { plugins: local.to_vec(), share_max: plugins::share_max(), assets, http_port: plugins::http_port(), archives: super::resources::local().to_vec() };
         let shared: Vec<&str> = m.plugins.iter().filter(|e| plugins::shared(&m, e)).map(|e| e.name.as_str()).collect();
         let other: u64 = m.assets.iter().filter(|a| plugins::shared_asset(&m, a)).map(|a| a.size).sum();
         info!(
@@ -290,6 +290,25 @@ fn check(manifest: Manifest, dir: PathBuf, blobs: PathBuf, restarted: bool) -> P
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    // The game's own archives, by fingerprint (§26.24): a restart does not mend them.
+    if !manifest.archives.is_empty() {
+        if let Some(why) = super::resources::differs(&manifest.archives, super::resources::local()) {
+            return Plan::Refuse(why);
+        }
+    }
+    // The server's folder this run mounted, each file checked again (§26.24): one changed
+    // since it was fetched is thrown away with its kept copy, and fetched again.
+    if plugins::plugin_dir() == Some(dir.as_path()) {
+        for (sha, rel) in plugins::view_at_start() {
+            let file = dir.join(rel);
+            if plugins::hash_file(&file).is_ok_and(|(_, h)| h == *sha) {
+                continue;
+            }
+            warn!("plugins: {} is not what the server handed out (changed since): thrown away, fetched again", file.display());
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(blobs.join(sha));
+        }
+    }
     // A file fetched once is kept under its hash, checked as it was written.
     let have = |sha: &str, size: u64| plugins::is_hash(sha) && std::fs::metadata(blobs.join(sha)).is_ok_and(|m| m.is_file() && m.len() == size);
     let wanted = plugins::view_wanted(&manifest, have);

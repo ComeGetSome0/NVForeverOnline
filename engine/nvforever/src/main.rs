@@ -1591,6 +1591,7 @@ fn main() -> AppExit {
         online::plugins::set_plugin_dir(d);
         online::plugins::note_view_at_start(d);
     }
+    let mut server_assets: Vec<(String, PathBuf)> = Vec::new();
     if args.server {
         // The packages' files for the players, a later package's over an earlier one's.
         let mut assets: Vec<(String, PathBuf)> = Vec::new();
@@ -1600,7 +1601,7 @@ fn main() -> AppExit {
                 assets.push((rel.clone(), p.dir.join(rel)));
             }
         }
-        online::plugins::set_assets(assets, args.data());
+        server_assets = assets;
         let port = args.http_port.unwrap_or_else(|| args.host.unwrap_or(online::DEFAULT_PORT).saturating_add(1));
         online::plugins::set_http_port(port);
     }
@@ -1623,9 +1624,6 @@ fn main() -> AppExit {
     // (`online::plugins`): a server's at once, a player's when it joins.
     online::plugins::set_paths(args.plugins.iter().map(|n| (n.clone(), fnv_install::plugins::plugin_path_in(args.data(), &plugin_roots, n))).collect());
     online::plugins::set_share_mb(args.plugin_share_mb);
-    if args.server || args.join.is_some() {
-        online::plugins::start_hashing();
-    }
     // Co-op replication: the official masters' quests are the host's story.
     online::set_story_plugins(&args.plugins, &MASTERS);
     online::accounts::set_client(args.account.as_deref(), args.register);
@@ -1800,6 +1798,14 @@ fn main() -> AppExit {
     };
     // The test aids' folders, the last highest.
     let overs: Vec<PathBuf> = mount_pack.into_iter().chain(ground_pack).collect();
+    // A player of an online server mounts the game's own archives and the server's files
+    // only, and of its own loose files those no cheat comes from (online-server.md §26.24).
+    let online_player = args.join.is_some() && !args.server;
+    if online_player {
+        let server = args.plugin_dir.as_ref().map(|d| (d.clone(), online::plugins::view_at_start().iter().map(|(_, rel)| online::resources::key_of(rel)).collect()));
+        let own = exe_dir.as_ref().map(|d| d.join("coop-assets")).filter(|d| d.is_dir());
+        online::resources::lock(online::resources::Mount { data: args.data().to_path_buf(), server, own });
+    }
     // The archives beside a plugin in the mods folder are mounted with it. The VFS takes
     // the layers lowest precedence first (usvfs' merge order), unlike the plugin lookup
     // above, which wants the overwrite folder first.
@@ -1832,6 +1838,38 @@ fn main() -> AppExit {
             root.display(),
             if archives.is_empty() { "none".to_string() } else { archives.join(", ") }
         );
+    }
+    if online_player {
+        let (archives, loose) = game.vfs.locked_out();
+        eprintln!(
+            "online: this game's own mods left out on a server (they stay for its other games): archives {}; {loose} loose files",
+            if archives.is_empty() { "none".to_string() } else { archives.join(", ") }
+        );
+    }
+    // The game's own archives, fingerprinted for an online server and its players; a
+    // server's other files (its Data's and mods folder's mods, §26.24) for its players.
+    online::resources::set_archives(game.vfs.archive_files().map(|(n, f)| (n.to_string(), f.to_path_buf())).collect());
+    if args.server {
+        let roots: Vec<PathBuf> = std::iter::once(args.data().to_path_buf()).chain(mods.first().cloned()).collect();
+        let skip: Vec<PathBuf> = packages.iter().map(|p| p.dir.clone()).collect();
+        let vfs = &game.vfs;
+        let (more, games) = online::resources::server_files(vfs, &roots, &skip, |key, file| {
+            matches!(vfs.read_archived(key), Some(Ok(a)) if std::fs::read(file).is_ok_and(|b| b == a))
+        });
+        let before = server_assets.len();
+        for (rel, file) in more {
+            if !server_assets.iter().any(|(r, _)| r.eq_ignore_ascii_case(&rel)) {
+                server_assets.push((rel, file));
+            }
+        }
+        eprintln!(
+            "server: {} files of the mods in Data and the mods folder go to the players too ({games} loose files the same as the game's own left out)",
+            server_assets.len() - before
+        );
+        online::plugins::set_assets(std::mem::take(&mut server_assets), args.data());
+    }
+    if args.server || args.join.is_some() {
+        online::plugins::start_hashing();
     }
     // NVForever's own pictures (the co-op perks' and the interaction wheel's icons,
     // `Interface\Icons\NVForever`) ship in `coop-assets` beside the exe, laid over the data

@@ -149,6 +149,7 @@ pub mod zones;
 pub mod plugins;
 mod plugin_sync;
 pub mod packages;
+pub mod resources;
 mod content_http;
 mod zip;
 mod wagers;

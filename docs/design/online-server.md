@@ -2835,6 +2835,65 @@ wip that online/server-lean-1 replaced. Protocol 170.
   differs), which was built with release-quick and live-checked (§26.22) and is the test
   build in the folder; no new build was made. Nothing pushed.
 
+### 26.24 The game's archives checked, the server's mods in Data handed out (2026-12-05)
+
+The owner's ask (2026-12-05): a player's meshes, textures and animations were never checked
+(26.14 checks plugins only), so a game with see-through walls or faster animations played;
+"and the resources should come from the server too". Protocol 171 [design].
+
+- **The game's own archives by fingerprint** (`fnv_bsa::fingerprint`,
+  docs/spec-notes/archive-fingerprint.md): the SHA-256 of each file's decoded bytes by path,
+  by top folder, leaving out `sound\voice\`, `menus\`, `fonts\`, `textures\interface\`,
+  `music\`, `sound\songs\`, `video\`, `shaders\` (a translation's folders and nothing a cheat
+  comes from), so another language plays and an edited archive does not. Every game, server
+  and player, fingerprints the game's own archives it mounted (`online::resources`:
+  `Fallout - *.bsa`, `Update.bsa`, the add-ons'; not a mod manager's
+  `Fallout - Invalidation.bsa`) on the plugins' thread, and keeps them in its home
+  (`server-content/archive-prints.json`, by file, size and time): the owner's 25 archives
+  take 31 s the first time [observed: fnvtool, below], nothing after.
+- **Compared**: the server sends its own in the manifest (`Manifest::archives`); a player's
+  plan refuses before anything is fetched when its mounted ones differ: "your Fallout -
+  Meshes.bsa is not the server's: another version of the game, or an edited one (its meshes
+  differ)", one missing ("… (a part of the game) is needed"), one more ("… is not the
+  server's: take it out of the game's Data folder"), another order (the archive list,
+  `.override` files). An archive with no file counted (`Fallout - Voices1.bsa`) is the
+  player's language and not compared. The game's report before its log-in carries its
+  plugins and its archives (`resources::Report` in `PluginsPart`); the server checks both
+  and sends a game whose archives differ away as one whose plugins do (26.14).
+- **A player's mount is locked** (`fnv_vfs::set_lock`, `resources::lock`): a run with
+  `--join` mounts the game's own archives from Data only, the server's folder only as far as
+  its `content.txt` names, NVForever's own `coop-assets` only where they add a file; of its
+  own loose files (Data, the home's mods folder, Mod Organizer's) only those in the folders
+  left out above. Its own mods (other archives, loose meshes, textures, animations, sounds)
+  are left out there, one log line says how many ("online: this game's own mods left out on
+  a server … archives none; 324 loose files"), and they stay for its other games.
+- **The server's folder checked each start**: each file the run mounted from it is hashed
+  again before the plan; one changed since its fetch is thrown away with its kept copy and
+  fetched again (the run then starts again with it). Not cached: the server's files are a
+  mod's size, not the game's.
+- **The server hands out what it loads** (`resources::server_files`): besides its packages
+  (26.17), the archives it mounts from its Data or home's mods folder that are not the
+  game's (a mod's `<plugin> - Main.bsa`), and the loose files there in `meshes`, `textures`,
+  `sound` (not `sound\songs`), `menus`, `fonts`, `trees`, `lsdata`, `lodsettings`, `facegen`,
+  but a loose file the same as the game's own archive's copy. Music, radio songs, videos
+  and the original's shader packages lie loose in the game's own Data [observed: the
+  owner's Steam Data] and are never handed out, nor anything else there (the script
+  extender's folder). A player fetches them as the packages' (26.17) and mounts them from
+  the server's folder, so a server's animation or texture mods in Data reach every player.
+- **`fnvtool masters archives --data <Data>`**: a text report of each of the game's
+  archives' file hash, fingerprint and per-folder fingerprints, to compare a friend's
+  install with the server's (counts and hashes only).
+- **What it does not stop**: a game whose program was changed can send any report and
+  mount anything (the code is open). These checks keep honest games on the server's files
+  and stop a swapped file; what a player does is the server's own check against its own
+  data (its line of sight through its own meshes, 26.22). The kept fingerprints trust a
+  file's size and time.
+- Tests: an archive stored otherwise, or with another language's voices, prints the same,
+  a changed mesh does not, one of voices only has no folder (fnv-bsa); archives compared by
+  name, order and fingerprint, voices-only ones skipped, an unread one never the same; what
+  a server hands out loose; the report read back (nvforever `online::resources`); the
+  game's archives known by name (fnvtool).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

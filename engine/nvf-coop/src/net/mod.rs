@@ -149,7 +149,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// SHA-256 before the log-in (`repl::Account::ManifestPart`), a game's list with its
 /// hashes (`PluginsPart`), and the server's plugins handed out (`FileAsk`, `FileChunk`).
 /// 170 (26.15): the game's masters compared by fingerprint, language plugins marked.
-pub const VERSION: u16 = 170;
+/// 171 (26.24): the game's own archives compared by fingerprint (the manifest's `archives`,
+/// and a game's report of its plugins and archives in `PluginsPart`).
+pub const VERSION: u16 = 171;
 
 mod codec;
 #[doc(hidden)]

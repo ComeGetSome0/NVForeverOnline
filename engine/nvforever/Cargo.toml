@@ -10,6 +10,7 @@ publish = false
 bevy.workspace = true
 nvf-assets.workspace = true
 fnv-nif.workspace = true
+fnv-bsa.workspace = true
 fnv-esm.workspace = true
 fnv-world.workspace = true
 fnv-dds.workspace = true

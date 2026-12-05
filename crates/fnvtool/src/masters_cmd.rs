@@ -25,6 +25,17 @@ pub enum MastersCmd {
         /// The plugins (default: the game's masters in Data and their language plugins).
         names: Vec<String>,
     },
+    /// The game's own archives' fingerprints (what their files hold, by path, leaving out
+    /// voices, menus, fonts, interface pictures, music and videos: what a translation
+    /// changes), by top folder. An online server compares them; a report to send and
+    /// compare, counts and hashes only.
+    Archives {
+        /// The game's folder or its Data folder.
+        #[arg(long)]
+        data: PathBuf,
+        /// The archives (default: the game's own archives in Data).
+        names: Vec<String>,
+    },
 }
 
 pub fn main(cmd: MastersCmd) -> ExitCode {
@@ -41,7 +52,59 @@ pub fn main(cmd: MastersCmd) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        MastersCmd::Archives { data, names } => match archives_report(&data, &names) {
+            Ok(lines) => {
+                for l in lines {
+                    println!("{l}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            }
+        },
     }
+}
+
+/// Whether `name` is one of the game's own archives: `Fallout - <part>.bsa`, `Update.bsa`, or
+/// a master's `<master> - <part>.bsa` [observed: the Steam install's Data folder].
+fn official_archive(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    let Some(stem) = low.strip_suffix(".bsa") else { return false };
+    stem == "update" || stem.split_once(" - ").is_some_and(|(owner, _)| owner == "fallout" || masters().iter().any(|m| m.to_ascii_lowercase().strip_suffix(".esm") == Some(owner)))
+}
+
+fn archives_report(data: &Path, names: &[String]) -> anyhow::Result<Vec<String>> {
+    use fnv_bsa::fingerprint;
+    let dir = if data.join("Data").is_dir() && !data.join("FalloutNV.esm").is_file() { data.join("Data") } else { data.to_path_buf() };
+    let mut out = vec![
+        format!("NVForever archive fingerprints ({})", fingerprint::FORMAT),
+        format!("Counts and hashes only, none of the game's data. Left out: {}.", fingerprint::OWN_FOLDERS.join(", ")),
+    ];
+    let mut names: Vec<String> = if names.is_empty() {
+        std::fs::read_dir(&dir)?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| official_archive(n)).collect()
+    } else {
+        names.to_vec()
+    };
+    names.sort_by_key(|n| n.to_ascii_lowercase());
+    for name in &names {
+        out.push(String::new());
+        out.push(name.clone());
+        let Some(path) = find(&dir, name) else {
+            out.push("  not in Data".into());
+            continue;
+        };
+        let started = std::time::Instant::now();
+        let fp = fingerprint::fingerprint(&path, fingerprint::counted)?;
+        eprintln!("{name}: {:.2} s", started.elapsed().as_secs_f64());
+        out.push(file_line(&path)?);
+        out.push(format!("  fingerprint {} ({} files counted)", fp.sha256, fp.files));
+        for f in &fp.folders {
+            out.push(format!("    {:<10} {:>7}  {}", f.name, f.files, &f.sha256[..16]));
+        }
+    }
+    Ok(out)
 }
 
 /// `name` in `dir`, whatever its case on disk.
@@ -162,5 +225,14 @@ mod tests {
         assert_eq!(lang_of("FalloutNV.esm"), "FalloutNV_lang.esp");
         assert_eq!(lang_of("DeadMoney.esm"), "DeadMoney_lang.esp");
         assert_eq!(masters().len(), 10);
+    }
+
+    #[test]
+    fn the_games_own_archives_are_known_by_name() {
+        assert!(official_archive("Fallout - Meshes.bsa"));
+        assert!(official_archive("DeadMoney - Main.bsa"));
+        assert!(official_archive("update.bsa"));
+        assert!(!official_archive("NewVegasAdditions - Main.bsa"));
+        assert!(!official_archive("Fallout.esm"));
     }
 }

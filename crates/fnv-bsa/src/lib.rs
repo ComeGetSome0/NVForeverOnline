@@ -12,6 +12,8 @@
 //! Tolerance rules (spec section 7): unknown flag bits are preserved and reported,
 //! never silently dropped. Anything inconsistent becomes a `Warning`, not a panic.
 
+pub mod fingerprint;
+
 use fnv_util::Cursor;
 use rayon::prelude::*;
 use std::fs::File;
