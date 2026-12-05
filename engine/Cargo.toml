@@ -21,6 +21,7 @@ fnv-dds = { path = "../crates/fnv-dds" }
 fnv-pbr = { path = "../crates/fnv-pbr" }
 fnv-spt = { path = "../crates/fnv-spt" }
 fnv-font = { path = "../crates/fnv-font" }
+fnv-bsa = { path = "../crates/fnv-bsa" }
 fnv-vfs = { path = "../crates/fnv-vfs" }
 fnv-esm = { path = "../crates/fnv-esm" }
 fnv-world = { path = "../crates/fnv-world" }

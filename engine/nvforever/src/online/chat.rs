@@ -9,7 +9,7 @@
 //!   [`NEAR`] of the sayer (Nearby, the sayer too). Every line is in its log (`chat: ...`),
 //!   so in the server window too; `say` (`online::admin`) is the server's own words on the
 //!   screen.
-//! - **An admin's commands** (§26.24): a line `/god` from an admin switches its own
+//! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
 
 use super::Coop;

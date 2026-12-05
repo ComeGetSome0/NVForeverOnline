@@ -160,7 +160,7 @@ pub fn unpack_chat(item: &[u8]) -> Option<Chat> {
     r.0.is_empty().then_some(m)
 }
 
-/// An online server's game master tools (online-server.md §26.25; the owner, 2026-12-05:
+/// An online server's game master tools (online-server.md §26.26; the owner, 2026-12-05:
 /// "for the GM a window with a search over items, and spawn them"): the server says which
 /// of its players are game masters, a game master's game asks for items, the server checks
 /// and gives them.
@@ -1167,7 +1167,7 @@ pub enum Effect {
     /// [`UNLOCK_DOORS`], [`UNLOCK_CONTAINERS`]). Sent when they change and when a guest's
     /// stream starts.
     Rules { friendly_fire: bool, unlocked: u8 },
-    /// An online server to one player (online-server.md §26.24): the server's Hardcore
+    /// An online server to one player (online-server.md §26.25): the server's Hardcore
     /// mode, which that player's game plays by whatever its own setting, and whether that
     /// player is in godmode (an admin's). Sent when its stream starts and when either
     /// changes.

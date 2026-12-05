@@ -115,6 +115,33 @@ pub fn mod_dir_file(name: &str) -> Option<PathBuf> {
     })
 }
 
+/// A file a mount is about to take, for the run's [`set_lock`].
+#[derive(Clone, Copy, Debug)]
+pub enum Source<'a> {
+    /// An archive, by its display name and the file it opens from.
+    Archive { name: &'a str, file: &'a Path },
+    /// A loose file of folder `root`, by its normalised path; `replaces`: a file of that
+    /// path is mounted already (an archive's or a lower folder's).
+    Loose { root: &'a Path, key: &'a str, replaces: bool },
+}
+
+/// The run's lock: which archives and loose files a mount may take.
+pub type Lock = dyn Fn(Source<'_>) -> bool + Send + Sync;
+
+static LOCK: std::sync::OnceLock<Box<Lock>> = std::sync::OnceLock::new();
+
+/// Lock the run's mounts to the files `allow` takes, before any is made (a player of an
+/// online server: the game's own archives and the server's files only, private fork,
+/// docs/design/online-server.md §26.24). Once per run: a second call is refused (false).
+pub fn set_lock(allow: Box<Lock>) -> bool {
+    LOCK.set(allow).is_ok()
+}
+
+/// Whether the run's lock takes `s` (everything without one).
+fn allowed(s: Source<'_>) -> bool {
+    LOCK.get().is_none_or(|f| f(s))
+}
+
 static ARCHIVE_LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// Set the run's base archive list (an `SArchiveList` from NVForever's own INI, or
@@ -225,6 +252,9 @@ pub struct Vfs {
     /// with why. The game will not start with one (engine `main.rs`); tools go on with
     /// what reads.
     broken: Vec<(String, String)>,
+    /// Archives the run's lock left out ([`set_lock`]), and how many loose files.
+    locked_out: Vec<String>,
+    locked_loose: usize,
 }
 
 impl Vfs {
@@ -363,8 +393,15 @@ impl Vfs {
             under_loose: HashMap::new(),
             skipped: Vec::new(),
             broken: Vec::new(),
+            locked_out: Vec::new(),
+            locked_loose: 0,
         };
         for (name, file) in archives {
+            if !allowed(Source::Archive { name, file }) {
+                tracing::info!(archive = %name, path = %file.display(), "archive left out: the run's lock does not take it");
+                vfs.locked_out.push(name.clone());
+                continue;
+            }
             // A bad or wrong-version archive is skipped; the others still load.
             let a = match Archive::open(file) {
                 Ok(a) => a,
@@ -406,6 +443,10 @@ impl Vfs {
             if !key.contains('\\') {
                 continue;
             }
+            if !allowed(Source::Loose { root, key: &key, replaces: self.index.contains_key(&key) }) {
+                self.locked_loose += 1;
+                continue;
+            }
             if let Some(under @ Location::Archive { .. }) = self.index.insert(key.clone(), Location::Loose) {
                 self.under_loose.insert(key.clone(), under);
             }
@@ -425,6 +466,10 @@ impl Vfs {
         for rel in files {
             let key = normalize(&rel.to_string_lossy());
             if !key.contains('\\') {
+                continue;
+            }
+            if !allowed(Source::Loose { root: &dir, key: &key, replaces: self.index.contains_key(&key) }) {
+                self.locked_loose += 1;
                 continue;
             }
             if let Some(under @ Location::Archive { .. }) = self.index.insert(key.clone(), Location::Loose) {
@@ -575,6 +620,16 @@ impl Vfs {
     /// Archives and loose folders skipped because they could not be read: (name, why).
     pub fn skipped(&self) -> &[(String, String)] {
         &self.skipped
+    }
+
+    /// Archives the run's lock left out ([`set_lock`]) and how many loose files.
+    pub fn locked_out(&self) -> (&[String], usize) {
+        (&self.locked_out, self.locked_loose)
+    }
+
+    /// The archives mounted with the files they opened from, lowest precedence first.
+    pub fn archive_files(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.archives.iter().map(|(n, _)| n.as_str()).zip(self.archive_files.iter().map(PathBuf::as_path))
     }
 
     /// Archives that cannot be opened or whose header or tables are damaged: (name, why).

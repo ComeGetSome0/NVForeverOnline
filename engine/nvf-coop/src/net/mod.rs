@@ -149,10 +149,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// SHA-256 before the log-in (`repl::Account::ManifestPart`), a game's list with its
 /// hashes (`PluginsPart`), and the server's plugins handed out (`FileAsk`, `FileChunk`).
 /// 170 (26.15): the game's masters compared by fingerprint, language plugins marked.
-/// 172 (26.24): a player told the server's Hardcore mode and its own godmode
+/// 171 (26.24): the game's own archives compared by fingerprint (the manifest's `archives`,
+/// and a game's report of its plugins and archives in `PluginsPart`).
+/// 172 (26.25): a player told the server's Hardcore mode and its own godmode
 /// (`repl::Effect::Standing`).
-/// 173 (26.25): the game master tools (`repl::Gm`).
-pub const VERSION: u16 = 173;
+/// 173 (26.26): the game master tools (`repl::Gm`).
+/// 174: 171 + 172 + 173 merged.
+pub const VERSION: u16 = 174;
 
 mod codec;
 #[doc(hidden)]

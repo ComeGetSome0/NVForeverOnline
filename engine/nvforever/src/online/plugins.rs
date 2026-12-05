@@ -74,6 +74,9 @@ pub struct Manifest {
     /// The port its files come from over HTTP (0: over the game's link only).
     #[serde(default)]
     pub http_port: u16,
+    /// The game's own archives it mounts, by fingerprint (§26.24; never handed out).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archives: Vec<super::resources::ArchivePrint>,
 }
 
 /// The most plugins a list may name (FormIDs have one byte for it).
@@ -193,6 +196,7 @@ pub fn to_bytes<T: Serialize>(v: &T) -> Vec<u8> {
     serde_json::to_vec(v).unwrap_or_default()
 }
 
+#[cfg(test)]
 pub fn list_from_bytes(b: &[u8]) -> Option<Vec<Entry>> {
     serde_json::from_slice::<Vec<Entry>>(b).ok().filter(|l| l.len() <= MOST)
 }
@@ -618,6 +622,7 @@ pub fn start_hashing() {
             eprintln!("plugins: {} plugins hashed ({}) in {:.2} s", list.len(), megabytes(bytes), started.elapsed().as_secs_f64());
             fingerprint_masters(paths, &mut list);
             hash_assets(&list);
+            super::resources::print_all();
             eprintln!("plugins: the game's masters fingerprinted, its language plugins checked, {:.2} s in all", started.elapsed().as_secs_f64());
             let _ = LOCAL.set(list);
         });

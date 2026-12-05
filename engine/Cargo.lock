@@ -4960,6 +4960,7 @@ dependencies = [
  "flate2",
  "fnv-actor",
  "fnv-ai",
+ "fnv-bsa",
  "fnv-collide",
  "fnv-combat",
  "fnv-dds",

@@ -1877,7 +1877,7 @@ pub struct Game<'a> {
     /// hurt them meanwhile, or nobody's ([`Game::coop_talk_kill`]; `combat::talk_guard`).
     pub coop_talking: BTreeSet<FormId>,
     /// An online server: the players' stand-ins in godmode (an admin's, the engine sets it
-    /// each frame, online-server.md §26.24): no hit, blast or effect takes their health,
+    /// each frame, online-server.md §26.25): no hit, blast or effect takes their health,
     /// as the player's own god mode keeps its health ([`Game::is_immune`]).
     pub coop_gods: BTreeSet<FormId>,
     /// Co-op, the host's setting "Players can kill NPCs in conversation" (on by default).

@@ -1,4 +1,4 @@
-//! An online server's admins and what only they have (docs/design/online-server.md §26.24):
+//! An online server's admins and what only they have (docs/design/online-server.md §26.25):
 //! the accounts named in `--admins` (`admins` in server.ini), and the server's operator's
 //! `admin <player> on|off` for this run. A player is an admin by its account's name (the
 //! player's name from the log-in on), whatever case it is written in; a player logged in
@@ -10,7 +10,7 @@
 //!   `Effect::God`). Kept by account for the run: a player that comes back is still in
 //!   it, a server that starts again forgets it. Only an admin can be in godmode: one
 //!   whose admin is taken away leaves it.
-//! - Other admin tools (the in-game item window, §26.24) ask [`is_admin`].
+//! - Other admin tools (the in-game item window, §26.26) ask [`is_admin`].
 //!
 //! Log: `roles: ...`.
 

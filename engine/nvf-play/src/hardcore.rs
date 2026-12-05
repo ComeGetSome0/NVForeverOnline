@@ -7,7 +7,7 @@
 //! - The game changing it itself (a script's or the console's SetHardcore, a loaded save
 //!   that has it set) moves the switch, so the page shows what the game plays by.
 //! - A new game that never set it plays by the switch.
-//! - An online server's Hardcore mode ([`force`], online-server.md §26.24) wins over the
+//! - An online server's Hardcore mode ([`force`], online-server.md §26.25) wins over the
 //!   switch and over the game's own SetHardcore while this game plays on that server; the
 //!   switch is left as the player set it.
 

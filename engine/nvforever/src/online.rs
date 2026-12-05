@@ -151,6 +151,7 @@ mod standing;
 pub mod plugins;
 mod plugin_sync;
 pub mod packages;
+pub mod resources;
 mod content_http;
 mod zip;
 mod wagers;
@@ -577,7 +578,7 @@ static STORY_PLUGINS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 static SERVER_TIMESCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
 
 /// An online server's Hardcore mode and XP multiplier (`--hardcore`, `--xp-multiplier`,
-/// online-server.md §26.24, `standing`).
+/// online-server.md §26.25, `standing`).
 static SERVER_RULES: std::sync::OnceLock<(bool, f64)> = std::sync::OnceLock::new();
 
 /// Note the server's Hardcore mode and XP multiplier (main, at start).

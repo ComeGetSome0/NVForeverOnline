@@ -1,5 +1,5 @@
 //! An online server's rules for its players' characters (docs/design/online-server.md
-//! §26.24): Hardcore mode, the XP multiplier and an admin's godmode.
+//! §26.25): Hardcore mode, the XP multiplier and an admin's godmode.
 //!
 //! - **Hardcore** (`--hardcore`, `hardcore` in server.ini): the server's world plays by it
 //!   (the weight of ammunition, the effects whose conditions ask for it), and each player's

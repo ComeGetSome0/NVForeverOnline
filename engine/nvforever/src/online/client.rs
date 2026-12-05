@@ -30,14 +30,14 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
         // The chat box's lines sent and shown (`chat`).
         .add_systems(Update, chat::chat_client.after(replication::replicate))
-        // The game master window's role and asks (`gm`, §26.25).
+        // The game master window's role and asks (`gm`, §26.26).
         .add_systems(Update, gm::gm_client.after(replication::replicate))
         .add_systems(Update, trade::trades_client.after(replication::replicate))
         // What this player stakes, wins and trades (`wagers`, §26.6).
         .add_systems(Update, wagers::wagers_client.after(replication::replicate).before(characters::keep_characters))
         // The server's notices (`zones`).
         .add_systems(Update, zones::safe_zones_client.after(replication::replicate))
-        // The server's Hardcore mode and this player's godmode (`standing`, §26.24).
+        // The server's Hardcore mode and this player's godmode (`standing`, §26.25).
         .add_systems(Update, standing::standing_client.after(replication::replicate))
         // The server's plugins checked and fetched before the log-in (`plugin_sync`).
         .add_systems(Update, plugin_sync::plugin_sync_client.after(replication::replicate).before(accounts::accounts_client).before(syncing::syncing))

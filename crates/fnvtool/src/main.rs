@@ -100,8 +100,8 @@ enum Cmd {
     /// ESM/ESP plugins.
     #[command(subcommand)]
     Esm(EsmCmd),
-    /// The game's masters: fingerprints to compare two installs (online servers compare
-    /// masters by them).
+    /// The game's masters and archives: fingerprints to compare two installs (online servers
+    /// compare them).
     #[command(subcommand)]
     Masters(masters_cmd::MastersCmd),
     /// NIF meshes and KF animations.

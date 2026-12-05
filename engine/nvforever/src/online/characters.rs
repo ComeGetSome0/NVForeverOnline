@@ -240,7 +240,7 @@ impl Kept {
     /// The server: one of its events gave player `to` `xp` experience (before its perks)
     /// and `karma`: on its character by the game's rules (module notes).
     pub(super) fn earned(&mut self, to: u8, xp: f64, karma: f64) {
-        // The server's XP multiplier (`--xp-multiplier`, §26.24); a loss is not multiplied.
+        // The server's XP multiplier (`--xp-multiplier`, §26.25); a loss is not multiplied.
         let xp = if xp > 0.0 { xp * super::xp_multiplier() } else { xp };
         if xp != 0.0 || karma != 0.0 {
             self.progress_in.push((to, xp, karma));

@@ -1,4 +1,4 @@
-//! An online server's game master tools, their network side (online-server.md §26.25; the
+//! An online server's game master tools, their network side (online-server.md §26.26; the
 //! owner, 2026-12-05: "in the game, for the GM, a window with a search over items, and
 //! spawn them"; the window is `nvf_play::gm_window`).
 //!

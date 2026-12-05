@@ -397,7 +397,7 @@ impl App {
                     if ui.small_button("Kick").clicked() {
                         self.send(&format!("kick {id}"));
                     }
-                    // Admin for this run, and godmode for an admin (online-server.md §26.24).
+                    // Admin for this run, and godmode for an admin (online-server.md §26.25).
                     let admin = p["admin"].as_bool().unwrap_or(false);
                     let god = p["god"].as_bool().unwrap_or(false);
                     if ui.selectable_label(admin, "Admin").on_hover_text("An admin for this run (admins in server.ini keeps one)").clicked() {

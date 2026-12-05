@@ -2835,7 +2835,95 @@ wip that online/server-lean-1 replaced. Protocol 170.
   differs), which was built with release-quick and live-checked (§26.22) and is the test
   build in the folder; no new build was made. Nothing pushed.
 
-### 26.24 Hardcore, an XP multiplier and admins' godmode (2026-12-05)
+### 26.24 The game's archives checked, the server's mods in Data handed out (2026-12-05)
+
+The owner's ask (2026-12-05): a player's meshes, textures and animations were never checked
+(26.14 checks plugins only), so a game with see-through walls or faster animations played;
+"and the resources should come from the server too". Protocol 171 [design].
+
+- **The game's own archives by fingerprint** (`fnv_bsa::fingerprint`,
+  docs/spec-notes/archive-fingerprint.md): the SHA-256 of each file's decoded bytes by path,
+  by top folder, leaving out `sound\voice\`, `menus\`, `fonts\`, `textures\interface\`,
+  `music\`, `sound\songs\`, `video\`, `shaders\` (a translation's folders and nothing a cheat
+  comes from), so another language plays and an edited archive does not. Every game, server
+  and player, fingerprints the game's own archives it mounted (`online::resources`:
+  `Fallout - *.bsa`, `Update.bsa`, the add-ons'; not a mod manager's
+  `Fallout - Invalidation.bsa`) on the plugins' thread, and keeps them in its home
+  (`server-content/archive-prints.json`, by file, size and time): the owner's 25 archives
+  take 31 s the first time [observed: fnvtool, below], nothing after.
+- **Compared**: the server sends its own in the manifest (`Manifest::archives`); a player's
+  plan refuses before anything is fetched when its mounted ones differ: "your Fallout -
+  Meshes.bsa is not the server's: another version of the game, or an edited one (its meshes
+  differ)", one missing ("… (a part of the game) is needed"), one more ("… is not the
+  server's: take it out of the game's Data folder"), another order (the archive list,
+  `.override` files). An archive with no file counted (`Fallout - Voices1.bsa`) is the
+  player's language and not compared. The game's report before its log-in carries its
+  plugins and its archives (`resources::Report` in `PluginsPart`); the server checks both
+  and sends a game whose archives differ away as one whose plugins do (26.14).
+- **A player's mount is locked** (`fnv_vfs::set_lock`, `resources::lock`): a run with
+  `--join` mounts the game's own archives from Data only, the server's folder only as far as
+  its `content.txt` names, NVForever's own `coop-assets` only where they add a file; of its
+  own loose files (Data, the home's mods folder, Mod Organizer's) only those in the folders
+  left out above. Its own mods (other archives, loose meshes, textures, animations, sounds)
+  are left out there, one log line says how many ("online: this game's own mods left out on
+  a server … archives none; 324 loose files"), and they stay for its other games.
+- **The server's folder checked each start**: each file the run mounted from it is hashed
+  again before the plan; one changed since its fetch is thrown away with its kept copy and
+  fetched again (the run then starts again with it). Not cached: the server's files are a
+  mod's size, not the game's.
+- **The server hands out what it loads** (`resources::server_files`): besides its packages
+  (26.17), the archives it mounts from its Data or home's mods folder that are not the
+  game's (a mod's `<plugin> - Main.bsa`), and the loose files there in `meshes`, `textures`,
+  `sound` (not `sound\songs`), `menus`, `fonts`, `trees`, `lsdata`, `lodsettings`, `facegen`,
+  but a loose file the same as the game's own archive's copy. Music, radio songs, videos
+  and the original's shader packages lie loose in the game's own Data [observed: the
+  owner's Steam Data] and are never handed out, nor anything else there (the script
+  extender's folder). A player fetches them as the packages' (26.17) and mounts them from
+  the server's folder, so a server's animation or texture mods in Data reach every player.
+- **`fnvtool masters archives --data <Data>`**: a text report of each of the game's
+  archives' file hash, fingerprint and per-folder fingerprints, to compare a friend's
+  install with the server's (counts and hashes only).
+- **What it does not stop**: a game whose program was changed can send any report and
+  mount anything (the code is open). These checks keep honest games on the server's files
+  and stop a swapped file; what a player does is the server's own check against its own
+  data (its line of sight through its own meshes, 26.22). The kept fingerprints trust a
+  file's size and time.
+- Tests: an archive stored otherwise, or with another language's voices, prints the same,
+  a changed mesh does not, one of voices only has no folder (fnv-bsa); archives compared by
+  name, order and fingerprint, voices-only ones skipped, an unread one never the same; what
+  a server hands out loose; the report read back (nvforever `online::resources`); the
+  game's archives known by name (fnvtool).
+- Live check [observed 2026-12-05, release-quick, the owner's Steam Data, server on 27985,
+  HTTP 27986; headless games, each with a fresh home, `--data` and `NVF_REPORTS=0`]:
+  - Server, the 10 masters: "543 files of the mods in Data and the mods folder go to the
+    players too (0 loose files the same as the game's own left out)", "523 files go out over
+    HTTP" (the same bytes once), "the game's 21 archives fingerprinted (21 read …) in
+    29.55 s"; started again with its home: "0 read … in 0.00 s".
+  - Player A (registering): "this game's own mods left out on a server …: archives none;
+    601 loose files", 21 archives in 15.49 s, 543 files (73.8 MB) fetched over HTTP in 5 s,
+    one start again with `--plugin-dir` ("543 loose files" mounted over Data; "0 read" this
+    time), then on the server "accounts: player 1 loads the server's 10 plugins, the same
+    bytes, and the game's 21 archives, the same fingerprints". The fetched
+    `meshes\characters\_1stperson\1hpAim.kf` in its server folder is a hard link to its blob
+    in `server-content\files`.
+  - One byte of that `.kf` changed (file and blob, one hard link), A started again: "…
+    1hpAim.kf is not what the server handed out (changed since): thrown away, fetched
+    again", "fetching 1 files …", a start again, logged in; the file's SHA-256 the server's.
+  - `NVF_ARCHIVE_ORDER` with `Fallout - Meshes.bsa` first: "the game's archives load in
+    another order (Fallout - Textures.bsa must be number 1): check the archive list …";
+    without it: "Fallout - Meshes.bsa (a part of the game) is needed: install it" (20
+    archives fingerprinted). Both before any fetch, both sent to the main menu.
+  - `--data` a folder of hard links to Data's top files with a copied `Update.bsa`, one byte
+    changed 200 000 bytes into `walllong.nif` (stored uncompressed): "your Update.bsa is not
+    the server's: another version of the game, or an edited one (its meshes differ)". Such a
+    folder must not hold the home or the program (the overlap check refuses the run, right).
+  - The main menu's words for an archive refusal open "This server's plugins are not this
+    game's: …" (the plugins' wording, 26.14), not quite right for an archive.
+  - `fnvtool masters archives --data <Data>`: 22 archives (with `Fallout - Invalidation.bsa`,
+    no file counted) in 55 s while a build ran. 2 netbots (protocol 171) joined, logged in
+    and had their characters taken.
+
+### 26.25 Hardcore, an XP multiplier and admins' godmode (2026-12-05)
 
 The owner asked (2026-12-05) for more server settings: Hardcore mode on or off, an XP
 multiplier, and godmode for the admin. There were no admins: accounts had no roles.
@@ -2844,7 +2932,7 @@ multiplier, and godmode for the admin. There were no admins: accounts had no rol
   (server.ini, `--admins`; names split at spaces or commas, any case), and those the
   operator's `admin <player> on|off` makes for this run. `admins` lists them. A player is
   one by its account's name; one logged in to no account is none. The in-game item window
-  (§26.25) asks the same `roles::is_admin`.
+  (§26.26) asks the same `roles::is_admin`.
 - **Godmode** (`god <player> [on|off]` at the console or the window's God button, or
   `/god [on|off]` in the chat from an admin itself; the answer is a notice on its screen,
   the line goes to nobody else): only an admin, and taking the admin away ends it. Kept by
@@ -2871,13 +2959,13 @@ multiplier, and godmode for the admin. There were no admins: accounts had no rol
   status line's players).
 - **Checked**: see the live check below.
 
-### 26.25 The game master window: items found and spawned (2026-12-05)
+### 26.26 The game master window: items found and spawned (2026-12-05)
 
 The owner asked for "in the game, for the GM, a window with a search over items, and spawn
-them". A game master is an admin (`online/server/roles.rs`, §26.24: the accounts in
+them". A game master is an admin (`online/server/roles.rs`, §26.25: the accounts in
 `admins` of server.ini, and `admin <player> on|off` for the run).
 
-- **Protocol 173** (172 was §26.24's): a new reliable kind `repl::Gm` (13): `Role { admin }`, server to
+- **Protocol 173** (172 was §26.25's): a new reliable kind `repl::Gm` (13): `Role { admin }`, server to
   client, and `Spawn { form, count }`, client to server.
 - **The server** (`online/gm.rs`, `gm_server`) tells each logged-in player whether it is
   an admin, again whenever that changes. A spawn from a player who is not one is refused

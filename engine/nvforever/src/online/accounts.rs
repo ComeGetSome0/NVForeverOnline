@@ -293,15 +293,19 @@ pub fn accounts_server(mut coop: ResMut<Coop>) {
             Account::PluginsPart { serial, index, total, bytes } => {
                 let Some(whole) = st.plugin_parts.take(id, serial, index, total, bytes) else { continue };
                 let Some(ours) = super::plugins::local() else { continue };
-                let said = match super::plugins::list_from_bytes(&whole) {
-                    Some(theirs) => match super::plugins::differs(ours, &theirs) {
-                        None => Ok(theirs.len()),
+                let said = match super::resources::report_from_bytes(&whole) {
+                    Some(r) => match super::plugins::differs(ours, &r.plugins) {
+                        // The game's archives (§26.24): the server's own, by fingerprint.
+                        None => match super::resources::differs(super::resources::local(), &r.archives) {
+                            None => Ok((r.plugins.len(), r.archives.len())),
+                            Some(why) => Err(format!("your game's files are not the server's: {why}")),
+                        },
                         Some(why) => Err(why),
                     },
                     None => Err("your game's list of plugins does not read: update it".to_string()),
                 };
                 match &said {
-                    Ok(n) => info!("accounts: player {id} loads the server's {n} plugins, the same bytes"),
+                    Ok((n, a)) => info!("accounts: player {id} loads the server's {n} plugins, the same bytes, and the game's {a} archives, the same fingerprints"),
                     Err(why) => {
                         // Told why, then sent away (module notes): the server does not
                         // trust the game's own check.
@@ -405,7 +409,8 @@ pub fn accounts_client(
             Some(c) => {
                 // The plugins this game loads, before the log-in on the same stream.
                 let Some(list) = super::plugins::local() else { return };
-                let parts = nvf_coop::parts::pack(&super::plugins::to_bytes(&list));
+                let report = super::resources::Report { plugins: list.to_vec(), archives: super::resources::local().to_vec() };
+                let parts = nvf_coop::parts::pack(&super::plugins::to_bytes(&report));
                 let total = parts.len() as u16;
                 st.plugins_serial = st.plugins_serial.wrapping_add(1);
                 for (i, bytes) in parts.into_iter().enumerate() {
