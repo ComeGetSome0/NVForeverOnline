@@ -2957,7 +2957,24 @@ multiplier, and godmode for the admin. There were no admins: accounts had no rol
   count of a kill at once and takes the server's total two seconds later (§25 stage 3).
 - **Window**: the players' tab has Admin and God switches (from `admin` and `god` in the
   status line's players).
-- **Checked**: see the live check below.
+- **Checked** [observed 2026-12-05, merged build 07aeb6b (with §26.24 and §26.26, protocol
+  174), release-quick, the test build]: clippy (`-D warnings`) of fnv-game, nvf-server,
+  nvforever, nvf-play and nvf-coop; the engine's tests not run (the owner's wish). A server
+  with a copy of the test server.ini (the 10 masters, `hardcore = on`, `xp-multiplier = 3`,
+  `admins = NetBot1, GmTester`), 2 netbots and 2 headless clients (`NVF_COOP_TEST_SHEET`)
+  driven by `NVF_SERVER_TEST_COMMANDS`: "server: admins: gmtester, netbot1", "server:
+  Hardcore mode on, XP x3", "standing: the server's world plays in Hardcore mode on", each
+  player "standing: <name> is told: Hardcore mode on, godmode off"; `god NetBot2 on` before
+  it was one: "error: NetBot2 is not an admin (admin NetBot2 on, or admins in
+  server.ini)"; NetBot1 in godmode after `DamageAV Health 5000`: "GetAV Health >> 200", no
+  death; NetBot2, its godmode off: 200 to 180 after `DamageAV Health 20`; `admin NetBot2
+  off` ended its godmode ("NetBot2 is told: Hardcore mode on, godmode off"). `RewardXP 100`
+  on GmTester: "xp: +300 XP from a script", its character 10 to 310 XP, the client "holdings:
+  the server's XP taken: 310". The clients: "standing: the server plays in Hardcore mode on:
+  this game plays by it", "hardcore: Hardcore mode on (the server's)"; after `god GmTester
+  on`, "standing: godmode on (the server's word)", and `DamageAV Health 50` took nothing
+  off it. Without a sheet a headless client stays in the creation and has no stand-in (a
+  first run: godmode for netbots alike, the GM spawns "no body on the server yet").
 
 ### 26.26 The game master window: items found and spawned (2026-12-05)
 
@@ -2985,6 +3002,17 @@ them". A game master is an admin (`online/server/roles.rs`, §26.25: the account
   while the window has the keys.
 - **Test aid** `NVF_PLAY_TEST_GM="<seconds>:<search>:<count>;..."`: asks for the first
   item the search finds, as if chosen in the window (for netbot-free live checks).
+- **Checked** [observed 2026-12-05, build 07aeb6b, the run of §26.25]: GmTester (an admin
+  by `admins`) "gm: the server says this player is a game master", "gm: 3972 items to
+  search"; the aid `NVF_PLAY_TEST_GM="60:stimpak:5;..."` "finds Stimpak (00015169): 5
+  asked", the server "gm: GmTester spawned 5 x Stimpak (00015169)" four times and the
+  client's notice "Spawned 5 x Stimpak". The server's refusal of a non-admin was not
+  reached: a real client sends no spawn unless the server named it an admin (the window
+  and the aid stay shut), so only a forged client could ask; PlainTester sent none. The F7
+  window was not drawn (headless clients). The same run's clients: "accounts: player 4
+  loads the server's 10 plugins, the same bytes, and the game's 21 archives, the same
+  fingerprints" (§26.24 still holds). The test build in the folder and
+  `NVForever-online-test-07aeb6b.zip` are this build.
 - **Not yet**: a mouse in the window; spawning beside the player (NPCs, `spawn`) from the
   window; a count typed as a number.
 
