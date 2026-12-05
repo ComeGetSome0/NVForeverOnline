@@ -20,6 +20,17 @@
 //! - **An authored lock** (a door's or a container's, placed locked) that was opened is
 //!   locked again at its placed level (`World::relock_as_authored`).
 //!
+//! Stage R2 (online-server.md §26.29), each a server setting:
+//!
+//! - **A taken authored loose item** (placed in a plugin, picked up) lies at its placed
+//!   spot again (`World::put_back_as_placed`); off by default, as players would farm it.
+//!   Never a quest item, a persistent reference or one with a script of its own [design:
+//!   a quest may count on it being gone].
+//! - **A body that will not come back** (an actor that died in play whose base has no
+//!   Respawn) goes ([`ClockKind::Corpse`]), its loot with it. Not a player's stand-in (its
+//!   own rule, the server's `corpse-minutes`), not a persistent reference [design: a named
+//!   NPC's body may hold what a quest needs].
+//!
 //! What stays the original's:
 //!
 //! - A cell whose encounter zone has "Never Resets" resets nothing ([`Game::cell_never_resets`]).
@@ -42,12 +53,14 @@ pub struct RespawnHours {
     pub died: f64,
     pub opened: f64,
     pub unlocked: f64,
+    pub taken: f64,
+    pub corpse: f64,
 }
 
 impl RespawnHours {
     /// All three the same.
     pub fn all(hours: f64) -> RespawnHours {
-        RespawnHours { died: hours, opened: hours, unlocked: hours }
+        RespawnHours { died: hours, opened: hours, unlocked: hours, taken: hours, corpse: hours }
     }
 
     pub fn of(&self, kind: ClockKind) -> f64 {
@@ -55,8 +68,19 @@ impl RespawnHours {
             ClockKind::Died => self.died,
             ClockKind::Opened => self.opened,
             ClockKind::Unlocked => self.unlocked,
+            ClockKind::Taken => self.taken,
+            ClockKind::Corpse => self.corpse,
         }
     }
+}
+
+/// Which of stage R2's clocks run ([`Game::scan_respawn_clocks`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanRules {
+    /// Taken authored loose items come back.
+    pub items: bool,
+    /// Bodies that will not come back go.
+    pub corpses: bool,
 }
 
 /// A running clock, for the server's `respawn` command.
@@ -104,16 +128,45 @@ impl Game<'_> {
     /// (module notes): dead actors with Respawn, opened authored locks. The containers'
     /// clocks are started by whoever changes their contents (the server's shared
     /// containers). Returns the clocks started.
-    pub fn scan_respawn_clocks(&mut self) -> usize {
+    pub fn scan_respawn_clocks(&mut self, rules: ScanRules) -> usize {
         let placed = self.world.placed;
-        let actor = |r: FormId| placed.get(r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
-        let dead: Vec<FormId> = self.extra.iter().filter(|(&r, e)| e.dead && actor(r)).map(|(&r, _)| r).collect();
+        let forms = self.world.forms;
+        let placed_actor = |r: FormId| placed.get(r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
+        let made_actor = |r: FormId, w: &fnv_sim::World| r.is_dynamic() && w.peek(r).is_some_and(|s| matches!(forms.sig(s.base).as_ref(), Some(b"NPC_" | b"CREA")));
+        let dead: Vec<FormId> = self.extra.iter().filter(|(&r, e)| e.dead && (placed_actor(r) || made_actor(r, &self.world))).map(|(&r, _)| r).collect();
         let mut started = 0;
         for r in dead {
             // A corpse the plugins lay out (Base Health 0, `Game::starts_dead`) did not die
             // in play: it stays a corpse here (the cell reset keeps its own rule).
-            if self.respawns(r) && !self.starts_dead(r) && self.world.start_respawn_clock(r, ClockKind::Died) {
+            if self.starts_dead(r) || self.world.peek(r).is_some_and(|s| s.deleted()) {
+                continue;
+            }
+            let kind = if placed_actor(r) && self.respawns(r) {
+                ClockKind::Died
+            } else if rules.corpses && !self.is_coop_actor(r) && !placed.get(r).is_some_and(|p| p.in_persistent_group) {
+                ClockKind::Corpse
+            } else {
+                continue;
+            };
+            if self.world.start_respawn_clock(r, kind) {
                 started += 1;
+            }
+        }
+        if rules.items {
+            let taken: Vec<FormId> = self
+                .world
+                .changed()
+                .filter(|(id, s)| s.deleted() && placed.get(*id).is_some_and(|p| &p.sig == b"REFR" && !p.in_persistent_group && forms.item(p.base).is_some()))
+                .map(|(id, _)| id)
+                .collect();
+            for r in taken {
+                let base = placed.get(r).map_or(r, |p| p.base);
+                if self.world.is_quest_item(base) || self.ref_script(r).is_some() {
+                    continue;
+                }
+                if self.world.start_respawn_clock(r, ClockKind::Taken) {
+                    started += 1;
+                }
             }
         }
         let opened: Vec<FormId> = self.world.changed().filter(|(id, s)| placed.get(*id).is_some_and(|p| p.lock.is_some()) && s.lock.is_some_and(|l| !l.locked)).map(|(id, _)| id).collect();
@@ -130,6 +183,13 @@ impl Game<'_> {
             }
             if c.unlocked.is_some() && self.world.peek(r).is_none_or(|s| s.lock.is_none_or(|l| l.locked)) {
                 self.world.stop_respawn_clock(r, ClockKind::Unlocked);
+            }
+            // A setting turned off stops its clocks; an item back, a body gone or alive too.
+            if c.taken.is_some() && (!rules.items || self.world.peek(r).is_none_or(|s| !s.deleted())) {
+                self.world.stop_respawn_clock(r, ClockKind::Taken);
+            }
+            if c.corpse.is_some() && (!rules.corpses || !self.is_dead(r) || self.world.peek(r).is_some_and(|s| s.deleted())) {
+                self.world.stop_respawn_clock(r, ClockKind::Corpse);
             }
         }
         started
@@ -159,7 +219,7 @@ impl Game<'_> {
         if let Some(p) = self.world.placed.get(r) {
             out.push((p.cell, p.pos));
         }
-        if kind == ClockKind::Died {
+        if matches!(kind, ClockKind::Died | ClockKind::Corpse) {
             if let Some(s) = self.world.peek(r) {
                 out.push((s.cell, s.pos));
             }
@@ -170,11 +230,12 @@ impl Game<'_> {
     /// Why `r`'s run-out `kind` clock does not reset it now, if anything stops it apart
     /// from being seen (module notes).
     pub fn respawn_waits(&self, r: FormId, kind: ClockKind) -> Option<Wait> {
-        let cell = self.world.placed.get(r).and_then(|p| p.cell)?;
+        let cell = self.world.placed.get(r).and_then(|p| p.cell).or_else(|| self.world.peek(r).and_then(|s| s.cell))?;
         if self.cell_never_resets(cell) {
             return Some(Wait::NeverResets);
         }
-        if kind != ClockKind::Unlocked && !self.loaded_cells.contains(&cell) {
+        // Only what the cell reset also does waits for it (actors back, containers).
+        if matches!(kind, ClockKind::Died | ClockKind::Opened) && !self.loaded_cells.contains(&cell) {
             return Some(Wait::CellAway);
         }
         None
@@ -198,7 +259,7 @@ impl Game<'_> {
     /// the clock is stopped then (an actor alive again, a container that does not respawn).
     pub fn respawn_object(&mut self, r: FormId, kind: ClockKind) -> Option<ObjectReset> {
         let hours = self.world.respawn_clock_hours(r, kind).unwrap_or(0.0);
-        let cell = self.world.placed.get(r).and_then(|p| p.cell);
+        let cell = self.world.placed.get(r).and_then(|p| p.cell).or_else(|| self.world.peek(r).and_then(|s| s.cell));
         let done = match kind {
             ClockKind::Died => {
                 let ok = self.is_dead(r) && self.respawns(r) && cell.is_some();
@@ -211,6 +272,9 @@ impl Game<'_> {
             }
             ClockKind::Opened => self.world.reset_container(r),
             ClockKind::Unlocked => self.world.relock_as_authored(r),
+            ClockKind::Taken => self.world.put_back_as_placed(r),
+            // The body goes, what it still carries with it.
+            ClockKind::Corpse => self.is_dead(r) && self.world.set_deleted(r, true).is_ok(),
         };
         self.world.stop_respawn_clock(r, kind);
         if !done {

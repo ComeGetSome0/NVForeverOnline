@@ -477,7 +477,15 @@ fn respawn_lines(game: &fnv_game::Game<'_>, players: &[(nvf_coop::net::Place, [f
     let hours = crate::online::respawn::hours(game);
     let mut pending = game.respawn_pending(hours);
     pending.sort_by(|a, b| a.left.total_cmp(&b.left));
-    let mut out = vec![format!("{} respawn clocks (actors {:.0} h, containers {:.0} h, locks {:.0} h)", pending.len(), hours.died, hours.opened, hours.unlocked)];
+    let mut out = vec![format!(
+        "{} respawn clocks (actors {:.0} h, containers {:.0} h, locks {:.0} h, taken items {:.0} h, bodies that stay dead {:.0} h)",
+        pending.len(),
+        hours.died,
+        hours.opened,
+        hours.unlocked,
+        hours.taken,
+        hours.corpse
+    )];
     let placed = game.world.placed;
     let distance = crate::online::respawn::see_distance();
     for p in pending.iter().take(RESPAWN_LINES) {
@@ -497,6 +505,8 @@ fn respawn_lines(game: &fnv_game::Game<'_>, players: &[(nvf_coop::net::Place, [f
     if pending.len() > RESPAWN_LINES {
         out.push(format!("  and {} more", pending.len() - RESPAWN_LINES));
     }
+    let (n, oldest) = crate::online::respawn::litter_summary();
+    out.push(format!("{n} dropped items lying (the oldest {oldest:.0} min); they go after {} min unseen", crate::online::respawn::dropped_minutes()));
     out
 }
 

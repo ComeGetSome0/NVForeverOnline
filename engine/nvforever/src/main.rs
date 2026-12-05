@@ -805,6 +805,22 @@ struct Args {
     /// minimum (min) or the first player's, as the original (first).
     #[arg(long, requires = "server", value_parser = ["min", "first"], default_value = "min")]
     zone_level: String,
+    /// Online server (§26.29): authored loose items players took come back (on), or not
+    /// (off, the default: they would be farmed).
+    #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "off")]
+    respawn_items: String,
+    /// Online server (§26.29): game hours after it was taken an authored item comes back,
+    /// when no player sees its place (iHoursToRespawnCell without).
+    #[arg(long, requires = "server", value_parser = respawn_hours)]
+    respawn_item_hours: Option<f64>,
+    /// Online server (§26.29): real minutes an item dropped by a player or by the dead lies
+    /// before it goes, when no player sees it (0: never).
+    #[arg(long, requires = "server", default_value_t = online::respawn::DEFAULT_DROPPED_MINUTES)]
+    respawn_dropped_minutes: f32,
+    /// Online server (§26.29): game hours the body of an NPC that will not come back lies
+    /// before it goes with what it carries, when no player sees it (0: never).
+    #[arg(long, requires = "server", value_parser = respawn_hours, default_value_t = online::respawn::DEFAULT_CORPSE_HOURS)]
+    respawn_corpse_hours: f64,
     /// Online server (online-server.md §9.5): where no player can hurt another, a line
     /// each: `cell:<EditorID> [name]`, or `<reference> [radius] [name]` (a sphere round a
     /// placed reference, 500 units by default), `#` for comments.
@@ -1695,6 +1711,10 @@ fn main() -> AppExit {
             lock_hours: args.respawn_lock_hours,
             see_distance: args.respawn_see_distance.max(0.0),
             zone_min: args.zone_level == "min",
+            items: args.respawn_items == "on",
+            item_hours: args.respawn_item_hours,
+            dropped_minutes: args.respawn_dropped_minutes.max(0.0),
+            corpse_hours: args.respawn_corpse_hours,
         };
         online::respawn::set_settings(respawn);
         let h = |v: Option<f64>| v.map_or_else(|| "the plugins'".to_string(), |h| format!("{h}"));
@@ -1705,6 +1725,12 @@ fn main() -> AppExit {
             h(respawn.lock_hours),
             respawn.see_distance,
             if respawn.zone_min { "minimum" } else { "first player's" }
+        );
+        eprintln!(
+            "server: taken items come back: {}; dropped items go after {} min (0: never); bodies that stay dead go after {} h (0: never)",
+            if respawn.items { format!("on, after {} h", h(respawn.item_hours)) } else { "off".into() },
+            respawn.dropped_minutes,
+            respawn.corpse_hours
         );
         std::env::set_var(online::UNLOCK_ENV, &args.unlock);
         eprintln!("server: locks open for anyone: {}", args.unlock);

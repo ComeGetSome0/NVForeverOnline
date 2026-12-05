@@ -10,7 +10,10 @@
 //!
 //! - [`ClockKind::Died`]: an actor reference died;
 //! - [`ClockKind::Opened`]: a respawning container's contents were changed;
-//! - [`ClockKind::Unlocked`]: an authored lock was opened.
+//! - [`ClockKind::Unlocked`]: an authored lock was opened;
+//! - [`ClockKind::Taken`]: an authored loose item was taken (stage R2, off by default);
+//! - [`ClockKind::Corpse`]: an actor that will not come back died; its body goes when the
+//!   clock runs out (stage R2).
 //!
 //! This module only keeps the clocks (saved with the world, [`crate::Snapshot`]); the game
 //! layer decides when one has run out and what a reset does (`fnv_game::object_respawn`).
@@ -29,10 +32,14 @@ pub enum ClockKind {
     Opened,
     /// An authored lock was opened.
     Unlocked,
+    /// An authored loose item was taken.
+    Taken,
+    /// A body that will not come back lies there.
+    Corpse,
 }
 
 impl ClockKind {
-    pub const ALL: [ClockKind; 3] = [ClockKind::Died, ClockKind::Opened, ClockKind::Unlocked];
+    pub const ALL: [ClockKind; 5] = [ClockKind::Died, ClockKind::Opened, ClockKind::Unlocked, ClockKind::Taken, ClockKind::Corpse];
 
     /// A word for the log and the server's `respawn` command.
     pub fn word(self) -> &'static str {
@@ -40,6 +47,8 @@ impl ClockKind {
             ClockKind::Died => "died",
             ClockKind::Opened => "opened",
             ClockKind::Unlocked => "unlocked",
+            ClockKind::Taken => "was taken",
+            ClockKind::Corpse => "lay dead",
         }
     }
 }
@@ -53,6 +62,10 @@ pub struct RespawnClock {
     pub opened: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlocked: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corpse: Option<f32>,
 }
 
 impl RespawnClock {
@@ -62,6 +75,8 @@ impl RespawnClock {
             ClockKind::Died => self.died,
             ClockKind::Opened => self.opened,
             ClockKind::Unlocked => self.unlocked,
+            ClockKind::Taken => self.taken,
+            ClockKind::Corpse => self.corpse,
         }
     }
 
@@ -70,6 +85,8 @@ impl RespawnClock {
             ClockKind::Died => &mut self.died,
             ClockKind::Opened => &mut self.opened,
             ClockKind::Unlocked => &mut self.unlocked,
+            ClockKind::Taken => &mut self.taken,
+            ClockKind::Corpse => &mut self.corpse,
         }
     }
 
@@ -121,6 +138,21 @@ impl World<'_> {
         }
         let _ = self.lock(id, Some(level));
         self.stop_respawn_clock(id, ClockKind::Unlocked);
+        true
+    }
+
+    /// The authored loose item `id`, taken, lies at its placed spot again, its placed count
+    /// (a stack of one when the placement names none). `false` when it is no placed item.
+    pub fn put_back_as_placed(&mut self, id: FormId) -> bool {
+        let Some(p) = self.placed.get(id) else { return false };
+        if self.forms.item(p.base).is_none() {
+            return false;
+        }
+        let (cell, pos, rot, count) = (p.cell, p.pos, p.rot, self.forms.placed_count(p.base, p.count));
+        let Ok(s) = self.get(id) else { return false };
+        (s.cell, s.pos, s.rot, s.count) = (cell, pos, rot, count);
+        let _ = self.set_deleted(id, false);
+        self.stop_respawn_clock(id, ClockKind::Taken);
         true
     }
 

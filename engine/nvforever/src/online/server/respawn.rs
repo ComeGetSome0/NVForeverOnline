@@ -16,6 +16,12 @@
 //! - **What is kept**: a reset actor's or container's rows in the database (a body or a
 //!   container players changed, `stash`) are forgotten, so a restart does not put the old
 //!   contents back on the new ones.
+//! - **Stage R2** (§26.29): taken authored loose items come back after `item-hours` when
+//!   `items = on` (off by default); bodies that will not come back go after
+//!   `corpse-cleanup-hours` game hours (72; 0 keeps them); loose items dropped by players
+//!   or by the dead (`player_drop`, `dropped_by`) go after `dropped-minutes` real minutes
+//!   (30; 0 keeps them), unseen like the rest. The dropped items' minutes are counted from
+//!   when this run first saw them (not saved: a restart counts them again).
 //! - **Zones' levels** (`zone-level`): `min` (the default) gives a zone entered for the
 //!   first time its minimum level, not that of the player whose area loaded it; `first`
 //!   keeps the original's rule (`fnv_game::Game::zone_level_min`).
@@ -48,11 +54,33 @@ pub struct Settings {
     pub see_distance: f32,
     /// Zones take their minimum level (`zone-level = min`).
     pub zone_min: bool,
+    /// Taken authored loose items come back (`items = on`), after `item_hours`.
+    pub items: bool,
+    pub item_hours: Option<f64>,
+    /// Real minutes a dropped item lies before it goes (0: never).
+    pub dropped_minutes: f32,
+    /// Game hours a body that will not come back lies before it goes (0: never).
+    pub corpse_hours: f64,
 }
+
+/// `dropped-minutes` by default.
+pub const DEFAULT_DROPPED_MINUTES: f32 = 30.0;
+/// `corpse-cleanup-hours` by default.
+pub const DEFAULT_CORPSE_HOURS: f64 = 72.0;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { npc_hours: None, container_hours: None, lock_hours: None, see_distance: DEFAULT_SEE_DISTANCE, zone_min: true }
+        Settings {
+            npc_hours: None,
+            container_hours: None,
+            lock_hours: None,
+            see_distance: DEFAULT_SEE_DISTANCE,
+            zone_min: true,
+            items: false,
+            item_hours: None,
+            dropped_minutes: DEFAULT_DROPPED_MINUTES,
+            corpse_hours: DEFAULT_CORPSE_HOURS,
+        }
     }
 }
 
@@ -65,6 +93,11 @@ pub fn set_settings(s: Settings) {
 
 fn settings() -> Settings {
     SETTINGS.get().copied().unwrap_or_default()
+}
+
+/// `dropped-minutes`.
+pub(in crate::online) fn dropped_minutes() -> f32 {
+    settings().dropped_minutes
 }
 
 /// Units within which a player outdoors sees an object.
@@ -81,7 +114,28 @@ pub(in crate::online) fn zone_level_min() -> bool {
 pub(in crate::online) fn hours(game: &fnv_game::Game<'_>) -> RespawnHours {
     let s = settings();
     let cell = f64::from(game.world.respawn_hours());
-    RespawnHours { died: s.npc_hours.unwrap_or(cell), opened: s.container_hours.unwrap_or(cell), unlocked: s.lock_hours.unwrap_or(cell) }
+    RespawnHours { died: s.npc_hours.unwrap_or(cell), opened: s.container_hours.unwrap_or(cell), unlocked: s.lock_hours.unwrap_or(cell), taken: s.item_hours.unwrap_or(cell), corpse: s.corpse_hours }
+}
+
+/// Which of stage R2's clocks run.
+fn rules() -> fnv_game::object_respawn::ScanRules {
+    let s = settings();
+    fnv_game::object_respawn::ScanRules { items: s.items, corpses: s.corpse_hours > 0.0 }
+}
+
+/// The dropped items seen lying, by reference, with when each was first seen (module
+/// notes); read by the `respawn` command.
+static LITTER: std::sync::Mutex<std::collections::BTreeMap<FormId, std::time::Instant>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The dropped items counted and the oldest one's minutes, for `respawn`.
+pub(in crate::online) fn litter_summary() -> (usize, f32) {
+    let l = LITTER.lock().map(|l| l.clone()).unwrap_or_default();
+    (l.len(), l.values().map(|t| t.elapsed().as_secs_f32() / 60.0).fold(0.0, f32::max))
+}
+
+/// Whether `s` is a loose item a player or a dead actor dropped.
+fn litter(world: &fnv_sim::World<'_>, id: FormId, s: &fnv_sim::world::RefState) -> bool {
+    id.is_dynamic() && !s.deleted() && !s.shot && (s.player_drop || s.dropped_by.is_some()) && world.forms.item(s.base).is_some()
 }
 
 /// The players' places and feet.
@@ -105,6 +159,8 @@ pub(in crate::online) fn after_reset(coop: &Coop, game: &fnv_game::Game<'_>, r: 
         ClockKind::Died => "back alive at its place",
         ClockKind::Opened => "back to its contents",
         ClockKind::Unlocked => "locked again",
+        ClockKind::Taken => "lies at its place again",
+        ClockKind::Corpse => "taken away with what it carried",
     };
     info!(
         "respawn: {} {} ({}) {what}, {:.1} h after it {}{}",
@@ -115,7 +171,7 @@ pub(in crate::online) fn after_reset(coop: &Coop, game: &fnv_game::Game<'_>, r: 
         r.kind.word(),
         if why.is_empty() { String::new() } else { format!(" ({why})") }
     );
-    if r.kind != ClockKind::Unlocked {
+    if matches!(r.kind, ClockKind::Died | ClockKind::Opened | ClockKind::Corpse) {
         if let Some(store) = coop.characters.store() {
             store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.reference.0));
         }
@@ -137,7 +193,7 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, coop: Res<Coop>, m
     let distance = settings().see_distance;
     nvf_play::script::with_world(rt, sim, |rt| {
         let game = &mut rt.game;
-        game.scan_respawn_clocks();
+        game.scan_respawn_clocks(rules());
         let hours = hours(game);
         let due: Vec<(FormId, ClockKind)> = game.respawn_pending(hours).into_iter().filter(|p| p.left <= 0.0).map(|p| (p.reference, p.kind)).collect();
         for (r, kind) in due {
@@ -154,6 +210,27 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, coop: Res<Coop>, m
             }
         }
     });
+    // Dropped items (module notes).
+    let minutes = settings().dropped_minutes;
+    let Ok(mut seen_at) = LITTER.lock() else { return };
+    if minutes <= 0.0 {
+        seen_at.clear();
+        return;
+    }
+    let lying: Vec<(FormId, Option<FormId>, [f32; 3])> = sim.world.changed().filter(|(id, s)| litter(&sim.world, *id, s)).map(|(id, s)| (id, s.cell, s.pos)).collect();
+    let keep: std::collections::BTreeSet<FormId> = lying.iter().map(|x| x.0).collect();
+    seen_at.retain(|id, _| keep.contains(id));
+    for (id, cell, pos) in lying {
+        let lain = seen_at.entry(id).or_insert_with(std::time::Instant::now).elapsed().as_secs_f32();
+        if lain < minutes * 60.0 || seen(sim.world.placed, &players, cell, pos, distance) {
+            continue;
+        }
+        let base = sim.world.peek(id).map_or(id, |s| s.base);
+        if sim.world.set_deleted(id, true).is_ok() {
+            seen_at.remove(&id);
+            info!("respawn: dropped {} {id} cleared, {:.0} min after it was first seen lying", sim.name(base).unwrap_or("?"), lain / 60.0);
+        }
+    }
 }
 
 #[cfg(test)]
