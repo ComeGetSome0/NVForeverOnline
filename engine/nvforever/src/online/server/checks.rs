@@ -32,7 +32,7 @@
 //! `door:<ref>:<0|1>`, and for the hits' checks (`hits`, §26.22) `wield:<form>` (the
 //! state shows it in hand from then on) and `hit:<ref>:<damage>:<n>[:c]` (`n` hits with
 //! it, criticals with `c`; forms and references hexadecimal), and for the world's checks
-//! (§26.29) `carry:<ref>` / `farcarry:<ref>` (carried and put down at the player's feet
+//! (§26.31) `carry:<ref>` / `farcarry:<ref>` (carried and put down at the player's feet
 //! or 5000 units off), `grass:<item>` / `fargrass:<item>` (a burning landing there) and
 //! `campfire:<ref>`, and `needs:<rads>:<water>:<food>:<sleep>` (decimal: what its
 //! character says of its needs from then on, sent at once) are sent as messages, one
@@ -215,7 +215,7 @@ pub struct Carried {
     pub dynamic: Option<bool>,
 }
 
-/// Whether a player may carry (move for everyone, §26.29) a reference `kind` standing at
+/// Whether a player may carry (move for everyone, §26.31) a reference `kind` standing at
 /// `now` to `to`, the player's stand-in at `at`: a loose object or a body (not a living
 /// actor, a door or anything fixed), standing within [`PICK_REACH`] of the stand-in, put
 /// within [`CARRY_REACH`] of it.
@@ -238,7 +238,7 @@ pub fn judge_carry(kind: Carried, at: Option<Spot>, now: Option<Spot>, to: [f32;
     within(at, Some((space, to)), CARRY_REACH).map(|_| ())
 }
 
-/// Whether a player's burning landing at `to` may light grass (§26.29): within
+/// Whether a player's burning landing at `to` may light grass (§26.31): within
 /// [`GRASS_REACH`] of its stand-in at `at`, of an item it has in hand, holds or spent
 /// lately (`had`), or a blast or effect while it has a weapon in hand (`blast`: the
 /// chain from the weapon to the explosion is not followed) [design].
@@ -265,14 +265,14 @@ pub enum Act {
     /// armour too), at body part location 0 (the torso), criticals or not (`hits`).
     Hit { target: u32, dealt: u32, n: u8, critical: bool },
     /// Reference `reference` carried and put down at the player's feet, or 5000 units
-    /// off with `far` (§26.29).
+    /// off with `far` (§26.31).
     Carry { reference: u32, far: bool },
-    /// A burning landing of `item` at the player's feet, or 5000 units off (§26.29).
+    /// A burning landing of `item` at the player's feet, or 5000 units off (§26.31).
     Grass { item: u32, far: bool },
-    /// Campfire `reference` lit, wherever the player is (§26.29).
+    /// Campfire `reference` lit, wherever the player is (§26.31).
     Campfire(u32),
     /// The player's character says these needs from now on (radiation, dehydration,
-    /// hunger, sleep deprivation; §26.29), and goes to the server at once.
+    /// hunger, sleep deprivation; §26.31), and goes to the server at once.
     Needs([u16; 4]),
 }
 
@@ -385,7 +385,7 @@ mod tests {
         );
     }
 
-    /// A carry (§26.29): a loose object or a body near the player, put down near it.
+    /// A carry (§26.31): a loose object or a body near the player, put down near it.
     #[test]
     fn a_carry_is_a_loose_thing_near_the_player() {
         let here = Some(FormId(7));
@@ -403,7 +403,7 @@ mod tests {
         assert!(judge_carry(can, at, near, [f32::NAN, 0.0, 0.0]).is_err());
     }
 
-    /// A burning landing (§26.29): near the player, of something it had.
+    /// A burning landing (§26.31): near the player, of something it had.
     #[test]
     fn grass_is_lit_near_the_player_by_what_it_had() {
         let here = Some(FormId(7));

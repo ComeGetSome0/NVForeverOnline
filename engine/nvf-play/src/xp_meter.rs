@@ -261,8 +261,24 @@ impl Plugin for XpMeterPlugin {
         // The standing is read before the compass's finds of the frame: on the first frame
         // the scripts run, the start's place found would otherwise be taken as where the
         // meter began, and its +10 XP never shown.
-        app.init_resource::<Meter>().add_systems(Update, (watch.before(crate::compass::discover), level_up, draw).chain().in_set(PlaySet::Ui).after(crate::hud::HudSet));
+        app.init_resource::<Meter>().add_systems(Update, (watch.before(crate::compass::discover), level_up, draw).chain().in_set(PlaySet::Ui).in_set(XpMeterSet).after(crate::hud::HudSet));
     }
+}
+
+/// The meter's systems (`crate::levelup_notice` reads its presses before them).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct XpMeterSet;
+
+/// The levels the player has earned and not taken (0 when none is due).
+fn levels_waiting(g: &fnv_game::Game) -> u32 {
+    let now = experience::standing(g);
+    let mut n = 0;
+    let mut level = now.level;
+    while level < now.max && now.xp >= experience::xp_for_level(g, level + 1) && n < 100 {
+        level += 1;
+        n += 1;
+    }
+    n
 }
 
 /// Read the player's standing, show gains, move time on while the HUD is up.
@@ -372,13 +388,26 @@ fn level_up(
     mut since_sound: Local<Option<f32>>,
     mut waiting: Local<Option<String>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    (mut notice, live, mut menu_input): (Option<ResMut<crate::levelup_notice::LevelUpNotice>>, Option<Res<crate::menu::LiveMenu>>, MessageWriter<crate::menu::MenuInput>),
 ) {
+    // An online server's player takes the level-up from a notice (`crate::levelup_notice`).
+    let mut notice = notice.as_deref_mut().filter(|n| n.on);
+    let live_open = live.is_some_and(|l| l.open);
+    if let Some(n) = notice.as_deref_mut() {
+        n.shown = *state.get() == PlayState::Playing && (view.shown || live_open);
+    }
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
         *since_sound = None;
+        if let Some(n) = notice {
+            n.waiting = 0;
+        }
         return;
     };
     if !experience::level_up_due(&rt.game) {
         *since_sound = None;
+        if let Some(n) = notice.as_deref_mut() {
+            n.waiting = 0;
+        }
         // Earned, but held by SetInCharGen 1 or ToggleLevelUpMenu 0: say so once.
         let due = experience::standing(&rt.game).due();
         let reason = if due && rt.game.player.in_chargen {
@@ -389,6 +418,36 @@ fn level_up(
             None
         };
         note_wait(&mut waiting, reason);
+        return;
+    }
+    // The notice: shown once the sound has played; the level-up waits for the player's
+    // press, then is taken out of every menu (the live Pip-Boy put away first).
+    if let (Some(n), Some(_)) = (notice, since_sound.as_ref()) {
+        n.waiting = levels_waiting(&rt.game);
+        if !n.asked {
+            return;
+        }
+        if *state.get() != PlayState::Playing {
+            n.asked = false;
+            info!("levelup notice: not now (the world is not in play)");
+            return;
+        }
+        if live_open {
+            // Put away; the press stays until the Pip-Boy is down.
+            menu_input.write(crate::menu::MenuInput(crate::menu::model::Command::Close));
+            return;
+        }
+        if rt.game.in_menu() {
+            n.asked = false;
+            info!("levelup notice: not now (a menu is open)");
+            return;
+        }
+        n.asked = false;
+        n.waiting = 0;
+        note_wait(&mut waiting, None);
+        *since_sound = None;
+        let (level, max) = with_world(rt, &mut sim, |rt| (experience::level_up(&mut rt.game), experience::max_level(&rt.game)));
+        info!("xp: level up taken from the notice: level {level} (cap {max})");
         return;
     }
     if *state.get() != PlayState::Playing || !view.shown {

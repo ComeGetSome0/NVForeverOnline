@@ -77,7 +77,7 @@ const USE_GAIN_WINDOW: Duration = Duration::from_secs(10);
 /// The most one harvest gives [design].
 const GAIN_MAX: i32 = 10;
 /// How long after the server's fall damage the player's own hurts are put down to it
-/// (`Kept::fall_credit`, §26.29) [design: its game lands the fall about when the server
+/// (`Kept::fall_credit`, §26.31) [design: its game lands the fall about when the server
 /// does; its hurts wait for its look at its health].
 pub(super) const FALL_HURT_WINDOW: Duration = Duration::from_secs(3);
 /// How long a reference that gave a harvest gives none again, to any player [design: a
@@ -165,7 +165,7 @@ pub struct Kept {
     /// player's intents of the same, when they come, do not take again.
     pub(super) spent_in: Vec<(u8, u32, i32)>,
     pub(super) advanced: std::collections::BTreeMap<(u8, u32), i32>,
-    /// The server: the fall damage it took off each player's stand-in itself (§26.29),
+    /// The server: the fall damage it took off each player's stand-in itself (§26.31),
     /// and when: the player's own hurts of its world within [`FALL_HURT_WINDOW`] are put
     /// down to it first and not taken again.
     pub(super) fall_credit: std::collections::BTreeMap<u8, (f32, Instant)>,
@@ -258,7 +258,7 @@ impl Kept {
     /// The server: player `id` is told the server's count of `form` (`online::wagers`
     /// refused a move its game made).
     /// The client: this player's character goes to the server at once (a test's forged
-    /// needs, §26.29).
+    /// needs, §26.31).
     pub(super) fn send_soon(&mut self) {
         self.sent = None;
     }
@@ -429,7 +429,7 @@ struct SyncBody {
     items: std::collections::BTreeMap<u32, i32>,
     character: Option<fnv_game::coop::Character>,
     special: Option<std::collections::BTreeMap<String, f32>>,
-    /// The server's needs (§26.29, `needs::ORDER`), which the player's game takes. An older
+    /// The server's needs (§26.31, `needs::ORDER`), which the player's game takes. An older
     /// game reads past it.
     needs: Option<[f64; 4]>,
 }
@@ -545,7 +545,7 @@ fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut 
         warn!("characters: this player's character could not be copied");
         return Vec::new();
     };
-    // Test aid: forged needs (§26.29), as a forged game would say them.
+    // Test aid: forged needs (§26.31), as a forged game would say them.
     let mut p = p;
     if let Some(v) = *super::server::checks::FORGED_NEEDS.lock().unwrap_or_else(|e| e.into_inner()) {
         super::needs::set_extra(&mut p.extra, v);
@@ -749,7 +749,7 @@ fn server_holdings(
                     warn!("holdings: {} says it lost {amount:.0} health at once: {} taken", name(k, id), super::holdings::HURT_MAX);
                 }
                 let mut amount = amount.clamp(0.0, super::holdings::HURT_MAX);
-                // The server's own fall damage taken already (§26.29): not again.
+                // The server's own fall damage taken already (§26.31): not again.
                 let who = name(k, id);
                 if let Some((left, at)) = k.fall_credit.get_mut(&id) {
                     if at.elapsed() < FALL_HURT_WINDOW {
@@ -1101,7 +1101,7 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
                             s.actor_values = sp;
                             k.special_seen = None;
                         }
-                        // The server's needs are the player's (§26.29).
+                        // The server's needs are the player's (§26.31).
                         if let Some(n) = body.needs {
                             nvf_play::script::with_world(rt, sim, |rt| super::needs::set(&mut rt.game, p, n));
                             debug!("holdings: the server's needs taken: rads {:.0}, water {:.0}, food {:.0}, sleep {:.0}", n[0], n[1], n[2], n[3]);
@@ -1330,7 +1330,7 @@ pub fn keep_characters(
                     match server_copy {
                         Some(server) => {
                             player = super::ownership::compose(&server, &player);
-                            // The needs (§26.29): the server's, and the player's word on them
+                            // The needs (§26.31): the server's, and the player's word on them
                             // only as the world allows (`needs`).
                             let (ours, theirs) = (super::needs::of_extra(&server.extra), super::needs::of_extra(&sent.extra));
                             let (kept, not) = super::needs::merge(ours, theirs, coop.needs.allow(id, now));
@@ -1483,7 +1483,7 @@ pub fn keep_characters(
             let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
             out.extend(server_holdings(k, &actors, rt, sim, intents));
             out.extend(server_progress(k, &actors, rt, sim, progress));
-            // The needs (§26.29): the Hardcore needs rise on the stand-ins, and each player is
+            // The needs (§26.31): the Hardcore needs rise on the stand-ins, and each player is
             // told the server's now and then.
             let placed: Vec<(u8, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| a.map(|a| (*id, a))).collect();
             let hardcore = super::server_hardcore();

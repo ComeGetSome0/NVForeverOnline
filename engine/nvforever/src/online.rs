@@ -789,7 +789,7 @@ pub(crate) struct Coop {
     checks: checks::Checks,
     /// The server: its players' hits judged by its own rules (`hits`).
     hits: hits::Hits,
-    /// The players' needs (§26.29).
+    /// The players' needs (§26.31).
     needs: needs::Needs,
     /// The server: the ways between places, read once the world is (`passages`).
     passages: Option<passages::Passages>,
@@ -1750,7 +1750,7 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
         s.feet[0] += v * START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
     }
     // Test aid: a forged rise (units a second, from its first state), for the vertical
-    // checks (`authority`, §26.29).
+    // checks (`authority`, §26.31).
     if let (false, Some(v)) = (server(), authority::forged_rise()) {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         s.feet[2] += v * START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
@@ -2532,7 +2532,7 @@ fn stand_ins(
                     _ => false,
                 }
             });
-        // How far above the ground of the server's own collision (`authority`, §26.29).
+        // How far above the ground of the server's own collision (`authority`, §26.31).
         let floor = if server() && held.is_none() {
             phys.as_deref_mut().and_then(|phys| space_for(phys, here, place).and_then(|space| authority::floor_below(phys, space, feet)))
         } else {
@@ -2553,7 +2553,7 @@ fn stand_ins(
         x.ai_off = true;
         x.force_sneak = newest.has(flag::SNEAKING);
     }
-    // The falls the server saw end (`authority`, §26.29): their damage by the game's
+    // The falls the server saw end (`authority`, §26.31): their damage by the game's
     // rules on the player's stand-in, whether its game tells a hurt or not.
     if server() {
         for (id, height) in coop.authority.falls() {

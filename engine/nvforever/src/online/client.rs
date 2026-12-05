@@ -32,6 +32,9 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
         // The chat box's lines sent and shown (`chat`).
         .add_systems(Update, chat::chat_client.after(replication::replicate))
+        // A level earned waits behind a notice instead of opening its menu by itself
+        // (`nvf_play::levelup_notice`, online-server.md §26.30).
+        .add_systems(Update, levelup_by_notice.before(nvf_play::PlaySet::Ui))
         // The game master window's role and asks (`gm`, §26.26).
         .add_systems(Update, gm::gm_client.after(replication::replicate))
         .add_systems(Update, trade::trades_client.after(replication::replicate))
@@ -52,4 +55,14 @@ pub(super) fn add(app: &mut App) {
         // Deaths and respawns (`life`): a dead player's things go to its body before the
         // stash's moves are read.
         .add_systems(Update, life::lives_client.after(replication::replicate).before(stash::share_containers_client));
+}
+
+/// The level-up by notice while this game plays on a server (`nvf_play::levelup_notice`).
+fn levelup_by_notice(coop: Res<Coop>, notice: Option<ResMut<nvf_play::levelup_notice::LevelUpNotice>>) {
+    let Some(mut n) = notice else { return };
+    let on = coop.server_heard();
+    if n.on != on {
+        info!("levelup notice: {}", if on { "on (an online server's player)" } else { "off" });
+        n.on = on;
+    }
 }

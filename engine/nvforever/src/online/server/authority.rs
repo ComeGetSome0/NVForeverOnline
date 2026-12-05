@@ -20,7 +20,7 @@
 //!   out, as the server's copies of those may stand otherwise); a single jump of more than
 //!   [`TELEPORT`] units is a door's or a fast travel's and is taken, and so is every move
 //!   for [`SETTLE`] seconds after it (the player's body settling where it landed).
-//!   Upwards (§26.29): a rise over a sample of more than a jump ([`JUMP_RISE`]) and a climb
+//!   Upwards (§26.31): a rise over a sample of more than a jump ([`JUMP_RISE`]) and a climb
 //!   ([`CLIMB_SPEED`]) is refused, and so is a player [`HANGING`] seconds in the air
 //!   (nothing under its feet in the server's physics space within [`GROUND_GAP`]) that has
 //!   not fallen [`HANG_DROP`] below where it left the ground; in water, or where the
@@ -140,7 +140,7 @@ pub fn forged() -> (Option<f32>, Option<f32>) {
 }
 
 /// The forging test aid's rise (`rise:<units a second>`): the client's state rises by it
-/// from its first state on (§26.29).
+/// from its first state on (§26.31).
 pub fn forged_rise() -> Option<f32> {
     let v = nvf_play::online_aid(FORGE_ENV)?;
     v.split(',').find_map(|part| part.split_once(':').filter(|(k, _)| *k == "rise").and_then(|(_, n)| n.trim().parse().ok()))
@@ -643,7 +643,7 @@ mod tests {
         assert!(a.past(0x9999, 0.30).is_empty());
     }
 
-    /// Upwards (§26.29): a jump and a climb taken, a flight up refused, hanging in the air
+    /// Upwards (§26.31): a jump and a climb taken, a flight up refused, hanging in the air
     /// refused, a fall taken and kept for its damage.
     #[test]
     fn a_rise_beyond_a_jump_and_hanging_in_the_air_are_refused() {

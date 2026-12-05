@@ -1,5 +1,5 @@
 //! A player's needs on an online server (private fork, docs/design/online-server.md
-//! §26.29): radiation, dehydration, hunger and sleep deprivation (`ownership::NEEDS`) are
+//! §26.31): radiation, dehydration, hunger and sleep deprivation (`ownership::NEEDS`) are
 //! the server's, kept on the player's stand-in. Before, the player's game ran them and
 //! the server kept what it said.
 //!
@@ -259,7 +259,7 @@ mod tests {
     use super::*;
 
     /// The player's word: radiation up within a bound, never down; water and sleep down
-    /// only near water or a bed; hunger never down (§26.29).
+    /// only near water or a bed; hunger never down (§26.31).
     #[test]
     fn the_players_needs_are_taken_only_as_the_world_allows() {
         let server = [100.0, 300.0, 200.0, 400.0];

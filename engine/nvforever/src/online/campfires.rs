@@ -22,7 +22,7 @@
 //!   [`OWN_HELD`] seconds, the guest's own fire is not put out.
 //!
 //! On an online server a guest's campfire is lit only within reach of its stand-in
-//! (`checks::PICK_REACH`, §26.29; refused: `checks: player N (name)'s campfire refused`).
+//! (`checks::PICK_REACH`, §26.31; refused: `checks: player N (name)'s campfire refused`).
 //!
 //! Log: `co-op: campfire 0x… lit for <guest>: …`, `co-op: campfire 0x… burns in the
 //! host's game: lit here (5 fires)`, `co-op: campfire 0x…: out in the host's game, N
@@ -96,7 +96,7 @@ pub(super) fn share_campfires(mut coop: ResMut<Coop>, time: Res<Time>, sim: Opti
         c.asked_at.retain(|_, at| now - *at < COPIES_WITHIN);
         asked.retain(|&k| c.asked_at.insert(k, now).is_none());
         // An online server lights only a campfire within reach of the player's stand-in
-        // (§26.29).
+        // (§26.31).
         if super::server() {
             use super::server::checks;
             let (refused, store) = (&mut coop.checks, coop.characters.store());

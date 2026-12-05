@@ -664,7 +664,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     // has it; the other guests get it by the change log (the write
                     // touches it); the carrier is not sent its own move back.
                     let rf = FormId(c.reference);
-                    // An online server's check (§26.29): a loose object or a body near the
+                    // An online server's check (§26.31): a loose object or a body near the
                     // carrier, put down within reach of it.
                     if super::server() {
                         use super::server::checks;
@@ -718,7 +718,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     // at a sweep now, and then the answer.
                     for e in effects {
                         if let Effect::GrassLanded { pos, item } = e {
-                            // An online server's check (§26.29): near the player, of what it
+                            // An online server's check (§26.31): near the player, of what it
                             // holds, has in hand or spent lately.
                             if super::server() {
                                 use super::server::checks;

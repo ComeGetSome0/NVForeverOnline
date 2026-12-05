@@ -3162,6 +3162,31 @@ plugins lay out (Base Health 0) never get a clock. [design] throughout:
 - **Not yet** (R3): per-plugin overrides (`content/respawn.toml`), quest camps with a
   cooldown, line of sight.
 
+### 26.30 The level-up as a notice, taken with C or a click (2026-12-05)
+
+The owner: the level-up window "comes up by itself and takes the controls, which is bad
+online"; it should show at the bottom as a notice, a click on it open the window, and C
+too. [design] In an online server's player's game (`levelup_notice::LevelUpNotice::on`,
+set by `online::client` while the server is heard; a game alone keeps the menu opening
+by itself):
+
+- The meter's LEVEL UP and its sound come as before (`xp_meter::level_up`); then, instead
+  of waiting for the fight to end and opening the menu, a notice stands at the bottom of
+  the screen (`nvf_play::levelup_notice`): "LEVEL UP: press C or click here to choose
+  skills and perks", with the count when more than one level waits. It stays until the
+  player takes it, through fights and menus, whatever the delay.
+- C (not while the chat, the game master window or the console has the keys) or a click
+  on the notice (the pointer is out with the live Pip-Boy) takes the level-up as before
+  (`experience::level_up`: the level goes up by one, the menu opens); the live Pip-Boy is
+  put away first; in another menu the press does nothing. After the menu's Done a second
+  level earned shows the notice again.
+- **The server's flow is the same**: the level is raised only when the player takes it,
+  so nothing waits ahead of the server (§26.13's hold starts at that moment, as before)
+  and the menu's answer (`Progress::LevelUp`) is judged by the server as before. No
+  protocol change.
+- C is not a rebindable control (as F7 is not); it is bound to nothing else by default.
+- Test aid `NVF_PLAY_TEST_LEVELUP_NOTICE=<seconds>[,...]` presses C (real seconds).
+
 ### 26.31 World checks: rises, carried objects, fires, falls, needs and limbs (2026-12-05)
 
 The owner's audit items 8, 9 and 10 (2026-12-05: "это можно сделать"). [design] throughout;
