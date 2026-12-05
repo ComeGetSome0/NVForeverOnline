@@ -76,6 +76,10 @@ const GAIN_WINDOW: f32 = 2.0;
 const USE_GAIN_WINDOW: Duration = Duration::from_secs(10);
 /// The most one harvest gives [design].
 const GAIN_MAX: i32 = 10;
+/// How long after the server's fall damage the player's own hurts are put down to it
+/// (`Kept::fall_credit`, §26.29) [design: its game lands the fall about when the server
+/// does; its hurts wait for its look at its health].
+pub(super) const FALL_HURT_WINDOW: Duration = Duration::from_secs(3);
 /// How long a reference that gave a harvest gives none again, to any player [design: a
 /// plant's own regrowth is its script's, which only the harvesting player's game runs].
 const REGROW: Duration = Duration::from_secs(30 * 60);
@@ -161,6 +165,10 @@ pub struct Kept {
     /// player's intents of the same, when they come, do not take again.
     pub(super) spent_in: Vec<(u8, u32, i32)>,
     pub(super) advanced: std::collections::BTreeMap<(u8, u32), i32>,
+    /// The server: the fall damage it took off each player's stand-in itself (§26.29),
+    /// and when: the player's own hurts of its world within [`FALL_HURT_WINDOW`] are put
+    /// down to it first and not taken again.
+    pub(super) fall_credit: std::collections::BTreeMap<u8, (f32, Instant)>,
     /// The client: its watch over its items (`online::holdings`), and the forged item of a
     /// test (`NVF_COOP_TEST_FORGE`) added.
     tracker: super::holdings::Tracker,
@@ -721,7 +729,19 @@ fn server_holdings(
                 if amount > super::holdings::HURT_MAX {
                     warn!("holdings: {} says it lost {amount:.0} health at once: {} taken", name(k, id), super::holdings::HURT_MAX);
                 }
-                let amount = amount.clamp(0.0, super::holdings::HURT_MAX);
+                let mut amount = amount.clamp(0.0, super::holdings::HURT_MAX);
+                // The server's own fall damage taken already (§26.29): not again.
+                let who = name(k, id);
+                if let Some((left, at)) = k.fall_credit.get_mut(&id) {
+                    if at.elapsed() < FALL_HURT_WINDOW {
+                        let part = amount.min(*left);
+                        (*left, amount) = (*left - part, amount - part);
+                        debug!("holdings: {who} hurt by its world: {part:.1} of it the server's fall damage, taken already");
+                    }
+                    if *left <= 0.0 || at.elapsed() >= FALL_HURT_WINDOW {
+                        k.fall_credit.remove(&id);
+                    }
+                }
                 debug!("holdings: {} hurt by its world ({cause}): {amount:.1}", name(k, id));
                 super::holdings::hurt_stand_in(&mut rt.game, a, amount);
             }
@@ -1397,6 +1417,7 @@ pub fn keep_characters(
         k.parted.retain(|id, _| coop.peers.contains_key(id));
         k.shots.retain(|id, _| coop.peers.contains_key(id));
         k.advanced.retain(|(id, _), _| coop.peers.contains_key(id));
+        k.fall_credit.retain(|id, _| coop.peers.contains_key(id));
         k.worn_told.retain(|(id, _)| coop.peers.contains_key(id));
         k.health_parted.retain(|id, _| coop.peers.contains_key(id));
         k.special_points.retain(|id, _| coop.peers.contains_key(id));

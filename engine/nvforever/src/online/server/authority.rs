@@ -19,7 +19,13 @@
 //!   player last was right, in its area's physics space; doors, clutter and props left
 //!   out, as the server's copies of those may stand otherwise); a single jump of more than
 //!   [`TELEPORT`] units is a door's or a fast travel's and is taken, and so is every move
-//!   for [`SETTLE`] seconds after it (the player's body settling where it landed). A move refused leaves the player's actor on
+//!   for [`SETTLE`] seconds after it (the player's body settling where it landed).
+//!   Upwards (§26.29): a rise over a sample of more than a jump ([`JUMP_RISE`]) and a climb
+//!   ([`CLIMB_SPEED`]) is refused, and so is a player [`HANGING`] seconds in the air
+//!   (nothing under its feet in the server's physics space within [`GROUND_GAP`]) that has
+//!   not fallen [`HANG_DROP`] below where it left the ground; in water, or where the
+//!   server has no collision under it at all, it is let be. Falling is free. A taken
+//!   move's fall is kept for the server's fall damage ([`Authority::falls`]). A move refused leaves the player's actor on
 //!   the server where it last was right (its hits and reach are judged from there), and
 //!   refused for [`PULL_AFTER`] seconds on end, the player is put back there on its own
 //!   screen too ([`Authority::pull_backs`], P8), with a notice.
@@ -40,8 +46,8 @@
 //!
 //! Not yet [design, P6's later steps]: a refused move kept from the other players (it
 //! still reaches them through the host), the server's own inventories. Test aid
-//! `NVF_COOP_TEST_FORGE=damage:<times>|speed:<units a second>` makes a client's game forge
-//! its hits or its moves, for the checks. Log: `authority: ...`.
+//! `NVF_COOP_TEST_FORGE=damage:<times>|speed:<units a second>|rise:<units a second>` makes
+//! a client's game forge its hits or its moves (sideways or up), for the checks. Log: `authority: ...`.
 
 use bevy::prelude::*;
 use fnv_sim::FormId;
@@ -68,6 +74,24 @@ pub const PULL_EVERY: f32 = 2.0;
 /// place refused (its loading screen takes a while) [design].
 const FIRST_PLACE: f32 = 8.0;
 const RETURN_EVERY: f32 = 5.0;
+/// The most a player rises in one sample above a climb (units) [design: the game's jump
+/// apex is 61.6 above the standing feet (physics.md §6.3); three times that for jump
+/// perks and chems].
+pub const JUMP_RISE: f32 = 185.0;
+/// How fast a player climbs on its feet (units a second) [design: stairs and slopes at a
+/// sprint; FNV has no ladders, and lifts and scripts move the player by passages].
+pub const CLIMB_SPEED: f32 = 600.0;
+/// Feet farther than this above the ground are in the air (units) [design: a step's
+/// height and the ray's start above the feet].
+pub const GROUND_GAP: f32 = 48.0;
+/// Seconds in the air after which a player must have fallen, and how far below where it
+/// left the ground [design: a jump lands in 0.85 s (physics.md §6.3); in 2 s a fall from
+/// rest drops over 1300 units].
+pub const HANGING: f32 = 2.0;
+pub const HANG_DROP: f32 = 200.0;
+/// How far down the ground is looked for under a player (units): nothing within it is
+/// "no collision loaded here", and the player is let be [design].
+pub const GROUND_LOOK: f32 = 30_000.0;
 /// How high above the feet a move is checked against walls ([`through_wall`]): a
 /// player's chest, clear of steps and kerbs [design].
 const CHEST: f32 = 64.0;
@@ -115,6 +139,13 @@ pub fn forged() -> (Option<f32>, Option<f32>) {
     out
 }
 
+/// The forging test aid's rise (`rise:<units a second>`): the client's state rises by it
+/// from its first state on (§26.29).
+pub fn forged_rise() -> Option<f32> {
+    let v = nvf_play::online_aid(FORGE_ENV)?;
+    v.split(',').find_map(|part| part.split_once(':').filter(|(k, _)| *k == "rise").and_then(|(_, n)| n.trim().parse().ok()))
+}
+
 /// A player's last right move: where, when.
 #[derive(Clone, Copy)]
 struct Move {
@@ -123,6 +154,15 @@ struct Move {
     at: f32,
     /// Moves are taken until then: it came after a jump (or a change of space).
     settle_until: f32,
+}
+
+/// A player in the air: since when, its feet's height when it left the ground, and the
+/// highest they were since.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Air {
+    since: f32,
+    from: f32,
+    top: f32,
 }
 
 /// The server's checks (module notes).
@@ -143,6 +183,10 @@ pub struct Authority {
     /// The NPCs' recent places (when, feet), for lag compensation, and when last noted.
     trail: std::collections::HashMap<u32, VecDeque<(f32, [f32; 3])>>,
     trail_at: f32,
+    /// Players in the air, and the falls ended (player, height) not yet taken
+    /// ([`Authority::falls`]).
+    air: BTreeMap<u8, Air>,
+    landed: Vec<(u8, f32)>,
 }
 
 impl Authority {
@@ -155,6 +199,8 @@ impl Authority {
         self.at.retain(|id, _| here(*id));
         self.expected.retain(|id, _| here(*id));
         self.astray.retain(|id, _| here(*id));
+        self.air.retain(|id, _| here(*id));
+        self.landed.retain(|(id, _)| here(*id));
     }
 
     /// The server puts player `id` at `feet` in `place` (module notes): its arrival there
@@ -289,9 +335,18 @@ impl Authority {
     /// Whether player `id`'s move to `feet` in `place` at `now` may be taken (module
     /// notes); a refused one leaves its actor where it last was right.
     /// `walled`: whether the move goes through a wall from where the player last was
-    /// right ([`through_wall`], [`Authority::last`]).
-    pub(in crate::online) fn check_move(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32, walled: bool) -> bool {
+    /// right ([`through_wall`], [`Authority::last`]); `floor`: how far above the ground
+    /// its feet are in the server's physics space ([`floor_below`]), `None` in water or
+    /// where that is not known.
+    pub(in crate::online) fn check_move(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32, walled: bool, floor: Option<f32>) -> bool {
         let last = self.moves.get(&id).copied();
+        // In the air since when (the place's own, a jump or change of place starts over).
+        let aloft = floor.is_some_and(|f| f > GROUND_GAP);
+        let air = match (self.air.get(&id).copied(), aloft) {
+            (_, false) => None,
+            (Some(a), true) if last.is_some_and(|m| m.place == place && now >= m.settle_until) => Some(Air { top: a.top.max(feet[2]), ..a }),
+            (_, true) => Some(Air { since: now, from: feet[2], top: feet[2] }),
+        };
         // (taken, a jump, why not)
         let (ok, jump, why) = match last {
             None => (true, true, ""),
@@ -301,10 +356,31 @@ impl Authority {
                 let dt = (now - m.at).max(1e-3);
                 let free = d >= TELEPORT || now < m.settle_until;
                 let fast = d > MAX_SPEED * dt + 50.0;
-                (free || (!fast && !walled), d >= TELEPORT, if fast { "fast" } else { "wall" })
+                let rise = feet[2] - m.feet[2] > JUMP_RISE + CLIMB_SPEED * dt;
+                let hang = air.is_some_and(|a| now - a.since >= HANGING && feet[2] > a.from - HANG_DROP);
+                let why = if fast {
+                    "fast"
+                } else if walled {
+                    "wall"
+                } else if rise {
+                    "rise"
+                } else {
+                    "hang"
+                };
+                (free || (!fast && !walled && !rise && !hang), d >= TELEPORT, why)
             }
         };
         if ok {
+            // A fall ended (more than a jump's): kept for the server's fall damage; a
+            // change of place forgets it.
+            match (self.air.get(&id).copied(), air) {
+                (Some(a), None) if !jump && floor.is_some() && a.top - feet[2] > JUMP_RISE => self.landed.push((id, a.top - feet[2])),
+                _ => {}
+            }
+            match air {
+                Some(a) if !jump => self.air.insert(id, a),
+                _ => self.air.remove(&id),
+            };
             let settle_until = if jump { now + SETTLE } else { last.map_or(0.0, |m| m.settle_until) };
             self.moves.insert(id, Move { place, feet, at: now, settle_until });
             if let Some(h) = self.held.get_mut(&id) {
@@ -316,7 +392,12 @@ impl Authority {
                 h.0 = now;
             }
             let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
-            let what = if why == "wall" { format!("{d:.0} units through a wall") } else { format!("{d:.0} units in {:.2} s, faster than {MAX_SPEED}", now - m.at) };
+            let what = match why {
+                "wall" => format!("{d:.0} units through a wall"),
+                "rise" => format!("{:.0} units up in {:.2} s, more than a jump and a climb", feet[2] - m.feet[2], now - m.at),
+                "hang" => format!("{:.1} s in the air, {:.0} units above the ground, not falling", air.map_or(0.0, |a| now - a.since), floor.unwrap_or(0.0)),
+                _ => format!("{d:.0} units in {:.2} s, faster than {MAX_SPEED}", now - m.at),
+            };
             self.refuse(id, "move", &what, now);
         }
         ok
@@ -324,6 +405,12 @@ impl Authority {
 }
 
 impl Authority {
+    /// The falls the players' taken moves ended (player, height from the top of the fall
+    /// to where it landed), for the server's fall damage (`hits::falls`).
+    pub(in crate::online) fn falls(&mut self) -> Vec<(u8, f32)> {
+        std::mem::take(&mut self.landed)
+    }
+
     /// Where player `id` last was right (its place and feet), if anywhere yet.
     pub(in crate::online) fn last(&self, id: u8) -> Option<(Place, [f32; 3])> {
         self.moves.get(&id).map(|m| (m.place, m.feet))
@@ -370,6 +457,22 @@ pub(in crate::online) fn walled(phys: &mut nvf_play::phys::PhysState, space: u8,
     let filter = fnv_phys::Filter { no_terrain, no_dynamic: true, no_actors: true, exclude_layers: fnv_phys::layers::LayerSet::from_layers(&others), space, ..Default::default() };
     phys.world.update_queries();
     phys.world.queries().ray(a, dir, len, &filter).is_some_and(|h| h.distance < len - slack)
+}
+
+/// How far above the ground of the server's physics space `space` feet at `feet` are
+/// (module notes): a ray down from a little above them against everything solid but
+/// actors (a crate stood on counts, the ground too). `None` in water (its surface above
+/// the feet less [`GROUND_GAP`]) or with nothing below within [`GROUND_LOOK`]: no
+/// collision loaded there.
+pub(in crate::online) fn floor_below(phys: &mut nvf_play::phys::PhysState, space: u8, feet: [f32; 3]) -> Option<f32> {
+    let filter = fnv_phys::Filter { no_actors: true, space, ..Default::default() };
+    phys.world.update_queries();
+    let q = phys.world.queries();
+    if q.water_surface_for(feet).is_some_and(|w| w > feet[2] - GROUND_GAP) {
+        return None;
+    }
+    const ABOVE: f32 = 20.0;
+    q.ray([feet[0], feet[1], feet[2] + ABOVE], [0.0, 0.0, -1.0], GROUND_LOOK, &filter).map(|h| (h.distance - ABOVE).max(0.0))
 }
 
 /// The most damage the explosion of a shot or throw of `w` does, with any ammunition it
@@ -455,21 +558,21 @@ mod tests {
     fn a_run_is_taken_a_rush_refused_a_door_taken() {
         let mut a = Authority::default();
         let p = Place::Exterior(1);
-        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false));
-        assert!(a.check_move(0, p, [300.0, 0.0, 0.0], 1.0, false), "a run");
-        assert!(!a.check_move(0, p, [2300.0, 0.0, 0.0], 2.0, false), "2000 units in a second");
+        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false, None));
+        assert!(a.check_move(0, p, [300.0, 0.0, 0.0], 1.0, false, None), "a run");
+        assert!(!a.check_move(0, p, [2300.0, 0.0, 0.0], 2.0, false, None), "2000 units in a second");
         // Refused: judged from the last right place.
-        assert!(a.check_move(0, p, [700.0, 0.0, 0.0], 3.0, false));
-        assert!(a.check_move(0, p, [90_000.0, 0.0, 0.0], 3.1, false), "a fast travel's jump");
-        assert!(a.check_move(0, Place::Interior(7), [5.0, 5.0, 0.0], 3.2, false), "another place");
+        assert!(a.check_move(0, p, [700.0, 0.0, 0.0], 3.0, false, None));
+        assert!(a.check_move(0, p, [90_000.0, 0.0, 0.0], 3.1, false, None), "a fast travel's jump");
+        assert!(a.check_move(0, Place::Interior(7), [5.0, 5.0, 0.0], 3.2, false, None), "another place");
         // Settling after the jump: taken for SETTLE seconds, then judged again.
-        assert!(a.check_move(0, Place::Interior(7), [400.0, 5.0, 0.0], 3.25, false), "pushed out where it landed");
-        assert!(!a.check_move(0, Place::Interior(7), [3400.0, 5.0, 0.0], 5.0, false), "a rush once settled");
+        assert!(a.check_move(0, Place::Interior(7), [400.0, 5.0, 0.0], 3.25, false, None), "pushed out where it landed");
+        assert!(!a.check_move(0, Place::Interior(7), [3400.0, 5.0, 0.0], 5.0, false, None), "a rush once settled");
         // Through a wall (P8): refused at a walking pace too, but not while settling.
-        assert!(!a.check_move(0, Place::Interior(7), [500.0, 5.0, 0.0], 5.2, true), "through a wall");
+        assert!(!a.check_move(0, Place::Interior(7), [500.0, 5.0, 0.0], 5.2, true, None), "through a wall");
         assert_eq!(a.last(0), Some((Place::Interior(7), [400.0, 5.0, 0.0])), "held where it last was right");
-        assert!(a.check_move(0, Place::Interior(8), [0.0, 0.0, 0.0], 5.3, true), "another place is a door's trip");
-        assert!(a.check_move(0, Place::Interior(8), [100.0, 0.0, 0.0], 5.4, true), "settling after it");
+        assert!(a.check_move(0, Place::Interior(8), [0.0, 0.0, 0.0], 5.3, true, None), "another place is a door's trip");
+        assert!(a.check_move(0, Place::Interior(8), [100.0, 0.0, 0.0], 5.4, true, None), "settling after it");
     }
 
     /// A change of place is taken by a way there or the server's word only (§26.6).
@@ -540,21 +643,47 @@ mod tests {
         assert!(a.past(0x9999, 0.30).is_empty());
     }
 
+    /// Upwards (§26.29): a jump and a climb taken, a flight up refused, hanging in the air
+    /// refused, a fall taken and kept for its damage.
+    #[test]
+    fn a_rise_beyond_a_jump_and_hanging_in_the_air_are_refused() {
+        let mut a = Authority::default();
+        let p = Place::Exterior(1);
+        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false, Some(0.0)));
+        assert!(a.check_move(0, p, [0.0, 0.0, 60.0], 2.0, false, Some(60.0)), "a jump");
+        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 2.5, false, Some(0.0)), "landed");
+        assert!(a.check_move(0, p, [200.0, 0.0, 150.0], 3.0, false, Some(0.0)), "up the stairs");
+        assert!(!a.check_move(0, p, [200.0, 0.0, 1150.0], 3.1, false, Some(1000.0)), "flown up");
+        assert_eq!(a.last(0), Some((p, [200.0, 0.0, 150.0])));
+        // A slow rise, then hanging: taken until HANGING seconds in the air.
+        assert!(a.check_move(0, p, [200.0, 0.0, 300.0], 3.5, false, Some(150.0)));
+        assert!(a.check_move(0, p, [200.0, 0.0, 400.0], 4.5, false, Some(250.0)));
+        assert!(!a.check_move(0, p, [200.0, 0.0, 400.0], 5.6, false, Some(250.0)), "hanging");
+        // Falling is free, and the fall is kept: from its top (400) to the ground (-500).
+        assert!(a.check_move(0, p, [250.0, 0.0, -100.0], 6.0, false, Some(400.0)));
+        assert!(a.check_move(0, p, [260.0, 0.0, -500.0], 6.3, false, Some(0.0)));
+        assert_eq!(a.falls(), vec![(0, 900.0)]);
+        assert!(a.falls().is_empty());
+        // In water or with no ground known: let be.
+        assert!(a.check_move(0, p, [260.0, 0.0, -400.0], 6.5, false, None));
+        assert!(a.check_move(0, p, [260.0, 0.0, -400.0], 9.5, false, None));
+    }
+
     #[test]
     fn a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while() {
         let mut a = Authority::default();
         let p = Place::Exterior(1);
-        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false));
-        assert!(a.check_move(0, p, [100.0, 0.0, 0.0], 2.0, false));
+        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false, None));
+        assert!(a.check_move(0, p, [100.0, 0.0, 0.0], 2.0, false, None));
         // Rushing on from 2.0: refused, and pulled back once it has been refused long enough.
-        assert!(!a.check_move(0, p, [3000.0, 0.0, 0.0], 2.1, false));
+        assert!(!a.check_move(0, p, [3000.0, 0.0, 0.0], 2.1, false, None));
         assert!(a.pull_backs(2.5).is_empty(), "not yet");
-        assert!(!a.check_move(0, p, [3200.0, 0.0, 0.0], 2.9, false));
+        assert!(!a.check_move(0, p, [3200.0, 0.0, 0.0], 2.9, false, None));
         assert_eq!(a.pull_backs(2.9), vec![(0, p, [100.0, 0.0, 0.0])]);
-        assert!(!a.check_move(0, p, [3400.0, 0.0, 0.0], 3.8, false));
+        assert!(!a.check_move(0, p, [3400.0, 0.0, 0.0], 3.8, false, None));
         assert!(a.pull_backs(4.0).is_empty(), "not again so soon");
         // Back where it was right: taken, and nothing to pull.
-        assert!(a.check_move(0, p, [110.0, 0.0, 0.0], 5.0, false));
+        assert!(a.check_move(0, p, [110.0, 0.0, 0.0], 5.0, false, None));
         assert!(a.pull_backs(9.0).is_empty());
     }
 

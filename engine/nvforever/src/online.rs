@@ -1746,6 +1746,12 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         s.feet[0] += v * START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
     }
+    // Test aid: a forged rise (units a second, from its first state), for the vertical
+    // checks (`authority`, §26.29).
+    if let (false, Some(v)) = (server(), authority::forged_rise()) {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        s.feet[2] += v * START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
+    }
     link.set_state(s);
     // The link sends it again only when it changes (and every LOOK_EVERY).
     let rt = doing.script.as_deref().and_then(|s| s.rt.as_ref());
@@ -2522,7 +2528,13 @@ fn stand_ins(
                     _ => false,
                 }
             });
-        let taken = !server() || nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some() || coop.authority.check_move(id, place, feet, now, walled);
+        // How far above the ground of the server's own collision (`authority`, §26.29).
+        let floor = if server() && held.is_none() {
+            phys.as_deref_mut().and_then(|phys| space_for(phys, here, place).and_then(|space| authority::floor_below(phys, space, feet)))
+        } else {
+            None
+        };
+        let taken = !server() || nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some() || coop.authority.check_move(id, place, feet, now, walled, floor);
         if let Ok(s) = sim.world.get(r).map_err(|_| ()).and_then(|s| if taken { Ok(s) } else { Err(()) }) {
             s.pos = feet;
             s.rot = [0.0, 0.0, yaw];
@@ -2537,6 +2549,34 @@ fn stand_ins(
         x.ai_off = true;
         x.force_sneak = newest.has(flag::SNEAKING);
     }
+    // The falls the server saw end (`authority`, §26.29): their damage by the game's
+    // rules on the player's stand-in, whether its game tells a hurt or not.
+    if server() {
+        for (id, height) in coop.authority.falls() {
+            let Some(a) = coop.peers.get(&id).and_then(|p| p.actor) else { continue };
+            let rules = nvf_play::falls::FallRules::from_world(&sim.world);
+            let dmg = rules.damage(height) * rt.game.fall_damage_mult(a) as f32;
+            let who = coop.characters.name_of(id);
+            if dmg <= 0.0 {
+                debug!("falls: player {} ({who}) landed from {height:.0} units: no damage", id + 1);
+                continue;
+            }
+            if roles::is_god(coop, id) {
+                info!("falls: player {} ({who}) landed from {height:.0} units: {dmg:.1} fall damage, none taken (godmode)", id + 1);
+                continue;
+            }
+            let leg = nvf_play::falls::fall_leg((now * 1000.0) as u64 ^ u64::from(id));
+            let (health, full, cond, crippled) = nvf_play::script::with_world(rt, sim, |rt| {
+                holdings::hurt_stand_in(&mut rt.game, a, dmg);
+                let (_, full) = rt.game.health_now_and_full(a);
+                let (cond, crippled) = rt.game.damage_limb(a, nvf_play::falls::leg_hit(leg, dmg), full);
+                let (health, _) = rt.game.health_now_and_full(a);
+                (health, full, cond, crippled)
+            });
+            coop.characters.fall_credit.insert(id, (dmg, std::time::Instant::now()));
+            info!("falls: player {} ({who}) landed from {height:.0} units: {dmg:.1} fall damage on the server, health {health:.0}/{full:.0}, leg {leg} at {cond:.0}{}", id + 1, if crippled { ", crippled" } else { "" });
+        }
+    }
     // A player whose moves the server keeps refusing is put back where it last was right,
     // on its own screen too (`authority`, P8): its game would go on from where the server
     // does not hold it.
@@ -2545,7 +2585,7 @@ fn stand_ins(
         if let Some(link) = coop.link.as_ref() {
             link.hold(coop.peers.keys().copied().filter(|id| coop.authority.is_astray(*id)).collect());
         }
-        let back: Vec<_> = coop.authority.pull_backs(now).into_iter().map(|b| (b, "that move was too fast")).collect();
+        let back: Vec<_> = coop.authority.pull_backs(now).into_iter().map(|b| (b, "that move was too fast, through a wall or up in the air")).collect();
         let home: Vec<_> = coop.authority.returns(now).into_iter().map(|b| (b, "there is no way there")).collect();
         for ((id, place, feet), why) in back.into_iter().chain(home) {
             let Some(link) = coop.link.as_ref() else { break };
