@@ -1,5 +1,5 @@
 //! An online server judges a player's own hits by its own rules (private fork,
-//! docs/design/online-server.md §26.21). Before, a client's game reckoned each hit and the
+//! docs/design/online-server.md §26.22). Before, a client's game reckoned each hit and the
 //! server took its damage up to six times what the weapon deals (`authority`), with its
 //! range and rate checked: a forged client dealt six times the damage, shot through walls
 //! and fired with no ammunition. Now, after `authority`'s checks [design]:

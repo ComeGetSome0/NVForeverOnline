@@ -1585,7 +1585,9 @@ pub(crate) fn fight(
 ) {
     let dt = time.delta_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.menu.is_some() || rt.game.dialogue.is_some() {
+    // A menu or a conversation with the player holds the fights of a game with a player at
+    // the screen; an online server's world never waits for one (online-server.md 26.21).
+    if (rt.game.menu.is_some() || rt.game.dialogue.is_some()) && !rt.game.online_server {
         return;
     }
     // Blows blocked since last frame (docs/design/combat-ai.md §14.3).

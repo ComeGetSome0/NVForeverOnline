@@ -149,7 +149,8 @@ impl Plugin for FootIkPlugin {
         // skeletons; transforms are propagated in PostUpdate.
         app.insert_resource(FootIkSettings { enabled: self.enabled })
             .init_resource::<FootIkStats>()
-            .add_systems(Update, (attach, place).chain().after(crate::locomotion::drive).after(nvf_play::player::BodySet))
+            // Not on an online server: feet set on the ground only for the eye.
+            .add_systems(Update, (attach, place).chain().run_if(nvf_play::own_player).after(crate::locomotion::drive).after(nvf_play::player::BodySet))
             .add_systems(Last, report);
     }
 }

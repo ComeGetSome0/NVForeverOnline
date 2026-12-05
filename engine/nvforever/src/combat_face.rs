@@ -101,7 +101,8 @@ pub struct CombatFacePlugin;
 
 impl Plugin for CombatFacePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, drive.after(nvf_play::PlaySet::Scripts));
+        // Faces only: not on an online server.
+        app.add_systems(Update, drive.after(nvf_play::PlaySet::Scripts).run_if(nvf_play::own_player));
     }
 }
 

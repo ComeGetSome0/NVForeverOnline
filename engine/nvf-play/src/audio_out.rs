@@ -1368,6 +1368,16 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
         // The old stream goes first: one tap pulls the mixer at a time.
         device = None;
         last_drain = Instant::now();
+        // An online server opens no device: nobody listens at it. Its sound runs into
+        // nothing as without one, so sounds still end when they would.
+        if crate::ONLINE_SERVER.load(Ordering::Relaxed) {
+            if !reported_none {
+                reported_none = true;
+                info!("audio output: none on an online server (nobody listens at it)");
+            }
+            next_poll = Instant::now() + POLL;
+            continue;
+        }
         match open(&shared, &tx, &stats) {
             Ok(d) => {
                 device = Some(d);

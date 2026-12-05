@@ -1429,7 +1429,8 @@ impl Plugin for MusicPlugin {
             .add_audio_source::<LayeredMusic>()
             .add_systems(Startup, init)
             // Its stingers are sound effects: before sfx plays them (crate::sfx::SfxSet).
-            .add_systems(Update, (cues.after(crate::PlaySet::Scripts), script_markers, play.after(crate::PlaySet::Activation), mix_tracks).chain().before(crate::sfx::SfxSet))
+            // No music on an online server: nobody hears it there.
+            .add_systems(Update, (cues.after(crate::PlaySet::Scripts), script_markers, play.after(crate::PlaySet::Activation), mix_tracks).chain().before(crate::sfx::SfxSet).run_if(crate::own_player))
             .add_systems(Last, (release_files, report));
         crate::settings::add_setting(
             app,

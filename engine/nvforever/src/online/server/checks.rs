@@ -29,7 +29,7 @@
 //!
 //! Test aid (a player's game): `NVF_COOP_TEST_FORGE` parts `drop:<form>:<count>`,
 //! `fardrop:<form>:<count>`, `take:<ref>`, `unlock:<ref>`, `hack:<ref>`,
-//! `door:<ref>:<0|1>`, and for the hits' checks (`hits`, §26.21) `wield:<form>` (the
+//! `door:<ref>:<0|1>`, and for the hits' checks (`hits`, §26.22) `wield:<form>` (the
 //! state shows it in hand from then on) and `hit:<ref>:<damage>:<n>[:c]` (`n` hits with
 //! it, criticals with `c`; forms and references hexadecimal) are sent as messages, one
 //! every [`FORGE_EVERY`] seconds from [`FORGE_AFTER`] seconds after its character is
@@ -200,7 +200,7 @@ pub enum Act {
     Take(u32),
     Unlock { reference: u32, terminal: bool },
     Door { reference: u32, open: bool },
-    /// The player's state shows `form` in hand from now on (`hits`, §26.21).
+    /// The player's state shows `form` in hand from now on (`hits`, §26.22).
     Wield(u32),
     /// `n` hits at once on `target` with the weapon in hand, each of `dealt` (before
     /// armour too), at body part location 0 (the torso), criticals or not (`hits`).

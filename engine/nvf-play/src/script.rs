@@ -2621,7 +2621,8 @@ pub(crate) fn run_scripts(
             .chain(phys.npcs.iter().map(|(&r, b)| (FormId(r), b.ch.air_time)))
             .filter(|(_, t)| *t > 0.0)
             .collect();
-        rt.game.no_pause = crate::coop_tables::keeps_world();
+        // An online server never pauses for a menu or a conversation (online-server.md 26.21).
+        rt.game.no_pause = crate::coop_tables::keeps_world() || rt.game.online_server;
         // The span profile (`NVF_PLAY_TEST_PROFILE`) also times the scripts and functions
         // (`fnv_game::game::CostTally`): every 10 s two `script cost:` lines.
         static PROFILED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2913,7 +2914,8 @@ fn hold_player(
     if active.0.is_some() || paused.0 || wait.is_open() || terminal.0.is_some() || lockpick.0.is_some() || console.open || recipe.is_some_and(|r| r.is_open()) || repair.is_some_and(|r| r.is_open()) || table {
         return;
     }
-    let held = script.rt.as_ref().and_then(|rt| rt.game.menu).is_some_and(is_script_menu);
+    // An online server's game is never put in the menu state: nobody sits at it.
+    let held = script.rt.as_ref().and_then(|rt| rt.game.menu).is_some_and(is_script_menu) && crate::own_player();
     match (*state.get(), held) {
         (PlayState::Playing, true) => next.set(PlayState::Menu),
         (PlayState::Menu, false) => next.set(PlayState::Playing),

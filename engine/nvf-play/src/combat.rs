@@ -941,7 +941,7 @@ pub struct RemoteHit {
     pub by: FormId,
     pub hit: RelayedHit,
     /// An online server judged the hit by its own rules (nvforever `online::server::hits`,
-    /// online-server.md §26.21): on an actor of its world its health damage is
+    /// online-server.md §26.22): on an actor of its world its health damage is
     /// `hit.armour` through the target's armour here ([`armoured_damage`]), not the
     /// `dealt` the other game reckoned.
     pub by_rules: bool,
@@ -4461,7 +4461,7 @@ pub fn vats_hit_estimate(c: &Combat, parts: &ActorParts, mut script: Option<&mut
 }
 
 /// The target's side of another game's hit, as an online server judges it by its own rules
-/// (`RelayedHit`, nvforever `online::server::hits`, online-server.md §26.21): the body part
+/// (`RelayedHit`, nvforever `online::server::hits`, online-server.md §26.22): the body part
 /// at the hit's `location` (`GetHitLocation`'s numbering) and the condition of the weapon
 /// the shooter's actor here carries. The target's armour is not in it: the server takes
 /// the armour step itself when it applies the hit ([`RemoteHit::by_rules`]).

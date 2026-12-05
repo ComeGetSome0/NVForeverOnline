@@ -11,7 +11,7 @@
 //!   (its damage and critical damage with a margin for skills, perks, ammunition and
 //!   sneak criticals; for a blast its explosion's damage too, which may strike many at once
 //!   and whose launcher may have been put away meanwhile). A hit these take is then judged
-//!   by the server's own rules (`hits`, §26.21: the target in sight, the ammunition paid,
+//!   by the server's own rules (`hits`, §26.22: the target in sight, the ammunition paid,
 //!   the damage the game's rules give the player's character).
 //! - **Moves** ([`Authority::check_move`]): in the same space, a player's speed over a
 //!   sample is not above [`MAX_SPEED`], and the move does not go through a wall of the

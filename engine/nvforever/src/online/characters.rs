@@ -156,7 +156,7 @@ pub struct Kept {
     worn_told: std::collections::BTreeSet<(u8, u32)>,
     shots: std::collections::BTreeMap<u8, (u16, i64)>,
     /// The server: what each player spent (ammunition fired, a grenade thrown), as its
-    /// intents told it, for its hits (`online::server::hits`, §26.21): player, form, count;
+    /// intents told it, for its hits (`online::server::hits`, §26.22): player, form, count;
     /// and what the server spent itself for hits its game did not tell, which the
     /// player's intents of the same, when they come, do not take again.
     pub(super) spent_in: Vec<(u8, u32, i32)>,
