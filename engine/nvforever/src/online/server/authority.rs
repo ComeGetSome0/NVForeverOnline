@@ -222,7 +222,9 @@ impl Authority {
         }
         let to = (place, feet);
         let mut how = None;
-        if self.expected.get(&id).is_some_and(|e| near((e.0, e.1), to, ARRIVE)) {
+        // Not one that arrives higher than a jump above where it was put (§26.31: a
+        // flight up is not taken as an arrival).
+        if self.expected.get(&id).is_some_and(|e| near((e.0, e.1), to, ARRIVE) && feet[2] - e.1[2] <= JUMP_RISE) {
             self.expected.remove(&id);
             // The trip's own settling, also a short one in the same place (a pull back).
             self.moves.insert(id, Move { place, feet, at: now, settle_until: now + SETTLE });
@@ -359,9 +361,13 @@ impl Authority {
                 let dt = (now - m.at).max(1e-3);
                 let free = d >= TELEPORT || now < m.settle_until;
                 let fast = d > MAX_SPEED * dt + 50.0;
-                let rise = feet[2] - m.feet[2] > JUMP_RISE + CLIMB_SPEED * dt;
+                // A rise is judged while settling too (only a teleport's jump is free of
+                // it): otherwise each pull back would let a flight up on for SETTLE seconds.
+                let rise = d < TELEPORT && feet[2] - m.feet[2] > JUMP_RISE + CLIMB_SPEED * dt;
                 let hang = air.is_some_and(|a| now - a.since >= HANGING && feet[2] > a.from - HANG_DROP);
-                let why = if fast {
+                let why = if free {
+                    "rise"
+                } else if fast {
                     "fast"
                 } else if walled {
                     "wall"
@@ -370,7 +376,7 @@ impl Authority {
                 } else {
                     "hang"
                 };
-                (free || (!fast && !walled && !rise && !hang), d >= TELEPORT, why)
+                ((free && !rise) || (!fast && !walled && !rise && !hang), d >= TELEPORT, why)
             }
         };
         if ok {
@@ -583,6 +589,7 @@ mod tests {
         assert_eq!(a.last(0), Some((Place::Interior(7), [400.0, 5.0, 0.0])), "held where it last was right");
         assert!(a.check_move(0, Place::Interior(8), [0.0, 0.0, 0.0], 5.3, true, None), "another place is a door's trip");
         assert!(a.check_move(0, Place::Interior(8), [100.0, 0.0, 0.0], 5.4, true, None), "settling after it");
+        assert!(!a.check_move(0, Place::Interior(8), [100.0, 0.0, 2000.0], 5.5, false, None), "but not flown up while settling (§26.31)");
     }
 
     /// A change of place is taken by a way there or the server's word only (§26.6).
