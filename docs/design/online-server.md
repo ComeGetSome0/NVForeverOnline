@@ -3234,6 +3234,30 @@ each refusal is a `Checks::refuse` line and a `refused-<kind>` audit row as in �
 - **Tests** (written, not run, as the owner asked): a rise and hanging refused; carry and
   grass judged; needs merged and read back; a limb's damage the server's; `SyncBody` with
   needs.
+- **Pull backs from the air**: a player refused for hanging goes back to where it left
+  the ground (its last taken move before it was aloft), a rise is judged while settling
+  after a pull back too (only a teleport's jump is free of it), and an arrival more than a
+  jump above the spot the server sent it to is not taken as one (it is judged as a move).
+  All three were found by the live check below: without them a steady flight up was
+  pulled back to a spot already in the air and went on from there.
+- **Checked** [observed 2026-12-06, release-quick e4c56e4 (with §26.28-26.30 merged), the
+  owner's Steam Data (now on E:), a server, 2 netbots and one headless player in the
+  Prospector Saloon, `NVF_REPORTS=0`]:
+  - `carry:00104C6D`: "carry refused: Trudy 0x00104C6D: a living actor"; `farcarry:0016AF13`:
+    "Scrap Metal 0x0016AF13: not in the player's space"; `grass:0000434F` (the 10mm pistol
+    held) lit: "1 burning landing(s) of the guests"; `fargrass`: "5000 units from the player,
+    more than 4000"; `campfire:0016AF13`: "campfire refused: 0x0016AF13: not in the player's
+    space".
+  - `needs:900:0:0:0` then `needs:0:0:0:0` (not Hardcore): the 900 radiation taken, the 0
+    after it refused once a minute: "radiation 0 not taken (… the server's 900): radiation
+    falls only by what the server sees used".
+  - `rise:300` (300 units a second up from the game's first state): before the fixes above,
+    "2.0 s in the air, 12885 units above the ground, not falling" and pull backs that crept
+    up (15883, 20016, 21339, 44398); after them the arrival is not taken and the player is
+    pulled back to the floor every 5 s (`(-337, -171, 3456)`) for the whole run.
+  - An honest join after the fixes: "the server put it there" at z 3457, no move refused.
+  - Not checked live: the server's fall damage (no fall in a test aid: a headless player
+    does not jump), Hardcore needs rising, the limb share of a hit, honest carrying.
 - **Not yet**: fire, traps and hazards are still the player's Hurt (within `HURT_MAX`);
   the needs' stage effects are not applied on the stand-in, the world's radiation is not
   run on the server, sleep hours near a bed are the player's, eating a corpse (cannibal) is
