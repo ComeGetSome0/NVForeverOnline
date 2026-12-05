@@ -163,6 +163,9 @@ struct Air {
     since: f32,
     from: f32,
     top: f32,
+    /// Where it last stood (its last taken move before it left the ground): where a
+    /// player refused for hanging is pulled back to, not a spot up in the air.
+    ground: [f32; 3],
 }
 
 /// The server's checks (module notes).
@@ -345,7 +348,7 @@ impl Authority {
         let air = match (self.air.get(&id).copied(), aloft) {
             (_, false) => None,
             (Some(a), true) if last.is_some_and(|m| m.place == place && now >= m.settle_until) => Some(Air { top: a.top.max(feet[2]), ..a }),
-            (_, true) => Some(Air { since: now, from: feet[2], top: feet[2] }),
+            (_, true) => Some(Air { since: now, from: feet[2], top: feet[2], ground: last.filter(|m| m.place == place).map_or(feet, |m| m.feet) }),
         };
         // (taken, a jump, why not)
         let (ok, jump, why) = match last {
@@ -399,6 +402,13 @@ impl Authority {
                 _ => format!("{d:.0} units in {:.2} s, faster than {MAX_SPEED}", now - m.at),
             };
             self.refuse(id, "move", &what, now);
+            // Hanging: what was taken while it rose is not right either, so it goes back
+            // to where it left the ground (a flight up taken bit by bit is undone whole).
+            if let (Some(a), "hang") = (air, why) {
+                if let Some(m) = self.moves.get_mut(&id) {
+                    m.feet = a.ground;
+                }
+            }
         }
         ok
     }
@@ -659,6 +669,7 @@ mod tests {
         assert!(a.check_move(0, p, [200.0, 0.0, 300.0], 3.5, false, Some(150.0)));
         assert!(a.check_move(0, p, [200.0, 0.0, 400.0], 4.5, false, Some(250.0)));
         assert!(!a.check_move(0, p, [200.0, 0.0, 400.0], 5.6, false, Some(250.0)), "hanging");
+        assert_eq!(a.last(0), Some((p, [200.0, 0.0, 150.0])), "pulled back to where it left the ground");
         // Falling is free, and the fall is kept: from its top (400) to the ground (-500).
         assert!(a.check_move(0, p, [250.0, 0.0, -100.0], 6.0, false, Some(400.0)));
         assert!(a.check_move(0, p, [260.0, 0.0, -500.0], 6.3, false, Some(0.0)));
