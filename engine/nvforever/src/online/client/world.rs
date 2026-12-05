@@ -539,6 +539,25 @@ pub(in crate::online) fn player_setup(coop: Res<Coop>, mut script: Option<ResMut
     }
 }
 
+/// A guest: the host's actors that came back (the server's world respawn,
+/// online-server.md §26.28) are made anew here as the host made them: alive at their
+/// authored place, their corpse taken away (`cell_resets.rs`); the actor stream then
+/// draws them where the host has them.
+pub(in crate::online) fn respawned_npcs(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    if coop.repl.revived.is_empty() {
+        return;
+    }
+    let revived = std::mem::take(&mut coop.repl.revived);
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    nvf_play::script::with_world(rt, sim, |rt| {
+        for r in revived {
+            if rt.game.came_back_on_host(FormId(r)) {
+                info!("co-op: {} {:#010X} came back in the host's world: alive here too", rt.game.data.name(rt.game.world.placed.get(FormId(r)).map_or(FormId(r), |p| p.base)), r);
+            }
+        }
+    });
+}
+
 /// A guest: the host's NPCs' health it heard, for `nvf_play::world_marks`'s bars.
 pub(in crate::online) fn npc_health_heard(coop: Res<Coop>, heard: Option<ResMut<nvf_play::world_marks::NpcHealthHeard>>) {
     let Some(mut heard) = heard else { return };

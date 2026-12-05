@@ -222,6 +222,9 @@ pub(super) struct Repl {
     held_for_solo: bool,
     /// Per actor: what its Look, Anim and Life said.
     slow: HashMap<u32, Slow>,
+    /// The guest's: actors the host had dead and now has alive (a respawn, online-server.md
+    /// §26.28), for `respawned_npcs` to make anew here.
+    pub(in crate::online) revived: Vec<u32>,
     last_digest: f32,
     applied: u64,
     corrections: u64,
@@ -937,6 +940,10 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         }
                         if let Value::Pose { bones } = &c.value {
                             r.poses_in.push((c.reference, bones.clone()));
+                        }
+                        // Dead on the host before, alive now: it came back (§26.28).
+                        if matches!(c.value, Value::Life { dead: false }) && r.slow.get(&c.reference).is_some_and(|s| s.dead) {
+                            r.revived.push(c.reference);
                         }
                         if apply(sim, &mut r.slow, &c, residents.as_deref_mut(), commands) {
                             if matches!(c.value, Value::Enabled { .. }) && !sim.is_actor(c.reference) {

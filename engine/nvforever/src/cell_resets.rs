@@ -41,6 +41,12 @@ fn show_resets(
     }
     let mut back = HashSet::new();
     for r in &resets {
+        // A per-object reset (an online server's, or a guest following it) is logged where
+        // it is made (`online::respawn`); here only its corpse goes.
+        if r.by_object {
+            back.extend(r.respawned.iter().map(|a| a.0));
+            continue;
+        }
         let names: Vec<String> = r.respawned.iter().map(|&a| format!("{a} ({})", rt.game.data.name(rt.game.world.placed.get(a).map_or(a, |p| p.base)))).collect();
         let line = format!(
             "cell reset: {} after {:.1} h away: {} actors back alive{}{}, {} containers back to their contents",
