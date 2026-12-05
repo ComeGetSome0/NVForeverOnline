@@ -3048,6 +3048,22 @@ by itself):
   protocol change.
 - C is not a rebindable control (as F7 is not); it is bound to nothing else by default.
 - Test aid `NVF_PLAY_TEST_LEVELUP_NOTICE=<seconds>[,...]` presses C (real seconds).
+- **Checked** [observed 2026-12-05, build e5e999a (online/test-levelup: this change with
+  world respawn §26.28/26.29), release-quick]: clippy (`-D warnings`) of nvf-play and
+  nvforever clean; the engine's tests not run (the owner's wish). A server (its own home,
+  FalloutNV.esm) and one windowed client that registered and made its character
+  (`NVF_COOP_TEST_SHEET`); `run on Checker RewardXP 400` from the server: the client
+  "levelup notice: on (an online server's player)", "xp: +400 XP from the server", "levelup
+  notice: 1 waiting", "xp meter: LEVEL UP (1 -> 2)", and no level-up taken by itself for
+  the 35 s until the aid pressed C: "levelup notice: asked (test aid
+  NVF_PLAY_TEST_LEVELUP_NOTICE)", "xp: level up taken from the notice: level 2", "levelup:
+  menu open, level 2, 13 skill points, perk due"; with `NVF_PLAY_TEST_LEVELUP` the 13
+  points to Guns and a perk, "levelup: done, level 2", and the server "Checker reached
+  level 2 (the server's rules)", its character kept at level 2. The owner saw the notice
+  on screen and found it right. For such checks: `--run-seconds` turns on the aid that
+  closes script-opened menus after 0.25 s, which closes the level-up menu too (its level
+  then parts from the server's and the notice comes back); set
+  `NVF_PLAY_TEST_SCRIPT_MENUS=60` (or `off`). Not checked: the click on the notice.
 
 ## 18. Containers and prediction
 
