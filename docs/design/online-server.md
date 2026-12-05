@@ -3342,6 +3342,19 @@ whose `fnv_game` code the reset reuses). [design] throughout:
   schedule goes on from the planned times).
 - **Not kept**: the schedule is real time from the server's start, not saved; a restart
   shuts the door until `first`.
+- **Checked** [observed 2026-12-06, release-quick 2120d2d]: clippy (`-D warnings`) of
+  nvforever (all targets), fnv-game and fnv-sim; the engine's tests not run (the owner's
+  wish). A server with the 10 masters and abbunker.esp, `unlock = doors`, the template
+  event at test times (`first` 0.75, `open` 1.5, `every` 3 minutes, warnings at 0.5) and
+  the template presets, two netbots: the door found (0x0A00096B into bunkermultiplayer1),
+  `GetLocked` 1 while shut, 0 while open, 1 again after; each warning, opening and closing
+  said to the 2 players; two turrets (0x0A00099B, 0x0A00099C) killed while open came back
+  at the next opening (`GetDead` 1, then 0: "2 guards back alive, 19 containers refilled,
+  19 containers given loot from presets"); a safe 0x0A000A0A held 0 caps before the event
+  and 191 after (the `safe` preset). **Not checked live**: a player moved out (netbots
+  walk the Mojave whatever the server says: none was ever inside), a real player's game
+  shown the door shut (the key-only lock refused by `activate` under `unlock = doors`),
+  dropped items cleared.
 
 ### 26.33 Loot presets: random loot in an event's containers (2026-12-06)
 
