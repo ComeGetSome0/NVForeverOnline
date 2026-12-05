@@ -30,6 +30,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
         // The chat box's lines sent and shown (`chat`).
         .add_systems(Update, chat::chat_client.after(replication::replicate))
+        // The game master window's role and asks (`gm`, §26.25).
+        .add_systems(Update, gm::gm_client.after(replication::replicate))
         .add_systems(Update, trade::trades_client.after(replication::replicate))
         // What this player stakes, wins and trades (`wagers`, §26.6).
         .add_systems(Update, wagers::wagers_client.after(replication::replicate).before(characters::keep_characters))

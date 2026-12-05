@@ -1,0 +1,135 @@
+//! An online server's game master tools, their network side (online-server.md §26.25; the
+//! owner, 2026-12-05: "in the game, for the GM, a window with a search over items, and
+//! spawn them"; the window is `nvf_play::gm_window`).
+//!
+//! - **The server** ([`gm_server`]) tells each logged-in player whether it is a game master
+//!   (an admin, `online::server::roles`), again whenever that changes (`admin <player>
+//!   on|off`). A spawn asked by a player who is not one is refused and logged. A game
+//!   master's spawn is checked: the form is an item of the load order, the count 1 to
+//!   [`nvf_play::gm_window::COUNT_MAX`]; then the server's script runs `player.AddItem` on
+//!   its stand-in, the server's truth of its inventory (as `give` does, `online::server::
+//!   admin`), and its game is told the way it is told of any change the server makes. The
+//!   answer is a notice on its screen.
+//! - **A player's game** ([`gm_client`]) opens the window only while the server says it is
+//!   a game master, and sends what it asks for.
+//!
+//! Log: `gm: ...` (every spawn, with the account's name, so the server window shows it).
+
+use super::server::{admin, roles};
+use super::Coop;
+use bevy::prelude::*;
+use fnv_sim::FormId;
+use nvf_coop::repl::{self, Gm};
+use nvf_play::gm_window::COUNT_MAX;
+use std::collections::BTreeMap;
+
+/// The server's state: what each player was last told it is.
+#[derive(Default)]
+pub struct Gms {
+    told: BTreeMap<u8, bool>,
+}
+
+/// Why a spawn is refused, or the count it goes with.
+fn checked_count(admin: bool, is_item: bool, count: i32) -> Result<i32, &'static str> {
+    if !admin {
+        return Err("you are not a game master on this server");
+    }
+    if !is_item {
+        return Err("that is not an item");
+    }
+    Ok(count.clamp(1, COUNT_MAX))
+}
+
+/// The server, each frame (module notes).
+pub fn gm_server(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    let coop = &mut *coop;
+    let heard = std::mem::take(&mut coop.repl.gm_in);
+    let Some(link) = coop.link.as_ref().filter(|l| l.is_host()) else { return };
+    let ids: Vec<u8> = coop.peers.keys().copied().collect();
+    coop.gm.told.retain(|id, _| ids.contains(id));
+    for id in ids {
+        if coop.accounts.account_of(id).is_none() {
+            continue;
+        }
+        let now = roles::is_admin(coop, id);
+        if coop.gm.told.get(&id) != Some(&now) {
+            link.send_reliable(Some(id), repl::pack_gm(&Gm::Role { admin: now }));
+            if now || coop.gm.told.contains_key(&id) {
+                info!("gm: {} is told it is {}a game master", coop.peers[&id].name, if now { "" } else { "no longer " });
+            }
+            coop.gm.told.insert(id, now);
+        }
+    }
+    for (id, m) in heard {
+        let Gm::Spawn { form, count } = m else { continue };
+        let Some(p) = coop.peers.get(&id) else { continue };
+        let who = coop.accounts.account_of(id).unwrap_or(p.name.as_str()).to_string();
+        let item = FormId(form);
+        let is_item = sim.as_deref().is_some_and(|s| s.forms.item(item).is_some());
+        let count = match checked_count(roles::is_admin(coop, id), is_item, count) {
+            Ok(c) => c,
+            Err(why) => {
+                warn!("gm: {who} asked for {count} x {form:08X}, refused: {why}");
+                link.send_reliable(Some(id), repl::pack_notice(&format!("Spawn refused: {why}")));
+                continue;
+            }
+        };
+        let name = sim.as_deref().and_then(|s| s.forms.get(item)).and_then(|b| b.name.clone().or_else(|| b.edid.clone())).unwrap_or_else(|| format!("{form:08X}"));
+        let done = match (p.actor, sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
+            (Some(actor), Some(sim), Some(rt)) => admin::run_as(rt, sim, actor, &format!("player.AddItem {item} {count}")),
+            (None, ..) => Err("your character has no body on the server yet".into()),
+            _ => Err("the server's world is not running yet".into()),
+        };
+        match done {
+            Ok(_) => {
+                info!("gm: {who} spawned {count} x {name} ({form:08X})");
+                link.send_reliable(Some(id), repl::pack_notice(&format!("Spawned {count} x {name}")));
+            }
+            Err(e) => {
+                warn!("gm: {who}'s spawn of {count} x {name} failed: {e}");
+                link.send_reliable(Some(id), repl::pack_notice(&format!("Spawn failed: {e}")));
+            }
+        }
+    }
+}
+
+/// A player's game, each frame (module notes).
+pub fn gm_client(mut coop: ResMut<Coop>, mut window: Option<ResMut<nvf_play::gm_window::GmWindow>>) {
+    let coop = &mut *coop;
+    let heard = std::mem::take(&mut coop.repl.gm_in);
+    let on = coop.server_heard();
+    let Some(w) = window.as_deref_mut() else { return };
+    w.on = on;
+    if !on {
+        w.admin = false;
+        w.asked.clear();
+        return;
+    }
+    for (_, m) in heard {
+        if let Gm::Role { admin } = m {
+            if w.admin != admin {
+                info!("gm: the server says this player is {}a game master", if admin { "" } else { "no longer " });
+            }
+            w.admin = admin;
+        }
+    }
+    let Some(link) = coop.link.as_ref() else { return };
+    for (form, count) in std::mem::take(&mut w.asked) {
+        link.send_reliable(None, repl::pack_gm(&Gm::Spawn { form, count }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a game master's spawn of an item goes, its count kept within the limit.
+    #[test]
+    fn only_a_game_masters_item_spawns_and_within_the_limit() {
+        assert_eq!(checked_count(true, true, 5), Ok(5));
+        assert_eq!(checked_count(true, true, 0), Ok(1));
+        assert_eq!(checked_count(true, true, 1_000_000), Ok(COUNT_MAX));
+        assert!(checked_count(false, true, 1).is_err());
+        assert!(checked_count(true, false, 1).is_err());
+    }
+}

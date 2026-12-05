@@ -40,6 +40,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Last, leave::host_ends)
         // The chat's lines passed on (`chat`).
         .add_systems(Update, chat::chat_server.after(replication::replicate))
+        // The game master tools (`gm`, §26.25): who is one, and the items it asks for.
+        .add_systems(Update, gm::gm_server.after(replication::replicate))
         // Barter and crafting the server makes (`trade`, §18.3).
         .add_systems(Update, trade::trades_server.after(replication::replicate))
         // Stakes, wins and trades between players (`wagers`, §26.6).

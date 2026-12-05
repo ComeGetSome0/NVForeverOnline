@@ -113,7 +113,8 @@ impl Plugin for ChatPlugin {
 #[derive(Resource)]
 struct ChatAid(Vec<(f32, u8, String)>);
 
-fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, mut typed: MessageReader<KeyboardInput>, state: Res<State<crate::PlayState>>, real: Res<Time<Real>>, mut aid: ResMut<ChatAid>) {
+#[allow(clippy::too_many_arguments)]
+fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, capture: Option<Res<crate::bindings::KeyboardCapture>>, mut typed: MessageReader<KeyboardInput>, state: Res<State<crate::PlayState>>, real: Res<Time<Real>>, mut aid: ResMut<ChatAid>) {
     let events: Vec<KeyboardInput> = typed.read().cloned().collect();
     if !chat.on {
         chat.open = false;
@@ -126,7 +127,8 @@ fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, mut typed: 
         chat.said.push((channel, text));
     }
     if !chat.open {
-        if *state.get() == crate::PlayState::Playing && keys.just_pressed(KeyCode::KeyY) {
+        // Not while another window has the keys (the game master window's search).
+        if *state.get() == crate::PlayState::Playing && keys.just_pressed(KeyCode::KeyY) && !capture.is_some_and(|c| c.0) {
             chat.open = true;
             chat.typed.clear();
         }

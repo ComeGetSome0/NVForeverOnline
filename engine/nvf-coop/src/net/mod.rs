@@ -151,7 +151,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 170 (26.15): the game's masters compared by fingerprint, language plugins marked.
 /// 172 (26.24): a player told the server's Hardcore mode and its own godmode
 /// (`repl::Effect::Standing`).
-pub const VERSION: u16 = 172;
+/// 173 (26.25): the game master tools (`repl::Gm`).
+pub const VERSION: u16 = 173;
 
 mod codec;
 #[doc(hidden)]

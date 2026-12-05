@@ -2871,6 +2871,35 @@ multiplier, and godmode for the admin. There were no admins: accounts had no rol
   status line's players).
 - **Checked**: see the live check below.
 
+### 26.25 The game master window: items found and spawned (2026-12-05)
+
+The owner asked for "in the game, for the GM, a window with a search over items, and spawn
+them". A game master is an admin (`online/server/roles.rs`, §26.24: the accounts in
+`admins` of server.ini, and `admin <player> on|off` for the run).
+
+- **Protocol 173** (172 was §26.24's): a new reliable kind `repl::Gm` (13): `Role { admin }`, server to
+  client, and `Spawn { form, count }`, client to server.
+- **The server** (`online/gm.rs`, `gm_server`) tells each logged-in player whether it is
+  an admin, again whenever that changes. A spawn from a player who is not one is refused
+  with a notice and a `gm:` warning. An admin's spawn must name an item of the load order
+  (a form with item data: weapons, armor, ammo, aid, books, keys, misc, notes, carried
+  lights, mods, chips, caravan cards and money), its count kept to 1..1000. It runs
+  `player.AddItem` on the player's stand-in, the server's truth, as `give` does, so the
+  game is told the usual way. Every spawn is logged with the account's name (the server
+  window shows it). The answer is a notice ("Spawned 5 x Stimpak").
+- **The window** (`nvf-play/src/gm_window.rs`): F7 opens it while playing, only for a
+  player the server says is an admin; F7 or Escape closes it. What is typed is searched in
+  every item's name, Editor ID and hex FormID (every word must match). Names that start
+  with the search come first, then names that hold it, then the rest, up to 14 lines.
+  Up/Down choose, Left/Right set the count (Shift: by 10), Enter spawns, and the window
+  stays open. The search runs on the player's own forms: the server's plugins are the
+  player's (§26.14), and the server checks the form again. The chat's Y does not open
+  while the window has the keys.
+- **Test aid** `NVF_PLAY_TEST_GM="<seconds>:<search>:<count>;..."`: asks for the first
+  item the search finds, as if chosen in the window (for netbot-free live checks).
+- **Not yet**: a mouse in the window; spawning beside the player (NPCs, `spawn`) from the
+  window; a count typed as a number.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

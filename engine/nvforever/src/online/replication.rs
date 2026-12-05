@@ -140,6 +140,8 @@ pub(super) struct Repl {
     pub wager_in: Vec<(u8, repl::Wager)>,
     /// An online server's chat heard, by sender (`online::chat`).
     pub chat_in: Vec<(u8, repl::Chat)>,
+    /// An online server's game master messages heard, by sender (`online::gm`).
+    pub gm_in: Vec<(u8, repl::Gm)>,
     /// An online server's deaths and respawns heard, by sender (`online::life`).
     pub life_in: Vec<(u8, repl::Life)>,
     /// An online server's accounts' messages heard, by sender (`online::accounts`).
@@ -685,6 +687,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     r.wager_in.push((id, m));
                 } else if let Some(m) = repl::unpack_chat(&item) {
                     r.chat_in.push((id, m));
+                } else if let Some(m) = repl::unpack_gm(&item) {
+                    r.gm_in.push((id, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((id, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
@@ -990,6 +994,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     r.trade_in.push((0, m));
                 } else if let Some(m) = repl::unpack_chat(&item) {
                     r.chat_in.push((0, m));
+                } else if let Some(m) = repl::unpack_gm(&item) {
+                    r.gm_in.push((0, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((0, m));
                 } else if let Some(m) = repl::unpack_account(&item) {

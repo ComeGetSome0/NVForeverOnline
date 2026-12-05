@@ -38,6 +38,8 @@ pub mod kind {
     /// Client to server: what a player staked, won, sold to or bought of another
     /// ([`Wager`]).
     pub const WAGER: u8 = 12;
+    /// Both ways: an online server's game master tools ([`Gm`]).
+    pub const GM: u8 = 13;
 }
 
 /// A move of a player's items in a game of chance, or between two players (online-server.md
@@ -153,6 +155,45 @@ pub fn unpack_chat(item: &[u8]) -> Option<Chat> {
             let from = text(&mut r, CHAT_NAME_MAX)?;
             Chat::Line { channel, from, text: text(&mut r, CHAT_MAX)? }
         }
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// An online server's game master tools (online-server.md §26.25; the owner, 2026-12-05:
+/// "for the GM a window with a search over items, and spawn them"): the server says which
+/// of its players are game masters, a game master's game asks for items, the server checks
+/// and gives them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gm {
+    /// Server to client: whether this player is a game master now.
+    Role { admin: bool },
+    /// Client to server: give this player `count` of the item `form`.
+    Spawn { form: u32, count: i32 },
+}
+
+pub fn pack_gm(m: &Gm) -> Vec<u8> {
+    let mut b = vec![kind::GM];
+    match m {
+        Gm::Role { admin } => b.extend_from_slice(&[0, *admin as u8]),
+        Gm::Spawn { form, count } => {
+            b.push(1);
+            b.extend_from_slice(&form.to_le_bytes());
+            b.extend_from_slice(&count.to_le_bytes());
+        }
+    }
+    b
+}
+
+pub fn unpack_gm(item: &[u8]) -> Option<Gm> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::GM {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let m = match r.u8()? {
+        0 => Gm::Role { admin: r.u8()? != 0 },
+        1 => Gm::Spawn { form: r.u32()?, count: r.u32()? as i32 },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -1493,6 +1534,17 @@ pub fn fnv1a(b: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game master's messages read back as they went; a cut one does not parse.
+    #[test]
+    fn gm_round_trips() {
+        for m in [Gm::Role { admin: true }, Gm::Role { admin: false }, Gm::Spawn { form: 0x0001_5169, count: 25 }] {
+            let b = pack_gm(&m);
+            assert_eq!(unpack_gm(&b), Some(m));
+            assert_eq!(unpack_gm(&b[..b.len() - 1]), None);
+        }
+        assert_eq!(unpack_gm(&pack_chat(&Chat::Say { channel: 0, text: "hi".into() })), None);
+    }
 
     #[test]
     fn chat_lines_round_trip_and_are_cut_at_a_character() {

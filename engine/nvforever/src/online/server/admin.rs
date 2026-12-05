@@ -430,7 +430,7 @@ fn game<'a>(sim: Option<&'a mut nvf_play::sim::SimState>, script: Option<&'a mut
 }
 
 /// Run a console line with `actor` (a player's) as the subject (module notes).
-fn run_as(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, actor: FormId, line: &str) -> Result<String, String> {
+pub(in crate::online) fn run_as(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, actor: FormId, line: &str) -> Result<String, String> {
     nvf_play::script::with_world(rt, sim, |rt| rt.game.with_subject(actor, |g| g.run_console_line(line, fnv_game::game::RunCtx { self_ref: Some(actor), ..Default::default() }))).map(|r| r.value.unwrap_or_else(|| "ran".into()))
 }
 

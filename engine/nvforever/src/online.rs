@@ -144,6 +144,7 @@ mod keys;
 mod stash;
 mod trade;
 pub mod chat;
+mod gm;
 pub mod life;
 pub mod zones;
 mod standing;
@@ -498,6 +499,7 @@ impl Plugin for OnlinePlugin {
             ledger: Default::default(),
             predict: Default::default(),
             chats: Default::default(),
+            gm: Default::default(),
             zones: Default::default(),
             life: Default::default(),
             snapshot: Default::default(),
@@ -543,7 +545,7 @@ impl Plugin for OnlinePlugin {
         } else if let Some(join) = c.join.clone() {
             coop.start_joining(&join);
         }
-        app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin, nvf_play::chat::ChatPlugin))
+        app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::coop_progress::CoopProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin, nvf_play::chat::ChatPlugin, nvf_play::gm_window::GmWindowPlugin))
             .insert_resource(coop)
             .insert_resource(role())
             // The frame's online work in order: what came in, the server's world round
@@ -793,6 +795,8 @@ pub(crate) struct Coop {
     predict: predict::Predict,
     /// The chat (`chat`).
     chats: chat::Chats,
+    /// The game master tools (`gm`).
+    gm: gm::Gms,
     /// An online server's safe zones ([`zones`]).
     zones: zones::Zones,
     /// An online server's deaths and respawns ([`life`]).
