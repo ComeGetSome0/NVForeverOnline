@@ -2804,6 +2804,21 @@ before:
 - **Test aid** (`NVF_COOP_TEST_FORGE`, §26.20): `wield:<form>` (the state shows it in hand
   from then on) and `hit:<ref>:<damage>:<n>[:c]` (`n` hits with it at the torso, criticals
   with `c`).
+- **Checked** (2026-12-05, release-quick build of 28b3ff7, a server with two netbots and a
+  headless client forging its hits in the Prospector Saloon; clippy -D warnings of
+  nvforever and nvf-play; engine tests skipped at the owner's request): from the back
+  room's desk every hit on the bar room's NPCs refused, `a wall between the player and
+  it`; from the bar, hits on Goodsprings Settler taken and Sunny's (behind a wall)
+  refused. A 10mm pistol's 30 and 120 cut, `30 before armour cut to 25 (the rules give
+  15)`, the NPC's armour taken here (`24.8 before armour ... DT 3.0 ... 21.8 dealt`).
+  Three rounds held and none told spent: `the server spends 1 of 0x00004241 off its
+  stand-in` for each of three hits, the fourth `no ammunition: none of its 3 kinds held or
+  spent`; a 9mm pistol with none of its ammunition refused the same. Three criticals in a
+  row from the first hits were taken (within the two free).
+- **Not yet**: a blast's hit is not checked for walls; weapon mods are not seen (hence
+  ×1.5); the target's perks on the critical chance are not counted; a power attack and a
+  sneak attack are taken from the state's flags; which ammunition is loaded is not known
+  (the best held is counted).
 
 ## 18. Containers and prediction
 
