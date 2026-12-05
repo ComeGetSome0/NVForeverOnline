@@ -494,7 +494,7 @@ impl Game<'_> {
     /// Dehydration" holds in Hardcore, left Dehydration at its normal rise when drunk
     /// with tgm on (o7_00, 2026-10-31, #1167)].
     fn change_value(&mut self, actor: FormId, code: u16, amount: f64, parts: bool, limb: Option<u16>, caster: Option<FormId>) {
-        if amount < 0.0 && actor == FormId::PLAYER_REF && self.toggles.god_mode {
+        if amount < 0.0 && ((actor == FormId::PLAYER_REF && self.toggles.god_mode) || self.coop_gods.contains(&actor)) {
             return;
         }
         // ToggleImmortalMode (`crate::nvse_jip9`): 2 no Health damage, 1 none below 1 HP.

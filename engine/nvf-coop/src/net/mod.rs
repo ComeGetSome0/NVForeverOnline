@@ -149,7 +149,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// SHA-256 before the log-in (`repl::Account::ManifestPart`), a game's list with its
 /// hashes (`PluginsPart`), and the server's plugins handed out (`FileAsk`, `FileChunk`).
 /// 170 (26.15): the game's masters compared by fingerprint, language plugins marked.
-pub const VERSION: u16 = 170;
+/// 172 (26.24): a player told the server's Hardcore mode and its own godmode
+/// (`repl::Effect::Standing`).
+pub const VERSION: u16 = 172;
 
 mod codec;
 #[doc(hidden)]

@@ -374,8 +374,8 @@ impl App {
             return;
         }
         egui::ScrollArea::vertical().id_salt("players").show(ui, |ui| {
-            egui::Grid::new("players").num_columns(7).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
-                for h in ["#", "Name", "Where", "Sent KB/s", "Received KB/s", "", ""] {
+            egui::Grid::new("players").num_columns(9).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
+                for h in ["#", "Name", "Where", "Sent KB/s", "Received KB/s", "", "", "", ""] {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
@@ -396,6 +396,15 @@ impl App {
                     }
                     if ui.small_button("Kick").clicked() {
                         self.send(&format!("kick {id}"));
+                    }
+                    // Admin for this run, and godmode for an admin (online-server.md §26.24).
+                    let admin = p["admin"].as_bool().unwrap_or(false);
+                    let god = p["god"].as_bool().unwrap_or(false);
+                    if ui.selectable_label(admin, "Admin").on_hover_text("An admin for this run (admins in server.ini keeps one)").clicked() {
+                        self.send(&format!("admin {id} {}", if admin { "off" } else { "on" }));
+                    }
+                    if ui.add_enabled(admin, egui::Button::selectable(god, "God")).on_hover_text("Godmode: no damage").clicked() {
+                        self.send(&format!("god {id} {}", if god { "off" } else { "on" }));
                     }
                     ui.end_row();
                 }

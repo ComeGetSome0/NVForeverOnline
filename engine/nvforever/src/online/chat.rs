@@ -9,6 +9,8 @@
 //!   [`NEAR`] of the sayer (Nearby, the sayer too). Every line is in its log (`chat: ...`),
 //!   so in the server window too; `say` (`online::admin`) is the server's own words on the
 //!   screen.
+//! - **An admin's commands** (§26.24): a line `/god` from an admin switches its own
+//!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
 
 use super::Coop;
 use bevy::prelude::*;
@@ -68,6 +70,12 @@ pub fn chat_server(time: Res<Time<Real>>, mut coop: ResMut<Coop>) {
             }
         };
         coop.chats.last.insert(id, now);
+        if let Some(words) = text.strip_prefix('/') {
+            let answer = admin_line(coop, id, words);
+            info!("chat: {}: /{words}: {answer}", p.name);
+            link.send_reliable(Some(id), repl::pack_notice(&answer));
+            continue;
+        }
         let from = p.name.clone();
         let line = repl::pack_chat(&Chat::Line { channel, from: from.clone(), text: text.clone() });
         let to = if channel == chat_channel::GLOBAL {
@@ -80,6 +88,29 @@ pub fn chat_server(time: Res<Time<Real>>, mut coop: ResMut<Coop>) {
             link.send_reliable(Some(*id), line.clone());
         }
         info!("chat: [{}] {from}: {text} ({} heard it)", if channel == chat_channel::GLOBAL { "Everyone" } else { "Nearby" }, to.len());
+    }
+}
+
+/// An admin's command from the chat (module notes): the answer for its screen.
+fn admin_line(coop: &Coop, id: u8, words: &str) -> String {
+    let Some(account) = coop.accounts.account_of(id) else { return "Not logged in".into() };
+    if !super::roles::is_admin_name(account) {
+        return "Only an admin can use commands".into();
+    }
+    let mut it = words.split_whitespace();
+    match it.next().map(str::to_ascii_lowercase).as_deref() {
+        Some("god") => {
+            let on = match it.next().map(str::to_ascii_lowercase).as_deref() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => !super::roles::is_god_name(account),
+            };
+            match super::roles::set_god(account, on) {
+                Ok(()) => format!("Godmode {}", if on { "on" } else { "off" }),
+                Err(e) => e,
+            }
+        }
+        _ => "Commands: /god [on|off]".into(),
     }
 }
 

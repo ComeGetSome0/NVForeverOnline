@@ -1126,6 +1126,11 @@ pub enum Effect {
     /// [`UNLOCK_DOORS`], [`UNLOCK_CONTAINERS`]). Sent when they change and when a guest's
     /// stream starts.
     Rules { friendly_fire: bool, unlocked: u8 },
+    /// An online server to one player (online-server.md §26.24): the server's Hardcore
+    /// mode, which that player's game plays by whatever its own setting, and whether that
+    /// player is in godmode (an admin's). Sent when its stream starts and when either
+    /// changes.
+    Standing { hardcore: bool, god: bool },
     /// A script played animation group `group` (the bytecode's code) on reference `on`
     /// with start flag `flag`. `settled`: what the host's scripts last asked of it before
     /// this guest's stream started, shown as a draw shows it, not played anew.
@@ -1179,6 +1184,11 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.push(3);
                 rec.push(u8::from(*friendly_fire));
                 rec.push(*unlocked);
+            }
+            Effect::Standing { hardcore, god } => {
+                rec.push(12);
+                rec.push(u8::from(*hardcore));
+                rec.push(u8::from(*god));
             }
             Effect::Anim { on, group, flag, settled } => {
                 rec.push(4);
@@ -1267,6 +1277,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             // 2 was a script's move of the host's player, which a server has none of
             // (protocol 165): unused.
             3 => Effect::Rules { friendly_fire: r.u8()? != 0, unlocked: r.u8()? },
+            12 => Effect::Standing { hardcore: r.u8()? != 0, god: r.u8()? != 0 },
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
             // 6: a host's checkpoint, story co-op's (removed, protocol 144).
@@ -1686,6 +1697,8 @@ mod tests {
             Effect::Music { music: 0x77 },
             Effect::Rules { friendly_fire: true, unlocked: UNLOCK_DOORS },
             Effect::Rules { friendly_fire: false, unlocked: 0 },
+            Effect::Standing { hardcore: true, god: false },
+            Effect::Standing { hardcore: false, god: true },
             Effect::Anim { on: 0x0008_D36C, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },

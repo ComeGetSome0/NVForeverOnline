@@ -14,6 +14,7 @@ pub(super) mod hits;
 pub(super) mod holdings;
 pub(super) mod ownership;
 pub(super) mod passages;
+pub mod roles;
 pub mod snapshot;
 pub(super) mod world;
 
@@ -45,6 +46,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, wagers::wagers_server.after(replication::replicate).before(characters::keep_characters))
         // The safe zones (`zones`): who entered or left one.
         .add_systems(Update, zones::safe_zones_server.after(replication::replicate))
+        // Hardcore mode and godmode (`standing`, §26.24).
+        .add_systems(Update, standing::standing_server.after(replication::replicate).before(nvf_play::PlaySet::Scripts))
         // Its plugins to each player and handed out before the log-in (`plugin_sync`).
         .add_systems(Update, plugin_sync::plugin_sync_server.after(replication::replicate).before(accounts::accounts_server))
         // The accounts (`accounts`): a log-in before a character is kept.

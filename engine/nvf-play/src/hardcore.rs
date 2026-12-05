@@ -7,15 +7,35 @@
 //! - The game changing it itself (a script's or the console's SetHardcore, a loaded save
 //!   that has it set) moves the switch, so the page shows what the game plays by.
 //! - A new game that never set it plays by the switch.
+//! - An online server's Hardcore mode ([`force`], online-server.md §26.24) wins over the
+//!   switch and over the game's own SetHardcore while this game plays on that server; the
+//!   switch is left as the player set it.
 
 use crate::script::{with_world, ScriptState};
 use crate::settings::{add_setting, Setting};
 use crate::sim::SimState;
 use bevy::prelude::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// The switch, for the process: the settings page (and the INI) set it.
 static ON: AtomicBool = AtomicBool::new(false);
+
+/// An online server's Hardcore mode, over the switch: 0 none, 1 off, 2 on.
+static FORCED: AtomicU8 = AtomicU8::new(0);
+
+/// An online server's Hardcore mode, which this game plays by over the switch, or `None`
+/// to play by the switch again (module notes).
+pub fn force(mode: Option<bool>) {
+    FORCED.store(mode.map_or(0, |m| 1 + u8::from(m)), Ordering::Relaxed);
+}
+
+/// The server's mode, if one is forced.
+fn forced() -> Option<bool> {
+    match FORCED.load(Ordering::Relaxed) {
+        0 => None,
+        m => Some(m == 2),
+    }
+}
 
 /// Whether the switch is on.
 pub fn on() -> bool {
@@ -73,6 +93,18 @@ fn sync(mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, mut 
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let switch = on();
     let (set, plays) = with_world(rt, &mut sim, |rt| (rt.game.player.hardcore, rt.game.hardcore()));
+    // The server's mode (module notes): the game plays by it, the switch is left alone,
+    // and once it is let go the switch and the game agree anew.
+    if let Some(f) = forced() {
+        if plays != f {
+            with_world(rt, &mut sim, |rt| rt.game.set_hardcore(f));
+            info!("hardcore: Hardcore mode {} (the server's){}", if f { "on" } else { "off" }, if f { "" } else { ": needs cleared" });
+        }
+        // Noted as agreed, so the game's mode is not taken for the player's own once the
+        // server lets go: the switch is handed to the game then.
+        *agreed = Some(f);
+        return;
+    }
     match step(set, plays, switch, *agreed) {
         Step::Keep => *agreed = Some(switch),
         Step::Follow(g) => {

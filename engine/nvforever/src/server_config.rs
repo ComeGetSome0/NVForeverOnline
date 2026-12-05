@@ -54,6 +54,9 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("corpse-minutes", "--corpse-minutes", Kind::Value),
     ("predict", "--predict", Kind::Switch),
     ("tick-hz", "--tick-hz", Kind::Value),
+    ("admins", "--admins", Kind::List),
+    ("hardcore", "--hardcore", Kind::Switch),
+    ("xp-multiplier", "--xp-multiplier", Kind::Value),
 ];
 
 /// The settings file the command line names (`--server-config <file>` or

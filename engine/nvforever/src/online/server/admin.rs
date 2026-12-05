@@ -128,6 +128,9 @@ const HELP: &str = "commands:
   bots stop                         the bots leave
   save                              keep the world in the database now
   suspects                          characters kept before whose progression the rules do not fit
+  admins                            the admins (server.ini's admins and this run's)
+  admin <player> on|off             make a player an admin, or not, for this run
+  god <player> [on|off]             godmode for an admin: no damage (without on/off: switch it)
   stop                              end the server";
 
 /// The player `who` names: its number, or the start of its name (one only).
@@ -280,6 +283,34 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             for (name, lines) in list {
                 reply(format!("{name}: {}", lines.join("; ")));
             }
+        }
+        "admins" => {
+            let list = crate::online::roles::admins();
+            reply(if list.is_empty() { "no admins (admins in server.ini, or admin <player> on)".to_string() } else { format!("admins: {}", list.join(", ")) });
+        }
+        "admin" if args.len() == 2 => {
+            let on = match args[1].to_ascii_lowercase().as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err("admin <player> on|off".into()),
+            };
+            let id = player_named(coop, args[0])?;
+            let account = coop.accounts.account_of(id).ok_or("the player is not logged in")?.to_string();
+            crate::online::roles::set_admin(&account, on);
+            reply(format!("{account} is {} an admin (this run)", if on { "now" } else { "no longer" }));
+        }
+        "god" if (1..=2).contains(&args.len()) => {
+            let id = player_named(coop, args[0])?;
+            let account = coop.accounts.account_of(id).ok_or("the player is not logged in")?.to_string();
+            let on = match args.get(1).map(|a| a.to_ascii_lowercase()) {
+                None => !crate::online::roles::is_god_name(&account),
+                Some(a) if a == "on" => true,
+                Some(a) if a == "off" => false,
+                Some(_) => return Err("god <player> [on|off]".into()),
+            };
+            crate::online::roles::set_god(&account, on)?;
+            link()?.send_reliable(Some(id), nvf_coop::repl::pack_notice(if on { "Godmode on" } else { "Godmode off" }));
+            reply(format!("godmode {} for {account}", if on { "on" } else { "off" }));
         }
         "say" if !rest.is_empty() => {
             let link = link()?;
@@ -584,6 +615,8 @@ fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>,
             "feet": state.map(|s| [s.feet[0].round(), s.feet[1].round(), s.feet[2].round()]),
             "actor": p.actor.map(|a| format!("{:08X}", a.0)),
             "lost": p.lost,
+            "admin": crate::online::roles::is_admin(coop, *id),
+            "god": crate::online::roles::is_god(coop, *id),
             "kbs_out": tenth(out as f64 / 1024.0 / f64::from(secs)),
             "kbs_in": tenth(inb as f64 / 1024.0 / f64::from(secs)),
         }));

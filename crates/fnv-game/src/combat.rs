@@ -428,7 +428,8 @@ impl Game<'_> {
             .base_data_source(r)
             .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
         let ghost = r != FormId::PLAYER_REF && self.is_ghost(r);
-        invulnerable || ghost || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
+        // An online server's player in godmode (`Game::coop_gods`).
+        invulnerable || ghost || self.coop_gods.contains(&r) || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
     }
 
     /// A creature's own attack: its damage (CREA DATA Damage) and its reach (RNAM Attack

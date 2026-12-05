@@ -773,6 +773,18 @@ struct Args {
     /// (co-op's Friendly Fire, which is off by default there).
     #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
     pvp: String,
+    /// Online server (online-server.md §26.24): the accounts that are admins (godmode, the
+    /// admin tools), by name, any case.
+    #[arg(long, requires = "server", num_args = 1..)]
+    admins: Vec<String>,
+    /// Online server (§26.24): every player plays in Hardcore mode (needs, stimpaks over
+    /// time, ammo weight, limbs that need a doctor), whatever its own setting.
+    #[arg(long, requires = "server")]
+    hardcore: bool,
+    /// Online server (§26.24): the XP players earn is multiplied by this (0 to 100; 1 by
+    /// default).
+    #[arg(long, requires = "server", default_value_t = 1.0, value_parser = xp_multiplier)]
+    xp_multiplier: f64,
     /// Online server (online-server.md §9.5): where no player can hurt another, a line
     /// each: `cell:<EditorID> [name]`, or `<reference> [radius] [name]` (a sphere round a
     /// placed reference, 500 units by default), `#` for comments.
@@ -1306,6 +1318,11 @@ fn parse_frame_generation(value: &str) -> Result<frame_gen::FrameGenKind, String
     frame_gen::FrameGenKind::parse(value).ok_or_else(|| format!("{value:?} is none of fsr, dlss, off"))
 }
 
+/// `--xp-multiplier`: a number from 0 to 100.
+fn xp_multiplier(value: &str) -> Result<f64, String> {
+    value.parse::<f64>().ok().filter(|m| (0.0..=100.0).contains(m)).ok_or_else(|| format!("{value:?}: a number from 0 to 100"))
+}
+
 fn parse_smoothing(value: &str) -> Result<nvf_play::smooth_terrain::Smoothing, String> {
     nvf_play::smooth_terrain::Smoothing::parse(value).ok_or_else(|| format!("{value:?} is none of off, 2x2, 4x4, 4x4-near"))
 }
@@ -1646,6 +1663,9 @@ fn main() -> AppExit {
         // PvP is on on a server unless it says otherwise (co-op's Friendly Fire is off).
         std::env::set_var(online::FRIENDLY_FIRE_ENV, if args.pvp == "on" { "1" } else { "0" });
         eprintln!("server: PvP {}", args.pvp);
+        online::roles::set_admins(&args.admins);
+        online::set_server_rules(args.hardcore, args.xp_multiplier);
+        eprintln!("server: Hardcore mode {}, XP x{}", if args.hardcore { "on" } else { "off" }, args.xp_multiplier);
         std::env::set_var(online::UNLOCK_ENV, &args.unlock);
         eprintln!("server: locks open for anyone: {}", args.unlock);
         online::snapshot::set_minutes(args.snapshot_minutes.max(1.0));

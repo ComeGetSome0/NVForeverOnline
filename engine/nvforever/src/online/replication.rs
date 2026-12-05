@@ -61,7 +61,7 @@ const CARRY_EVERY: f32 = 0.05;
 /// A dropped or thrown object is followed at most this long before its last pose goes.
 const CARRY_FALL_MAX: f32 = 10.0;
 /// The most a reliable item takes (under `rel::ITEM_MAX`).
-const ITEM: usize = 1000;
+pub(super) const ITEM: usize = 1000;
 /// Env var: the host's numbers in the window's corner.
 pub const HUD_ENV: &str = "NVF_REPLICATION_HUD";
 /// Env var (a test aid): the perf line also without a lobby, the solo baseline the
@@ -1037,6 +1037,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                         r.sync_done = Some(serial);
                                     }
                                 }
+                                // The server's word for this player (`standing`).
+                                Effect::Standing { hardcore, god } => coop.standing = Some((hardcore, god)),
                                 Effect::Rules { friendly_fire, unlocked } => {
                                     if (coop.friendly_fire, coop.unlocked) != (friendly_fire, unlocked) {
                                         info!("replication: the host's rules: friendly fire {}, locks open for anyone: {}", if friendly_fire { "on" } else { "off" }, super::unlocked_name(unlocked));

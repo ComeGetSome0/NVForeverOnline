@@ -2835,6 +2835,42 @@ wip that online/server-lean-1 replaced. Protocol 170.
   differs), which was built with release-quick and live-checked (§26.22) and is the test
   build in the folder; no new build was made. Nothing pushed.
 
+### 26.24 Hardcore, an XP multiplier and admins' godmode (2026-12-05)
+
+The owner asked (2026-12-05) for more server settings: Hardcore mode on or off, an XP
+multiplier, and godmode for the admin. There were no admins: accounts had no roles.
+
+- **Admins** (`online::roles`, `online/server/roles.rs`): the accounts named in `admins`
+  (server.ini, `--admins`; names split at spaces or commas, any case), and those the
+  operator's `admin <player> on|off` makes for this run. `admins` lists them. A player is
+  one by its account's name; one logged in to no account is none. The in-game item window
+  (§26.25) asks the same `roles::is_admin`.
+- **Godmode** (`god <player> [on|off]` at the console or the window's God button, or
+  `/god [on|off]` in the chat from an admin itself; the answer is a notice on its screen,
+  the line goes to nobody else): only an admin, and taking the admin away ends it. Kept by
+  account for the run (a player that comes back is still in it; a server started again
+  forgets it). On the server the stand-in is in `fnv_game::Game::coop_gods`, which
+  `Game::is_immune` counts: no hit, blast or Health effect lands on it, no damaging effect
+  changes its values, so it cannot die there; its game is told
+  (`repl::Effect::Standing`, protocol 172) and turns on its own god mode (`tgm`'s,
+  `nvf_play::combat::set_god_mode`), so it takes nothing off either; a player whose godmode
+  ends has it turned off again. [design] Whatever more the game's own god mode lets that
+  game do, the server still counts the ammunition it spends (§26.22) and its items.
+- **Hardcore** (`hardcore = on|off`, `--hardcore`, off by default): the server's world
+  plays by it (`fnv_sim::World::set_hardcore`: ammunition's weight; the effects whose
+  conditions ask for it), and each player is told with the same `Effect::Standing` when its
+  stream starts; its game then plays by the server's mode over its own setting and over a
+  script's SetHardcore (`nvf_play::hardcore::force`), and lets go when it leaves, its
+  setting untouched. The needs (water, food, sleep, rads) are still counted by the
+  player's game (client-trust-gaps item 8): a changed client can skip them.
+- **XP multiplier** (`xp-multiplier`, `--xp-multiplier`, 0 to 100, 1 by default): the XP
+  the server's events give (kills, rewards, script XP: `characters::Kept::earned`) is
+  multiplied before the character's perks; a loss is not. The player's game shows its own
+  count of a kill at once and takes the server's total two seconds later (§25 stage 3).
+- **Window**: the players' tab has Admin and God switches (from `admin` and `god` in the
+  status line's players).
+- **Checked**: see the live check below.
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served

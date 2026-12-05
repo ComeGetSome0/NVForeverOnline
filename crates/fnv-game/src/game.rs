@@ -1876,6 +1876,10 @@ pub struct Game<'a> {
     /// frame, nvf-play `coop_talk`; empty outside a session). Only the players' hits
     /// hurt them meanwhile, or nobody's ([`Game::coop_talk_kill`]; `combat::talk_guard`).
     pub coop_talking: BTreeSet<FormId>,
+    /// An online server: the players' stand-ins in godmode (an admin's, the engine sets it
+    /// each frame, online-server.md §26.24): no hit, blast or effect takes their health,
+    /// as the player's own god mode keeps its health ([`Game::is_immune`]).
+    pub coop_gods: BTreeSet<FormId>,
     /// Co-op, the host's setting "Players can kill NPCs in conversation" (on by default).
     pub coop_talk_kill: bool,
     /// The load-order indices whose quests are the host's story ([`Game::world_logic_off`]):
@@ -3043,6 +3047,7 @@ impl<'a> Game<'a> {
             coop_services: std::sync::OnceLock::new(),
             no_pause: false,
             coop_talking: BTreeSet::new(),
+            coop_gods: BTreeSet::new(),
             coop_talk_kill: true,
             story_plugins: Vec::new(),
             quest_gate: None,

@@ -146,6 +146,7 @@ mod trade;
 pub mod chat;
 pub mod life;
 pub mod zones;
+mod standing;
 pub mod plugins;
 mod plugin_sync;
 pub mod packages;
@@ -156,6 +157,7 @@ mod replication;
 mod leave;
 pub mod predict;
 mod server;
+pub use server::roles;
 mod client;
 mod wire;
 pub use wire::{decode_look, encode_look};
@@ -458,6 +460,8 @@ impl Plugin for OnlinePlugin {
             told_respawn: false,
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
             unlocked: unlocked_of_env(),
+            standing: None,
+            standing_sent: Default::default(),
             revive_offer: None,
             revived_by: None,
             strays: Vec::new(),
@@ -569,6 +573,25 @@ static STORY_PLUGINS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
 /// An online server's `--timescale` (online-server.md §11).
 static SERVER_TIMESCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+
+/// An online server's Hardcore mode and XP multiplier (`--hardcore`, `--xp-multiplier`,
+/// online-server.md §26.24, `standing`).
+static SERVER_RULES: std::sync::OnceLock<(bool, f64)> = std::sync::OnceLock::new();
+
+/// Note the server's Hardcore mode and XP multiplier (main, at start).
+pub fn set_server_rules(hardcore: bool, xp_multiplier: f64) {
+    let _ = SERVER_RULES.set((hardcore, xp_multiplier));
+}
+
+/// The server's Hardcore mode (off when not set).
+fn server_hardcore() -> bool {
+    SERVER_RULES.get().is_some_and(|r| r.0)
+}
+
+/// The server's XP multiplier (1 when not set).
+fn xp_multiplier() -> f64 {
+    SERVER_RULES.get().map_or(1.0, |r| r.1)
+}
 
 /// Note the server's TimeScale (main, at start).
 pub fn set_server_timescale(scale: f32) {
@@ -691,6 +714,11 @@ pub(crate) struct Coop {
     /// Which locks open for anyone (`nvf_coop::repl::UNLOCK_DOORS`, `UNLOCK_CONTAINERS`;
     /// an online server's `--unlock`, the host's rules on a guest).
     pub(crate) unlocked: u8,
+    /// A player's: the server's Hardcore mode and this player's godmode, as it last said
+    /// (`standing`).
+    standing: Option<(bool, bool)>,
+    /// The server's: what it last told each player of them.
+    standing_sent: standing::Sent,
     /// The downed player this one was last told it can revive.
     revive_offer: Option<u8>,
     /// Revived by this player (name), shown on the black until it lifts.
@@ -2169,6 +2197,8 @@ fn take_events(
                 // A player's stream started anew is told the rules at once (§26.2).
                 if let (true, Event::RelReset { id }) = (is_host, &e) {
                     replication::tell_rules(link, *id, coop.friendly_fire, coop.unlocked);
+                    // And its Hardcore mode and godmode again (`standing`).
+                    coop.standing_sent.remove(id);
                     // And its plugins (`plugin_sync`).
                     coop.plugin_sync.stream_reset(*id);
                 }
