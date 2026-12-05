@@ -3016,6 +3016,14 @@ them". A game master is an admin (`online/server/roles.rs`, §26.25: the account
 - **Not yet**: a mouse in the window; spawning beside the player (NPCs, `spawn`) from the
   window; a count typed as a number.
 
+### 26.27 Hardcore, godmode and the GM window merged into online/p1-server (2026-12-05)
+
+online/p1-server (68acb8e) was an ancestor of online/hardcore-god-0 (archives check
+§26.24, Hardcore, XP multiplier and godmode §26.25, the game master window §26.26), so
+it was moved forward to 561b677; no conflicts. The code is test build 07aeb6b's (only
+this document differs since), which was live-checked and is the test build in the
+folder; no new build. Not pushed (the owner: merge only for now).
+
 ## 18. Containers and prediction
 
 ### 18.1 Containers: one copy, first come first served
