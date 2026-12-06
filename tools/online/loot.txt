@@ -46,7 +46,7 @@ picks = 2-4
 Ammo9mm 30-60 60%
 Ammo10mm 30-60 60%
 Ammo556mm 20-40 40%
-AmmoShotgun20Ga 10-25 40%
+Ammo20Ga 10-25 40%
 Ammo308 10-20 30%
 
 [vendor-meds]
