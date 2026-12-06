@@ -3725,8 +3725,10 @@ the items' value), so a player's game could ask for more caps than the game's pr
   the menu lists the server's, nothing of its own game's roll (emptied at the opening, a
   merchant that carries its goods keeping what it wears). A good another player bought
   while the menu was open leaves the list with a corner line ("... was bought by another
-  player"; the caps' come and go untold). The menu's own moves are the answer to its
-  trade (`Done`), never a container `Take` or `Put`. Closing sends `Stash::Close`.
+  player"; the caps' come and go untold). A restock is told as one line, "<merchant>
+  restocked" (the server sends `Trade::Restocked` to the watchers before the new view),
+  not as every good that went. The menu's own moves are the answer to its trade
+  (`Done`), never a container `Take` or `Put`. Closing sends `Stash::Close`.
 - **The server's prices.** With the goods the server sends its prices for that player
   (`Trade::Prices`: buying and selling per unit of value): the game's formula
   (`fBarterBuyBase` and the rest, barter-menu.md §4) at the Barter skill of the player's
@@ -3759,5 +3761,26 @@ the items' value), so a player's game could ask for more caps than the game's pr
 - Protocol 175. Left: an item's condition and mods in the view (the menu lists the
   server's goods whole, the server checks against the lowest condition), a script's
   `ShowBarterMenu` discount and SetBarterPriceMult (they run in the player's game; the
-  server's prices win), the menu's goods before the server's arrive (a moment's empty
-  list).
+  server's prices win: the menu's script multipliers are not taken online), the menu's
+  goods before the server's arrive (a moment's empty list).
+- **Checked (2026-12-06)**, `release-quick` 796e88d, a server with a vendors file
+  (`[default] restock = 2`; `[chet]`: GSChet, goods vendor-ammo and vendor-meds, keep,
+  500 caps, restock 1, buy 1.5, sell 0.5) and two windowed clients (Alpha, Bravo) starting
+  at Chet in his store (first-join point GSChetREF). The loot template's
+  `AmmoShotgun20Ga` is no record of FalloutNV.esm: now `Ammo20Ga`. Server: `vendor: 86
+  merchants under the vendors file's 2 rules`, `vendor: Chet restocked (chet): 38 stacks,
+  500 caps (...)`, `vendors` lists both rules, `restock chet` restocks him. Both clients:
+  `stash: barter with Chet: its goods are the server's`, `trade: the server's prices with
+  0x00104C79 ...: buying 2.210, selling 0.263`, `stash: Chet Inventory as the server has
+  it: 37 stacks`; server `trade: Alpha opened barter with Chet ...: buying 2.210, selling
+  0.263`. Alpha sold a 9mm Pistol (26) for a .223 Round (2): `trade: Alpha traded with
+  Chet ...: 24 caps (at most 131)`; Bravo's open menu showed it (`.223 Round was bought by
+  another player`, caps 500 to 476). Bravo with `NVF_PLAY_TEST_BARTER_OVERASK=200` asked
+  224: refused, "That is not the merchant's price". A restock while both menus were open:
+  `stash: Chet restocked` and the new list. The first run found two faults, fixed in
+  796e88d: the menu's script multipliers replaced the server's prices every frame (the
+  pistol sold for 52), and a restock was told as dozens of goods "bought by another
+  player". The bound is loose for a weapon sold: every mod it can carry counts (131 caps
+  for a pistol the menu prices at 26), since the server does not see its mods. The engine
+  test suite was skipped at the owner's request; clippy (`-p nvforever -p nvf-play -p
+  nvf-coop`) clean.
