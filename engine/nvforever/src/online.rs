@@ -1787,6 +1787,12 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     };
     let weapon = doing.combat.as_ref().and_then(|c| c.player_weapon()).or(worn.as_ref().and_then(|e| e.weapon));
     s.weapon = weapon.map_or(0, |w| w.0);
+    // Its mods, for the others to draw the modded model (§26.41).
+    s.weapon_mods = match (weapon, worn.as_ref()) {
+        (Some(w), Some(e)) if e.weapon == Some(w) => e.weapon_mods,
+        (Some(w), _) => doing.sim.as_deref().and_then(|sim| sim.world.peek(FormId::PLAYER_REF)).and_then(|p| p.inventory.as_ref()).map_or(0, |i| i.mods_in_use(w)),
+        (None, _) => 0,
+    };
     for (slot, w) in s.worn.iter_mut().zip(worn.iter().flat_map(|e| e.worn.iter())) {
         *slot = w.0;
         s.worn_len += 1;
@@ -3725,7 +3731,8 @@ fn act(
     attacks: &mut MessageWriter<PlayAttack>,
 ) -> Option<FormId> {
     let weapon = (s.weapon != 0).then_some(FormId(s.weapon));
-    let gear = Equipment { worn: s.worn().iter().map(|&w| FormId(w)).collect(), weapon, weapon_mods: 0 };
+    // The weapon's mods as its player's game says (§26.41): its modded model.
+    let gear = Equipment { worn: s.worn().iter().map(|&w| FormId(w)).collect(), weapon, weapon_mods: if weapon.is_some() { s.weapon_mods } else { 0 } };
     if let Ok((worn, marked, cloaked)) = dressed.get(e) {
         if !marked {
             // Its head is the other player's: it does not turn to look at this one.

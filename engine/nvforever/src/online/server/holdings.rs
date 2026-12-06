@@ -363,8 +363,8 @@ pub fn apply(inv: &mut Inventory, kind: u8, form: u32, value: i32) -> Result<(),
 /// A weapon's mods as a player's game told them (`intent::MODS`, §26.37), on the
 /// stand-in's inventory `inv`: `slots` the weapon's item mod of each slot (WMI1-WMI3),
 /// `flags` the mods told on the unit in use. A unit already modded so is put in hand; else
-/// each mod put on is paid with its item, held (taken off here) or spent lately as its
-/// intents told (`paid`, which takes it), and each taken off comes back. The item mods
+/// each mod put on is paid with its item, spent lately as its intents told (`paid`, which
+/// takes it) or else held (taken off here), and each taken off comes back. The item mods
 /// moved here (form, change), or why it is refused (nothing changed).
 pub fn apply_mods(inv: &mut Inventory, weapon: FormId, slots: [Option<FormId>; 3], flags: i32, mut paid: impl FnMut(u32) -> bool) -> Result<Vec<(u32, i32)>, String> {
     use fnv_sim::inventory::Pick;
@@ -388,9 +388,14 @@ pub fn apply_mods(inv: &mut Inventory, weapon: FormId, slots: [Option<FormId>; 3
     let mut moved = Vec::new();
     for k in (0..3).filter(|k| on & (1 << k) != 0) {
         let m = item(k)?;
+        // One spent lately (put on while the weapon was not in hand, its spend told first)
+        // pays before one held, which would be taken twice (§26.41).
+        if paid(m.0) {
+            continue;
+        }
         if inv.count(m) > 0 {
             moved.push((m.0, -1));
-        } else if !paid(m.0) {
+        } else {
             return Err(format!("mod {:#010X} put on {:#010X}: none held or spent", m.0, weapon.0));
         }
     }
@@ -480,6 +485,11 @@ mod tests {
         // Spent lately (modded out of hand): paid so.
         assert_eq!(apply_mods(&mut bare, FormId(GUN), slots, 2, |f| f == SCOPE), Ok(Vec::new()));
         assert_eq!(bare.equipped_mods(FormId(GUN)), 2);
+        // Spent lately and more held (§26.41): the spent one pays, the held stays.
+        let mut both = gun(0);
+        both.add(FormId(SCOPE), 3);
+        assert_eq!(apply_mods(&mut both, FormId(GUN), slots, 2, |f| f == SCOPE), Ok(Vec::new()));
+        assert_eq!((both.equipped_mods(FormId(GUN)), both.count(FormId(SCOPE))), (2, 3));
         // Taken off: the scope comes back.
         assert_eq!(apply_mods(&mut stand_in, FormId(GUN), slots, 0, |_| false), Ok(vec![(SCOPE, 1)]));
         assert_eq!(stand_in.count(FormId(SCOPE)), 1);

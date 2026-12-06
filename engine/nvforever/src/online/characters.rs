@@ -235,13 +235,37 @@ pub(super) struct Last {
     to_put: bool,
 }
 
+/// Take `n` of `item` off `inv`, the units with the mod flags `mods` first (the nearest to
+/// `condition` among them), then any (§26.41). The groups taken, those first.
+fn take_like(inv: &mut fnv_sim::Inventory, item: FormId, n: i32, mods: u8, condition: Option<f32>) -> Vec<(Extra, i32)> {
+    use fnv_sim::inventory::Pick;
+    let want = condition.unwrap_or(1.0);
+    let best = inv.groups().filter(|(f, e, _)| *f == item && !e.live && e.mods == mods).map(|(_, e, _)| e).min_by(|a, b| (a.condition_or_whole() - want).abs().total_cmp(&(b.condition_or_whole() - want).abs()));
+    let mut out = Vec::new();
+    if let Some(e) = best {
+        out = inv.take_at(item, n, Pick::row(e.condition, mods));
+    }
+    let left = n - out.iter().map(|g| g.1).sum::<i32>();
+    if left > 0 {
+        out.extend(inv.take_at(item, left, Pick { condition: None, mods: Some(mods) }));
+    }
+    let left = n - out.iter().map(|g| g.1).sum::<i32>();
+    if left > 0 {
+        out.extend(inv.take(item, left));
+    }
+    out
+}
+
 /// Which units a move of the server's ([`Kept::moved_units`]) takes or gives.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Units {
     /// Any units (a plain count).
     Any,
-    /// Taken off for the dropped reference given: it gets their condition and mods.
-    To(FormId),
+    /// Taken off for the dropped reference given: it gets their condition and mods. The
+    /// mods and condition are the dropped unit's as the player's game told them
+    /// (`repl::Loose::Dropped`, §26.41): units so modded are taken first, the nearest in
+    /// condition, then any.
+    To(FormId, u8, Option<f32>),
     /// Given back as these: a picked-up reference's condition and mods.
     With(Extra),
 }
@@ -692,14 +716,17 @@ fn server_holdings(
                 _ => inv.add(FormId(form), count),
             };
         } else {
-            let groups = inv.take(FormId(form), -count);
+            let groups = match units {
+                Units::To(_, mods, condition) => take_like(inv, FormId(form), -count, mods, condition),
+                _ => inv.take(FormId(form), -count),
+            };
             let took: i32 = groups.iter().map(|g| g.1).sum();
             if took < -count {
                 warn!("holdings: the server took {} of {form:#010X} from {}, whose stand-in held {took}", -count, name(k, id));
             }
             // A drop: the reference made of it keeps the units' condition and mods, as the
             // game's own drop does (`World::drop_item`).
-            if let (Units::To(r), Some((extra, _))) = (units, groups.first()) {
+            if let (Units::To(r, ..), Some((extra, _))) = (units, groups.first()) {
                 let extra = Extra { equipped: false, ..*extra };
                 if let Ok(s) = sim.world.get(r) {
                     if !extra.is_plain() {
@@ -1703,6 +1730,22 @@ pub fn send_on_leaving(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A drop takes the unit the player's game says it dropped (§26.41): the modded one
+    /// among plain ones, the nearest in condition, else any.
+    #[test]
+    fn a_drop_takes_the_unit_told() {
+        const GUN: FormId = FormId(0x7EA24);
+        let mut inv = fnv_sim::Inventory::new();
+        inv.add(GUN, 3);
+        inv.add_extra(GUN, 1, Extra { mods: 7, condition: Some(0.4), ..Default::default() });
+        inv.add_extra(GUN, 1, Extra { mods: 7, condition: Some(0.9), ..Default::default() });
+        let took = take_like(&mut inv, GUN, 1, 7, Some(0.85));
+        assert_eq!(took, vec![(Extra { mods: 7, condition: Some(0.9), ..Default::default() }, 1)]);
+        let took = take_like(&mut inv, GUN, 2, 7, Some(0.85));
+        assert_eq!(took.iter().map(|g| (g.0.mods, g.1)).collect::<Vec<_>>(), vec![(7, 1), (0, 1)]);
+        assert_eq!(inv.count(GUN), 2);
+    }
 
     #[test]
     fn a_character_goes_in_parts_and_comes_back_whole_in_any_order() {

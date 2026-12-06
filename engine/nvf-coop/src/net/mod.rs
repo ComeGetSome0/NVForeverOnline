@@ -162,7 +162,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// intent tells a weapon's mods ([`intent::MODS`]).
 /// 177 (26.38): a hit whose armour step the server took carries its damage before armour,
 /// which the player's armour wears by.
-pub const VERSION: u16 = 177;
+/// 178 (26.41): a player's state carries its weapon's mods (`PlayerState::weapon_mods`), a
+/// dropped item tells its unit's mods and condition (`repl::Loose::Dropped`) and a shared
+/// item its own (`repl::Value::Item`).
+pub const VERSION: u16 = 178;
 
 mod codec;
 #[doc(hidden)]

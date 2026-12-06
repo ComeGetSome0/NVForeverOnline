@@ -347,7 +347,7 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
     let online = online_loot();
     let shared = item && r.is_dynamic() && st.is_some_and(|s| s.player_drop || (online && r.0 < GUEST_CREATED));
     if let (true, Some(s)) = (shared, st) {
-        out.push(Value::Item { base: base.0, count: s.count, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot });
+        out.push(Value::Item { base: base.0, count: s.count, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot, mods: s.extra.mods, condition: s.extra.condition });
     }
     // A loose item one player took is still there for the others (per-player loot), but
     // not one a player dropped.
@@ -1220,17 +1220,21 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
                 }
             }
         }
-        Value::Item { base, count, cell, pos, rot } => {
-            if let Some(had) = w.peek(rf).map(|s| s.count) {
+        Value::Item { base, count, cell, pos, rot, mods, condition } => {
+            // Its unit's mods and condition (§26.41): drawn modded, taken so.
+            let unit = |e: &fnv_sim::inventory::Extra| fnv_sim::inventory::Extra { mods: *mods, condition: *condition, ..*e };
+            if let Some((had, was)) = w.peek(rf).map(|s| (s.count, s.extra)) {
                 let Ok(st) = w.get(rf) else { return false };
                 st.count = *count;
+                st.extra = unit(&was);
                 st.player_drop = true;
-                return had != *count;
+                return had != *count || st.extra != was;
             }
             match w.place_as(rf, FormId(*base), (*cell != 0).then_some(FormId(*cell)), *pos, *rot) {
                 Ok(_) => {
                     if let Ok(st) = w.get(rf) {
                         st.count = *count;
+                        st.extra = unit(&st.extra);
                         st.player_drop = true;
                     }
                     info!("replication: a player's dropped {} x{count} {rf} lies here too", w.forms.get(FormId(*base)).and_then(|b| b.edid.clone()).unwrap_or_default());
@@ -1293,7 +1297,7 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
         let who = coop.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
         let at: Option<Spot> = actor.and_then(|a| checks::spot_of(&sim.world, a));
         match l {
-            Loose::Dropped { local, base, count, cell, pos, rot } => {
+            Loose::Dropped { local, base, count, cell, pos, rot, mods, condition } => {
                 let cell = (cell != 0).then_some(FormId(cell));
                 let held = super::characters::held_by(&coop.characters, actor, &sim.world, id, base);
                 let judged = checks::drop_count(held, count).and_then(|n| {
@@ -1320,8 +1324,9 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
                         }
                         r.loose += 1;
                         // Off the player's stand-in (`online::characters`); the reference
-                        // keeps the units' condition and mods (§26.39).
-                        coop.characters.moved_units(id, base, -n, super::characters::Units::To(made));
+                        // keeps the units' condition and mods (§26.39): those of the unit the
+                        // player's game says it dropped, when the stand-in has one (§26.41).
+                        coop.characters.moved_units(id, base, -n, super::characters::Units::To(made, mods, condition));
                         if n < count {
                             coop.checks.refuse(coop.characters.store(), &who, id, "drop", &format!("{} x{count} ({base:#010X}): its stand-in held {n}, which alone is placed", sim.name(FormId(base)).unwrap_or("?")), now);
                             coop.characters.recount(id, base);
@@ -1399,7 +1404,7 @@ fn forge(coop: &mut Coop, sim: &nvf_play::sim::SimState, now: f32) {
             if far {
                 pos[0] += 5000.0;
             }
-            link.send_reliable(None, repl::pack_loose(&Loose::Dropped { local: 0xFF8F_0000 + n as u32, base: form, count, cell, pos, rot: [0.0; 3] }));
+            link.send_reliable(None, repl::pack_loose(&Loose::Dropped { local: 0xFF8F_0000 + n as u32, base: form, count, cell, pos, rot: [0.0; 3], mods: 0, condition: None }));
         }
         Act::Take(reference) => link.send_reliable(None, repl::pack_loose(&Loose::Took { reference })),
         Act::Unlock { reference, terminal } => link.send_unlock(reference, terminal),
@@ -1505,15 +1510,15 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
         info!("replication: this player took {} {k:#010X} from the world: asked of the server", sim.ref_name(None, k).unwrap_or("?"));
         link.send_reliable(None, repl::pack_loose(&Loose::Took { reference: k }));
     }
-    type Mine = (FormId, u32, i32, u32, [f32; 3], [f32; 3]);
+    type Mine = (FormId, u32, i32, u32, [f32; 3], [f32; 3], fnv_sim::inventory::Extra);
     let mine: Vec<Mine> = sim
         .world
         .created()
         .filter(|(k, s)| k.0 >= GUEST_CREATED && s.player_drop && !s.deleted() && s.enabled() && !r.drops_sent.contains(&k.0))
-        .map(|(k, s)| (k, s.base.0, s.count, s.cell.map_or(0, |c| c.0), s.pos, s.rot))
+        .map(|(k, s)| (k, s.base.0, s.count, s.cell.map_or(0, |c| c.0), s.pos, s.rot, s.extra))
         .collect();
     r.drops_waiting.retain(|k, _| mine.iter().any(|m| m.0 .0 == *k));
-    for (k, base, count, cell, pos, rot) in mine {
+    for (k, base, count, cell, pos, rot, unit) in mine {
         let (pos, rot, sleeping) = phys.and_then(|p| p.ref_pose_now(k.0)).unwrap_or((pos, rot, false));
         // Dropped now: the server's move once it goes (`online::holdings`), not a use.
         if !r.drops_waiting.contains_key(&k.0) && !r.drops_sent.contains(&k.0) {
@@ -1527,7 +1532,7 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
         if !sleeping && now - still < DROP_REST && now - since < CARRY_FALL_MAX {
             continue;
         }
-        link.send_reliable(None, repl::pack_loose(&Loose::Dropped { local: k.0, base, count, cell, pos, rot }));
+        link.send_reliable(None, repl::pack_loose(&Loose::Dropped { local: k.0, base, count, cell, pos, rot, mods: unit.mods, condition: unit.condition }));
         r.drops_sent.insert(k.0);
         r.drops_waiting.remove(&k.0);
         r.loose += 1;

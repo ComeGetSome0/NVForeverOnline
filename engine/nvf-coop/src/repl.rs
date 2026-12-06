@@ -375,7 +375,9 @@ pub enum Value {
     Anim { furniture: u32, weapon: u32, hostile: bool, space: u32 },
     /// An item a player dropped, lying in the host's world (queue item 135): its base,
     /// how many, and where it was made. Every player sees it and any one can take it.
-    Item { base: u32, count: i32, cell: u32, pos: [f32; 3], rot: [f32; 3] },
+    /// `mods` and `condition` are its unit's (a modded weapon, a worn armour; §26.41), so
+    /// it is drawn modded and comes into the taker's inventory so.
+    Item { base: u32, count: i32, cell: u32, pos: [f32; 3], rot: [f32; 3], mods: u8, condition: Option<f32> },
     /// A dead actor's body as it lies at rest in the host's world: per ragdoll body (in
     /// the ragdoll's body order), its bone's place and turn (None: a body without a
     /// pose). A guest lays its copy down in it, at rest, instead of dropping it from a
@@ -470,13 +472,15 @@ impl Value {
                 b.push(u8::from(*hostile));
                 b.extend_from_slice(&space.to_le_bytes());
             }
-            Value::Item { base, count, cell, pos, rot } => {
+            Value::Item { base, count, cell, pos, rot, mods, condition } => {
                 b.extend_from_slice(&base.to_le_bytes());
                 b.extend_from_slice(&count.to_le_bytes());
                 b.extend_from_slice(&cell.to_le_bytes());
                 for v in pos.iter().chain(rot.iter()) {
                     b.extend_from_slice(&v.to_le_bytes());
                 }
+                b.push(*mods);
+                b.extend_from_slice(&condition_bits(*condition).to_le_bytes());
             }
             Value::Pose { bones } => {
                 let n = bones.len().min(MAX_POSE_BONES);
@@ -541,7 +545,9 @@ impl Value {
                 let count = r.u32()? as i32;
                 let cell = r.u32()?;
                 let pos = [r.f32()?, r.f32()?, r.f32()?];
-                Value::Item { base, count, cell, pos, rot: [r.f32()?, r.f32()?, r.f32()?] }
+                let rot = [r.f32()?, r.f32()?, r.f32()?];
+                let mods = r.u8()? & 7;
+                Value::Item { base, count, cell, pos, rot, mods, condition: condition_of(r.u32()?) }
             }
             comp::POSE => {
                 let n = r.u8()? as usize;
@@ -710,8 +716,9 @@ pub fn unpack_carry(item: &[u8]) -> Option<Carry> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Loose {
     /// Guest to host: the guest dropped `count` of `base`; its own reference `local` has
-    /// come to rest there. The host makes it in its world.
-    Dropped { local: u32, base: u32, count: i32, cell: u32, pos: [f32; 3], rot: [f32; 3] },
+    /// come to rest there. The host makes it in its world. `mods` and `condition` are the
+    /// dropped unit's, for the server to take that unit off the stand-in (§26.41).
+    Dropped { local: u32, base: u32, count: i32, cell: u32, pos: [f32; 3], rot: [f32; 3], mods: u8, condition: Option<f32> },
     /// Host to the dropping guest: its `local` reference is `host` in the host's world.
     Made { local: u32, host: u32 },
     /// Guest to host: the guest took the host's `reference`.
@@ -721,12 +728,22 @@ pub enum Loose {
     Refused { reference: u32, base: u32, count: i32 },
 }
 
+/// A unit's condition on the wire: its fraction's bits, all ones for none (§26.41).
+fn condition_bits(c: Option<f32>) -> u32 {
+    c.filter(|c| c.is_finite()).map_or(u32::MAX, |c| c.clamp(0.0, 1.0).to_bits())
+}
+
+/// [`condition_bits`] read back.
+fn condition_of(bits: u32) -> Option<f32> {
+    (bits != u32::MAX).then(|| f32::from_bits(bits)).filter(|c| c.is_finite()).map(|c| c.clamp(0.0, 1.0))
+}
+
 pub fn pack_loose(l: &Loose) -> Vec<u8> {
     let mut b = vec![kind::LOOSE];
     // A tag, then whole words.
     let mut u = |v: u32| b.extend_from_slice(&v.to_le_bytes());
     match *l {
-        Loose::Dropped { local, base, count, cell, pos, rot } => {
+        Loose::Dropped { local, base, count, cell, pos, rot, mods, condition } => {
             u(0);
             u(local);
             u(base);
@@ -735,6 +752,8 @@ pub fn pack_loose(l: &Loose) -> Vec<u8> {
             for v in pos.iter().chain(rot.iter()) {
                 u(v.to_bits());
             }
+            u(u32::from(mods));
+            u(condition_bits(condition));
         }
         Loose::Made { local, host } => {
             u(1);
@@ -765,7 +784,9 @@ pub fn unpack_loose(item: &[u8]) -> Option<Loose> {
         0 => {
             let (local, base, count, cell) = (r.u32()?, r.u32()?, r.u32()? as i32, r.u32()?);
             let pos = [r.f32()?, r.f32()?, r.f32()?];
-            Loose::Dropped { local, base, count, cell, pos, rot: [r.f32()?, r.f32()?, r.f32()?] }
+            let rot = [r.f32()?, r.f32()?, r.f32()?];
+            let mods = (r.u32()? & 7) as u8;
+            Loose::Dropped { local, base, count, cell, pos, rot, mods, condition: condition_of(r.u32()?) }
         }
         1 => Loose::Made { local: r.u32()?, host: r.u32()? },
         2 => Loose::Took { reference: r.u32()? },
@@ -1615,7 +1636,8 @@ mod tests {
             Change { reference: 0x9, value: Value::Look { base: 0x1F, level: 12, all_levels: true, rolls: 2, worn: vec![0x10, 0x11, 0x12] } },
             Change { reference: 0xFF00_0001, value: Value::Exists { base: 0x22, cell: 0x33, pos: [1.0; 3], rot: [0.5; 3] } },
             Change { reference: 0xA, value: Value::Anim { furniture: 0x44, weapon: 0x55, hostile: true, space: 0x0010_4C00 } },
-            Change { reference: 0xFF00_0002, value: Value::Item { base: 0x15169, count: 3, cell: 0x33, pos: [1.0, 2.0, 3.0], rot: [0.0, 0.0, 1.5] } },
+            Change { reference: 0xFF00_0002, value: Value::Item { base: 0x15169, count: 3, cell: 0x33, pos: [1.0, 2.0, 3.0], rot: [0.0, 0.0, 1.5], mods: 0, condition: None } },
+            Change { reference: 0xFF00_0003, value: Value::Item { base: 0x7EA24, count: 1, cell: 0x33, pos: [1.0, 2.0, 3.0], rot: [0.0; 3], mods: 7, condition: Some(0.5) } },
             Change { reference: 0xFF00_0003, value: Value::Pose { bones: vec![Some(PoseBone::new([10.0, -20.5, 300.0], [0.0, 0.0, 0.70710677, 0.70710677])), None, Some(PoseBone { at: [1.0, 2.0, 3.0], turn: [-32767, 0, 0, 1] })] } },
         ]
     }
@@ -1728,7 +1750,8 @@ mod tests {
     #[test]
     fn every_loose_message_round_trips() {
         let all = [
-            Loose::Dropped { local: 0xFF80_0001, base: 0x15169, count: 3, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0, 0.1, 3.0] },
+            Loose::Dropped { local: 0xFF80_0001, base: 0x15169, count: 3, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0, 0.1, 3.0], mods: 0, condition: None },
+            Loose::Dropped { local: 0xFF80_0002, base: 0x7EA24, count: 1, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0; 3], mods: 5, condition: Some(0.84) },
             Loose::Made { local: 0xFF80_0001, host: 0xFF00_0042 },
             Loose::Took { reference: 0xFF00_0042 },
             Loose::Refused { reference: 0xFF00_0042, base: 0x15169, count: 3 },

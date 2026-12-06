@@ -4026,3 +4026,33 @@ combined branches (their steps are in).
   (`0.0% -> 0.0%`) and the armour is not called broken (the single-player rule's path,
   unchanged). Not seen live: a player's own game wearing its armour by kind 3 (no real
   client in this run), godmode keeping it.
+
+### 26.41 Weapon mods seen by the others, and kept through a drop (2026-12-06)
+
+The owner's report on build a83a2228e: mods put on a weapon did not show on it, and were
+gone after it was dropped; the items had come from the GM window. The GM window is not
+the cause (its items are plain units on the stand-in, as any). What the logs of that run
+showed [observed: the owner's client and server logs, 2026-12-06 21:21-21:26]: the
+player's own game drew the modded models (`player weapon: mods 7 on`, the scoped,
+silenced, extended Varmint Rifle) and the server took each mod (`has mods 7 now`), but:
+
+- **The others drew no mods**: a player's state named its weapon and not its mods, and
+  the puppet's equipment had mods 0. `PlayerState::weapon_mods` now carries them (the
+  player's own word; only the look, the server's hits go by the stand-in's mods,
+  `hits::mods_held`), and the puppet is drawn with them (`online::act`).
+- **A dropped weapon lost its mods for the others**: the server's reference was plain
+  (§26.39 now gives it the units' mods and condition), and a shared item
+  (`repl::Value::Item`) carried no unit at all, so the others drew it plain and picked it
+  up plain. `Value::Item` now carries the reference's mods and condition; a client gives
+  its copy them (drawn modded, `nvf_play::dropped`; taken so).
+- **Which unit was dropped**: with 123 Varmint Rifles and one modded, §26.39's server took
+  the first unit, a plain one, and the modded one stayed on the stand-in. The drop
+  (`repl::Loose::Dropped`) now tells its unit's mods and condition; the server takes units
+  so modded first, the nearest in condition, then any (`characters::take_like`).
+- **Mods spent twice**: a mod put on a weapon not in hand is told as spent first (a
+  credit, §26.37) and as mods when the weapon is put in hand; the server took a held mod
+  item before the credit, so the player paid twice (logged as the server's counts of the
+  mod items, one lower, taken by the client). The credit now pays first.
+
+Protocol 178: server and clients must update. Not done: a remote player's shots are not
+heard silenced (the puppet's shot sound does not look at mods).

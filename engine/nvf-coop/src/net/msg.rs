@@ -285,6 +285,9 @@ pub struct PlayerState {
     /// Its health in percent of its full value, for the bar over its head on the others'
     /// screens; [`HEALTH_UNKNOWN`] when its game does not say.
     pub health: u8,
+    /// The mod flags of the weapon in hand (1, 2, 4 for slots 1-3; 0 for none), for the
+    /// others to draw its modded model (online-server.md §26.41).
+    pub weapon_mods: u8,
 }
 
 /// [`PlayerState::health`] not known.
@@ -338,7 +341,7 @@ impl PlayerState {
 
     /// A state with nothing in hand and nothing worn.
     pub fn at(place: Place, feet: [f32; 3], yaw: f32) -> Self {
-        Self { place, feet, yaw, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, attack_kind: 0, reloads: 0, worn: [0; MAX_WORN], worn_len: 0, pipboy: 0, furniture: 0, more: 0, emote: EmoteState { id: 0, variant: 0, phase: 0, step: 0, t: 0.0 }, health: HEALTH_UNKNOWN }
+        Self { place, feet, yaw, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, attack_kind: 0, reloads: 0, worn: [0; MAX_WORN], worn_len: 0, pipboy: 0, furniture: 0, more: 0, emote: EmoteState { id: 0, variant: 0, phase: 0, step: 0, t: 0.0 }, health: HEALTH_UNKNOWN, weapon_mods: 0 }
     }
 
     pub fn has(&self, f: u8) -> bool {
