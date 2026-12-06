@@ -9,53 +9,75 @@
 # chances as weights. A container a preset fills is emptied first: the preset is its loot.
 # Events name the containers each preset fills (events.txt's `loot = <container>: <preset>`).
 
+# The Enclave bunker's loot (events.txt's bunker): high end, the owner's wish (2026-12-06).
+
+# Metal boxes and shipping crates: energy and heavy-weapon ammunition in bulk.
 [enclave-ammo]
 picks = 2-3
-AmmoMicroFusionCell 20-40 60%
-AmmoElectronChargePack 10-25 40%
-AmmoSmallEnergyCell 20-40 50%
-LootAmmoEnclave100 1 30%
+AmmoMicroFusionCell 60-120 60%
+AmmoMicroFusionCellOverCharge 30-60 30%
+AmmoElectronChargePack 80-160 40%
+AmmoElectronChargePackMaxCharge 40-80 20%
+AmmoSmallEnergyCellOverCharge 40-80 30%
+Ammo50MGArmorPiercing 20-40 25%
+Ammo5mmArmorPiercing 100-200 25%
+Ammo25mmGrenadeHighExplosive 10-20 20%
+AmmoMissileHighExplosive 3-6 15%
+AmmoFatMans 1-2 8%
 
-[enclave-meds]
-Stimpak 1-3 70%
-RadAway 1 40%
-RadX 1-2 40%
-Psycho 1 20%
-Buffout 1 15%
-
-[enclave-weapons]
-picks = 1
-WeapLaserPistol 1 35%
-WeapPlasmaPistol 1 25%
-WeapLaserRifle 1 20%
-WeapPlasmaRifle 1 12%
-WeapNVPlasmaCaster 1 3%
-WeapGrenadePlasma 1-2 30%
-WeapMinePulse 1-2 25%
-
-[safe]
-picks = 2
-Caps001 50-200 100%
-Stimpak 2-4 50%
-WeapPlasmaRifle 1 15%
-WeapGrenadePlasma 2-3 30%
-
-# The bunker's lockers: one to three things from ammunition, medicine and, rarely, a weapon.
+# Lockers: the best medicine and gear, now and then a power helmet.
 [enclave-locker]
 picks = 1-3
-AmmoMicroFusionCell 15-30 50%
-AmmoSmallEnergyCell 15-30 50%
-AmmoElectronChargePack 8-15 30%
-Stimpak 1-2 50%
-RadAway 1 30%
-RadX 1-2 30%
-Psycho 1 15%
-WeapGrenadePlasma 1 15%
-WeapLaserPistol 1 8%
-WeapPlasmaPistol 1 5%
+NVSuperStimpak 2-4 60%
+NVDLC04AutoInjectSuperStimpak 1-2 20%
+Morphine 1-3 40%
+StealthBoy 1-2 30%
+MS05NukaColaQtm 1-3 30%
+NVDoctorBag 1 20%
+AmmoMicroFusionCellOverCharge 20-40 30%
+ArmorPowerT51bHelmet 1 5%
+ArmorPowerRemnantsHelmet 1 5%
+NVDLC04HelmetRiotGearUnique 1 4%
 
-# Filing cabinets: a few caps, now and then a chem.
+# The duffle bag: one heavy or unique weapon, every time.
+[enclave-weapons]
+picks = 1
+WeapNVPlasmaCaster 1 15%
+WeapGatlingLaser 1 15%
+WeapNVGaussRifle 1 12%
+WeapTeslaCannon 1 10%
+WeapNVMultiPlasRifle 1 10%
+NVDLC05WeapNVAntiMaterielRifleCustom 1 8%
+WeapNVPlasmaRifleUnique 1 6%
+WeapNVGaussRifleUnique 1 5%
+NVDLC03WeapLaerUniqueElijah 1 5%
+NVDLC05WeapGatlingLaserUnique 1 5%
+NVDLC05WeapFatmanCustom 1 4%
+WeapNVMissileLauncherUnique 1 3%
+NVDLC03WeapTeslaCannonUniqueElijah 1 2%
+
+# Safes: two draws, caps the likeliest, power armor and uniques the prizes.
+[safe]
+picks = 2
+Caps001 500-1500 100%
+ArmorPowerT51b 1 25%
+ArmorPowerRemnants 1 20%
+ArmorGannonTesla 1 15%
+MS18RangerBattlearmor 1 10%
+NVDLC04ArmorRiotGearUnique 1 10%
+WeapNVTeslaCannonUnique 1 8%
+WeapNV357RevolverUnique 1 6%
+WeapNVBattleRifleUnique 1 6%
+
+# Filing cabinets: skill books, caps and rare chems.
 [cabinet]
-Caps001 5-40 60%
-Stimpak 1 15%
-Buffout 1 10%
+picks = 1-2
+Caps001 100-300 50%
+BookSkillEnergyWeapons 1 15%
+BookSkillBigGuns 1 10%
+BookSkillGuns 1 10%
+BookSkillScience 1 10%
+BookSkillMedicine 1 10%
+NVSuperStimpak 1-2 25%
+StealthBoy 1 15%
+MS05NukaColaQtm 1-2 15%
