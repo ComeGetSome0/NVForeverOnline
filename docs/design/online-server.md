@@ -3955,7 +3955,10 @@ single-player game's and was right.
   for stand-ins). The stand-in is now outfitted when it is placed, so its equipped items
   (the player's EQUIP and UNEQUIP intents, the stored rows' flags) are what it wears; an
   AddItem on it no longer makes it review and equip the best it has
-  (`functions::items::review_equipment`) [design].
+  (`functions::items::review_equipment`) [design]. Fixed again after build fd42783e7 (the
+  owner's logs: carried armour still gave DT and wore): each character put on the
+  stand-in (`coop::CoopPlayer::put_on_actor`) replaced it with the player's own state,
+  which is not outfitted; an actor other than the player now stays outfitted there.
 - **Wear.** Armour wore only on `PLAYER_REF`: a hit on a stand-in wore nothing, and the
   player's game, which takes such a hit as it is (`RelayedHit::taken`), wore nothing
   either, so armour never lost condition online. The server now wears the stand-in's worn

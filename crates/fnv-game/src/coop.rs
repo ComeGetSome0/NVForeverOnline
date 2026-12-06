@@ -381,6 +381,10 @@ impl CoopPlayer {
         let (enabled, deleted) = (here.enabled(), here.deleted());
         let mut actor = self.actor.clone();
         (actor.base, actor.cell, actor.pos, actor.rot) = (here.base, here.cell, here.pos, here.rot);
+        // An actor other than the player (an online server's stand-in) wears its equipped
+        // items, what its player put on, not an NPC's choice of what it carries
+        // (online-server.md §26.39).
+        actor.outfitted = actor.outfitted || reference != FormId::PLAYER_REF;
         *here = actor;
         g.world.set_enabled(reference, enabled).map_err(|e| e.to_string())?;
         g.world.set_deleted(reference, deleted).map_err(|e| e.to_string())?;
