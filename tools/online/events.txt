@@ -30,7 +30,7 @@
 #               (plugin.esp:<FormID>); a line naming a placed one wins over its base's.
 
 [bunker]
-door = abbunker.esp:00096B
+door = abbunker.esp:000B30
 cell = bunkermultiplayer1
 every = 120
 first = 5
@@ -40,7 +40,9 @@ close-warn = 5 1
 on-close = out
 reset = on
 name = The Enclave bunker
-loot = LockerEnclave01Empty: enclave-meds
-loot = EnclaveCrateContainer01: enclave-ammo
+loot = LockerEnclave01Empty: enclave-locker
+loot = MetalBox02Empty: enclave-ammo
+loot = CrateShippingEmpty: enclave-ammo
+loot = FilingCabinetBunch01EMPTY: cabinet
 loot = NVDuffleBagContainerEmpty: enclave-weapons
 loot = LootSafeEmpty: safe
