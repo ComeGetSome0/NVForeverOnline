@@ -3687,3 +3687,18 @@ bars (players' and NPCs') were "murky": segmented bars as in the owner's picture
   the words only, the bar's pixel sizes are worked out for it), and at full strength but
   for the distance fade (the dimming away from the crosshair stays on the words). The
   colours stay: the HUD's amber for players, the foe red for NPCs.
+- **Checked (2026-12-06)**, one `release-quick` build, a server and two windowed clients
+  (Alpha, Bravo) by the ranch house at Goodsprings (NVRanchHouse03, Alpha on the rock to
+  its north, Bravo moved by `NVF_PLAY_TEST_GOTO` south of it, then between, then south
+  again; Alpha shooting with `aimactor`/`aimnpc`). Both games logged the same changes:
+  `name tags: 0 player(s) in sight, behind walls: [Bravo]` (Bravo's: `[Alpha]`) with the
+  house between, `1 player(s) in sight, behind walls: []` once Bravo stood in the open,
+  and behind the wall again when he went back; no tag drawn behind the house. Before
+  Alpha's hits Bravo had his name alone; after two hits (13 each, `the host gets this
+  game's hit on 0xFE00C001`, Bravo's game: `struck 00000014`) the amber bar showed under
+  it, 27 of 30 segments lit, pixel-sharp. A Goodsprings settler had no mark before the
+  hit and the red segmented bar with `Lvl.1 Goodsprings Settler` after it. On a rock's
+  edge (the first try) a player half hidden can switch between seen and hidden every
+  quarter second (the ray grazes the edge): the tag blinks there. The owner looked at
+  both bars and approved them. The engine test suite was skipped at the owner's request;
+  clippy (`-p nvf-play -p nvforever`) clean, `world_marks` unit tests 8/8.
