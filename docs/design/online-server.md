@@ -4059,3 +4059,20 @@ silenced, extended Varmint Rifle) and the server took each mod (`has mods 7 now`
 
 Protocol 178: server and clients must update. Not done: a remote player's shots are not
 heard silenced (the puppet's shot sound does not look at mods).
+
+**Checked** [observed 2026-12-07, build b61579334 (with §26.39's outfitted stand-in fix),
+release-quick]: clippy (`-D warnings`) of nvf-coop and nvforever clean, of fnv-game clean
+but for the `collapsible_if` in `object_respawn.rs` (§26.40); the engine's tests not run
+(the owner's wish). A server with 10 masters and two windowed clients (Alpha, Bravo:
+`--join`, `NVF_COOP_TEST_SHEET`, `--data`, `NVF_REPORTS=0`), protocol 178 on both sides.
+Run 1: the server gave Alpha a Varmint Rifle and its three mods; Alpha put it in hand and
+modded it in the Pip-Boy (`NVF_PLAY_TEST_PIPBOY` `mod=`): the server "has mods 1 / 3 / 7
+now", Bravo's puppet of Alpha redressed "weapon 0x0007EA24 (mods 7) now held"; Alpha's drop:
+"Alpha's dropped 0x0007EA24 0xFF000002 keeps its condition Some(0.999) and mods 7", Bravo
+"a player's dropped WeapNVVarmintRifle x1 0xFF000002 lies here too", drawn with
+`varmintriflescopedsilencedext.nif`; Bravo picked it up (the copy's mods on Bravo's side not
+logged). Run 2 (armour): Bravo's 9mm on Alpha in Leather Armor "DT 6.0 ... 7.0 dealt",
+"loses 4.5: condition 99.9% -> 96.9%"; after Alpha's UnequipItem (the armour still carried)
+"DT 0.0 ... 13.0 dealt"; Alpha dropped it ("keeps its condition Some(0.938)"), Bravo picked
+it up and the server's row for Bravo's Leather Armor has condition 0.938. NVF-STATUS each
+second, no panic.
