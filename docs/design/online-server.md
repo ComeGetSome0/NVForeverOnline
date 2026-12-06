@@ -3923,3 +3923,48 @@ single-player game's and was right.
   then no fall, or a rounding one. The server's condition is the one that counts in its
   armour step and is kept with the character.
 - Protocol 177: server and clients must update.
+
+### 26.38 No name tag while sneaking, and a shorter name-tag range (2026-12-06)
+
+The owner: a player's name tag (and the bar over it) must not show to the others while it
+sneaks, and the players' name tags must be seen from much less far.
+
+- **Sneaking**: no change to the wire. A player's state already carries `flag::SNEAKING`
+  (its game's sneak control, `online::send`), which the server passes on and the
+  others' games already read (their puppets crouch, `force_sneak`). The state now also
+  fills `nvf_play::coop_social::Mate::sneaking`, and `world_marks::overhead_health` leaves
+  a sneaking player out of the players in sight, so it gets neither tag nor bar; the
+  line it logs names them (`world marks: name tags: N player(s) in sight, behind walls:
+  [...], sneaking: [...]`). Standing up shows the tag again at the next quarter-second
+  read.
+- **Range**: the tags were in full to the setting `name-tag-near` (1500 units by
+  default) and gone at `name-tag-far` (4000 units, about 57 m). On a server they are now
+  gone at its `nametag-range` at most (`--nametag-range`, 100 to 16000 game units,
+  default **1350**, about 19 m, a third of 4000 [design: the owner's "much smaller"]);
+  the fade starts 500 units short of it (850 by default), or at the player's own
+  setting when that is nearer; a player's own setting that is shorter stays
+  (`world_marks::mate_tag_range`, `ServerTagRange`). Off a server the settings alone, as
+  before. The NPCs' bars keep the player's settings.
+- **Told to each player** (`online::standing`): with the Hardcore mode and godmode, when
+  the player's stream starts, as a new effect record `repl::Effect::TagRange { units }`
+  (record 13) **in an item of its own**: a game before this one drops an effects item
+  with a record it does not know, so it drops only this one and keeps its old range; no
+  protocol bump. Logged on both sides (`server: the players' name tags are seen out to N
+  units`; the player's game: `standing: the other players' name tags are seen out to N
+  units at most (the server's word)`).
+- `server.ini` (`tools/online/server.ini`, `[world]`): `nametag-range = 1350`.
+- The test aid `NVF_PLAY_TEST_MARKS_LOG` now ends each player's line with its distance,
+  the range and whether its tag is drawn (`shown`, `hidden: sneaking`, `hidden: out of
+  range`, `hidden: behind a wall`).
+- **Checked (2026-12-06)**, one `release-quick` build of `online/test-nametag` (this step
+  merged into `online/npc-strength-0`), a server with `nametag-range = 1350` and two
+  windowed clients by the Goodsprings ranch house: Alpha on the rock at (-70618, -500)
+  looking south, Bravo put 400, then 1130, then 2200 units in front of it, sneaking from
+  40 s to 50 s (`NVF_PLAY_TEST_CONTROL` `sneak`). Alpha's game logged the server's range
+  (`standing: ... seen out to 1350 units at most`) and, with `NVF_PLAY_TEST_MARKS_LOG`:
+  400 units `shown`; crouched `hidden: sneaking` (`name tags: 0 player(s) in sight, ...,
+  sneaking: [Bravo]`), its frame shows the crouched Bravo without a tag; standing up again
+  `shown` (tag back in the frame); 1130 units `shown`; 2200 units `hidden: out of range`
+  (with the old 4000 it would have been drawn). Clippy (`-p nvf-coop -p nvf-play -p
+  nvforever`) clean; the engine test suite was skipped at the owner's request. Test build
+  and `NVForever-online-test-7ab9deaf4.zip`.

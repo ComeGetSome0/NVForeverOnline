@@ -464,6 +464,7 @@ impl Plugin for OnlinePlugin {
             unlocked: unlocked_of_env(),
             standing: None,
             standing_sent: Default::default(),
+            tag_range: None,
             revive_offer: None,
             revived_by: None,
             strays: Vec::new(),
@@ -592,6 +593,24 @@ pub fn set_server_rules(hardcore: bool, xp_multiplier: f64) {
 fn server_hardcore() -> bool {
     SERVER_RULES.get().is_some_and(|r| r.0)
 }
+
+/// An online server's `--nametag-range` (online-server.md §26.38, `standing`).
+static SERVER_TAG_RANGE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+/// Note how far the players' name tags are seen on the server (main, at start).
+pub fn set_server_tag_range(units: u16) {
+    let _ = SERVER_TAG_RANGE.set(units);
+}
+
+/// The server's name-tag range (game units; [`NAMETAG_RANGE_DEFAULT`] when not set).
+fn server_tag_range() -> u16 {
+    SERVER_TAG_RANGE.get().copied().unwrap_or(NAMETAG_RANGE_DEFAULT)
+}
+
+/// How far the other players' name tags are seen on a server by default (game units,
+/// about 19 m): a third of the 4000 a player's own setting gives by default [design: the
+/// owner, 2026-12-06, "much smaller"; §26.38].
+pub const NAMETAG_RANGE_DEFAULT: u16 = 1350;
 
 /// The server's XP multiplier (1 when not set).
 fn xp_multiplier() -> f64 {
@@ -775,6 +794,9 @@ pub(crate) struct Coop {
     standing: Option<(bool, bool)>,
     /// The server's: what it last told each player of them.
     standing_sent: standing::Sent,
+    /// A player's: how far the other players' name tags are seen at most (game units), as
+    /// the server last said (`standing`, §26.38).
+    tag_range: Option<u16>,
     /// The downed player this one was last told it can revive.
     revive_offer: Option<u8>,
     /// Revived by this player (name), shown on the black until it lifts.
@@ -1377,7 +1399,7 @@ fn social_mates(coop: Res<Coop>, loc: Option<Res<Location>>, mut mates: ResMut<n
                         if s.more & nvf_coop::net::more_flag::SERVER != 0 {
                             return None;
                         }
-                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(id), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_coop::net::more_flag::CLOAKED != 0 })
+                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(id), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_coop::net::more_flag::CLOAKED != 0, sneaking: s.has(flag::SNEAKING) })
                     })
                     .collect(),
             }

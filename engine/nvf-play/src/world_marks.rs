@@ -17,7 +17,9 @@
 //!   None for a player in another interior or worldspace (its `here`), so none through a
 //!   door. In full up to the setting `name-tag-near` ([`NEAR_DEFAULT`]), then smaller and
 //!   fainter, gone at `name-tag-far` ([`FAR_DEFAULT`]) [design: owner 2026-11-09, queue
-//!   item 136, "fade away, get smaller and then disappear"; [`tag_fade`]].
+//!   item 136, "fade away, get smaller and then disappear"; [`tag_fade`]]. On an online
+//!   server they are gone by its range at most ([`ServerTagRange`], `nametag-range`,
+//!   online-server.md §26.38), and a player sneaking (crouched) has neither tag nor bar.
 //! - **Pings** (control Ping, C or the mouse's back button [design]): the point under the
 //!   crosshair, out to [`PING_REACH`], is marked for every player for [`PING_SECONDS`],
 //!   the pinger's name over it, with the thing pinged when it has a name ("Player 2:
@@ -129,6 +131,22 @@ pub struct NameTags {
 /// leaves out is not marked there either (the arm-wrestling end view, `match_end`).
 #[derive(Resource, Debug, Clone, Default)]
 pub struct HiddenTags(pub Vec<u32>);
+
+/// An online server's word on how far the other players' name tags are seen at most (game
+/// units; `None` off a server): their fade ends there whatever the setting says
+/// ([`mate_tag_range`], online-server.md §26.38).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct ServerTagRange(pub Option<f32>);
+
+/// The near and far distances of the other players' name tags ([`tag_fade`]): the
+/// setting's, the far one no further than the server's range and the near one 500 short
+/// of that (as [`tag_fade`] wants it) [design].
+pub fn mate_tag_range(tags: &NameTags, server: ServerTagRange) -> (f32, f32) {
+    match server.0 {
+        Some(r) if r < tags.far => (tags.near.min((r - 500.0).max(0.0)), r),
+        _ => (tags.near, tags.far),
+    }
+}
 
 impl Default for NameTags {
     fn default() -> Self {
@@ -431,7 +449,7 @@ pub struct WorldMarksPlugin;
 
 impl Plugin for WorldMarksPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<NameTags>().init_resource::<HiddenTags>().init_resource::<Pings>().add_systems(Update, ping_input.in_set(PlaySet::Input).after(crate::control::read_controls)).add_systems(
+        app.init_resource::<NameTags>().init_resource::<ServerTagRange>().init_resource::<HiddenTags>().init_resource::<Pings>().add_systems(Update, ping_input.in_set(PlaySet::Input).after(crate::control::read_controls)).add_systems(
             Update,
             (take_pings, ping_sound, overhead_health, draw, trace_tags).chain().in_set(PlaySet::Ui),
         );
@@ -637,12 +655,12 @@ type PlayAndPipBoy<'w> = (Res<'w, State<PlayState>>, Option<Res<'w, crate::pipbo
 
 /// The name tags' switches: on, the hidden ones, and the drinking contest's screen and
 /// win shot, which hide them.
-type TagParams<'w> = (Res<'w, NameTags>, Res<'w, HiddenTags>, Option<Res<'w, crate::drink_contest::DrinkScreen>>, Option<Res<'w, crate::drink_world::DrinkWorld>>);
+type TagParams<'w> = (Res<'w, NameTags>, Res<'w, ServerTagRange>, Res<'w, HiddenTags>, Option<Res<'w, crate::drink_contest::DrinkScreen>>, Option<Res<'w, crate::drink_world::DrinkWorld>>);
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
-    (tags, hidden, drink, stage): TagParams,
+    (tags, range, hidden, drink, stage): TagParams,
     (pings, bars, bodies): MarkSources,
     mates: Res<SocialMates>,
     heads: Res<crate::emotes::MateHeads>,
@@ -684,12 +702,14 @@ fn draw(
         // the loser's screen by a moment.
         let contest = drink.as_deref().is_some_and(|d| d.0.is_some()) || stage.as_deref().is_some_and(|w| w.stage.is_some());
         if tags.on && !contest {
-            // Only the players this one sees (not through walls, `overhead_health`).
+            // Only the players this one sees (not through walls, not sneaking,
+            // `overhead_health`), out to the server's range at most.
+            let (near, far) = mate_tag_range(&tags, *range);
             for m in mates.mates.iter().filter(|m| m.here && !m.lost && !m.cloaked && !hidden.0.contains(&m.reference) && bars.mates_seen.contains(&m.reference)) {
                 // Over its drawn head (queue item 137; seated on furniture too); its feet
                 // until its puppet is drawn.
                 let top = head_top(heads.0.get(&m.reference), m.feet);
-                let Some(fade) = tag_fade(space::to_bevy(top).distance(eye), tags.near, tags.far) else { continue };
+                let Some(fade) = tag_fade(space::to_bevy(top).distance(eye), near, far) else { continue };
                 let Some((s, true)) = tag_point(cam, ct, size, top) else { continue };
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
@@ -869,11 +889,12 @@ fn overhead_health(
         let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, ..Default::default() };
         phys.ray(eye, dir, len, filter).is_none_or(|h| h.distance >= len - BAR_WALL_SLACK)
     };
-    // The other players seen: only these get their name tags (and bars).
-    let in_sight: std::collections::HashSet<u32> = mates.mates.iter().filter(|m| m.here && !m.lost).filter(|m| seen(&mut phys, head_top(heads.0.get(&m.reference), m.feet))).map(|m| m.reference).collect();
+    // The other players seen and not sneaking (§26.38): only these get their name tags
+    // (and bars).
+    let in_sight: std::collections::HashSet<u32> = mates.mates.iter().filter(|m| m.here && !m.lost && !m.sneaking).filter(|m| seen(&mut phys, head_top(heads.0.get(&m.reference), m.feet))).map(|m| m.reference).collect();
     if in_sight != bars.mates_seen {
-        let hidden: Vec<String> = mates.mates.iter().filter(|m| m.here && !m.lost && !in_sight.contains(&m.reference)).map(|m| m.name.clone()).collect();
-        info!("world marks: name tags: {} player(s) in sight, behind walls: [{}]", in_sight.len(), hidden.join(", "));
+        let names = |sneaking: bool| mates.mates.iter().filter(|m| m.here && !m.lost && m.sneaking == sneaking && !in_sight.contains(&m.reference)).map(|m| m.name.clone()).collect::<Vec<_>>().join(", ");
+        info!("world marks: name tags: {} player(s) in sight, behind walls: [{}], sneaking: [{}]", in_sight.len(), names(false), names(true));
     }
     bars.mates_seen = in_sight;
     let (Some(mut sim), Some(rt), true, true) = (sim, script.as_deref_mut().and_then(|s| s.rt.as_mut()), tags.on, mates.me.is_some()) else {
@@ -965,6 +986,7 @@ fn mark_box(kit: &Kit, shown: &Shown, sf: f32) -> Rect {
 /// check a tag against the body in a frame saved at the same time.
 fn trace_tags(
     mates: Res<SocialMates>,
+    (tags, range, bars): (Res<NameTags>, Res<ServerTagRange>, Res<OverheadHealth>),
     heads: Res<crate::emotes::MateHeads>,
     cameras: Query<(&Camera, &GlobalTransform, &Projection), With<PlayerCamera>>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -989,12 +1011,24 @@ fn trace_tags(
     };
     let drawn = 2.0 * (1.0 / cam.clip_from_view().y_axis.y.max(1e-6)).atan().to_degrees();
     let eye = space::to_game(ct.translation());
+    let (near, far) = mate_tag_range(&tags, *range);
     for m in mates.mates.iter().filter(|m| m.here && !m.lost) {
         let head = heads.0.get(&m.reference);
         let p = head_top(head, m.feet);
+        // Whether its tag is drawn as far as distance, walls and sneaking go (§26.38).
+        let d = space::to_bevy(p).distance(ct.translation());
+        let why = if m.sneaking {
+            "hidden: sneaking"
+        } else if tag_fade(d, near, far).is_none() {
+            "hidden: out of range"
+        } else if !bars.mates_seen.contains(&m.reference) {
+            "hidden: behind a wall"
+        } else {
+            "shown"
+        };
         let at = tag_point(cam, ct, size, p).map(|(s, front)| format!("({:.0}, {:.0}){}", s.x * size.x, s.y * size.y, if front { "" } else { " behind" })).unwrap_or_else(|| "-".into());
         info!(
-            "world marks trace: {} {:08X} {} ({:.0}, {:.0}, {:.0}) feet ({:.0}, {:.0}, {:.0}) eye ({:.0}, {:.0}, {:.0}) fov {fov:.1} drawn {drawn:.1} window {:.0}x{:.0}: at {at}",
+            "world marks trace: {} {:08X} {} ({:.0}, {:.0}, {:.0}) feet ({:.0}, {:.0}, {:.0}) eye ({:.0}, {:.0}, {:.0}) fov {fov:.1} drawn {drawn:.1} window {:.0}x{:.0}: at {at}, {d:.0} units of {far:.0}: {why}",
             m.name,
             m.reference,
             if head.is_some() { "head" } else { "feet+" },
@@ -1084,6 +1118,18 @@ mod tests {
         let top = head_top(Some(&[10.0, 20.0, 130.0]), [10.0, 20.0, 0.0]);
         assert_eq!(top, [10.0, 20.0, 144.0]);
         assert_eq!(head_top(None, [10.0, 20.0, 0.0]), top, "a puppet not drawn yet: about the same");
+    }
+
+    /// A server's range (§26.38) ends the fade there; a setting already shorter stays.
+    #[test]
+    fn a_servers_range_cuts_the_name_tags_short() {
+        let tags = NameTags::default();
+        assert_eq!(mate_tag_range(&tags, ServerTagRange(None)), (NEAR_DEFAULT, FAR_DEFAULT));
+        assert_eq!(mate_tag_range(&tags, ServerTagRange(Some(1350.0))), (850.0, 1350.0));
+        assert!(tag_fade(1349.0, 850.0, 1350.0).is_some() && tag_fade(1350.0, 850.0, 1350.0).is_none());
+        let short = NameTags { on: true, near: 500.0, far: 1000.0 };
+        assert_eq!(mate_tag_range(&short, ServerTagRange(Some(1350.0))), (500.0, 1000.0), "a shorter setting");
+        assert_eq!(mate_tag_range(&tags, ServerTagRange(Some(300.0))).1, 300.0);
     }
 
     #[test]

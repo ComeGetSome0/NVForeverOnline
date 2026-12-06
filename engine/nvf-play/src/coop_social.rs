@@ -107,6 +107,9 @@ pub struct Mate {
     /// Cloaked by a Stealth Boy's field (`nvf_coop` `more_flag::CLOAKED`): no name or bar
     /// over it (`crate::world_marks`).
     pub cloaked: bool,
+    /// Sneaking (crouched), as its state tells it: its name tag and bar are not shown
+    /// (`crate::world_marks`, online-server.md §26.38).
+    pub sneaking: bool,
 }
 
 /// The co-op session as the wheel needs it.
@@ -1510,7 +1513,7 @@ mod tests {
     fn wheel_app(device: crate::bindings::InputDevice) -> (App, Entity) {
         use crate::flashlight::{menu_key, Flashlight, MenuKeyHold};
         let (mut app, pad) = crate::pad::device::tests::playing_app(device);
-        let mate = Mate { id: 1, name: "Doug".into(), reference: 0, here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false, weapon: 0, attacks: 0, sights: false, pitch: 0.0, health: 100, cloaked: false };
+        let mate = Mate { id: 1, name: "Doug".into(), reference: 0, here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false, weapon: 0, attacks: 0, sights: false, pitch: 0.0, health: 100, cloaked: false, sneaking: false };
         app.init_resource::<Social>().init_resource::<Tables>().init_resource::<AccumulatedMouseMotion>()
             .insert_resource(SocialMates { me: Some(0), interior: false, mates: vec![mate] })
             .init_resource::<Flashlight>().init_resource::<MenuKeyHold>()
