@@ -1045,6 +1045,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 }
                                 // The server's word for this player (`standing`).
                                 Effect::Standing { hardcore, god } => coop.standing = Some((hardcore, god)),
+                                // How far the other players' name tags are seen (`standing`, §26.38).
+                                Effect::TagRange { units } => coop.tag_range = Some(units),
                                 Effect::Rules { friendly_fire, unlocked } => {
                                     if (coop.friendly_fire, coop.unlocked) != (friendly_fire, unlocked) {
                                         info!("replication: the host's rules: friendly fire {}, locks open for anyone: {}", if friendly_fire { "on" } else { "off" }, super::unlocked_name(unlocked));
