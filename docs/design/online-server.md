@@ -3378,6 +3378,15 @@ decode, 2026-12-06]. [design]:
   so leveled lists, the containers' replication and the shared containers' views work as
   for any script's AddItem. A preset or form not found is logged and left out.
 - **Random source**: the server's own (xorshift seeded from the clock), not saved.
+- **Fixed** (2026-12-06, the owner's playtest: the loot "worked strangely"): the rolls
+  went in as console lines, and a FormID of digits only reads as a number there
+  (`00015169`, the Stimpak, was no form), so a container kept at most the rolls whose
+  FormIDs have a letter (caps, electron charge packs) and the lockers kept nothing
+  [observed: the owner's server log, lockers "0 stacks here"]. The rolls now go into the
+  world itself (`World::remove_all_items`, `add_item`, a weapon or armour at AddItem's
+  99.9%); a live run gave each container exactly what its roll logged (GetNumItems 3, 3,
+  2, 3, 1). Also, a warning due within a round of a larger one (a first opening 5 minutes
+  away with a 5-minute warning) was said twice: a 1.5 s slack makes it once.
 - The template gives the bunker four presets (Enclave ammunition, medicine, weapons, the
   safes' caps), our own choice of vanilla FalloutNV.esm items; the owner tunes them.
 

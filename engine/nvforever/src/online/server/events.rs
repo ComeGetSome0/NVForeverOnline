@@ -48,6 +48,12 @@ use std::sync::{Mutex, OnceLock};
 
 /// Seconds between the events' rounds.
 const EVERY: f32 = 1.0;
+/// The condition a weapon or armour put in by loot comes at: AddItem's (fnv_game's
+/// `functions::items::ADDED_CONDITION`, 99.9%).
+const ADDED_CONDITION: f32 = 0.999;
+/// A warning is due this many seconds early, so two warnings due within a round are said
+/// once (a first opening 5 minutes away with a 5-minute warning was said twice).
+const SLACK: f32 = 1.5;
 /// The name the chat shows the server's words under.
 const SPEAKER: &str = "Server";
 
@@ -438,7 +444,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut coop: ResMut<Coop>, 
         }
         match run.phase {
             Phase::Shut { opens } => {
-                if let Some(&m) = rule.warn.iter().rev().find(|&&m| now >= opens - m * 60.0 && now < opens && !run.said.contains(&m)) {
+                if let Some(&m) = rule.warn.iter().rev().find(|&&m| now + SLACK >= opens - m * 60.0 && now < opens && !run.said.contains(&m)) {
                     // Only the nearest warning due is said (a late start skips the larger ones).
                     run.said.extend(rule.warn.iter().filter(|&&w| w >= m));
                     announce(coop, &words(&rule.say_warn, &f.title, left(opens, now).ceil().max(1.0).min(m)));
@@ -473,7 +479,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut coop: ResMut<Coop>, 
             }
             Phase::Open { shuts, next } => {
                 world_hold(&mut sim.world, &f);
-                if let Some(&m) = rule.close_warn.iter().rev().find(|&&m| now >= shuts - m * 60.0 && now < shuts && !run.said.contains(&m)) {
+                if let Some(&m) = rule.close_warn.iter().rev().find(|&&m| now + SLACK >= shuts - m * 60.0 && now < shuts && !run.said.contains(&m)) {
                     run.said.extend(rule.close_warn.iter().filter(|&&w| w >= m));
                     announce(coop, &words(&rule.say_close_warn, &f.title, left(shuts, now).ceil().max(1.0).min(m)));
                 }
@@ -522,20 +528,26 @@ fn fill_loot(game: &mut fnv_game::Game<'_>, f: &Found, rng: &mut super::loot::Rn
         }
         // A line naming this container wins over one naming its base.
         let Some((_, preset)) = f.loot.iter().find(|(c, _)| *c == r).or_else(|| f.loot.iter().find(|(c, _)| *c == p.base)) else { continue };
-        let mut lines = vec![format!("{:08X}.RemoveAllItems", r.0)];
+        // Through the world itself, not console lines: a FormID of digits only reads as a
+        // number there (00015169, the Stimpak, was no form), so most rolls were lost.
+        let _ = game.world.remove_all_items(r);
         let mut got = Vec::new();
         for (form, n) in super::loot::roll(preset, rng) {
-            match fnv_game::functions::console::form(game, form) {
-                Ok(id) => {
-                    lines.push(format!("{:08X}.AddItem {:08X} {n}", r.0, id.0));
-                    got.push(format!("{n} x {form}"));
+            let id = match fnv_game::functions::console::form(game, form) {
+                Ok(id) => id,
+                Err(e) => {
+                    warn!("event: loot preset {}: {form:?} is no form of this load order ({e})", preset.name);
+                    continue;
                 }
-                Err(e) => warn!("event: loot preset {}: {form:?} is no form of this load order ({e})", preset.name),
-            }
-        }
-        for l in &lines {
-            if let Err(e) = game.run_console_line(l, fnv_game::game::RunCtx::default()) {
-                warn!("event: loot: {l}: {e}");
+            };
+            // A weapon or armour at AddItem's condition; a leveled list rolled as AddItem's.
+            let added = match game.data.sig(id) {
+                Some(s) if &s == b"WEAP" || &s == b"ARMO" => game.world.add_item_at_condition(r, id, n as i32, Some(ADDED_CONDITION)),
+                _ => game.world.add_item(r, id, n as i32),
+            };
+            match added {
+                Ok(a) => got.push(format!("{n} x {form} ({} stacks)", a.len())),
+                Err(e) => warn!("event: loot: {form} into {r}: {e}"),
             }
         }
         debug!("event: loot: {} {r} from [{}]: {}", game.data.name(p.base), preset.name, if got.is_empty() { "nothing this time".into() } else { got.join(", ") });
