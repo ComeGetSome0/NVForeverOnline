@@ -3784,3 +3784,57 @@ the items' value), so a player's game could ask for more caps than the game's pr
   for a pistol the menu prices at 26), since the server does not see its mods. The engine
   test suite was skipped at the owner's request; clippy (`-p nvforever -p nvf-play -p
   nvf-coop`) clean.
+
+### 26.36 NPCs' strength: health and damage multipliers (2026-12-06)
+
+The owner asked (2026-12-06) for stronger NPCs on the server. The game's difficulty does
+nothing there: its damage settings scale the hits taken and dealt by `PLAYER_REF`
+(`fnv_game::difficulty`, `Game::damage_mult`), and a server has no player of its own
+(§20), so online play was always at Normal's ×1 [observed: code]. Two server settings
+stand in for it.
+
+- **Settings**: `npc-health` and `npc-damage` (server.ini, `--npc-health`,
+  `--npc-damage`), numbers kept within 0.1 to 10, 1 by default. NVForever's Very Hard
+  takes `fDiffMultHPByPCVH` 0.5 and `fDiffMultHPToPCVH` 2.0 when the load order lacks
+  them (`difficulty::BY_PC`, `TO_PC`) [hypothesis: those defaults, spec difficulty.md
+  §3.6], which is about `npc-health = 2`, `npc-damage = 2` here [design: a player's hit at
+  ×0.5 kills an NPC as late as one at ×1 on twice its Health; the limbs' pools follow the
+  bigger Health alike].
+- **npc-health** (`Game::npc_health_mult`): `Game::max_health` of every actor that is not
+  a player's (the player, a stand-in) nor a teammate is times it, so an NPC or creature
+  loaded, spawned or respawned has the bigger Health from the start, and its limb pools
+  (a share of the full Health) with it. Changed while the server runs, every NPC's health
+  damage is scaled by new / old (`Game::set_npc_health_mult`), so each keeps its share of
+  health. The guests' bars follow by themselves: the server sends an NPC's health as a
+  percent of `max_health` (`world::share_npcs`, `NpcState::health`). [design] A Health a
+  script set with SetActorValue is not scaled (it bypasses `max_health`).
+- **npc-damage** (`Game::npc_damage_mult`, `Game::npc_damage_to`): an NPC's or a
+  creature's hit on a player reaches the server as a hit on the stand-in
+  (`CombatStats::coop_hits`, far fights too); after the server's armour step its damage
+  and its limb damage are times it (`online::stand_ins`), the stand-in takes that and the
+  player's game is sent the same (`RelayedHit::taken`). The effects the server's game
+  applies to a stand-in (poisons, burns) go through `Game::damage_mult`, which asks
+  `npc_damage_to` too. Not scaled: another player's hit, a player's companion's, a fall
+  (`authority`'s falls), an explosion with no owner, a player's hit on an NPC. No change
+  to the protocol.
+- **Command** (console and the window's command line, in `help`): `npc` prints both;
+  `npc health <x>` and `npc damage <x>` change one now (clamped); the server's game takes
+  the new values on its next frame (`online::sync_npc_strength`) and logs
+  `npc strength: ...`.
+- Not yet [design]: an NPC hurt in a snapshot taken at another `npc-health` comes back
+  with its damage as it was saved (a snapshot loaded before the server's game took the
+  multiplier has its damage scaled once more).
+- **Checked** [observed 2026-12-06, one `release-quick` build]: clippy (`-D warnings`) of
+  nvforever (engine workspace) and fnv-game (root workspace; one `collapsible_if` in
+  `object_respawn.rs` was there before and is not this change's); the tests were written
+  (`server_config`, `coop_kills::a_servers_npc_multipliers_scale_npcs_only`) and not run
+  (the owner's wish). A server with a copy of the test server.ini (`npc-health = 2`,
+  `npc-damage = 2`) and netbots, driven by `NVF_SERVER_TEST_COMMANDS`: `server: NPCs'
+  health x2, NPCs' damage to players x2`, `npc strength: NPCs' health x1 -> x2`. Three
+  Giant Rats spawned at each bot: `npc strength: 0xFF000004's hit on 0xFF000000 x2: 15.9
+  -> 31.9`, `co-op: 0xFF000004 hit player 2 for 31.9`; after `npc damage 1` the same rats
+  `hit player 2 for 15.9`, with no `npc strength` line. Chet (GSChetREF) at ×2:
+  `GetBaseAV Health >> 130`; `DamageAV Health 20`, then `GetAV Health >> 110`; after
+  `npc health 1`: `>> 65` and `>> 55` (the same share); `npc health 2` again: 130 and 110.
+  Not seen live: a headless client's bars (they read the server's percent, unchanged) and
+  a poison's damage (it goes through `damage_mult`, the unit test's path).

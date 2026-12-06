@@ -57,6 +57,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("admins", "--admins", Kind::List),
     ("hardcore", "--hardcore", Kind::Switch),
     ("xp-multiplier", "--xp-multiplier", Kind::Value),
+    ("npc-health", "--npc-health", Kind::Value),
+    ("npc-damage", "--npc-damage", Kind::Value),
     ("npc-hours", "--respawn-npc-hours", Kind::Value),
     ("container-hours", "--respawn-container-hours", Kind::Value),
     ("lock-hours", "--respawn-lock-hours", Kind::Value),
@@ -244,6 +246,14 @@ mod tests {
         assert_eq!(named(&line(&["--server-config", "a.ini"])), Some(PathBuf::from("a.ini")));
         assert_eq!(named(&line(&["--server-config=b.ini"])), Some(PathBuf::from("b.ini")));
         assert_eq!(named(&line(&["--server"])), None);
+    }
+
+    #[test]
+    fn the_npc_multipliers_are_values() {
+        let got = options("npc-health = 2\nnpc-damage = 1.5\n", Path::new("."), &line(&["--npc-damage", "3"])).unwrap();
+        assert_eq!(got, ["--npc-health", "2"], "the command line's npc-damage wins");
+        let template = options(include_str!("../../../tools/online/server.ini"), Path::new("."), &line(&[])).unwrap();
+        assert!(template.windows(2).any(|w| w == ["--npc-health", "1"]) && template.windows(2).any(|w| w == ["--npc-damage", "1"]), "the template names both at 1");
     }
 
     #[test]

@@ -10,6 +10,9 @@
 //!   are used, [`BY_PC`], [`TO_PC`], hypotheses too].
 //! - Kill XP × `fDiffMultXP<level>` ([`Game::kill_xp_mult`]) [documented: GECK wiki
 //!   Experience Settings; observed: 1.0 at every level in FalloutNV.esm].
+//! - An online server has no player of its own, so the two damage settings never count
+//!   there; its `npc-health` and `npc-damage` stand in for them ([`Game::npc_health_mult`],
+//!   [`Game::npc_damage_to`], online-server.md §26.36) [design].
 
 use crate::combat::setting;
 use crate::game::Game;
@@ -86,8 +89,45 @@ impl Game<'_> {
         } else if attacker == Some(FormId::PLAYER_REF) {
             self.damage_by_player_mult()
         } else {
-            1.0
+            self.npc_damage_to(attacker, target)
         }
+    }
+
+    /// Whether an online server's NPC multipliers (`npc-health`, `npc-damage`,
+    /// online-server.md §26.36) count for `r`: an actor that is not a player's (the
+    /// player, a stand-in) nor a teammate [design: a player's companion is on the
+    /// players' side].
+    pub fn npc_strength_applies(&self, r: FormId) -> bool {
+        !self.is_any_player(r) && !self.is_teammate(r)
+    }
+
+    /// An online server's `npc-damage` ([`Game::npc_damage_mult`]) for damage from
+    /// `attacker` to `target`: the multiplier when an NPC or a creature hurts a player's
+    /// stand-in, else 1 (another player's hit, a fall, an explosion with no owner).
+    pub fn npc_damage_to(&self, attacker: Option<FormId>, target: FormId) -> f64 {
+        match attacker {
+            Some(a) if self.npc_damage_mult != 1.0 && self.is_coop_actor(target) && self.npc_strength_applies(a) => self.npc_damage_mult,
+            _ => 1.0,
+        }
+    }
+
+    /// Set the server's `npc-health` ([`Game::npc_health_mult`]): every NPC's health
+    /// damage is scaled with its full Health, so each keeps the share of health it had.
+    /// Returns how many actors' damage was scaled.
+    pub fn set_npc_health_mult(&mut self, mult: f64) -> usize {
+        let old = self.npc_health_mult;
+        if !(mult > 0.0 && mult.is_finite()) || mult == old {
+            return 0;
+        }
+        let ratio = mult / old;
+        let npcs: Vec<FormId> = self.extra.iter().filter(|(_, e)| e.av_damage.contains_key(&crate::actor_values::HEALTH)).map(|(r, _)| *r).filter(|r| self.npc_strength_applies(*r)).collect();
+        for r in &npcs {
+            if let Some(d) = self.extra.get_mut(r).and_then(|e| e.av_damage.get_mut(&crate::actor_values::HEALTH)) {
+                *d *= ratio;
+            }
+        }
+        self.npc_health_mult = mult;
+        npcs.len()
     }
 
     /// Set the level; returns the line the engine logs.

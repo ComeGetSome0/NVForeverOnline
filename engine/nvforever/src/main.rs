@@ -785,6 +785,14 @@ struct Args {
     /// default).
     #[arg(long, requires = "server", default_value_t = 1.0, value_parser = xp_multiplier)]
     xp_multiplier: f64,
+    /// Online server (§26.36): every NPC's and creature's full health is times this (0.1
+    /// to 10; 1 by default; the original's Very Hard is about 2).
+    #[arg(long, requires = "server", default_value_t = 1.0, value_parser = npc_strength)]
+    npc_health: f64,
+    /// Online server (§26.36): the damage NPCs and creatures do to players is times this
+    /// (0.1 to 10; 1 by default; the original's Very Hard is about 2).
+    #[arg(long, requires = "server", default_value_t = 1.0, value_parser = npc_strength)]
+    npc_damage: f64,
     /// Online server (§26.28): game hours after its death an actor whose base has Respawn
     /// comes back, when no player sees it (the plugins' iHoursToRespawnCell, 72, without).
     #[arg(long, requires = "server", value_parser = respawn_hours)]
@@ -1385,6 +1393,11 @@ fn xp_multiplier(value: &str) -> Result<f64, String> {
     value.parse::<f64>().ok().filter(|m| (0.0..=100.0).contains(m)).ok_or_else(|| format!("{value:?}: a number from 0 to 100"))
 }
 
+/// `--npc-health`, `--npc-damage`: a number, kept within 0.1 to 10.
+fn npc_strength(value: &str) -> Result<f64, String> {
+    value.parse::<f64>().ok().filter(|m| m.is_finite()).map(online::npc_strength_clamp).ok_or_else(|| format!("{value:?}: a number from 0.1 to 10"))
+}
+
 fn parse_smoothing(value: &str) -> Result<nvf_play::smooth_terrain::Smoothing, String> {
     nvf_play::smooth_terrain::Smoothing::parse(value).ok_or_else(|| format!("{value:?} is none of off, 2x2, 4x4, 4x4-near"))
 }
@@ -1726,6 +1739,8 @@ fn main() -> AppExit {
         online::roles::set_admins(&args.admins);
         online::set_server_rules(args.hardcore, args.xp_multiplier);
         eprintln!("server: Hardcore mode {}, XP x{}", if args.hardcore { "on" } else { "off" }, args.xp_multiplier);
+        online::set_npc_strength(Some(args.npc_health), Some(args.npc_damage));
+        eprintln!("server: NPCs' health x{}, NPCs' damage to players x{}", args.npc_health, args.npc_damage);
         let respawn = online::respawn::Settings {
             npc_hours: args.respawn_npc_hours,
             container_hours: args.respawn_container_hours,

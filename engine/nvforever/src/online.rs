@@ -597,6 +597,57 @@ fn xp_multiplier() -> f64 {
     SERVER_RULES.get().map_or(1.0, |r| r.1)
 }
 
+/// An online server's NPC multipliers (`--npc-health`, `--npc-damage`, online-server.md
+/// §26.36), as f64 bits: set at start and by the `npc` command, taken into the server's
+/// game each frame ([`sync_npc_strength`]).
+static NPC_HEALTH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x3FF0_0000_0000_0000);
+static NPC_DAMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x3FF0_0000_0000_0000);
+
+/// The range the NPC multipliers are kept in [design: a tenth to ten times].
+pub const NPC_STRENGTH_RANGE: std::ops::RangeInclusive<f64> = 0.1..=10.0;
+
+/// A multiplier kept in [`NPC_STRENGTH_RANGE`] (1 for a number that is none).
+pub fn npc_strength_clamp(m: f64) -> f64 {
+    if m.is_finite() {
+        m.clamp(*NPC_STRENGTH_RANGE.start(), *NPC_STRENGTH_RANGE.end())
+    } else {
+        1.0
+    }
+}
+
+/// Set the server's `npc-health` and `npc-damage` (each clamped); `None` keeps one.
+pub fn set_npc_strength(health: Option<f64>, damage: Option<f64>) {
+    use std::sync::atomic::Ordering;
+    if let Some(h) = health {
+        NPC_HEALTH.store(npc_strength_clamp(h).to_bits(), Ordering::Relaxed);
+    }
+    if let Some(d) = damage {
+        NPC_DAMAGE.store(npc_strength_clamp(d).to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The server's `npc-health` and `npc-damage`.
+pub fn npc_strength() -> (f64, f64) {
+    use std::sync::atomic::Ordering;
+    (f64::from_bits(NPC_HEALTH.load(Ordering::Relaxed)), f64::from_bits(NPC_DAMAGE.load(Ordering::Relaxed)))
+}
+
+/// The server's game takes the NPC multipliers set ([`npc_strength`]): `npc-health` by
+/// [`fnv_game::Game::set_npc_health_mult`], each NPC keeping its share of health, and
+/// `npc-damage` as it is. A change is logged.
+fn sync_npc_strength(g: &mut fnv_game::Game) {
+    let (health, damage) = npc_strength();
+    if g.npc_health_mult != health {
+        let was = g.npc_health_mult;
+        let scaled = g.set_npc_health_mult(health);
+        info!("npc strength: NPCs' health x{was} -> x{health} (each keeps its share of health; {scaled} hurt NPC(s) scaled)");
+    }
+    if g.npc_damage_mult != damage {
+        info!("npc strength: NPCs' damage to players x{} -> x{damage}", g.npc_damage_mult);
+        g.npc_damage_mult = damage;
+    }
+}
+
 /// Note the server's TimeScale (main, at start).
 pub fn set_server_timescale(scale: f32) {
     let _ = SERVER_TIMESCALE.set(scale);
@@ -2412,11 +2463,26 @@ fn stand_ins(
             for (by, h) in hits.iter_mut().filter(|(_, h)| !h.taken) {
                 h.dealt = nvf_play::combat::armoured_damage(c, script.as_deref_mut(), sim, by.unwrap_or(FormId(0)), h.target, h).max(0.0);
                 (h.armour, h.taken) = (None, true);
+                // An NPC's or a creature's hit on a player is times the server's
+                // `npc-damage`, its limb damage too (§26.36); the player's game takes it
+                // as it is sent.
+                let mult = script.as_deref().and_then(|s| s.rt.as_ref()).map_or(1.0, |rt| rt.game.npc_damage_to(*by, h.target));
+                if mult != 1.0 {
+                    let before = h.dealt;
+                    h.dealt *= mult as f32;
+                    if let Some(l) = h.limb.as_mut() {
+                        l.damage *= mult;
+                    }
+                    info!("npc strength: {}'s hit on {} x{mult}: {before:.1} -> {:.1}", by.map_or_else(|| "something".to_string(), |b| b.to_string()), h.target, h.dealt);
+                }
             }
             stats.coop_hits = hits;
         }
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    if server() {
+        sync_npc_strength(&mut rt.game);
+    }
     let coop = &mut *coop;
     let host = coop.link.as_ref().is_some_and(|l| l.is_host());
     let kept: HashSet<FormId> = if host { coop.peers.values().filter_map(|p| p.actor).collect() } else { HashSet::new() };

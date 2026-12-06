@@ -218,3 +218,31 @@ fn a_players_stand_in_has_the_players_maximum_health() {
     g.extra.entry(GUEST_A).or_default().player_skills = Some(skills);
     assert_eq!(g.base_actor_value(GUEST_A, medicine).unwrap(), npc + 15.0);
 }
+
+/// An online server's `npc-health` and `npc-damage` (online-server.md §26.36): an NPC's
+/// full Health is times the one, keeping its share when it changes; an NPC's damage to a
+/// player's stand-in is times the other; the players' Health and their hits stay as they
+/// were.
+#[test]
+fn a_servers_npc_multipliers_scale_npcs_only() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.online_server = true;
+    let (npc, player) = (g.max_health(STRANGER), g.max_health(GUEST_A));
+    g.extra.entry(STRANGER).or_default().av_damage.insert(fnv_game::actor_values::HEALTH, npc / 4.0);
+    assert_eq!(g.set_npc_health_mult(2.0), 1);
+    assert_eq!(g.max_health(STRANGER), npc * 2.0);
+    assert_eq!(g.max_health(GUEST_A), player, "a player's stand-in keeps its health");
+    let (now, full) = g.health_now_and_full(STRANGER);
+    assert!((now / full - 0.75).abs() < 1e-9, "the NPC keeps its share of health: {now}/{full}");
+    assert_eq!(g.set_npc_health_mult(1.0), 1);
+    let (now, full) = g.health_now_and_full(STRANGER);
+    assert_eq!((now, full), (npc * 0.75, npc));
+
+    g.npc_damage_mult = 2.0;
+    assert_eq!(g.damage_mult(Some(STRANGER), GUEST_A), 2.0, "an NPC's hit on a player");
+    assert_eq!(g.damage_mult(Some(GUEST_B), GUEST_A), 1.0, "a player's hit on a player");
+    assert_eq!(g.damage_mult(None, GUEST_A), 1.0, "a fall, a blast with no owner");
+    assert_eq!(g.damage_mult(Some(GUEST_A), STRANGER), 1.0, "a player's hit on an NPC");
+    assert_eq!(g.damage_mult(Some(TARGET_REF), STRANGER), 1.0, "an NPC's hit on an NPC");
+}

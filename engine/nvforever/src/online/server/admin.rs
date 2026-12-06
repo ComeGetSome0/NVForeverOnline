@@ -139,6 +139,8 @@ const HELP: &str = "commands:
   admins                            the admins (server.ini's admins and this run's)
   admin <player> on|off             make a player an admin, or not, for this run
   god <player> [on|off]             godmode for an admin: no damage (without on/off: switch it)
+  npc                               the NPCs' strength: health and damage multipliers
+  npc health|damage <x>             change one now (0.1 to 10; 1: the game's own)
   stop                              end the server";
 
 /// The player `who` names: its number, or the start of its name (one only).
@@ -319,6 +321,21 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             crate::online::roles::set_god(&account, on)?;
             link()?.send_reliable(Some(id), nvf_coop::repl::pack_notice(if on { "Godmode on" } else { "Godmode off" }));
             reply(format!("godmode {} for {account}", if on { "on" } else { "off" }));
+        }
+        "npc" if args.is_empty() => {
+            let (health, damage) = crate::online::npc_strength();
+            reply(format!("NPCs' health x{health}, NPCs' damage to players x{damage} (npc health|damage <x> changes one)"));
+        }
+        "npc" if args.len() == 2 => {
+            let m = args[1].parse::<f64>().ok().filter(|m| m.is_finite()).ok_or("npc health|damage <x>: x is a number from 0.1 to 10")?;
+            let m = crate::online::npc_strength_clamp(m);
+            match args[0].to_ascii_lowercase().as_str() {
+                "health" => crate::online::set_npc_strength(Some(m), None),
+                "damage" => crate::online::set_npc_strength(None, Some(m)),
+                _ => return Err("npc health|damage <x>".into()),
+            }
+            let (health, damage) = crate::online::npc_strength();
+            reply(format!("NPCs' health x{health}, NPCs' damage to players x{damage} (from now on)"));
         }
         "say" if !rest.is_empty() => {
             let link = link()?;
@@ -770,7 +787,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "suspects", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "suspects", "npc", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

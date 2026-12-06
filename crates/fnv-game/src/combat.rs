@@ -356,8 +356,19 @@ impl Game<'_> {
         }
     }
 
-    /// Maximum health before any script changed it (see the module notes).
+    /// Maximum health before any script changed it (see the module notes), an online
+    /// server's NPCs' times its `npc-health` ([`Game::npc_health_mult`]).
     pub fn max_health(&mut self, r: FormId) -> f64 {
+        let full = self.max_health_unscaled(r);
+        if self.npc_health_mult != 1.0 && self.npc_strength_applies(r) {
+            (full * self.npc_health_mult).max(1.0)
+        } else {
+            full
+        }
+    }
+
+    /// Maximum health by the records and settings alone.
+    fn max_health_unscaled(&mut self, r: FormId) -> f64 {
         let level = self.actor_level(r);
         let Some((id, d)) = self.stats_source(r) else { return 100.0 };
         // The permanent value, as before the other actor values were read

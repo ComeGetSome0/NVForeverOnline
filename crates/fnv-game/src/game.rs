@@ -1880,6 +1880,15 @@ pub struct Game<'a> {
     /// each frame, online-server.md §26.25): no hit, blast or effect takes their health,
     /// as the player's own god mode keeps its health ([`Game::is_immune`]).
     pub coop_gods: BTreeSet<FormId>,
+    /// An online server's `npc-health` (online-server.md §26.36): every actor that is not
+    /// a player's (nor a teammate) has its full Health times this ([`Game::max_health`]).
+    /// Changed only by [`Game::set_npc_health_mult`], which keeps each actor's share of
+    /// its health. 1 everywhere else.
+    pub npc_health_mult: f64,
+    /// An online server's `npc-damage` (§26.36): the damage an NPC's or a creature's hit,
+    /// blast or effect does to a player's stand-in is times this
+    /// ([`Game::npc_damage_to`]). 1 everywhere else.
+    pub npc_damage_mult: f64,
     /// Co-op, the host's setting "Players can kill NPCs in conversation" (on by default).
     pub coop_talk_kill: bool,
     /// The load-order indices whose quests are the host's story ([`Game::world_logic_off`]):
@@ -3052,6 +3061,8 @@ impl<'a> Game<'a> {
             no_pause: false,
             coop_talking: BTreeSet::new(),
             coop_gods: BTreeSet::new(),
+            npc_health_mult: 1.0,
+            npc_damage_mult: 1.0,
             coop_talk_kill: true,
             story_plugins: Vec::new(),
             quest_gate: None,
