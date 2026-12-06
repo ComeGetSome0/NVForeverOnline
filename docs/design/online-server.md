@@ -3663,3 +3663,27 @@ by characters. Its done-when: two players in a party share a kill's XP at a dist
 group quest taken by one moves on for both when the other finishes a step; each gets the
 reward; a third player outside the party has none of it.
 
+
+### 26.34 Segmented health bars, and name tags not through walls (2026-12-06)
+
+The owner's ask of 2026-12-06: the other players' names and bars must not show through
+walls; a player's bar shows only after this player struck it, as an NPC's does; and the
+bars (players' and NPCs') were "murky": segmented bars as in the owner's picture instead.
+
+- **Not through walls** (`nvf_play::world_marks::overhead_health`): every quarter second
+  a ray from this player's eye to each other player's head top against the static
+  collision (no actors, nothing dynamic; the same test the NPCs' bars use since 26.5,
+  24 units of slack). Only the players seen get a name tag; the set is logged when it
+  changes (`world marks: name tags: N player(s) in sight, behind walls: [...]`).
+- **A player's bar after a hit**: the combat's struck list (`HitFeedback::struck`) already
+  holds the puppets this player hits (their hit goes to the server, the puppet is struck
+  here all the same); a player's bar is drawn while it is in the 20-second list the NPCs'
+  bars use (`BAR_AFTER_HIT`). The name alone otherwise.
+- **Segmented bars** [design: the owner's picture]: 30 upright segments, 3 units wide with
+  a gap of about a unit, on a dark plate; lit for the health left (rounded up, a live one
+  shows one), the rest dim; the top third of a lit segment a shade darker, its bottom
+  pixel row lighter. Laid out in whole physical pixels (`BarPx`), the mark's root snapped
+  to a pixel and the bar not scaled after layout (the distance fade's shrink now scales
+  the words only, the bar's pixel sizes are worked out for it), and at full strength but
+  for the distance fade (the dimming away from the crosshair stays on the words). The
+  colours stay: the HUD's amber for players, the foe red for NPCs.

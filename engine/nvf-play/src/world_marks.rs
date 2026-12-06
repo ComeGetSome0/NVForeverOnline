@@ -10,7 +10,10 @@
 //!
 //! - **Name tags** ([`NameTags`], setting `name-tags`, on at first): each other player in
 //!   this player's cell or worldspace, its name just over its head ([`tag_point`]: over
-//!   the top of its drawn head, at most [`TAG_GAP_MAX`] of the view above it); seen through walls, as JVO's markers are; not drawn while it is off screen.
+//!   the top of its drawn head, at most [`TAG_GAP_MAX`] of the view above it); not through
+//!   walls (the owner, 2026-12-06: a ray from the eye to its head against the static
+//!   collision, as the NPCs' bars); not drawn while it is off screen. Its health bar shows
+//!   only after this player struck it, for [`BAR_AFTER_HIT`], as an NPC's does.
 //!   None for a player in another interior or worldspace (its `here`), so none through a
 //!   door. In full up to the setting `name-tag-near` ([`NEAR_DEFAULT`]), then smaller and
 //!   fainter, gone at `name-tag-far` ([`FAR_DEFAULT`]) [design: owner 2026-11-09, queue
@@ -239,6 +242,8 @@ struct Shown {
     fade: (f32, f32),
     /// Its health bar's fill, percent (a player's tag, an NPC's bar).
     health: Option<u8>,
+    /// The bar's sizes on the screen as drawn now (none without a bar).
+    bar: BarPx,
 }
 
 /// The health bars over the NPCs near this player in a co-op or online game (the owner's
@@ -258,8 +263,11 @@ struct Shown {
 pub struct OverheadHealth {
     pub actors: Vec<NpcBar>,
     next: f32,
-    /// The NPCs this player struck, and when (this run's seconds).
+    /// The NPCs (and other players) this player struck, and when (this run's seconds).
     attacked: std::collections::HashMap<u32, f32>,
+    /// The other players (their puppets' references) whose heads this player's eye sees
+    /// now: only these get a name tag (not through walls).
+    mates_seen: std::collections::HashSet<u32>,
 }
 
 /// One NPC's bar ([`OverheadHealth`]).
@@ -298,40 +306,98 @@ pub struct NpcHealthHeard(pub std::collections::HashMap<u32, u8>);
 /// [`OverheadHealth`]'s count and pace.
 pub const BARS_MAX: usize = 12;
 pub const BARS_EVERY: f32 = 0.25;
-/// A health bar's size within its frame and the gap under it (interface units), the
-/// frame's two rings (a dark edge round a light one), and the lit and shaded strips of its
-/// fill as parts of its height [design: the owner's picture, 2026-12-02].
-const BAR_SIZE: Vec2 = Vec2::new(132.0, 9.0);
+/// A health bar: a row of [`BAR_SEGMENTS`] upright segments, each [`BAR_SEG`] wide and
+/// [`BAR_HEIGHT`] high with a gap of about a unit between them, on a dark plate that shows
+/// through the gaps; the segments for the health left lit, the rest dim. Laid out in whole
+/// pixels of the screen (no scaling after layout), so each segment's edges are sharp
+/// [design: the owner's picture and ask of 2026-12-06, "sector" bars in place of the
+/// blurry strip]. [`BAR_GAP`]: the gap under it (interface units).
+const BAR_SEGMENTS: u32 = 30;
+const BAR_SEG: f32 = 3.0;
+const BAR_HEIGHT: f32 = 9.0;
 const BAR_GAP: f32 = 3.0;
-const BAR_EDGE: f32 = 1.5;
-const BAR_RING: f32 = 1.5;
-const BAR_FRAME: f32 = BAR_EDGE + BAR_RING;
-const BAR_STRIP: f32 = 0.3;
+/// The plate's dark edge round the segments' row, screen pixels.
+const BAR_EDGE_PX: u32 = 1;
 /// How far the dark copies of a mark's words stand off them (interface units).
 const WORD_EDGE: f32 = 1.25;
 
-/// The fill's width for `health` percent (interface units); a live one never shows empty.
-fn bar_fill(health: u8) -> f32 {
-    let w = BAR_SIZE.x * f32::from(health.min(100)) / 100.0;
-    if health > 0 { w.max(2.0) } else { 0.0 }
+/// A health bar's sizes in the screen's own (physical) pixels, for a scale of
+/// `px_per_unit` physical pixels per interface unit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct BarPx {
+    seg: u32,
+    gap: u32,
+    height: u32,
+    under: u32,
 }
 
-/// A health bar in its frame, from `top` (the frame's) down, its middle on the mark's point.
-fn bar_nodes(p: &mut ChildSpawnerCommands, top: f32, health: u8, color: Color, alpha: f32) {
-    let left = -BAR_SIZE.x / 2.0 - BAR_FRAME;
-    let black = |a: f32| BackgroundColor(Color::BLACK.with_alpha(a * alpha));
-    // Each ring's box, `inset` from the frame's outer edge.
-    let ringed = |inset: f32| at(left + inset, top + inset, BAR_SIZE.x + 2.0 * (BAR_FRAME - inset), BAR_SIZE.y + 2.0 * (BAR_FRAME - inset));
-    p.spawn((ringed(0.0), black(0.85)));
-    p.spawn((ringed(BAR_EDGE), BackgroundColor(Color::srgba(0.42, 0.40, 0.38, 0.9 * alpha))));
-    p.spawn((ringed(BAR_FRAME), black(0.6)));
-    let fill = bar_fill(health);
-    if fill > 0.0 {
-        let strip = BAR_SIZE.y * BAR_STRIP;
-        let (x, y) = (left + BAR_FRAME, top + BAR_FRAME);
-        p.spawn((at(x, y, fill, BAR_SIZE.y), BackgroundColor(color)));
-        p.spawn((at(x, y, fill, strip), BackgroundColor(Color::WHITE.with_alpha(0.22 * alpha))));
-        p.spawn((at(x, y + BAR_SIZE.y - strip, fill, strip), black(0.3)));
+impl BarPx {
+    fn at(px_per_unit: f32) -> BarPx {
+        let k = px_per_unit.max(0.1);
+        BarPx { seg: (BAR_SEG * k).round().max(2.0) as u32, gap: k.floor().max(1.0) as u32, height: (BAR_HEIGHT * k).round().max(4.0) as u32, under: (BAR_GAP * k).round() as u32 }
+    }
+
+    /// The segments' row's width.
+    fn row(self) -> u32 {
+        BAR_SEGMENTS * (self.seg + self.gap) - self.gap
+    }
+
+    /// The plate's margin round the row: a gap and the dark edge.
+    fn pad(self) -> u32 {
+        self.gap + BAR_EDGE_PX
+    }
+
+    /// The plate's size.
+    fn outer(self) -> UVec2 {
+        UVec2::new(self.row() + 2 * self.pad(), self.height + 2 * self.pad())
+    }
+
+    /// From the mark's point up to the plate's top (physical pixels).
+    fn lift(self) -> u32 {
+        self.under + self.outer().y
+    }
+}
+
+/// How many of the [`BAR_SEGMENTS`] are lit for `health` percent; a live one shows at
+/// least one.
+fn bar_lit(health: u8) -> u32 {
+    let h = u32::from(health.min(100));
+    if h == 0 { 0 } else { (h * BAR_SEGMENTS).div_ceil(100).max(1) }
+}
+
+/// `c` darker or lighter by `k` (its alpha kept).
+fn shade(c: Color, k: f32) -> Color {
+    let s = c.to_srgba();
+    Color::srgba((s.red * k).min(1.0), (s.green * k).min(1.0), (s.blue * k).min(1.0), s.alpha)
+}
+
+/// A box of physical pixels as a node (`sf`: physical pixels per logical one).
+fn px_box(left: i32, top: i32, w: u32, h: u32, sf: f32) -> Node {
+    Node { position_type: PositionType::Absolute, left: Val::Px(left as f32 / sf), top: Val::Px(top as f32 / sf), width: Val::Px(w as f32 / sf), height: Val::Px(h as f32 / sf), ..default() }
+}
+
+/// A segmented health bar ([`BarPx`]) centred on the mark's point, its plate's bottom
+/// [`BarPx::under`] over it.
+fn bar_nodes(p: &mut ChildSpawnerCommands, bar: BarPx, sf: f32, health: u8, color: Color, alpha: f32) {
+    let o = bar.outer();
+    let (left, top) = (-((o.x / 2) as i32), -(bar.lift() as i32));
+    p.spawn((px_box(left, top, o.x, o.y, sf), BackgroundColor(Color::BLACK.with_alpha(0.8 * alpha))));
+    let inner = px_box(left + BAR_EDGE_PX as i32, top + BAR_EDGE_PX as i32, o.x - 2 * BAR_EDGE_PX, o.y - 2 * BAR_EDGE_PX, sf);
+    p.spawn((inner, BackgroundColor(Color::srgba(0.10, 0.09, 0.07, 0.85 * alpha))));
+    let lit = bar_lit(health);
+    let (x0, y0) = (left + bar.pad() as i32, top + bar.pad() as i32);
+    // The top third of each lit segment a shade darker, the bottom row of pixels lighter:
+    // the picture's light from below.
+    let dark = (bar.height / 3).max(1);
+    for i in 0..BAR_SEGMENTS {
+        let x = x0 + (i * (bar.seg + bar.gap)) as i32;
+        if i < lit {
+            p.spawn((px_box(x, y0, bar.seg, bar.height, sf), BackgroundColor(color.with_alpha(alpha))));
+            p.spawn((px_box(x, y0, bar.seg, dark, sf), BackgroundColor(shade(color, 0.72).with_alpha(alpha))));
+            p.spawn((px_box(x, y0 + (bar.height - 1) as i32, bar.seg, 1, sf), BackgroundColor(shade(color, 1.25).with_alpha(alpha))));
+        } else {
+            p.spawn((px_box(x, y0, bar.seg, bar.height, sf), BackgroundColor(shade(color, 0.28).with_alpha(0.7 * alpha))));
+        }
     }
 }
 
@@ -359,7 +425,7 @@ impl Plugin for WorldMarksPlugin {
                 key: "name-tags",
                 group: "Co-op",
                 label: "Player name tags",
-                note: "On: the other players' names are shown over their heads, through walls. Off: not shown.",
+                note: "On: the other players' names are shown over their heads while nothing solid stands between. Off: not shown.",
                 switches: "",
                 get: |w| w.resource::<NameTags>().on,
                 set: |w, on| {
@@ -586,6 +652,9 @@ fn draw(
         return;
     };
     let size = window.size();
+    let sf = window.scale_factor().max(0.1);
+    // Physical pixels per interface unit, as `u` sizes them (960 units: the view's height).
+    let ppu = window.physical_height() as f32 * crate::interface::unit_scale() / 960.0;
     let eye = ct.translation();
     let mut want: Vec<(Shown, Vec2)> = Vec::new();
     if playing {
@@ -598,7 +667,8 @@ fn draw(
         // the loser's screen by a moment.
         let contest = drink.as_deref().is_some_and(|d| d.0.is_some()) || stage.as_deref().is_some_and(|w| w.stage.is_some());
         if tags.on && !contest {
-            for m in mates.mates.iter().filter(|m| m.here && !m.lost && !hidden.0.contains(&m.reference)) {
+            // Only the players this one sees (not through walls, `overhead_health`).
+            for m in mates.mates.iter().filter(|m| m.here && !m.lost && !hidden.0.contains(&m.reference) && bars.mates_seen.contains(&m.reference)) {
                 // Over its drawn head (queue item 137; seated on furniture too); its feet
                 // until its puppet is drawn.
                 let top = head_top(heads.0.get(&m.reference), m.feet);
@@ -607,8 +677,10 @@ fn draw(
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
                 }
-                let health = Some(m.health).filter(|&h| h <= 100);
-                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health }, s));
+                // Its bar only after this player struck it (as an NPC's).
+                let health = Some(m.health).filter(|&h| h <= 100 && bars.attacked.contains_key(&m.reference));
+                let bar = if health.is_some() { BarPx::at(ppu * fade.1) } else { BarPx::default() };
+                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health, bar }, s));
             }
             // The NPCs' bars, over each one's drawn body this frame (the bars' own read is
             // a quarter second old: drawn there, they jerked behind it).
@@ -622,7 +694,7 @@ fn draw(
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
                 }
-                want.push((Shown { kind: MarkKind::Health, label: bar.label.clone(), distance: None, focus: focus(s), fade, health: Some(bar.health) }, s));
+                want.push((Shown { kind: MarkKind::Health, label: bar.label.clone(), distance: None, focus: focus(s), fade, health: Some(bar.health), bar: BarPx::at(ppu * fade.1) }, s));
             }
         }
         for p in pings.0.iter().filter(|p| p.msg.here(loc)) {
@@ -631,7 +703,7 @@ fn draw(
             let Some((s, _)) = on_screen(cam, ct, size, at) else { continue };
             let s = Vec2::new(s.x.clamp(EDGE.x, 1.0 - EDGE.x), s.y.clamp(EDGE.y, 1.0 - EDGE.y));
             let feet = (space::to_bevy(at).distance(eye) / UNITS_PER_FOOT).round() as i64;
-            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0), health: None }, s));
+            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0), health: None, bar: BarPx::default() }, s));
         }
     }
     let bc = crate::interface::bc_supported(formats.as_deref());
@@ -647,7 +719,7 @@ fn draw(
     }
     if let Some(kit) = kit.as_ref() {
         for (shown, s) in want.iter_mut() {
-            let area = mark_box(kit, shown);
+            let area = mark_box(kit, shown, sf);
             let p = *s * size;
             let d = zone.clear(Rect { min: p + area.min, max: p + area.max });
             *s = (p + d) / size;
@@ -665,7 +737,7 @@ fn draw(
         // Only moved: its root placed again; only the marks that changed are made again.
         if let Some((was, e)) = last.get(k) {
             if was == shown {
-                commands.entity(*e).insert(root_node(*s, size));
+                commands.entity(*e).insert(root_node(*s, size, sf));
                 continue;
             }
             commands.entity(*e).despawn();
@@ -675,12 +747,24 @@ fn draw(
         let color = if shown.kind == MarkKind::Health { crate::reticle::crime_colour() } else { amber(255.0) }.with_alpha(alpha);
         let line_h = kit.face.font.size.max(16.0);
         let base = crate::interface::line_base(&kit.face);
-        let root = commands.spawn((MarkRoot, crate::safe_zone::SafeZoneIgnore, root_node(*s, size), UiTransform::from_scale(Vec2::splat(shown.fade.1)), GlobalZIndex(3))).id();
+        // The root unscaled, so the bar keeps to whole pixels; the words and the arrow in a
+        // child scaled by the distance fade, from the bar's top (or the point) up.
+        let root = commands.spawn((MarkRoot, crate::safe_zone::SafeZoneIgnore, root_node(*s, size, sf), GlobalZIndex(3))).id();
         match last.get_mut(k) {
             Some(l) => *l = (shown.clone(), root),
             None => last.push((shown.clone(), root)),
         }
+        // The bar at full strength but for the distance fade (the dimming away from the
+        // crosshair made it murky, the owner 2026-12-06).
+        let bar_color = color.with_alpha(1.0);
         commands.entity(root).with_children(|p| {
+            let mut lift = 0.0;
+            if let Some(h) = shown.health {
+                bar_nodes(p, shown.bar, sf, h, bar_color, shown.fade.0);
+                lift = -(shown.bar.lift() as f32) / sf;
+            }
+            let words = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(lift), width: Val::Px(0.0), height: Val::Px(0.0), ..default() };
+            p.spawn((words, UiTransform::from_scale(Vec2::splat(shown.fade.1)))).with_children(|p| {
             let mut top = 0.0;
             if shown.kind == MarkKind::Ping {
                 top -= ARROW_SIZE.y;
@@ -703,11 +787,6 @@ fn draw(
                     }
                 }
             }
-            // The health bar, under the name.
-            if let Some(h) = shown.health {
-                top -= BAR_SIZE.y + 2.0 * BAR_FRAME + BAR_GAP;
-                bar_nodes(p, top, h, color, alpha);
-            }
             for text in shown.distance.iter().chain(std::iter::once(&shown.label)).filter(|t| !t.trim().is_empty()) {
                 let Some(line) = kit.face.font.lines(text.trim(), None).into_iter().next() else { continue };
                 top -= line_h;
@@ -719,6 +798,7 @@ fn draw(
                 }
                 set_line(p, &kit.face, &line, -line.width / 2.0, top + base, color);
             }
+            });
         });
     }
 }
@@ -736,6 +816,7 @@ fn overhead_health(
     sim: Option<ResMut<SimState>>,
     drawn: Query<&crate::RefVisual, (With<crate::hitvol::ActorBoundsCandidate>, Without<crate::DrawOnly>)>,
     mut told: Local<Vec<(u8, u8)>>,
+    heads: Res<crate::emotes::MateHeads>,
     (feedback, mut phys, player): BarSight,
 ) {
     let now = time.elapsed_secs();
@@ -758,6 +839,26 @@ fn overhead_health(
     }
     *told = mine;
     bars.next = now + BARS_EVERY;
+    // Not through walls: a ray from the eye to the head against the static collision.
+    let eye = player.as_deref().map(|p| p.eye());
+    let seen = |phys: &mut Option<ResMut<crate::phys::PhysState>>, top: [f32; 3]| -> bool {
+        let (Some(phys), Some(eye)) = (phys.as_deref_mut(), eye) else { return true };
+        let d = [top[0] - eye[0], top[1] - eye[1], top[2] - eye[2]];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if len < 1.0 {
+            return true;
+        }
+        let dir = [d[0] / len, d[1] / len, d[2] / len];
+        let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, ..Default::default() };
+        phys.ray(eye, dir, len, filter).is_none_or(|h| h.distance >= len - BAR_WALL_SLACK)
+    };
+    // The other players seen: only these get their name tags (and bars).
+    let in_sight: std::collections::HashSet<u32> = mates.mates.iter().filter(|m| m.here && !m.lost).filter(|m| seen(&mut phys, head_top(heads.0.get(&m.reference), m.feet))).map(|m| m.reference).collect();
+    if in_sight != bars.mates_seen {
+        let hidden: Vec<String> = mates.mates.iter().filter(|m| m.here && !m.lost && !in_sight.contains(&m.reference)).map(|m| m.name.clone()).collect();
+        info!("world marks: name tags: {} player(s) in sight, behind walls: [{}]", in_sight.len(), hidden.join(", "));
+    }
+    bars.mates_seen = in_sight;
     let (Some(mut sim), Some(rt), true, true) = (sim, script.as_deref_mut().and_then(|s| s.rt.as_mut()), tags.on, mates.me.is_some()) else {
         if !bars.actors.is_empty() {
             info!("world marks: no health bars (name tags {}, in a co-op game {})", tags.on, mates.me.is_some());
@@ -801,19 +902,6 @@ fn overhead_health(
         v.truncate(BARS_MAX);
         v
     });
-    // Not through walls: a ray from the eye to the head against the static collision.
-    let eye = player.as_deref().map(|p| p.eye());
-    let seen = |phys: &mut Option<ResMut<crate::phys::PhysState>>, top: [f32; 3]| -> bool {
-        let (Some(phys), Some(eye)) = (phys.as_deref_mut(), eye) else { return true };
-        let d = [top[0] - eye[0], top[1] - eye[1], top[2] - eye[2]];
-        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        if len < 1.0 {
-            return true;
-        }
-        let dir = [d[0] / len, d[1] / len, d[2] / len];
-        let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, ..Default::default() };
-        phys.ray(eye, dir, len, filter).is_none_or(|h| h.distance >= len - BAR_WALL_SLACK)
-    };
     let now_bars: Vec<NpcBar> = found
         .into_iter()
         .filter(|b| seen(&mut phys, b.1))
@@ -830,7 +918,7 @@ fn overhead_health(
 
 /// A mark's box about its point (logical pixels): the arrow (pings) with its tip on the
 /// point, then each line over it, as [`draw`] lays them out.
-fn mark_box(kit: &Kit, shown: &Shown) -> Rect {
+fn mark_box(kit: &Kit, shown: &Shown, sf: f32) -> Rect {
     let line_h = kit.face.font.size.max(16.0);
     let (mut top, mut half) = (0.0f32, 0.0f32);
     if shown.kind == MarkKind::Ping {
@@ -842,17 +930,16 @@ fn mark_box(kit: &Kit, shown: &Shown) -> Rect {
             half = 7.0 * std::f32::consts::SQRT_2;
         }
     }
-    if shown.health.is_some() {
-        top -= BAR_SIZE.y + 2.0 * BAR_FRAME + BAR_GAP;
-        half = half.max(BAR_SIZE.x / 2.0 + BAR_FRAME);
-    }
     for text in shown.distance.iter().chain(std::iter::once(&shown.label)).filter(|t| !t.trim().is_empty()) {
         let Some(line) = kit.face.font.lines(text.trim(), None).into_iter().next() else { continue };
         top -= line_h;
         half = half.max(line.width / 2.0);
     }
     let k = shown.fade.1;
-    Rect { min: Vec2::new(-half, top) * k, max: Vec2::new(half, 0.0) * k }
+    // The bar in whole pixels, unscaled; the words over it scaled by the fade.
+    let (lift, bar_half) = if shown.health.is_some() { (shown.bar.lift() as f32 / sf, shown.bar.outer().x as f32 / 2.0 / sf) } else { (0.0, 0.0) };
+    let half = (half * k).max(bar_half);
+    Rect { min: Vec2::new(-half, top * k - lift), max: Vec2::new(half, 0.0) }
 }
 
 /// Test aid `NVF_PLAY_TEST_MARKS_LOG` (any value): every [`TRACE_SECONDS`], each other
@@ -936,9 +1023,11 @@ fn tag_gap(drawn: f32) -> f32 {
 /// How often [`trace_tags`] logs (seconds).
 const TRACE_SECONDS: f32 = 5.0;
 
-/// A mark's root: a zero-size node at its point on the screen.
-fn root_node(s: Vec2, size: Vec2) -> Node {
-    Node { position_type: PositionType::Absolute, left: Val::Px(s.x * size.x), top: Val::Px(s.y * size.y), width: u(0.0), height: u(0.0), ..default() }
+/// A mark's root: a zero-size node at its point on the screen, on a whole screen pixel
+/// (`sf`: physical pixels per logical one), so its bar's segments fall on whole pixels.
+fn root_node(s: Vec2, size: Vec2, sf: f32) -> Node {
+    let snap = |v: f32| (v * sf).round() / sf;
+    Node { position_type: PositionType::Absolute, left: Val::Px(snap(s.x * size.x)), top: Val::Px(snap(s.y * size.y)), width: u(0.0), height: u(0.0), ..default() }
 }
 
 #[cfg(test)]
@@ -949,8 +1038,22 @@ mod tests {
     fn a_bar_tells_level_name_and_health() {
         assert_eq!(bar_label(20.0, "Super Mutant"), "Lvl.20 Super Mutant");
         assert_eq!(bar_label(20.0, " "), "", "no name: the bar alone");
-        assert_eq!((bar_fill(0), bar_fill(50), bar_fill(100), bar_fill(255)), (0.0, BAR_SIZE.x / 2.0, BAR_SIZE.x, BAR_SIZE.x));
-        assert!(bar_fill(1) >= 2.0, "a live one's fill is seen");
+        assert_eq!((bar_lit(0), bar_lit(50), bar_lit(100), bar_lit(255)), (0, BAR_SEGMENTS / 2, BAR_SEGMENTS, BAR_SEGMENTS));
+        assert_eq!(bar_lit(1), 1, "a live one shows a segment");
+    }
+
+    /// The bar's segments keep to whole screen pixels at any scale: at least two wide, a
+    /// gap of at least one, about the old strip's width at 1080 lines.
+    #[test]
+    fn a_bars_segments_are_whole_pixels() {
+        let b = BarPx::at(1080.0 / 960.0);
+        assert_eq!((b.seg, b.gap, b.height), (3, 1, 10));
+        assert_eq!(b.row(), 30 * 4 - 1);
+        assert_eq!(b.outer(), UVec2::new(b.row() + 4, 14));
+        let small = BarPx::at(0.3);
+        assert!(small.seg >= 2 && small.gap >= 1 && small.height >= 4);
+        let big = BarPx::at(2.0);
+        assert_eq!((big.seg, big.gap), (6, 2));
     }
 
     /// The tag's gap over the head: as drawn at a normal distance, capped close by or in a
