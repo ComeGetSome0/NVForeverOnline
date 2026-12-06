@@ -13,6 +13,11 @@
 //!   server (`fnv_game::Game::coop_gods`), and its game is told so it takes none either
 //!   (the game's own god mode, `tgm`'s: `nvf_play::combat::set_god_mode`).
 //!
+//! - **Name tags** (`--nametag-range`, `nametag-range`, §26.38): how far away the other
+//!   players' name tags (and their bars) are seen at most, told each player with the
+//!   above (`repl::Effect::TagRange`, an item of its own) and kept by its game whatever its
+//!   own setting (`nvf_play::world_marks::ServerTagRange`).
+//!
 //! Log: `standing: ...`.
 
 use super::{roles, Coop};
@@ -58,12 +63,25 @@ pub fn standing_server(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
         for item in repl::pack_effects(&[Effect::Standing { hardcore: now.0, god: now.1 }], super::replication::ITEM) {
             link.send_reliable(Some(id), item);
         }
+        // An item of its own: a game before §26.38 drops it and keeps the one above.
+        for item in repl::pack_effects(&[Effect::TagRange { units: super::server_tag_range() }], super::replication::ITEM) {
+            link.send_reliable(Some(id), item);
+        }
     }
 }
 
 /// A player's game, each frame (module notes): the server's Hardcore mode and this
 /// player's godmode taken while it plays on a server, and let go when it leaves.
-pub fn standing_client(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut applied: Local<Option<(bool, bool)>>) {
+pub fn standing_client(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut applied: Local<Option<(bool, bool)>>, tag_range: Option<ResMut<nvf_play::world_marks::ServerTagRange>>) {
+    // The server's name-tag range (§26.38), off the server this game's setting alone.
+    let range = coop.tag_range.filter(|_| coop.server_heard()).map(f32::from);
+    if let Some(mut t) = tag_range.filter(|t| t.0 != range) {
+        match range {
+            Some(r) => info!("standing: the other players' name tags are seen out to {r:.0} units at most (the server's word)"),
+            None => info!("standing: off the server: the name tags' range is this game's setting again"),
+        }
+        t.0 = range;
+    }
     let now = coop.standing.filter(|_| coop.server_heard());
     if now == *applied {
         return;

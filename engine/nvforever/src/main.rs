@@ -773,6 +773,11 @@ struct Args {
     /// (co-op's Friendly Fire, which is off by default there).
     #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
     pvp: String,
+    /// Online server (online-server.md §26.38): how far away the other players' name tags
+    /// are seen at most, in game units (100 to 16000; 1350, about 19 m, by default), whatever
+    /// each player's own setting; a sneaking player's tag is never seen.
+    #[arg(long, requires = "server", default_value_t = online::NAMETAG_RANGE_DEFAULT, value_parser = clap::value_parser!(u16).range(100..=16000))]
+    nametag_range: u16,
     /// Online server (online-server.md §26.25): the accounts that are admins (godmode, the
     /// admin tools), by name, any case.
     #[arg(long, requires = "server", num_args = 1..)]
@@ -1736,6 +1741,8 @@ fn main() -> AppExit {
         // PvP is on on a server unless it says otherwise (co-op's Friendly Fire is off).
         std::env::set_var(online::FRIENDLY_FIRE_ENV, if args.pvp == "on" { "1" } else { "0" });
         eprintln!("server: PvP {}", args.pvp);
+        online::set_server_tag_range(args.nametag_range);
+        eprintln!("server: the players' name tags are seen out to {} units", args.nametag_range);
         online::roles::set_admins(&args.admins);
         online::set_server_rules(args.hardcore, args.xp_multiplier);
         eprintln!("server: Hardcore mode {}, XP x{}", if args.hardcore { "on" } else { "off" }, args.xp_multiplier);
