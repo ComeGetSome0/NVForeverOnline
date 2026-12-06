@@ -160,7 +160,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 176 (26.37): an explosion's hit carries where it went off (`RelayedHit::blast_at`), a
 /// player's state says it is cloaked ([`more_flag::CLOAKED`], the server's word) and an
 /// intent tells a weapon's mods ([`intent::MODS`]).
-pub const VERSION: u16 = 176;
+/// 177 (26.38): a hit whose armour step the server took carries its damage before armour,
+/// which the player's armour wears by.
+pub const VERSION: u16 = 177;
 
 mod codec;
 #[doc(hidden)]

@@ -139,6 +139,12 @@ pub(in crate::online) fn encode_hit(h: &RelayedHit) -> Vec<u8> {
         None => b.push(0),
     }
     match h.armour {
+        // The server took the armour step already (stage 2): what it wore the player's
+        // armour by, its damage before armour (protocol 177, §26.38).
+        Some(a) if h.taken => {
+            b.push(3);
+            b.extend_from_slice(&a.raw.to_le_bytes());
+        }
         Some(a) => {
             b.push(1);
             for v in [a.raw, a.floor_base, a.part_mult, a.dt_mod.mul, a.dt_mod.add, a.dr_mod.mul, a.dr_mod.add, a.dt_ignored] {
@@ -216,6 +222,13 @@ pub(in crate::online) fn decode_hit(b: &[u8]) -> Option<RelayedHit> {
                 miss: flags & 4 != 0,
             })
         }
+        3 => {
+            let raw = f32::from_bits(rd.u32()?);
+            if !raw.is_finite() {
+                return None;
+            }
+            Some(fnv_combat::damage::ArmourIn { raw, floor_base: raw, part_mult: 1.0, ..Default::default() })
+        }
         _ => return None,
     };
     let blast_at = if location == -1 && rd.0.len() == 12 {
@@ -224,7 +237,7 @@ pub(in crate::online) fn decode_hit(b: &[u8]) -> Option<RelayedHit> {
     } else {
         None
     };
-    (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb, armour, taken: armour_kind == 2, blast_at })
+    (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb, armour, taken: matches!(armour_kind, 2 | 3), blast_at })
 }
 
 #[cfg(test)]
@@ -255,5 +268,18 @@ mod tests {
             l.truncate((next() as usize) % (l.len() + 1));
             let _ = decode_look(&l);
         }
+    }
+
+    /// A hit whose armour step the server took goes with the damage the player's armour
+    /// wears by (§26.38); one without it stays taken with none.
+    #[test]
+    fn a_taken_hit_carries_its_wear() {
+        let armour = Some(fnv_combat::damage::ArmourIn { raw: 42.5, floor_base: 42.5, part_mult: 1.0, ..Default::default() });
+        let h = RelayedHit { target: FormId(7), dealt: 12.0, weapon: None, location: 1, critical: false, limb: None, armour, taken: true, blast_at: None };
+        let back = decode_hurt(&encode_hurt(Some(FormId(0x1234)), &h)).expect("a hurt").1;
+        assert!(back.taken);
+        assert_eq!((back.dealt, back.armour.map(|a| a.raw)), (12.0, Some(42.5)));
+        let bare = decode_hit(&encode_hit(&RelayedHit { armour: None, ..h })).expect("a hit");
+        assert!(bare.taken && bare.armour.is_none());
     }
 }

@@ -2491,8 +2491,11 @@ fn stand_ins(
         if let (Some(c), Some(sim)) = (combat.as_deref(), sim.as_deref_mut()) {
             let mut hits = std::mem::take(&mut stats.coop_hits);
             for (by, h) in hits.iter_mut().filter(|(_, h)| !h.taken) {
+                // What the hit wears the armour by: its damage before armour (a far fight's,
+                // with no armour step, its whole damage), as the game's own hits (§26.38).
+                let raw = h.armour.map_or(h.dealt, |a| a.raw).max(0.0);
                 h.dealt = nvf_play::combat::armoured_damage(c, script.as_deref_mut(), sim, by.unwrap_or(FormId(0)), h.target, h).max(0.0);
-                (h.armour, h.taken) = (None, true);
+                (h.armour, h.taken) = (Some(fnv_combat::damage::ArmourIn { raw, floor_base: raw, part_mult: 1.0, ..Default::default() }), true);
                 // An NPC's or a creature's hit on a player is times the server's
                 // `npc-damage`, its limb damage too (§26.36); the player's game takes it
                 // as it is sent.
@@ -2502,6 +2505,9 @@ fn stand_ins(
                     h.dealt *= mult as f32;
                     if let Some(l) = h.limb.as_mut() {
                         l.damage *= mult;
+                    }
+                    if let Some(a) = h.armour.as_mut() {
+                        a.raw *= mult as f32;
                     }
                     info!("npc strength: {}'s hit on {} x{mult}: {before:.1} -> {:.1}", by.map_or_else(|| "something".to_string(), |b| b.to_string()), h.target, h.dealt);
                 }
@@ -2528,6 +2534,9 @@ fn stand_ins(
         stats.coop_hits.clear();
         return;
     }
+    // The hits that wear a player's armour on the server: its stand-in, by the hit's
+    // damage before armour (§26.38).
+    let mut wears: Vec<(FormId, i32, f32)> = Vec::new();
     if let Some(link) = coop.link.as_ref() {
         for (by, h) in stats.coop_hits.drain(..) {
             let Some((&id, _)) = coop.peers.iter().find(|(_, p)| p.actor == Some(h.target)) else { continue };
@@ -2546,8 +2555,17 @@ fn stand_ins(
             info!("co-op: {} hit player {} for {:.1}", by.map_or("something".to_string(), |b| b.to_string()), id + 1, h.dealt);
             if h.taken {
                 holdings::hurt_stand_in(&mut rt.game, h.target, h.dealt);
+                // Godmode keeps the armour's condition too, as the player's own game does.
+                if let Some(a) = h.armour.filter(|_| server() && !roles::is_god(coop, id)) {
+                    wears.push((h.target, h.location, a.raw));
+                }
             }
             link.send_hit_to(id, encode_hurt(by, &h));
+        }
+    }
+    if let Some(c) = combat.as_deref() {
+        for (target, location, raw) in wears {
+            nvf_play::combat::wear_worn_armor(c, sim, &mut stats, target, nvf_play::combat::zone_at(location), raw);
         }
     }
     let Some(loc) = loc.filter(|_| !at_main_menu(main_menu.as_deref())) else { return };
@@ -2599,6 +2617,12 @@ fn stand_ins(
             None => match sim.world.place(FormId(PLAYER_BASE), cell, feet, [0.0, 0.0, yaw], 1) {
                 Ok(r) => {
                     rt.game.coop_actors.insert(r, p.name.clone());
+                    // It wears what its player put on (`World::equipment`: once outfitted, its
+                    // equipped items), never the best armour it carries, which is an NPC's
+                    // rule: the server's armour step on it went by that (§26.38).
+                    if let Ok(s) = sim.world.get(r) {
+                        s.outfitted = true;
+                    }
                     info!("co-op: {} is {r} in this world", label(id, &p.name));
                     // Test aid (a server's load test in calm places): its players are
                     // ghosts, which no enemy detects or fights (SetGhost).

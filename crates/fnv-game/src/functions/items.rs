@@ -64,6 +64,11 @@ fn add_item_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 /// OnUnequip run for what changed (owner's playtest list 7 item 12: Trudy is given a
 /// shotgun by VMS16 stage 70 and fought unarmed).
 pub fn review_equipment(g: &mut Game, actor: FormId) {
+    // An online server's stand-in for a player wears what its player put on, as the player
+    // does (online-server.md §26.38).
+    if g.is_coop_actor(actor) {
+        return;
+    }
     let changed = g.world.review_equipment(actor);
     if changed.is_empty() {
         return;

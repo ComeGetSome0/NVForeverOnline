@@ -928,6 +928,8 @@ pub struct RelayedHit {
     pub armour: Option<damage::ArmourIn>,
     /// The armour step was taken already, by an online server on the player's stand-in
     /// (online-server.md §25, server authority stage 2): `dealt` is applied as it is.
+    /// Its `armour`, if any, then holds only the damage before armour (`raw`), which the
+    /// player's armour wears by (§26.38).
     pub taken: bool,
     /// An explosion's hit (location -1): where it went off, for an online server to look
     /// for walls between it and the target (online-server.md §26.37). `None` otherwise.
@@ -4569,6 +4571,24 @@ fn wear_armor(c: &Combat, sim: &mut SimState, stats: &mut CombatStats, target: F
     if target != FormId::PLAYER_REF || keeps_condition(target, god_mode()) {
         return;
     }
+    wear_worn_armor(c, sim, stats, target, zone, damage);
+}
+
+/// The zone a hit at `location` (`GetHitLocation`'s numbering, [`RelayedHit::location`])
+/// wears: an explosion's (-1) all of it, the head parts (1, 2, 13, as
+/// `BodyPart::limb`) the head, any other the body.
+pub fn zone_at(location: i32) -> Zone {
+    match location {
+        -1 => Zone::All,
+        1 | 2 | 13 => Zone::Head,
+        _ => Zone::Body,
+    }
+}
+
+/// [`wear_armor`] on any actor that wears down as the player does: an online server's
+/// stand-in for a player, whose armour the server keeps (online-server.md §26.38). The
+/// caller says that the actor is one (and not in godmode).
+pub fn wear_worn_armor(c: &Combat, sim: &mut SimState, stats: &mut CombatStats, target: FormId, zone: Zone, damage: f32) {
     let worn: Vec<FormId> = worn_armor(&c.forms, sim, target).into_iter().map(|w| w.0).collect();
     let struck = c.forms.armor_struck(&worn, zone);
     if struck.is_empty() || damage <= 0.0 {
@@ -4841,6 +4861,11 @@ fn remote_hits(
         // is applied as it is; else this player's armour takes its part here.
         if let (FormId::PLAYER_REF, Some(c), false) = (hit.target, combat.as_deref(), hit.taken) {
             dealt = armoured_damage(c, script.as_deref_mut(), &mut sim, by, FormId::PLAYER_REF, &hit);
+        } else if let (FormId::PLAYER_REF, Some(c), true, Some(a)) = (hit.target, combat.as_deref(), hit.taken, hit.armour) {
+            // The server wore its copy of this player's armour by the hit's damage before
+            // armour (`RelayedHit::armour`'s `raw`, online-server.md §26.38): this game's
+            // armour wears by the same rule, so its condition and the server's go together.
+            wear_armor(c, &mut sim, &mut stats, FormId::PLAYER_REF, zone_at(hit.location), a.raw);
         } else if let (true, Some(c), Some(_)) = (by_rules && !hit.taken, combat.as_deref(), hit.armour) {
             // Judged by the server's rules: the armour step here, on its actor.
             let is_coop = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_coop_actor(hit.target));

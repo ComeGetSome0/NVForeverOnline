@@ -3895,3 +3895,31 @@ look: another player under its field is drawn as the game draws a cloaked actor.
   by the NPCs of a client's own world only as the server decides; weapon mods made before
   this build are not on the server's stand-ins until taken off and put on again or the
   weapon re-equipped.
+
+### 26.38 Players' armour on the server: what is worn, and its wear (2026-12-06)
+
+The owner asked whether armour works right online. A read of the code found two faults in
+the server's armour step on a player's stand-in (§25 stage 2); the formula itself (DT,
+then DR, the floor, the cap, the ammunition's DT and DR changes, the perks) is the
+single-player game's and was right.
+
+- **Worn armour, not carried armour.** The stand-in, placed from the player's base, was
+  never outfitted, so `World::equipment` gave it an NPC's choice: the armour of the
+  highest DT in each slot out of everything it carried. Armour in the pack protected as if
+  worn, and a player wearing nothing kept the DT of what it carried (the old #1364 again,
+  for stand-ins). The stand-in is now outfitted when it is placed, so its equipped items
+  (the player's EQUIP and UNEQUIP intents, the stored rows' flags) are what it wears; an
+  AddItem on it no longer makes it review and equip the best it has
+  (`functions::items::review_equipment`) [design].
+- **Wear.** Armour wore only on `PLAYER_REF`: a hit on a stand-in wore nothing, and the
+  player's game, which takes such a hit as it is (`RelayedHit::taken`), wore nothing
+  either, so armour never lost condition online. The server now wears the stand-in's worn
+  armour by each hit it sends on (after the duel and friendly-fire drops), by the hit's
+  damage before armour (times `npc-damage` for an NPC's, §26.36), in the zone of its
+  location (an explosion all of it, the head parts the head), by the game's own rule
+  (`combat::wear_worn_armor`, `zone_at`); a godmode player's armour keeps its condition.
+  The hit sent on carries that damage (wire kind 3, protocol 177), and the player's game
+  wears its own armour by the same rule, so the two stay together; its WEAR intents are
+  then no fall, or a rounding one. The server's condition is the one that counts in its
+  armour step and is kept with the character.
+- Protocol 177: server and clients must update.
