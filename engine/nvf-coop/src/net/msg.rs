@@ -328,6 +328,10 @@ pub mod more_flag {
     /// The server predicts its players' movement (its `--predict`, online-server.md
     /// §18.2): a player sends its steps (`Msg::Inputs`) and takes the server's answers.
     pub const PREDICT: u8 = 16;
+    /// Cloaked (a Stealth Boy's field: Chameleon 1 or more): the others draw the player
+    /// see-through, refracting, and show no name or bar over it. On an online server it
+    /// is the server's word, from the player's stand-in (online-server.md §26.37).
+    pub const CLOAKED: u8 = 32;
 }
 
 impl PlayerState {
@@ -471,6 +475,9 @@ pub mod intent {
     /// The worn item's condition fell to `value` / [`super::CONDITION_SCALE`] (only a
     /// fall is taken).
     pub const WEAR: u8 = 4;
+    /// The weapon in hand's mods (`value`: its mod flags, slot 1 = 1, 2 = 2, 3 = 4) changed:
+    /// a mod put on (its item gone) or taken off (its item back) (online-server.md §26.37).
+    pub const MODS: u8 = 5;
 }
 
 /// A [`intent::WEAR`]'s condition as a whole number: condition 0.0..=1.0 times this.

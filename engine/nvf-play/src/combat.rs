@@ -929,6 +929,9 @@ pub struct RelayedHit {
     /// The armour step was taken already, by an online server on the player's stand-in
     /// (online-server.md §25, server authority stage 2): `dealt` is applied as it is.
     pub taken: bool,
+    /// An explosion's hit (location -1): where it went off, for an online server to look
+    /// for walls between it and the target (online-server.md §26.37). `None` otherwise.
+    pub blast_at: Option<[f32; 3]>,
 }
 
 /// [`RelayedHit::location`] of a shot on a placed object that is not an actor (a hit
@@ -960,6 +963,9 @@ pub struct CombatStats {
     /// The armour step's attacker side of the hit about to be applied
     /// ([`RelayedHit::armour`]), taken by the next hit applied (`hit_actor`).
     pub relay_armour: Option<damage::ArmourIn>,
+    /// Where the explosion about to hit went off ([`RelayedHit::blast_at`]), taken by the
+    /// next hit applied (`hit_actor`).
+    pub relay_blast: Option<[f32; 3]>,
     /// The player's shots that rolled for their ammo's spent item (a case, hull or
     /// drained cell), and the items given, by item.
     pub spent_rolls: u32,
@@ -4953,10 +4959,11 @@ fn hit_actor(
 ) -> Option<(HitResult, Option<ActorHit>)> {
     let mine = info.attacker == Some(FormId::PLAYER_REF);
     let armour = stats.relay_armour.take();
+    let blast_at = stats.relay_blast.take().filter(|_| info.location == -1);
     if target != FormId::PLAYER_REF {
         if let Some(out) = stats.relay.as_mut() {
             if mine {
-                out.push(RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour, taken: false });
+                out.push(RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour, taken: false, blast_at });
             }
             return None;
         }
@@ -4977,7 +4984,7 @@ fn hit_actor(
     }
     // Another player's: their game takes it, with their own armour (`remote_hits`).
     if rt.game.is_coop_actor(target) {
-        stats.coop_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour, taken: false }));
+        stats.coop_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour, taken: false, blast_at }));
         return Some((HitResult { dealt: dealt as f64, immune: true, ..HitResult::default() }, None));
     }
     // The hit's effects go on before its damage (`hit_effects`).
@@ -6639,6 +6646,7 @@ fn fly(
             log_blast_perks(cause, target, &ap, &tp, &d);
             let dealt = d.dealt;
             let info = blast_hit_info(cause, expl_ref);
+            stats.relay_blast = Some(at);
             // The blast's object effect on those it catches (hit-effects.md §1).
             let items: Vec<FormId> = x.enchantment.into_iter().collect();
             // Its limb damage, on the torso and legs (crippled-limbs.md §5): from the damage
@@ -6965,7 +6973,7 @@ fn fly(
                     if let Some(out) = stats.relay.as_mut() {
                         let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, None);
                         let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);
-                        out.push(RelayedHit { target: r, dealt: d.dealt, weapon: Some(id), location: OBJECT_LOCATION, critical: false, limb: None, armour: None, taken: false });
+                        out.push(RelayedHit { target: r, dealt: d.dealt, weapon: Some(id), location: OBJECT_LOCATION, critical: false, limb: None, armour: None, taken: false, blast_at: None });
                         let impulse = vec::scale(p.dir, p.force * OBJECT_PUSH * phys.world.params.units_per_metre);
                         phys.world.push_ref(obj as u32, p.point, impulse, OBJECT_PUSH_MAX_SPEED);
                         continue;

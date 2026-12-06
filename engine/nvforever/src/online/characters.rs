@@ -165,6 +165,9 @@ pub struct Kept {
     /// player's intents of the same, when they come, do not take again.
     pub(super) spent_in: Vec<(u8, u32, i32)>,
     pub(super) advanced: std::collections::BTreeMap<(u8, u32), i32>,
+    /// The server: item mods each player spent (put on a weapon not in hand), not yet
+    /// told on a weapon's mods (`intent::MODS`, §26.37).
+    mod_credit: std::collections::BTreeMap<(u8, u32), i32>,
     /// The server: the fall damage it took off each player's stand-in itself (§26.31),
     /// and when: the player's own hurts of its world within [`FALL_HURT_WINDOW`] are put
     /// down to it first and not taken again.
@@ -400,6 +403,16 @@ pub(super) fn held(coop: &Coop, world: &fnv_sim::World<'_>, id: u8, form: u32) -
 }
 
 /// [`held`], with the player's stand-in `actor`.
+/// The mod flags of the unit of `weapon` player `id`'s stand-in has in use (§26.37).
+pub(super) fn mods_held(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_>, id: u8, weapon: FormId) -> u8 {
+    let Some(last) = k.last.get(&id) else { return 0 };
+    let inv = match actor.filter(|_| !last.to_put).and_then(|a| world.peek(a)) {
+        Some(s) => s.inventory.as_ref(),
+        None => last.player.actor.inventory.as_ref(),
+    };
+    inv.map_or(0, |i| i.mods_in_use(weapon))
+}
+
 pub(super) fn held_by(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
     let last = k.last.get(&id)?;
     let inv = match actor.filter(|_| !last.to_put).and_then(|a| world.peek(a)) {
@@ -700,6 +713,31 @@ fn server_holdings(
                         } else {
                             (0..value).try_for_each(|_| nvf_play::script::with_world(rt, sim, |rt| rt.game.consume(a, f).map(|_| ())))
                         }
+                    } else if kind == intent::MODS {
+                        // The weapon in hand's mods (§26.37): on the stand-in's unit, each
+                        // mod put on paid with its item (held, or spent lately).
+                        let slots = sim.forms.item(f).and_then(|i| i.weapon_traits.as_ref()).map_or([None; 3], |t| t.mods);
+                        let credit = &mut k.mod_credit;
+                        let r = match truth(&mut k.last, &mut sim.world, id, actor) {
+                            Some(inv) => super::holdings::apply_mods(inv, f, slots, value, |m| match credit.get_mut(&(id, m)) {
+                                Some(n) if *n > 0 => {
+                                    *n -= 1;
+                                    true
+                                }
+                                _ => false,
+                            }),
+                            None => Err("no character known".into()),
+                        };
+                        r.map(|moved| {
+                            info!("holdings: {}'s {form:#010X} has mods {value} now", name(k, id));
+                            for (m, d) in moved {
+                                // Taken off the stand-in here: the player's spend of it, when
+                                // told, is not taken again.
+                                if d < 0 {
+                                    *k.advanced.entry((id, m)).or_default() -= d;
+                                }
+                            }
+                        })
                     } else if kind == intent::SPENT && k.advanced.get(&(id, form)).is_some_and(|&a| a > 0) {
                         // Spent already by the server for its hits (`hits`): only the rest.
                         let a = k.advanced.entry((id, form)).or_default();
@@ -722,6 +760,11 @@ fn server_holdings(
                         };
                         if kind == intent::SPENT && r.is_ok() {
                             k.spent_in.push((id, form, value));
+                            // An item mod spent (put on a weapon not in hand): it pays
+                            // for that mod when the weapon's mods are told (§26.37).
+                            if sig == Some(*b"IMOD") {
+                                *k.mod_credit.entry((id, form)).or_default() += value;
+                            }
                         }
                         r
                     };

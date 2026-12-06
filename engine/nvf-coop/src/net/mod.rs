@@ -157,7 +157,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 174: 171 + 172 + 173 merged.
 /// 175 (26.35): merchants' goods and prices from the server (`repl::Trade::Open`,
 /// `Trade::Prices`).
-pub const VERSION: u16 = 175;
+/// 176 (26.37): an explosion's hit carries where it went off (`RelayedHit::blast_at`), a
+/// player's state says it is cloaked ([`more_flag::CLOAKED`], the server's word) and an
+/// intent tells a weapon's mods ([`intent::MODS`]).
+pub const VERSION: u16 = 176;
 
 mod codec;
 #[doc(hidden)]
@@ -342,6 +345,9 @@ pub struct Session {
     admitted: Option<std::collections::HashSet<u8>>,
     /// A host's: guests whose state it does not take now ([`Session::hold`]).
     held: std::collections::HashSet<u8>,
+    /// An online server's word on who is cloaked ([`Session::set_cloaked`]): `None` passes
+    /// on what each player's own state says.
+    cloaked: Option<std::collections::HashSet<u8>>,
     per_address: usize,
     refused_address: u64,
     last_prune: Option<Instant>,
@@ -408,7 +414,7 @@ impl Session {
     }
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
-        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), per_address: MAX_GUESTS, refused_address: 0, last_prune: None })
+        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None })
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -459,6 +465,13 @@ impl Session {
     /// say they are).
     pub fn hold(&mut self, held: std::collections::HashSet<u8>) {
         self.held = held;
+    }
+
+    /// The players cloaked by an online server's word (a Stealth Boy's field on their
+    /// stand-ins, online-server.md §26.37): the states passed on say [`more_flag::CLOAKED`]
+    /// for these and for no one else, whatever their own games say.
+    pub fn set_cloaked(&mut self, cloaked: std::collections::HashSet<u8>) {
+        self.cloaked = Some(cloaked);
     }
 
     /// Let player `id` in (module notes); a new player in its slot is not.
@@ -1169,6 +1182,10 @@ impl Session {
                     return;
                 }
                 p.last_seq = Some(seq);
+                let mut state = state;
+                if let Some(c) = &self.cloaked {
+                    state.more = if c.contains(&id) { state.more | more_flag::CLOAKED } else { state.more & !more_flag::CLOAKED };
+                }
                 let relay = Msg::State { id, seq, state };
                 for addr in if self.held.contains(&id) { Vec::new() } else { self.hearers(id) } {
                     self.sock_send(&relay, addr);
@@ -1686,6 +1703,11 @@ impl Link {
     /// [`Session::hold`].
     pub fn hold(&self, held: std::collections::HashSet<u8>) {
         self.with(|s| s.hold(held));
+    }
+
+    /// [`Session::set_cloaked`].
+    pub fn set_cloaked(&self, cloaked: std::collections::HashSet<u8>) {
+        self.with(|s| s.set_cloaked(cloaked));
     }
 
     /// [`Session::admit`].

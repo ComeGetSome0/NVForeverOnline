@@ -496,6 +496,7 @@ impl Plugin for OnlinePlugin {
             authority: Default::default(),
             checks: Default::default(),
             hits: Default::default(),
+            cloaked: HashSet::new(),
             needs: Default::default(),
             passages: None,
             ledger: Default::default(),
@@ -840,6 +841,9 @@ pub(crate) struct Coop {
     checks: checks::Checks,
     /// The server: its players' hits judged by its own rules (`hits`).
     hits: hits::Hits,
+    /// The server: the players cloaked by a Stealth Boy's field on their stand-ins
+    /// (§26.37), as last passed on.
+    cloaked: HashSet<u8>,
     /// The players' needs (§26.31).
     needs: needs::Needs,
     /// The server: the ways between places, read once the world is (`passages`).
@@ -1373,7 +1377,7 @@ fn social_mates(coop: Res<Coop>, loc: Option<Res<Location>>, mut mates: ResMut<n
                         if s.more & nvf_coop::net::more_flag::SERVER != 0 {
                             return None;
                         }
-                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(id), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health })
+                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(id), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_coop::net::more_flag::CLOAKED != 0 })
                     })
                     .collect(),
             }
@@ -1747,6 +1751,11 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     if held || state.as_ref().is_some_and(|s| *s.get() == PlayState::Dialogue) {
         s.more |= nvf_coop::net::more_flag::NO_TRAVEL;
     }
+    // A Stealth Boy's field on this player (Chameleon 1 or more, `stealth_field`): the
+    // others draw it see-through (an online server passes on its own word, §26.37).
+    if doing.script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| fnv_game::functions::actor_value_temporary(&rt.game, FormId::PLAYER_REF, fnv_game::detection::CHAMELEON) >= 1.0) {
+        s.more |= nvf_coop::net::more_flag::CLOAKED;
+    }
     if let (Some(pip), Some(glance)) = (doing.pipboy.0.as_deref(), doing.pipboy.1.as_deref()) {
         s.pipboy = nvf_play::pipboy::glance::Check::of(pip, glance).code();
     }
@@ -1794,6 +1803,17 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     let wielded = checks::WIELDED.load(std::sync::atomic::Ordering::Relaxed);
     if wielded != 0 && !server() {
         s.weapon = wielded;
+    }
+    // Test aid: a forged pose, sneaking or power attacks (`hits`, §26.37).
+    let pose = checks::FORGED_POSE.load(std::sync::atomic::Ordering::Relaxed);
+    if pose != 0 && !server() {
+        if pose & 1 != 0 {
+            s.flags |= flag::SNEAKING;
+        }
+        if pose & 2 != 0 {
+            s.attacks = checks::FORGED_SWINGS.load(std::sync::atomic::Ordering::Relaxed);
+            s.attack_kind = attack::POWER;
+        }
     }
     // Test aid: a forged speed, for the server's checks (`authority`).
     if let (false, (_, Some(v))) = (server(), authority::forged()) {
@@ -1947,6 +1967,10 @@ fn take_events(
                     if !free && !coop.authority.judge_place(coop.passages.as_ref(), &passable, id, state.place, state.feet, now) {
                         continue;
                     }
+                }
+                // The server's watch over its sneaking, attacks and reloads (`hits`, §26.37).
+                if server() && id != 0 {
+                    coop.hits.observe(id, &state, now);
                 }
                 let p = coop.peers.entry(id).or_default();
                 p.samples.push_back((now, state));
@@ -2130,12 +2154,18 @@ fn take_events(
                         // The server's own netbots are let be.
                         if !coop.accounts.is_netbot(id, link.peer_addr(id)) {
                             if let (Some(c), Some(sim), Some(rt)) = (combat.as_deref(), sim.as_deref_mut(), rt.as_deref_mut()) {
-                                let state = coop.peers.get(&id).and_then(|p| p.samples.back()).map(|&(_, s)| s);
+                                let history: Vec<(f32, PlayerState)> = coop.peers.get(&id).map(|p| p.samples.iter().copied().collect()).unwrap_or_default();
+                                // A sneak attack's target (§26.37): another player's newest
+                                // state, and whether the shooter is cloaked by the server.
+                                let seen = hits::Seen {
+                                    target_player: coop.peers.values().find(|p| p.actor == Some(h.target)).and_then(|p| p.samples.back()).map(|&(_, s)| s),
+                                    shooter_cloaked: coop.cloaked.contains(&id),
+                                };
                                 let space = match (phys.as_deref(), loc.as_deref(), coop.authority.last(id)) {
                                     (Some(phys), Some(loc), Some((place, _))) => space_for(phys, place_of(loc), place),
                                     _ => None,
                                 };
-                                match hits::judge(&mut coop.hits, &mut coop.characters, c, sim, rt, phys.as_deref_mut(), parts.as_deref(), space, (id, by, state), &mut h, &past, now) {
+                                match hits::judge(&mut coop.hits, &mut coop.characters, c, sim, rt, phys.as_deref_mut(), parts.as_deref(), space, (id, by, &history), seen, &mut h, &past, now) {
                                     Ok(()) => by_rules = true,
                                     Err((kind, why)) => {
                                         let who = coop.characters.name_of(id);
@@ -2311,7 +2341,7 @@ fn draw(
     roots: Query<(Entity, &RefVisual, &ChildOf)>,
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<crate::furniture::OnFurniture>>,
     mut holds: Query<&mut WeaponHold>,
-    dressed: Query<(Option<&PuppetEquipment>, Has<Puppet>)>,
+    dressed: Query<(Option<&PuppetEquipment>, Has<Puppet>, Has<crate::stealth_field::ForceCloak>)>,
     (mut fighters, mut attacks, main_menu, mut shots): (ResMut<Fighters>, MessageWriter<PlayAttack>, Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<PuppetShot>),
     (sfx, listener, mut sounds, lying, seats, arm): (Option<Res<Sfx>>, Option<Res<Player>>, MessageWriter<PlaySound>, Query<(), Or<(With<Dying>, With<crate::ragdoll::Corpse>)>>, Query<(Has<crate::furniture::SitOn>, Has<crate::furniture::OnFurniture>, Has<crate::furniture::GetUp>)>, Option<Res<nvf_play::armwrestle_coop::ArmBodies>>),
 ) {
@@ -2527,6 +2557,26 @@ fn stand_ins(
         }
         let players: HashMap<FormId, u8> = coop.peers.iter().filter_map(|(&id, p)| Some((p.actor?, id))).collect();
         link.set_lines(lines_out(&rt.game.speech, |r| players.get(&r).copied()));
+        // Who is cloaked, by the server's word: a Stealth Boy's field (Chameleon 1 or
+        // more) on the stand-in, put there by the game's rules when its use was told, and
+        // gone when the effect ends or the player dies (§26.37). The states passed on say so.
+        if server() {
+            let cloaked: HashSet<u8> = coop
+                .peers
+                .iter()
+                .filter(|(_, p)| p.actor.is_some_and(|a| !rt.game.is_dead(a) && fnv_game::functions::actor_value_temporary(&rt.game, a, fnv_game::detection::CHAMELEON) >= 1.0))
+                .map(|(&id, _)| id)
+                .collect();
+            if cloaked != coop.cloaked {
+                for id in cloaked.symmetric_difference(&coop.cloaked) {
+                    let a = coop.peers.get(id).and_then(|p| p.actor);
+                    let chameleon = a.map_or(0.0, |a| fnv_game::functions::actor_value_temporary(&rt.game, a, fnv_game::detection::CHAMELEON));
+                    info!("stealth: player {} ({}) {} (Chameleon {chameleon:.0} on its stand-in)", id + 1, coop.characters.name_of(*id), if cloaked.contains(id) { "cloaked" } else { "seen again" });
+                }
+                coop.cloaked = cloaked.clone();
+            }
+            link.set_cloaked(cloaked);
+        }
         // The host's world's presence, made again when it changed (or now and then: a
         // load makes a new world).
         let now = time.elapsed_secs();
@@ -3614,16 +3664,27 @@ fn act(
     world: Option<&ActorWorld>,
     actors: &mut Query<(&mut Transform, Option<&mut Locomotion>), Without<crate::furniture::OnFurniture>>,
     holds: &mut Query<&mut WeaponHold>,
-    dressed: &Query<(Option<&PuppetEquipment>, Has<Puppet>)>,
+    dressed: &Query<(Option<&PuppetEquipment>, Has<Puppet>, Has<crate::stealth_field::ForceCloak>)>,
     fighters: &mut Fighters,
     attacks: &mut MessageWriter<PlayAttack>,
 ) -> Option<FormId> {
     let weapon = (s.weapon != 0).then_some(FormId(s.weapon));
     let gear = Equipment { worn: s.worn().iter().map(|&w| FormId(w)).collect(), weapon, weapon_mods: 0 };
-    if let Ok((worn, marked)) = dressed.get(e) {
+    if let Ok((worn, marked, cloaked)) = dressed.get(e) {
         if !marked {
             // Its head is the other player's: it does not turn to look at this one.
             commands.entity(e).insert((Puppet, crate::head_look::NoHeadLook));
+        }
+        // A Stealth Boy's field on it (§26.37): drawn see-through (`stealth_field`) while
+        // its state says so, plain again once it does not.
+        let cloak = s.more & nvf_coop::net::more_flag::CLOAKED != 0 && !s.has(flag::DOWN);
+        if cloak != cloaked {
+            info!("co-op: player {reference:#010X} {}", if cloak { "cloaked: drawn see-through" } else { "no longer cloaked" });
+            if cloak {
+                commands.entity(e).insert(crate::stealth_field::ForceCloak);
+            } else {
+                commands.entity(e).remove::<crate::stealth_field::ForceCloak>();
+            }
         }
         if worn.is_none_or(|w| w.0 != gear) {
             commands.entity(e).insert(PuppetEquipment(gear));
@@ -4116,9 +4177,9 @@ mod tests {
             miss: false,
         };
         for h in [
-            RelayedHit { target: FormId(0x0010_4C3A), dealt: 12.5, weapon: Some(FormId(0x0E3778)), location: 2, critical: true, limb: Some(limb), armour: Some(armour), taken: false },
-            RelayedHit { target: FormId(7), dealt: 0.0, weapon: None, location: -1, critical: false, limb: None, armour: None, taken: false },
-            RelayedHit { target: FormId(7), dealt: 9.25, weapon: Some(FormId(0x0E3778)), location: 1, critical: false, limb: None, armour: None, taken: true },
+            RelayedHit { target: FormId(0x0010_4C3A), dealt: 12.5, weapon: Some(FormId(0x0E3778)), location: 2, critical: true, limb: Some(limb), armour: Some(armour), taken: false, blast_at: None },
+            RelayedHit { target: FormId(7), dealt: 0.0, weapon: None, location: -1, critical: false, limb: None, armour: None, taken: false, blast_at: Some([120.5, -3.25, 4096.0]) },
+            RelayedHit { target: FormId(7), dealt: 9.25, weapon: Some(FormId(0x0E3778)), location: 1, critical: false, limb: None, armour: None, taken: true, blast_at: None },
         ] {
             let b = encode_hit(&h);
             assert!(b.len() <= net::HIT_MAX);

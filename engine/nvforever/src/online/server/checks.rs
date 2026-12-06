@@ -31,7 +31,10 @@
 //! `fardrop:<form>:<count>`, `take:<ref>`, `unlock:<ref>`, `hack:<ref>`,
 //! `door:<ref>:<0|1>`, and for the hits' checks (`hits`, §26.22) `wield:<form>` (the
 //! state shows it in hand from then on) and `hit:<ref>:<damage>:<n>[:c]` (`n` hits with
-//! it, criticals with `c`; forms and references hexadecimal), and for the world's checks
+//! it, criticals with `c`; forms and references hexadecimal), `blast:<ref>:<damage>:<x>:<y>:<z>`
+//! (a blast's hit gone off that far from the player's feet, decimal) and
+//! `pose:<sneak|power|sneak+power|none>` (§26.37: the state shows it sneaking, its attacks
+//! power attacks, a new swing each forged hit), and for the world's checks
 //! (§26.31) `carry:<ref>` / `farcarry:<ref>` (carried and put down at the player's feet
 //! or 5000 units off), `grass:<item>` / `fargrass:<item>` (a burning landing there) and
 //! `campfire:<ref>`, and `needs:<rads>:<water>:<food>:<sleep>` (decimal: what its
@@ -264,6 +267,12 @@ pub enum Act {
     /// `n` hits at once on `target` with the weapon in hand, each of `dealt` (before
     /// armour too), at body part location 0 (the torso), criticals or not (`hits`).
     Hit { target: u32, dealt: u32, n: u8, critical: bool },
+    /// A blast's hit of `dealt` on `target` with the weapon in hand, gone off at the
+    /// player's feet and `off` (units) from there (§26.37).
+    Blast { target: u32, dealt: u32, off: [i32; 3] },
+    /// The player's state shows it sneaking (`sneak`) and its attacks power attacks
+    /// (`power`) from now on, a new swing for each forged hit (§26.37).
+    Pose { sneak: bool, power: bool },
     /// Reference `reference` carried and put down at the player's feet, or 5000 units
     /// off with `far` (§26.31).
     Carry { reference: u32, far: bool },
@@ -278,6 +287,11 @@ pub enum Act {
 
 /// The needs a forged character says ([`Act::Needs`]).
 pub static FORGED_NEEDS: std::sync::Mutex<Option<[f64; 4]>> = std::sync::Mutex::new(None);
+
+/// What a forged state shows ([`Act::Pose`]): 1 sneaking, 2 power attacks; and its
+/// attacks counted (one each forged hit).
+pub static FORGED_POSE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub static FORGED_SWINGS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
 /// The weapon a forged state shows in hand ([`Act::Wield`]), 0 for none.
 pub static WIELDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -307,6 +321,8 @@ fn parse_acts(v: &str) -> Vec<Act> {
             [k @ ("grass" | "fargrass"), item] => hex(item).map(|item| Act::Grass { item, far: *k == "fargrass" }),
             ["campfire", r] => hex(r).map(Act::Campfire),
             ["needs", a, b, c, d] => [a, b, c, d].map(|v| v.parse::<u16>().ok()).into_iter().collect::<Option<Vec<u16>>>().map(|v| Act::Needs([v[0], v[1], v[2], v[3]])),
+            ["blast", r, dealt, x, y, z] => hex(r).zip(dealt.parse().ok()).zip([x, y, z].map(|v| v.parse::<i32>().ok()).into_iter().collect::<Option<Vec<i32>>>()).map(|((target, dealt), o)| Act::Blast { target, dealt, off: [o[0], o[1], o[2]] }),
+            ["pose", what] => Some(Act::Pose { sneak: what.contains("sneak"), power: what.contains("power") }),
             ["hit", r, dealt, n, rest @ ..] if rest.len() <= 1 => hex(r).zip(dealt.parse().ok()).zip(n.parse().ok()).map(|((target, dealt), n)| Act::Hit { target, dealt, n, critical: rest.first() == Some(&"c") }),
             _ => None,
         };
@@ -361,7 +377,7 @@ mod tests {
 
     #[test]
     fn the_forging_aid_reads_its_acts() {
-        let acts = parse_acts("damage:3,drop:F:5,fardrop:0x1F4:1,take:0001A2B3,unlock:ABC,hack:DEF,door:123:1,door:124:0,bad:1,wield:E3778,hit:104C6C:30:2,hit:104C6C:30:4:c,carry:10,farcarry:11,grass:12,fargrass:13,campfire:14,needs:0:5:6:700");
+        let acts = parse_acts("damage:3,drop:F:5,fardrop:0x1F4:1,take:0001A2B3,unlock:ABC,hack:DEF,door:123:1,door:124:0,bad:1,wield:E3778,hit:104C6C:30:2,hit:104C6C:30:4:c,blast:104C6C:40:0:-300:10,pose:sneak+power,pose:none,carry:10,farcarry:11,grass:12,fargrass:13,campfire:14,needs:0:5:6:700");
         assert_eq!(
             acts,
             [
@@ -375,6 +391,9 @@ mod tests {
                 Act::Wield(0xE3778),
                 Act::Hit { target: 0x104C6C, dealt: 30, n: 2, critical: false },
                 Act::Hit { target: 0x104C6C, dealt: 30, n: 4, critical: true },
+                Act::Blast { target: 0x104C6C, dealt: 40, off: [0, -300, 10] },
+                Act::Pose { sneak: true, power: true },
+                Act::Pose { sneak: false, power: false },
                 Act::Carry { reference: 0x10, far: false },
                 Act::Carry { reference: 0x11, far: true },
                 Act::Grass { item: 0x12, far: false },

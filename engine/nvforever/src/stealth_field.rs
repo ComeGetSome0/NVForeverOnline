@@ -50,6 +50,16 @@ pub const PERIOD: f32 = 2.0;
 /// The cut of a blended part (hair, eyelashes) drawn refracting [hypothesis].
 const BLEND_CUT: f32 = 0.5;
 
+/// On another player's puppet: its player is cloaked by its own game's or an online
+/// server's word (`nvf_coop` `more_flag::CLOAKED`, online-server.md §26.37), so its body is
+/// drawn see-through as an actor's at Chameleon 1 or more, whatever this world's copy of it
+/// holds; taken off when the field ends.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForceCloak;
+
+/// The Chameleon a [`ForceCloak`]ed puppet is drawn at (its log line's) [design].
+const FORCED_CHAMELEON: f64 = 100.0;
+
 /// The meshes made see-through and their own materials.
 #[derive(Resource, Default)]
 pub struct StealthField {
@@ -304,15 +314,16 @@ impl ActorDrawing<'_, '_> {
 
 /// [design, #2557; actors.rs] ActorRig + RefVisual identifies loaded actor visual roots,
 /// including bind-pose actors. PostUpdate sees scripts and newly attached outfits/weapons.
-fn apply_actors(script: Option<Res<ScriptState>>, actors: Query<(Entity, &ActorRig), With<RefVisual>>, mut drawing: ActorDrawing) {
+fn apply_actors(script: Option<Res<ScriptState>>, actors: Query<(Entity, &ActorRig, Has<ForceCloak>), With<RefVisual>>, mut drawing: ActorDrawing) {
     let game = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
-    drawing.sync(actors.iter().filter(|(_, rig)| rig.reference != FormId::PLAYER_REF.0).map(|(root, rig)| {
+    drawing.sync(actors.iter().filter(|(_, rig, _)| rig.reference != FormId::PLAYER_REF.0).map(|(root, rig, forced)| {
         let reference = FormId(rig.reference);
+        let own = game.map_or(0.0, |g| fnv_game::functions::actor_value_temporary(g, reference, CHAMELEON));
         ActorTarget {
             root,
             reference: rig.reference,
             name: game.map_or_else(|| format!("0x{:08X}", rig.base), |g| g.data.name(FormId(rig.base))),
-            chameleon: game.map_or(0.0, |g| fnv_game::functions::actor_value_temporary(g, reference, CHAMELEON)),
+            chameleon: if forced { own.max(FORCED_CHAMELEON) } else { own },
             dead: game.is_some_and(|g| g.is_dead(reference)),
         }
     }));

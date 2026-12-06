@@ -685,7 +685,7 @@ fn draw(
         let contest = drink.as_deref().is_some_and(|d| d.0.is_some()) || stage.as_deref().is_some_and(|w| w.stage.is_some());
         if tags.on && !contest {
             // Only the players this one sees (not through walls, `overhead_health`).
-            for m in mates.mates.iter().filter(|m| m.here && !m.lost && !hidden.0.contains(&m.reference) && bars.mates_seen.contains(&m.reference)) {
+            for m in mates.mates.iter().filter(|m| m.here && !m.lost && !m.cloaked && !hidden.0.contains(&m.reference) && bars.mates_seen.contains(&m.reference)) {
                 // Over its drawn head (queue item 137; seated on furniture too); its feet
                 // until its puppet is drawn.
                 let top = head_top(heads.0.get(&m.reference), m.feet);

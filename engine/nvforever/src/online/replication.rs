@@ -1399,11 +1399,20 @@ fn forge(coop: &mut Coop, sim: &nvf_play::sim::SimState, now: f32) {
         Act::Unlock { reference, terminal } => link.send_unlock(reference, terminal),
         Act::Door { reference, open } => link.send_door(reference, open),
         Act::Wield(form) => checks::WIELDED.store(form, std::sync::atomic::Ordering::Relaxed),
+        Act::Pose { sneak, power } => checks::FORGED_POSE.store(u8::from(sneak) | u8::from(power) << 1, std::sync::atomic::Ordering::Relaxed),
+        Act::Blast { target, dealt, off } => {
+            let weapon = Some(checks::WIELDED.load(std::sync::atomic::Ordering::Relaxed)).filter(|&w| w != 0).map(FormId);
+            let Some(pos) = sim.world.peek(FormId::PLAYER_REF).map(|s| s.pos) else { return };
+            let at = [pos[0] + off[0] as f32, pos[1] + off[1] as f32, pos[2] + off[2] as f32];
+            let h = nvf_play::combat::RelayedHit { target: FormId(target), dealt: dealt as f32, weapon, location: -1, critical: false, limb: None, armour: None, taken: false, blast_at: Some(at) };
+            link.send_hit(super::wire::encode_hit(&h));
+        }
         Act::Hit { target, dealt, n, critical } => {
+            checks::FORGED_SWINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let weapon = Some(checks::WIELDED.load(std::sync::atomic::Ordering::Relaxed)).filter(|&w| w != 0).map(FormId);
             let dealt = dealt as f32;
             let armour = fnv_combat::damage::ArmourIn { raw: dealt, floor_base: dealt, part_mult: 1.0, ..Default::default() };
-            let h = nvf_play::combat::RelayedHit { target: FormId(target), dealt, weapon, location: 0, critical, limb: None, armour: Some(armour), taken: false };
+            let h = nvf_play::combat::RelayedHit { target: FormId(target), dealt, weapon, location: 0, critical, limb: None, armour: Some(armour), taken: false, blast_at: None };
             for _ in 0..n {
                 link.send_hit(super::wire::encode_hit(&h));
             }

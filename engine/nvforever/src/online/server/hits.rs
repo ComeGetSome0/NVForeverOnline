@@ -9,8 +9,10 @@
 //!   walls, rocks and the ground; doors, clutter and props left out, as `authority`'s moves:
 //!   the server's copies of those may stand otherwise): to the target's body now or where it
 //!   stood over the last moments (lag compensation), from standing or crouching height.
-//!   A blow is the same at its short range. A blast's hit (location -1) is not: where it
-//!   went off is not in the message.
+//!   A blow is the same at its short range. A blast's hit (location -1) carries where it
+//!   went off (§26.37): the target near it (its explosion's radius) and not walled off
+//!   from it; a shot's blast (not a throw's or a mine's) where the shooter's shot could
+//!   reach from where it stood over the last moments.
 //! - **Ammunition.** A shot's hit (a gun's: not a blow, not a throw) costs its share of the
 //!   weapon's Ammo Use (its rounds over its projectiles). It is paid out of what the player
 //!   spent, as its intents told the server (`characters`, which takes it off the stand-in);
@@ -25,7 +27,12 @@
 //!   condition on the stand-in, the character's skill, Strength, Luck, arms and perks, the
 //!   ammunition's effects (the most of the kinds held), the body part at the hit's location
 //!   (the target's own, else the most of that location), a power attack's multiplier when
-//!   the state shows one, a sneak attack's when it shows sneaking. The client's hit before
+//!   the state shows one and the swing is fresh (one power swing each [`POWER_GAP`], its
+//!   hits within a second), a sneak attack's when the player sneaked a while
+//!   ([`SNEAK_SETTLE`]) and its target does not know of it (the server's detection of an
+//!   NPC; a player that fought it lately or faces it, it not cloaked, does), §26.37. The
+//!   weapon's figures are with the mods the stand-in's unit has (`intent::MODS`), the
+//!   ammunition the kind spent last unless the player reloaded since. The client's hit before
 //!   armour, body part multiplier, DT ignored and limb damage are taken up to that, with
 //!   [`DAMAGE_SLACK`] for what the server does not see (weapon mods, effects); its health
 //!   damage is then the server's own armour step on its actor (`RemoteHit::by_rules`).
@@ -52,8 +59,9 @@ pub const BODY: [f32; 2] = [60.0, 100.0];
 /// [design].
 const SIGHT_SLACK: f32 = 32.0;
 /// How far above the server's own reckoning a hit's damage is taken, and a floor
-/// [design: weapon mods and effects the server does not see; it stops a forged hit].
-pub const DAMAGE_SLACK: f32 = 1.5;
+/// [design: effects the server sees a moment late (a chem whose use is told after the
+/// hit), rounding; weapon mods are the stand-in's since §26.37; it stops a forged hit].
+pub const DAMAGE_SLACK: f32 = 1.25;
 pub const DAMAGE_FLOOR: f32 = 3.0;
 /// The most a body part multiplies by where the server knows no part [design].
 const PART_MULT_MAX: f32 = 3.0;
@@ -68,6 +76,32 @@ const PAID_CLIPS: f32 = 2.0;
 /// A thrown weapon's or mine's hit may come this long after the last one was spent
 /// (seconds) [design: a grenade's fuse, a mine lying in wait].
 pub const THROWN_WINDOW: f32 = 120.0;
+/// A blast's reach over its explosion's radius, and a body's breadth (units) [design:
+/// generous; a perk may widen the radius].
+const BLAST_REACH_MULT: f32 = 1.5;
+const BLAST_REACH_SLACK: f32 = 96.0;
+/// A blast's point is moved this far towards what it looks at before its ray, off the
+/// surface it went off on (units) [design].
+const BLAST_NUDGE: f32 = 24.0;
+/// How long a shot may fly before it goes off: the shooter's places this far back are
+/// looked from (seconds) [design: a rocket's flight].
+const BLAST_FLIGHT: f32 = 4.0;
+/// A sneak attack: sneaking at least this long before it (seconds) [design: not crouched
+/// for the one hit].
+pub const SNEAK_SETTLE: f32 = 0.5;
+/// A player who struck the other or was struck by it this lately knows of it: no sneak
+/// attack on it (seconds) [design].
+const FIGHT_MEMORY: f32 = 10.0;
+/// A player sees another in front of it within this half-angle and distance, its body not
+/// walled off, unless that one is cloaked [design: a rough cone, not the game's detection].
+const VIEW_HALF: f32 = 60.0;
+const SEE_FAR: f32 = 3000.0;
+/// Power attacks: one swing's hits come within [`SAME_SWING`] of its first; swings at most
+/// one each [`POWER_GAP`]; a power hit within [`POWER_FRESH`] of its swing's beginning
+/// (seconds) [design: about a power swing's length].
+const SAME_SWING: f32 = 1.0;
+pub const POWER_GAP: f32 = 0.8;
+const POWER_FRESH: f32 = 2.5;
 
 /// Each player's paid rounds and criticals (module notes).
 #[derive(Default)]
@@ -81,6 +115,16 @@ pub struct Hits {
     crits: BTreeMap<u8, (f32, f32, f32)>,
     /// Refusals by player and kind: how many, and when last logged.
     refused: BTreeMap<(u8, &'static str), (u32, f32)>,
+    /// Each player's states as they come (§26.37): sneaking since when; its newest attack
+    /// (counter, kind, when it began) and reload (counter, when).
+    sneak_since: BTreeMap<u8, f32>,
+    swings: BTreeMap<u8, (u16, u8, f32)>,
+    reloads: BTreeMap<u8, (u16, f32)>,
+    /// Each player's power swing last taken: its counter, when it began, its first hit and
+    /// the targets it struck.
+    power: BTreeMap<u8, (u16, f32, f32, Vec<u32>)>,
+    /// Hits taken, by (attacker, target) actor: when last.
+    struck: BTreeMap<(u32, u32), f32>,
 }
 
 impl Hits {
@@ -90,6 +134,83 @@ impl Hits {
         self.spent_at.retain(|(id, _), _| here(*id));
         self.crits.retain(|id, _| here(*id));
         self.refused.retain(|(id, _), _| here(*id));
+        self.sneak_since.retain(|id, _| here(*id));
+        self.swings.retain(|id, _| here(*id));
+        self.reloads.retain(|id, _| here(*id));
+        self.power.retain(|id, _| here(*id));
+    }
+
+    /// Player `id`'s state as it came (§26.37): when it began sneaking, its newest attack
+    /// and reload.
+    pub(in crate::online) fn observe(&mut self, id: u8, s: &nvf_coop::net::PlayerState, now: f32) {
+        if s.has(nvf_coop::net::flag::SNEAKING) {
+            self.sneak_since.entry(id).or_insert(now);
+        } else {
+            self.sneak_since.remove(&id);
+        }
+        match self.swings.get(&id) {
+            Some(&(c, _, _)) if c == s.attacks => {}
+            // The first state heard: an attack under way is not known to have begun now.
+            None => {
+                self.swings.insert(id, (s.attacks, s.attack_kind, f32::MIN));
+            }
+            Some(_) => {
+                self.swings.insert(id, (s.attacks, s.attack_kind, now));
+            }
+        }
+        if self.reloads.get(&id).is_none_or(|&(c, _)| c != s.reloads) {
+            self.reloads.insert(id, (s.reloads, now));
+        }
+    }
+
+    /// Whether player `id`'s power attack is taken for a hit at `now`: a fresh swing
+    /// marked a power attack, not sooner than [`POWER_GAP`] after its last (module notes).
+    pub(in crate::online) fn power_swing(&mut self, id: u8, target: FormId, now: f32) -> Result<(), String> {
+        use nvf_coop::net::attack;
+        let Some(&(c, kind, began)) = self.swings.get(&id) else { return Err("no attack seen".into()) };
+        if kind < attack::POWER {
+            return Err("its newest attack is no power attack".into());
+        }
+        if now - began > POWER_FRESH {
+            return Err(format!("its power attack began {:.1} s before the hit", (now - began).min(99.0)));
+        }
+        match self.power.get_mut(&id) {
+            Some((pc, _, first, struck)) if *pc == c => {
+                if now - *first > SAME_SWING {
+                    return Err(format!("one power attack's hits {:.1} s apart", now - *first));
+                }
+                if struck.contains(&target.0) {
+                    return Err("a second hit of one power attack on the same target".into());
+                }
+                struck.push(target.0);
+                Ok(())
+            }
+            Some((_, was, _, _)) if began - *was < POWER_GAP => Err(format!("power attacks {:.2} s apart, at least {POWER_GAP} s", began - *was)),
+            _ => {
+                self.power.insert(id, (c, began, now, vec![target.0]));
+                Ok(())
+            }
+        }
+    }
+
+    /// How long player `id` has been sneaking at `now` (0: not).
+    pub(in crate::online) fn sneaking_for(&self, id: u8, now: f32) -> f32 {
+        self.sneak_since.get(&id).map_or(0.0, |t| now - t)
+    }
+
+    /// Whether `a` struck `b` or `b` struck `a` within [`FIGHT_MEMORY`] of `now`.
+    pub(in crate::online) fn fighting(&self, a: FormId, b: FormId, now: f32) -> bool {
+        [(a, b), (b, a)].iter().any(|(x, y)| self.struck.get(&(x.0, y.0)).is_some_and(|t| now - t <= FIGHT_MEMORY))
+    }
+
+    /// The kind of `choices` player `id`'s gun is loaded with, as far as the server knows:
+    /// the one it spent last, unless it reloaded since (module notes).
+    pub(in crate::online) fn loaded(&self, id: u8, choices: &[u32]) -> Option<u32> {
+        let (form, at) = choices.iter().filter_map(|f| self.spent_at.get(&(id, *f)).map(|t| (*f, *t))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+        // Its spend is told a moment after the shots ([`super::holdings::HOLD`]): a reload
+        // since the shots it tells may have put in another kind.
+        let reloaded = self.reloads.get(&id).is_some_and(|&(_, r)| r > at - super::holdings::HOLD - 0.5);
+        (!reloaded).then_some(form)
     }
 
     /// What the players spent, as their intents told (`Kept::spent_in`).
@@ -160,9 +281,18 @@ impl Hits {
     }
 }
 
+/// What the server knows of a hit's target for a sneak attack (module notes): another
+/// player's newest state, and whether the shooter is cloaked by the server's word.
+#[derive(Clone, Copy, Default)]
+pub(in crate::online) struct Seen {
+    pub target_player: Option<nvf_coop::net::PlayerState>,
+    pub shooter_cloaked: bool,
+}
+
 /// Judge player `id`'s hit `h` by the server's rules (module notes), `by` its actor here,
-/// `state` its newest state, `space` the physics space it is in here, `past` where its
-/// target stood lately: `Ok` taken (`h` cut to the rules), else the kind and why.
+/// `state` its newest state, `history` its states lately (oldest first), `space` the
+/// physics space it is in here, `past` where its target stood lately: `Ok` taken (`h` cut
+/// to the rules), else the kind and why.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn judge(
     hits: &mut Hits,
@@ -170,44 +300,78 @@ pub(in crate::online) fn judge(
     c: &nvf_play::combat::Combat,
     sim: &mut nvf_play::sim::SimState,
     rt: &mut nvf_play::script::Runtime,
-    phys: Option<&mut nvf_play::phys::PhysState>,
+    mut phys: Option<&mut nvf_play::phys::PhysState>,
     parts: Option<&nvf_play::hitvol::ActorParts>,
     space: Option<u8>,
-    (id, by, state): (u8, FormId, Option<nvf_coop::net::PlayerState>),
+    (id, by, history): (u8, FormId, &[(f32, nvf_coop::net::PlayerState)]),
+    seen: Seen,
     h: &mut RelayedHit,
     past: &[[f32; 3]],
     now: f32,
 ) -> Result<(), (&'static str, String)> {
     use nvf_coop::net::{attack, flag};
+    let state = history.last().map(|(_, s)| *s);
     let weapon = h.weapon.or(c.fists_id()).ok_or(("hit", "no weapon".to_string()))?;
-    let ws = c.forms.weapons.get(&weapon).ok_or(("hit", format!("{weapon} is no weapon")))?.clone();
-    let anim = ws.anim_type.as_deref().unwrap_or("");
+    let base = c.forms.weapons.get(&weapon).ok_or(("hit", format!("{weapon} is no weapon")))?.clone();
+    let name = base.edid.clone().unwrap_or_else(|| "?".into());
+    let anim = base.anim_type.as_deref().unwrap_or("");
     let thrown = anim.contains("Throw") || anim.contains("Mine");
     let melee = anim.contains("Melee") || anim.contains("Hand to Hand") || anim.contains("HandToHand") || h.weapon.is_none();
     let blast = h.location == -1;
     let object = h.location == nvf_play::combat::OBJECT_LOCATION;
-    // Sight: from its eyes to the target's body, now or lately (not a blast's).
+    // Its mods, as the server's stand-in has them (told by `intent::MODS`, §26.37): the
+    // weapon's figures with them on.
+    let mods = crate::online::characters::mods_held(kept, Some(by), &sim.world, id, weapon);
+    let ws = if mods != 0 { base.modded(mods) } else { base.clone() };
     let at = |r: FormId| sim.world.peek(r).map(|s| s.pos).or_else(|| sim.world.placed.get(r).map(|p| p.pos));
-    if let (false, Some(phys), Some(space), Some(from)) = (blast, phys, space, at(by)) {
-        let mut to: Vec<[f32; 3]> = past.to_vec();
-        to.extend(at(h.target));
-        if !to.is_empty() && out_of_sight(phys, space, from, &to) {
-            return Err(("hit", format!("{} with {}: a wall between the player and it", h.target, ws.edid.as_deref().unwrap_or("?"))));
+    let mut places: Vec<[f32; 3]> = past.to_vec();
+    places.extend(at(h.target));
+    let shooter_at = at(by);
+    if blast {
+        // A blast (§26.37): where it went off, near the target and not walled off from it;
+        // a shot's (not a throw's or a mine's) where the shooter's shot could reach.
+        let Some(point) = h.blast_at else {
+            return Err(("hit", format!("blast of {name} on {}: where it went off not told", h.target)));
+        };
+        if let Some(radius) = blast_radius(&c.forms, &base).filter(|r| *r > 0.0) {
+            let reach = radius * BLAST_REACH_MULT + BLAST_REACH_SLACK;
+            let far = places.iter().map(|t| dist([t[0], t[1], t[2] + BODY[0]], point)).reduce(f32::min);
+            if let Some(far) = far.filter(|f| *f > reach) {
+                return Err(("hit", format!("blast of {name} on {}: {far:.0} units from it, its reach {reach:.0}", h.target)));
+            }
+        }
+        if let (Some(phys), Some(space)) = (phys.as_deref_mut(), space) {
+            if !places.is_empty() && blast_walled(phys, space, point, &places) {
+                return Err(("hit", format!("blast of {name} on {}: a wall between the blast and it", h.target)));
+            }
+            if !thrown {
+                let from: Vec<[f32; 3]> = history.iter().filter(|(t, _)| now - t <= BLAST_FLIGHT).map(|(_, s)| s.feet).chain(shooter_at).collect();
+                let reached = from.iter().any(|f| EYES.iter().any(|e| !super::authority::walled(phys, space, [f[0], f[1], f[2] + e], point, SIGHT_SLACK, false)));
+                if !from.is_empty() && !reached {
+                    return Err(("hit", format!("blast of {name} on {}: it went off where the player's shot could not reach", h.target)));
+                }
+            }
+        }
+    } else if let (Some(phys), Some(space), Some(from)) = (phys.as_deref_mut(), space, shooter_at) {
+        // Sight: from its eyes to the target's body, now or lately.
+        if !places.is_empty() && out_of_sight(phys, space, from, &places) {
+            return Err(("hit", format!("{} with {name}: a wall between the player and it", h.target)));
         }
     }
     // Ammunition (a shot's), or the thing thrown.
     let held = |f: u32| crate::online::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
+    let kinds: Vec<FormId> = c.forms.ammo_choices(&ws);
     if thrown {
         let choices = [(weapon.0, held(weapon.0))];
         if !hits.has_spent(id, &choices, now, THROWN_WINDOW) {
-            return Err(("hit", format!("thrown {}: none held or thrown lately", ws.edid.as_deref().unwrap_or("?"))));
+            return Err(("hit", format!("thrown {name}: none held or thrown lately")));
         }
     } else if !melee {
-        let choices: Vec<(u32, i32)> = c.forms.ammo_choices(&ws).into_iter().map(|a| (a.0, held(a.0))).collect();
+        let choices: Vec<(u32, i32)> = kinds.iter().map(|a| (a.0, held(a.0))).collect();
         if !choices.is_empty() {
             if blast {
                 if !hits.has_spent(id, &choices, now, THROWN_WINDOW) {
-                    return Err(("hit", format!("blast of {}: no ammunition held or spent", ws.edid.as_deref().unwrap_or("?"))));
+                    return Err(("hit", format!("blast of {name}: no ammunition held or spent")));
                 }
             } else {
                 let cost = ws.ammo_use.max(1) as f32 / ws.projectile_count.max(1) as f32;
@@ -217,28 +381,69 @@ pub(in crate::online) fn judge(
                     Ok(Some((form, n))) => {
                         kept.moved(id, form, -n);
                         *kept.advanced.entry((id, form)).or_default() += n;
-                        info!("hits: player {} hit with {} beyond what its game told it spent: the server spends {n} of {form:#010X} off its stand-in", id + 1, ws.edid.as_deref().unwrap_or("?"));
+                        info!("hits: player {} hit with {name} beyond what its game told it spent: the server spends {n} of {form:#010X} off its stand-in", id + 1);
                     }
-                    Err(why) => return Err(("hit", format!("{} with {}: {why}", h.target, ws.edid.as_deref().unwrap_or("?")))),
+                    Err(why) => return Err(("hit", format!("{} with {name}: {why}", h.target))),
                 }
             }
         }
     }
+    hits.struck.retain(|_, t| now - *t <= FIGHT_MEMORY);
     // Damage by the game's rules on its character (not a blast's: its explosion's damage
     // is bounded by `authority`).
     if blast {
+        hits.struck.insert((by.0, h.target.0), now);
         return Ok(());
     }
     let side = nvf_play::combat::remote_side(c, parts, sim, by, weapon, h.target, h.location);
-    let sneaking = state.is_some_and(|s| s.has(flag::SNEAKING));
-    let power = if melee && state.is_some_and(|s| s.attack_kind >= attack::POWER) { nvf_play::combat::power_most(c, &ws) } else { 1.0 };
+    // A sneak attack (§26.37): sneaking a while, on a target that does not know of the
+    // player (the server's detection of an NPC; for a player, not fighting it lately and
+    // not facing it, unless it is cloaked).
+    let sneaking = if state.is_some_and(|s| s.has(flag::SNEAKING)) {
+        let why = if hits.sneaking_for(id, now) < SNEAK_SETTLE {
+            Some(format!("sneaking {:.2} s, at least {SNEAK_SETTLE} s", hits.sneaking_for(id, now)))
+        } else if hits.fighting(by, h.target, now) {
+            Some(format!("{} fought the player in the last {FIGHT_MEMORY:.0} s", h.target))
+        } else if rt.game.detection.get(h.target, by).is_some_and(|d| d.band == fnv_game::detection::Band::Detected) {
+            Some(format!("{} detects the player", h.target))
+        } else if let (Some(t), false, Some(from)) = (seen.target_player, seen.shooter_cloaked, shooter_at) {
+            facing(t.yaw, t.feet, from).filter(|_| phys.take().zip(space).is_none_or(|(phys, space)| !out_of_sight(phys, space, t.feet, &[from]))).map(|deg| format!("{} faces the player ({deg:.0}° off its sight)", h.target))
+        } else {
+            None
+        };
+        match why {
+            Some(why) => {
+                hits.refuse(kept.store(), id, &kept.name_of(id), "sneak attack", &format!("on {} with {name}: {why}", h.target), now);
+                false
+            }
+            None => true,
+        }
+    } else {
+        false
+    };
+    // A power attack (§26.37): a fresh swing marked so, not sooner than the last.
+    let power = if melee && state.is_some_and(|s| s.attack_kind >= attack::POWER) {
+        match hits.power_swing(id, h.target, now) {
+            Ok(()) => nvf_play::combat::power_most(c, &ws),
+            Err(why) => {
+                hits.refuse(kept.store(), id, &kept.name_of(id), "power attack", &format!("on {} with {name}: {why}", h.target), now);
+                1.0
+            }
+        }
+    } else {
+        1.0
+    };
+    hits.struck.insert((by.0, h.target.0), now);
+    // The ammunition: the kind loaded as far as the server knows (the kind spent last, not
+    // reloaded since, §26.37), else the most of the kinds held or paid.
     let ammo: Vec<Option<FormId>> = {
         let held = |f: u32| crate::online::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
-        let kinds: Vec<Option<FormId>> = c.forms.ammo_choices(&ws).into_iter().filter(|a| held(a.0) > 0 || hits.paid.get(&(id, a.0)).is_some_and(|p| *p > -1.0)).map(Some).collect();
-        if kinds.is_empty() {
-            vec![None]
-        } else {
-            kinds
+        let usable: Vec<FormId> = kinds.iter().copied().filter(|a| held(a.0) > 0 || hits.paid.get(&(id, a.0)).is_some_and(|p| *p > -1.0)).collect();
+        let raw: Vec<u32> = usable.iter().map(|a| a.0).collect();
+        match hits.loaded(id, &raw) {
+            Some(l) => vec![Some(FormId(l))],
+            None if usable.is_empty() => vec![None],
+            None => usable.into_iter().map(Some).collect(),
         }
     };
     let claimed = h.critical;
@@ -262,7 +467,7 @@ pub(in crate::online) fn judge(
     let part = side.part.as_ref().map(|p| if p.damage_mult > 0.0 { p.damage_mult } else { 1.0 }).or(object.then_some(1.0));
     if let Some(why) = bound(h, &d, part, ws.limb_dmg_mult) {
         let who = kept.name_of(id);
-        hits.refuse(kept.store(), id, &who, "damage", &format!("on {} with {}: taken, cut to the rules' damage with their slack ({why})", h.target, ws.edid.as_deref().unwrap_or("?")), now);
+        hits.refuse(kept.store(), id, &who, "damage", &format!("on {} with {name}: taken, cut to the rules' damage with their slack ({why})", h.target), now);
     }
     // The limb's damage is the server's (§26.31): its rules' at the body part, as much of
     // it as of the damage taken; the client's is not used.
@@ -273,6 +478,46 @@ pub(in crate::online) fn judge(
     }
     h.limb = ours;
     Ok(())
+}
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// The widest explosion of what `w` fires or throws, with any ammunition it takes.
+fn blast_radius(forms: &fnv_combat::data::CombatForms, w: &fnv_combat::data::WeaponStats) -> Option<f32> {
+    let of = |ammo| forms.chain_with(FormId(0), w, ammo).explosion.and_then(|e| forms.explosions.get(&e)).map(|x| x.radius.max(0.0));
+    forms.ammo_choices(w).into_iter().map(Some).chain([None]).filter_map(of).reduce(f32::max)
+}
+
+/// Whether a wall stands between a blast at `point` and every place of its target (`to`,
+/// feet), in physics space `space` (module notes).
+pub(in crate::online) fn blast_walled(phys: &mut nvf_play::phys::PhysState, space: u8, point: [f32; 3], to: &[[f32; 3]]) -> bool {
+    !to.iter().any(|t| {
+        BODY.iter().any(|b| {
+            let aim = [t[0], t[1], t[2] + b];
+            let len = dist(point, aim).max(1e-3);
+            let k = (BLAST_NUDGE / len).min(0.5);
+            let from = [point[0] + (aim[0] - point[0]) * k, point[1] + (aim[1] - point[1]) * k, point[2] + (aim[2] - point[2]) * k];
+            !super::authority::walled(phys, space, from, aim, SIGHT_SLACK, false)
+        })
+    })
+}
+
+/// How far off its sight a player facing `yaw` at `feet` sees one at `other` (degrees),
+/// if within [`VIEW_HALF`] and [`SEE_FAR`] (module notes; compass yaw: 0 north, +y).
+pub fn facing(yaw: f32, feet: [f32; 3], other: [f32; 3]) -> Option<f32> {
+    let (dx, dy) = (other[0] - feet[0], other[1] - feet[1]);
+    let d = (dx * dx + dy * dy).sqrt();
+    if d > SEE_FAR {
+        return None;
+    }
+    if d < 1.0 {
+        return Some(0.0);
+    }
+    let (fx, fy) = (yaw.sin(), yaw.cos());
+    let deg = ((fx * dx + fy * dy) / d).clamp(-1.0, 1.0).acos().to_degrees();
+    (deg <= VIEW_HALF).then_some(deg)
 }
 
 /// The server's limb hit (`rules`, its rules' at the part) for a hit taken at `share` of
@@ -395,6 +640,65 @@ mod tests {
         assert!(!h.has_spent(2, &[(0xB0, 0)], 0.0, THROWN_WINDOW));
     }
 
+    /// A power swing is taken fresh and once a [`POWER_GAP`]; one swing's hits within a
+    /// second; a sneak attack needs sneaking a while (§26.37).
+    #[test]
+    fn power_and_sneak_are_the_servers() {
+        use nvf_coop::net::{attack, flag, Place, PlayerState};
+        let mut h = Hits::default();
+        let mut s = PlayerState::at(Place::Interior(1), [0.0; 3], 0.0);
+        h.observe(1, &s, 0.0);
+        s.attacks = 1;
+        s.attack_kind = attack::POWER;
+        h.observe(1, &s, 1.0);
+        assert_eq!(h.power_swing(1, FormId(7), 1.3), Ok(()));
+        assert!(h.power_swing(1, FormId(7), 1.4).is_err(), "the same swing, the same target again");
+        assert_eq!(h.power_swing(1, FormId(8), 1.5), Ok(()), "the same swing's second target");
+        assert!(h.power_swing(1, FormId(9), 2.6).is_err(), "the same swing's hits too far apart");
+        s.attacks = 2;
+        h.observe(1, &s, 1.4);
+        assert!(h.power_swing(1, FormId(7), 1.6).is_err(), "two power swings 0.4 s apart");
+        s.attacks = 3;
+        h.observe(1, &s, 2.5);
+        assert_eq!(h.power_swing(1, FormId(7), 2.7), Ok(()));
+        assert!(h.power_swing(1, FormId(7), 6.0).is_err(), "a hit long after its swing");
+        s.attacks = 4;
+        s.attack_kind = attack::SWING;
+        h.observe(1, &s, 7.0);
+        assert!(h.power_swing(1, FormId(7), 7.2).is_err(), "no power swing");
+        // Sneaking: since its first state so.
+        s.flags = flag::SNEAKING;
+        h.observe(1, &s, 10.0);
+        assert!(h.sneaking_for(1, 10.2) < SNEAK_SETTLE);
+        assert!(h.sneaking_for(1, 10.6) >= SNEAK_SETTLE);
+        s.flags = 0;
+        h.observe(1, &s, 11.0);
+        assert_eq!(h.sneaking_for(1, 11.0), 0.0);
+        // Facing: north is +y; one behind is not seen, one in front is.
+        assert!(facing(0.0, [0.0; 3], [0.0, 500.0, 0.0]).is_some());
+        assert!(facing(0.0, [0.0; 3], [0.0, -500.0, 0.0]).is_none());
+        assert!(facing(std::f32::consts::FRAC_PI_2, [0.0; 3], [500.0, 0.0, 0.0]).is_some(), "east");
+        assert!(facing(0.0, [0.0; 3], [0.0, SEE_FAR + 10.0, 0.0]).is_none(), "too far");
+    }
+
+    /// The kind loaded: the one spent last, unknown after a reload since (§26.37).
+    #[test]
+    fn the_kind_loaded_is_the_one_spent_last() {
+        use nvf_coop::net::{Place, PlayerState};
+        let mut h = Hits::default();
+        let mut s = PlayerState::at(Place::Interior(1), [0.0; 3], 0.0);
+        h.observe(1, &s, 0.0);
+        h.spent(vec![(1, 0xA0, 5)], 3.0);
+        h.spent(vec![(1, 0xA1, 5)], 5.0);
+        assert_eq!(h.loaded(1, &[0xA0, 0xA1]), Some(0xA1));
+        assert_eq!(h.loaded(1, &[0xA0]), Some(0xA0));
+        s.reloads = 1;
+        h.observe(1, &s, 6.0);
+        assert_eq!(h.loaded(1, &[0xA0, 0xA1]), None, "reloaded since: maybe another kind");
+        h.spent(vec![(1, 0xA0, 3)], 8.0);
+        assert_eq!(h.loaded(1, &[0xA0, 0xA1]), Some(0xA0));
+    }
+
     #[test]
     fn a_hit_is_taken_up_to_the_rules() {
         let d = fnv_combat::damage::Damage {
@@ -413,13 +717,13 @@ mod tests {
             miss: false,
             armour_in: fnv_combat::damage::ArmourIn { raw: 20.0, floor_base: 20.0, part_mult: 1.0, ..Default::default() },
         };
-        let honest = RelayedHit { target: FormId(7), dealt: 25.0, weapon: None, location: 0, critical: false, limb: None, armour: Some(fnv_combat::damage::ArmourIn { raw: 25.0, floor_base: 25.0, part_mult: 1.0, ..Default::default() }), taken: false };
+        let honest = RelayedHit { target: FormId(7), dealt: 25.0, weapon: None, location: 0, critical: false, limb: None, armour: Some(fnv_combat::damage::ArmourIn { raw: 25.0, floor_base: 25.0, part_mult: 1.0, ..Default::default() }), taken: false, blast_at: None };
         let mut h = honest;
         assert_eq!(bound(&mut h, &d, Some(1.0), 1.0), None, "within the slack");
         let mut forged = RelayedHit { dealt: 150.0, armour: Some(fnv_combat::damage::ArmourIn { raw: 150.0, floor_base: 150.0, part_mult: 6.0, dt_ignored: 50.0, ..Default::default() }), ..honest };
         assert!(bound(&mut forged, &d, Some(1.0), 1.0).is_some());
         let a = forged.armour.unwrap();
-        assert_eq!((a.raw, a.part_mult, a.dt_ignored), (33.0, 1.0, 0.0));
-        assert_eq!(forged.dealt, 33.0);
+        assert_eq!((a.raw, a.part_mult, a.dt_ignored), (28.0, 1.0, 0.0));
+        assert_eq!(forged.dealt, 28.0);
     }
 }

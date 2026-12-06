@@ -3838,3 +3838,47 @@ stand in for it.
   `npc health 1`: `>> 65` and `>> 55` (the same share); `npc health 2` again: 130 and 110.
   Not seen live: a headless client's bars (they read the server's percent, unchanged) and
   a poison's damage (it goes through `damage_mult`, the unit test's path).
+
+### 26.37 PvP hits: blasts, weapon mods, power and sneak attacks, loaded ammunition; the Stealth Boy seen by others (2026-12-06)
+
+The owner asked (2026-12-06) to close §26.22's open points and to sync the Stealth Boy's
+look: another player under its field is drawn as the game draws a cloaked actor.
+
+- **Blasts** [design]: a blast's hit carries where it went off (`RelayedHit::blast_at`,
+  three floats at the end of the hit, protocol 176). The server refuses it when no place
+  is told; when the target was farther than 1.5 × its explosion's radius + 96 units;
+  when its own collision walls the point off from every place of the target (the ray
+  nudged 24 units off the surface it went off on); and, for a shot (not a throw or a
+  mine), when the point is walled off from the shooter's eyes over its last 4 s.
+- **Weapon mods**: a new intent `intent::MODS` (5) tells the mods of the weapon in hand
+  when they change or a modded unit is put on. The server puts them on its stand-in's
+  unit: a mod put on is paid with its item (held: taken off at once, its later spend not
+  taken again; or spent lately while modding a weapon not in hand), one taken off comes
+  back (`holdings::apply_mods`). The damage is reckoned with the modded figures, and the
+  slack is ×1.25 + 3 instead of ×1.5 [design].
+- **Power attacks** [design]: taken when the player's newest attack (from its states,
+  `Hits::observe`) is a power attack begun within 2.5 s, power swings at least 0.8 s
+  apart, one hit per target per swing, its hits within 1 s of each other; otherwise the
+  hit lands without the power multiplier (logged `power attack refused`).
+- **Sneak attacks** [design]: sneaking at least 0.5 s, the target not fighting the player
+  in the last 10 s, an NPC target not detecting it by the server's detection, a player
+  target not facing it (60° half-angle, 3000 units, not walled off) unless the shooter is
+  cloaked; otherwise no sneak multiplier and no free critical (`sneak attack refused`).
+- **Loaded ammunition**: the kind spent last, unless a reload came after those shots
+  (then the most held of the kinds, as before).
+- **Stealth Boy**: the server marks a player cloaked while its stand-in's Chameleon is 1
+  or more (the use told is applied by the game's rules there; it ends with the effect or
+  death), logs `stealth: player N (name) cloaked / seen again`, and the states it passes
+  on carry `more_flag::CLOAKED` (32) by its word (`Session::set_cloaked`). A client draws
+  that player's puppet see-through with the refracting look of `stealth_field`
+  (`ForceCloak`) and shows no name or bar over it.
+- Test aid: `NVF_COOP_TEST_FORGE` `blast:<ref>:<damage>:<x>:<y>:<z>` and
+  `pose:<sneak|power|sneak+power|none>`. Protocol 176: server and clients must update.
+- **Checked** [observed 2026-12-06]: clippy (`-D warnings`) of nvf-coop, nvf-play and
+  nvforever (engine workspace; `crates/` unchanged); unit tests (`release-quick`):
+  nvf-coop 61 passed, nvforever's `online::server::hits`, `holdings`, `checks` and
+  `online::wire` 20 passed. The engine test suite not run (the owner's wish).
+- **Not yet**: the target's perks on the critical chance; a cloaked player is still seen
+  by the NPCs of a client's own world only as the server decides; weapon mods made before
+  this build are not on the server's stand-ins until taken off and put on again or the
+  weapon re-equipped.

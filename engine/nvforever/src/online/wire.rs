@@ -150,6 +150,13 @@ pub(in crate::online) fn encode_hit(h: &RelayedHit) -> Vec<u8> {
         None if h.taken => b.push(2),
         None => b.push(0),
     }
+    // An explosion's place (`RelayedHit::blast_at`, protocol 176): three floats at the
+    // end, only for a blast's hit.
+    if let Some(at) = h.blast_at.filter(|_| h.location == -1) {
+        for v in at {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+    }
     b
 }
 
@@ -211,7 +218,13 @@ pub(in crate::online) fn decode_hit(b: &[u8]) -> Option<RelayedHit> {
         }
         _ => return None,
     };
-    (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb, armour, taken: armour_kind == 2 })
+    let blast_at = if location == -1 && rd.0.len() == 12 {
+        let at = [f32::from_bits(rd.u32()?), f32::from_bits(rd.u32()?), f32::from_bits(rd.u32()?)];
+        Some(at).filter(|a| a.iter().all(|v| v.is_finite()))
+    } else {
+        None
+    };
+    (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb, armour, taken: armour_kind == 2, blast_at })
 }
 
 #[cfg(test)]

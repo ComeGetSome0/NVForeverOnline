@@ -50,6 +50,8 @@ pub struct Held {
     pub equipped: bool,
     /// The condition of the one in use, if it has one.
     pub condition: Option<f32>,
+    /// The mod flags of the one in use (a weapon's, `intent::MODS`, §26.37).
+    pub mods: u8,
 }
 
 /// An inventory as [`Held`] by form.
@@ -61,6 +63,7 @@ pub fn snapshot(inv: Option<&Inventory>) -> BTreeMap<u32, Held> {
         if e.equipped {
             h.equipped = true;
             h.condition = e.condition;
+            h.mods = e.mods;
         }
     }
     out
@@ -220,9 +223,19 @@ impl Tracker {
                 self.gains.push((r, f, b.count - a.count, now));
             }
             match (a.equipped, b.equipped) {
-                (false, true) => self.out.push((intent::EQUIP, f, 0)),
+                (false, true) => {
+                    self.out.push((intent::EQUIP, f, 0));
+                    // A modded unit put on: its mods, for the server to pick that unit.
+                    if b.mods != 0 {
+                        self.out.push((intent::MODS, f, i32::from(b.mods)));
+                    }
+                }
                 (true, false) if b.count > 0 => self.out.push((intent::UNEQUIP, f, 0)),
                 (true, true) => {
+                    // A mod put on the weapon in hand or taken off it (§26.37).
+                    if a.mods != b.mods {
+                        self.out.push((intent::MODS, f, i32::from(b.mods)));
+                    }
                     if let (Some(x), Some(y)) = (a.condition, b.condition) {
                         if y < x - 0.0005 {
                             self.out.push((intent::WEAR, f, (y.clamp(0.0, 1.0) * net::CONDITION_SCALE).round() as i32));
@@ -347,6 +360,56 @@ pub fn apply(inv: &mut Inventory, kind: u8, form: u32, value: i32) -> Result<(),
     }
 }
 
+/// A weapon's mods as a player's game told them (`intent::MODS`, §26.37), on the
+/// stand-in's inventory `inv`: `slots` the weapon's item mod of each slot (WMI1-WMI3),
+/// `flags` the mods told on the unit in use. A unit already modded so is put in hand; else
+/// each mod put on is paid with its item, held (taken off here) or spent lately as its
+/// intents told (`paid`, which takes it), and each taken off comes back. The item mods
+/// moved here (form, change), or why it is refused (nothing changed).
+pub fn apply_mods(inv: &mut Inventory, weapon: FormId, slots: [Option<FormId>; 3], flags: i32, mut paid: impl FnMut(u32) -> bool) -> Result<Vec<(u32, i32)>, String> {
+    use fnv_sim::inventory::Pick;
+    let flags = u8::try_from(flags).ok().filter(|f| *f <= 7).ok_or_else(|| format!("mod flags {flags}"))?;
+    if inv.count(weapon) == 0 {
+        return Err(format!("{:#010X}'s mods told, none held", weapon.0));
+    }
+    let unit = inv.groups().filter(|(f, _, _)| *f == weapon).map(|(_, e, _)| e).max_by_key(|e| e.equipped).expect("held");
+    if unit.mods == flags {
+        return Ok(Vec::new());
+    }
+    // Another unit modded so: that one is in hand now.
+    let pick = Pick { condition: None, mods: Some(flags) };
+    if inv.groups().any(|(f, e, _)| f == weapon && !e.equipped && e.mods == flags) && inv.can_equip_at(weapon, pick, true) {
+        inv.clear_equipped(weapon);
+        inv.set_equipped_at(weapon, pick);
+        return Ok(Vec::new());
+    }
+    let (on, off) = (flags & !unit.mods, unit.mods & !flags);
+    let item = |k: usize| slots[k].ok_or_else(|| format!("{:#010X} has no mod in slot {}", weapon.0, k + 1));
+    let mut moved = Vec::new();
+    for k in (0..3).filter(|k| on & (1 << k) != 0) {
+        let m = item(k)?;
+        if inv.count(m) > 0 {
+            moved.push((m.0, -1));
+        } else if !paid(m.0) {
+            return Err(format!("mod {:#010X} put on {:#010X}: none held or spent", m.0, weapon.0));
+        }
+    }
+    for k in (0..3).filter(|k| off & (1 << k) != 0) {
+        moved.push((item(k)?.0, 1));
+    }
+    if !inv.set_mods_one(weapon, unit, flags) {
+        return Err(format!("{:#010X}'s unit is gone", weapon.0));
+    }
+    for &(m, d) in &moved {
+        if d > 0 {
+            inv.add(FormId(m), d);
+        } else {
+            inv.remove(FormId(m), -d);
+        }
+    }
+    Ok(moved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,6 +452,45 @@ mod tests {
         assert_eq!(told, vec![(intent::SPENT, AMMO, 12), (intent::USE, STIM, 1)]);
         assert_eq!(t.serial, 2);
         assert!(matches!(t.check(Some(&inv(3, 88, Some(0.98))), 1.2), Some(net::Progress::InvCheck { serial: 2, .. })));
+    }
+
+    /// A mod put on the gun in hand is told at once and paid on the stand-in with its item
+    /// (or one spent lately); one taken off comes back; a modded unit is picked (§26.37).
+    #[test]
+    fn a_weapons_mods_are_told_and_paid() {
+        const SCOPE: u32 = 0x5001;
+        let gun = |mods: u8| {
+            let mut i = inv(0, 0, None);
+            i.add_extra(FormId(GUN), 1, Extra { equipped: true, mods, ..Default::default() });
+            i
+        };
+        let mut t = Tracker::default();
+        t.rebase(Some(&gun(0)));
+        t.observe(Some(&gun(2)), 0.0, |_, _| None);
+        assert_eq!(list(&t.take(0.1, |_| false)), vec![(intent::MODS, GUN, 2)]);
+        let slots = [None, Some(FormId(SCOPE)), None];
+        let mut stand_in = gun(0);
+        stand_in.add(FormId(SCOPE), 1);
+        assert_eq!(apply_mods(&mut stand_in, FormId(GUN), slots, 2, |_| false), Ok(vec![(SCOPE, -1)]));
+        assert_eq!((stand_in.equipped_mods(FormId(GUN)), stand_in.count(FormId(SCOPE))), (2, 0));
+        // Again with no scope held or spent: refused, nothing changed.
+        let mut bare = gun(0);
+        assert!(apply_mods(&mut bare, FormId(GUN), slots, 2, |_| false).is_err());
+        assert_eq!(bare.equipped_mods(FormId(GUN)), 0);
+        // Spent lately (modded out of hand): paid so.
+        assert_eq!(apply_mods(&mut bare, FormId(GUN), slots, 2, |f| f == SCOPE), Ok(Vec::new()));
+        assert_eq!(bare.equipped_mods(FormId(GUN)), 2);
+        // Taken off: the scope comes back.
+        assert_eq!(apply_mods(&mut stand_in, FormId(GUN), slots, 0, |_| false), Ok(vec![(SCOPE, 1)]));
+        assert_eq!(stand_in.count(FormId(SCOPE)), 1);
+        // A slot the weapon has no mod for, or flags out of range.
+        assert!(apply_mods(&mut gun(0), FormId(GUN), slots, 1, |_| true).is_err());
+        assert!(apply_mods(&mut gun(0), FormId(GUN), slots, 9, |_| true).is_err());
+        // A modded unit carried and another in hand: the modded one is picked, free.
+        let mut two = gun(0);
+        two.add_extra(FormId(GUN), 1, Extra { mods: 2, ..Default::default() });
+        assert_eq!(apply_mods(&mut two, FormId(GUN), slots, 2, |_| false), Ok(Vec::new()));
+        assert_eq!(two.equipped_mods(FormId(GUN)), 2);
     }
 
     /// A rise is never told (the server gives); a sync is no fall; equipping is told.

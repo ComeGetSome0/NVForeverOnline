@@ -28,7 +28,7 @@ fn an_inventory_sum_is_its_counts() {
 #[test]
 fn intents_out_of_range_are_dropped() {
     let mut b = Vec::new();
-    put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::WEAR + 1, 1, 1)] });
+    put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::MODS + 1, 1, 1)] });
     assert!(get_progress(&mut Reader(&b)).is_none());
     let mut b = Vec::new();
     put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::USE, 1, 1); INTENTS_MAX + 5] });
