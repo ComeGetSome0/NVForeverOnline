@@ -842,6 +842,11 @@ struct Args {
     /// with counts and chances) that events roll into containers; tools/online/loot.txt.
     #[arg(long, requires = "server")]
     loot: Option<std::path::PathBuf>,
+    /// Online server (online-server.md §26.35): merchants' presets, a `[name]` block each
+    /// (goods from loot presets, caps, restock minutes, price multipliers);
+    /// tools/online/vendors.txt.
+    #[arg(long, requires = "server")]
+    vendors: Option<std::path::PathBuf>,
     /// Online server: keep the hidden window and the GPU (rendering what is loaded), as
     /// before P8's headless server, for a check that needs them.
     #[arg(long, requires = "server")]
@@ -1766,6 +1771,13 @@ fn main() -> AppExit {
             Ok(n) => eprintln!("server: {n} loot presets"),
             Err(e) => {
                 error!("online server: loot: {e}");
+                std::process::exit(2);
+            }
+        }
+        match online::vendors::set_file(args.vendors.as_deref()) {
+            Ok(n) => eprintln!("server: {n} vendor rules"),
+            Err(e) => {
+                error!("online server: vendors: {e}");
                 std::process::exit(2);
             }
         }

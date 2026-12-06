@@ -20,6 +20,7 @@ pub(super) mod passages;
 pub mod respawn;
 pub mod roles;
 pub mod snapshot;
+pub mod vendors;
 pub(super) mod world;
 
 /// The server's systems, in the frame's order ([`OnlineSet`]).
@@ -69,6 +70,9 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, creation::make_characters_server.after(accounts::accounts_server).before(characters::keep_characters))
         // The shared containers (`stash`), after the stream is read.
         .add_systems(Update, stash::share_containers_server.after(replication::replicate))
+        // Merchants' presets and restocks (§26.35), after the kept containers are put.
+        .init_resource::<vendors::Vendors>()
+        .add_systems(Update, vendors::vendors_server.after(stash::share_containers_server))
         // Deaths and respawns (`life`): a dead player's things go to its body before the
         // stash's moves are read.
         .add_systems(Update, life::lives_server.after(replication::replicate).before(stash::share_containers_server));

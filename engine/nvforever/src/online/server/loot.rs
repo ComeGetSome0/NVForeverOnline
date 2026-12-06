@@ -21,13 +21,13 @@ use std::sync::OnceLock;
 pub struct Span(pub u32, pub u32);
 
 impl Span {
-    fn parse(s: &str) -> Option<Span> {
+    pub fn parse(s: &str) -> Option<Span> {
         let (a, b) = s.split_once('-').unwrap_or((s, s));
         let (a, b) = (a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?);
         (a <= b && b <= 10_000).then_some(Span(a, b))
     }
 
-    fn roll(self, rng: &mut Rng) -> u32 {
+    pub fn roll(self, rng: &mut Rng) -> u32 {
         self.0 + rng.below(self.1 - self.0 + 1)
     }
 }
@@ -176,6 +176,35 @@ pub fn roll<'a>(p: &'a Preset, rng: &mut Rng) -> Vec<(&'a str, u32)> {
     }
     out.retain(|(_, n)| *n > 0);
     out
+}
+
+/// The condition a weapon or armour put in by loot comes at: AddItem's (fnv_game's
+/// `functions::items::ADDED_CONDITION`, 99.9%).
+pub const ADDED_CONDITION: f32 = 0.999;
+
+/// A roll of `preset` put in container `into` through the world itself (a weapon or armour
+/// at AddItem's condition, a leveled list rolled as AddItem rolls it): what went in, in
+/// words. `who` names the caller in the log.
+pub fn give(game: &mut fnv_game::Game<'_>, into: fnv_sim::FormId, preset: &Preset, rng: &mut Rng, who: &str) -> Vec<String> {
+    let mut got = Vec::new();
+    for (form, n) in roll(preset, rng) {
+        let id = match fnv_game::functions::console::form(game, form) {
+            Ok(id) => id,
+            Err(e) => {
+                bevy::log::warn!("{who}: loot preset {}: {form:?} is no form of this load order ({e})", preset.name);
+                continue;
+            }
+        };
+        let added = match game.data.sig(id) {
+            Some(s) if &s == b"WEAP" || &s == b"ARMO" => game.world.add_item_at_condition(into, id, n as i32, Some(ADDED_CONDITION)),
+            _ => game.world.add_item(into, id, n as i32),
+        };
+        match added {
+            Ok(a) => got.push(format!("{n} x {form} ({} stacks)", a.len())),
+            Err(e) => bevy::log::warn!("{who}: loot: {form} into {into}: {e}"),
+        }
+    }
+    got
 }
 
 #[cfg(test)]

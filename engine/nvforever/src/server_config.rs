@@ -70,6 +70,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("unique-hours", "--respawn-unique-hours", Kind::Value),
     ("events", "--events", Kind::File),
     ("loot", "--loot", Kind::File),
+    ("vendors", "--vendors", Kind::File),
 ];
 
 /// The settings file the command line names (`--server-config <file>` or

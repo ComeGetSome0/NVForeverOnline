@@ -128,6 +128,8 @@ const HELP: &str = "commands:
   respawn now <reference>|all       bring it back now, seen or not
   events                            the server's events (a dungeon's door): shut or open, and until when
   event open|close <name>           open or shut an event's door now
+  vendors                           the merchants' rules: goods, caps, prices, the next restock
+  restock <rule>|all                restock those merchants now
   cells                             which cells run, each player's and the start place's
   plugins                           the load order, and the plugins moved or left out
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
@@ -425,6 +427,14 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             for l in crate::online::events::shown() {
                 reply(l);
             }
+        }
+        "vendors" if args.is_empty() => {
+            for l in crate::online::vendors::shown() {
+                reply(l);
+            }
+        }
+        "restock" if args.len() == 1 => {
+            reply(crate::online::vendors::ask(args[0])?);
         }
         "event" if args.len() == 2 && matches!(args[0].to_ascii_lowercase().as_str(), "open" | "close") => {
             reply(crate::online::events::ask(args[1], args[0].eq_ignore_ascii_case("open"))?);

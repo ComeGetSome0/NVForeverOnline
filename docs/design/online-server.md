@@ -3708,3 +3708,56 @@ bars (players' and NPCs') were "murky": segmented bars as in the owner's picture
   fade's: the marks draw the game's font 3, `plain_font` is only its stand-in, and the
   game has no smaller cut of it), and the words start 6 units over the bar's plate
   (`WORD_GAP`); the box kept clear of the HUD (`mark_box`) the same.
+
+### 26.35 Merchants kept by the server, and their presets (2026-12-06)
+
+The owner's ask of 2026-12-06: merchants synced between players, and trade presets for
+them. Before it the server already made every barter (P6, `online::trade`): the goods and
+caps moved in the merchant's container on the server's world, but each player's menu
+listed its own game's roll of the goods, and the price was only bounded (0.5 to 1.25 of
+the items' value), so a player's game could ask for more caps than the game's prices give
+(the "infinite caps" hole of the trust audit, item 6). [design]:
+
+- **One stock for every player.** A client's barter menu opening tells the server
+  (`repl::Trade::Open`: merchant and goods' container); the server watches that container
+  for it as a shared container's (`online::stash`, `Stashes::watch`) and sends the goods
+  and caps it holds, again whenever they change (another player's barter, a restock):
+  the menu lists the server's, nothing of its own game's roll (emptied at the opening, a
+  merchant that carries its goods keeping what it wears). A good another player bought
+  while the menu was open leaves the list with a corner line ("... was bought by another
+  player"; the caps' come and go untold). The menu's own moves are the answer to its
+  trade (`Done`), never a container `Take` or `Put`. Closing sends `Stash::Close`.
+- **The server's prices.** With the goods the server sends its prices for that player
+  (`Trade::Prices`: buying and selling per unit of value): the game's formula
+  (`fBarterBuyBase` and the rest, barter-menu.md §4) at the Barter skill of the player's
+  character on the server (`characters::as_character`), times the merchant's multipliers
+  in the vendors file; selling never fetches more than buying costs, whatever the file
+  says, so no multiplier makes caps out of nothing. The menu takes them in place of its
+  own (`Trade::mult_set`), and online the player's own price tweaks (things worth nothing
+  priced, prices by kind) are off. A barter is made only when the caps paid are at most
+  what the items sold fetch at full condition with every mod they can carry, less what
+  the items bought cost at the lowest condition the merchant holds them at, each line
+  rounded as the menu rounds it, plus a cap for the sum's rounding (`trade::most_paid`);
+  else "That is not the merchant's price", audited `refused`. This replaces the old bound.
+- **Presets** (server.ini's `vendors`, `--vendors <file>`, the template
+  `tools/online/vendors.txt`, `online::server::vendors`): a `[name]` block a rule:
+  `merchant` (a placed merchant, an NPC base for every merchant of it, or the merchant
+  container; `[default]` names none and is for every merchant no rule names), `goods`
+  (loot presets of the loot file, §26.33, rolled in at each restock), `keep` (yes: beside
+  the game's own goods, the container rolled anew from its base; no: the presets only),
+  `caps` (a number or a-b after each restock), `restock` (real minutes; 0: the game's own,
+  twice a game week) and `buy`/`sell` multipliers. A rule with goods or caps restocks once
+  at the server's start (after the database's containers are put back), so its goods are
+  there from the first barter. A merchant the server restocks on its own clock has its
+  container's Respawns flag taken off on the server, so the game's restock never changes
+  it unseen; each restock is sent to every player watching and kept in the database
+  (`Stashes::touched`), and audited `restock`. A merchant whose goods are on itself (no
+  merchant container) is not restocked. An error in the file (an unknown key, a preset
+  not in the loot file) stops the server with its line. Commands: `vendors`, `restock
+  <rule>|all`. The template sets `[default] restock = 120` and leaves the prices as the
+  game's; two goods presets (`vendor-ammo`, `vendor-meds`) are added to the loot template.
+- Protocol 175. Left: an item's condition and mods in the view (the menu lists the
+  server's goods whole, the server checks against the lowest condition), a script's
+  `ShowBarterMenu` discount and SetBarterPriceMult (they run in the player's game; the
+  server's prices win), the menu's goods before the server's arrive (a moment's empty
+  list).

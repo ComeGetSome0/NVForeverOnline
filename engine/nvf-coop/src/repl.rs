@@ -201,7 +201,7 @@ pub fn unpack_gm(item: &[u8]) -> Option<Gm> {
 
 /// A player's barter and crafting, run by an online server (online-server.md P6): the
 /// client asks, the server checks and moves, the client's menu applies it on the answer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Trade {
     /// Client to server: barter with `merchant` (its goods in `stock`): the player sells
     /// `sell` and buys `buy` (form, count) and gets `paid` caps (negative: pays them).
@@ -213,7 +213,15 @@ pub enum Trade {
     Done { serial: u32 },
     /// Server to client: asked thing `serial` refused (`why` in a few words).
     Refused { serial: u32, why: String },
+    /// Client to server: the barter menu with `merchant` opened (its goods in `stock` as
+    /// the client's game has them): the server sends the goods it holds and its prices
+    /// (online-server.md §26.35).
+    Open { merchant: u32, stock: u32 },
+    /// Server to client: the prices of a barter with `merchant` (its goods in `stock` on
+    /// the server): what one unit of value costs the player (`buy`) and fetches (`sell`).
+    Prices { merchant: u32, stock: u32, buy: f32, sell: f32 },
 }
+
 
 /// Stacks one side of a [`Trade`] carries at most.
 pub const TRADE_STACKS: usize = 64;
@@ -258,6 +266,18 @@ pub fn pack_trade(m: &Trade) -> Vec<u8> {
             u(&mut b, w.len() as u32);
             b.extend_from_slice(w);
         }
+        Trade::Open { merchant, stock } => {
+            u(&mut b, 4);
+            u(&mut b, *merchant);
+            u(&mut b, *stock);
+        }
+        Trade::Prices { merchant, stock, buy, sell } => {
+            u(&mut b, 5);
+            u(&mut b, *merchant);
+            u(&mut b, *stock);
+            u(&mut b, buy.to_bits());
+            u(&mut b, sell.to_bits());
+        }
     }
     b
 }
@@ -291,6 +311,15 @@ pub fn unpack_trade(item: &[u8]) -> Option<Trade> {
             let serial = r.u32()?;
             let n = (r.u32()? as usize).min(120);
             Trade::Refused { serial, why: String::from_utf8_lossy(r.take(n)?).into_owned() }
+        }
+        4 => Trade::Open { merchant: r.u32()?, stock: r.u32()? },
+        5 => {
+            let (merchant, stock) = (r.u32()?, r.u32()?);
+            let (buy, sell) = (f32::from_bits(r.u32()?), f32::from_bits(r.u32()?));
+            if !(buy.is_finite() && sell.is_finite() && buy >= 0.0 && sell >= 0.0) {
+                return None;
+            }
+            Trade::Prices { merchant, stock, buy, sell }
         }
         _ => return None,
     };
@@ -1604,6 +1633,8 @@ mod tests {
             Trade::Craft { serial: 5, recipe: 0x0015_A0B1, times: 2, uses: vec![(0x0001_5169, 1)], makes: vec![(0x0002_9F21, 1)] },
             Trade::Done { serial: 4 },
             Trade::Refused { serial: 5, why: "out of reach".into() },
+            Trade::Open { merchant: 0x0010_4C0F, stock: 0x0010_4C40 },
+            Trade::Prices { merchant: 0x0010_4C0F, stock: 0x0010_4C40, buy: 1.3, sell: 0.7 },
         ] {
             let b = pack_trade(&m);
             assert_eq!(unpack_trade(&b), Some(m));

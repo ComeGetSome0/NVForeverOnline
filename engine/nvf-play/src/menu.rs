@@ -494,6 +494,19 @@ pub(crate) fn open_menus(
             info!("menu: barter with {merchant}: stock in {stock}, Barter skill {skill}");
             let sells = vendor_sells(script.as_deref_mut(), &mut sim, merchant);
             let barter_hidden = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.barter_hidden_for(merchant)).unwrap_or_default();
+            // An online server's player: the merchant's goods are what the server holds,
+            // which come a moment after (nvforever `online::stash`, online-server.md
+            // §26.35); until then its container lists nothing of this game's own roll. A
+            // merchant whose goods are on itself keeps what it wears.
+            if online.as_deref().is_some_and(|o| o.on) {
+                if let Ok(inv) = sim.world.inventory_mut(stock) {
+                    let mut kept = fnv_sim::Inventory::new();
+                    for (f, e, n) in inv.groups().filter(|g| stock == merchant && (g.1.equipped || g.1.live)) {
+                        kept.add_extra(f, n, e);
+                    }
+                    *inv = kept;
+                }
+            }
             MenuModel::open_barter(&mut sim.world, merchant, stock, model::CAPS, skill, b.discount).and_then(|mut m| {
                 if !barter_hidden.is_empty() {
                     m.set_barter_hidden(&mut sim.world, barter_hidden)?;
@@ -1075,6 +1088,10 @@ pub struct OnlineTrade {
     steals: Option<u32>,
     /// Recipes asked (recipe, times), awaiting their answer.
     crafts: std::collections::BTreeMap<u32, (FormId, u32)>,
+    /// The server's prices for a barter (nvforever `online::trade`, online-server.md
+    /// §26.35), set by nvforever: (merchant, buying, selling) per unit of value. The open
+    /// barter menu with that merchant takes them in place of its own game's.
+    pub prices: Vec<(u32, [f32; 2])>,
 }
 
 /// What a player asks an online server to make ([`OnlineTrade`]); items as (form, count).
@@ -1127,6 +1144,17 @@ fn online_barters(mut ot: ResMut<OnlineTrade>, mut active: ResMut<ActiveMenu>, m
         m.online = ot.on;
         if !ot.on {
             m.waiting = false;
+        }
+        // The server's prices (online-server.md §26.35) in place of this game's.
+        for (merchant, [buy, sell]) in std::mem::take(&mut ot.prices) {
+            if m.mode != Mode::Barter(FormId(merchant)) {
+                continue;
+            }
+            if let Some(t) = m.trade.as_mut() {
+                t.mult_set = [Some(buy), Some(sell)];
+            }
+            info!("barter: the server's prices with {}: buying {buy:.3}, selling {sell:.3} a unit of value", FormId(merchant));
+            let _ = m.refresh(&mut sim.world);
         }
         if let Some(t) = m.asked.take() {
             let s = ot.serial();

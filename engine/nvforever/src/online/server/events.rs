@@ -48,9 +48,6 @@ use std::sync::{Mutex, OnceLock};
 
 /// Seconds between the events' rounds.
 const EVERY: f32 = 1.0;
-/// The condition a weapon or armour put in by loot comes at: AddItem's (fnv_game's
-/// `functions::items::ADDED_CONDITION`, 99.9%).
-const ADDED_CONDITION: f32 = 0.999;
 /// A warning is due this many seconds early, so two warnings due within a round are said
 /// once (a first opening 5 minutes away with a 5-minute warning was said twice).
 const SLACK: f32 = 1.5;
@@ -275,7 +272,7 @@ fn words(template: &str, name: &str, minutes: f32) -> String {
 
 /// A form named in the events file: `plugin.esp:<hex>` (its FormID in the plugin, the
 /// plugin's load-order index put on), else an Editor ID or a load-order FormID.
-fn form(game: &fnv_game::Game<'_>, s: &str) -> Result<FormId, String> {
+pub(in crate::online) fn form(game: &fnv_game::Game<'_>, s: &str) -> Result<FormId, String> {
     if let Some((plugin, hex)) = s.rsplit_once(':').filter(|(p, _)| p.contains('.')) {
         let i = game.data.load_order.iter().position(|p| p.eq_ignore_ascii_case(plugin.trim())).ok_or_else(|| format!("{plugin} is not in the load order"))?;
         let local = u32::from_str_radix(hex.trim().trim_start_matches("0x"), 16).map_err(|_| format!("not a FormID: {hex:?}"))?;
@@ -531,25 +528,7 @@ fn fill_loot(game: &mut fnv_game::Game<'_>, f: &Found, rng: &mut super::loot::Rn
         // Through the world itself, not console lines: a FormID of digits only reads as a
         // number there (00015169, the Stimpak, was no form), so most rolls were lost.
         let _ = game.world.remove_all_items(r);
-        let mut got = Vec::new();
-        for (form, n) in super::loot::roll(preset, rng) {
-            let id = match fnv_game::functions::console::form(game, form) {
-                Ok(id) => id,
-                Err(e) => {
-                    warn!("event: loot preset {}: {form:?} is no form of this load order ({e})", preset.name);
-                    continue;
-                }
-            };
-            // A weapon or armour at AddItem's condition; a leveled list rolled as AddItem's.
-            let added = match game.data.sig(id) {
-                Some(s) if &s == b"WEAP" || &s == b"ARMO" => game.world.add_item_at_condition(r, id, n as i32, Some(ADDED_CONDITION)),
-                _ => game.world.add_item(r, id, n as i32),
-            };
-            match added {
-                Ok(a) => got.push(format!("{n} x {form} ({} stacks)", a.len())),
-                Err(e) => warn!("event: loot: {form} into {r}: {e}"),
-            }
-        }
+        let got = super::loot::give(game, r, preset, rng, "event");
         debug!("event: loot: {} {r} from [{}]: {}", game.data.name(p.base), preset.name, if got.is_empty() { "nothing this time".into() } else { got.join(", ") });
         filled += 1;
     }

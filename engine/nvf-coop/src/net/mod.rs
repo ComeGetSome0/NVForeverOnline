@@ -155,7 +155,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// (`repl::Effect::Standing`).
 /// 173 (26.26): the game master tools (`repl::Gm`).
 /// 174: 171 + 172 + 173 merged.
-pub const VERSION: u16 = 174;
+/// 175 (26.35): merchants' goods and prices from the server (`repl::Trade::Open`,
+/// `Trade::Prices`).
+pub const VERSION: u16 = 175;
 
 mod codec;
 #[doc(hidden)]

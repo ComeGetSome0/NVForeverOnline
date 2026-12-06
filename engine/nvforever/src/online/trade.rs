@@ -18,11 +18,21 @@
 //! - A player's own side short of what its stand-in holds (what it sells, the caps it
 //!   pays, a recipe's ingredients) is **refused** (stage 1; "unverified" before it).
 //!
-//! Not yet [design]: the barter menu lists the client's own roll of the merchant's goods
-//! (one the server no longer has is refused at the accept), an item's condition and mods
-//! (the server moves form and count), the player's skill for a recipe's requirement and
-//! the Barter skill's prices (the server bounds the price, it does not work it out).
-//! Log: `trade: ...`.
+//! - **The merchant's goods and prices** (§26.35): a client's barter menu opening tells the
+//!   server ([`Trade::Open`]); the server sends the goods it holds as a shared container's
+//!   view (`online::stash`, again whenever they change: another player's trade, a
+//!   restock) and its prices ([`Trade::Prices`]: per unit of value, by the Barter skill of
+//!   the player's character on the server, `fBarterBuyBase` and the rest, and the
+//!   merchant's multipliers in the server's vendors file, `server::vendors`), which the
+//!   menu takes in place of its own game's (its price tweaks off). A barter is made only
+//!   at those prices: the caps paid at most what the items sold fetch at full condition
+//!   with every mod they can carry, less what the items bought cost at the lowest
+//!   condition the merchant holds them at ([`most_paid`]).
+//!
+//! Not yet [design]: an item's condition and mods (the server moves form and count; the
+//! view lists the merchant's goods whole), the player's skill for a recipe's requirement,
+//! a script's discount (`ShowBarterMenu`) and SetBarterPriceMult, which run in the
+//! player's game. Log: `trade: ...`.
 
 use super::Coop;
 use bevy::prelude::*;
@@ -30,26 +40,46 @@ use fnv_sim::FormId;
 use nvf_coop::repl::{self, Trade};
 use std::collections::BTreeMap;
 
-/// Caps a player may be paid for what it sells, per unit of its value: a sale fetches at
-/// most the item's value (barter-menu.md §4); the rest is for the value its mods add,
-/// which the server does not see [design].
-const SELL_SLACK: f64 = 1.25;
+use nvf_play::menu::barter::{round_price, Prices};
 
-/// Caps a player pays for what it buys, at least, per unit of its value: a purchase costs
-/// at least the item's value at the rules' prices (barter-menu.md §4); a script's
-/// multiplier or a discount may lower it, so half [design].
-const BUY_FLOOR: f64 = 0.5;
-
-/// The most caps a player may be paid in a trade that sells items worth `sold` and buys
-/// items worth `bought` (`units`: the units sold, one cap each for an item worth nothing
-/// that a tweak prices) [design].
-fn price_bound(sold: i64, bought: i64, units: i64) -> i64 {
-    (sold as f64 * SELL_SLACK).ceil() as i64 + units - (bought as f64 * BUY_FLOOR).floor() as i64
+/// The most one unit of `item` can be worth when a player sells it: its value at full
+/// condition with every mod a weapon can carry (the server moves form and count, not the
+/// units' condition and mods).
+fn unit_most(forms: &fnv_sim::forms::FormStore, item: u32) -> f32 {
+    let v = forms.item(FormId(item)).and_then(|i| i.worth()).unwrap_or(0).max(0);
+    (v + forms.mods_value(FormId(item), 0xFF).max(0)) as f32
 }
 
-/// Items' value, (form, count).
-fn worth(forms: &fnv_sim::forms::FormStore, items: &[(u32, i32)]) -> i64 {
-    items.iter().map(|&(f, n)| i64::from(forms.item(FormId(f)).and_then(|i| i.worth()).unwrap_or(0)) * i64::from(n)).sum()
+/// The least one unit of `item` in `stock` is worth: the lowest condition the merchant
+/// holds it at (an item without one taken as whole, which a menu prices at or above),
+/// with its mods.
+fn unit_least(world: &fnv_sim::World<'_>, prices: &Prices, stock: FormId, item: u32) -> f32 {
+    let v = world.forms.item(FormId(item)).and_then(|i| i.worth()).unwrap_or(0).max(0);
+    let units = world.peek(stock).and_then(|s| s.inventory.as_ref()).into_iter().flat_map(|i| i.groups()).filter(|g| g.0 .0 == item);
+    units.map(|(_, e, _)| prices.value_at(v, Some(e.condition.unwrap_or(1.0))) + world.forms.mods_value(FormId(item), e.mods).max(0) as f32).reduce(f32::min).unwrap_or(v as f32)
+}
+
+/// The most caps a player may be paid (negative: the least it pays) for selling `sell` and
+/// buying `buy` out of `stock` at the multipliers `[buy, sell]` (module notes): each line
+/// rounded as the menu rounds it (`nvf_play::menu::barter::balance`), and a cap for the
+/// sum's rounding.
+fn most_paid(world: &fnv_sim::World<'_>, prices: &Prices, stock: FormId, [buy_m, sell_m]: [f32; 2], sell: &[(u32, i32)], buy: &[(u32, i32)]) -> i64 {
+    let sold: f64 = sell.iter().map(|&(f, n)| f64::from(round_price(unit_most(world.forms, f) * sell_m)) * f64::from(n)).sum();
+    let bought: f64 = buy.iter().map(|&(f, n)| f64::from(round_price(unit_least(world, prices, stock, f) * buy_m)) * f64::from(n)).sum();
+    (sold - bought).round() as i64 + 1
+}
+
+/// The prices player `id` trades at with `merchant` (module notes): per unit of value,
+/// `[buying, selling]`, by its character's Barter skill on the server and the merchant's
+/// multipliers in the vendors file. Selling never fetches more than buying costs, so no
+/// multiplier makes caps out of nothing.
+fn prices_for(coop: &Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: u8, actor: Option<FormId>, merchant: u32) -> Result<[f32; 2], String> {
+    let skill = super::characters::as_character(&coop.characters, id, actor, rt, sim, |g| fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, fnv_game::actor_values::BARTER))? as f32;
+    let p = Prices::from_settings(sim.forms);
+    let [vb, vs] = super::server::vendors::mults(merchant);
+    let buy = p.buying(skill, 0) * vb;
+    let sell = (p.selling(skill, 0) * vs).min(buy);
+    Ok([buy, sell])
 }
 
 /// A player's game, each frame (module notes): its barter and crafting asked of the
@@ -88,6 +118,10 @@ pub fn trades_client(mut coop: ResMut<Coop>, mut online: Option<ResMut<nvf_play:
                     coop.characters.trade_takes.remove(&serial);
                     ot.answers.push((serial, Some(why)));
                 }
+                Trade::Prices { merchant, stock, buy, sell } => {
+                    info!("trade: the server's prices with {merchant:#010X} (goods in {stock:#010X}): buying {buy:.3}, selling {sell:.3}");
+                    ot.prices.push((merchant, [buy, sell]));
+                }
                 _ => {}
             }
         }
@@ -114,7 +148,24 @@ pub fn trades_server(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::si
                 (serial, answer)
             }
             Trade::Craft { serial, recipe, times, uses, makes } => (serial, craft(coop, sim, script.as_deref_mut(), id, &who, recipe, times, &uses, &makes)),
-            Trade::Done { .. } | Trade::Refused { .. } => continue,
+            Trade::Open { merchant, stock } => {
+                let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
+                match open(coop, sim, script.as_deref_mut(), id, actor, merchant) {
+                    Ok((own, [buy, sell])) => {
+                        if own != stock {
+                            info!("trade: {who}'s game has {merchant:#010X}'s goods in {stock:#010X}, the server's are in {own:#010X}");
+                        }
+                        info!("trade: {who} opened barter with {} ({merchant:#010X}): buying {buy:.3}, selling {sell:.3} a unit of value", sim.ref_name(None, merchant).unwrap_or("?"));
+                        coop.stash.watch(own, id);
+                        if let Some(link) = coop.link.as_ref() {
+                            link.send_reliable(Some(id), repl::pack_trade(&Trade::Prices { merchant, stock: own, buy, sell }));
+                        }
+                    }
+                    Err(why) => info!("trade: {who} opened barter with {merchant:#010X}: nothing sent ({why})"),
+                }
+                continue;
+            }
+            Trade::Done { .. } | Trade::Refused { .. } | Trade::Prices { .. } => continue,
         };
         let reply = match answer {
             Ok(()) => Trade::Done { serial },
@@ -127,6 +178,20 @@ pub fn trades_server(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::si
             link.send_reliable(Some(id), repl::pack_trade(&reply));
         }
     }
+}
+
+/// A barter menu opened (module notes): the server's container of `merchant`'s goods
+/// (made now if no player stood near it yet) and the player's prices.
+fn open(coop: &Coop, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, id: u8, actor: Option<FormId>, merchant: u32) -> Result<(u32, [f32; 2]), String> {
+    let actor = actor.ok_or("no body for the player here yet")?;
+    let script = script.ok_or("the server is not ready")?;
+    let rt = script.rt.as_mut().ok_or("the server is not ready")?;
+    nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(actor, FormId(merchant))).map_err(|e| format!("out of reach: {e}"))?;
+    let stock = nvf_play::menu::merchant_stock(Some(&mut *script), sim, FormId(merchant));
+    sim.world.get(stock).map_err(|e| format!("{e:?}"))?;
+    let rt = script.rt.as_mut().ok_or("the server is not ready")?;
+    let mults = prices_for(coop, sim, rt, id, Some(actor), merchant)?;
+    Ok((stock.0, mults))
 }
 
 /// A player's own items short of what its stand-in holds: refused (module notes).
@@ -158,7 +223,7 @@ fn barter(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, script: Option<&mu
         info!("trade: {who} out of reach of {merchant:#010X}: {why}");
         return refuse("Too far away to trade");
     }
-    let own = nvf_play::menu::merchant_stock(Some(script), sim, FormId(merchant));
+    let own = nvf_play::menu::merchant_stock(Some(&mut *script), sim, FormId(merchant));
     if own.0 != stock {
         info!("trade: {who} traded with {merchant:#010X} from {stock:#010X}; the server's goods are in {own}");
         return refuse("That merchant's goods are elsewhere");
@@ -173,14 +238,21 @@ fn barter(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, script: Option<&mu
     if paid > 0 && sim.world.item_count(stock, caps).unwrap_or(0) < paid {
         return refuse("The merchant does not have the caps");
     }
-    let (sold, bought) = (worth(sim.forms, sell), worth(sim.forms, buy));
-    let units: i64 = sell.iter().map(|&(_, n)| i64::from(n)).sum();
-    if i64::from(paid) > price_bound(sold, bought, units) {
-        warn!("trade: {who} asked {paid} caps for items worth {sold}, buying items worth {bought}: refused");
-        if let Some(store) = coop.characters.store() {
-            store.audit("refused", who, &format!("barter at {merchant:#010X}: {paid} caps for {sold} sold, {bought} bought"));
+    let Some(rt) = script.rt.as_mut() else { return refuse("The server is not ready") };
+    let mults = match prices_for(coop, sim, rt, id, Some(actor), merchant) {
+        Ok(m) => m,
+        Err(why) => {
+            info!("trade: {who}'s prices: {why}");
+            return refuse("Your character is not ready on the server");
         }
-        return refuse("The merchant will not pay that");
+    };
+    let most = most_paid(&sim.world, &Prices::from_settings(sim.forms), stock, mults, sell, buy);
+    if i64::from(paid) > most {
+        warn!("trade: {who} asked {paid} caps (the server's prices allow {most}: buying {:.3}, selling {:.3}) for {sell:?}, buying {buy:?}: refused", mults[0], mults[1]);
+        if let Some(store) = coop.characters.store() {
+            store.audit("refused", who, &format!("barter at {merchant:#010X}: {paid} caps, at most {most} at the server's prices"));
+        }
+        return refuse("That is not the merchant's price");
     }
     check_own(coop, &sim.world, id, who, sell, "sold")?;
     if paid < 0 {
@@ -220,7 +292,9 @@ fn barter(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, script: Option<&mu
         store.move_items(nvf_store::OWNER_CONTAINER, &super::stash::owner(stock.0), super::stash::rows_of(inv), vec![(who.to_string(), by.into_iter().collect())]);
         store.audit("barter", who, &format!("{merchant:#010X}: sold {sell:?}, bought {buy:?}, {paid} caps"));
     }
-    info!("trade: {who} traded with {} ({merchant:#010X}): sold {} stacks, bought {}, {paid} caps", sim.ref_name(None, merchant).unwrap_or("?"), sell.len(), buy.len());
+    // Every player with this merchant's menu open sees the goods as they are now.
+    coop.stash.touched(stock.0, false);
+    info!("trade: {who} traded with {} ({merchant:#010X}): sold {} stacks, bought {}, {paid} caps (at most {most})", sim.ref_name(None, merchant).unwrap_or("?"), sell.len(), buy.len());
     Ok(())
 }
 
@@ -262,13 +336,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_price_bound_pays_at_most_a_little_over_what_is_sold_less_half_what_is_bought() {
-        assert_eq!(price_bound(100, 0, 1), 126);
-        assert_eq!(price_bound(0, 100, 0), -50);
-        // Buying an item worth 100 for 40 caps (paid -40) is under the floor; for 60 it is not.
-        assert!(-40 > price_bound(0, 100, 0));
-        assert!(-60 <= price_bound(0, 100, 0));
-        // Selling junk worth nothing: a cap a unit.
-        assert_eq!(price_bound(0, 0, 3), 3);
+    fn selling_never_fetches_more_than_buying_costs_at_any_skill() {
+        let p = Prices::default();
+        for skill in [0.0, 25.0, 50.0, 100.0] {
+            assert!(p.selling(skill, 0) <= p.buying(skill, 0));
+        }
     }
 }

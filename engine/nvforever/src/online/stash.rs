@@ -32,6 +32,12 @@
 //!   take out of one another owns is a theft by the game's rules on the player's character
 //!   (`characters::Crime`).
 //!
+//! - **A merchant's goods** (§26.35): a barter menu's merchant container is watched as a
+//!   container is (`online::trade` starts the watch on [`Trade::Open`]), so the menu lists
+//!   the server's goods, changed for everyone by a trade or a restock
+//!   (`server::vendors`). The menu's own moves are the server's answer to the trade, never
+//!   a `Take` or a `Put`.
+//!
 //! Not yet [design]: an item's condition and mods (the view carries form and count; a
 //! taken weapon is whole); the owner's side that sees a theft turning on the player, a menu
 //! that waits for the server's contents before it lists, refilling (§18.1), players'
@@ -40,7 +46,7 @@
 use super::Coop;
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_coop::repl::{self, Stash};
+use nvf_coop::repl::{self, Stash, Trade};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Both sides' state (module notes).
@@ -66,8 +72,36 @@ pub struct Stashes {
     /// The client: the open container is a pocket; its moves asked and not answered.
     pocket: bool,
     asked_steals: Vec<(u32, nvf_play::menu::model::StealAsk)>,
+    /// The client: the open container is a barter's merchant container (the merchant).
+    barter: Option<u32>,
+    /// The server: views owed (a barter menu opened, `watch`), and containers changed
+    /// outside this module (a trade, a restock: `touched`), with whether the database
+    /// keeps them now.
+    owed: Vec<(u32, u8)>,
+    touched: BTreeMap<u32, bool>,
     /// Moves sent or taken, for the log.
     pub moves: u32,
+}
+
+impl Stashes {
+    /// The server: player `id` has container `c` open (a barter's merchant container): it
+    /// is sent `c`'s contents now and whenever they change.
+    pub(super) fn watch(&mut self, c: u32, id: u8) {
+        self.watchers.entry(c).or_default().insert(id);
+        self.owed.push((c, id));
+    }
+
+    /// The server: container `c` changed outside this module: every player watching it is
+    /// sent it again, and with `save` the database keeps it.
+    pub(super) fn touched(&mut self, c: u32, save: bool) {
+        *self.touched.entry(c).or_default() |= save;
+    }
+
+    /// The server: the containers the database keeps were put on the world (or there is no
+    /// database): a restock made now is not undone by them.
+    pub(super) fn kept_put(&self) -> bool {
+        self.kept_put
+    }
 }
 
 /// A container's counts by form, in `world`.
@@ -136,6 +170,9 @@ pub fn share_containers_server(
     let Some(sim) = sim.as_deref_mut() else { return };
     // The containers the database keeps, once, on the world the server plays.
     if !coop.stash.kept_put && script.as_deref().is_some_and(|s| s.rt.is_some()) {
+        if coop.characters.store().is_none() {
+            coop.stash.kept_put = true;
+        }
         if let Some(kept) = coop.characters.take_kept_containers() {
             coop.stash.kept_put = true;
             let mut put = 0;
@@ -333,6 +370,18 @@ pub fn share_containers_server(
             _ => {}
         }
     }
+    // Changed elsewhere (a trade, a restock): sent again, kept when asked.
+    for (c, save) in std::mem::take(&mut st.touched) {
+        if save {
+            if let (Some(store), Some(inv)) = (coop.characters.store(), sim.world.peek(FormId(c)).and_then(|s| s.inventory.as_ref())) {
+                store.move_items(nvf_store::OWNER_CONTAINER, &owner(c), rows_of(inv), Vec::new());
+            }
+        }
+        for id in st.watchers.get(&c).into_iter().flatten() {
+            views_for.push((c, *id));
+        }
+    }
+    views_for.append(&mut st.owed);
     for c in &changed {
         if let (Some(store), Some(inv)) = (coop.characters.store(), sim.world.peek(FormId(*c)).and_then(|s| s.inventory.as_ref())) {
             // A run-time reference's (a body's) too: its rows are put back only on the
@@ -384,8 +433,12 @@ pub fn share_containers_client(
             link.send_reliable(None, repl::pack_stash(&Stash::Steal { serial, victim: a.victim.0, item: a.item.0, count: a.count, put: a.put }));
         }
     }
-    // A pocket's moves are the server's answers ([`Stash::Stolen`]).
-    if let Some(c) = st.open.filter(|_| !st.pocket) {
+    // A pocket's moves are the server's answers ([`Stash::Stolen`]), and a barter's the
+    // server's answer to the trade: known again, never told.
+    if let Some(c) = st.open.filter(|_| st.barter.is_some()) {
+        st.known = counts(&sim.world, c);
+    }
+    if let Some(c) = st.open.filter(|_| !st.pocket && st.barter.is_none()) {
         let now = counts(&sim.world, c);
         let forms: BTreeSet<u32> = now.keys().chain(st.known.keys()).copied().collect();
         for f in forms {
@@ -403,23 +456,34 @@ pub fn share_containers_client(
         }
         st.known = now;
     }
-    let open = menu.as_deref().and_then(|m| m.0.as_ref()).and_then(|m| match m.mode {
-        nvf_play::menu::model::Mode::Container(c) => Some(c.0),
-        _ => None,
+    // A barter's goods are its merchant container's (§26.35).
+    let (open, barter) = menu.as_deref().and_then(|m| m.0.as_ref()).map_or((None, None), |m| match m.mode {
+        nvf_play::menu::model::Mode::Container(c) => (Some(c.0), None),
+        nvf_play::menu::model::Mode::Barter(merchant) => (m.trade.as_ref().map(|t| t.stock.0), Some(merchant.0)),
+        _ => (None, None),
     });
     st.pocket = menu.as_deref().and_then(|m| m.0.as_ref()).is_some_and(|m| m.steal.is_some());
-    if open != st.open {
+    if open != st.open || barter != st.barter {
         if let Some(old) = st.open {
             link.send_reliable(None, repl::pack_stash(&Stash::Close { container: old }));
         }
         st.open = open;
+        st.barter = barter;
         st.pages.clear();
         st.page_serial = None;
         st.viewed = false;
         if let Some(c) = open {
             st.known = counts(&sim.world, c);
-            info!("stash: {} opened: its contents are the server's", sim.ref_name(None, c).unwrap_or("?"));
-            link.send_reliable(None, repl::pack_stash(&Stash::Open { container: c }));
+            match barter {
+                Some(merchant) => {
+                    info!("stash: barter with {}: its goods are the server's", sim.ref_name(None, merchant).unwrap_or("?"));
+                    link.send_reliable(None, repl::pack_trade(&Trade::Open { merchant, stock: c }));
+                }
+                None => {
+                    info!("stash: {} opened: its contents are the server's", sim.ref_name(None, c).unwrap_or("?"));
+                    link.send_reliable(None, repl::pack_stash(&Stash::Open { container: c }));
+                }
+            }
         }
     }
     let mut redraw = false;
@@ -440,8 +504,10 @@ pub fn share_containers_client(
                 // the player is told (§18.1; this player's own moves are known already).
                 for (f, had) in st.known.iter().filter(|_| st.viewed && !st.pocket) {
                     let now = whole.iter().filter(|(g, _)| g == f).map(|(_, n)| *n).sum::<i32>();
-                    if now < *had {
-                        let line = format!("{} was taken by another player", sim.name(FormId(*f)).unwrap_or("Something"));
+                    // A merchant's caps go and come with every trade: not told.
+                    if now < *had && !(st.barter.is_some() && *f == nvf_play::menu::model::CAPS.0) {
+                        let what = sim.name(FormId(*f)).unwrap_or("Something");
+                        let line = if st.barter.is_some() { format!("{what} was bought by another player") } else { format!("{what} was taken by another player") };
                         info!("stash: {line} ({} of {had})", had - now);
                         if let Some(c) = corner.as_deref_mut() {
                             c.push(line.into());
@@ -449,8 +515,9 @@ pub fn share_containers_client(
                     }
                 }
                 let mut inv = fnv_sim::Inventory::new();
-                // A pocket's owner keeps on what this game drew it in.
-                if let Some(mine) = sim.world.peek(FormId(container)).and_then(|s| s.inventory.as_ref()).filter(|_| st.pocket) {
+                // A pocket's owner (and a merchant whose goods are on itself) keeps on what
+                // this game drew it in.
+                if let Some(mine) = sim.world.peek(FormId(container)).and_then(|s| s.inventory.as_ref()).filter(|_| st.pocket || st.barter == Some(container)) {
                     for (f, e, n) in mine.groups().filter(|g| g.1.equipped || g.1.live) {
                         inv.add_extra(f, n, e);
                     }

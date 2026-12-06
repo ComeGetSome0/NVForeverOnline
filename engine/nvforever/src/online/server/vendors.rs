@@ -1,0 +1,382 @@
+//! Merchants' presets (private fork, docs/design/online-server.md §26.35): what each
+//! merchant sells, the caps it holds, how often it restocks and its prices, set by the
+//! server's operator (owner, 2026-12-06: "trade presets for the merchants").
+//!
+//! The file (server.ini's `vendors`, `--vendors <file>`; the template
+//! `tools/online/vendors.txt`), one `[name]` block a rule, `key = value` lines:
+//!
+//! - `merchant`: who the rule is for: a placed merchant (an Editor ID, a load-order FormID
+//!   or `plugin.esp:<FormID>`), an NPC or creature base (every placed merchant of it), or
+//!   the merchant container itself; several, separated by commas. The block `[default]`
+//!   names none: it is for every merchant no other rule names.
+//! - `goods`: loot presets (the loot file, §26.33) rolled into the merchant's container at
+//!   each restock, comma-separated. `keep`: `yes` (the default) puts them beside the
+//!   game's own goods (the container rolled anew from its base), `no` makes them the only
+//!   goods.
+//! - `caps`: the caps the merchant holds after each restock (a number or `a-b`); none: as
+//!   the game gives them.
+//! - `restock`: real minutes from one restock to the next (0, the default: the game's own
+//!   twice a game week, `fnv_sim::world::is_merchant_restock_day`). A merchant the server
+//!   restocks on its own clock is no longer restocked by the game's (its container's
+//!   Respawns flag is taken off on the server), so a restock is always seen by every player
+//!   and kept in the database.
+//! - `buy`, `sell`: multipliers on the game's prices (by the player's Barter skill, the
+//!   game's settings): what the player pays and what it is paid (1: as the game has them).
+//!   Selling never fetches more than buying costs (`online::trade`).
+//!
+//! A rule that has `goods` or `caps` restocks once when the server starts, so its goods
+//! are there from the first barter. A merchant named by two rules takes the first.
+//! Commands: `vendors` (each rule, the merchants it found, the next restock), `restock
+//! <name>|all` (now). Random source: the server's own. Log: `vendor: ...`.
+
+use crate::online::Coop;
+use bevy::prelude::*;
+use fnv_sim::FormId;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
+
+/// Seconds between the rounds.
+const EVERY: f32 = 1.0;
+
+/// One rule of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rule {
+    pub name: String,
+    pub merchants: Vec<String>,
+    pub goods: Vec<String>,
+    pub keep: bool,
+    pub caps: Option<super::loot::Span>,
+    /// Real minutes; 0: the game's own restock.
+    pub restock: f32,
+    pub buy: f32,
+    pub sell: f32,
+}
+
+impl Rule {
+    fn new(name: &str) -> Rule {
+        Rule { name: name.to_string(), merchants: Vec::new(), goods: Vec::new(), keep: true, caps: None, restock: 0.0, buy: 1.0, sell: 1.0 }
+    }
+
+    /// The `[default]` block: for every merchant no other rule names.
+    fn is_default(&self) -> bool {
+        self.name.eq_ignore_ascii_case("default")
+    }
+
+    /// Whether it changes the goods or caps (and so restocks at the server's start).
+    fn fills(&self) -> bool {
+        !self.goods.is_empty() || self.caps.is_some()
+    }
+}
+
+fn list(v: &str) -> Vec<String> {
+    v.split(',').map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+fn mult(v: &str) -> Result<f32, String> {
+    v.parse::<f32>().ok().filter(|m| m.is_finite() && (0.0..=100.0).contains(m)).ok_or_else(|| format!("not a multiplier (0 to 100): {v:?}"))
+}
+
+/// The vendors file read (module notes); an error names its line.
+pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
+    let mut rules: Vec<Rule> = Vec::new();
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        let at = |e: String| format!("line {}: {e}", n + 1);
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            let name = name.trim();
+            if name.is_empty() || name.contains(char::is_whitespace) || rules.iter().any(|r| r.name.eq_ignore_ascii_case(name)) {
+                return Err(at(format!("a rule needs a name of its own, one word: [{name}]")));
+            }
+            rules.push(Rule::new(name));
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { return Err(at(format!("expected key = value, got {line:?}"))) };
+        let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
+        let Some(r) = rules.last_mut() else { return Err(at("a key before the first [rule]".into())) };
+        match key.as_str() {
+            "merchant" | "merchants" => r.merchants.extend(list(value)),
+            "goods" => r.goods.extend(list(value)),
+            "keep" => {
+                r.keep = match value.to_ascii_lowercase().as_str() {
+                    "yes" | "on" | "true" | "1" => true,
+                    "no" | "off" | "false" | "0" => false,
+                    _ => return Err(at(format!("keep is yes or no, not {value:?}"))),
+                }
+            }
+            "caps" => r.caps = if value.is_empty() { None } else { Some(super::loot::Span::parse(value).ok_or_else(|| at(format!("caps is a number or a-b, not {value:?}")))?) },
+            "restock" => r.restock = value.parse::<f32>().ok().filter(|m| m.is_finite() && (*m == 0.0 || (0.5..=60.0 * 24.0 * 30.0).contains(m))).ok_or_else(|| at(format!("restock is real minutes (0: the game's own, else 0.5 or more), not {value:?}")))?,
+            "buy" => r.buy = mult(value).map_err(at)?,
+            "sell" => r.sell = mult(value).map_err(at)?,
+            _ => return Err(at(format!("unknown key {key:?}"))),
+        }
+    }
+    for r in &rules {
+        if r.is_default() && !r.merchants.is_empty() {
+            return Err("[default] is for every merchant no other rule names: it names none".into());
+        }
+        if !r.is_default() && r.merchants.is_empty() {
+            return Err(format!("[{}]: no merchant", r.name));
+        }
+        if let Some(g) = r.goods.iter().find(|g| super::loot::preset(g).is_none()) {
+            return Err(format!("[{}]: goods preset {g:?} is not in the loot file (server.ini's loot)", r.name));
+        }
+    }
+    Ok(rules)
+}
+
+static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
+
+/// Read the vendors file (main, at start, after the loot file). No file: no rules.
+pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
+    let rules = match path {
+        Some(p) => parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?,
+        None => Vec::new(),
+    };
+    let n = rules.len();
+    let _ = RULES.set(rules);
+    Ok(n)
+}
+
+/// Each merchant's rule (an index into the rules), once the world is there.
+static BY_MERCHANT: Mutex<BTreeMap<u32, usize>> = Mutex::new(BTreeMap::new());
+/// What the operator asked for (`restock <name>|all`), taken by the next round.
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Each rule in words, for `vendors`.
+static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The price multipliers for barter with `merchant` (a placed reference), `[buy, sell]`:
+/// its rule's, else `[default]`'s, else 1.
+pub fn mults(merchant: u32) -> [f32; 2] {
+    let Some(rules) = RULES.get() else { return [1.0, 1.0] };
+    let i = BY_MERCHANT.lock().ok().and_then(|m| m.get(&merchant).copied());
+    match i.and_then(|i| rules.get(i)).or_else(|| rules.iter().find(|r| r.is_default())) {
+        Some(r) => [r.buy, r.sell],
+        None => [1.0, 1.0],
+    }
+}
+
+/// `restock <name>|all` (admin).
+pub(in crate::online) fn ask(name: &str) -> Result<String, String> {
+    let rules = RULES.get().filter(|r| !r.is_empty()).ok_or("no vendors file (server.ini's vendors names none)")?;
+    if !name.eq_ignore_ascii_case("all") && !rules.iter().any(|r| r.name.eq_ignore_ascii_case(name)) {
+        return Err(format!("no rule {name:?} (vendors lists them)"));
+    }
+    ASKED.lock().map_err(|_| "busy")?.push(name.to_string());
+    Ok(format!("restock {name}: at the next round"))
+}
+
+/// `vendors` (admin).
+pub(in crate::online) fn shown() -> Vec<String> {
+    let s = SHOWN.lock().map(|s| s.clone()).unwrap_or_default();
+    if s.is_empty() {
+        let n = RULES.get().map_or(0, Vec::len);
+        return vec![if n == 0 { "no vendors file (server.ini's vendors names none): the game's prices and restocks".into() } else { format!("{n} vendor rules, not started yet (the world loads)") }];
+    }
+    s
+}
+
+/// One merchant the server keeps: its goods' container and its next restock (seconds of
+/// the server's clock; `None`: the game's own).
+#[derive(Clone, Debug)]
+struct Kept {
+    merchant: FormId,
+    stock: FormId,
+    rule: usize,
+    next: Option<f64>,
+}
+
+/// The server's merchants (module notes).
+#[derive(Resource, Default)]
+pub struct Vendors {
+    last: f32,
+    kept: Option<Vec<Kept>>,
+    rng: Option<super::loot::Rng>,
+}
+
+/// The server, each second (module notes): merchants found once the world is there, then
+/// restocked on their clocks.
+pub(in crate::online) fn vendors_server(time: Res<Time>, mut coop: ResMut<Coop>, mut st: ResMut<Vendors>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    let now = time.elapsed_secs();
+    if now - st.last < EVERY {
+        return;
+    }
+    st.last = now;
+    let Some(rules) = RULES.get().filter(|r| !r.is_empty()) else { return };
+    if !coop.link.as_ref().is_some_and(|l| l.is_host()) {
+        return;
+    }
+    // After the containers the database keeps are on the world: a restock is not undone.
+    if !coop.stash.kept_put() {
+        return;
+    }
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    let coop = &mut *coop;
+    let st = &mut *st;
+    let clock = f64::from(now);
+    if st.kept.is_none() {
+        let kept = nvf_play::script::with_world(rt, sim, |rt| find(&mut rt.game, rules, clock));
+        info!("vendor: {} merchants under the vendors file's {} rules", kept.len(), rules.len());
+        st.kept = Some(kept);
+    }
+    let asked: Vec<String> = ASKED.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
+    let rng = st.rng.get_or_insert_with(super::loot::Rng::new);
+    let Some(kept) = st.kept.as_mut() else { return };
+    let mut done = 0;
+    for k in kept.iter_mut() {
+        let rule = &rules[k.rule];
+        let now_asked = asked.iter().any(|a| a.eq_ignore_ascii_case("all") || a.eq_ignore_ascii_case(&rule.name));
+        let due = k.next.is_some_and(|t| clock >= t);
+        if !(due || now_asked) {
+            continue;
+        }
+        let line = nvf_play::script::with_world(rt, sim, |rt| restock(&mut rt.game, k, rule, rng));
+        info!("vendor: {} restocked ({}): {line}", sim.ref_name(None, k.merchant.0).unwrap_or("?"), rule.name);
+        coop.stash.touched(k.stock.0, true);
+        if let Some(store) = coop.characters.store() {
+            store.audit("restock", "server", &format!("{:#010X} ({}): {line}", k.merchant.0, rule.name));
+        }
+        if rule.restock > 0.0 {
+            k.next = Some(clock + f64::from(rule.restock) * 60.0);
+        }
+        done += 1;
+    }
+    if done > 0 || st.last as i64 % 30 == 0 {
+        let mut lines = Vec::new();
+        for (i, r) in rules.iter().enumerate() {
+            let mine: Vec<&Kept> = kept.iter().filter(|k| k.rule == i).collect();
+            let next = mine.iter().filter_map(|k| k.next).reduce(f64::min);
+            let when = match next {
+                Some(t) => format!("next restock in {:.1} min", ((t - clock) / 60.0).max(0.0)),
+                None => "the game's own restocks".into(),
+            };
+            lines.push(format!(
+                "[{}]: {} merchants, goods {}{}, caps {}, buy x{}, sell x{}; {when}",
+                r.name,
+                mine.len(),
+                if r.goods.is_empty() { "the game's".into() } else { r.goods.join(", ") },
+                if r.goods.is_empty() || !r.keep { "" } else { " beside the game's" },
+                r.caps.map_or("the game's".into(), |c| if c.0 == c.1 { c.0.to_string() } else { format!("{}-{}", c.0, c.1) }),
+                r.buy,
+                r.sell
+            ));
+        }
+        if let Ok(mut s) = SHOWN.lock() {
+            *s = lines;
+        }
+    }
+}
+
+/// Every merchant of the load order (a placed actor naming a merchant container) under its
+/// rule (module notes), the game's restock taken off those the server restocks.
+fn find(game: &mut fnv_game::Game<'_>, rules: &[Rule], clock: f64) -> Vec<Kept> {
+    // Each rule's forms.
+    let mut named: Vec<(FormId, usize)> = Vec::new();
+    for (i, r) in rules.iter().enumerate() {
+        for m in &r.merchants {
+            match super::events::form(game, m) {
+                Ok(f) => named.push((f, i)),
+                Err(e) => error!("vendor: [{}]: merchant {m:?}: {e}; left out", r.name),
+            }
+        }
+    }
+    let default = rules.iter().position(Rule::is_default);
+    let placed = game.world.placed;
+    let mut out = Vec::new();
+    let mut by = BTreeMap::new();
+    for (&stock, merchants) in &placed.merchant_containers {
+        for &m in merchants {
+            let base = placed.get(m).map(|p| p.base);
+            let rule = named.iter().find(|(f, _)| *f == m || Some(*f) == base || *f == stock).map(|(_, i)| *i).or(default);
+            let Some(rule) = rule else { continue };
+            by.insert(m.0, rule);
+            let r = &rules[rule];
+            // The goods' container a script may have set since.
+            let stock = game.merchant_container(m).unwrap_or(stock);
+            let ours = r.restock > 0.0;
+            if ours {
+                if let Some(b) = placed.get(stock).map(|p| p.base) {
+                    game.world.set_container_respawns(b, false);
+                }
+            }
+            let next = if r.fills() { Some(clock) } else if ours { Some(clock + f64::from(r.restock) * 60.0) } else { None };
+            out.push(Kept { merchant: m, stock, rule, next });
+        }
+    }
+    for (f, i) in &named {
+        if !by.values().any(|r| r == i) {
+            warn!("vendor: [{}]: {} names no merchant here (a merchant is an actor with a merchant container)", rules[*i].name, game.data.name(*f));
+        }
+    }
+    if let Ok(mut b) = BY_MERCHANT.lock() {
+        *b = by;
+    }
+    out
+}
+
+/// Merchant `k` restocked by `rule` (module notes): what it holds now, in words.
+fn restock(game: &mut fnv_game::Game<'_>, k: &Kept, rule: &Rule, rng: &mut super::loot::Rng) -> String {
+    let world = &mut game.world;
+    let is_container = world.placed.get(k.stock).is_some_and(|p| world.forms.sig(p.base).as_ref() == Some(b"CONT"));
+    if !is_container {
+        return format!("its goods are on itself ({}), not restocked", k.stock);
+    }
+    let caps = nvf_play::menu::model::CAPS;
+    if rule.keep {
+        // The game's own goods rolled anew from its base.
+        world.reset_container_any(k.stock);
+    } else {
+        let _ = world.get(k.stock);
+        let _ = world.remove_all_items(k.stock);
+    }
+    let mut got = Vec::new();
+    for g in &rule.goods {
+        if let Some(p) = super::loot::preset(g) {
+            got.extend(super::loot::give(game, k.stock, p, rng, "vendor"));
+        }
+    }
+    let world = &mut game.world;
+    if let Some(span) = rule.caps {
+        let had = world.item_count(k.stock, caps).unwrap_or(0);
+        if had > 0 {
+            let _ = world.remove_item(k.stock, caps, had);
+        }
+        let n = span.roll(rng) as i32;
+        if n > 0 {
+            let _ = world.add_item(k.stock, caps, n);
+        }
+    }
+    let stacks = world.peek(k.stock).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.groups().filter(|g| g.0 != caps).count());
+    let held = world.item_count(k.stock, caps).unwrap_or(0);
+    format!("{stacks} stacks, {held} caps{}", if got.is_empty() { String::new() } else { format!(" ({})", got.join(", ")) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_vendors_file_reads_its_rules() {
+        let r = parse("[default]\nrestock = 60\nbuy = 1.1 # dearer\n[chet]\nmerchant = GSChetREF, 0010C0A1\nkeep = no\ncaps = 300-600\nsell = 0.8\n").unwrap();
+        assert_eq!(r.len(), 2);
+        assert!(r[0].is_default() && !r[0].fills());
+        assert_eq!((r[0].restock, r[0].buy, r[0].sell), (60.0, 1.1, 1.0));
+        assert_eq!(r[1].merchants, vec!["GSChetREF".to_string(), "0010C0A1".to_string()]);
+        assert_eq!((r[1].keep, r[1].caps, r[1].sell), (false, Some(super::super::loot::Span(300, 600)), 0.8));
+        assert!(r[1].fills());
+    }
+
+    #[test]
+    fn a_vendors_file_refuses_what_cannot_run() {
+        assert!(parse("restock = 5\n").is_err());
+        assert!(parse("[a]\nrestock = 5\n").is_err());
+        assert!(parse("[default]\nmerchant = x\n").is_err());
+        assert!(parse("[a]\nmerchant = x\nkeep = maybe\n").is_err());
+        assert!(parse("[a]\nmerchant = x\nbuy = -1\n").is_err());
+        assert!(parse("[a]\nmerchant = x\nrestock = 0.1\n").is_err());
+        assert!(parse("[a]\nmerchant = x\ngoods = no-such-preset\n").is_err());
+        assert!(parse("[a]\nmerchant = x\n[A]\nmerchant = y\n").is_err());
+    }
+}

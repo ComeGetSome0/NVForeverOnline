@@ -2991,10 +2991,13 @@ fn sync(
         if m.hide_misc_quest != tweaks.hide_misc_quest {
             m.hide_misc_quest = tweaks.hide_misc_quest;
         }
-        if m.free_item_price != tweaks.free_item_price {
-            m.free_item_price = tweaks.free_item_price;
+        // An online server's player trades at the server's prices (nvforever online-server.md
+        // §26.35): the price tweaks are its own game's, not the server's.
+        let free_price = if m.online { 0.0 } else { tweaks.free_item_price };
+        if m.free_item_price != free_price {
+            m.free_item_price = free_price;
         }
-        let kind_mults = tweaks.barter_by_kind.then_some(crate::menu::model::BarterKindMults {
+        let kind_mults = (tweaks.barter_by_kind && !m.online).then_some(crate::menu::model::BarterKindMults {
             sell: [tweaks.barter_sell_armor, tweaks.barter_sell_weapon, tweaks.barter_sell_aid, tweaks.barter_sell_ammo, tweaks.barter_sell_misc, tweaks.barter_sell_weapon_mod],
             buy: [tweaks.barter_buy_armor, tweaks.barter_buy_weapon, tweaks.barter_buy_aid, tweaks.barter_buy_ammo, tweaks.barter_buy_misc, tweaks.barter_buy_weapon_mod],
             water_unscaled: tweaks.barter_water_unscaled,

@@ -1,0 +1,35 @@
+# NVForever online server merchants' presets (server.ini's `vendors = server/vendors.txt`,
+# docs/design/online-server.md section 26.35). Every merchant's goods and caps are the
+# server's, one stock for all players; this file says what they hold, how often they
+# restock and at what prices. "#" starts a comment.
+#
+# One [name] block a rule, `key = value` lines:
+#   merchant  who it is for: a placed merchant (Editor ID, FormID or plugin.esp:<FormID>),
+#             an NPC base (every merchant of it) or the merchant container; comma-separated.
+#             [default] names none: it is for every merchant no other rule names.
+#   goods     loot presets (the loot file, server.ini's loot) rolled in at each restock.
+#   keep      yes (the default): the presets go beside the game's own goods, rolled anew;
+#             no: the presets are the only goods.
+#   caps      the caps after each restock: a number or a-b (none: as the game gives).
+#   restock   real minutes between restocks (0, the default: the game's own, twice a game
+#             week). A rule with goods or caps also restocks when the server starts.
+#   buy       multiplier on what players pay (1: the game's price by their Barter skill).
+#   sell      multiplier on what players are paid (never more than buying costs).
+#
+# Commands in the server window: `vendors` (the rules and the next restock),
+# `restock <rule>|all` (now).
+
+[default]
+restock = 120
+buy = 1
+sell = 1
+
+# An example: Chet in Goodsprings sells more ammunition and medicine, holds 300 to 600 caps
+# and restocks every 30 minutes; he pays a little less than other merchants.
+# [chet]
+# merchant = GSChet
+# goods = vendor-ammo, vendor-meds
+# keep = yes
+# caps = 300-600
+# restock = 30
+# sell = 0.9
