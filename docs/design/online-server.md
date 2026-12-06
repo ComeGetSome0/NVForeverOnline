@@ -3877,7 +3877,20 @@ look: another player under its field is drawn as the game draws a cloaked actor.
 - **Checked** [observed 2026-12-06]: clippy (`-D warnings`) of nvf-coop, nvf-play and
   nvforever (engine workspace; `crates/` unchanged); unit tests (`release-quick`):
   nvf-coop 61 passed, nvforever's `online::server::hits`, `holdings`, `checks` and
-  `online::wire` 20 passed. The engine test suite not run (the owner's wish).
+  `online::wire` 20 passed. The engine test suite not run (the owner's wish). A live
+  run (release-quick, a server with FalloutNV.esm only and a copy of the test server.ini,
+  a headless client starting beside Chet in the General Store): `blast:` with a Frag
+  Grenade on Chet (0x00104C79) at nine points round the player, two taken (`co-op: player
+  2 (0xFF000000) hit 0x00104C79 for 20.0`), seven refused `hits: player 2 (tester)'s hit
+  refused (7 so far): blast of WeapGrenadeFrag on 0x00104C79: a wall between the blast and
+  it`. A Stealth Boy given by the server and used on the stand-in (`run on 1
+  player.EquipItem StealthBoy`): `stealth: player 2 (tester) cloaked (Chameleon 75 on its
+  stand-in)`, the puppet `cloaked: drawn see-through`, and 120 s later `stealth: player 2
+  (tester) seen again (Chameleon 0 on its stand-in)`, `no longer cloaked`. Not seen live:
+  the power and sneak attacks' refusals (the forged machete hits were refused first by
+  `authority`'s reach, Chet being 520 units off, and `run ... player.MoveTo` does not move
+  a player's game; the unit tests cover them), a weapon's mods told, a second client
+  drawing the cloaked one.
 - **Not yet**: the target's perks on the critical chance; a cloaked player is still seen
   by the NPCs of a client's own world only as the server decides; weapon mods made before
   this build are not on the server's stand-ins until taken off and put on again or the
