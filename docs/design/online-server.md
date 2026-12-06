@@ -3871,3 +3871,15 @@ sneaks, and the players' name tags must be seen from much less far.
 - The test aid `NVF_PLAY_TEST_MARKS_LOG` now ends each player's line with its distance,
   the range and whether its tag is drawn (`shown`, `hidden: sneaking`, `hidden: out of
   range`, `hidden: behind a wall`).
+- **Checked (2026-12-06)**, one `release-quick` build of `online/test-nametag` (this step
+  merged into `online/npc-strength-0`), a server with `nametag-range = 1350` and two
+  windowed clients by the Goodsprings ranch house: Alpha on the rock at (-70618, -500)
+  looking south, Bravo put 400, then 1130, then 2200 units in front of it, sneaking from
+  40 s to 50 s (`NVF_PLAY_TEST_CONTROL` `sneak`). Alpha's game logged the server's range
+  (`standing: ... seen out to 1350 units at most`) and, with `NVF_PLAY_TEST_MARKS_LOG`:
+  400 units `shown`; crouched `hidden: sneaking` (`name tags: 0 player(s) in sight, ...,
+  sneaking: [Bravo]`), its frame shows the crouched Bravo without a tag; standing up again
+  `shown` (tag back in the frame); 1130 units `shown`; 2200 units `hidden: out of range`
+  (with the old 4000 it would have been drawn). Clippy (`-p nvf-coop -p nvf-play -p
+  nvforever`) clean; the engine test suite was skipped at the owner's request. Test build
+  and `NVForever-online-test-7ab9deaf4.zip`.
