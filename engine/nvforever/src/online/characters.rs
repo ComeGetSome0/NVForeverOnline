@@ -55,6 +55,7 @@
 
 use super::Coop;
 use bevy::prelude::*;
+use fnv_sim::inventory::Extra;
 use fnv_sim::FormId;
 use nvf_coop::net;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -149,8 +150,9 @@ pub struct Kept {
     /// (`online::creation`).
     to_make: bool,
     /// The server: its own moves of players' items not yet on their stand-ins
-    /// ([`Kept::moved`]): player, form, count (+ to it, - from it).
-    moves: Vec<(u8, u32, i32)>,
+    /// ([`Kept::moved`]): player, form, count (+ to it, - from it), and which units
+    /// ([`Units`]).
+    moves: Vec<(u8, u32, i32, Units)>,
     /// The server: the newest intents' number taken from each player, its checksums that
     /// parted in a row, the worn items told of that its stand-in does not hold (logged
     /// once), and its shots and ammunition spent since its last checksum
@@ -233,12 +235,30 @@ pub(super) struct Last {
     to_put: bool,
 }
 
+/// Which units a move of the server's ([`Kept::moved_units`]) takes or gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Units {
+    /// Any units (a plain count).
+    Any,
+    /// Taken off for the dropped reference given: it gets their condition and mods.
+    To(FormId),
+    /// Given back as these: a picked-up reference's condition and mods.
+    With(Extra),
+}
+
 impl Kept {
     /// The server moved `count` of player `id`'s item `form` (+ to it, - from it): it goes
     /// on the player's stand-in (module notes).
     pub(super) fn moved(&mut self, id: u8, form: u32, count: i32) {
+        self.moved_units(id, form, count, Units::Any);
+    }
+
+    /// As [`Kept::moved`], naming the units (`Units`): a dropped item's condition and mods
+    /// go to the reference made of it, a picked-up one's come back with it
+    /// (online-server.md §26.39).
+    pub(super) fn moved_units(&mut self, id: u8, form: u32, count: i32, units: Units) {
         if count != 0 {
-            self.moves.push((id, form, count));
+            self.moves.push((id, form, count, units));
         }
     }
 
@@ -419,7 +439,7 @@ pub(super) fn held_by(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_
         Some(s) => s.inventory.as_ref(),
         None => last.player.actor.inventory.as_ref(),
     };
-    let pending: i32 = k.moves.iter().filter(|(i, f, _)| *i == id && *f == form).map(|m| m.2).sum();
+    let pending: i32 = k.moves.iter().filter(|(i, f, _, _)| *i == id && *f == form).map(|m| m.2).sum();
     Some(inv.map_or(0, |i| i.count(FormId(form))) + pending)
 }
 
@@ -663,15 +683,30 @@ fn server_holdings(
     use nvf_coop::net::intent;
     let mut out = Vec::new();
     let name = |k: &Kept, id: u8| k.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone());
-    for (id, form, count) in std::mem::take(&mut k.moves) {
+    for (id, form, count, units) in std::mem::take(&mut k.moves) {
         let actor = actors.get(&id).and_then(|a| a.0);
         let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) else { continue };
         if count > 0 {
-            inv.add(FormId(form), count);
+            match units {
+                Units::With(extra) => inv.add_extra(FormId(form), count, Extra { equipped: false, ..extra }),
+                _ => inv.add(FormId(form), count),
+            };
         } else {
-            let took = inv.remove(FormId(form), -count);
+            let groups = inv.take(FormId(form), -count);
+            let took: i32 = groups.iter().map(|g| g.1).sum();
             if took < -count {
                 warn!("holdings: the server took {} of {form:#010X} from {}, whose stand-in held {took}", -count, name(k, id));
+            }
+            // A drop: the reference made of it keeps the units' condition and mods, as the
+            // game's own drop does (`World::drop_item`).
+            if let (Units::To(r), Some((extra, _))) = (units, groups.first()) {
+                let extra = Extra { equipped: false, ..*extra };
+                if let Ok(s) = sim.world.get(r) {
+                    if !extra.is_plain() {
+                        info!("holdings: {}'s dropped {form:#010X} {r} keeps its condition {:?} and mods {}", name(k, id), extra.condition, extra.mods);
+                    }
+                    s.extra = extra;
+                }
             }
         }
     }

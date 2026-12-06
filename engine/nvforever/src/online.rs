@@ -2516,7 +2516,19 @@ fn stand_ins(
                 // What the hit wears the armour by: its damage before armour (a far fight's,
                 // with no armour step, its whole damage), as the game's own hits (§26.38).
                 let raw = h.armour.map_or(h.dealt, |a| a.raw).max(0.0);
+                let (before, stepped) = (h.dealt, h.armour.is_some());
                 h.dealt = nvf_play::combat::armoured_damage(c, script.as_deref_mut(), sim, by.unwrap_or(FormId(0)), h.target, h).max(0.0);
+                // The limb's damage goes by the health damage dealt (the game's rule,
+                // `Damage::limb_damage`), so it falls with the armour as the health
+                // damage does: a player's hit reckoned it on a puppet without armour
+                // (§26.39). An NPC's comes about the same.
+                if let (true, Some(l)) = (stepped && before > 0.0, h.limb.as_mut()) {
+                    let was = l.damage;
+                    l.damage *= f64::from(h.dealt / before);
+                    if (was - l.damage).abs() > 0.05 {
+                        info!("combat: {}'s limb damage on {} through its armour: {was:.1} -> {:.1}", by.map_or_else(|| "something".to_string(), |b| b.to_string()), h.target, l.damage);
+                    }
+                }
                 (h.armour, h.taken) = (Some(fnv_combat::damage::ArmourIn { raw, floor_base: raw, part_mult: 1.0, ..Default::default() }), true);
                 // An NPC's or a creature's hit on a player is times the server's
                 // `npc-damage`, its limb damage too (§26.36); the player's game takes it

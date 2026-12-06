@@ -1319,8 +1319,9 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
                             s.player_drop = true;
                         }
                         r.loose += 1;
-                        // Off the player's stand-in (`online::characters`).
-                        coop.characters.moved(id, base, -n);
+                        // Off the player's stand-in (`online::characters`); the reference
+                        // keeps the units' condition and mods (§26.39).
+                        coop.characters.moved_units(id, base, -n, super::characters::Units::To(made));
                         if n < count {
                             coop.checks.refuse(coop.characters.store(), &who, id, "drop", &format!("{} x{count} ({base:#010X}): its stand-in held {n}, which alone is placed", sim.name(FormId(base)).unwrap_or("?")), now);
                             coop.characters.recount(id, base);
@@ -1354,8 +1355,11 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
                             r.resend(id, reference);
                             continue;
                         }
+                        // Its condition and mods come back with it (a dropped armour's
+                        // wear, §26.39); its owner stays the theft's business below.
+                        let kept = sim.world.peek(rf).map(|s| fnv_sim::inventory::Extra { condition: s.extra.condition, mods: s.extra.mods, ..Default::default() }).filter(|e| !e.is_plain());
                         let _ = sim.world.set_deleted(rf, true);
-                        coop.characters.moved(id, base, count.max(1));
+                        coop.characters.moved_units(id, base, count.max(1), kept.map_or(super::characters::Units::Any, super::characters::Units::With));
                         // A world item another owns is a theft by the game's rules.
                         if !dropped {
                             coop.characters.crime(id, super::characters::Crime::Took { reference: rf, item: FormId(base), count: count.max(1) });

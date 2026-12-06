@@ -3968,6 +3968,21 @@ single-player game's and was right.
   wears its own armour by the same rule, so the two stay together; its WEAR intents are
   then no fall, or a rounding one. The server's condition is the one that counts in its
   armour step and is kept with the character.
+- **Limb damage through armour** (the owner's PvP play, 2026-12-06: the torso took 10.7
+  with Combat Armor or without): a player's hit reckons its limb damage on a puppet with
+  no armour, and the server's armour step took off only its health damage. The limb's
+  damage is the health damage dealt times the weapon's Limb Dmg Mult (the game's rule), so
+  the server now scales it by the health damage after its armour step over the hit's
+  before it (`stand_ins`; logged `limb damage on ... through its armour: a -> b`); an
+  NPC's hit, reckoned the same way, comes about unchanged [design].
+- **A dropped item keeps its condition and mods on the server**: a player's drop made a
+  new reference at full condition, and the item picked up again came back so, while the
+  player's game kept its own (Combat Armor at 84 % in the player's game, 100 % on the
+  server). The units taken off the stand-in for a drop now give the reference their
+  condition and mods (`characters::Units::To`), and a picked-up reference's condition and
+  mods go back with it (`Units::With`), as the game's own drop does (`World::drop_item`).
+  No wire change: which unit of several of one item a player dropped is not told, so the
+  server takes the first of its stand-in's.
 - Protocol 177: server and clients must update. (Written as 26.38 on its branch
   `online/armor-fix-0`; renumbered at the merge, §26.40.)
 
