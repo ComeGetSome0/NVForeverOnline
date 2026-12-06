@@ -220,6 +220,9 @@ pub enum Trade {
     /// Server to client: the prices of a barter with `merchant` (its goods in `stock` on
     /// the server): what one unit of value costs the player (`buy`) and fetches (`sell`).
     Prices { merchant: u32, stock: u32, buy: f32, sell: f32 },
+    /// Server to client: the merchant's goods in `stock` were restocked; the view that
+    /// follows is the new stock, not another player's barter.
+    Restocked { stock: u32 },
 }
 
 
@@ -278,6 +281,10 @@ pub fn pack_trade(m: &Trade) -> Vec<u8> {
             u(&mut b, buy.to_bits());
             u(&mut b, sell.to_bits());
         }
+        Trade::Restocked { stock } => {
+            u(&mut b, 6);
+            u(&mut b, *stock);
+        }
     }
     b
 }
@@ -321,6 +328,7 @@ pub fn unpack_trade(item: &[u8]) -> Option<Trade> {
             }
             Trade::Prices { merchant, stock, buy, sell }
         }
+        6 => Trade::Restocked { stock: r.u32()? },
         _ => return None,
     };
     Some(m)
@@ -1635,6 +1643,7 @@ mod tests {
             Trade::Refused { serial: 5, why: "out of reach".into() },
             Trade::Open { merchant: 0x0010_4C0F, stock: 0x0010_4C40 },
             Trade::Prices { merchant: 0x0010_4C0F, stock: 0x0010_4C40, buy: 1.3, sell: 0.7 },
+            Trade::Restocked { stock: 0x0010_4C40 },
         ] {
             let b = pack_trade(&m);
             assert_eq!(unpack_trade(&b), Some(m));

@@ -51,7 +51,7 @@ pub(super) fn add(app: &mut App) {
         // A new character made in the menus and checked by the server (`creation`).
         .add_systems(Update, creation::make_characters_client.after(accounts::accounts_client).before(characters::keep_characters))
         // The shared containers (`stash`), after the stream is read.
-        .add_systems(Update, stash::share_containers_client.after(replication::replicate))
+        .add_systems(Update, stash::share_containers_client.after(replication::replicate).after(trade::trades_client))
         // Deaths and respawns (`life`): a dead player's things go to its body before the
         // stash's moves are read.
         .add_systems(Update, life::lives_client.after(replication::replicate).before(stash::share_containers_client));

@@ -79,6 +79,9 @@ pub struct Stashes {
     /// keeps them now.
     owed: Vec<(u32, u8)>,
     touched: BTreeMap<u32, bool>,
+    /// The server: merchant containers restocked (`restocked`), told to their watchers
+    /// before their view. The client: the open merchant's next view is a restock.
+    restocked: BTreeSet<u32>,
     /// Moves sent or taken, for the log.
     pub moves: u32,
 }
@@ -95,6 +98,21 @@ impl Stashes {
     /// sent it again, and with `save` the database keeps it.
     pub(super) fn touched(&mut self, c: u32, save: bool) {
         *self.touched.entry(c).or_default() |= save;
+    }
+
+    /// The server: merchant container `c` was restocked: its watchers are told so (not
+    /// another player's barter) and sent it again; the database keeps it.
+    pub(super) fn restocked(&mut self, c: u32) {
+        self.touched(c, true);
+        self.restocked.insert(c);
+    }
+
+    /// The client: the server restocked merchant container `c` ([`Trade::Restocked`]): if
+    /// its menu is open, the next view is told as a restock, not as goods bought.
+    pub(super) fn heard_restock(&mut self, c: u32) {
+        if self.open == Some(c) {
+            self.restocked.insert(c);
+        }
     }
 
     /// The server: the containers the database keeps were put on the world (or there is no
@@ -377,7 +395,11 @@ pub fn share_containers_server(
                 store.move_items(nvf_store::OWNER_CONTAINER, &owner(c), rows_of(inv), Vec::new());
             }
         }
+        let restocked = st.restocked.remove(&c);
         for id in st.watchers.get(&c).into_iter().flatten() {
+            if restocked {
+                link.send_reliable(Some(*id), repl::pack_trade(&Trade::Restocked { stock: c }));
+            }
             views_for.push((c, *id));
         }
     }
@@ -500,9 +522,18 @@ pub fn share_containers_client(
                 }
                 let whole: Vec<(u32, i32)> = std::mem::take(&mut st.pages).into_values().flatten().collect();
                 st.page_serial = None;
+                // A restock: told once, not as every good another player bought.
+                let restock = st.restocked.remove(&container);
+                if restock && st.viewed {
+                    let line = format!("{} restocked", st.barter.and_then(|m| sim.ref_name(None, m)).unwrap_or("The merchant"));
+                    info!("stash: {line}");
+                    if let Some(c) = corner.as_deref_mut() {
+                        c.push(line.into());
+                    }
+                }
                 // What another player took while this menu was open leaves the list, and
                 // the player is told (§18.1; this player's own moves are known already).
-                for (f, had) in st.known.iter().filter(|_| st.viewed && !st.pocket) {
+                for (f, had) in st.known.iter().filter(|_| st.viewed && !st.pocket && !restock) {
                     let now = whole.iter().filter(|(g, _)| g == f).map(|(_, n)| *n).sum::<i32>();
                     // A merchant's caps go and come with every trade: not told.
                     if now < *had && !(st.barter.is_some() && *f == nvf_play::menu::model::CAPS.0) {

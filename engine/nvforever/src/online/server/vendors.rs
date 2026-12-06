@@ -234,7 +234,7 @@ pub(in crate::online) fn vendors_server(time: Res<Time>, mut coop: ResMut<Coop>,
         }
         let line = nvf_play::script::with_world(rt, sim, |rt| restock(&mut rt.game, k, rule, rng));
         info!("vendor: {} restocked ({}): {line}", sim.ref_name(None, k.merchant.0).unwrap_or("?"), rule.name);
-        coop.stash.touched(k.stock.0, true);
+        coop.stash.restocked(k.stock.0);
         if let Some(store) = coop.characters.store() {
             store.audit("restock", "server", &format!("{:#010X} ({}): {line}", k.merchant.0, rule.name));
         }

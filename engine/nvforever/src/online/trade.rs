@@ -122,6 +122,7 @@ pub fn trades_client(mut coop: ResMut<Coop>, mut online: Option<ResMut<nvf_play:
                     info!("trade: the server's prices with {merchant:#010X} (goods in {stock:#010X}): buying {buy:.3}, selling {sell:.3}");
                     ot.prices.push((merchant, [buy, sell]));
                 }
+                Trade::Restocked { stock } => coop.stash.heard_restock(stock),
                 _ => {}
             }
         }
@@ -165,7 +166,7 @@ pub fn trades_server(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::si
                 }
                 continue;
             }
-            Trade::Done { .. } | Trade::Refused { .. } | Trade::Prices { .. } => continue,
+            Trade::Done { .. } | Trade::Refused { .. } | Trade::Prices { .. } | Trade::Restocked { .. } => continue,
         };
         let reply = match answer {
             Ok(()) => Trade::Done { serial },

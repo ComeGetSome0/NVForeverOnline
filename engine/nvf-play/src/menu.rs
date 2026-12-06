@@ -55,7 +55,8 @@
 //! - `NVF_PLAY_TEST_MENU=<container FormID hex | nearest>` runs a scripted check (see
 //!   [`test_aid`]).
 //! - `NVF_PLAY_TEST_BARTER=<merchant FormID hex>[:discount]` opens the barter menu and
-//!   makes one trade (see [`test_aid`]).
+//!   makes one trade (see [`test_aid`]). Online, `NVF_PLAY_TEST_BARTER_OVERASK=<caps>`
+//!   asks the server for that many caps more than the menu's price (its price check).
 //! - `NVF_PLAY_TEST_DROP=<seconds>:<item FormID hex>[:stack|:use|:ask|:<count>][,...]`
 //!   drops one unit (the stack, or that many through "How many?") of a carried item through
 //!   the inventory menu at those times (see [`test_aid`]).
@@ -1047,12 +1048,16 @@ fn publish_jip_menus(mut active: ResMut<ActiveMenu>, script: Option<ResMut<crate
     rt.game.set_barter_view(Some(BarterView { merchant_caps: t.purse[Side::Container as usize], stock: t.stock, bought: units(Side::Container), sold: units(Side::Player), mult: t.mults() }));
     let set = rt.game.barter_price_mults();
     let hidden = rt.game.barter_hidden_for(t.merchant);
-    let mult_changed = t.mult_set != set;
+    // An online server's player trades at the server's prices (nvforever online-server.md
+    // §26.35): a script's multipliers in its own game do not replace them.
+    let mult_changed = !m.online && t.mult_set != set;
     let hidden_changed = t.hidden != hidden;
     if mult_changed || hidden_changed {
         let Some(m) = active.0.as_mut() else { return };
         if let Some(t) = m.trade.as_mut() {
-            t.mult_set = set;
+            if mult_changed {
+                t.mult_set = set;
+            }
             t.hidden = hidden;
         }
         if mult_changed {
@@ -1158,7 +1163,14 @@ fn online_barters(mut ot: ResMut<OnlineTrade>, mut active: ResMut<ActiveMenu>, m
         }
         if let Some(t) = m.asked.take() {
             let s = ot.serial();
-            let ask = TradeAsk::Barter { merchant: t.merchant.0, stock: t.stock.0, sell: trade_items(&t, Side::Player), buy: trade_items(&t, Side::Container), paid: t.paid().clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32 };
+            // Test aid: `NVF_PLAY_TEST_BARTER_OVERASK=<caps>` asks that many caps more than
+            // the menu's price, as a cheating client would, to see the server refuse it.
+            let over = std::env::var("NVF_PLAY_TEST_BARTER_OVERASK").ok().and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
+            if over != 0 {
+                info!("test aid: the barter asks {over} caps more than the menu's price");
+            }
+            let paid = t.paid().saturating_add(over);
+            let ask = TradeAsk::Barter { merchant: t.merchant.0, stock: t.stock.0, sell: trade_items(&t, Side::Player), buy: trade_items(&t, Side::Container), paid: paid.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32 };
             info!("barter: asked the server to make the trade ({ask:?})");
             ot.asks.push((s, ask));
             ot.barters.insert(s, t);
