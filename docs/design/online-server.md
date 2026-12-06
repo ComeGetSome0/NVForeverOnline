@@ -3995,3 +3995,18 @@ combined branches (their steps are in).
   (174 → 175 trade → 176 PvP → 177 armour; the name tags made no bump), so no number was
   used twice. Server and clients must update.
 - `python tools/smoke verify`: 1890 scenarios, fine.
+- **Checked** [observed 2026-12-06]: clippy (`-D warnings`) of nvf-coop, nvf-play and
+  nvforever clean; of fnv-game, one `collapsible_if` in `object_respawn.rs` that was there
+  before (§26.36). The engine test suite not run (the owner's wish). One `release-quick`
+  build (code as a83a2228e). A server with a copy of the test server.ini (FalloutNV.esm
+  only, `npc-damage = 2`), 2 netbots, `NVF_SERVER_TEST_COMMANDS`: NetBot1 given Combat
+  Armor, not put on; NetBot2 given Leather Armor (DT 6.0 in its DNAM) and
+  `player.EquipItem ArmorLeather` on its stand-in; three geckos at each. NetBot1's hits all
+  `DT 0.0` (454), NetBot2's `DT 6.0` at first, `combat: 0xFF000001's Leather Armor (Body
+  hit) loses 21.8: condition 99.9% -> 85.4%` and so on down to 0 %, then `DT 3.0`.
+  NVF-STATUS each second, both bots listed by `players`, no panic, a clean stop after
+  400 s. Seen: a gecko's hit at ×2 wears 14.5 % of Leather Armor's condition (the wear
+  goes by the ×2 damage, as designed); at 0 % the wear line is logged again for each hit
+  (`0.0% -> 0.0%`) and the armour is not called broken (the single-player rule's path,
+  unchanged). Not seen live: a player's own game wearing its armour by kind 3 (no real
+  client in this run), godmode keeping it.
