@@ -3335,3 +3335,9 @@ bars (players' and NPCs') were "murky": segmented bars as in the owner's picture
   quarter second (the ray grazes the edge): the tag blinks there. The owner looked at
   both bars and approved them. The engine test suite was skipped at the owner's request;
   clippy (`-p nvf-play -p nvforever`) clean, `world_marks` unit tests 8/8.
+- **After the look (2026-12-06)**, the owner: the words over an NPC's bar smaller, and a
+  bigger gap between any bar and the words over it. The words over an NPC's bar are drawn
+  at 0.8 of the tags' size (`NPC_WORDS`, a scale of the words' node with the distance
+  fade's: the marks draw the game's font 3, `plain_font` is only its stand-in, and the
+  game has no smaller cut of it), and the words start 6 units over the bar's plate
+  (`WORD_GAP`); the box kept clear of the HUD (`mark_box`) the same.

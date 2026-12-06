@@ -320,6 +320,23 @@ const BAR_GAP: f32 = 3.0;
 const BAR_EDGE_PX: u32 = 1;
 /// How far the dark copies of a mark's words stand off them (interface units).
 const WORD_EDGE: f32 = 1.25;
+/// The gap between a bar and the words over it (interface units) [design: the owner,
+/// 2026-12-06, "a gap, a little bigger"].
+const WORD_GAP: f32 = 6.0;
+/// The words over an NPC's bar this much smaller than the players' tags [design: the owner,
+/// 2026-12-06]. A scale, not another font: the marks draw the game's font 3 (`plain_font`
+/// is only its stand-in when it cannot be read), and the game has no smaller one of it.
+const NPC_WORDS: f32 = 0.8;
+
+/// The scale of a mark's words: the distance fade's, and [`NPC_WORDS`] over an NPC's bar.
+fn words_scale(shown: &Shown) -> f32 {
+    shown.fade.1 * if shown.kind == MarkKind::Health { NPC_WORDS } else { 1.0 }
+}
+
+/// Where a mark's words start, up from the bar's top (or the point): [`WORD_GAP`] over a bar.
+fn words_start(shown: &Shown) -> f32 {
+    if shown.health.is_some() { -WORD_GAP } else { 0.0 }
+}
 
 /// A health bar's sizes in the screen's own (physical) pixels, for a scale of
 /// `px_per_unit` physical pixels per interface unit.
@@ -764,8 +781,8 @@ fn draw(
                 lift = -(shown.bar.lift() as f32) / sf;
             }
             let words = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(lift), width: Val::Px(0.0), height: Val::Px(0.0), ..default() };
-            p.spawn((words, UiTransform::from_scale(Vec2::splat(shown.fade.1)))).with_children(|p| {
-            let mut top = 0.0;
+            p.spawn((words, UiTransform::from_scale(Vec2::splat(words_scale(shown))))).with_children(|p| {
+            let mut top = words_start(shown);
             if shown.kind == MarkKind::Ping {
                 top -= ARROW_SIZE.y;
                 match &kit.arrow {
@@ -920,7 +937,7 @@ fn overhead_health(
 /// point, then each line over it, as [`draw`] lays them out.
 fn mark_box(kit: &Kit, shown: &Shown, sf: f32) -> Rect {
     let line_h = kit.face.font.size.max(16.0);
-    let (mut top, mut half) = (0.0f32, 0.0f32);
+    let (mut top, mut half) = (words_start(shown), 0.0f32);
     if shown.kind == MarkKind::Ping {
         if kit.arrow.is_some() {
             top -= ARROW_SIZE.y;
@@ -935,7 +952,7 @@ fn mark_box(kit: &Kit, shown: &Shown, sf: f32) -> Rect {
         top -= line_h;
         half = half.max(line.width / 2.0);
     }
-    let k = shown.fade.1;
+    let k = words_scale(shown);
     // The bar in whole pixels, unscaled; the words over it scaled by the fade.
     let (lift, bar_half) = if shown.health.is_some() { (shown.bar.lift() as f32 / sf, shown.bar.outer().x as f32 / 2.0 / sf) } else { (0.0, 0.0) };
     let half = (half * k).max(bar_half);
