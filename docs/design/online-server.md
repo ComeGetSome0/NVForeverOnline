@@ -3896,34 +3896,6 @@ look: another player under its field is drawn as the game draws a cloaked actor.
   this build are not on the server's stand-ins until taken off and put on again or the
   weapon re-equipped.
 
-### 26.38 Players' armour on the server: what is worn, and its wear (2026-12-06)
-
-The owner asked whether armour works right online. A read of the code found two faults in
-the server's armour step on a player's stand-in (§25 stage 2); the formula itself (DT,
-then DR, the floor, the cap, the ammunition's DT and DR changes, the perks) is the
-single-player game's and was right.
-
-- **Worn armour, not carried armour.** The stand-in, placed from the player's base, was
-  never outfitted, so `World::equipment` gave it an NPC's choice: the armour of the
-  highest DT in each slot out of everything it carried. Armour in the pack protected as if
-  worn, and a player wearing nothing kept the DT of what it carried (the old #1364 again,
-  for stand-ins). The stand-in is now outfitted when it is placed, so its equipped items
-  (the player's EQUIP and UNEQUIP intents, the stored rows' flags) are what it wears; an
-  AddItem on it no longer makes it review and equip the best it has
-  (`functions::items::review_equipment`) [design].
-- **Wear.** Armour wore only on `PLAYER_REF`: a hit on a stand-in wore nothing, and the
-  player's game, which takes such a hit as it is (`RelayedHit::taken`), wore nothing
-  either, so armour never lost condition online. The server now wears the stand-in's worn
-  armour by each hit it sends on (after the duel and friendly-fire drops), by the hit's
-  damage before armour (times `npc-damage` for an NPC's, §26.36), in the zone of its
-  location (an explosion all of it, the head parts the head), by the game's own rule
-  (`combat::wear_worn_armor`, `zone_at`); a godmode player's armour keeps its condition.
-  The hit sent on carries that damage (wire kind 3, protocol 177), and the player's game
-  wears its own armour by the same rule, so the two stay together; its WEAR intents are
-  then no fall, or a rounding one. The server's condition is the one that counts in its
-  armour step and is kept with the character.
-- Protocol 177: server and clients must update.
-
 ### 26.38 No name tag while sneaking, and a shorter name-tag range (2026-12-06)
 
 The owner: a player's name tag (and the bar over it) must not show to the others while it
@@ -3968,3 +3940,58 @@ sneaks, and the players' name tags must be seen from much less far.
   (with the old 4000 it would have been drawn). Clippy (`-p nvf-coop -p nvf-play -p
   nvforever`) clean; the engine test suite was skipped at the owner's request. Test build
   and `NVForever-online-test-7ab9deaf4.zip`.
+
+### 26.39 Players' armour on the server: what is worn, and its wear (2026-12-06)
+
+The owner asked whether armour works right online. A read of the code found two faults in
+the server's armour step on a player's stand-in (§25 stage 2); the formula itself (DT,
+then DR, the floor, the cap, the ammunition's DT and DR changes, the perks) is the
+single-player game's and was right.
+
+- **Worn armour, not carried armour.** The stand-in, placed from the player's base, was
+  never outfitted, so `World::equipment` gave it an NPC's choice: the armour of the
+  highest DT in each slot out of everything it carried. Armour in the pack protected as if
+  worn, and a player wearing nothing kept the DT of what it carried (the old #1364 again,
+  for stand-ins). The stand-in is now outfitted when it is placed, so its equipped items
+  (the player's EQUIP and UNEQUIP intents, the stored rows' flags) are what it wears; an
+  AddItem on it no longer makes it review and equip the best it has
+  (`functions::items::review_equipment`) [design].
+- **Wear.** Armour wore only on `PLAYER_REF`: a hit on a stand-in wore nothing, and the
+  player's game, which takes such a hit as it is (`RelayedHit::taken`), wore nothing
+  either, so armour never lost condition online. The server now wears the stand-in's worn
+  armour by each hit it sends on (after the duel and friendly-fire drops), by the hit's
+  damage before armour (times `npc-damage` for an NPC's, §26.36), in the zone of its
+  location (an explosion all of it, the head parts the head), by the game's own rule
+  (`combat::wear_worn_armor`, `zone_at`); a godmode player's armour keeps its condition.
+  The hit sent on carries that damage (wire kind 3, protocol 177), and the player's game
+  wears its own armour by the same rule, so the two stay together; its WEAR intents are
+  then no fall, or a rounding one. The server's condition is the one that counts in its
+  armour step and is kept with the character.
+- Protocol 177: server and clients must update. (Written as 26.38 on its branch
+  `online/armor-fix-0`; renumbered at the merge, §26.40.)
+
+### 26.40 Everything merged into online/p1-server; one test build (2026-12-06)
+
+The owner asked (2026-12-06) for the online branches to be merged and one test build made
+with all the current work. `online/p1-server` (last 51c16f9b4, §26.27) now holds, each
+step on top of the one before (every branch was built on the previous one, so the merge
+was a fast-forward of `online/p1-server` to the combined branch): `online/world-respawn-0`
+(§26.28, §26.29), `online/levelup-notice-0` (§26.30), `online/world-checks-0` (§26.31),
+`online/hp-bars-0` (§26.34), `online/dungeon-event-0` (§26.32, §26.33),
+`online/trade-sync-0` (§26.35),
+`online/npc-strength-0` (§26.36), `online/pvp-stealth-1` (§26.37),
+`online/nametag-sneak-0` (via `online/test-nametag`, its final 7ab9deaf4 and the note
+a27b71168; §26.38) and `online/armor-fix-0` (§26.39). Not merged: `online/server-lean-0`
+(work in progress, superseded by `server-lean-1`, already in) and the `online/test-*`
+combined branches (their steps are in).
+
+- **Conflicts** (only between the name tags and the Stealth Boy, which both grew from
+  `online/hp-bars-0`): `nvf_play::coop_social::Mate` carries both `cloaked` (§26.37) and
+  `sneaking` (§26.38); the name-tag filter in `world_marks::draw` leaves out cloaked
+  players and draws the others out to the server's range; this file had both sections as
+  26.38, the armour's is §26.39 now (its code comments still say §26.38, its number on
+  its branch).
+- **Protocol 177** (the armour's hit, §26.39): each step bumped it on the one before
+  (174 → 175 trade → 176 PvP → 177 armour; the name tags made no bump), so no number was
+  used twice. Server and clients must update.
+- `python tools/smoke verify`: 1890 scenarios, fine.
