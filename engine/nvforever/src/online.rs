@@ -2520,16 +2520,14 @@ fn stand_ins(
                 (h.armour, h.taken) = (Some(fnv_combat::damage::ArmourIn { raw, floor_base: raw, part_mult: 1.0, ..Default::default() }), true);
                 // An NPC's or a creature's hit on a player is times the server's
                 // `npc-damage`, its limb damage too (§26.36); the player's game takes it
-                // as it is sent.
+                // as it is sent. Its armour wear stays by the hit's own damage before
+                // armour, without the multiplier (owner decision 2026-12-06, §26.39).
                 let mult = script.as_deref().and_then(|s| s.rt.as_ref()).map_or(1.0, |rt| rt.game.npc_damage_to(*by, h.target));
                 if mult != 1.0 {
                     let before = h.dealt;
                     h.dealt *= mult as f32;
                     if let Some(l) = h.limb.as_mut() {
                         l.damage *= mult;
-                    }
-                    if let Some(a) = h.armour.as_mut() {
-                        a.raw *= mult as f32;
                     }
                     info!("npc strength: {}'s hit on {} x{mult}: {before:.1} -> {:.1}", by.map_or_else(|| "something".to_string(), |b| b.to_string()), h.target, h.dealt);
                 }

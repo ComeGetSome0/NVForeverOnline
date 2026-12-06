@@ -3960,7 +3960,8 @@ single-player game's and was right.
   player's game, which takes such a hit as it is (`RelayedHit::taken`), wore nothing
   either, so armour never lost condition online. The server now wears the stand-in's worn
   armour by each hit it sends on (after the duel and friendly-fire drops), by the hit's
-  damage before armour (times `npc-damage` for an NPC's, §26.36), in the zone of its
+  damage before armour (without `npc-damage`'s multiplier for an NPC's, §26.36: the
+  owner's decision 2026-12-06, wear as in the single-player game), in the zone of its
   location (an explosion all of it, the head parts the head), by the game's own rule
   (`combat::wear_worn_armor`, `zone_at`); a godmode player's armour keeps its condition.
   The hit sent on carries that damage (wire kind 3, protocol 177), and the player's game
