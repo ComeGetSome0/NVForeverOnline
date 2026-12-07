@@ -101,10 +101,14 @@ fn a_character_goes_on_a_stand_in_and_comes_back() {
     assert_eq!(back.character, Character::default(), "no character on a stand-in");
     assert_eq!(back.effects[0].target, FormId::PLAYER_REF, "written aimed at the player, as saved");
     assert_eq!((back.actor.pos, back.actor.rot), ([100.0, 200.0, 300.0], [0.0, 0.0, 0.5]));
-    // The rest is as it was put on, but the place and the effect's number.
+    // A stand-in is not the player: it stays outfitted, wearing what its player put on
+    // (online-server.md §26.39), where the saved player is not.
+    assert!(back.actor.outfitted && !p.actor.outfitted, "a stand-in wears its player's equipped items");
+    // The rest is as it was put on, but the place, the effect's number and that flag.
     back.character = p.character.clone();
     (back.actor.pos, back.actor.rot) = (p.actor.pos, p.actor.rot);
     back.effects[0].id = p.effects[0].id;
+    back.actor.outfitted = p.actor.outfitted;
     assert_eq!(back, p);
 
     // Put on again: its effects are replaced, not doubled.
