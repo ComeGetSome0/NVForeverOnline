@@ -181,10 +181,12 @@ impl Game<'_> {
                 if self.world.reset_container_any(r) {
                     done.containers.push(r);
                 }
-            } else if forms.item(p.base).is_some() {
-                if self.world.peek(r).is_some_and(|s| s.deleted()) && !self.world.is_quest_item(p.base) && self.world.put_back_as_placed(r) {
-                    done.items.push(r);
-                }
+            } else if forms.item(p.base).is_some()
+                && self.world.peek(r).is_some_and(|s| s.deleted())
+                && !self.world.is_quest_item(p.base)
+                && self.world.put_back_as_placed(r)
+            {
+                done.items.push(r);
             }
             if p.lock.is_some() && self.world.peek(r).is_some_and(|s| s.lock.is_some_and(|l| !l.locked)) && self.world.relock_as_authored(r) {
                 done.locks.push(r);
