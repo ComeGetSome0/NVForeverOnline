@@ -30,9 +30,13 @@
 //! file names a container reference (hex), works that container as a player's menu would,
 //! a step every 2 seconds ([`STASH_STEPS`]), printing each view and refusal it hears (the
 //! server's operations, online-server.md §26.44).
+//! `NVF_NETBOT_DROP=<n>`: the first bot, once logged in, drops `n` caps at its feet (its
+//! cell given as the Mojave's worldspace, the space the server checks), and prints the
+//! server's answer; with `NVF_NETBOT_PICKUP=1` it picks the dropped reference up again 4
+//! seconds after the server made it (the loose items the server keeps, §26.45).
 
 use nvf_net::net::{new_token, Event, InputFrame, Place, PlayerState, Progress, Session, DEFAULT_PORT, VERSION};
-use nvf_net::repl::{self, chat_channel, Account, Chat, Stash};
+use nvf_net::repl::{self, chat_channel, Account, Chat, Loose, Stash};
 use nvf_net::secure::{Identity, Links, Opened};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
@@ -128,6 +132,11 @@ fn main() {
     let stash_file = std::env::var("NVF_NETBOT_STASH").ok();
     // The container, once the file names it, the next step and when it is due.
     let (mut stash, mut step, mut step_at): (Option<u32>, usize, f32) = (None, 0, 0.0);
+    // The drop (`NVF_NETBOT_DROP`): asked once; the server's reference and when it came;
+    // the pickup asked.
+    let drop_caps = aid("NVF_NETBOT_DROP").map(|n| n as i32);
+    let pick_up = aid("NVF_NETBOT_PICKUP").is_some();
+    let (mut drop_sent, mut made, mut took): (Option<f32>, Option<(u32, f32)>, bool) = (None, None, false);
     while start.elapsed().as_secs_f32() < secs {
         let now = Instant::now();
         let t = start.elapsed().as_secs_f32();
@@ -165,6 +174,17 @@ fn main() {
                 s.send_reliable(None, repl::pack_account(&Account::Register { name: format!("NetBot{}", i + 1), password: password.clone() }));
             }
             if i == 0 && *login == Login::In {
+                if let Some(n) = drop_caps.filter(|_| drop_sent.is_none()) {
+                    let m = Loose::Dropped { local: 0xFF80_0001, base: 0x0000_000F, count: n, cell: MOJAVE, pos: feet, rot: [0.0; 3], mods: 0, condition: None };
+                    s.send_reliable(None, repl::pack_loose(&m));
+                    println!("netbot 1: dropped {n} caps at ({:.0}, {:.0}, {:.0})", feet[0], feet[1], feet[2]);
+                    drop_sent = Some(t);
+                }
+                if let Some((host, at)) = made.filter(|_| pick_up && !took && t >= made.map_or(0.0, |m| m.1) + 4.0) {
+                    s.send_reliable(None, repl::pack_loose(&Loose::Took { reference: host }));
+                    println!("netbot 1: picked up {host:#010X} (made {:.1} s ago)", t - at);
+                    took = true;
+                }
                 if let (None, Some(f)) = (stash, stash_file.as_deref()) {
                     stash = std::fs::read_to_string(f).ok().and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok());
                     step_at = t;
@@ -208,6 +228,11 @@ fn main() {
                                     s.send_reliable(None, repl::pack_account(&Account::LogIn { name: format!("NetBot{}", i + 1), password: password.clone() }));
                                 }
                                 (_, true) => println!("netbot {}: not logged in: {why}", i + 1),
+                            }
+                        } else if let Some(l @ (Loose::Made { .. } | Loose::Refused { .. })) = repl::unpack_loose(&item).filter(|_| i == 0 && drop_sent.is_some()) {
+                            println!("netbot 1: loose heard {l:?}");
+                            if let Loose::Made { host, .. } = l {
+                                made = Some((host, t));
                             }
                         } else if let Some(m @ (Stash::View { .. } | Stash::Refused { .. })) = repl::unpack_stash(&item).filter(|_| stash.is_some()) {
                             println!("netbot {}: stash heard {m:?}", i + 1);
