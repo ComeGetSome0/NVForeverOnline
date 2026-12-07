@@ -746,3 +746,26 @@ fn the_hosts_name_for_a_guest_stands() {
     host.host_handle(Msg::Hello { token, name: "Other".into() }, addr, clock);
     assert_eq!(host.peers.iter().find(|p| p.id == ida).unwrap().name, "Cass");
 }
+
+/// The bytes on the wire, fixed: every sample message encodes to the bytes recorded in
+/// `golden-packets.txt` (protocol [`VERSION`]). A change of names in the code must leave
+/// them as they are; a change of the protocol rewrites the file on purpose
+/// (`NVF_GOLDEN_WRITE=1`) and bumps `VERSION`.
+#[test]
+fn packets_are_the_recorded_bytes() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/net/golden-packets.txt");
+    let mut text = format!("# protocol {VERSION}: one sample message a line, its encoded bytes in hex\n");
+    for msg in super::fuzz::samples() {
+        let bytes = encode(&msg);
+        text.extend(bytes.iter().map(|b| format!("{b:02x}")));
+        text.push('\n');
+    }
+    if std::env::var_os("NVF_GOLDEN_WRITE").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let recorded = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    for (i, (now, then)) in text.lines().zip(recorded.lines()).enumerate() {
+        assert_eq!(now, then, "line {i} of golden-packets.txt");
+    }
+    assert_eq!(text.lines().count(), recorded.lines().count(), "the number of samples");
+}

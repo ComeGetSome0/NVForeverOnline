@@ -43,6 +43,7 @@ mod destruction_stage_blocks;
 mod dialogue_data;
 mod dialogue;
 mod coop_kills;
+mod online_serde_golden;
 mod difficulty;
 mod effect_updates;
 mod experience;

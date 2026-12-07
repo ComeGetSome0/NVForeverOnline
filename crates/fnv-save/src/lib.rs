@@ -757,6 +757,19 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// The other players' parts of a save keep their keys: the header's list and the engine's
+    /// part read and write back as the same JSON (names in the code may change, the file's
+    /// may not).
+    #[test]
+    fn other_players_keys_are_fixed() {
+        let entries = r#"[{"slot":2,"name":"Boone","level":3},{"slot":4,"name":"Cass","level":7}]"#;
+        let v: Vec<CoopEntry> = serde_json::from_str(entries).unwrap();
+        assert_eq!(serde_json::to_string(&v).unwrap(), entries);
+        let engine = r#"{"format":"nvf.engine.state/1","third_person":false,"distance":0.0,"sneak":false,"always_run":false,"flashlight":false,"magazine":null,"active_quest":null,"extra":{},"coop":[{"slot":2,"third_person":true,"distance":150.0,"sneak":true,"always_run":false,"flashlight":true,"magazine":[5,12]}]}"#;
+        let e: EngineSnapshot = serde_json::from_str(engine).unwrap();
+        assert_eq!(serde_json::to_string(&e).unwrap(), engine);
+    }
+
     /// The save's day reads back; a header written before the field existed has none.
     #[test]
     fn days_passed_in_the_header() {
