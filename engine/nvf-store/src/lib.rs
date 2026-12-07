@@ -17,6 +17,13 @@
 //!   kept with the container's rows in one transaction, so a crash keeps both sides as
 //!   they were or both as they are (§16.3: "an item that changes owner: at once, in one
 //!   transaction with both sides").
+//! - **Operations** ([`Store::commit`], schema 6, online-server.md §26.44): a server's
+//!   operation on items (a move between a container and a player, a barter, a stake, a
+//!   reward) kept as one: the rows of every container and character it changed, as they are
+//!   after it, and its line in `operations` (its key unique: one heard again is kept once),
+//!   in one transaction of its own (a savepoint in the thread's batch), so a failure keeps
+//!   none of it and leaves the rest of the batch as it is. Its answer comes once the batch
+//!   is committed: only then is the operation *saved*.
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
 //!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
@@ -95,6 +102,18 @@ pub const MIGRATIONS: &[&str] = &[
     // the server checked progressions, [`CHARACTER_REV`] once saved by a build that does.
     "
     ALTER TABLE characters ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+",
+    // 6 (online stage 4, §26.44): the server's operations on items, one row each, by its
+    // key (the server's run, the session and the command's number).
+    "
+    CREATE TABLE operations (
+        id      INTEGER PRIMARY KEY,
+        op      TEXT NOT NULL UNIQUE,
+        at      INTEGER NOT NULL,
+        kind    TEXT NOT NULL,
+        who     TEXT NOT NULL,
+        detail  TEXT NOT NULL
+    );
 ",
 ];
 
@@ -209,6 +228,29 @@ pub struct CharacterRow {
 /// The answer to a [`Op::LoadCharacter`]: the character, none kept, or the error.
 pub type Loaded = Result<Option<CharacterRow>, String>;
 
+/// A server's operation on items as kept ([`Store::commit`]): its key (unique), what it
+/// was, by whom, and the rows of every container (`0x` and eight hex digits) and character
+/// (by name) it changed, as they are after it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Operation {
+    pub op: String,
+    pub kind: String,
+    pub who: String,
+    pub detail: String,
+    pub containers: Vec<(String, Vec<ItemRow>)>,
+    pub characters: Vec<(String, Vec<ItemRow>)>,
+}
+
+/// How an operation was kept: new, or its key was kept before (its rows written again).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Committed {
+    Saved,
+    Again,
+}
+
+/// The answer to an [`Op::Commit`], once its batch is committed (or why it was not).
+pub type CommitAnswer = Result<Committed, String>;
+
 /// An online server's database (module notes).
 pub struct Store {
     db: Connection,
@@ -317,6 +359,29 @@ impl Store {
         tx.commit()
     }
 
+    /// Keep operation `op` (module notes) in a transaction of its own. A character not
+    /// kept (none saved yet) takes no rows: its first save carries them.
+    pub fn commit(&mut self, op: &Operation) -> Result<Committed, Error> {
+        let tx = self.db.transaction()?;
+        let c = commit_in(&tx, op)?;
+        tx.commit()?;
+        Ok(c)
+    }
+
+    /// The operations kept, oldest first: (key, kind, who, detail).
+    pub fn operations(&self) -> Result<Vec<(String, String, String, String)>, Error> {
+        let mut st = self.db.prepare("SELECT op, kind, who, detail FROM operations ORDER BY id")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect()
+    }
+
+    /// Everything `owner` of `owner_kind` holds, its rows in order (none: no row kept).
+    pub fn items_of(&self, owner_kind: &str, owner: &str) -> Result<Vec<ItemRow>, Error> {
+        let mut st = self.db.prepare_cached("SELECT form, count, condition, item_owner, equipped, mods, live FROM items WHERE owner_kind = ?1 AND owner = ?2 ORDER BY id")?;
+        let rows = st.query_map(params![owner_kind, owner], |r| Ok(ItemRow { form: r.get(0)?, count: r.get(1)?, condition: r.get(2)?, owner: r.get(3)?, equipped: r.get(4)?, mods: r.get(5)?, live: r.get(6)? }))?;
+        rows.collect()
+    }
+
     /// Make account `name` with `password` (the rules of [`valid_name`] and
     /// [`valid_password`]; a name taken ignoring case is refused).
     pub fn register(&mut self, name: &str, password: &str) -> Result<AccountAnswer, Error> {
@@ -368,7 +433,8 @@ impl Store {
         let mut answers: Vec<(Sender<Loaded>, Loaded)> = Vec::new();
         let mut flushes: Vec<Sender<()>> = Vec::new();
         let mut accounts: Vec<(Sender<AccountAnswer>, AccountAnswer)> = Vec::new();
-        let tx = match self.db.transaction() {
+        let mut commits: Vec<(Sender<CommitAnswer>, CommitAnswer)> = Vec::new();
+        let mut tx = match self.db.transaction() {
             Ok(tx) => tx,
             Err(e) => {
                 errors.push(format!("a batch could not begin: {e}"));
@@ -377,6 +443,7 @@ impl Store {
                         Op::LoadCharacter { reply, .. } => drop(reply.send(Err(e.to_string()))),
                         Op::Flush(done) => drop(done.send(())),
                         Op::Register { reply, .. } | Op::LogIn { reply, .. } => drop(reply.send(Err(format!("the database is not answering ({e})")))),
+                        Op::Commit { reply: Some(reply), .. } => drop(reply.send(Err(format!("a batch could not begin: {e}")))),
                         _ => {}
                     }
                 }
@@ -419,6 +486,22 @@ impl Store {
                 Op::Flush(done) => flushes.push(done),
                 Op::Register { name, password, reply } => accounts.push((reply, register_in(&tx, &name, &password).unwrap_or_else(|e| Err(format!("the account could not be made ({e})"))))),
                 Op::LogIn { name, password, reply } => accounts.push((reply, log_in_in(&tx, &name, &password).unwrap_or_else(|e| Err(format!("the log-in could not be checked ({e})"))))),
+                Op::Commit { op, reply } => {
+                    // A savepoint of its own: its failure keeps none of it, and nothing else.
+                    let answer = match tx.savepoint() {
+                        Ok(sp) => match commit_in(&sp, &op) {
+                            Ok(c) => sp.commit().map(|()| c).map_err(|e| e.to_string()),
+                            Err(e) => Err(e.to_string()),
+                        },
+                        Err(e) => Err(e.to_string()),
+                    };
+                    if let Err(e) = &answer {
+                        errors.push(format!("operation {} ({} of {}) could not be kept: {e}", op.op, op.kind, op.who));
+                    }
+                    if let Some(reply) = reply {
+                        commits.push((reply, answer));
+                    }
+                }
             }
         }
         let committed = tx.commit();
@@ -439,6 +522,13 @@ impl Store {
             let answer = match &committed {
                 Ok(()) => answer,
                 Err(e) => Err(format!("the database is not answering ({e})")),
+            };
+            let _ = reply.send(answer);
+        }
+        for (reply, answer) in commits {
+            let answer = match &committed {
+                Ok(()) => answer,
+                Err(e) => Err(format!("the batch was not committed: {e}")),
             };
             let _ = reply.send(answer);
         }
@@ -550,6 +640,23 @@ fn load_character_in(db: &Connection, name: &str) -> Result<Option<CharacterRow>
     Ok(Some(CharacterRow { state, level, xp, items, account, rev }))
 }
 
+fn commit_in(db: &Connection, op: &Operation) -> Result<Committed, Error> {
+    let new = db.execute("INSERT OR IGNORE INTO operations (op, at, kind, who, detail) VALUES (?1, ?2, ?3, ?4, ?5)", params![op.op, now(), op.kind, op.who, op.detail])? > 0;
+    for (owner, rows) in &op.containers {
+        save_items_in(db, OWNER_CONTAINER, owner, rows)?;
+    }
+    for (name, rows) in &op.characters {
+        let kept: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM characters WHERE name = ?1)", params![name], |r| r.get(0))?;
+        if kept {
+            save_items_in(db, OWNER_CHARACTER, name, rows)?;
+        }
+    }
+    if new {
+        audit_in(db, &op.kind, &op.who, &op.detail)?;
+    }
+    Ok(if new { Committed::Saved } else { Committed::Again })
+}
+
 fn audit_in(db: &Connection, kind: &str, who: &str, detail: &str) -> Result<(), Error> {
     db.execute("INSERT INTO audit (at, kind, who, detail) VALUES (?1, ?2, ?3, ?4)", params![now(), kind, who, detail])?;
     Ok(())
@@ -575,6 +682,8 @@ pub enum Op {
     /// [`Store::register`] and [`Store::log_in`], answered on `reply` once committed.
     Register { name: String, password: String, reply: Sender<AccountAnswer> },
     LogIn { name: String, password: String, reply: Sender<AccountAnswer> },
+    /// [`Store::commit`], answered on `reply` (if any) once its batch is committed.
+    Commit { op: Operation, reply: Option<Sender<CommitAnswer>> },
 }
 
 /// The most ops one batch takes [design: a frame's worth for 150 players, §16.1].
@@ -663,6 +772,14 @@ impl StoreThread {
     pub fn log_in(&self, name: &str, password: &str) -> Receiver<AccountAnswer> {
         let (reply, answer) = channel();
         self.send(Op::LogIn { name: name.to_string(), password: password.to_string(), reply });
+        answer
+    }
+
+    /// Keep operation `op` ([`Store::commit`]): answered on the receiver once its batch is
+    /// committed, or with why it was not kept.
+    pub fn commit(&self, op: Operation) -> Receiver<CommitAnswer> {
+        let (reply, answer) = channel();
+        self.send(Op::Commit { op, reply: Some(reply) });
         answer
     }
 
@@ -878,6 +995,87 @@ mod tests {
         assert_eq!(s.load_character("Cass").unwrap().map(|r| r.state), Some(b"whiskey".to_vec()));
         assert_eq!(s.recent_audit(100).unwrap().len(), 50);
         drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn op(key: &str, container: Vec<ItemRow>, character: Vec<ItemRow>) -> Operation {
+        Operation { op: key.into(), kind: "take".into(), who: "Benny".into(), detail: "1 of 0x0F".into(), containers: vec![("0x00104C40".into(), container)], characters: vec![("Benny".into(), character)] }
+    }
+
+    /// An operation keeps both sides as they are after it, and its key once.
+    #[test]
+    fn an_operation_keeps_both_sides_and_its_key_once() {
+        let mut s = Store::in_memory().unwrap();
+        let caps = |n| ItemRow { form: 0x0F, count: n, ..Default::default() };
+        s.save_character("Benny", &row(b"x", vec![caps(5)])).unwrap();
+        assert_eq!(s.commit(&op("r1:s1:1", vec![caps(20)], vec![caps(15)])).unwrap(), Committed::Saved);
+        assert_eq!(s.items_of(OWNER_CONTAINER, "0x00104C40").unwrap(), vec![caps(20)]);
+        assert_eq!(s.items_of(OWNER_CHARACTER, "benny").unwrap(), vec![caps(15)]);
+        // The same key again: its rows written again, its line and audit kept once.
+        assert_eq!(s.commit(&op("r1:s1:1", vec![caps(20)], vec![caps(15)])).unwrap(), Committed::Again);
+        assert_eq!(s.operations().unwrap().len(), 1);
+        assert_eq!(s.recent_audit(10).unwrap().len(), 1);
+        // A character not kept takes nothing.
+        let mut other = op("r1:s2:1", vec![caps(19)], vec![caps(1)]);
+        other.characters[0].0 = "Nobody".into();
+        s.commit(&other).unwrap();
+        assert_eq!(s.load_character("Nobody").unwrap(), None);
+        assert_eq!(s.items_of(OWNER_CONTAINER, "0x00104C40").unwrap(), vec![caps(19)]);
+    }
+
+    /// A schema 5 file (before operations) opens as schema 6 with its characters, a copy
+    /// of it beside.
+    #[test]
+    fn a_schema_5_file_gains_operations_and_keeps_its_characters() {
+        let dir = temp("schema5");
+        let path = dir.join("server.sqlite3");
+        {
+            let mut db = Connection::open(&path).unwrap();
+            for (i, step) in MIGRATIONS.iter().take(5).enumerate() {
+                let tx = db.transaction().unwrap();
+                tx.execute_batch(step).unwrap();
+                tx.pragma_update(None, "user_version", (i + 1) as i64).unwrap();
+                tx.commit().unwrap();
+            }
+            let mut s = Store { db };
+            s.save_character("Benny", &row(b"x", vec![ItemRow { form: 0x0F, count: 7, ..Default::default() }])).unwrap();
+        }
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!(s.version().unwrap(), 6);
+        assert_eq!(s.load_character("Benny").unwrap().unwrap().items[0].count, 7);
+        s.commit(&op("k", Vec::new(), Vec::new())).unwrap();
+        assert_eq!(s.operations().unwrap().len(), 1);
+        drop(s);
+        assert!(std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().contains(".bak-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A write that fails keeps none of its operation, nothing else of the batch is lost,
+    /// and the same operation sent again once the database writes again is kept.
+    #[test]
+    fn a_failed_operation_keeps_nothing_and_is_kept_when_sent_again() {
+        let dir = temp("fail");
+        let path = dir.join("server.sqlite3");
+        let caps = |n| ItemRow { form: 0x0F, count: n, ..Default::default() };
+        let t = StoreThread::spawn(Store::open(&path).unwrap());
+        t.save_character("Benny", row(b"x", vec![caps(5)]));
+        t.flush();
+        // The database refuses operations (as a full disk would), from another connection.
+        let side = Connection::open(&path).unwrap();
+        side.execute_batch("CREATE TRIGGER no_ops BEFORE INSERT ON operations BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        let answer = t.commit(op("r1:s1:7", vec![caps(20)], vec![caps(15)]));
+        t.audit("join", "Cass", "");
+        assert!(answer.recv().unwrap().is_err());
+        assert!(t.errors().iter().any(|e| e.contains("r1:s1:7")));
+        let look = Store::open(&path).unwrap();
+        assert_eq!(look.items_of(OWNER_CONTAINER, "0x00104C40").unwrap(), Vec::new(), "none of it kept");
+        assert_eq!(look.items_of(OWNER_CHARACTER, "Benny").unwrap(), vec![caps(5)]);
+        assert_eq!(look.recent_audit(5).unwrap().len(), 1, "the rest of the batch kept");
+        side.execute_batch("DROP TRIGGER no_ops;").unwrap();
+        assert_eq!(t.commit(op("r1:s1:7", vec![caps(20)], vec![caps(15)])).recv().unwrap(), Ok(Committed::Saved));
+        assert_eq!(look.items_of(OWNER_CONTAINER, "0x00104C40").unwrap(), vec![caps(20)]);
+        assert_eq!(look.items_of(OWNER_CHARACTER, "Benny").unwrap(), vec![caps(15)]);
+        drop((t, look, side));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
