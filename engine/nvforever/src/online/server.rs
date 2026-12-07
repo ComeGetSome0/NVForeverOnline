@@ -14,6 +14,7 @@ pub(super) mod far_combat;
 pub(super) mod gate;
 pub(super) mod hits;
 pub(super) mod needs;
+pub(super) mod ops;
 pub(super) mod holdings;
 pub(super) mod ownership;
 pub(super) mod passages;
@@ -76,5 +77,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, vendors::vendors_server.after(stash::share_containers_server))
         // Deaths and respawns (`life`): a dead player's things go to its body before the
         // stash's moves are read.
-        .add_systems(Update, life::lives_server.after(replication::replicate).before(stash::share_containers_server));
+        .add_systems(Update, life::lives_server.after(replication::replicate).before(stash::share_containers_server))
+        // The operations' writes kept and their answers sent (`ops`, stage 4), after every system
+        // that makes them.
+        .add_systems(Update, ops::ops_server.after(trade::trades_server).after(stash::share_containers_server).after(wagers::wagers_server).after(life::lives_server).after(progress).after(replication::replicate));
 }

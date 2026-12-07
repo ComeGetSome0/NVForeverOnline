@@ -503,6 +503,7 @@ impl Plugin for OnlinePlugin {
             needs: Default::default(),
             passages: None,
             ledger: Default::default(),
+            ops: Default::default(),
             predict: Default::default(),
             chats: Default::default(),
             gm: Default::default(),
@@ -877,6 +878,8 @@ pub(crate) struct OnlineState {
     passages: Option<passages::Passages>,
     /// The server: stakes and trades between players (`wagers`).
     ledger: wagers::Ledger,
+    /// The server: its operations on items (`server::ops`, stage 4).
+    ops: server::ops::Ops,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
     /// The chat (`chat`).
@@ -3656,7 +3659,7 @@ fn downed_body(
 /// save by anyone saving everyone, everyone down loading the last shared save): this
 /// game's role, whether every player is down (the host's view), what was heard and what
 /// to send.
-fn progress(mut online_state: ResMut<OnlineState>, mut p: ResMut<nvf_play::online::progress::OnlineProgress>) {
+fn progress(mut online_state: ResMut<OnlineState>, mut p: ResMut<nvf_play::online::progress::OnlineProgress>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
     use nvf_play::online::progress::Role;
     let online_state = &mut *online_state;
     let role = match online_state.link.as_ref() {
@@ -3729,12 +3732,11 @@ fn progress(mut online_state: ResMut<OnlineState>, mut p: ResMut<nvf_play::onlin
                 _ => {}
             }
         }
-        // An event's reward is the server's move: on the player's stand-in (`characters`).
-        if let (true, nvf_play::online::progress::Shared::OnlineReward { to, caps, item, count, .. }) = (server(), &what) {
-            online_state.characters.moved(*to, nvf_play::menu::model::CAPS.0, *caps as i32);
-            if *item != 0 {
-                online_state.characters.moved(*to, *item, *count as i32);
-            }
+        // An event's reward is the server's move: on the player's character, one operation
+        // (`server::ops`), kept at once.
+        if let (true, nvf_play::online::progress::Shared::OnlineReward { to, caps, item, count, .. }, Some(sim)) = (server(), &what, sim.as_deref_mut()) {
+            let items = [(nvf_play::menu::model::CAPS.0, (*caps).min(i32::MAX as u32) as i32), (*item, (*count).min(i32::MAX as u32) as i32)];
+            server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, *to, "reward", &items);
         }
         link.send_progress(net_of(what));
     }

@@ -24,10 +24,13 @@
 //!
 //! - **The items are the server's** (server authority, stage 1, `online::holdings`): the
 //!   player's stand-in's inventory is the truth. Every move the server makes of a
-//!   player's items (`Kept::moved`: a put in or a take from a shared container or a body,
+//!   player's items (a put in or a take from a shared container or a body,
 //!   `online::stash`; an item picked up or dropped, `replication`; barter and crafting,
-//!   `online::trade`; the starting kit, `online::life`; an event's reward) goes on the
-//!   stand-in; a script's AddItem on the player is the stand-in's already. A character a
+//!   `online::trade`; stakes and wins, `online::wagers`; the starting kit, `online::life`;
+//!   an event's reward) is an operation of `server::ops` (stage 4): checked against the
+//!   stand-in ([`Kept::inventory_mut`]) and made on it at once, with its other side, and
+//!   kept in the database as one; a script's AddItem on the player is the stand-in's
+//!   already. A character a
 //!   client sends keeps the stand-in's items (`online::ownership`). The ledger of P6 is
 //!   gone: with the server's items the truth, a client's count is never taken, so there is
 //!   nothing to hold it to.
@@ -150,10 +153,6 @@ pub struct Kept {
     /// The client: the server keeps no character for its account: one is made first
     /// (`online::creation`).
     to_make: bool,
-    /// The server: its own moves of players' items not yet on their stand-ins
-    /// ([`Kept::moved`]): player, form, count (+ to it, - from it), and which units
-    /// ([`Units`]).
-    moves: Vec<(u8, u32, i32, Units)>,
     /// The server: the newest intents' number taken from each player, its checksums that
     /// parted in a row, the worn items told of that its stand-in does not hold (logged
     /// once), and its shots and ammunition spent since its last checksum
@@ -239,7 +238,7 @@ pub(super) struct Last {
 
 /// Take `n` of `item` off `inv`, the units with the mod flags `mods` first (the nearest to
 /// `condition` among them), then any (§26.41). The groups taken, those first.
-fn take_like(inv: &mut fnv_sim::Inventory, item: FormId, n: i32, mods: u8, condition: Option<f32>) -> Vec<(Extra, i32)> {
+pub(in crate::online) fn take_like(inv: &mut fnv_sim::Inventory, item: FormId, n: i32, mods: u8, condition: Option<f32>) -> Vec<(Extra, i32)> {
     use fnv_sim::inventory::Pick;
     let want = condition.unwrap_or(1.0);
     let best = inv.groups().filter(|(f, e, _)| *f == item && !e.live && e.mods == mods).map(|(_, e, _)| e).min_by(|a, b| (a.condition_or_whole() - want).abs().total_cmp(&(b.condition_or_whole() - want).abs()));
@@ -258,34 +257,18 @@ fn take_like(inv: &mut fnv_sim::Inventory, item: FormId, n: i32, mods: u8, condi
     out
 }
 
-/// Which units a move of the server's ([`Kept::moved_units`]) takes or gives.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Units {
-    /// Any units (a plain count).
-    Any,
-    /// Taken off for the dropped reference given: it gets their condition and mods. The
-    /// mods and condition are the dropped unit's as the player's game told them
-    /// (`repl::Loose::Dropped`, §26.41): units so modded are taken first, the nearest in
-    /// condition, then any.
-    To(FormId, u8, Option<f32>),
-    /// Given back as these: a picked-up reference's condition and mods.
-    With(Extra),
-}
-
 impl Kept {
-    /// The server moved `count` of player `id`'s item `form` (+ to it, - from it): it goes
-    /// on the player's stand-in (module notes).
-    pub(super) fn moved(&mut self, id: u8, form: u32, count: i32) {
-        self.moved_units(id, form, count, Units::Any);
+    /// The server: player `id`'s items (its stand-in `actor`'s inventory, or its last kept
+    /// character's while that is not on it): where the server's operations
+    /// (`server::ops`) move them, at once, with the other side of each move. `None` before
+    /// any character of the player is known here.
+    pub(super) fn inventory_mut<'w>(&'w mut self, world: &'w mut fnv_sim::World<'_>, id: u8, actor: Option<FormId>) -> Option<&'w mut fnv_sim::Inventory> {
+        truth(&mut self.last, world, id, actor)
     }
 
-    /// As [`Kept::moved`], naming the units (`Units`): a dropped item's condition and mods
-    /// go to the reference made of it, a picked-up one's come back with it
-    /// (online-server.md §26.39).
-    pub(super) fn moved_units(&mut self, id: u8, form: u32, count: i32, units: Units) {
-        if count != 0 {
-            self.moves.push((id, form, count, units));
-        }
+    /// The server: the name player `id`'s character is kept by, once one is known.
+    pub(super) fn character_of(&self, id: u8) -> Option<&str> {
+        self.last.get(&id).map(|l| l.name.as_str())
     }
 
     /// The client: a hit of `n` whose armour step the server took is coming: its fall in
@@ -381,7 +364,6 @@ impl Kept {
         self.returning.retain(|r| other(&r.0));
         self.keeps.remove(&slot);
         self.making.remove(&slot);
-        self.moves.retain(|m| other(&m.0));
         self.intents_seen.remove(&slot);
         self.parted.remove(&slot);
         self.worn_told.retain(|(id, _)| other(id));
@@ -472,8 +454,8 @@ fn clock() -> f32 {
 }
 
 /// What the server holds of player `id`'s item `form` (module notes): its stand-in's
-/// count (its last kept character's while that is not on it yet) and the server's moves
-/// not yet on it; `None` before any character of the player is known here.
+/// count (its last kept character's while that is not on it yet); `None` before any
+/// character of the player is known here.
 pub(super) fn held(online_state: &OnlineState, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
     held_by(&online_state.characters, online_state.peers.get(&id).and_then(|p| p.actor), world, id, form)
 }
@@ -495,8 +477,7 @@ pub(super) fn held_by(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_
         Some(s) => s.inventory.as_ref(),
         None => last.player.actor.inventory.as_ref(),
     };
-    let pending: i32 = k.moves.iter().filter(|(i, f, _, _)| *i == id && *f == form).map(|m| m.2).sum();
-    Some(inv.map_or(0, |i| i.count(FormId(form))) + pending)
+    Some(inv.map_or(0, |i| i.count(FormId(form))))
 }
 
 /// The database's path: `server.sqlite3` in the home this game runs with.
@@ -739,36 +720,8 @@ fn server_holdings(
     use nvf_net::net::intent;
     let mut out = Vec::new();
     let name = |k: &Kept, id: u8| k.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone());
-    for (id, form, count, units) in std::mem::take(&mut k.moves) {
-        let actor = actors.get(&id).and_then(|a| a.0);
-        let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) else { continue };
-        if count > 0 {
-            match units {
-                Units::With(extra) => inv.add_extra(FormId(form), count, Extra { equipped: false, ..extra }),
-                _ => inv.add(FormId(form), count),
-            };
-        } else {
-            let groups = match units {
-                Units::To(_, mods, condition) => take_like(inv, FormId(form), -count, mods, condition),
-                _ => inv.take(FormId(form), -count),
-            };
-            let took: i32 = groups.iter().map(|g| g.1).sum();
-            if took < -count {
-                warn!("holdings: the server took {} of {form:#010X} from {}, whose stand-in held {took}", -count, name(k, id));
-            }
-            // A drop: the reference made of it keeps the units' condition and mods, as the
-            // game's own drop does (`World::drop_item`).
-            if let (Units::To(r, ..), Some((extra, _))) = (units, groups.first()) {
-                let extra = Extra { equipped: false, ..*extra };
-                if let Ok(s) = sim.world.get(r) {
-                    if !extra.is_plain() {
-                        info!("holdings: {}'s dropped {form:#010X} {r} keeps its condition {:?} and mods {}", name(k, id), extra.condition, extra.mods);
-                    }
-                    s.extra = extra;
-                }
-            }
-        }
-    }
+    // The server's own moves of the player's items are on it already: each made whole, with
+    // its other side, by `server::ops` (stage 4).
     for (id, form) in std::mem::take(&mut k.recounts) {
         let actor = actors.get(&id).and_then(|a| a.0);
         if let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) {

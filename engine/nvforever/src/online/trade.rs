@@ -10,13 +10,18 @@
 //!   `fnv_game::remote_talk::REACH` of the merchant, the merchant's goods are in the
 //!   container the server's own world gives it (`nvf_play::menu::merchant_stock`), that
 //!   container still holds what is bought and the caps it pays, and the caps paid are
-//!   within [`price_bound`]. It moves the goods and caps in the merchant's container (kept
-//!   in the database as `online::stash` keeps a container) and the player's side on its
-//!   stand-in (`online::characters`: the server's items are the truth, stage 1). A recipe is
-//!   made when the server's data has it with the same ingredients and outputs; its
-//!   ingredients and outputs go on the stand-in. Every trade is in the audit.
+//!   within [`most_paid`]. A barter is one operation (`server::ops`, stage 4): each side's
+//!   lines made whole first (a form named twice is one total), the goods and caps checked
+//!   against both the merchant's container and the player's character as a whole (a
+//!   holder's whole outflow of each form) and moved together, at once, kept in the
+//!   database as one (the container's rows, the character's, the operation's line). A
+//!   recipe is made when the server's data has it with the same ingredients and outputs;
+//!   its ingredients and outputs go on the stand-in, one operation too.
 //! - A player's own side short of what its stand-in holds (what it sells, the caps it
 //!   pays, a recipe's ingredients) is **refused** (stage 1; "unverified" before it).
+//! - **Answered once saved**: `Done` goes when the database has the operation; a barter or
+//!   recipe heard again (its serial, from the same session) is answered as the first and
+//!   never made again.
 //!
 //! - **The merchant's goods and prices** (§26.35): a client's barter menu opening tells the
 //!   server ([`Trade::Open`]); the server sends the goods it holds as a shared container's
@@ -34,8 +39,10 @@
 //! a script's discount (`ShowBarterMenu`) and SetBarterPriceMult, which run in the
 //! player's game. Log: `trade: ...`.
 
+use super::server::ops::{Command, Holder, Key, Live, Outcome, State};
 use super::OnlineState;
 use bevy::prelude::*;
+use fnv_game::online::ops::{normalize, Plan, Refusal};
 use fnv_sim::FormId;
 use nvf_net::repl::{self, Trade};
 use std::collections::BTreeMap;
@@ -142,13 +149,28 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResM
     let Some(sim) = sim.as_deref_mut() else { return };
     for (id, m) in heard {
         let who = online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
+        // A barter's or a recipe's own number (its serial, `server::ops`): heard again, it
+        // is answered as the first and never made again.
+        let key = |kind: &'static str, serial: u32| online_state.sessions.current(id).map(|session| Key { session, kind, serial });
+        let keyed = match &m {
+            Trade::Barter { serial, .. } => key("barter", *serial),
+            Trade::Craft { serial, .. } => key("craft", *serial),
+            _ => None,
+        };
+        if let Some(e) = keyed.and_then(|k| online_state.ops.seen(&k)) {
+            info!("trade: {who}'s trade #{} heard again: {:?}", keyed.map_or(0, |k| k.serial), e.state);
+            if let (State::Saved | State::Refused(_), Some(r), Some(link)) = (&e.state, &e.reply, online_state.link.as_ref()) {
+                link.send_reliable(Some(id), r.clone());
+            }
+            continue;
+        }
         let (serial, answer) = match m {
             Trade::Barter { serial, merchant, stock, sell, buy, paid } => {
                 let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
-                let answer = barter(online_state, sim, script.as_deref_mut(), id, &who, actor, (merchant, stock), &sell, &buy, paid);
+                let answer = barter(online_state, sim, script.as_deref_mut(), (id, keyed, serial), &who, actor, (merchant, stock), &sell, &buy, paid);
                 (serial, answer)
             }
-            Trade::Craft { serial, recipe, times, uses, makes } => (serial, craft(online_state, sim, script.as_deref_mut(), id, &who, recipe, times, &uses, &makes)),
+            Trade::Craft { serial, recipe, times, uses, makes } => (serial, craft(online_state, sim, script.as_deref_mut(), (id, keyed, serial), &who, recipe, times, &uses, &makes)),
             Trade::Open { merchant, stock } => {
                 let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
                 match open(online_state, sim, script.as_deref_mut(), id, actor, merchant) {
@@ -168,16 +190,28 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResM
             }
             Trade::Done { .. } | Trade::Refused { .. } | Trade::Prices { .. } | Trade::Restocked { .. } => continue,
         };
-        let reply = match answer {
-            Ok(()) => Trade::Done { serial },
-            Err(why) => {
-                info!("trade: {who}'s trade refused: {why}");
-                Trade::Refused { serial, why }
-            }
-        };
-        if let Some(link) = online_state.link.as_ref() {
-            link.send_reliable(Some(id), repl::pack_trade(&reply));
+        // Made: its `Done` goes once the database has it (`server::ops`). Refused: at once.
+        let Err(why) = answer else { continue };
+        info!("trade: {who}'s trade refused: {why}");
+        let reply = repl::pack_trade(&Trade::Refused { serial, why: why.clone() });
+        if let Some(k) = keyed {
+            online_state.ops.remember(k, why, Some(reply.clone()));
         }
+        if let Some(link) = online_state.link.as_ref() {
+            link.send_reliable(Some(id), reply);
+        }
+    }
+}
+
+/// A refusal of an operation in the words a player is shown, `whose` side short (module
+/// notes).
+fn refused_in_words(why: &Refusal<Holder>, stock: Option<FormId>) -> &'static str {
+    match why {
+        Refusal::Short { holder: Holder::Player(_), .. } => "You do not have that",
+        Refusal::Short { holder, form, .. } if Some(*holder) == stock.map(Holder::Container) && *form == nvf_play::menu::model::CAPS.0 => "The merchant does not have the caps",
+        Refusal::Short { .. } => "The merchant no longer has that",
+        Refusal::Unknown { .. } => "No such item here",
+        _ => "That trade cannot be made",
     }
 }
 
@@ -195,28 +229,19 @@ fn open(online_state: &OnlineState, sim: &mut nvf_play::sim::SimState, script: O
     Ok((stock.0, mults))
 }
 
-/// A player's own items short of what its stand-in holds: refused (module notes).
-fn check_own(online_state: &OnlineState, world: &fnv_sim::World<'_>, id: u8, who: &str, items: &[(u32, i32)], what: &str) -> Result<(), String> {
-    for &(f, n) in items {
-        let has = super::characters::held(online_state, world, id, f).ok_or("Your character is not ready on the server")?;
-        if has < n {
-            warn!("trade: {who} {what} {n} of {f:#010X}, the server holds {has}: refused");
-            if let Some(store) = online_state.characters.store() {
-                store.audit("refused", who, &format!("{what} {n} of {f:#010X}, {has} held"));
-            }
-            return Err("You do not have that".into());
-        }
-    }
-    Ok(())
-}
-
 /// The server's barter (module notes): `Ok` made, else why not.
 #[allow(clippy::too_many_arguments)]
-fn barter(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, id: u8, who: &str, actor: Option<FormId>, (merchant, stock): (u32, u32), sell: &[(u32, i32)], buy: &[(u32, i32)], paid: i32) -> Result<(), String> {
+fn barter(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (u8, Option<Key>, u32), who: &str, actor: Option<FormId>, (merchant, stock): (u32, u32), sell: &[(u32, i32)], buy: &[(u32, i32)], paid: i32) -> Result<(), String> {
     let refuse = |why: &str| Err(why.to_string());
-    if sell.iter().chain(buy).any(|&(_, n)| n <= 0) || (sell.is_empty() && buy.is_empty()) {
+    // Each side's lines made whole first: a form named twice is one total (module notes).
+    let whole = |lines: &[(u32, i32)]| if lines.is_empty() { Ok(BTreeMap::new()) } else { normalize::<Holder>(lines) };
+    let (Ok(sold), Ok(bought)) = (whole(sell), whole(buy)) else { return refuse("That trade cannot be made") };
+    if sold.is_empty() && bought.is_empty() {
         return refuse("That trade cannot be made");
     }
+    let lines = |m: &BTreeMap<u32, i64>| m.iter().map(|(&f, &n)| (f, n.min(i64::from(i32::MAX)) as i32)).collect::<Vec<_>>();
+    let (sell, buy) = (lines(&sold), lines(&bought));
+    let (sell, buy) = (sell.as_slice(), buy.as_slice());
     let Some(actor) = actor else { return refuse("No body for you here yet") };
     let Some(script) = script else { return refuse("The server is not ready") };
     let reach = script.rt.as_mut().map(|rt| nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(actor, FormId(merchant))));
@@ -231,14 +256,6 @@ fn barter(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, scr
     }
     let stock = FormId(stock);
     let caps = nvf_play::menu::model::CAPS;
-    for &(f, n) in buy {
-        if sim.world.item_count(stock, FormId(f)).unwrap_or(0) < n {
-            return refuse("The merchant no longer has that");
-        }
-    }
-    if paid > 0 && sim.world.item_count(stock, caps).unwrap_or(0) < paid {
-        return refuse("The merchant does not have the caps");
-    }
     let Some(rt) = script.rt.as_mut() else { return refuse("The server is not ready") };
     let mults = match prices_for(online_state, sim, rt, id, Some(actor), merchant) {
         Ok(m) => m,
@@ -255,44 +272,41 @@ fn barter(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, scr
         }
         return refuse("That is not the merchant's price");
     }
-    check_own(online_state, &sim.world, id, who, sell, "sold")?;
-    if paid < 0 {
-        check_own(online_state, &sim.world, id, who, &[(caps.0, -paid)], "paid")?;
+    // One operation (`server::ops`): what the player sells and the caps it pays out of
+    // its character into the merchant's goods, what it buys and the caps it is paid the
+    // other way, checked whole against both sides (a holder's whole outflow of each form)
+    // and made at once; its `Done` once the database has it.
+    let (player, goods) = (Holder::Player(id), Holder::Container(stock));
+    let mut plan = Plan::new();
+    plan.moving(player, goods, &sold).moving(goods, player, &bought);
+    if paid > 0 {
+        plan.take(goods, caps.0, i64::from(paid)).give(player, caps.0, i64::from(paid));
+    } else if paid < 0 {
+        plan.take(player, caps.0, -i64::from(paid)).give(goods, caps.0, -i64::from(paid));
     }
-    // Made: the merchant's container, then the player's stand-in.
-    for &(f, n) in sell {
-        sim.world.add_item(stock, FormId(f), n).map_err(|e| format!("{e:?}"))?;
-        online_state.characters.moved(id, f, -n);
-    }
-    for &(f, n) in buy {
-        let took = sim.world.remove_item(stock, FormId(f), n).unwrap_or(0);
-        online_state.characters.moved(id, f, took);
-    }
-    match paid {
-        p if p > 0 => {
-            let took = sim.world.remove_item(stock, caps, p).unwrap_or(0);
-            online_state.characters.moved(id, caps.0, took);
+    let detail = format!("{merchant:#010X}: sold {sell:?}, bought {buy:?}, {paid} caps");
+    let cmd = Command::new("barter", who, detail, plan).keyed(key).reply(repl::pack_trade(&Trade::Done { serial }));
+    let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+    match online_state.ops.execute(&mut live, cmd) {
+        Outcome::Done(_) => {}
+        Outcome::Repeat(_) => return Ok(()),
+        Outcome::Refused(why) => {
+            warn!("trade: {who}'s barter at {merchant:#010X} refused: {why}");
+            if matches!(why, Refusal::Short { holder: Holder::Player(_), .. }) {
+                if let Some(store) = online_state.characters.store() {
+                    store.audit("refused", who, &format!("barter at {merchant:#010X}: {why}"));
+                }
+            }
+            return refuse(refused_in_words(&why, Some(stock)));
         }
-        p if p < 0 => {
-            sim.world.add_item(stock, caps, -p).map_err(|e| format!("{e:?}"))?;
-            online_state.characters.moved(id, caps.0, p);
+    }
+    // With no session to answer once saved (none known), it is answered now.
+    if key.is_none() {
+        if let Some(link) = online_state.link.as_ref() {
+            link.send_reliable(Some(id), repl::pack_trade(&Trade::Done { serial }));
         }
-        _ => {}
     }
     online_state.stash.moves += 1;
-    let mut by: BTreeMap<u32, i32> = BTreeMap::new();
-    for &(f, n) in sell {
-        *by.entry(f).or_default() -= n;
-    }
-    for &(f, n) in buy {
-        *by.entry(f).or_default() += n;
-    }
-    *by.entry(caps.0).or_default() += paid;
-    by.retain(|_, n| *n != 0);
-    if let (Some(store), Some(inv)) = (online_state.characters.store(), sim.world.peek(stock).and_then(|s| s.inventory.as_ref())) {
-        store.move_items(nvf_store::OWNER_CONTAINER, &super::stash::owner(stock.0), super::stash::rows_of(inv), vec![(who.to_string(), by.into_iter().collect())]);
-        store.audit("barter", who, &format!("{merchant:#010X}: sold {sell:?}, bought {buy:?}, {paid} caps"));
-    }
     // Every player with this merchant's menu open sees the goods as they are now.
     online_state.stash.touched(stock.0, false);
     info!("trade: {who} traded with {} ({merchant:#010X}): sold {} stacks, bought {}, {paid} caps (at most {most})", sim.ref_name(None, merchant).unwrap_or("?"), sell.len(), buy.len());
@@ -301,7 +315,7 @@ fn barter(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, scr
 
 /// The server's crafting (module notes): `Ok` made, else why not.
 #[allow(clippy::too_many_arguments)]
-fn craft(online_state: &mut OnlineState, sim: &nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, id: u8, who: &str, recipe: u32, times: i32, uses: &[(u32, i32)], makes: &[(u32, i32)]) -> Result<(), String> {
+fn craft(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (u8, Option<Key>, u32), who: &str, recipe: u32, times: i32, uses: &[(u32, i32)], makes: &[(u32, i32)]) -> Result<(), String> {
     if !(1..=10_000).contains(&times) {
         return Err("That cannot be made".into());
     }
@@ -318,17 +332,36 @@ fn craft(online_state: &mut OnlineState, sim: &nvf_play::sim::SimState, script: 
     }
     let scale = |l: &[(u32, i32)]| l.iter().map(|&(f, k)| (f, k.saturating_mul(times))).collect::<Vec<_>>();
     let (used, made) = (scale(&ours_in), scale(&ours_out));
-    check_own(online_state, &sim.world, id, who, &used, "used")?;
-    for &(f, n) in &used {
-        online_state.characters.moved(id, f, -n);
+    let name = r.name.clone();
+    // One operation: the ingredients (made whole, a form named twice is one total) off
+    // the character and the outputs on it, at once; its `Done` once the database has it.
+    let (Ok(used_whole), Ok(made_whole)) = (normalize::<Holder>(&used), normalize::<Holder>(&made)) else { return Err("That cannot be made".into()) };
+    let mut plan = Plan::new();
+    for (&f, &n) in &used_whole {
+        plan.take(Holder::Player(id), f, n);
     }
-    for &(f, n) in &made {
-        online_state.characters.moved(id, f, n);
+    for (&f, &n) in &made_whole {
+        plan.give(Holder::Player(id), f, n);
     }
-    if let Some(store) = online_state.characters.store() {
-        store.audit("craft", who, &format!("{times} x {recipe:#010X}: used {used:?}, made {made:?}"));
+    let detail = format!("{times} x {recipe:#010X}: used {used:?}, made {made:?}");
+    let cmd = Command::new("craft", who, detail, plan).keyed(key).reply(repl::pack_trade(&Trade::Done { serial }));
+    let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+    match online_state.ops.execute(&mut live, cmd) {
+        Outcome::Done(_) | Outcome::Repeat(_) => {}
+        Outcome::Refused(why) => {
+            warn!("trade: {who} made {times} x {name:?}: refused ({why})");
+            if let Some(store) = online_state.characters.store() {
+                store.audit("refused", who, &format!("craft {recipe:#010X}: {why}"));
+            }
+            return Err(refused_in_words(&why, None).into());
+        }
     }
-    info!("trade: {who} made {times} x {:?}", r.name);
+    if key.is_none() {
+        if let Some(link) = online_state.link.as_ref() {
+            link.send_reliable(Some(id), repl::pack_trade(&Trade::Done { serial }));
+        }
+    }
+    info!("trade: {who} made {times} x {name:?}");
     Ok(())
 }
 

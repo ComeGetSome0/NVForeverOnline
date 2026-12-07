@@ -21,7 +21,10 @@
 //!     buyer, the caps for the seller.
 //!
 //!   A refused one is answered with the server's counts (`Kept::recount`). Each is in the
-//!   audit.
+//!   audit. The player's own side of each (a stake off its character, a win on it) is an
+//!   operation (`server::ops`, stage 4): checked against what it holds and made before
+//!   the book changes, kept in the database at once. A win is given only against a stake
+//!   still in the book, so a win heard twice finds none the second time.
 //!
 //! Not yet [design]: the cards and the wheel are still the client's (the slots' reels are
 //! the server's): a forged client may win each time, within the limits above.
@@ -276,16 +279,14 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
         if payer == Payer::Players && w.with.is_empty() {
             return Err("against nobody".into());
         }
-        let has = super::characters::held(online_state, &sim.world, id, w.item).ok_or("no character known")?;
-        if i64::from(has) < k {
-            return Err(format!("{has} held"));
-        }
+        // Off the character first (an operation: checked against what it holds, made
+        // whole, kept); only then is it up.
+        own_change(online_state, sim, id, who, w, -k, "stake")?;
         // One stake up at a time, but what is added at a blackjack hand, the several kinds
         // of money of one ante, and what is put up for other players.
         if matches!(payer, Payer::Casino | Payer::House) && w.game != game::BLACKJACK {
             lost(online_state, id, w.game, payer, place, limit);
         }
-        online_state.characters.moved(id, w.item, w.change);
         let amount = if payer == Payer::Npc { worth(sim, item, k) } else { k };
         online_state.ledger.open.push(Stake { id, game: w.game, payer, place, item: w.item, amount, with: w.with.clone(), at: now });
         return Ok(Some(format!("stakes {k} {name} ({}, {payer:?})", word(w.game))));
@@ -318,9 +319,10 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             if bans && won > 2 * i64::from(max) + 1000 {
                 return Err(format!("{won} won there, far over its limit of {max}"));
             }
+            // On the character first: a win that cannot be given leaves the stake up.
+            own_change(online_state, sim, id, who, w, n, "win")?;
             online_state.ledger.own(id, w.game, payer, place);
             online_state.characters.casino_won(id, FormId(place), n - staked, max);
-            online_state.characters.moved(id, w.item, w.change);
             Ok(Some(format!("is paid {n} {name} for {staked} ({}; {won} won there, limit {max})", word(w.game))))
         }
         Payer::House => {
@@ -332,9 +334,10 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             if n - staked > l.house_left(who, now) {
                 return Err(format!("over the house's limit of {HOUSE_HOUR} an hour"));
             }
+            own_change(online_state, sim, id, who, w, n, "win")?;
+            let l = &mut online_state.ledger;
             l.own(id, w.game, payer, place);
             l.house_paid(who, n - staked);
-            online_state.characters.moved(id, w.item, w.change);
             Ok(Some(format!("is paid {n} {name} for {staked} ({})", word(w.game))))
         }
         Payer::Npc => {
@@ -344,6 +347,8 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             }
             // Change out of its own stake: the rest stays up.
             if v < staked {
+                own_change(online_state, sim, id, who, w, n, "win")?;
+                let l = &mut online_state.ledger;
                 let mut left = v;
                 for s in l.open.iter_mut().filter(|s| s.is(id, w.game, payer, place)) {
                     let k = s.amount.min(left);
@@ -351,34 +356,66 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
                     left -= k;
                 }
                 l.open.retain(|s| s.amount > 0);
-                online_state.characters.moved(id, w.item, w.change);
                 return Ok(Some(format!("takes {n} {name} of its stake back ({})", word(w.game))));
             }
             let owed = u32::try_from(v - staked).unwrap_or(u32::MAX);
-            l.own(id, w.game, payer, place);
+            // The NPC's side first (its caps and notes, `caravan::pay`), then what it paid
+            // on the character; what it could not pay is not won.
+            if super::characters::held(online_state, &sim.world, id, w.item).is_none() {
+                return Err("no character known".into());
+            }
+            online_state.ledger.own(id, w.game, payer, place);
             let paid = nvf_play::caravan::pay(&mut sim.world, sim.forms, &holders, owed);
-            // What it could not pay is not won.
             let got = (n - i64::from(paid.short)).max(0);
-            online_state.characters.moved(id, w.item, got as i32);
+            if got > 0 {
+                own_change(online_state, sim, id, who, w, got, "win")?;
+            }
             if got < n {
                 online_state.characters.recount(id, w.item);
             }
             Ok(Some(format!("is paid {got} {name} for {staked} ({})", word(w.game))))
         }
         Payer::Players => {
-            if !l.pot(id, w.game, w.item, n) {
+            // Out of the pot (or, a drinking contest's NPCs, the house): checked first,
+            // then on the character, then taken out of the book.
+            let pot = l.in_pot(id, w.game, w.item);
+            let house = if pot >= n {
+                0
+            } else {
                 // A drinking contest's other drinkers may be NPCs: the house pays for them.
                 let left = l.house_left(who, now);
-                let pot = l.in_pot(id, w.game, w.item);
                 if w.game != game::DRINK || item != caps || staked == 0 || n > staked * 8 || n - pot > left {
                     return Err(LATE.into());
                 }
-                l.pot(id, w.game, w.item, pot);
-                l.house_paid(who, n - pot);
+                n - pot
+            };
+            own_change(online_state, sim, id, who, w, n, "win")?;
+            let l = &mut online_state.ledger;
+            l.pot(id, w.game, w.item, n - house);
+            if house > 0 {
+                l.house_paid(who, house);
             }
-            online_state.characters.moved(id, w.item, w.change);
             Ok(Some(format!("gets {n} {name} ({})", word(w.game))))
         }
+    }
+}
+
+/// Player `id`'s own side of move `w`: `change` of its item off its character (below 0: a
+/// stake) or on it (a win), one operation (`server::ops`: checked against what it holds,
+/// made at once, kept in the database). Why not, if not.
+fn own_change(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, id: u8, who: &str, w: &repl::Wager, change: i64, kind: &'static str) -> Result<(), String> {
+    use super::server::ops::{Command, Holder, Live, Outcome};
+    let mut plan = fnv_game::online::ops::Plan::new();
+    if change < 0 {
+        plan.take(Holder::Player(id), w.item, -change);
+    } else {
+        plan.give(Holder::Player(id), w.item, change);
+    }
+    let detail = format!("{change} of {:#010X} ({}, payer {}, at {:#010X})", w.item, word(w.game), w.payer, w.place);
+    let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+    match online_state.ops.execute(&mut live, Command::new(kind, who, detail, plan)) {
+        Outcome::Done(_) | Outcome::Repeat(_) => Ok(()),
+        Outcome::Refused(why) => Err(why.to_string()),
     }
 }
 

@@ -36,6 +36,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
+use super::server::ops::{Command, Holder, How, Live, Outcome};
 use nvf_net::repl::{self, comp, ActorPose, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -1319,14 +1320,36 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                 };
                 match sim.world.place(FormId(base), cell, pos, rot, n) {
                     Ok(made) => {
+                        // Off the player's character, one operation (`server::ops`): checked
+                        // against what it holds now, the units those the player's game says
+                        // it dropped when it has them (§26.41), kept in the database at once.
+                        // Refused: the reference made for it goes again.
+                        let mut plan = fnv_game::online::ops::Plan::new();
+                        plan.take(Holder::Player(id), base, i64::from(n));
+                        let cmd = Command::new("drop", &who, format!("{n} of {base:#010X} as {made}"), plan).how(Holder::Player(id), base, How::Like { mods, condition });
+                        let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+                        let taken = match online_state.ops.execute(&mut live, cmd) {
+                            Outcome::Done(t) => t.into_values().flatten().collect::<Vec<_>>(),
+                            other => {
+                                let _ = sim.world.set_deleted(made, true);
+                                let what = format!("{} x{count} ({base:#010X}): {other:?}", sim.name(FormId(base)).unwrap_or("?"));
+                                online_state.checks.refuse(online_state.characters.store(), &who, id, "drop", &what, now);
+                                link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference: local, base, count: 0 }));
+                                online_state.characters.recount(id, base);
+                                continue;
+                            }
+                        };
+                        // The reference keeps the units' condition and mods (§26.39), as the
+                        // game's own drop does (`World::drop_item`).
+                        let extra = taken.first().map(|(e, _)| fnv_sim::inventory::Extra { equipped: false, ..*e }).unwrap_or_default();
                         if let Ok(s) = sim.world.get(made) {
                             s.player_drop = true;
+                            if !extra.is_plain() {
+                                info!("replication: player {}'s dropped {base:#010X} {made} keeps its condition {:?} and mods {}", id + 1, extra.condition, extra.mods);
+                            }
+                            s.extra = extra;
                         }
                         r.loose += 1;
-                        // Off the player's stand-in (`online::characters`); the reference
-                        // keeps the units' condition and mods (§26.39): those of the unit the
-                        // player's game says it dropped, when the stand-in has one (§26.41).
-                        online_state.characters.moved_units(id, base, -n, super::characters::Units::To(made, mods, condition));
                         if n < count {
                             online_state.checks.refuse(online_state.characters.store(), &who, id, "drop", &format!("{} x{count} ({base:#010X}): its stand-in held {n}, which alone is placed", sim.name(FormId(base)).unwrap_or("?")), now);
                             online_state.characters.recount(id, base);
@@ -1363,8 +1386,23 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                         // Its condition and mods come back with it (a dropped armour's
                         // wear, §26.39); its owner stays the theft's business below.
                         let kept = sim.world.peek(rf).map(|s| fnv_sim::inventory::Extra { condition: s.extra.condition, mods: s.extra.mods, ..Default::default() }).filter(|e| !e.is_plain());
+                        // On the player's character, one operation (`server::ops`), kept in
+                        // the database at once; refused (no character known for it, no such
+                        // item), the reference stays where it lies.
+                        let mut plan = fnv_game::online::ops::Plan::new();
+                        plan.give(Holder::Player(id), base, i64::from(count.max(1)));
+                        let mut cmd = Command::new("pickup", &who, format!("{} of {base:#010X} from {rf}", count.max(1)), plan);
+                        if let Some(e) = kept {
+                            cmd = cmd.how(Holder::Player(id), base, How::As(e));
+                        }
+                        let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+                        if let Outcome::Refused(why) = online_state.ops.execute(&mut live, cmd) {
+                            online_state.checks.refuse(online_state.characters.store(), &who, id, "pickup", &format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?")), now);
+                            link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
+                            r.resend(id, reference);
+                            continue;
+                        }
                         let _ = sim.world.set_deleted(rf, true);
-                        online_state.characters.moved_units(id, base, count.max(1), kept.map_or(super::characters::Units::Any, super::characters::Units::With));
                         // A world item another owns is a theft by the game's rules.
                         if !dropped {
                             online_state.characters.crime(id, super::characters::Crime::Took { reference: rf, item: FormId(base), count: count.max(1) });

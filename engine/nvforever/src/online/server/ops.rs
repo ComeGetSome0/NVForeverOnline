@@ -1,0 +1,759 @@
+//! The server's operations on items (docs/design/online-server.md §26.44, stage 4): every
+//! change of who holds what goes one way.
+//!
+//! **A network handler makes a [`Command`] and hands it to [`Ops::execute`]**; it never
+//! changes a container, a player's stand-in or the database itself. One way for each:
+//!
+//! 1. *The authorized session*: the caller's (`nvf_net::sessions`, stage 3); a command
+//!    that carries the client's own number (a barter's or a steal's serial) is keyed by
+//!    session, kind and number ([`Key`]).
+//! 2. *Seen before?* A key the [`Journal`] knows is not applied again: the caller is told
+//!    ([`Outcome::Repeat`]) and sends the first answer again, if any.
+//! 3. *The current state checked*: the command's [`Plan`] (lines made whole first,
+//!    `fnv_game::online::ops::normalize`) against what each holder holds now: every form
+//!    an item, every holder there, no holder giving more of a form than it holds.
+//! 4. *Applied whole*: every take, then every give, in the same call, so no frame and no
+//!    session's end ever finds one side changed and the other not. Units keep their
+//!    condition and mods as they move ([`How`]).
+//! 5. *The result*: [`Outcome::Done`] with the groups taken (a drop's reference gets
+//!    them), for the caller's replication (views, the player's answer).
+//! 6. *Saved*: the rows of every container and character the operation changed, as they
+//!    are after it, and its line, go to the database as one (`nvf_store::Store::commit`)
+//!    on its thread; the frame never waits.
+//!
+//! **Applied and saved** (what an answer to a player means):
+//!
+//! - *Applied*: the server's world holds it (every player sees it, a later command is
+//!   checked against it). A move in a shared container or a pocket's failure, a drop, a
+//!   pickup, a stake and a win are answered (or not refused) when applied: the player's
+//!   game made them already, and the server only says no.
+//! - *Saved*: the database committed the operation. A barter, a recipe and a steal that
+//!   came off are answered (`Trade::Done`, `Stash::Stolen`) only once saved ([`Ops::poll`]
+//!   sends them); a player's game that waits for them waits for the database.
+//! - A write that fails is tried again ([`RETRY`], doubling up to [`RETRY_MAX`]) with the
+//!   rows as the world holds them then, under the same key, until it is kept: what was
+//!   applied is never lost by the database's failure, and never kept twice. A player whose
+//!   session ended meanwhile is no longer written by the operation (its character was
+//!   saved whole as it left); its answer is not sent (to nobody else in its slot either).
+//!
+//! Log: `ops: ...`.
+
+use crate::online::characters::Kept;
+use bevy::prelude::*;
+use fnv_game::online::ops::{Journal, Plan, Refusal};
+use fnv_sim::inventory::{Extra, Inventory};
+use fnv_sim::FormId;
+use nvf_net::sessions::SessionId;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// A failed write is tried again after this long, doubled each time up to [`RETRY_MAX`]
+/// [design].
+pub(in crate::online) const RETRY: Duration = Duration::from_secs(1);
+pub(in crate::online) const RETRY_MAX: Duration = Duration::from_secs(30);
+/// Keys kept in the journal [design: a player's commands of the last minutes].
+const JOURNAL: usize = 4096;
+
+/// Who holds items in an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::online) enum Holder {
+    /// A player's character, by its slot (its stand-in, or its last kept character while
+    /// it is not on one: `characters::Kept::inventory_mut`).
+    Player(u8),
+    /// A reference's inventory in the server's world (a container, a body, a merchant's
+    /// goods, a pocket).
+    Container(FormId),
+}
+
+/// Which units a take or a give is (module notes, step 4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::online) enum How {
+    /// Taken: the units with these mods first, the nearest in condition among them, then
+    /// any (a drop: those of the unit the player's game says it dropped, §26.41).
+    Like { mods: u8, condition: Option<f32> },
+    /// Given as these (a picked-up reference's condition and mods).
+    As(Extra),
+}
+
+/// A command's own number ([`Ops::execute`]): its session, kind and the client's serial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::online) struct Key {
+    pub session: SessionId,
+    pub kind: &'static str,
+    pub serial: u32,
+}
+
+/// What an operation came to, kept by key.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::online) enum State {
+    /// In the server's world, its write under way.
+    Applied,
+    /// The database has it.
+    Saved,
+    /// Not made.
+    Refused(String),
+}
+
+/// A journal entry: the state, and the answer sent (or to send once saved).
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::online) struct Entry {
+    pub state: State,
+    pub reply: Option<Vec<u8>>,
+}
+
+/// A command (module notes).
+pub(in crate::online) struct Command {
+    pub key: Option<Key>,
+    /// What it is, for the database's line and the log ("take", "barter", "stake").
+    pub kind: &'static str,
+    pub who: String,
+    pub detail: String,
+    pub plan: Plan<Holder>,
+    pub how: BTreeMap<(Holder, u32), How>,
+    /// What its session is answered once the operation is saved (a reliable item).
+    pub reply: Option<Vec<u8>>,
+}
+
+impl Command {
+    pub fn new(kind: &'static str, who: &str, detail: String, plan: Plan<Holder>) -> Command {
+        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), reply: None }
+    }
+
+    pub fn keyed(mut self, key: Option<Key>) -> Command {
+        self.key = key;
+        self
+    }
+
+    pub fn how(mut self, h: Holder, form: u32, how: How) -> Command {
+        self.how.insert((h, form), how);
+        self
+    }
+
+    /// Answered with `reply` once saved; the session is the key's.
+    pub fn reply(mut self, reply: Vec<u8>) -> Command {
+        self.reply = Some(reply);
+        self
+    }
+}
+
+/// What [`Ops::execute`] came to.
+#[derive(Debug)]
+pub(in crate::online) enum Outcome {
+    /// Applied: the groups each take took (by holder and form).
+    Done(BTreeMap<(Holder, u32), Vec<(Extra, i32)>>),
+    /// The key was seen before: nothing applied again. Its entry (read by the tests and,
+    /// through `Debug`, the log lines; the handlers answer from [`Ops::seen`]).
+    Repeat(#[allow(dead_code)] Entry),
+    /// Refused: why (read in the log lines, through `Debug`).
+    Refused(#[allow(dead_code)] Refusal<Holder>),
+}
+
+#[cfg(test)]
+impl Outcome {
+    pub fn done(&self) -> bool {
+        matches!(self, Outcome::Done(_))
+    }
+}
+
+/// Where an operation's items are, as the server's world (or a test) holds them.
+pub(in crate::online) trait Holdings {
+    /// `h`'s inventory, if `h` is there.
+    fn inventory(&mut self, h: Holder) -> Option<&mut Inventory>;
+    /// Whether `form` is an item (not a leveled list, not nothing).
+    fn known(&self, form: u32) -> bool;
+    /// `h`'s owner in the database: a container's reference (`stash::owner`), a player's
+    /// character's name (none: no character known for it).
+    fn owner(&self, h: Holder) -> Option<String>;
+    /// Keep `op` in the database: its answer, or `None` with no database.
+    fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>>;
+}
+
+/// The server's world and its players' characters as [`Holdings`].
+pub(in crate::online) struct Live<'w, 'a> {
+    pub world: &'w mut fnv_sim::World<'a>,
+    pub kept: &'w mut Kept,
+    /// Each player's stand-in, by slot.
+    pub actors: BTreeMap<u8, Option<FormId>>,
+}
+
+impl Live<'_, '_> {
+    /// The stand-ins of `peers`.
+    pub fn actors_of(peers: &BTreeMap<u8, crate::online::Peer>) -> BTreeMap<u8, Option<FormId>> {
+        peers.iter().map(|(id, p)| (*id, p.actor)).collect()
+    }
+}
+
+impl Holdings for Live<'_, '_> {
+    fn inventory(&mut self, h: Holder) -> Option<&mut Inventory> {
+        match h {
+            Holder::Player(id) => {
+                let actor = self.actors.get(&id).copied().flatten();
+                self.kept.inventory_mut(self.world, id, actor)
+            }
+            Holder::Container(c) => self.world.inventory_mut(c).ok(),
+        }
+    }
+
+    fn known(&self, form: u32) -> bool {
+        self.world.forms.item(FormId(form)).is_some()
+    }
+
+    fn owner(&self, h: Holder) -> Option<String> {
+        match h {
+            Holder::Player(id) => self.kept.character_of(id).map(str::to_string),
+            Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
+        }
+    }
+
+    fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>> {
+        self.kept.store().map(|s| s.commit(op))
+    }
+}
+
+/// A write under way or to try again.
+struct Pending {
+    op: nvf_store::Operation,
+    /// The holders it writes: a player's with the name it had (its rows are written again
+    /// only while the same character is in the slot).
+    holders: Vec<(Holder, Option<String>)>,
+    key: Option<Key>,
+    reply: Option<(SessionId, Vec<u8>)>,
+    /// In a mutex: the server's state is shared between systems' threads.
+    answer: Option<Mutex<Receiver<nvf_store::CommitAnswer>>>,
+    tries: u32,
+    again_at: Option<Instant>,
+}
+
+/// The server's operations (module notes).
+pub(in crate::online) struct Ops {
+    /// This run's mark in the database's keys, and the number of the next operation with
+    /// no key of its own.
+    run: u64,
+    next: u64,
+    journal: Journal<Key, Entry>,
+    pending: Vec<Pending>,
+    /// For the log and the status: operations applied, refused, saved, writes failed.
+    pub applied: u64,
+    pub refused: u64,
+    pub saved: u64,
+    pub failed: u64,
+}
+
+impl Default for Ops {
+    fn default() -> Self {
+        Ops { run: nvf_net::net::new_token(), next: 0, journal: Journal::new(JOURNAL), pending: Vec::new(), applied: 0, refused: 0, saved: 0, failed: 0 }
+    }
+}
+
+/// `inv`'s rows as the database keeps them.
+fn rows(inv: &Inventory) -> Vec<nvf_store::ItemRow> {
+    crate::online::stash::rows_of(inv)
+}
+
+impl Ops {
+    /// The entry kept for `key`.
+    pub fn seen(&self, key: &Key) -> Option<&Entry> {
+        self.journal.get(key)
+    }
+
+    /// Keep `key`'s answer when it made no operation (a steal noticed, a refusal found
+    /// before a plan): heard again, it is answered the same.
+    pub fn remember(&mut self, key: Key, why: String, reply: Option<Vec<u8>>) {
+        self.journal.record(key, Entry { state: State::Refused(why), reply });
+    }
+
+    /// Writes not yet kept.
+    pub fn unsaved(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// A closed session's share (`sessions::release`): its keys. Its writes go on.
+    pub fn forget(&mut self, s: SessionId) {
+        self.journal.retain(|k| k.session != s);
+    }
+
+    /// Check, apply and save `cmd` (module notes, steps 2-6).
+    pub fn execute(&mut self, h: &mut impl Holdings, cmd: Command) -> Outcome {
+        if let Some(e) = cmd.key.and_then(|k| self.journal.get(&k)) {
+            info!("ops: {} {} #{} heard again: {:?}, not made again", cmd.who, cmd.kind, cmd.key.map_or(0, |k| k.serial), e.state);
+            return Outcome::Repeat(e.clone());
+        }
+        let forms: BTreeSet<u32> = cmd.plan.takes().chain(cmd.plan.gives()).map(|(_, f, _)| f).collect();
+        let unknown: BTreeSet<u32> = forms.into_iter().filter(|f| !h.known(*f)).collect();
+        if let Err(why) = cmd.plan.check(|f| !unknown.contains(&f), |hd, f| h.inventory(*hd).map(|i| i64::from(i.free_count(FormId(f))))) {
+            self.refused += 1;
+            info!("ops: {}'s {} refused: {why}", cmd.who, cmd.kind);
+            if let Some(k) = cmd.key {
+                self.journal.record(k, Entry { state: State::Refused(why.to_string()), reply: None });
+            }
+            return Outcome::Refused(why);
+        }
+        let taken = apply(h, &cmd.plan, &cmd.how);
+        self.applied += 1;
+        let holders: Vec<(Holder, Option<String>)> = cmd.plan.holders().into_iter().map(|hd| (hd, h.owner(hd))).collect();
+        let key = match cmd.key {
+            Some(k) => format!("{:x}:{}:{}:{}:{}", self.run, k.session.slot(), k.session.generation, k.kind, k.serial),
+            None => {
+                self.next += 1;
+                format!("{:x}:{}", self.run, self.next)
+            }
+        };
+        let mut op = nvf_store::Operation { op: key, kind: cmd.kind.to_string(), who: cmd.who, detail: cmd.detail, ..Default::default() };
+        fill(h, &mut op, &holders);
+        let answer = h.commit(op.clone()).map(Mutex::new);
+        let saved = answer.is_none();
+        let reply = cmd.reply.and_then(|r| cmd.key.map(|k| (k.session, r)));
+        if let Some(k) = cmd.key {
+            self.journal.record(k, Entry { state: if saved { State::Saved } else { State::Applied }, reply: reply.as_ref().map(|r| r.1.clone()) });
+        }
+        if saved {
+            // No database: applied is all there is; answered at the next poll.
+            self.saved += 1;
+        }
+        self.pending.push(Pending { op, holders, key: cmd.key, reply, answer, tries: 1, again_at: None });
+        Outcome::Done(taken)
+    }
+
+    /// Each frame (module notes): writes kept are marked saved and their answers sent
+    /// (`send`, to a session `live` says is still the one in its slot); failed ones are
+    /// tried again in time.
+    pub fn poll(&mut self, h: &mut impl Holdings, live: impl Fn(SessionId) -> bool, mut send: impl FnMut(SessionId, Vec<u8>)) {
+        let now = Instant::now();
+        let mut keep = Vec::new();
+        for mut p in std::mem::take(&mut self.pending) {
+            // `None`: no answer yet.
+            let result: Option<Result<(), Option<String>>> = match p.answer.as_mut() {
+                // No database, or waiting to try again.
+                None if p.again_at.is_none() => Some(Ok(())),
+                None => Some(Err(None)),
+                Some(rx) => match rx.get_mut().unwrap_or_else(|e| e.into_inner()).try_recv() {
+                    Ok(Ok(_)) => Some(Ok(())),
+                    Ok(Err(e)) => Some(Err(Some(e))),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => Some(Err(Some("the database's thread is gone".into()))),
+                },
+            };
+            let Some(result) = result else {
+                keep.push(p);
+                continue;
+            };
+            match result {
+                Ok(()) => {
+                    if p.answer.is_some() {
+                        self.saved += 1;
+                        if p.tries > 1 {
+                            info!("ops: operation {} ({} of {}) kept at try {}", p.op.op, p.op.kind, p.op.who, p.tries);
+                        }
+                    }
+                    if let Some(k) = p.key {
+                        if let Some(e) = self.journal.get_mut(&k) {
+                            e.state = State::Saved;
+                        }
+                    }
+                    if let Some((s, bytes)) = p.reply.take() {
+                        if live(s) {
+                            send(s, bytes);
+                        } else {
+                            info!("ops: {} ({}) saved; {s} has gone, not told", p.op.kind, p.op.who);
+                        }
+                    }
+                }
+                Err(why) => {
+                    if let Some(e) = why {
+                        self.failed += 1;
+                        let wait = RETRY.saturating_mul(1 << p.tries.min(5)).min(RETRY_MAX);
+                        warn!("ops: operation {} ({} of {}) not kept ({e}): tried again in {} s", p.op.op, p.op.kind, p.op.who, wait.as_secs());
+                        p.answer = None;
+                        p.again_at = Some(now + wait);
+                        keep.push(p);
+                        continue;
+                    }
+                    if p.again_at.is_some_and(|t| now < t) {
+                        keep.push(p);
+                        continue;
+                    }
+                    // Again, with the rows as they are now.
+                    let mut op = nvf_store::Operation { containers: Vec::new(), characters: Vec::new(), ..p.op.clone() };
+                    fill(h, &mut op, &p.holders);
+                    p.op = op.clone();
+                    p.tries += 1;
+                    p.again_at = None;
+                    p.answer = h.commit(op).map(Mutex::new);
+                    if p.answer.is_none() {
+                        // The database is gone: nothing to keep it in.
+                        continue;
+                    }
+                    keep.push(p);
+                }
+            }
+        }
+        self.pending = keep;
+    }
+}
+
+/// `op`'s rows: every holder's as `h` holds them now (a player only while the same
+/// character is in its slot).
+fn fill(h: &mut impl Holdings, op: &mut nvf_store::Operation, holders: &[(Holder, Option<String>)]) {
+    for (hd, name) in holders {
+        let Some(name) = name else { continue };
+        if h.owner(*hd).as_ref() != Some(name) {
+            continue;
+        }
+        let Some(inv) = h.inventory(*hd) else { continue };
+        let rows = rows(inv);
+        match hd {
+            Holder::Player(_) => op.characters.push((name.clone(), rows)),
+            Holder::Container(_) => op.containers.push((name.clone(), rows)),
+        }
+    }
+}
+
+/// Apply a checked plan (module notes, step 4): every take, then every give. What is
+/// taken goes to the gives of its form first, its units as they were (not worn); the rest
+/// of a give is new units (a reward, a win).
+fn apply(h: &mut impl Holdings, plan: &Plan<Holder>, how: &BTreeMap<(Holder, u32), How>) -> BTreeMap<(Holder, u32), Vec<(Extra, i32)>> {
+    let mut taken = BTreeMap::new();
+    let mut pool: BTreeMap<u32, Vec<(Extra, i32)>> = BTreeMap::new();
+    for (hd, form, n) in plan.takes() {
+        let Some(inv) = h.inventory(*hd) else { continue };
+        let n = n.min(i64::from(i32::MAX)) as i32;
+        let groups = match how.get(&(*hd, form)) {
+            Some(How::Like { mods, condition }) => crate::online::characters::take_like(inv, FormId(form), n, *mods, *condition),
+            _ => inv.take(FormId(form), n),
+        };
+        let groups = fnv_sim::inventory::unequipped(groups);
+        pool.entry(form).or_default().extend(groups.iter().copied());
+        taken.insert((*hd, form), groups);
+    }
+    for (hd, form, n) in plan.gives() {
+        let Some(inv) = h.inventory(*hd) else { continue };
+        let mut left = n.min(i64::from(i32::MAX)) as i32;
+        if let Some(How::As(extra)) = how.get(&(*hd, form)) {
+            inv.add_extra(FormId(form), left, Extra { equipped: false, ..*extra });
+            continue;
+        }
+        let units = pool.entry(form).or_default();
+        while left > 0 && !units.is_empty() {
+            let (extra, k) = units[0];
+            let part = k.min(left);
+            inv.add_extra(FormId(form), part, extra);
+            left -= part;
+            if part == k {
+                units.remove(0);
+            } else {
+                units[0].1 -= part;
+            }
+        }
+        if left > 0 {
+            inv.add(FormId(form), left);
+        }
+    }
+    taken
+}
+
+/// The server gives player `id` `items` of its own (a starting kit, an event's reward):
+/// one operation, on its character at once and kept. Nothing given when it names nothing.
+pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, peers: &BTreeMap<u8, crate::online::Peer>, world: &mut fnv_sim::World<'_>, id: u8, kind: &'static str, items: &[(u32, i32)]) -> Outcome {
+    let who = kept.name_of(id);
+    let items: Vec<(u32, i32)> = items.iter().copied().filter(|&(f, n)| f != 0 && n > 0).collect();
+    let mut plan = Plan::new();
+    if let Ok(whole) = fnv_game::online::ops::normalize::<Holder>(&items) {
+        for (f, n) in whole {
+            plan.give(Holder::Player(id), f, n);
+        }
+    }
+    if plan.is_empty() {
+        return Outcome::Refused(Refusal::Nothing);
+    }
+    let mut live = Live { world, kept, actors: Live::actors_of(peers) };
+    let out = ops.execute(&mut live, Command::new(kind, &who, format!("{items:?}"), plan));
+    if let Outcome::Refused(why) = &out {
+        warn!("ops: {who}'s {kind} not given: {why}");
+    }
+    out
+}
+
+/// Each frame on the server, after the systems that make commands: writes kept, answers
+/// sent, failed writes tried again ([`Ops::poll`]).
+pub(in crate::online) fn ops_server(mut online_state: ResMut<crate::online::OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+    let online_state = &mut *online_state;
+    if online_state.ops.unsaved() == 0 {
+        return;
+    }
+    let Some(sim) = sim.as_deref_mut() else { return };
+    let actors = Live::actors_of(&online_state.peers);
+    let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors };
+    let sessions = &online_state.sessions;
+    let link = online_state.link.as_ref();
+    online_state.ops.poll(&mut live, |s| sessions.current(s.slot()) == Some(s), |s, bytes| {
+        if let Some(link) = link {
+            link.send_reliable(Some(s.slot()), bytes);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    //! The owner's six checks of stage 4, on inventories and a database on disk.
+    use super::*;
+    use fnv_game::online::ops::normalize;
+
+    const CAPS: u32 = 0x0F;
+    const STIMPAK: u32 = 0x0001_5169;
+    const PISTOL: u32 = 0x0000_0E3D;
+    const BOX: Holder = Holder::Container(FormId(0x0010_4C40));
+    const A: Holder = Holder::Player(1);
+    const B: Holder = Holder::Player(2);
+
+    /// Inventories by holder, character names, and a real database.
+    struct World {
+        inv: BTreeMap<Holder, Inventory>,
+        names: BTreeMap<u8, String>,
+        store: Option<nvf_store::StoreThread>,
+    }
+
+    impl Holdings for World {
+        fn inventory(&mut self, h: Holder) -> Option<&mut Inventory> {
+            self.inv.get_mut(&h)
+        }
+        fn known(&self, form: u32) -> bool {
+            [CAPS, STIMPAK, PISTOL].contains(&form)
+        }
+        fn owner(&self, h: Holder) -> Option<String> {
+            match h {
+                Holder::Player(id) => self.names.get(&id).cloned(),
+                Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
+            }
+        }
+        fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>> {
+            self.store.as_ref().map(|s| s.commit(op))
+        }
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nvf-ops-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("server.sqlite3")
+    }
+
+    /// Two players (A, B, their characters kept) and a box: A holds 100 caps and 2
+    /// Stimpaks, B 50 caps, the box 1 pistol (half worn) and 10 caps.
+    fn world(path: &std::path::Path) -> World {
+        let mut store = nvf_store::Store::open(path).unwrap();
+        let caps = |n| nvf_store::ItemRow { form: CAPS, count: n, ..Default::default() };
+        for name in ["Arcade", "Boone"] {
+            store.save_character(name, &nvf_store::CharacterRow { state: b"{}".to_vec(), items: vec![caps(1)], ..Default::default() }).unwrap();
+        }
+        let mut inv = BTreeMap::new();
+        let mut a = Inventory::new();
+        a.add(FormId(CAPS), 100);
+        a.add(FormId(STIMPAK), 2);
+        let mut b = Inventory::new();
+        b.add(FormId(CAPS), 50);
+        let mut bx = Inventory::new();
+        bx.add_extra(FormId(PISTOL), 1, Extra { condition: Some(0.5), ..Default::default() });
+        bx.add(FormId(CAPS), 10);
+        inv.insert(A, a);
+        inv.insert(B, b);
+        inv.insert(BOX, bx);
+        World { inv, names: BTreeMap::from([(1, "Arcade".into()), (2, "Boone".into())]), store: Some(nvf_store::StoreThread::spawn(store)) }
+    }
+
+    fn session(slot: u8, generation: u32) -> SessionId {
+        SessionId::new(slot, generation)
+    }
+
+    fn take(from: Holder, to: Holder, lines: &[(u32, i32)]) -> Result<Plan<Holder>, Refusal<Holder>> {
+        let mut p = Plan::new();
+        p.moving(from, to, &normalize(lines)?);
+        Ok(p)
+    }
+
+    fn count(w: &World, h: Holder, f: u32) -> i32 {
+        w.inv[&h].count(FormId(f))
+    }
+
+    /// The database's count of `f` for a container or a character.
+    fn kept(path: &std::path::Path, h: Holder, f: u32) -> i32 {
+        let s = nvf_store::Store::open(path).unwrap();
+        let (kind, owner) = match h {
+            Holder::Player(1) => (nvf_store::OWNER_CHARACTER, "Arcade".to_string()),
+            Holder::Player(_) => (nvf_store::OWNER_CHARACTER, "Boone".to_string()),
+            Holder::Container(c) => (nvf_store::OWNER_CONTAINER, crate::online::stash::owner(c.0)),
+        };
+        s.items_of(kind, &owner).unwrap().iter().filter(|r| r.form == f).map(|r| r.count).sum()
+    }
+
+    /// Poll until every write is kept (or `tries` frames), the answers sent collected.
+    fn settle(ops: &mut Ops, w: &mut World, live: impl Fn(SessionId) -> bool + Copy) -> Vec<(SessionId, Vec<u8>)> {
+        let mut sent = Vec::new();
+        for _ in 0..500 {
+            ops.poll(w, live, |s, b| sent.push((s, b)));
+            if ops.unsaved() == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sent
+    }
+
+    /// Check 1: Items that do not exist: a form that is no item, a holder that is not there,
+    /// and more than is held are refused, and nothing changes in the world or the base.
+    #[test]
+    fn items_that_do_not_exist_are_refused_and_nothing_changes() {
+        let path = temp("unknown");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let before = w.inv.clone();
+        for plan in [take(A, BOX, &[(0x00AB_CDEF, 1)]).unwrap(), take(A, Holder::Container(FormId(0xFF00_0001)), &[(CAPS, 1)]).unwrap(), take(BOX, A, &[(STIMPAK, 1)]).unwrap()] {
+            assert!(matches!(ops.execute(&mut w, Command::new("put", "Arcade", String::new(), plan)), Outcome::Refused(_)));
+        }
+        assert_eq!(w.inv, before);
+        assert!(take(A, BOX, &[(CAPS, 0)]).is_err(), "a line of nothing is refused before any plan");
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((ops.applied, ops.refused), (0, 3));
+        assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 0);
+        assert_eq!(kept(&path, A, CAPS), 1, "the character as it was kept");
+    }
+
+    /// Check 2: A trade's lines that repeat are one total: 2 lines of 2 Stimpaks from a player
+    /// that holds 2 are refused whole; 2 lines of 1 are taken as 2.
+    #[test]
+    fn repeated_lines_are_one_total() {
+        let path = temp("lines");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let sell = |lines: &[(u32, i32)]| {
+            let mut p = take(A, BOX, lines).unwrap();
+            p.take(BOX, CAPS, 10).give(A, CAPS, 10);
+            p
+        };
+        let o = ops.execute(&mut w, Command::new("barter", "Arcade", String::new(), sell(&[(STIMPAK, 2), (STIMPAK, 2)])));
+        assert!(matches!(o, Outcome::Refused(Refusal::Short { wanted: 4, held: 2, .. })), "{o:?}");
+        assert_eq!((count(&w, A, STIMPAK), count(&w, BOX, STIMPAK), count(&w, A, CAPS)), (2, 0, 100));
+        assert!(ops.execute(&mut w, Command::new("barter", "Arcade", String::new(), sell(&[(STIMPAK, 1), (STIMPAK, 1)]))).done());
+        assert_eq!((count(&w, A, STIMPAK), count(&w, BOX, STIMPAK), count(&w, A, CAPS), count(&w, BOX, CAPS)), (0, 2, 110, 0));
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((kept(&path, A, STIMPAK), kept(&path, BOX, STIMPAK), kept(&path, A, CAPS), kept(&path, BOX, CAPS)), (0, 2, 110, 0));
+    }
+
+    /// Check 3: Two players take the last item: one has it, the other is refused; the world and
+    /// the database hold one pistol, its condition kept.
+    #[test]
+    fn two_players_take_the_last_item() {
+        let path = temp("last");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let a = ops.execute(&mut w, Command::new("take", "Arcade", String::new(), take(BOX, A, &[(PISTOL, 1)]).unwrap()));
+        let b = ops.execute(&mut w, Command::new("take", "Boone", String::new(), take(BOX, B, &[(PISTOL, 1)]).unwrap()));
+        assert!(a.done());
+        assert!(matches!(b, Outcome::Refused(Refusal::Short { held: 0, .. })));
+        assert_eq!((count(&w, A, PISTOL), count(&w, B, PISTOL), count(&w, BOX, PISTOL)), (1, 0, 0));
+        assert_eq!(w.inv[&A].groups().find(|g| g.0 .0 == PISTOL).map(|g| g.1.condition), Some(Some(0.5)), "its condition moves with it");
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((kept(&path, A, PISTOL), kept(&path, B, PISTOL), kept(&path, BOX, PISTOL)), (1, 0, 0));
+        let s = nvf_store::Store::open(&path).unwrap();
+        assert_eq!(s.items_of(nvf_store::OWNER_CHARACTER, "Arcade").unwrap().iter().find(|r| r.form == PISTOL).and_then(|r| r.condition), Some(0.5));
+        assert_eq!(s.operations().unwrap().len(), 1);
+    }
+
+    /// Check 4: The same command again (its session and number): answered as the first, never
+    /// applied again; a new number is a new command.
+    #[test]
+    fn a_command_heard_again_is_not_made_again() {
+        let path = temp("again");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let key = Key { session: session(1, 7), kind: "barter", serial: 3 };
+        let buy = || {
+            let mut p = take(A, BOX, &[(CAPS, 10)]).unwrap();
+            p.take(BOX, PISTOL, 1).give(A, PISTOL, 1);
+            p
+        };
+        let first = Command::new("barter", "Arcade", String::new(), buy()).keyed(Some(key)).reply(b"done 3".to_vec());
+        assert!(ops.execute(&mut w, first).done());
+        let sent = settle(&mut ops, &mut w, |_| true);
+        assert_eq!(sent, vec![(key.session, b"done 3".to_vec())], "answered once saved");
+        // The box gets its pistol back from elsewhere; the same barter heard again takes
+        // nothing.
+        w.inv.get_mut(&BOX).unwrap().add(FormId(PISTOL), 1);
+        let again = ops.execute(&mut w, Command::new("barter", "Arcade", String::new(), buy()).keyed(Some(key)).reply(b"done 3".to_vec()));
+        assert!(matches!(&again, Outcome::Repeat(Entry { state: State::Saved, reply: Some(r) }) if r == b"done 3"), "{again:?}");
+        assert_eq!((count(&w, A, CAPS), count(&w, A, PISTOL), count(&w, BOX, PISTOL)), (90, 1, 1));
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((kept(&path, A, CAPS), kept(&path, A, PISTOL)), (90, 1));
+        assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 1);
+        // Another session's number 3 is its own.
+        assert!(ops.execute(&mut w, Command::new("barter", "Arcade", String::new(), buy()).keyed(Some(Key { session: session(1, 8), ..key }))).done());
+    }
+
+    /// Check 5: A player gone before its answer: the operation stands in the world and the
+    /// database, and its answer goes to nobody (not to a new player in its slot).
+    #[test]
+    fn a_player_gone_before_its_answer_keeps_the_operation() {
+        let path = temp("gone");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let key = Key { session: session(1, 4), kind: "barter", serial: 1 };
+        let mut p = take(A, BOX, &[(STIMPAK, 2)]).unwrap();
+        p.take(BOX, CAPS, 10).give(A, CAPS, 10);
+        assert!(ops.execute(&mut w, Command::new("barter", "Arcade", String::new(), p).keyed(Some(key)).reply(b"done".to_vec())).done());
+        // Gone at once: its session closed, a new one in slot 1.
+        ops.forget(key.session);
+        let sent = settle(&mut ops, &mut w, |s| s == session(1, 5));
+        assert!(sent.is_empty(), "nobody is told");
+        assert_eq!((count(&w, A, STIMPAK), count(&w, BOX, STIMPAK), count(&w, A, CAPS)), (0, 2, 110));
+        assert_eq!((kept(&path, A, STIMPAK), kept(&path, BOX, STIMPAK), kept(&path, A, CAPS), kept(&path, BOX, CAPS)), (0, 2, 110, 0));
+    }
+
+    /// Check 6: The database fails to write: the operation stands in the world, is not told
+    /// saved, and is kept (once, as the world is then) when the database writes again.
+    #[test]
+    fn a_failed_write_is_kept_once_the_database_writes_again() {
+        let path = temp("fail");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let side = rusqlite_side(&path);
+        side.execute_batch("CREATE TRIGGER no_ops BEFORE INSERT ON operations BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        let key = Key { session: session(2, 1), kind: "barter", serial: 9 };
+        let mut p = take(B, BOX, &[(CAPS, 50)]).unwrap();
+        p.take(BOX, PISTOL, 1).give(B, PISTOL, 1);
+        assert!(ops.execute(&mut w, Command::new("barter", "Boone", String::new(), p).keyed(Some(key)).reply(b"done 9".to_vec())).done());
+        let mut sent = Vec::new();
+        for _ in 0..200 {
+            ops.poll(&mut w, |_| true, |s, b| sent.push((s, b)));
+            if ops.failed > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(ops.failed, 1);
+        assert!(sent.is_empty(), "not told before it is saved");
+        assert!(matches!(ops.seen(&key), Some(Entry { state: State::Applied, .. })));
+        assert_eq!((count(&w, B, PISTOL), count(&w, B, CAPS), count(&w, BOX, CAPS)), (1, 0, 60), "the world keeps it");
+        assert_eq!((kept(&path, B, PISTOL), kept(&path, B, CAPS)), (0, 1), "the database has none of it");
+        // Heard again meanwhile: not made again.
+        assert!(matches!(ops.execute(&mut w, Command::new("barter", "Boone", String::new(), Plan::new()).keyed(Some(key))), Outcome::Repeat(_)));
+        // The player spends a cap meanwhile; the database writes again.
+        w.inv.get_mut(&BOX).unwrap().remove(FormId(CAPS), 5);
+        side.execute_batch("DROP TRIGGER no_ops;").unwrap();
+        // Its try again is due after RETRY doubled.
+        let until = Instant::now() + RETRY_MAX;
+        while ops.unsaved() > 0 && Instant::now() < until {
+            ops.poll(&mut w, |_| true, |s, b| sent.push((s, b)));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(sent, vec![(key.session, b"done 9".to_vec())]);
+        assert!(matches!(ops.seen(&key), Some(Entry { state: State::Saved, .. })));
+        assert_eq!((kept(&path, B, PISTOL), kept(&path, B, CAPS), kept(&path, BOX, CAPS), kept(&path, BOX, PISTOL)), (1, 0, 55, 0), "kept as the world is now");
+        assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 1);
+    }
+
+    /// A second connection to the test's database file, as another program would open it.
+    fn rusqlite_side(path: &std::path::Path) -> nvf_store::Connection {
+        nvf_store::Connection::open(path).unwrap()
+    }
+}

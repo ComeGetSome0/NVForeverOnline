@@ -67,6 +67,7 @@ pub(in crate::online) fn release(online_state: &mut OnlineState, entry: &Entry, 
     online_state.standing_sent.remove(&slot);
     online_state.stash.forget(slot);
     online_state.ledger.forget(slot);
+    online_state.ops.forget(entry.id);
     online_state.zones.forget(slot);
     online_state.life.forget(slot);
     online_state.campfires.forget(slot);

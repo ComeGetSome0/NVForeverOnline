@@ -37,12 +37,15 @@
 //!
 //! No game data is kept: FormIDs and what players did (§16.4).
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
 pub use rusqlite::Error;
+/// A connection of its own to a database file, beside its [`Store`]: for the tests of the
+/// store's users, which make the file refuse writes as a full disk would.
+pub use rusqlite::Connection;
 
 /// The schema, one step per version: step `i` takes the file from version `i` to `i + 1`.
 pub const MIGRATIONS: &[&str] = &[

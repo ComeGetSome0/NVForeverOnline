@@ -379,7 +379,11 @@ pub(in crate::online) fn judge(
                 match hits.pay(id, &choices, cost, cap) {
                     Ok(None) => {}
                     Ok(Some((form, n))) => {
-                        kept.moved(id, form, -n);
+                        // Off its stand-in at once (one side only: the shot spends it; kept
+                        // with the character's own save, not an operation of its own).
+                        if let Some(inv) = kept.inventory_mut(&mut sim.world, id, Some(by)) {
+                            inv.remove(FormId(form), n);
+                        }
                         *kept.advanced.entry((id, form)).or_default() += n;
                         info!("hits: player {} hit with {name} beyond what its game told it spent: the server spends {n} of {form:#010X} off its stand-in", id + 1);
                     }

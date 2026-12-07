@@ -13,9 +13,12 @@
 //! - **The server** sends a container's contents to each player that has it open, again
 //!   whenever they change; takes a `Take` only when the player's actor stands within
 //!   `fnv_game::remote_talk::REACH` of it and the item is still there (the first request
-//!   read wins; the rest of a take is refused), and a `Put` only within reach. Each move is
-//!   in the database's audit; a container a player changed is kept as rows of `items`
-//!   (owner kind `container`) and put back on the world when the server starts again.
+//!   read wins; the rest of a take is refused), and a `Put` only within reach and of what
+//!   the player's character holds. Each move is an operation (`server::ops`, stage 4): the
+//!   container and the character changed together, at once, and kept in the database as
+//!   one (the container's rows, the character's, the operation's line); a container a
+//!   player changed is kept as rows of `items` (owner kind `container`) and put back on
+//!   the world when the server starts again.
 //!
 //! - **Pockets** (§26.6). A pocket is seen as a container is (but what its owner wears),
 //!   and the server rolls: the client's menu asks for each move ([`Stash::Steal`]) and
@@ -23,6 +26,8 @@
 //!   within reach of a living actor that may be pickpocketed
 //!   (`Game::pickpocket_refusal_by`), with the item there (or, placing, held by the player),
 //!   and rolls the game's chance with the player's character (`characters::pocket_chance`).
+//!   A steal that comes off is an operation keyed by its serial, answered once the
+//!   database has it; the same serial heard again is answered as the first.
 //!   Noticed: the victim turns on that player and lets it try no more this run. Karma and
 //!   the theft are the server's. A plain take from a living actor that is not a companion
 //!   is refused.
@@ -43,8 +48,10 @@
 //! that waits for the server's contents before it lists, refilling (§18.1), players'
 //! bodies (§11.1). Log: `stash: ...`.
 
+use super::server::ops::{Command, Holder, Holdings, Key, Live, Outcome, State};
 use super::OnlineState;
 use bevy::prelude::*;
+use fnv_game::online::ops::Plan;
 use fnv_sim::FormId;
 use nvf_net::repl::{self, Stash, Trade};
 use std::collections::{BTreeMap, BTreeSet};
@@ -217,9 +224,6 @@ pub fn share_containers_server(
         !ids.is_empty()
     });
     let mut changed: BTreeSet<u32> = BTreeSet::new();
-    // Each container's moves this frame, by character: kept with its rows in one
-    // transaction (`nvf_store::Store::move_items`).
-    let mut moved: BTreeMap<u32, BTreeMap<String, Vec<(u32, i32)>>> = BTreeMap::new();
     let mut views_for: Vec<(u32, u8)> = Vec::new();
     let name = |id: u8| online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
     for (id, m) in heard {
@@ -274,19 +278,33 @@ pub fn share_containers_server(
                 // Locked here: its lock was not opened (§26.20).
                 let reach = reach.and_then(|d| if locked(sim, container) { Err("locked here".to_string()) } else { Ok(d) });
                 let reached = reach.is_ok();
+                // An operation (`server::ops`): as much as the giving side holds (the first
+                // request read wins the last of an item; a put of what the player does not
+                // hold is refused, it made no dupe), both sides at once, kept as one.
+                let (player, there) = (Holder::Player(id), Holder::Container(c));
+                let (from, to) = if put { (player, there) } else { (there, player) };
                 let done = match reach {
                     Err(why) => {
                         warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
                         0
                     }
-                    Ok(_) if put => match sim.world.add_item(c, i, count) {
-                        Ok(_) => count,
-                        Err(e) => {
-                            warn!("stash: {} put {count} of {i} in {c}: refused ({e:?})", name(id));
-                            0
+                    Ok(_) => {
+                        let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+                        let has = live.inventory(from).map_or(0, |inv| inv.free_count(i));
+                        let n = count.min(has);
+                        let mut plan = Plan::new();
+                        plan.moving(from, to, &std::collections::BTreeMap::from([(item, i64::from(n))]));
+                        let detail = format!("{n} of {item:#010X} {} {container:#010X}", if put { "in" } else { "from" });
+                        let cmd = Command::new(if put { "put" } else { "take" }, &name(id), detail, plan);
+                        match online_state.ops.execute(&mut live, cmd) {
+                            Outcome::Done(_) => n,
+                            Outcome::Refused(why) => {
+                                warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
+                                0
+                            }
+                            Outcome::Repeat(_) => 0,
                         }
-                    },
-                    Ok(_) => sim.world.remove_item(c, i, count).unwrap_or(0),
+                    }
                 };
                 if done > 0 {
                     changed.insert(container);
@@ -296,9 +314,6 @@ pub fn share_containers_server(
                     if respawning && sim.world.start_respawn_clock(c, fnv_sim::respawn_clocks::ClockKind::Opened) {
                         info!("respawn: {} {c} was changed: its clock starts", sim.ref_name(None, container).unwrap_or("?"));
                     }
-                    moved.entry(container).or_default().entry(name(id)).or_default().push((item, if put { -done } else { done }));
-                    // The player's ledger (`characters`, no dupes).
-                    online_state.characters.moved(id, item, if put { -done } else { done });
                     // Out of what another owns: a theft by the game's rules (§26.20). An
                     // actor's inventory (a body searched) is not owned through its cell.
                     let actor_inv = sim.world.placed.get(c).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) || container >= 0xFF00_0000;
@@ -306,9 +321,6 @@ pub fn share_containers_server(
                         online_state.characters.crime(id, super::characters::Crime::TookFrom { container: c, item: i, count: done });
                     }
                     info!("stash: {} {} {done} of {} {} {}", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, sim.ref_name(None, container).unwrap_or("?"));
-                    if let Some(store) = online_state.characters.store() {
-                        store.audit(if put { "put" } else { "take" }, &name(id), &format!("{done} of {item:#010X} {} {container:#010X}", if put { "in" } else { "from" }));
-                    }
                 }
                 if done < count {
                     if !put && done == 0 {
@@ -324,8 +336,20 @@ pub fn share_containers_server(
                 let sneaks = online_state.peers.get(&id).and_then(|p| p.samples.back()).is_some_and(|(_, s)| s.has(nvf_net::net::flag::SNEAKING));
                 let who = online_state.sessions.current(id).and_then(|s| online_state.sessions.name(s)).map_or_else(|| name(id), str::to_string);
                 let (v, i) = (FormId(victim), FormId(item));
+                // The steal's own number (its serial): heard again, answered as the first,
+                // never rolled or made again.
+                let key = online_state.sessions.current(id).map(|session| Key { session, kind: "steal", serial });
+                if let Some(e) = key.and_then(|k| online_state.ops.seen(&k)) {
+                    info!("stash: {}'s steal #{serial} heard again: {:?}", name(id), e.state);
+                    if let (State::Saved | State::Refused(_), Some(r)) = (&e.state, &e.reply) {
+                        link.send_reliable(Some(id), r.clone());
+                    }
+                    continue;
+                }
                 let mut how = repl::stolen::REFUSED;
                 let mut why = String::new();
+                // Answered once saved (`server::ops`): a steal that came off.
+                let mut answered = false;
                 if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                     let held = super::characters::held_by(&online_state.characters, online_state.peers.get(&id).and_then(|p| p.actor), &sim.world, id, item).unwrap_or(0);
                     let there = shown(sim, Some(rt), victim).get(&item).copied().unwrap_or(0);
@@ -357,24 +381,38 @@ pub fn share_containers_server(
                                 let unseen = roll < chance;
                                 info!("stash: {} {} {count} of {} {} {v}'s pocket: {roll} against {chance}: {}", name(id), if put { "places" } else { "steals" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, if unseen { "unnoticed" } else { "caught" });
                                 if unseen {
-                                    let done = if put { sim.world.add_item(v, i, count).map_or(0, |_| count) } else { sim.world.remove_item(v, i, count).unwrap_or(0) };
-                                    if done == count {
-                                        how = repl::stolen::DONE;
-                                        online_state.characters.moved(id, item, if put { -done } else { done });
-                                        if !put {
-                                            online_state.characters.stole(id, victim, item, done);
+                                    // An operation: the whole count or nothing, both sides.
+                                    let (player, pocket) = (Holder::Player(id), Holder::Container(v));
+                                    let (from, to) = if put { (player, pocket) } else { (pocket, player) };
+                                    let mut plan = Plan::new();
+                                    plan.moving(from, to, &std::collections::BTreeMap::from([(item, i64::from(count))]));
+                                    let detail = format!("{count} of {item:#010X}, {victim:#010X}: {roll} against {chance}");
+                                    let reply = repl::pack_stash(&Stash::Stolen { serial, how: repl::stolen::DONE });
+                                    let cmd = Command::new(if put { "plant" } else { "steal" }, &name(id), detail, plan).keyed(key).reply(reply);
+                                    let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+                                    match online_state.ops.execute(&mut live, cmd) {
+                                        Outcome::Done(_) => {
+                                            how = repl::stolen::DONE;
+                                            answered = key.is_some();
+                                            if !put {
+                                                online_state.characters.stole(id, victim, item, count);
+                                            }
+                                            changed.insert(victim);
+                                            st.moves += 1;
                                         }
-                                        changed.insert(victim);
-                                        st.moves += 1;
-                                        moved.entry(victim).or_default().entry(name(id)).or_default().push((item, if put { -done } else { done }));
+                                        Outcome::Refused(e) => why = e.to_string(),
+                                        Outcome::Repeat(_) => answered = true,
                                     }
                                 } else {
                                     how = repl::stolen::CAUGHT;
                                     st.caught.insert((victim, who.clone()));
                                     nvf_play::script::with_world(rt, sim, |rt| rt.game.start_combat(v, a));
                                 }
-                                if let Some(store) = online_state.characters.store() {
-                                    store.audit(if put { "plant" } else { "steal" }, &name(id), &format!("{count} of {item:#010X}, {victim:#010X}: {roll} against {chance}"));
+                                // One that came off is in the database with its operation.
+                                if how != repl::stolen::DONE {
+                                    if let Some(store) = online_state.characters.store() {
+                                        store.audit(if put { "plant" } else { "steal" }, &name(id), &format!("{count} of {item:#010X}, {victim:#010X}: {roll} against {chance}"));
+                                    }
                                 }
                             }
                         }
@@ -383,7 +421,13 @@ pub fn share_containers_server(
                 if !why.is_empty() {
                     info!("stash: {} would {} {count} of {} ({v}'s pocket): refused ({why})", name(id), if put { "place" } else { "steal" }, sim.name(i).unwrap_or("?"));
                 }
-                link.send_reliable(Some(id), repl::pack_stash(&Stash::Stolen { serial, how }));
+                if !answered {
+                    let reply = repl::pack_stash(&Stash::Stolen { serial, how });
+                    if let Some(k) = key {
+                        online_state.ops.remember(k, if why.is_empty() { "caught".into() } else { why.clone() }, Some(reply.clone()));
+                    }
+                    link.send_reliable(Some(id), reply);
+                }
             }
             _ => {}
         }
@@ -404,13 +448,10 @@ pub fn share_containers_server(
         }
     }
     views_for.append(&mut st.owed);
+    // Each move was kept in the database by its operation (a run-time reference's, a
+    // body's, too: its rows are put back only on the world's snapshot, where it has the
+    // same number).
     for c in &changed {
-        if let (Some(store), Some(inv)) = (online_state.characters.store(), sim.world.peek(FormId(*c)).and_then(|s| s.inventory.as_ref())) {
-            // A run-time reference's (a body's) too: its rows are put back only on the
-            // world's snapshot, where it has the same number.
-            let by: Vec<(String, Vec<(u32, i32)>)> = moved.remove(c).unwrap_or_default().into_iter().collect();
-            store.move_items(nvf_store::OWNER_CONTAINER, &owner(*c), rows_of(inv), by);
-        }
         for id in st.watchers.get(c).into_iter().flatten() {
             views_for.push((*c, *id));
         }

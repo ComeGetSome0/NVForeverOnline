@@ -270,10 +270,10 @@ pub fn lives_server(
         let Some(first) = res.first.first().copied() else { continue };
         if let Some((m, cell)) = spawn_at(&sim.world, Some(first), None, &res.kit) {
             info!("life: {} is new here: it starts at {} ({cell}) with {} stacks", name(id), res.names.get(&first).map_or("?", String::as_str), res.kit.len());
-            // The kit is the server's gift: on the player's stand-in (`characters`).
-            for (f, n) in &res.kit {
-                online_state.characters.moved(id, f.0, *n);
-            }
+            // The kit is the server's gift: on the player's character, one operation
+            // (`server::ops`), kept at once.
+            let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
+            super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, id, "kit", &kit);
             expect(&mut online_state.authority, id, &m, now);
             link.send_reliable(Some(id), repl::pack_life(&m));
         }
@@ -322,25 +322,30 @@ pub fn lives_server(
         if let Ok(s) = sim.world.get(body) {
             s.inventory.get_or_insert_with(fnv_sim::Inventory::new);
         }
-        // What the stand-in carried goes to the body (the server's own move).
-        let carried: Vec<(FormId, i32)> = sim.world.peek(r).and_then(|s| s.inventory.as_ref()).map(|i| i.iter().collect()).unwrap_or_default();
-        let mut moved: Vec<(u32, i32)> = Vec::new();
-        for (item, n) in carried {
-            if left_with_player(&sim.world, item) {
-                continue;
+        // What the character carried goes to the body (the server's own move): one
+        // operation (`server::ops`), both sides at once, the units as they were, kept in the
+        // database as one.
+        let mut carried: std::collections::BTreeMap<u32, i64> = std::collections::BTreeMap::new();
+        let mut live = super::server::ops::Live { world: &mut sim.world, kept: &mut online_state.characters, actors: super::server::ops::Live::actors_of(&online_state.peers) };
+        use super::server::ops::Holdings;
+        let held: Vec<(FormId, i32)> = live.inventory(super::server::ops::Holder::Player(id)).map(|i| i.free_iter().collect()).unwrap_or_default();
+        for (item, n) in held {
+            if !left_with_player(live.world, item) {
+                carried.insert(item.0, i64::from(n));
             }
-            let n = sim.world.remove_item(r, item, n).unwrap_or(0);
-            if n > 0 && sim.world.add_item(body, item, n).is_ok() {
-                moved.push((item.0, -n));
+        }
+        let mut plan = fnv_game::online::ops::Plan::new();
+        plan.moving(super::server::ops::Holder::Player(id), super::server::ops::Holder::Container(body), &carried);
+        if !plan.is_empty() {
+            let cmd = super::server::ops::Command::new("died", &name(id), format!("in {cell:#010X}, body {body}, {} stacks", carried.len()), plan);
+            if let super::server::ops::Outcome::Refused(why) = online_state.ops.execute(&mut live, cmd) {
+                warn!("life: {}'s things did not go to its body: {why}", name(id));
             }
         }
         st.bodies.push((body, name(id), now));
-        info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; {} spawn points offered", name(id), moved.len(), points.len());
+        info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; {} spawn points offered", name(id), carried.len(), points.len());
         if let Some(store) = online_state.characters.store() {
-            store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], moved.len()));
-            if let Some(inv) = sim.world.peek(body).and_then(|s| s.inventory.as_ref()) {
-                store.move_items(nvf_store::OWNER_CONTAINER, &super::stash::owner(body.0), super::stash::rows_of(inv), vec![(name(id), moved)]);
-            }
+            store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], carried.len()));
         }
         link.send_reliable(Some(id), repl::pack_life(&Life::Body { container: body.0, points }));
     }
@@ -370,9 +375,8 @@ pub fn lives_server(
                 if let Some(a) = online_state.peers.get(&id).and_then(|q| q.actor) {
                     super::holdings::heal_whole(&mut rt.game, a);
                 }
-                for (f, n) in &res.kit {
-                    online_state.characters.moved(id, f.0, *n);
-                }
+                let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
+                super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, id, "kit", &kit);
                 if let Some(store) = online_state.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                 }
