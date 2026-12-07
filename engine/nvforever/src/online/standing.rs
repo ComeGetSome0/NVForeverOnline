@@ -40,21 +40,18 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut script: Option
             info!("standing: the server's world plays in Hardcore mode {}", if hardcore { "on" } else { "off" });
         }
     }
-    let gods: BTreeSet<FormId> = online_state.peers.iter().filter(|(id, _)| roles::is_god(online_state, **id)).filter_map(|(_, p)| p.actor).collect();
+    let gods: BTreeSet<FormId> = online_state.peers.iter().filter(|(id, _)| online_state.session(**id).is_some_and(|s| roles::is_god(online_state, s))).filter_map(|(_, p)| p.actor).collect();
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         if rt.game.online_gods != gods {
             info!("standing: stand-ins in godmode: {gods:?}");
             rt.game.online_gods = gods;
         }
     }
-    online_state.standing_sent.retain(|id, _| online_state.peers.contains_key(id));
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
     for &id in online_state.peers.keys() {
         // Only a player logged in: before, its stream waits (online-server.md §26.2).
-        if online_state.accounts.account_of(id).is_none() {
-            continue;
-        }
-        let now = (hardcore, roles::is_god(online_state, id));
+        let Some(s) = online_state.session(id).filter(|s| online_state.sessions.account(*s).is_some()) else { continue };
+        let now = (hardcore, roles::is_god(online_state, s));
         if online_state.standing_sent.get(&id) == Some(&now) {
             continue;
         }

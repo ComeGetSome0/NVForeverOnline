@@ -90,10 +90,11 @@ pub fn make_characters_server(
     };
     let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) else { return };
     let st = &mut online_state.creation;
-    st.parts.retain(|id| online_state.peers.contains_key(&id));
     for (id, m) in heard {
         let Account::SheetPart { serial, index, total, bytes } = m else { continue };
-        let Some(account) = online_state.accounts.account_of(id).map(str::to_string) else { continue };
+        // A session logged in (`sessions`): the sheet is its account's.
+        let Some(session) = online_state.sessions.current(id) else { continue };
+        let Some(account) = online_state.sessions.name(session).map(str::to_string) else { continue };
         let Some(whole) = st.parts.take(id, serial, index, total, bytes) else { continue };
         let answer = |why: String| link.send_reliable(Some(id), repl::pack_account(&Account::SheetAnswer { why }));
         if !online_state.characters.waits_for_sheet(id) {
@@ -120,6 +121,8 @@ pub fn make_characters_server(
                     s.audit("character made", &account, &format!("{:?}, S.P.E.C.I.A.L. {:?}", sheet.name, sheet.special));
                 }
                 online_state.characters.made_here(id);
+                // Its character is loaded: its movement is taken, it is let in (`gate`).
+                online_state.sessions.character_loaded(session, nvf_net::sessions::CharacterId::new(&account));
                 answer(String::new());
             }
             Err(why) => {
@@ -253,6 +256,13 @@ pub fn make_characters_client(
     }
     st.sent = true;
     info!("creation: this character's sheet sent to the server ({:?}, S.P.E.C.I.A.L. {:?}, tags {:?}, {} traits)", sheet.name, sheet.special, sheet.tags, sheet.traits.len());
+}
+
+impl Creation {
+    /// A closed session's share (`server::sessions::release`): its sheet's parts.
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        self.parts.retain(|id| id != slot);
+    }
 }
 
 #[cfg(test)]

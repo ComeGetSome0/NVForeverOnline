@@ -46,12 +46,10 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<n
     let heard = std::mem::take(&mut online_state.repl.gm_in);
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
     let ids: Vec<u8> = online_state.peers.keys().copied().collect();
-    online_state.gm.told.retain(|id, _| ids.contains(id));
     for id in ids {
-        if online_state.accounts.account_of(id).is_none() {
-            continue;
-        }
-        let now = roles::is_admin(online_state, id);
+        // Only a session logged in (`sessions`).
+        let Some(s) = online_state.session(id).filter(|s| online_state.sessions.account(*s).is_some()) else { continue };
+        let now = roles::is_admin(online_state, s);
         if online_state.gm.told.get(&id) != Some(&now) {
             link.send_reliable(Some(id), repl::pack_gm(&Gm::Role { admin: now }));
             if now || online_state.gm.told.contains_key(&id) {
@@ -63,10 +61,10 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<n
     for (id, m) in heard {
         let Gm::Spawn { form, count } = m else { continue };
         let Some(p) = online_state.peers.get(&id) else { continue };
-        let who = online_state.accounts.account_of(id).unwrap_or(p.name.as_str()).to_string();
+        let who = online_state.account_in(id).unwrap_or(p.name.as_str()).to_string();
         let item = FormId(form);
         let is_item = sim.as_deref().is_some_and(|s| s.forms.item(item).is_some());
-        let count = match checked_count(roles::is_admin(online_state, id), is_item, count) {
+        let count = match checked_count(online_state.session(id).is_some_and(|s| roles::is_admin(online_state, s)), is_item, count) {
             Ok(c) => c,
             Err(why) => {
                 warn!("gm: {who} asked for {count} x {form:08X}, refused: {why}");
@@ -116,6 +114,13 @@ pub fn gm_client(mut online_state: ResMut<OnlineState>, mut window: Option<ResMu
     let Some(link) = online_state.link.as_ref() else { return };
     for (form, count) in std::mem::take(&mut w.asked) {
         link.send_reliable(None, repl::pack_gm(&Gm::Spawn { form, count }));
+    }
+}
+
+impl Gms {
+    /// A closed session's share (`server::sessions::release`).
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        self.told.remove(&slot);
     }
 }
 

@@ -25,10 +25,17 @@
 //! - **Size.** A message whose payload is over [`Rule::max_bytes`] is dropped (the
 //!   decoders already refuse what they cannot read; this is the second line).
 //!
+//! - **Sessions** (§26.43, `online::server::sessions`): a message is its slot's live
+//!   session's, and what it may do is that session's phase ([`Phase`]: logged in for an
+//!   action, its character loaded for its movement), never what was last said of the slot.
+//!   A slot with no live session (closing, or closed) has its messages dropped; its
+//!   buckets are the session's, so a new player in the slot starts with full ones.
+//!
 //! Dropped messages are logged at most once a second a player, with why and which kinds.
 
 use nvf_net::net::{self, Event};
 use nvf_net::repl;
+use nvf_net::sessions::{Phase, SessionId, Sessions};
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
@@ -155,21 +162,21 @@ pub fn class(e: &Event) -> Option<(u8, Class)> {
     rule(e).map(|(id, r, _)| (id, r.class))
 }
 
-/// Why `e` is not taken, its sender `logged_in` or not and with a `character` kept or not
-/// (or `None`: taken, or no player's): the log-in part of the gate alone.
-pub fn refusal(e: &Event, logged_in: impl Fn(u8) -> bool, character: impl Fn(u8) -> bool) -> Option<Refused> {
+/// Why `e` is not taken from a session in `phase` (or `None`: taken, or no player's): the
+/// log-in part of the gate alone.
+pub fn refusal(e: &Event, phase: Phase) -> Option<Refused> {
     match class(e) {
         None | Some((_, Class::Link | Class::Account)) => None,
-        Some((id, Class::Action)) => (!logged_in(id)).then_some(Refused::NotLoggedIn),
-        Some((id, Class::Movement)) if !logged_in(id) => Some(Refused::NotLoggedIn),
-        Some((id, Class::Movement)) => (!character(id)).then_some(Refused::NoCharacter),
+        Some((_, Class::Action)) => (phase < Phase::Authenticated).then_some(Refused::NotLoggedIn),
+        Some((_, Class::Movement)) if phase < Phase::Authenticated => Some(Refused::NotLoggedIn),
+        Some((_, Class::Movement)) => (phase < Phase::CharacterLoaded).then_some(Refused::NoCharacter),
     }
 }
 
-/// Whether `e` is taken (the log-in part of the gate, [`refusal`]).
+/// Whether `e` is taken from a session in `phase` (the log-in part of the gate, [`refusal`]).
 #[cfg(test)]
-pub fn admitted(e: &Event, logged_in: impl Fn(u8) -> bool, character: impl Fn(u8) -> bool) -> bool {
-    refusal(e, logged_in, character).is_none()
+pub fn admitted(e: &Event, phase: Phase) -> bool {
+    refusal(e, phase).is_none()
 }
 
 /// Why the gate dropped a message.
@@ -202,11 +209,12 @@ struct Bucket {
 /// log line; the link's guard's counts last logged.
 #[derive(Default)]
 pub struct Gate {
-    buckets: HashMap<(u8, &'static str), Bucket>,
-    dropped: BTreeMap<u8, Dropped>,
+    buckets: HashMap<(SessionId, &'static str), Bucket>,
+    dropped: BTreeMap<SessionId, Dropped>,
     guard: (net::GuardCounts, Option<Instant>),
-    /// Players the link has let in (§26.2).
-    let_in: std::collections::BTreeSet<u8>,
+    /// Messages from slots with no live session: how many since the last log line, when
+    /// it went.
+    stale: (u32, Option<Instant>),
 }
 
 struct Dropped {
@@ -216,20 +224,22 @@ struct Dropped {
 }
 
 impl Gate {
-    /// Whether the server takes `e` (module notes); a dropped one is counted for the log.
-    pub fn admit(&mut self, e: &Event, logged_in: impl Fn(u8) -> bool, character: impl Fn(u8) -> bool, now: Instant) -> bool {
-        let Some((id, r, bytes)) = rule(e) else { return true };
-        let why = if let Some(why) = refusal(e, &logged_in, &character) {
+    /// Whether the server takes `e`, sent by session `s` (module notes; `sessions` heard
+    /// it first); a dropped one is counted for the log.
+    pub fn admit(&mut self, e: &Event, s: SessionId, sessions: &Sessions, now: Instant) -> bool {
+        let Some((_, r, bytes)) = rule(e) else { return true };
+        let why = if let Some(why) = sessions.phase(s).map_or(Some(Refused::NotLoggedIn), |p| refusal(e, p)) {
             Some(why)
         } else if r.max_bytes > 0 && bytes > r.max_bytes {
             Some(Refused::TooBig)
-        } else if !self.take(id, &r, now) {
+        } else if !self.take(s, &r, now) {
             Some(Refused::TooOften)
         } else {
             None
         };
         let Some(why) = why else { return true };
-        let d = self.dropped.entry(id).or_insert(Dropped { logged: None, count: 0, kinds: Vec::new() });
+        let id = s.slot();
+        let d = self.dropped.entry(s).or_insert(Dropped { logged: None, count: 0, kinds: Vec::new() });
         d.count += 1;
         if !d.kinds.contains(&(r.kind, why)) {
             d.kinds.push((r.kind, why));
@@ -244,12 +254,26 @@ impl Gate {
         false
     }
 
-    /// A token from player `id`'s bucket for `r`'s kind, if one is left.
-    fn take(&mut self, id: u8, r: &Rule, now: Instant) -> bool {
+    /// A message from a slot with no live session (its session closing or closed, `Sessions::
+    /// hear`'s `Stale`): dropped, counted, logged at most once a second. Its presence (the
+    /// link's leaving of a session already released) is not counted.
+    pub fn stale(&mut self, e: &Event, now: Instant) {
+        if rule(e).is_some_and(|(_, r, _)| r.class == Class::Link && r.kind == PRESENCE.kind) {
+            return;
+        }
+        self.stale.0 += 1;
+        if self.stale.1.is_none_or(|t| now.duration_since(t) >= LOG_EVERY) {
+            bevy::log::info!("gate: {} message(s) dropped: their player's session is over", self.stale.0);
+            self.stale = (0, Some(now));
+        }
+    }
+
+    /// A token from session `s`'s bucket for `r`'s kind, if one is left.
+    fn take(&mut self, s: SessionId, r: &Rule, now: Instant) -> bool {
         if r.rate <= 0.0 {
             return true;
         }
-        let b = self.buckets.entry((id, r.kind)).or_insert(Bucket { tokens: r.burst, at: now });
+        let b = self.buckets.entry((s, r.kind)).or_insert(Bucket { tokens: r.burst, at: now });
         b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f32() * r.rate).min(r.burst);
         b.at = now;
         if b.tokens < 1.0 {
@@ -292,22 +316,22 @@ impl Gate {
         *last = now;
     }
 
-    /// The link lets in each player the server keeps a character for (module notes): from
-    /// then on the others hear it and it hears them (`nvf_net::net::Session::admit`).
-    pub fn let_in(&mut self, link: &net::Link, here: &[u8], character: impl Fn(u8) -> bool) {
-        self.let_in.retain(|id| here.contains(id));
-        for &id in here {
-            if character(id) && self.let_in.insert(id) {
-                link.admit(id);
-                bevy::log::info!("gate: player {id} has its character: the others see it now");
-            }
-        }
+    /// A closed session's share (`online::server::sessions::release`).
+    pub fn forget(&mut self, s: SessionId) {
+        self.dropped.remove(&s);
+        self.buckets.retain(|(id, _), _| *id != s);
     }
+}
 
-    /// Forget players no longer here.
-    pub fn keep(&mut self, here: impl Fn(u8) -> bool) {
-        self.dropped.retain(|id, _| here(*id));
-        self.buckets.retain(|(id, _), _| here(*id));
+/// The link lets in each session whose character the server keeps (module notes): from
+/// then on the others hear it and it hears them (`nvf_net::net::Link::admit_session`: that
+/// session alone), and it is [`Phase::Synchronizing`].
+pub fn let_in(link: &net::Link, sessions: &mut Sessions) {
+    let loaded: Vec<SessionId> = sessions.iter().filter(|e| e.closing.is_none() && e.phase == Phase::CharacterLoaded).map(|e| e.id).collect();
+    for s in loaded {
+        if link.admit_session(s) && sessions.synchronizing(s) {
+            bevy::log::info!("gate: {s} has its character: the others see it now");
+        }
     }
 }
 
@@ -320,15 +344,28 @@ mod tests {
         Event::Reliable { id: 2, item: repl::pack_chat(&repl::Chat::Say { channel: repl::chat_channel::GLOBAL, text: "hi".into() }) }
     }
 
+    /// A table with session 2 (generation 1) in `phase`.
+    fn table(phase: Phase) -> (Sessions, SessionId) {
+        let (mut t, s) = (Sessions::default(), SessionId::new(2, 1));
+        t.open(s, Instant::now());
+        if phase >= Phase::Authenticated {
+            let k = t.reserve(s, "Six").unwrap();
+            assert!(t.authenticated(&k, "Six"));
+        }
+        if phase >= Phase::CharacterLoaded {
+            assert!(t.character_loaded(s, nvf_net::sessions::CharacterId::new("Six")));
+        }
+        (t, s)
+    }
+
     /// A player not logged in has only its link and account taken (not its movement);
     /// once logged in, everything.
     #[test]
     fn a_player_not_logged_in_is_heard_only_for_its_account() {
-        let out = |_| false;
         let account = Event::Reliable { id: 2, item: repl::pack_account(&repl::Account::LogIn { name: "six".into(), password: "pw".into() }) };
         let look = Event::Look { id: 2, look: vec![1] };
-        for e in [Event::Joined { id: 2, name: "Six".into() }, Event::Left(2), Event::RelReset { id: 2 }, account, look] {
-            assert!(admitted(&e, out, out), "{e:?}");
+        for e in [Event::Joined { id: 2, name: "Six".into(), generation: 1 }, Event::Left(2), Event::RelReset { id: 2 }, account, look] {
+            assert!(admitted(&e, Phase::Connected), "{e:?}");
         }
         let ask = Event::Progress { id: 2, what: Progress::CharacterPart { to: 0, serial: 0, index: 0, total: 0, bytes: Vec::new() } };
         let hit = Event::Hit { id: 2, hit: vec![1, 2, 3] };
@@ -336,48 +373,65 @@ mod tests {
         let state = Event::State { id: 2, state: net::PlayerState::at(net::Place::Exterior(0), [0.0; 3], 0.0) };
         let steps = Event::Inputs { id: 2, first: 1, frames: vec![net::InputFrame::default()] };
         for e in [chat(), ask, hit, door, state.clone(), steps.clone()] {
-            assert!(!admitted(&e, out, out), "{e:?}");
-            assert!(admitted(&e, |id| id == 2, |id| id == 2), "logged in: {e:?}");
-            assert!(!admitted(&e, |id| id == 3, |id| id == 3), "another player's log-in is not its");
+            assert!(!admitted(&e, Phase::Connected), "{e:?}");
+            assert!(admitted(&e, Phase::CharacterLoaded), "logged in: {e:?}");
         }
         // Movement waits for a character too; actions only for the log-in.
         for e in [state, steps] {
-            assert_eq!(refusal(&e, |_| true, out), Some(Refused::NoCharacter), "{e:?}");
+            assert_eq!(refusal(&e, Phase::Authenticated), Some(Refused::NoCharacter), "{e:?}");
         }
-        assert!(admitted(&chat(), |_| true, out));
+        assert!(admitted(&chat(), Phase::Authenticated));
         // The host's own messages (on a client) are no player's.
-        assert!(admitted(&Event::HostGone, out, out));
+        assert!(admitted(&Event::HostGone, Phase::Connected));
     }
 
     #[test]
     fn the_gate_drops_and_counts() {
         let mut g = Gate::default();
         let t = Instant::now();
-        assert!(!g.admit(&chat(), |_| false, |_| false, t));
-        assert!(!g.admit(&chat(), |_| false, |_| false, t));
-        assert_eq!(g.dropped[&2].count, 1, "the first was logged, the second waits");
-        assert!(g.admit(&chat(), |_| true, |_| true, t));
-        g.keep(|_| false);
+        let (out, s) = table(Phase::Connected);
+        assert!(!g.admit(&chat(), s, &out, t));
+        assert!(!g.admit(&chat(), s, &out, t));
+        assert_eq!(g.dropped[&s].count, 1, "the first was logged, the second waits");
+        let (logged, s) = table(Phase::CharacterLoaded);
+        assert!(g.admit(&chat(), s, &logged, t));
+        g.forget(s);
         assert!(g.dropped.is_empty() && g.buckets.is_empty());
     }
 
+    /// A session that is closing is nobody's: its messages are not taken.
+    #[test]
+    fn a_closing_session_is_not_heard() {
+        let mut g = Gate::default();
+        let (mut t, s) = table(Phase::CharacterLoaded);
+        assert!(t.closing(s, nvf_net::sessions::Closed::Kicked("test".into())));
+        assert!(!g.admit(&chat(), s, &t, Instant::now()));
+    }
+
     /// A kind's burst is taken at once, then its rate: a flood is cut, play is not; each
-    /// player and each kind has its own bucket.
+    /// session and each kind has its own bucket, and a new session in the slot starts full.
     #[test]
     fn a_flood_is_cut_to_the_rate() {
         let mut g = Gate::default();
         let t = Instant::now();
+        let (mut sessions, s) = table(Phase::CharacterLoaded);
         let door = |id| Event::Door { id, reference: 0x1234, open: true };
-        let taken = (0..100).filter(|_| g.admit(&door(2), |_| true, |_| true, t)).count();
+        let taken = (0..100).filter(|_| g.admit(&door(2), s, &sessions, t)).count();
         assert_eq!(taken, DOOR.burst as usize, "the burst, then nothing at once");
-        assert!(g.admit(&door(3), |_| true, |_| true, t), "another player's bucket is full");
-        assert!(g.admit(&chat(), |_| true, |_| true, t), "another kind's bucket is full");
+        assert!(g.admit(&chat(), s, &sessions, t), "another kind's bucket is full");
         // A second on: the rate's worth again.
         let later = t + Duration::from_secs(1);
-        let taken = (0..100).filter(|_| g.admit(&door(2), |_| true, |_| true, later)).count();
+        let taken = (0..100).filter(|_| g.admit(&door(2), s, &sessions, later)).count();
         assert_eq!(taken, DOOR.rate as usize);
         // Presence is never limited.
-        assert!((0..1000).all(|_| g.admit(&Event::Lost(2), |_| true, |_| true, later)));
+        assert!((0..1000).all(|_| g.admit(&Event::Lost(2), s, &sessions, later)));
+        // The next player in slot 2 is another session: its buckets are its own.
+        let next = SessionId::new(2, 2);
+        sessions.close(s);
+        sessions.open(next, later);
+        let k = sessions.reserve(next, "Seven").unwrap();
+        assert!(sessions.authenticated(&k, "Seven") && sessions.character_loaded(next, nvf_net::sessions::CharacterId::new("Seven")));
+        assert!(g.admit(&door(2), next, &sessions, later));
     }
 
     /// A payload over its kind's size is dropped, whoever sends it.
@@ -385,9 +439,10 @@ mod tests {
     fn an_oversized_message_is_dropped() {
         let mut g = Gate::default();
         let t = Instant::now();
-        assert!(!g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX + 1] }, |_| true, |_| true, t));
-        assert!(g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX] }, |_| true, |_| true, t));
-        assert!(!g.admit(&Event::Look { id: 2, look: vec![0; net::LOOK_MAX + 1] }, |_| true, |_| true, t));
+        let (sessions, s) = table(Phase::CharacterLoaded);
+        assert!(!g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX + 1] }, s, &sessions, t));
+        assert!(g.admit(&Event::Hit { id: 2, hit: vec![0; net::HIT_MAX] }, s, &sessions, t));
+        assert!(!g.admit(&Event::Look { id: 2, look: vec![0; net::LOOK_MAX + 1] }, s, &sessions, t));
     }
 
     /// Every kind a player may send has a row with a sane rate (the table is whole).

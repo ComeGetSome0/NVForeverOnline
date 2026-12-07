@@ -93,7 +93,7 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>)
 
 /// An admin's command from the chat (module notes): the answer for its screen.
 fn admin_line(online_state: &OnlineState, id: u8, words: &str) -> String {
-    let Some(account) = online_state.accounts.account_of(id) else { return "Not logged in".into() };
+    let Some(account) = online_state.account_in(id) else { return "Not logged in".into() };
     if !super::roles::is_admin_name(account) {
         return "Only an admin can use commands".into();
     }
@@ -131,6 +131,13 @@ pub fn chat_client(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
         if let Chat::Line { channel, from, text } = m {
             c.hear(now, channel, from, text);
         }
+    }
+}
+
+impl Chats {
+    /// A closed session's share (`server::sessions::release`).
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        self.last.remove(&slot);
     }
 }
 

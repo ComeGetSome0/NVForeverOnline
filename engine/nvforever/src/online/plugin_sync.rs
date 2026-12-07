@@ -207,8 +207,6 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>) {
         st.manifest = Some(m);
     }
     let Some(m) = st.manifest.as_ref() else { return };
-    st.sent.retain(|id| online_state.peers.contains_key(id));
-    st.served.retain(|id, _| online_state.peers.contains_key(id));
     // The manifest to each player once (again after its stream started anew).
     let new: Vec<u8> = online_state.peers.keys().copied().filter(|id| !st.sent.contains(id)).collect();
     if !new.is_empty() {
@@ -235,7 +233,8 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>) {
     let budget = 2 * (0..items).filter(|&i| plugins::item_shared(m, i)).filter_map(|i| plugins::item(m, i)).map(|(_, size, _)| size).sum::<u64>() + 2 * WINDOW;
     let now = Instant::now();
     for (id, file, offset) in asks {
-        if online_state.accounts.account_of(id).is_some() {
+        // Only before its log-in (`sessions`).
+        if online_state.sessions.current(id).is_none_or(|s| online_state.sessions.account(s).is_some()) {
             continue;
         }
         let Some((name, size, _)) = plugins::item(m, file).filter(|(_, size, _)| plugins::item_shared(m, file) && offset < *size) else {
@@ -247,7 +246,12 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>) {
         *served += n;
         if *served > budget {
             warn!("plugins: player {id} asked for {} of plugins, more than there is to fetch: sent away", plugins::megabytes(*served));
-            link.kick(id);
+            // Sent away: its session is closing at once (`server::sessions::kick`).
+            if let Some(s) = online_state.sessions.current(id) {
+                online_state.sessions.closing(s, nvf_net::sessions::Closed::Kicked("asked for more plugins than there are".into()));
+                link.kick_session(s);
+                link.set_sessions(online_state.sessions.view());
+            }
             continue;
         }
         online_state.accounts.busy(id, now);
@@ -710,6 +714,16 @@ pub fn plugin_sync_client(
     }
     if !st.busy() && detail.0.is_some() {
         detail.0 = None;
+    }
+}
+
+impl PluginSync {
+    /// A closed session's share (`server::sessions::release`): what it was sent and its
+    /// parts heard.
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        self.sent.remove(&slot);
+        self.served.remove(&slot);
+        self.parts.retain(|id| id != slot);
     }
 }
 

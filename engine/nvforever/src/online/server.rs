@@ -19,6 +19,7 @@ pub(super) mod ownership;
 pub(super) mod passages;
 pub mod respawn;
 pub mod roles;
+pub(super) mod sessions;
 pub mod snapshot;
 pub mod vendors;
 pub(super) mod world;

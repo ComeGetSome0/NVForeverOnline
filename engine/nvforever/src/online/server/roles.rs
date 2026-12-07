@@ -1,8 +1,9 @@
 //! An online server's admins and what only they have (docs/design/online-server.md §26.25):
 //! the accounts named in `--admins` (`admins` in server.ini), and the server's operator's
 //! `admin <player> on|off` for this run. A player is an admin by its account's name (the
-//! player's name from the log-in on), whatever case it is written in; a player logged in
-//! to no account is none.
+//! player's name from the log-in on), whatever case it is written in, and only while its
+//! session is live (`nvf_net::sessions`, §26.43): a player logged in to no account is
+//! none, nor is one whose session is closing, nor a new player in an admin's old slot.
 //!
 //! - **Godmode** (`god <player> [on|off]`, or `/god` in the chat for an admin itself): the
 //!   server takes nothing off that player's health, and its game is told so it takes
@@ -42,9 +43,9 @@ pub fn is_admin_name(name: &str) -> bool {
     ADMINS.lock().unwrap_or_else(|e| e.into_inner()).contains(&key(name))
 }
 
-/// Whether player `id` is logged in to an admin's account.
-pub fn is_admin(online_state: &OnlineState, id: u8) -> bool {
-    online_state.accounts.account_of(id).is_some_and(is_admin_name)
+/// Whether session `s` is live and logged in to an admin's account.
+pub fn is_admin(online_state: &OnlineState, s: nvf_net::sessions::SessionId) -> bool {
+    online_state.sessions.name(s).is_some_and(is_admin_name)
 }
 
 /// Make the account `name` an admin, or not, for this run; one no longer an admin leaves
@@ -78,9 +79,9 @@ pub fn is_god_name(name: &str) -> bool {
     GODS.lock().unwrap_or_else(|e| e.into_inner()).contains(&key(name))
 }
 
-/// Whether player `id` is in godmode.
-pub fn is_god(online_state: &OnlineState, id: u8) -> bool {
-    online_state.accounts.account_of(id).is_some_and(is_god_name)
+/// Whether session `s` is live and in godmode.
+pub fn is_god(online_state: &OnlineState, s: nvf_net::sessions::SessionId) -> bool {
+    online_state.sessions.name(s).is_some_and(is_god_name)
 }
 
 /// Put the account `name` in godmode or take it out. Refused for one not an admin.

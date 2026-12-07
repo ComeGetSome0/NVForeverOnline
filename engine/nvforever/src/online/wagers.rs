@@ -199,7 +199,7 @@ pub fn wagers_server(
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     for (id, w, since) in due {
-        let who = online_state.accounts.account_of(id).unwrap_or("?").to_string();
+        let who = online_state.account_in(id).unwrap_or("?").to_string();
         match one(online_state, sim, rt, id, &who, &w, now) {
             Ok(Some(line)) => {
                 info!("wagers: {who} {line}");
@@ -402,6 +402,22 @@ fn lost(online_state: &mut OnlineState, id: u8, g: u8, payer: Payer, place: u32,
         }
     }
     gone
+}
+
+impl Ledger {
+    /// A closed session's share (`server::sessions::release`): its stakes go to those it
+    /// played (as when it leaves), and a new player in its slot is none of theirs.
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        for s in &mut self.open {
+            if s.id == slot {
+                s.id = u8::MAX;
+            }
+            s.with.retain(|w| *w != slot);
+        }
+        self.open.retain(|s| s.id != u8::MAX || !s.with.is_empty());
+        self.waiting.retain(|w| w.0 != slot);
+        self.rolls.retain(|r| r.0 != slot);
+    }
 }
 
 #[cfg(test)]

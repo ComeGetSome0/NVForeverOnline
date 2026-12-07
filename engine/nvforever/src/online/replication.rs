@@ -1866,6 +1866,31 @@ fn comp_name(c: u8) -> &'static str {
 }
 
 /// A guest, where it is: its id, place, feet and yaw.
+impl Repl {
+    /// A closed session's share (`server::sessions::release`): what it sent and is not
+    /// yet read, and what the stream kept for it. A new player in its slot starts anew.
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        self.inbox.retain(|e| e.sender() != Some(slot));
+        self.loose_in.retain(|(id, _)| *id != slot);
+        self.stash_in.retain(|(id, _)| *id != slot);
+        self.trade_in.retain(|(id, _)| *id != slot);
+        self.wager_in.retain(|(id, _)| *id != slot);
+        self.chat_in.retain(|(id, _)| *id != slot);
+        self.gm_in.retain(|(id, _)| *id != slot);
+        self.life_in.retain(|(id, _)| *id != slot);
+        self.account_in.retain(|(id, _)| *id != slot);
+        self.anims_for.retain(|id| *id != slot);
+        self.grass_for.retain(|id| *id != slot);
+        self.sync_asked.retain(|a| a.id != slot);
+        self.shadows.remove(&slot);
+        self.forced.remove(&slot);
+        self.sent_at.remove(&slot);
+        self.poses.remove(&slot);
+        self.interest.remove(&slot);
+        self.changes_sent.remove(&slot);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -96,10 +96,11 @@ const LEVEL_ASK_HOLD: Duration = Duration::from_secs(10);
 /// one the server last confirmed (a level-up taken here, its menu not yet done).
 const LEVEL_AHEAD_HOLD: Duration = Duration::from_secs(120);
 
-/// A read the server queued for a player's request: who asked, under which name, whether
-/// it is the player's first this visit, and where the answer comes.
+/// A read the server queued for a player's request: the session that asked (its answer
+/// is taken only while that session is live, `nvf_net::sessions`), under which name,
+/// whether it is the player's first this visit, and where the answer comes.
 struct Lookup {
-    id: u8,
+    session: nvf_net::sessions::SessionId,
     name: String,
     first: bool,
     answer: Mutex<Receiver<nvf_store::Loaded>>,
@@ -211,8 +212,9 @@ pub struct Kept {
     /// with the server's parts), its account's name, and whether it is still to be put on
     /// the player's stand-in (module notes).
     last: std::collections::BTreeMap<u8, Last>,
-    /// The server: players who left, their characters as their stand-ins had them then.
-    leaving: Vec<(u8, Option<fnv_game::online::character::OnlineCharacter>)>,
+    /// The server: players who left, their characters as last kept and as their stand-ins
+    /// had them then.
+    leaving: Vec<(Last, Option<fnv_game::online::character::OnlineCharacter>)>,
     /// The server: when it last saved its players itself.
     saved_at: Option<Instant>,
 }
@@ -359,9 +361,45 @@ impl Kept {
     /// The server: player `id` left; `copy` is its character as its stand-in had it (read
     /// before the stand-in goes), saved by [`keep_characters`].
     pub(super) fn left(&mut self, id: u8, copy: Option<fnv_game::online::character::OnlineCharacter>) {
-        if self.keeps.contains(&id) && self.last.contains_key(&id) {
-            self.leaving.push((id, copy));
+        if self.keeps.contains(&id) {
+            if let Some(last) = self.last.remove(&id) {
+                self.leaving.push((last, copy));
+            }
         }
+    }
+
+    /// A closed session's share (`online::server::sessions::release`): everything kept of
+    /// slot `slot`'s player but its character on its way to the database (`left`, before),
+    /// so a new player in the slot starts with nothing of it.
+    pub(super) fn forget(&mut self, slot: u8) {
+        let other = |id: &u8| *id != slot;
+        self.answered.remove(&slot);
+        self.lookups.retain(|l| l.session.slot() != slot);
+        self.parts.retain(|id| id != slot);
+        self.heard.retain(|(id, _)| other(id));
+        self.new_here.retain(other);
+        self.returning.retain(|r| other(&r.0));
+        self.keeps.remove(&slot);
+        self.making.remove(&slot);
+        self.moves.retain(|m| other(&m.0));
+        self.intents_seen.remove(&slot);
+        self.parted.remove(&slot);
+        self.worn_told.retain(|(id, _)| other(id));
+        self.shots.remove(&slot);
+        self.spent_in.retain(|(id, _, _)| other(id));
+        self.advanced.retain(|(id, _), _| other(id));
+        self.mod_credit.retain(|(id, _), _| other(id));
+        self.fall_credit.remove(&slot);
+        self.health_parted.remove(&slot);
+        self.progress_in.retain(|(id, _, _)| other(id));
+        self.xp_due.remove(&slot);
+        self.stolen.retain(|s| other(&s.0));
+        self.crimes.retain(|c| other(&c.0));
+        self.recounts.retain(|r| other(&r.0));
+        self.special_points.remove(&slot);
+        self.used.retain(|(id, _), _| other(id));
+        self.to_check.retain(other);
+        self.last.remove(&slot);
     }
 
     /// The server: player `id`'s account's name (its number when none is known).
@@ -372,12 +410,6 @@ impl Kept {
     /// The server's database, once open.
     pub(super) fn store(&self) -> Option<&nvf_store::StoreThread> {
         self.store.as_ref()
-    }
-
-    /// The server: whether it keeps a character for player `id` (made here or read back):
-    /// its movement is taken and the others see it only then (`online::server::gate`).
-    pub(super) fn kept(&self, id: u8) -> bool {
-        self.keeps.contains(&id)
     }
 
     /// The server: whether player `id` is yet to be sent to its place (its first join's or
@@ -1381,19 +1413,16 @@ pub fn keep_characters(
         for e in store.errors() {
             error!("characters: the database: {e}");
         }
-        // A player that left asks again when it comes back; its parts and reads are dropped.
-        k.answered.retain(|id| online_state.peers.contains_key(id));
-        k.parts.retain(|id| online_state.peers.contains_key(&id));
-        k.lookups.retain(|l| online_state.peers.contains_key(&l.id));
-        k.keeps.retain(|id| online_state.peers.contains_key(id));
-        k.making.retain(|id| online_state.peers.contains_key(id));
+        // A player that left asks again when it comes back; its parts and reads were
+        // dropped as its session closed (`forget`).
         // Characters players sent, and their requests. A character is its account's and goes
         // by its name (`online::accounts`, one session an account): a player logged in to
         // none keeps nothing.
         let (heard, intents): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         for (id, what) in heard {
             let net::Progress::CharacterPart { serial, index, total, bytes, .. } = what else { continue };
-            let Some(name) = online_state.accounts.account_of(id).map(str::to_string) else {
+            let session = online_state.sessions.current(id);
+            let Some(name) = session.and_then(|s| online_state.sessions.name(s)).map(str::to_string) else {
                 if online_state.accounts.tell_needs_account(id) {
                     info!("characters: player {id} is logged in to no account: nothing is kept for it until it is");
                 }
@@ -1401,12 +1430,13 @@ pub fn keep_characters(
             };
             // A player asks for its kept character.
             if total == 0 {
-                if k.lookups.iter().any(|l| l.id == id) {
+                let Some(session) = session else { continue };
+                if k.lookups.iter().any(|l| l.session == session) {
                     continue;
                 }
                 let first = k.answered.insert(id);
                 let answer = Mutex::new(store.load_character(&name));
-                k.lookups.push(Lookup { id, name, first, answer });
+                k.lookups.push(Lookup { session, name, first, answer });
                 continue;
             }
             let Some(whole) = k.parts.take(id, serial, index, total, bytes) else { continue };
@@ -1512,37 +1542,45 @@ pub fn keep_characters(
                 Ok(Ok(row)) => row,
             };
             done.push(i);
+            // The read was for that session only: one closed meanwhile (a new player in its
+            // slot is another) is sent nothing (`nvf_net::sessions`).
+            if !online_state.sessions.live(l.session) {
+                info!("characters: {}'s character was read after {} ended: not sent", l.name, l.session);
+                continue;
+            }
+            let id = l.session.slot();
             match row.map(|r| join_items(&r).map(|p| (p, r.items.len(), r.rev))) {
                 Some(Ok((mut player, rows, rev))) => {
-                    k.keeps.insert(l.id);
+                    k.keeps.insert(id);
+                    online_state.sessions.character_loaded(l.session, nvf_net::sessions::CharacterId::new(&l.name));
                     // One made when a name was asked for goes by its account's now (§26.10).
                     player.character.name = Some(l.name.clone());
                     // Kept before the server checked progressions: checked now (stage 3).
                     if rev < nvf_store::CHARACTER_REV && l.first {
-                        k.to_check.push(l.id);
+                        k.to_check.push(id);
                     }
                     // On the player's stand-in, once it is there (module notes).
-                    k.last.insert(l.id, Last { name: l.name.clone(), player: player.clone(), to_put: true });
+                    k.last.insert(id, Last { name: l.name.clone(), player: player.clone(), to_put: true });
                     // Back where it was when it was last kept (its first answer this visit).
                     if let (true, Some(cell)) = (l.first, player.actor.cell) {
-                        k.returning.push((l.id, cell, player.actor.pos, player.actor.rot[2]));
+                        k.returning.push((id, cell, player.actor.pos, player.actor.rot[2]));
                     }
                     let bytes = serde_json::to_vec(&player).unwrap_or_default();
-                    info!("characters: {} (player {}) comes back: {} bytes, {rows} item rows", l.name, l.id, bytes.len());
+                    info!("characters: {} (player {}) comes back: {} bytes, {rows} item rows", l.name, id, bytes.len());
                     if l.first {
                         store.audit("join", &l.name, "kept character sent");
                     }
                     k.serial = k.serial.wrapping_add(1);
-                    out.extend(parts(l.id, k.serial, &bytes));
+                    out.extend(parts(id, k.serial, &bytes));
                 }
                 Some(Err(e)) => error!("characters: {}'s kept character does not read: {e}; none sent", l.name),
                 None => {
-                    info!("characters: {} (player {}) is new here: no character kept; it makes one", l.name, l.id);
-                    k.making.insert(l.id);
+                    info!("characters: {} (player {}) is new here: no character kept; it makes one", l.name, id);
+                    k.making.insert(id);
                     if l.first {
                         store.audit("join", &l.name, "new character");
                     }
-                    out.push(net::Progress::CharacterPart { to: l.id, serial: 0, index: 0, total: 0, bytes: Vec::new() });
+                    out.push(net::Progress::CharacterPart { to: id, serial: 0, index: 0, total: 0, bytes: Vec::new() });
                 }
             }
         }
@@ -1550,26 +1588,12 @@ pub fn keep_characters(
             k.lookups.remove(i);
         }
         // Players who left: saved as their stand-ins had them (module notes).
-        for (id, copy) in std::mem::take(&mut k.leaving) {
-            if let Some(mut last) = k.last.remove(&id) {
-                let server = copy.as_ref().filter(|_| !last.to_put);
-                save_by_server(store, &mut last, server, "left");
-            }
+        for (mut last, copy) in std::mem::take(&mut k.leaving) {
+            let server = copy.as_ref().filter(|_| !last.to_put);
+            save_by_server(store, &mut last, server, "left");
         }
-        k.last.retain(|id, _| online_state.peers.contains_key(id));
-        k.intents_seen.retain(|id, _| online_state.peers.contains_key(id));
-        k.parted.retain(|id, _| online_state.peers.contains_key(id));
-        k.shots.retain(|id, _| online_state.peers.contains_key(id));
-        k.advanced.retain(|(id, _), _| online_state.peers.contains_key(id));
-        k.fall_credit.retain(|id, _| online_state.peers.contains_key(id));
-        k.worn_told.retain(|(id, _)| online_state.peers.contains_key(id));
-        k.health_parted.retain(|id, _| online_state.peers.contains_key(id));
-        k.special_points.retain(|id, _| online_state.peers.contains_key(id));
-        k.used.retain(|(id, _), t| online_state.peers.contains_key(id) && t.elapsed() < USE_GAIN_WINDOW);
-        k.xp_due.retain(|id, _| online_state.peers.contains_key(id));
-        k.progress_in.retain(|(id, _, _)| online_state.peers.contains_key(id));
-        k.stolen.retain(|s| online_state.peers.contains_key(&s.0));
-        k.crimes.retain(|s| online_state.peers.contains_key(&s.0));
+        // What each player's session kept went as it closed (`forget`).
+        k.used.retain(|_, t| t.elapsed() < USE_GAIN_WINDOW);
         // Characters to put on their players' stand-ins, once those exist.
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             for (id, last) in k.last.iter_mut().filter(|(_, l)| l.to_put) {

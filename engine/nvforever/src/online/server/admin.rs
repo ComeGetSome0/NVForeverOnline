@@ -305,13 +305,13 @@ fn command(line: &str, online_state: &mut OnlineState, admin: &mut Admin, sim: O
                 _ => return Err("admin <player> on|off".into()),
             };
             let id = player_named(online_state, args[0])?;
-            let account = online_state.accounts.account_of(id).ok_or("the player is not logged in")?.to_string();
+            let account = online_state.account_in(id).ok_or("the player is not logged in")?.to_string();
             crate::online::roles::set_admin(&account, on);
             reply(format!("{account} is {} an admin (this run)", if on { "now" } else { "no longer" }));
         }
         "god" if (1..=2).contains(&args.len()) => {
             let id = player_named(online_state, args[0])?;
-            let account = online_state.accounts.account_of(id).ok_or("the player is not logged in")?.to_string();
+            let account = online_state.account_in(id).ok_or("the player is not logged in")?.to_string();
             let on = match args.get(1).map(|a| a.to_ascii_lowercase()) {
                 None => !crate::online::roles::is_god_name(&account),
                 Some(a) if a == "on" => true,
@@ -353,7 +353,11 @@ fn command(line: &str, online_state: &mut OnlineState, admin: &mut Admin, sim: O
         "kick" if args.len() == 1 => {
             let id = player_named(online_state, args[0])?;
             let name = online_state.peers[&id].name.clone();
-            if link()?.kick(id) {
+            link()?;
+            // Its session ends (`sessions::kick`): from now nothing of it is taken, nobody
+            // is its admin, and a new player in its slot is another session.
+            let session = online_state.session(id).ok_or_else(|| format!("{name} is leaving already"))?;
+            if crate::online::server::sessions::kick(online_state, session, "by the server's operator") {
                 reply(format!("{name} (player {id}) was sent away"));
             } else {
                 return Err(format!("{name} is not connected"));
@@ -741,8 +745,9 @@ fn status(online_state: &OnlineState, admin: &mut Admin, sim: Option<&nvf_play::
             "feet": state.map(|s| [s.feet[0].round(), s.feet[1].round(), s.feet[2].round()]),
             "actor": p.actor.map(|a| format!("{:08X}", a.0)),
             "lost": p.lost,
-            "admin": crate::online::roles::is_admin(online_state, *id),
-            "god": crate::online::roles::is_god(online_state, *id),
+            "admin": online_state.session(*id).is_some_and(|s| crate::online::roles::is_admin(online_state, s)),
+            "god": online_state.session(*id).is_some_and(|s| crate::online::roles::is_god(online_state, s)),
+            "session": online_state.session(*id).and_then(|s| online_state.sessions.phase(s)).map(|p| p.word()),
             "kbs_out": tenth(out as f64 / 1024.0 / f64::from(secs)),
             "kbs_in": tenth(inb as f64 / 1024.0 / f64::from(secs)),
         }));

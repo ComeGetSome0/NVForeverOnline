@@ -1,0 +1,81 @@
+//! An online server's sessions (docs/design/online-server.md §26.43): the one owner of a
+//! player's life on the server, from its joining to the release of everything the server
+//! kept for it (`nvf_net::sessions`: the identities and the phases).
+//!
+//! - **Every event goes through the table first** (`take_events`, [`Sessions::hear`]): a
+//!   joining opens a session (the link's generation names it), a leaving closes it, and
+//!   whatever a player sends is that slot's live session's or nobody's (a slot whose
+//!   session is closing, or already closed, has its messages dropped by the gate). So a
+//!   player leaving and a new one in its slot, in one frame's events, are two sessions,
+//!   and nothing of the first is the second's.
+//! - **One way out** ([`release`]): however a session ends (a goodbye, the grace run out,
+//!   a kick, a newer session in its slot), the same function releases every system's
+//!   share of it at once, before the next event: its account, its log-in under way, its
+//!   character (saved as its stand-in has it, `characters::Kept::left`), the gate's
+//!   buckets and its admission, its stakes, its containers watched, its chat, its plugins'
+//!   parts, its replication stream's state and its messages not yet read.
+//! - **The server ends a session** with [`kick`]: the session is *closing* at once (it
+//!   takes nothing more, nobody is its admin, its account stays held until its character
+//!   is saved), and the link drops that very session (`nvf_net::net::Link::kick_session`:
+//!   never a newer player the link has meanwhile put in its slot).
+//! - **What comes back later** carries its session: the database's answer to a log-in
+//!   (`accounts`, a [`nvf_net::sessions::Ticket`]) and to a character's read
+//!   (`characters`); each is taken only while that session is live.
+//! - **What goes to one player** goes only to the session the server knows: the link
+//!   is told them after each frame's events and at each kick
+//!   (`nvf_net::net::Session::set_sessions`).
+//!
+//! Log: `sessions: ...`.
+
+use crate::online::OnlineState;
+use bevy::prelude::*;
+use nvf_net::sessions::{Closed, Entry, SessionId};
+
+/// The server ends session `s` (module notes): closing now, the link drops it, and its
+/// share is released when its end is heard. Whether it was live.
+pub(in crate::online) fn kick(online_state: &mut OnlineState, s: SessionId, why: &str) -> bool {
+    if !online_state.sessions.closing(s, Closed::Kicked(why.to_string())) {
+        return false;
+    }
+    let dropped = online_state.link.as_ref().is_some_and(|l| {
+        // Nothing more meant for it goes, from this frame on.
+        l.set_sessions(online_state.sessions.view());
+        l.kick_session(s)
+    });
+    info!("sessions: {s} is sent away ({why}){}", if dropped { "" } else { ": its link had already ended" });
+    true
+}
+
+/// Release every system's share of the closed session `entry` (module notes). The
+/// player's stand-in and its body went before (`take_events`, which also hands its
+/// character to `characters` to save).
+pub(in crate::online) fn release(online_state: &mut OnlineState, entry: &Entry, why: &Closed) {
+    let slot = entry.id.slot();
+    let other = |id: u8| id != slot;
+    online_state.accounts.forget(slot);
+    online_state.gate.forget(entry.id);
+    online_state.characters.forget(slot);
+    online_state.creation.forget(slot);
+    online_state.checks.keep(other);
+    online_state.hits.keep(other);
+    online_state.needs.keep(other);
+    online_state.authority.keep(other);
+    online_state.predict.keep(other);
+    online_state.chats.forget(slot);
+    online_state.gm.forget(slot);
+    online_state.plugin_sync.forget(slot);
+    online_state.standing_sent.remove(&slot);
+    online_state.stash.forget(slot);
+    online_state.ledger.forget(slot);
+    online_state.zones.forget(slot);
+    online_state.life.forget(slot);
+    online_state.campfires.forget(slot);
+    online_state.repl.forget(slot);
+    online_state.areas.forget(slot);
+    online_state.talk_in.retain(other);
+    online_state.cloaked.remove(&slot);
+    online_state.doors_in.retain(|(id, _, _)| *id != slot);
+    online_state.progress_in.retain(|(id, _)| *id != slot);
+    let who = entry.name.as_deref().map_or(String::new(), |n| format!(" ({n})"));
+    info!("sessions: {}{who} closed: {why}; was {}, open {:.0} s", entry.id, entry.phase.word(), entry.opened.elapsed().as_secs_f32());
+}

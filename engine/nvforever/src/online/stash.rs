@@ -322,7 +322,7 @@ pub fn share_containers_server(
             Stash::Steal { serial, victim, item, count, put } => {
                 let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
                 let sneaks = online_state.peers.get(&id).and_then(|p| p.samples.back()).is_some_and(|(_, s)| s.has(nvf_net::net::flag::SNEAKING));
-                let who = online_state.accounts.account_of(id).map_or_else(|| name(id), str::to_string);
+                let who = online_state.sessions.current(id).and_then(|s| online_state.sessions.name(s)).map_or_else(|| name(id), str::to_string);
                 let (v, i) = (FormId(victim), FormId(item));
                 let mut how = repl::stolen::REFUSED;
                 let mut why = String::new();
@@ -610,6 +610,18 @@ pub fn share_containers_client(
         if let Some(m) = menu.as_deref_mut().and_then(|m| m.0.as_mut()) {
             let _ = m.refresh(&mut sim.world);
         }
+    }
+}
+
+impl Stashes {
+    /// A closed session's share (`server::sessions::release`): the containers it watched
+    /// and what it was owed.
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        for w in self.watchers.values_mut() {
+            w.remove(&slot);
+        }
+        self.watchers.retain(|_, w| !w.is_empty());
+        self.owed.retain(|(_, id)| *id != slot);
     }
 }
 

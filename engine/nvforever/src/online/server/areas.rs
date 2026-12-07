@@ -262,6 +262,13 @@ pub(crate) fn private_mb() -> Option<u64> {
     None
 }
 
+impl Areas {
+    /// A closed session's share (`server::sessions::release`).
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        self.last.retain(|(id, _, _)| *id != slot);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -175,6 +175,13 @@ pub fn safe_zones_server(mut online_state: ResMut<OnlineState>, script: Option<R
     }
 }
 
+impl Zones {
+    /// A closed session's share (`server::sessions::release`).
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        self.told.remove(&slot);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -481,6 +481,15 @@ pub fn lives_client(
     }
 }
 
+impl Lives {
+    /// A closed session's share (`server::sessions::release`).
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        self.order.remove(&slot);
+        self.fell_at.remove(&slot);
+        self.dead.remove(&slot);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

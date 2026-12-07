@@ -186,3 +186,11 @@ pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, time: Res<T
         });
     });
 }
+
+impl Shared {
+    /// A closed session's share (`server::sessions::release`).
+    pub(in crate::online) fn forget(&mut self, slot: u8) {
+        self.asked.retain(|(id, _)| *id != slot);
+        self.asked_at.retain(|(id, _), _| *id != slot);
+    }
+}
