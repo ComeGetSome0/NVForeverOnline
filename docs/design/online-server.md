@@ -4158,3 +4158,116 @@ owner's server.ini, port moved): "3 characters kept", the snapshot restored (323
 references), "113 of 167 containers players changed are as the database keeps them"; three
 netbots joined, registered, made characters and were let in; `save` wrote the world into
 the database twice; NVF-STATUS every second, no panic.
+
+### 26.43 Stage 3: the session owns a player's life on the server (2026-12-07)
+
+The owner's stage 3 of the move to the Online architecture: no system may tell who a player
+is, or what it may do, from the link's slot alone (a number the link gives the next player
+as soon as the last one in it is gone). Protocol 178 and the saved data unchanged.
+
+**What was found** (the inventory, before the change): the slot (`u8`) was the key of
+everything the server knew of a player: the account logged in to (`accounts::logged`), and
+from it the gate's log-in check, `roles::is_admin`/`is_god`, the GM window, the chat's
+admin commands, `standing`, the netbot exemption; the character kept and its read
+(`characters::Kept`: some 25 maps and lists by slot, `keeps` deciding movement), the gate's
+buckets and its "let in" set, the stashes watched, the stakes, the plugins sent, the
+replication stream's per-player state and the messages not yet read (`repl.inbox`,
+`*_in`), and the database's answers under way (a log-in's `Pending`, a character's
+`Lookup`) named only the slot. Each system let go of a slot by `retain(peers has it)` once
+a frame. What that let through:
+
+- **A slot reused in one frame** (a player leaves and a new one takes the lowest free slot,
+  both in one frame's events: the link gives slots lowest first, so this is the usual case
+  after a kick): `peers` held the slot again before any `retain` ran, so the new player
+  inherited the old one's log-in (its account, so its admin and godmode), its character, its
+  stashes and stakes, and the gate's "let in" entry, which then kept the new player from
+  ever being let in at the link.
+- **A log-in's answer after its player left**: the answer was taken for whoever was in the
+  slot by then: a new player logged in to the old one's account without its password.
+- **Two log-ins to one account at once**: "one session an account" looked only at the
+  accounts already logged in, not at the checks under way: both passwords checked, both
+  logged in.
+- **A kick by slot**: the link's `kick(u8)` and every send to a slot went to whoever was in
+  it on the link's thread, which may already be a new player the server's frame has not
+  heard of (the link runs on its own thread).
+
+**What was done** (`nvf_net::sessions`, `online::server::sessions`):
+
+- **The identities, apart**: `ConnectionId` (the wire's slot), `SessionId` (the slot and
+  the link's generation: `net::Session` numbers each new player it takes, `Event::Joined`
+  carries it; a player back from a dropout by its token, from any address, keeps it),
+  `AccountId` and `CharacterId` (the database's keys: the name, case ignored); the world
+  object keeps its `FormId`.
+- **One table, explicit phases** (`Sessions`): `Connected` → `Authenticated` (the log-in
+  taken) → `CharacterLoaded` (read back or made: its movement is taken) → `Synchronizing`
+  (let in at the link: the others hear it) → `Playing` (its first state after that), each
+  only from the one before; beside them *lost* (the dropout, `Lost`/`Back`) and the end
+  (`Closed`: left, the grace run out, kicked, replaced by a newer session in the slot), and
+  *closing* (the server ended it, its end not yet heard: it is nobody, takes nothing, but
+  keeps its account until its character is saved).
+- **Every event through the table first** (`Sessions::hear` in `take_events`): a message is
+  its slot's live session's or it is dropped (`gate: N message(s) dropped: their player's
+  session is over`); the gate judges it by that session's phase and keeps its buckets by
+  session.
+- **One way out** (`sessions::release`): however a session ends, its stand-in goes, its
+  character is handed to be saved (`characters::Kept::left` takes it whole) and every
+  system's share is let go at once, before the next event: accounts, the gate, characters
+  (`Kept::forget`), creation, checks, hits, needs, authority, prediction, chat, GM, plugins,
+  standing, stashes, stakes, zones, deaths, campfires, replication (its messages not yet
+  read too), areas, conversations, the cloak, doors and progress queued, table games.
+- **The account held from the password's check** (`Sessions::reserve`, a `Ticket`): a second
+  log-in to it meanwhile is refused ("that account is playing already"); the database's
+  answer is taken only for that very session (`Sessions::authenticated`), else it is logged,
+  audited (`log-in dropped`) and the account let go; a character's read is sent only while
+  its session is live.
+- **The server's kick** (`sessions::kick`, the `kick` command, the plugins' refusal, the time
+  to log in): the session is closing at once, and the link drops that session only
+  (`Link::kick_session`); **what goes to one player** goes only to the session the server
+  knows (`Session::set_sessions`, set after each frame's events and at each kick: a reliable
+  item, progress for one, a hit, a move's answer, actors, a name, the admission, a kick).
+- **Roles by session**: `roles::is_admin`/`is_god` take a `SessionId` (an admin's account,
+  while that session is live); the status line says each player's phase (`"session"`).
+
+**The bugs it closes** (found by the inventory, closed by the mechanism itself, so in the same
+commit as the change, bb4a789f4): the four above (a slot reused in one frame inheriting a
+log-in, its admin, its character and the gate's admission; a late log-in answer logging the
+next player in the slot in without a password; two log-ins to one account at once; a kick or
+a send by slot reaching a newer player).
+
+**Checked** (2026-12-07, release-quick build of 233329255):
+
+- The six cases of the stage as tests of the link and the table (`nvf-net`, `net::tests`
+  `sessions_*`): a slot reused in one frame is a new session that has nothing of the old
+  one; one account, one log-in at a time (the second refused while the first's password is
+  checked); a database answer after the player left is dropped and its account let go; a
+  return by token from a new address is the same session; the grace run out closes it as
+  expired; a kicked admin's slot goes to a stranger who is no admin. And what is meant for a
+  session reaches only it. All 75 tests of `nvf-net` pass, the recorded bytes too
+  (`packets_are_the_recorded_bytes`); `fnv-game` `online_serde_golden` (2) and `fnv-save`
+  `other_players_keys_are_fixed` pass: protocol 178, the saved data as it was. The gate's,
+  accounts' and roles' tests (19) pass.
+- Smoke `online-server-start`, `online-netbots-join`, `online-gate`, `online-flood`: 4 PASS
+  before (f5b786f2b, the same code as 4c2c1263c) and after.
+- Live, a server on a copy of the database of the 22df039a4 baseline (port 47971, NetBot2 an
+  admin): two netbots logged in (sessions 1, 2, playing; NetBot2 told it is a game master); a
+  second NetBot1 at once refused ("another player has it, or is logging in to it"); `kick
+  NetBot2` closed session 2 at once ("sent away: by the server's operator; was playing"); a
+  netbot logged in to no account took the freed slot as session 4, was not told it is a game
+  master, and its movement was dropped as before; NetBot2 back logged in to its account as a
+  new session (6) and was a game master again by its account. A second run: NetBot1 gone
+  without a goodbye was lost, and after the grace "closed: lost for too long"; NetBot1 back
+  in the same slot as session 2 logged in and played. The status line's `"session"` showed
+  `connected` and `playing`; no panic.
+
+**Not checked live**: a return from another address (a netbot cannot change its address;
+the test covers it); a character's saving at a kick (netbots send a sheet, never the full
+copy a character is kept from, as before this stage: a real client is needed); the
+plugins' refusal and the log-in timeout kicks through `sessions::kick` (same path as the
+`kick` command).
+
+**Left**: the systems' own per-player state is still keyed by the slot (`peers`, the
+replication's, characters', the gate's dropped counts by display number); it is right only
+because every session's share is released at its end before the next event. Keying it by
+`SessionId` would be a stage of its own. The netbot prints "sheet was refused:" for a sheet
+taken (its `why` empty); the gate's lines number players from 1, the others from the slot
+(both before this stage).
