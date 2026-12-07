@@ -234,6 +234,9 @@ pub(in crate::online) struct Ops {
     next: u64,
     journal: Journal<Key, Entry>,
     pending: Vec<Pending>,
+    /// The server's gifts ([`give_player`]) to a player whose character is not here yet:
+    /// given once it is, dropped with its session.
+    waiting: Vec<Gift>,
     /// For the log and the status: operations applied, refused, saved, writes failed.
     pub applied: u64,
     pub refused: u64,
@@ -243,8 +246,16 @@ pub(in crate::online) struct Ops {
 
 impl Default for Ops {
     fn default() -> Self {
-        Ops { run: nvf_net::net::new_token(), next: 0, journal: Journal::new(JOURNAL), pending: Vec::new(), applied: 0, refused: 0, saved: 0, failed: 0 }
+        Ops { run: nvf_net::net::new_token(), next: 0, journal: Journal::new(JOURNAL), pending: Vec::new(), waiting: Vec::new(), applied: 0, refused: 0, saved: 0, failed: 0 }
     }
+}
+
+/// A gift waiting for its player's character (a kit at the first spawn comes before the
+/// player's game sends the character it made, or the database's copy is read).
+struct Gift {
+    session: SessionId,
+    kind: &'static str,
+    items: Vec<(u32, i32)>,
 }
 
 /// `inv`'s rows as the database keeps them.
@@ -269,9 +280,20 @@ impl Ops {
         self.pending.len()
     }
 
-    /// A closed session's share (`sessions::release`): its keys. Its writes go on.
+    /// Gifts waiting for their players' characters.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// A closed session's share (`sessions::release`): its keys and the gifts waiting for
+    /// it. Its writes go on.
     pub fn forget(&mut self, s: SessionId) {
         self.journal.retain(|k| k.session != s);
+        let before = self.waiting.len();
+        self.waiting.retain(|g| g.session != s);
+        if self.waiting.len() < before {
+            info!("ops: {s} ended before its character came: {} gift(s) not given", before - self.waiting.len());
+        }
     }
 
     /// Check, apply and save `cmd` (module notes, steps 2-6).
@@ -455,7 +477,10 @@ fn apply(h: &mut impl Holdings, plan: &Plan<Holder>, how: &BTreeMap<(Holder, u32
 
 /// The server gives player `id` `items` of its own (a starting kit, an event's reward):
 /// one operation, on its character at once and kept. Nothing given when it names nothing.
-pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, peers: &BTreeMap<u8, crate::online::Peer>, world: &mut fnv_sim::World<'_>, id: u8, kind: &'static str, items: &[(u32, i32)]) -> Outcome {
+///
+/// A player whose character is not here yet (`session` names its session) gets it once it
+/// is ([`give_waiting`]), as one operation then.
+pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, peers: &BTreeMap<u8, crate::online::Peer>, world: &mut fnv_sim::World<'_>, (id, session): (u8, Option<SessionId>), kind: &'static str, items: &[(u32, i32)]) -> Outcome {
     let who = kept.name_of(id);
     let items: Vec<(u32, i32)> = items.iter().copied().filter(|&(f, n)| f != 0 && n > 0).collect();
     let mut plan = Plan::new();
@@ -467,6 +492,13 @@ pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, peers: &BTr
     if plan.is_empty() {
         return Outcome::Refused(Refusal::Nothing);
     }
+    if kept.character_of(id).is_none() {
+        if let Some(session) = session {
+            info!("ops: {who}'s {kind} waits for its character");
+            ops.waiting.push(Gift { session, kind, items });
+            return Outcome::Refused(Refusal::NoHolder(Holder::Player(id)));
+        }
+    }
     let mut live = Live { world, kept, actors: Live::actors_of(peers) };
     let out = ops.execute(&mut live, Command::new(kind, &who, format!("{items:?}"), plan));
     if let Outcome::Refused(why) = &out {
@@ -475,14 +507,33 @@ pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, peers: &BTr
     out
 }
 
+/// The gifts whose players' characters came (each frame on the server): given, each one
+/// operation; those of sessions no longer live are dropped.
+fn give_waiting(ops: &mut Ops, kept: &mut Kept, peers: &BTreeMap<u8, crate::online::Peer>, world: &mut fnv_sim::World<'_>, live: impl Fn(SessionId) -> bool) {
+    for g in std::mem::take(&mut ops.waiting) {
+        let id = g.session.slot();
+        if !live(g.session) {
+            info!("ops: {} ended before its character came: its {} not given", g.session, g.kind);
+        } else if kept.character_of(id).is_none() {
+            ops.waiting.push(g);
+        } else {
+            give_player(ops, kept, peers, world, (id, None), g.kind, &g.items);
+        }
+    }
+}
+
 /// Each frame on the server, after the systems that make commands: writes kept, answers
 /// sent, failed writes tried again ([`Ops::poll`]).
 pub(in crate::online) fn ops_server(mut online_state: ResMut<crate::online::OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
     let online_state = &mut *online_state;
-    if online_state.ops.unsaved() == 0 {
+    if online_state.ops.unsaved() == 0 && online_state.ops.waiting() == 0 {
         return;
     }
     let Some(sim) = sim.as_deref_mut() else { return };
+    if online_state.ops.waiting() > 0 {
+        let sessions = &online_state.sessions;
+        give_waiting(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, |s| sessions.current(s.slot()) == Some(s));
+    }
     let actors = Live::actors_of(&online_state.peers);
     let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors };
     let sessions = &online_state.sessions;

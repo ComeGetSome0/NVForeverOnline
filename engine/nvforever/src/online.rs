@@ -3736,7 +3736,8 @@ fn progress(mut online_state: ResMut<OnlineState>, mut p: ResMut<nvf_play::onlin
         // (`server::ops`), kept at once.
         if let (true, nvf_play::online::progress::Shared::OnlineReward { to, caps, item, count, .. }, Some(sim)) = (server(), &what, sim.as_deref_mut()) {
             let items = [(nvf_play::menu::model::CAPS.0, (*caps).min(i32::MAX as u32) as i32), (*item, (*count).min(i32::MAX as u32) as i32)];
-            server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, *to, "reward", &items);
+            let session = online_state.session(*to);
+            server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (*to, session), "reward", &items);
         }
         link.send_progress(net_of(what));
     }

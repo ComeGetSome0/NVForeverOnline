@@ -273,7 +273,8 @@ pub fn lives_server(
             // The kit is the server's gift: on the player's character, one operation
             // (`server::ops`), kept at once.
             let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
-            super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, id, "kit", &kit);
+            let session = online_state.sessions.current(id);
+            super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
             expect(&mut online_state.authority, id, &m, now);
             link.send_reliable(Some(id), repl::pack_life(&m));
         }
@@ -376,7 +377,8 @@ pub fn lives_server(
                     super::holdings::heal_whole(&mut rt.game, a);
                 }
                 let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
-                super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, id, "kit", &kit);
+                let session = online_state.sessions.current(id);
+                super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
                 if let Some(store) = online_state.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                 }
