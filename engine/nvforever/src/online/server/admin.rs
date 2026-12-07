@@ -366,12 +366,12 @@ fn command(line: &str, online_state: &mut OnlineState, admin: &mut Admin, sim: O
         "give" if (2..=3).contains(&args.len()) => {
             let id = player_named(online_state, args[0])?;
             let count: i32 = args.get(2).map_or(Ok(1), |c| c.parse().map_err(|_| format!("not a count: {c}")))?;
-            let actor = online_state.peers[&id].actor.ok_or("the player has no body here yet")?;
+            online_state.peers[&id].actor.ok_or("the player has no body here yet")?;
             let (sim, rt) = game(sim, script)?;
             let item = form_named(&rt.game, args[1]).ok_or_else(|| format!("no form {:?}", args[1]))?;
-            // The script's AddItem puts it on the player's stand-in, the server's truth
-            // (`characters`), and its game is told (`PlayerChange`).
-            run_as(rt, sim, actor, &format!("player.AddItem {item} {count}"))?;
+            // On the player's character, the server's truth, as one operation
+            // (`server::ops`, §26.45: kept in the database at once); its game is told.
+            gm_give(online_state, sim, id, item, count, "gm give")?;
             reply(format!("gave {count} x {} to {}", rt.game.data.name(item), online_state.peers[&id].name));
         }
         "spawn" if !args.is_empty() => {
@@ -649,6 +649,26 @@ impl Active<'_> {
 
 /// The server's start place (online-server.md §20): where the engine's player place
 /// (`Location`, `Player`) was put to start the world, which is no player's.
+/// The server gives player `id` `count` of `item` (the `give` command, a game master's
+/// spawn, `online::gm`): an item only, one operation on its character (`server::ops`),
+/// its game told the server's count.
+pub(in crate::online) fn gm_give(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, id: u8, item: FormId, count: i32, kind: &'static str) -> Result<(), String> {
+    use crate::online::server::ops::{give_player, Outcome};
+    if sim.forms.item(item).is_none() {
+        return Err(format!("{item} is not an item"));
+    }
+    if count <= 0 {
+        return Err(format!("not a count: {count}"));
+    }
+    match give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, None), kind, &[(item.0, count)]) {
+        Outcome::Done(_) | Outcome::Repeat(_) => {
+            online_state.characters.recount(id, item.0);
+            Ok(())
+        }
+        Outcome::Refused(why) => Err(why.to_string()),
+    }
+}
+
 fn start_place(sim: Option<&nvf_play::sim::SimState>, loc: Option<&nvf_play::Location>, player: Option<&nvf_play::player::Player>) -> Option<Spot> {
     let (loc, player) = (loc?, player?);
     Some(match loc.interior {

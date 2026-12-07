@@ -6,10 +6,10 @@
 //!   (an admin, `online::server::roles`), again whenever that changes (`admin <player>
 //!   on|off`). A spawn asked by a player who is not one is refused and logged. A game
 //!   master's spawn is checked: the form is an item of the load order, the count 1 to
-//!   [`nvf_play::gm_window::COUNT_MAX`]; then the server's script runs `player.AddItem` on
-//!   its stand-in, the server's truth of its inventory (as `give` does, `online::server::
-//!   admin`), and its game is told the way it is told of any change the server makes. The
-//!   answer is a notice on its screen.
+//!   [`nvf_play::gm_window::COUNT_MAX`]; then it is put on the player's character, the
+//!   server's truth of its inventory, as one operation (`server::ops`, kept in the
+//!   database at once; as `give` does, `online::server::admin::gm_give`), and its game is
+//!   told the server's count. The answer is a notice on its screen.
 //! - **A player's game** ([`gm_client`]) opens the window only while the server says it is
 //!   a game master, and sends what it asks for.
 //!
@@ -41,7 +41,7 @@ fn checked_count(admin: bool, is_item: bool, count: i32) -> Result<i32, &'static
 }
 
 /// The server, each frame (module notes).
-pub fn gm_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub fn gm_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.gm_in);
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
@@ -58,6 +58,8 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<n
             online_state.gm.told.insert(id, now);
         }
     }
+    // Answers sent once every spawn is made (the link is the server's state's too).
+    let mut notices: Vec<(u8, String)> = Vec::new();
     for (id, m) in heard {
         let Gm::Spawn { form, count } = m else { continue };
         let Some(p) = online_state.peers.get(&id) else { continue };
@@ -68,25 +70,31 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<n
             Ok(c) => c,
             Err(why) => {
                 warn!("gm: {who} asked for {count} x {form:08X}, refused: {why}");
-                link.send_reliable(Some(id), repl::pack_notice(&format!("Spawn refused: {why}")));
+                notices.push((id, format!("Spawn refused: {why}")));
                 continue;
             }
         };
         let name = sim.as_deref().and_then(|s| s.forms.get(item)).and_then(|b| b.name.clone().or_else(|| b.edid.clone())).unwrap_or_else(|| format!("{form:08X}"));
-        let done = match (p.actor, sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
-            (Some(actor), Some(sim), Some(rt)) => admin::run_as(rt, sim, actor, &format!("player.AddItem {item} {count}")),
-            (None, ..) => Err("your character has no body on the server yet".into()),
+        let body = p.actor;
+        let done = match (body, sim.as_deref_mut()) {
+            (Some(_), Some(sim)) => admin::gm_give(online_state, sim, id, item, count, "gm spawn"),
+            (None, _) => Err("your character has no body on the server yet".into()),
             _ => Err("the server's world is not running yet".into()),
         };
         match done {
             Ok(_) => {
                 info!("gm: {who} spawned {count} x {name} ({form:08X})");
-                link.send_reliable(Some(id), repl::pack_notice(&format!("Spawned {count} x {name}")));
+                notices.push((id, format!("Spawned {count} x {name}")));
             }
             Err(e) => {
                 warn!("gm: {who}'s spawn of {count} x {name} failed: {e}");
-                link.send_reliable(Some(id), repl::pack_notice(&format!("Spawn failed: {e}")));
+                notices.push((id, format!("Spawn failed: {e}")));
             }
+        }
+    }
+    if let Some(link) = online_state.link.as_ref() {
+        for (id, text) in notices {
+            link.send_reliable(Some(id), repl::pack_notice(&text));
         }
     }
 }

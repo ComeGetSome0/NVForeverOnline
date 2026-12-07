@@ -184,6 +184,12 @@ pub(in crate::online) fn after_reset(online_state: &OnlineState, game: &fnv_game
             store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.reference.0));
         }
     }
+    // A taken item that lies again is no longer kept as taken (§26.45).
+    if r.kind == ClockKind::Taken {
+        if let Some(store) = online_state.characters.store() {
+            store.set_loose(Vec::new(), vec![r.reference.0], false);
+        }
+    }
 }
 
 /// Each frame on a server (module notes).
@@ -236,6 +242,10 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<
         let base = sim.world.peek(id).map_or(id, |s| s.base);
         if sim.world.set_deleted(id, true).is_ok() {
             seen_at.remove(&id);
+            // Its row goes with it (§26.45): a restart does not put it back.
+            if let Some(store) = online_state.characters.store() {
+                store.set_loose(Vec::new(), vec![id.0], false);
+            }
             info!("respawn: dropped {} {id} cleared, {:.0} min after it was first seen lying", sim.name(base).unwrap_or("?"), lain / 60.0);
         }
     }

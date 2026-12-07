@@ -359,14 +359,27 @@ pub fn lives_server(
                 }
                 let _ = yaw;
             }
-            Life::Respawn { .. } if !st.dead.contains(&id) => {
-                warn!("life: {} asks to come back, and the server does not hold it dead: not taken", name(id));
-            }
+            // On the operations' path (`server::ops::Act`, §26.45): its session, then its
+            // checks (held dead, somewhere to go), then applied (whole again, the kit as an
+            // operation of its own), then its answer.
             Life::Respawn { choice } => {
+                let act = match online_state.ops.begin(online_state.sessions.current(id), "respawn") {
+                    Ok(a) => a,
+                    Err(why) => {
+                        warn!("life: {} asks to come back: {why}", name(id));
+                        continue;
+                    }
+                };
+                if !st.dead.contains(&id) {
+                    warn!("life: {} asks to come back, and the server does not hold it dead: not taken", name(id));
+                    online_state.ops.refuse(act);
+                    continue;
+                }
                 let order = st.order.get(&id).cloned().unwrap_or_else(|| nearest_first(&sim.world, &res.spawns, None));
                 let point = order.get(usize::from(choice)).or(order.first()).copied();
                 let Some((m, cell)) = spawn_at(&sim.world, point, st.fell_at.get(&id).copied(), &res.kit) else {
                     warn!("life: {} asks to come back, and there is no spawn point and no place it fell: nowhere to send it", name(id));
+                    online_state.ops.refuse(act);
                     continue;
                 };
                 let what = point.map_or_else(|| "where it fell (no spawn points)".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
@@ -384,6 +397,7 @@ pub fn lives_server(
                 }
                 expect(&mut online_state.authority, id, &m, now);
                 link.send_reliable(Some(id), repl::pack_life(&m));
+                online_state.ops.done(act);
             }
             _ => {}
         }

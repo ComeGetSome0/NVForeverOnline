@@ -55,6 +55,9 @@ pub(in crate::online) const RETRY: Duration = Duration::from_secs(1);
 pub(in crate::online) const RETRY_MAX: Duration = Duration::from_secs(30);
 /// Keys kept in the journal [design: a player's commands of the last minutes].
 const JOURNAL: usize = 4096;
+/// Keys kept of commands that are no one operation [design: some seconds of 150 players'
+/// intents].
+const HEARD: usize = 16384;
 
 /// Who holds items in an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,6 +106,18 @@ pub(in crate::online) struct Entry {
     pub reply: Option<Vec<u8>>,
 }
 
+/// What an operation does to a loose reference of the world (§26.45), kept with it.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::online) enum Loose {
+    /// It lies (a drop): its row as the database keeps it; its condition and mods are the
+    /// units the operation took, when it took some of its form.
+    Lies(nvf_store::LooseRow),
+    /// A dropped item gone (picked up): its row goes.
+    Gone(u32),
+    /// A reference that is no drop taken off the world: kept as gone.
+    Taken(nvf_store::LooseRow),
+}
+
 /// A command (module notes).
 pub(in crate::online) struct Command {
     pub key: Option<Key>,
@@ -114,11 +129,40 @@ pub(in crate::online) struct Command {
     pub how: BTreeMap<(Holder, u32), How>,
     /// What its session is answered once the operation is saved (a reliable item).
     pub reply: Option<Vec<u8>>,
+    /// The loose references it changes (a drop, a pickup), kept in the same operation.
+    pub loose: Vec<Loose>,
+    /// The stakes it puts up and takes out of the book (`wagers`), kept in the same
+    /// operation.
+    pub stakes: Vec<nvf_store::StakeRow>,
+    pub stakes_gone: Vec<String>,
+    /// Holders whose rows it keeps besides those its plan names (a change the game's rules
+    /// made, [`Ops::keep`]).
+    pub rows: Vec<Holder>,
 }
 
 impl Command {
     pub fn new(kind: &'static str, who: &str, detail: String, plan: Plan<Holder>) -> Command {
-        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), reply: None }
+        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), reply: None, loose: Vec::new(), stakes: Vec::new(), stakes_gone: Vec::new(), rows: Vec::new() }
+    }
+
+    /// Keeping holder `h`'s rows as they are once made.
+    pub fn rows_of(mut self, h: Holder) -> Command {
+        self.rows.push(h);
+        self
+    }
+
+    /// With loose reference change `l`.
+    pub fn loose(mut self, l: Loose) -> Command {
+        self.loose.push(l);
+        self
+    }
+
+    /// With the book's change: stakes up now (`put`, replacing one of the same id) and
+    /// out of it (`gone`).
+    pub fn book(mut self, put: Vec<nvf_store::StakeRow>, gone: Vec<String>) -> Command {
+        self.stakes = put;
+        self.stakes_gone = gone;
+        self
     }
 
     pub fn keyed(mut self, key: Option<Key>) -> Command {
@@ -136,6 +180,18 @@ impl Command {
         self.reply = Some(reply);
         self
     }
+}
+
+/// A player's command that moves no items (a hit, a respawn) on the operations' path
+/// (§26.45): its session first ([`Ops::begin`]), then its checks, its applying and its
+/// result ([`Ops::done`], [`Ops::refuse`]), counted by kind. The database keeps no line of
+/// it (a hit is too frequent): what it changes is kept as it always was. Its rules, its
+/// numbers and its order are the caller's, unchanged.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::online) struct Act {
+    pub kind: &'static str,
+    #[allow(dead_code)]
+    pub session: SessionId,
 }
 
 /// What [`Ops::execute`] came to.
@@ -168,6 +224,8 @@ pub(in crate::online) trait Holdings {
     fn owner(&self, h: Holder) -> Option<String>;
     /// Keep `op` in the database: its answer, or `None` with no database.
     fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>>;
+    /// Whether loose reference `r` lies in the world now (there, not deleted, enabled).
+    fn lies(&self, r: u32) -> bool;
 }
 
 /// The server's world and its players' characters as [`Holdings`].
@@ -210,11 +268,21 @@ impl Holdings for Live<'_, '_> {
     fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>> {
         self.kept.store().map(|s| s.commit(op))
     }
+
+    fn lies(&self, r: u32) -> bool {
+        self.world.peek(FormId(r)).is_some_and(|s| !s.deleted() && s.enabled())
+    }
 }
 
 /// A write under way or to try again.
 struct Pending {
     op: nvf_store::Operation,
+    /// Its loose references' changes as made (a try again keeps only those the world still
+    /// bears out: a drop picked up meanwhile is not kept lying again).
+    loose: Vec<Loose>,
+    /// Its number among this run's operations: a stake's change is kept on a try again
+    /// only while no later operation changed that stake (`Ops::book`).
+    seq: u64,
     /// The holders it writes: a player's with the name it had (its rows are written again
     /// only while the same character is in the slot).
     holders: Vec<(Holder, Option<String>)>,
@@ -233,7 +301,13 @@ pub(in crate::online) struct Ops {
     run: u64,
     next: u64,
     journal: Journal<Key, Entry>,
+    /// The keys of commands that are no one operation ([`Ops::first`]).
+    heard: Journal<Key, ()>,
+    /// [`Act`]s by kind: applied, refused.
+    acts: BTreeMap<&'static str, (u64, u64)>,
     pending: Vec<Pending>,
+    /// The newest operation (its `seq`) that changed each stake not yet kept.
+    book: BTreeMap<String, u64>,
     /// The server's gifts ([`give_player`]) to a player whose character is not here yet:
     /// given once it is, dropped with its session.
     waiting: Vec<Gift>,
@@ -246,7 +320,7 @@ pub(in crate::online) struct Ops {
 
 impl Default for Ops {
     fn default() -> Self {
-        Ops { run: nvf_net::net::new_token(), next: 0, journal: Journal::new(JOURNAL), pending: Vec::new(), waiting: Vec::new(), applied: 0, refused: 0, saved: 0, failed: 0 }
+        Ops { run: nvf_net::net::new_token(), next: 0, book: BTreeMap::new(), journal: Journal::new(JOURNAL), heard: Journal::new(HEARD), acts: BTreeMap::new(), pending: Vec::new(), waiting: Vec::new(), applied: 0, refused: 0, saved: 0, failed: 0 }
     }
 }
 
@@ -275,6 +349,34 @@ impl Ops {
         self.journal.record(key, Entry { state: State::Refused(why), reply });
     }
 
+    /// A command that moves no items begins ([`Act`]): only from a live session (`live`,
+    /// the slot's session now).
+    pub fn begin(&mut self, live: Option<SessionId>, kind: &'static str) -> Result<Act, String> {
+        match live {
+            Some(session) => Ok(Act { kind, session }),
+            None => {
+                self.acts.entry(kind).or_default().1 += 1;
+                Err("its player's session is over".into())
+            }
+        }
+    }
+
+    /// [`Act`] applied.
+    pub fn done(&mut self, a: Act) {
+        self.acts.entry(a.kind).or_default().0 += 1;
+    }
+
+    /// [`Act`] refused by its checks.
+    pub fn refuse(&mut self, a: Act) {
+        self.acts.entry(a.kind).or_default().1 += 1;
+    }
+
+    /// [`Act`]s by kind: applied, refused.
+    #[cfg(test)]
+    pub fn acts(&self) -> &BTreeMap<&'static str, (u64, u64)> {
+        &self.acts
+    }
+
     /// Writes not yet kept.
     pub fn unsaved(&self) -> usize {
         self.pending.len()
@@ -289,6 +391,7 @@ impl Ops {
     /// it. Its writes go on.
     pub fn forget(&mut self, s: SessionId) {
         self.journal.retain(|k| k.session != s);
+        self.heard.retain(|k| k.session != s);
         let before = self.waiting.len();
         self.waiting.retain(|g| g.session != s);
         if self.waiting.len() < before {
@@ -298,10 +401,31 @@ impl Ops {
 
     /// Check, apply and save `cmd` (module notes, steps 2-6).
     pub fn execute(&mut self, h: &mut impl Holdings, cmd: Command) -> Outcome {
-        if let Some(e) = cmd.key.and_then(|k| self.journal.get(&k)) {
-            info!("ops: {} {} #{} heard again: {:?}, not made again", cmd.who, cmd.kind, cmd.key.map_or(0, |k| k.serial), e.state);
-            return Outcome::Repeat(e.clone());
+        if let Some(e) = self.repeat(&cmd) {
+            return e;
         }
+        if let Err(why) = self.check(h, &cmd) {
+            return Outcome::Refused(why);
+        }
+        let taken = apply(h, &cmd.plan, &cmd.how);
+        self.saving(h, cmd, taken)
+    }
+
+    /// A command whose change the game's own rules made already (an item used by
+    /// `Game::consume`, a merchant's restock, a container given its loot preset): checked
+    /// by the caller, applied by the rules; only its journal, its line and the rows of every
+    /// holder it names (as they are now) go the operations' way (steps 2, 5 and 6). A plan
+    /// with nothing in it may carry only the book's or the loose references' change.
+    pub fn keep(&mut self, h: &mut impl Holdings, cmd: Command) -> Outcome {
+        if let Some(e) = self.repeat(&cmd) {
+            return e;
+        }
+        self.saving(h, cmd, BTreeMap::new())
+    }
+
+    /// Step 3 alone: whether `cmd` can be applied now (a refusal counted, logged and kept
+    /// under its key).
+    pub fn check(&mut self, h: &mut impl Holdings, cmd: &Command) -> Result<(), Refusal<Holder>> {
         let forms: BTreeSet<u32> = cmd.plan.takes().chain(cmd.plan.gives()).map(|(_, f, _)| f).collect();
         let unknown: BTreeSet<u32> = forms.into_iter().filter(|f| !h.known(*f)).collect();
         if let Err(why) = cmd.plan.check(|f| !unknown.contains(&f), |hd, f| h.inventory(*hd).map(|i| i64::from(i.free_count(FormId(f))))) {
@@ -310,11 +434,24 @@ impl Ops {
             if let Some(k) = cmd.key {
                 self.journal.record(k, Entry { state: State::Refused(why.to_string()), reply: None });
             }
-            return Outcome::Refused(why);
+            return Err(why);
         }
-        let taken = apply(h, &cmd.plan, &cmd.how);
+        Ok(())
+    }
+
+    /// Step 2: `cmd`'s key seen before.
+    fn repeat(&self, cmd: &Command) -> Option<Outcome> {
+        let e = cmd.key.and_then(|k| self.journal.get(&k))?;
+        info!("ops: {} {} #{} heard again: {:?}, not made again", cmd.who, cmd.kind, cmd.key.map_or(0, |k| k.serial), e.state);
+        Some(Outcome::Repeat(e.clone()))
+    }
+
+    /// Steps 5 and 6 of an applied command.
+    fn saving(&mut self, h: &mut impl Holdings, cmd: Command, taken: BTreeMap<(Holder, u32), Vec<(Extra, i32)>>) -> Outcome {
         self.applied += 1;
-        let holders: Vec<(Holder, Option<String>)> = cmd.plan.holders().into_iter().map(|hd| (hd, h.owner(hd))).collect();
+        let mut named = cmd.plan.holders();
+        named.extend(cmd.rows.iter().copied());
+        let holders: Vec<(Holder, Option<String>)> = named.into_iter().map(|hd| (hd, h.owner(hd))).collect();
         let key = match cmd.key {
             Some(k) => format!("{:x}:{}:{}:{}:{}", self.run, k.session.slot(), k.session.generation, k.kind, k.serial),
             None => {
@@ -322,8 +459,27 @@ impl Ops {
                 format!("{:x}:{}", self.run, self.next)
             }
         };
-        let mut op = nvf_store::Operation { op: key, kind: cmd.kind.to_string(), who: cmd.who, detail: cmd.detail, ..Default::default() };
-        fill(h, &mut op, &holders);
+        // A drop's row takes the units the operation took (§26.41).
+        let loose: Vec<Loose> = cmd
+            .loose
+            .into_iter()
+            .map(|l| match l {
+                Loose::Lies(mut row) => {
+                    if let Some((e, _)) = taken.iter().find(|((_, f), _)| *f == row.form).and_then(|(_, g)| g.first()) {
+                        row.condition = e.condition;
+                        row.mods = e.mods;
+                    }
+                    Loose::Lies(row)
+                }
+                other => other,
+            })
+            .collect();
+        let seq = self.next + self.applied;
+        for id in cmd.stakes.iter().map(|s| &s.id).chain(&cmd.stakes_gone) {
+            self.book.insert(id.clone(), seq);
+        }
+        let mut op = nvf_store::Operation { op: key, kind: cmd.kind.to_string(), who: cmd.who, detail: cmd.detail, stakes: cmd.stakes, stakes_gone: cmd.stakes_gone, ..Default::default() };
+        fill(h, &mut op, &holders, &loose, false);
         let answer = h.commit(op.clone()).map(Mutex::new);
         let saved = answer.is_none();
         let reply = cmd.reply.and_then(|r| cmd.key.map(|k| (k.session, r)));
@@ -334,8 +490,20 @@ impl Ops {
             // No database: applied is all there is; answered at the next poll.
             self.saved += 1;
         }
-        self.pending.push(Pending { op, holders, key: cmd.key, reply, answer, tries: 1, again_at: None });
+        self.pending.push(Pending { op, loose, seq, holders, key: cmd.key, reply, answer, tries: 1, again_at: None });
         Outcome::Done(taken)
+    }
+
+    /// Whether `key` is heard for the first time (a command that is no one operation: a
+    /// player's intents, each taken by its own rules): kept so a copy heard again is not
+    /// made again. In a journal of its own, so many players' frequent messages do not push
+    /// the operations' keys out.
+    pub fn first(&mut self, key: Key) -> bool {
+        if self.heard.get(&key).is_some() {
+            return false;
+        }
+        self.heard.record(key, ());
+        true
     }
 
     /// Each frame (module notes): writes kept are marked saved and their answers sent
@@ -363,6 +531,11 @@ impl Ops {
             };
             match result {
                 Ok(()) => {
+                    for id in p.op.stakes.iter().map(|s| &s.id).chain(&p.op.stakes_gone) {
+                        if self.book.get(id) == Some(&p.seq) {
+                            self.book.remove(id);
+                        }
+                    }
                     if p.answer.is_some() {
                         self.saved += 1;
                         if p.tries > 1 {
@@ -397,8 +570,11 @@ impl Ops {
                         continue;
                     }
                     // Again, with the rows as they are now.
-                    let mut op = nvf_store::Operation { containers: Vec::new(), characters: Vec::new(), ..p.op.clone() };
-                    fill(h, &mut op, &p.holders);
+                    let mut op = nvf_store::Operation { containers: Vec::new(), characters: Vec::new(), loose: Vec::new(), loose_gone: Vec::new(), ..p.op.clone() };
+                    fill(h, &mut op, &p.holders, &p.loose, true);
+                    let book = &self.book;
+                    op.stakes.retain(|s| book.get(&s.id) == Some(&p.seq));
+                    op.stakes_gone.retain(|id| book.get(id) == Some(&p.seq));
                     p.op = op.clone();
                     p.tries += 1;
                     p.again_at = None;
@@ -416,8 +592,18 @@ impl Ops {
 }
 
 /// `op`'s rows: every holder's as `h` holds them now (a player only while the same
-/// character is in its slot).
-fn fill(h: &mut impl Holdings, op: &mut nvf_store::Operation, holders: &[(Holder, Option<String>)]) {
+/// character is in its slot), and its loose references' (on a try `again`, only what the
+/// world still bears out: a drop that lies no more is not kept lying, a pickup's reference
+/// lying again is not kept gone).
+fn fill(h: &mut impl Holdings, op: &mut nvf_store::Operation, holders: &[(Holder, Option<String>)], loose: &[Loose], again: bool) {
+    for l in loose {
+        match l {
+            Loose::Lies(row) if !again || h.lies(row.reference) => op.loose.push(row.clone()),
+            Loose::Gone(r) if !again || !h.lies(*r) => op.loose_gone.push(*r),
+            Loose::Taken(row) if !again || !h.lies(row.reference) => op.loose.push(nvf_store::LooseRow { lies: false, ..row.clone() }),
+            _ => {}
+        }
+    }
     for (hd, name) in holders {
         let Some(name) = name else { continue };
         if h.owner(*hd).as_ref() != Some(name) {
@@ -549,6 +735,7 @@ pub(in crate::online) fn ops_server(mut online_state: ResMut<crate::online::Onli
 mod tests {
     //! The owner's six checks of stage 4, on inventories and a database on disk.
     use super::*;
+    use crate::online::server::loose::{self, LooseWorld};
     use fnv_game::online::ops::normalize;
 
     const CAPS: u32 = 0x0F;
@@ -563,6 +750,8 @@ mod tests {
         inv: BTreeMap<Holder, Inventory>,
         names: BTreeMap<u8, String>,
         store: Option<nvf_store::StoreThread>,
+        /// Loose references by number (the world's snapshot is a copy of it).
+        ground: loose::tests::Ground,
     }
 
     impl Holdings for World {
@@ -580,6 +769,9 @@ mod tests {
         }
         fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>> {
             self.store.as_ref().map(|s| s.commit(op))
+        }
+        fn lies(&self, r: u32) -> bool {
+            self.ground.0.get(&r).is_some_and(|g| g.lying)
         }
     }
 
@@ -610,7 +802,7 @@ mod tests {
         inv.insert(A, a);
         inv.insert(B, b);
         inv.insert(BOX, bx);
-        World { inv, names: BTreeMap::from([(1, "Arcade".into()), (2, "Boone".into())]), store: Some(nvf_store::StoreThread::spawn(store)) }
+        World { inv, names: BTreeMap::from([(1, "Arcade".into()), (2, "Boone".into())]), store: Some(nvf_store::StoreThread::spawn(store)), ground: loose::tests::Ground(BTreeMap::new(), 0xFF00_0100) }
     }
 
     fn session(slot: u8, generation: u32) -> SessionId {
@@ -801,6 +993,190 @@ mod tests {
         assert!(matches!(ops.seen(&key), Some(Entry { state: State::Saved, .. })));
         assert_eq!((kept(&path, B, PISTOL), kept(&path, B, CAPS), kept(&path, BOX, CAPS), kept(&path, BOX, PISTOL)), (1, 0, 55, 0), "kept as the world is now");
         assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 1);
+    }
+
+    /// The server starts on `w`'s world as its snapshot left it (§26.45): the loose
+    /// references brought to the database's rows, and the rows kept as the start leaves
+    /// them.
+    fn start(path: &std::path::Path, w: &mut World) -> loose::Restored {
+        let mut s = nvf_store::Store::open(path).unwrap();
+        let rows = s.loose().unwrap();
+        let seeded = s.meta(nvf_store::META_LOOSE_SEEDED).unwrap().is_some();
+        let out = loose::restore(&mut w.ground, &rows, seeded);
+        s.set_loose(&out.put, &out.gone, true).unwrap();
+        out
+    }
+
+    /// How many units of `f` lie loose in `w`.
+    fn lying(w: &World, f: u32) -> i32 {
+        w.ground.0.values().filter(|g| g.lying && g.row.form == f).map(|g| g.row.count).sum()
+    }
+
+    /// A drop and a pickup, each followed by a crash before the next world snapshot: after
+    /// the restart the item is in one place, once (owner's check of item 1, §26.45).
+    #[test]
+    fn a_drop_and_a_pickup_survive_a_crash_in_one_place() {
+        let path = temp("loose");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        start(&path, &mut w);
+        let snapshot = w.ground.clone();
+        // A drops one of its 2 Stimpaks: the reference made, then the operation.
+        let row = nvf_store::LooseRow { reference: 0xFF00_0042, lies: true, form: STIMPAK, count: 1, cell: 0x0001_0D0A, pos: [10.0, 20.0, 30.0], ..Default::default() };
+        let made = w.ground.place(&row, true).unwrap();
+        let mut plan = Plan::new();
+        plan.take(A, STIMPAK, 1);
+        assert!(ops.execute(&mut w, Command::new("drop", "Arcade", String::new(), plan).loose(Loose::Lies(nvf_store::LooseRow { reference: made, ..row.clone() }))).done());
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((count(&w, A, STIMPAK), lying(&w, STIMPAK)), (1, 1));
+        // The server falls: its world is the snapshot before the drop; it starts again.
+        w.ground = snapshot;
+        let out = start(&path, &mut w);
+        assert_eq!(out.placed, 1, "{out:?}");
+        assert_eq!((kept(&path, A, STIMPAK), lying(&w, STIMPAK)), (1, 1), "on the ground once, not on the character");
+        // A snapshot with it lying, and a fall with nothing done since: still once.
+        let snapshot = w.ground.clone();
+        w.ground = snapshot.clone();
+        let out = start(&path, &mut w);
+        assert_eq!((out.kept, out.placed, lying(&w, STIMPAK)), (1, 0, 1), "not twice: the snapshot has it already");
+        // A picks it up: the operation, then the reference goes; the server falls again.
+        let mut plan = Plan::new();
+        plan.give(A, STIMPAK, 1);
+        assert!(ops.execute(&mut w, Command::new("pickup", "Arcade", String::new(), plan).loose(Loose::Gone(made))).done());
+        w.ground.remove(made);
+        settle(&mut ops, &mut w, |_| true);
+        w.ground = snapshot;
+        assert_eq!(lying(&w, STIMPAK), 1, "the snapshot has it lying");
+        let out = start(&path, &mut w);
+        assert_eq!(out.picked, 1, "{out:?}");
+        assert_eq!((kept(&path, A, STIMPAK), lying(&w, STIMPAK)), (2, 0), "on the character once, not on the ground");
+        assert_eq!(nvf_store::Store::open(&path).unwrap().loose().unwrap(), Vec::new());
+    }
+
+    /// A stake up when the server falls: given back once at the next start, never twice;
+    /// a stake won is not given back (owner's check of item 2, §26.45).
+    #[test]
+    fn a_stake_up_at_a_fall_is_given_back_once() {
+        let path = temp("stake");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let total = |path: &std::path::Path| kept(path, A, CAPS);
+        // A puts 40 caps up: off the character and into the book, one operation.
+        let stake = nvf_store::StakeRow { id: "r:1".into(), character: "Arcade".into(), form: CAPS, count: 40, detail: "caravan".into() };
+        let mut plan = Plan::new();
+        plan.take(A, CAPS, 40);
+        assert!(ops.execute(&mut w, Command::new("stake", "Arcade", String::new(), plan).book(vec![stake.clone()], Vec::new())).done());
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!(total(&path), 60);
+        // The server falls with the game open; it starts twice.
+        drop(w);
+        for _ in 0..2 {
+            let back = nvf_store::Store::open(&path).unwrap().return_stakes().unwrap();
+            assert!(back.len() <= 1);
+            assert_eq!(total(&path), 100, "the 40 back, once");
+        }
+        // A stake won: out of the book with the win, nothing given back after (the
+        // character kept anew with its 100 caps).
+        let mut w = world(&path);
+        let mut plan = Plan::new();
+        plan.take(A, CAPS, 40);
+        assert!(ops.execute(&mut w, Command::new("stake", "Arcade", String::new(), plan).book(vec![stake.clone()], Vec::new())).done());
+        let mut plan = Plan::new();
+        plan.give(A, CAPS, 80);
+        assert!(ops.execute(&mut w, Command::new("win", "Arcade", String::new(), plan).book(Vec::new(), vec![stake.id.clone()])).done());
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!(total(&path), 140);
+        drop(w);
+        assert_eq!(nvf_store::Store::open(&path).unwrap().return_stakes().unwrap(), Vec::new());
+        assert_eq!(total(&path), 140, "not given back: it was won");
+    }
+
+    /// An item used, its message heard twice (item 3, §26.45): taken once, kept at once;
+    /// the copy takes nothing (it neither heals twice nor spends twice). As
+    /// `characters::server_holdings` does it: the message's key first, the use by its
+    /// rules (here the stand-in's count), then the operation that keeps it.
+    #[test]
+    fn an_item_used_twice_by_one_message_is_used_once() {
+        let path = temp("use");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let key = Key { session: session(1, 3), kind: "intents", serial: 12 };
+        let mut used = 0;
+        for _ in 0..2 {
+            if !ops.first(key) {
+                continue;
+            }
+            let inv = w.inventory(A).unwrap();
+            assert!(crate::online::server::holdings::apply(inv, nvf_net::net::intent::USE, STIMPAK, 1).is_ok());
+            used += 1;
+            ops.keep(&mut w, Command::new("use", "Arcade", String::new(), Plan::new()).rows_of(A));
+        }
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((used, count(&w, A, STIMPAK), kept(&path, A, STIMPAK)), (1, 1, 1), "one Stimpak used, in the world and the database");
+        // The next message is its own.
+        assert!(ops.first(Key { serial: 13, ..key }));
+        // Another session's number 12 is its own too.
+        assert!(ops.first(Key { session: session(1, 4), ..key }));
+        assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 1);
+    }
+
+    /// A game master's give (item 3): one operation on the character, kept at once (a fall
+    /// before the character's next save loses nothing); what is not an item, or no count,
+    /// gives nothing.
+    #[test]
+    fn a_game_masters_give_is_kept_at_once() {
+        let path = temp("give");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let give = |form: u32, n: i64| {
+            let mut p = Plan::new();
+            p.give(B, form, n);
+            Command::new("gm give", "Boone", String::new(), p)
+        };
+        assert!(ops.execute(&mut w, give(PISTOL, 2)).done());
+        assert!(matches!(ops.execute(&mut w, give(0x00AB_CDEF, 1)), Outcome::Refused(Refusal::Unknown { .. })));
+        assert!(matches!(ops.execute(&mut w, give(PISTOL, 0)), Outcome::Refused(Refusal::Nothing)));
+        settle(&mut ops, &mut w, |_| true);
+        drop(w);
+        assert_eq!(kept(&path, B, PISTOL), 2, "in the database without the character's save");
+        assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 1);
+    }
+
+    /// A dead player's things go to its body as one operation; two players then take the
+    /// last of them at once (item 3, loot): one has it, the other is refused, once in the
+    /// world and the database.
+    #[test]
+    fn two_players_take_the_last_item_from_a_body() {
+        let path = temp("body");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let body = Holder::Container(FormId(0xFF00_0077));
+        w.inv.insert(body, Inventory::new());
+        let mut died = Plan::new();
+        died.moving(A, body, &BTreeMap::from([(STIMPAK, 2)]));
+        assert!(ops.execute(&mut w, Command::new("died", "Arcade", String::new(), died)).done());
+        assert!(ops.execute(&mut w, Command::new("take", "Boone", String::new(), take(body, B, &[(STIMPAK, 1)]).unwrap())).done());
+        let a = ops.execute(&mut w, Command::new("take", "Boone", String::new(), take(body, B, &[(STIMPAK, 1)]).unwrap()));
+        let b = ops.execute(&mut w, Command::new("take", "Arcade", String::new(), take(body, A, &[(STIMPAK, 1)]).unwrap()));
+        assert!(a.done());
+        assert!(matches!(b, Outcome::Refused(Refusal::Short { held: 0, .. })));
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((count(&w, A, STIMPAK), count(&w, B, STIMPAK), count(&w, body, STIMPAK)), (0, 2, 0));
+        assert_eq!((kept(&path, A, STIMPAK), kept(&path, B, STIMPAK), kept(&path, body, STIMPAK)), (0, 2, 0));
+    }
+
+    /// A hit and a respawn on the operations' path: only from a live session; counted
+    /// applied or refused by kind (item 3).
+    #[test]
+    fn a_command_of_no_items_needs_its_session() {
+        let mut ops = Ops::default();
+        assert!(ops.begin(None, "hit").is_err());
+        let a = ops.begin(Some(session(2, 1)), "hit").unwrap();
+        ops.done(a);
+        let r = ops.begin(Some(session(2, 1)), "respawn").unwrap();
+        ops.refuse(r);
+        assert_eq!(ops.acts().get("hit"), Some(&(1, 1)));
+        assert_eq!(ops.acts().get("respawn"), Some(&(0, 1)));
     }
 
     /// A second connection to the test's database file, as another program would open it.

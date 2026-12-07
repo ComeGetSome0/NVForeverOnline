@@ -26,6 +26,16 @@
 //!   the book changes, kept in the database at once. A win is given only against a stake
 //!   still in the book, so a win heard twice finds none the second time.
 //!
+//! - **The book is kept** (§26.45): every stake up is a row of the database (`stakes`,
+//!   its character, its item and how many were taken off it), put up and taken out in the
+//!   same operation as the character's side (a stake with the caps it took off, a win with
+//!   the caps it gives); what changes the book alone (a stake lost, a player gone, a stake
+//!   run out) is kept at the end of the frame. A server that starts with stakes kept (it
+//!   stopped or fell with a game open) gives each back to its character once, before any
+//!   character is read (`nvf_store::Store::return_stakes`): an open game is not played on
+//!   after a restart, its stakes are returned. A stake against an NPC is returned in what
+//!   was staked, so much of it as is still up.
+//!
 //! Not yet [design]: the cards and the wheel are still the client's (the slots' reels are
 //! the server's): a forged client may win each time, within the limits above.
 //! Log: `wagers: ...`.
@@ -68,6 +78,12 @@ struct Stake {
     amount: i64,
     with: Vec<u8>,
     at: f32,
+    /// Its row in the database (module notes): its id, its character, how many of `item`
+    /// were taken off it and the amount they made then (against an NPC, their worth).
+    key: String,
+    character: String,
+    count: i64,
+    first: i64,
 }
 
 impl Stake {
@@ -82,8 +98,13 @@ impl Stake {
 }
 
 /// The server's book (module notes).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Ledger {
+    /// The stakes as the database keeps them (as of the last operation that changed it).
+    kept: BTreeMap<String, nvf_store::StakeRow>,
+    /// This run's mark in the stakes' ids, and the number of the last.
+    run: u64,
+    serial: u64,
     open: Vec<Stake>,
     /// Wins of other players' stakes that wait for them.
     waiting: Vec<(u8, repl::Wager, f32)>,
@@ -94,6 +115,41 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    /// A new stake's id: unique over the server's runs.
+    fn new_key(&mut self) -> String {
+        if self.run == 0 {
+            self.run = nvf_net::net::new_token();
+        }
+        self.serial += 1;
+        format!("{:x}:{}", self.run, self.serial)
+    }
+
+    /// The stakes up as rows (module notes): what each would give back.
+    fn rows(&self) -> BTreeMap<String, nvf_store::StakeRow> {
+        self.open
+            .iter()
+            .filter(|s| s.amount > 0)
+            .map(|s| {
+                let count = if s.amount >= s.first || s.first <= 0 { s.count } else { s.count * s.amount / s.first };
+                let detail = format!("{} ({:?} at {:#010X})", word(s.game), s.payer, s.place);
+                (s.key.clone(), nvf_store::StakeRow { id: s.key.clone(), character: s.character.clone(), form: s.item, count: count.clamp(0, i64::from(i32::MAX)) as i32, detail })
+            })
+            .collect()
+    }
+
+    /// What the database is to keep of the book now: stakes up or changed, stakes gone.
+    fn diff(&self) -> (Vec<nvf_store::StakeRow>, Vec<String>) {
+        let now = self.rows();
+        let put = now.values().filter(|r| self.kept.get(&r.id) != Some(r)).cloned().collect();
+        let gone = self.kept.keys().filter(|k| !now.contains_key(*k)).cloned().collect();
+        (put, gone)
+    }
+
+    /// The book's change went to the database (an operation made).
+    fn saved(&mut self) {
+        self.kept = self.rows();
+    }
+
     /// What player `id` has up at `g` there.
     fn up(&self, id: u8, g: u8, payer: Payer, place: u32) -> i64 {
         self.open.iter().filter(|s| s.is(id, g, payer, place)).map(|s| s.amount).sum()
@@ -198,6 +254,10 @@ pub fn wagers_server(
     due.extend(std::mem::take(&mut l.waiting));
     due.retain(|d| here.contains(&d.0));
     if due.is_empty() {
+        // The book's own changes (stakes run out, players gone), kept.
+        if let Some(sim) = sim.as_deref_mut() {
+            keep_book(online_state, &mut sim.world);
+        }
         return;
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
@@ -221,6 +281,8 @@ pub fn wagers_server(
             }
         }
     }
+    // What changed the book alone this frame (a stake lost), kept.
+    keep_book(online_state, &mut sim.world);
 }
 
 /// [`one`]'s refusal of a win whose stakes may still come.
@@ -279,16 +341,21 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
         if payer == Payer::Players && w.with.is_empty() {
             return Err("against nobody".into());
         }
-        // Off the character first (an operation: checked against what it holds, made
-        // whole, kept); only then is it up.
-        own_change(online_state, sim, id, who, w, -k, "stake")?;
+        // Up in the book and off the character as one (an operation: checked against what
+        // it holds, made whole, kept with the book's rows); refused, the book is as it was.
+        let before = online_state.ledger.clone();
         // One stake up at a time, but what is added at a blackjack hand, the several kinds
         // of money of one ante, and what is put up for other players.
-        if matches!(payer, Payer::Casino | Payer::House) && w.game != game::BLACKJACK {
-            lost(online_state, id, w.game, payer, place, limit);
-        }
+        let gone = if matches!(payer, Payer::Casino | Payer::House) && w.game != game::BLACKJACK { lost_book(&mut online_state.ledger, id, w.game, payer, place, limit) } else { 0 };
         let amount = if payer == Payer::Npc { worth(sim, item, k) } else { k };
-        online_state.ledger.open.push(Stake { id, game: w.game, payer, place, item: w.item, amount, with: w.with.clone(), at: now });
+        let character = online_state.characters.character_of(id).unwrap_or_default().to_string();
+        let key = online_state.ledger.new_key();
+        online_state.ledger.open.push(Stake { id, game: w.game, payer, place, item: w.item, amount, with: w.with.clone(), at: now, key, character, count: k, first: amount });
+        if let Err(why) = own_change(online_state, sim, id, who, w, -k, "stake") {
+            online_state.ledger = before;
+            return Err(why);
+        }
+        lost_kept(online_state, id, place, limit, gone);
         return Ok(Some(format!("stakes {k} {name} ({}, {payer:?})", word(w.game))));
     }
     if n == 0 {
@@ -319,9 +386,14 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             if bans && won > 2 * i64::from(max) + 1000 {
                 return Err(format!("{won} won there, far over its limit of {max}"));
             }
-            // On the character first: a win that cannot be given leaves the stake up.
-            own_change(online_state, sim, id, who, w, n, "win")?;
+            // Out of the book and on the character as one: a win that cannot be given
+            // leaves the stake up.
+            let before = online_state.ledger.clone();
             online_state.ledger.own(id, w.game, payer, place);
+            if let Err(why) = own_change(online_state, sim, id, who, w, n, "win") {
+                online_state.ledger = before;
+                return Err(why);
+            }
             online_state.characters.casino_won(id, FormId(place), n - staked, max);
             Ok(Some(format!("is paid {n} {name} for {staked} ({}; {won} won there, limit {max})", word(w.game))))
         }
@@ -334,10 +406,14 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             if n - staked > l.house_left(who, now) {
                 return Err(format!("over the house's limit of {HOUSE_HOUR} an hour"));
             }
-            own_change(online_state, sim, id, who, w, n, "win")?;
+            let before = online_state.ledger.clone();
             let l = &mut online_state.ledger;
             l.own(id, w.game, payer, place);
             l.house_paid(who, n - staked);
+            if let Err(why) = own_change(online_state, sim, id, who, w, n, "win") {
+                online_state.ledger = before;
+                return Err(why);
+            }
             Ok(Some(format!("is paid {n} {name} for {staked} ({})", word(w.game))))
         }
         Payer::Npc => {
@@ -347,7 +423,7 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             }
             // Change out of its own stake: the rest stays up.
             if v < staked {
-                own_change(online_state, sim, id, who, w, n, "win")?;
+                let before = online_state.ledger.clone();
                 let l = &mut online_state.ledger;
                 let mut left = v;
                 for s in l.open.iter_mut().filter(|s| s.is(id, w.game, payer, place)) {
@@ -356,6 +432,10 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
                     left -= k;
                 }
                 l.open.retain(|s| s.amount > 0);
+                if let Err(why) = own_change(online_state, sim, id, who, w, n, "win") {
+                    online_state.ledger = before;
+                    return Err(why);
+                }
                 return Ok(Some(format!("takes {n} {name} of its stake back ({})", word(w.game))));
             }
             let owed = u32::try_from(v - staked).unwrap_or(u32::MAX);
@@ -389,11 +469,15 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
                 }
                 n - pot
             };
-            own_change(online_state, sim, id, who, w, n, "win")?;
+            let before = online_state.ledger.clone();
             let l = &mut online_state.ledger;
             l.pot(id, w.game, w.item, n - house);
             if house > 0 {
                 l.house_paid(who, house);
+            }
+            if let Err(why) = own_change(online_state, sim, id, who, w, n, "win") {
+                online_state.ledger = before;
+                return Err(why);
             }
             Ok(Some(format!("gets {n} {name} ({})", word(w.game))))
         }
@@ -402,7 +486,8 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
 
 /// Player `id`'s own side of move `w`: `change` of its item off its character (below 0: a
 /// stake) or on it (a win), one operation (`server::ops`: checked against what it holds,
-/// made at once, kept in the database). Why not, if not.
+/// made at once, kept in the database) with the book's change made before it (module
+/// notes). Why not, if not: the caller puts the book back as it was.
 fn own_change(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, id: u8, who: &str, w: &repl::Wager, change: i64, kind: &'static str) -> Result<(), String> {
     use super::server::ops::{Command, Holder, Live, Outcome};
     let mut plan = fnv_game::online::ops::Plan::new();
@@ -412,11 +497,29 @@ fn own_change(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
         plan.give(Holder::Player(id), w.item, change);
     }
     let detail = format!("{change} of {:#010X} ({}, payer {}, at {:#010X})", w.item, word(w.game), w.payer, w.place);
+    let (put, gone) = online_state.ledger.diff();
     let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-    match online_state.ops.execute(&mut live, Command::new(kind, who, detail, plan)) {
-        Outcome::Done(_) | Outcome::Repeat(_) => Ok(()),
+    match online_state.ops.execute(&mut live, Command::new(kind, who, detail, plan).book(put, gone)) {
+        Outcome::Done(_) | Outcome::Repeat(_) => {
+            online_state.ledger.saved();
+            Ok(())
+        }
         Outcome::Refused(why) => Err(why.to_string()),
     }
+}
+
+/// What changed the book alone this frame (a stake lost, a player gone, a stake run out),
+/// kept as one operation of its own (module notes).
+fn keep_book(online_state: &mut OnlineState, world: &mut fnv_sim::World<'_>) {
+    use super::server::ops::{Command, Live};
+    let (put, gone) = online_state.ledger.diff();
+    if put.is_empty() && gone.is_empty() {
+        return;
+    }
+    let detail = format!("{} stakes up or changed, {} out", put.len(), gone.len());
+    let mut live = Live { world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+    online_state.ops.keep(&mut live, Command::new("book", "server", detail, fnv_game::online::ops::Plan::new()).book(put, gone));
+    online_state.ledger.saved();
 }
 
 /// What `k` of `item` count as, staked against an NPC (its notes and coins count as caps).
@@ -430,15 +533,28 @@ fn worth(sim: &nvf_play::sim::SimState, item: FormId, k: i64) -> i64 {
 
 /// Player `id`'s stakes of `g` there are lost: how much. A casino's keeps count.
 fn lost(online_state: &mut OnlineState, id: u8, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
-    let gone = online_state.ledger.own(id, g, payer, place);
-    if let (Some(max), true) = (limit, gone > 0) {
-        online_state.characters.casino_won(id, FormId(place), -gone, max);
+    let gone = lost_book(&mut online_state.ledger, id, g, payer, place, limit);
+    lost_kept(online_state, id, place, limit, gone);
+    gone
+}
+
+/// [`lost`]'s side in the book: the stakes out, the slots' roll done with.
+fn lost_book(l: &mut Ledger, id: u8, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
+    let gone = l.own(id, g, payer, place);
+    if limit.is_some() && gone > 0 {
         // Its roll (one that paid nothing) is done with.
-        if let Some(i) = online_state.ledger.rolls.iter().position(|r| g == game::SLOTS && r.0 == id && r.1 == gone) {
-            online_state.ledger.rolls.remove(i);
+        if let Some(i) = l.rolls.iter().position(|r| g == game::SLOTS && r.0 == id && r.1 == gone) {
+            l.rolls.remove(i);
         }
     }
     gone
+}
+
+/// [`lost`]'s side on the character: a casino's keeps count.
+fn lost_kept(online_state: &mut OnlineState, id: u8, place: u32, limit: Option<u32>, gone: i64) {
+    if let (Some(max), true) = (limit, gone > 0) {
+        online_state.characters.casino_won(id, FormId(place), -gone, max);
+    }
 }
 
 impl Ledger {
@@ -462,7 +578,7 @@ mod tests {
     use super::*;
 
     fn stake(id: u8, amount: i64, with: &[u8]) -> Stake {
-        Stake { id, game: game::CARAVAN, payer: Payer::Players, place: 0, item: 15, amount, with: with.to_vec(), at: 0.0 }
+        Stake { id, game: game::CARAVAN, payer: Payer::Players, place: 0, item: 15, amount, with: with.to_vec(), at: 0.0, key: format!("k{id}"), character: format!("c{id}"), count: amount, first: amount }
     }
 
     #[test]
@@ -484,6 +600,25 @@ mod tests {
         assert_eq!(l.house_left("a", 10.0), 0);
         assert_eq!(l.house_left("b", 10.0), HOUSE_HOUR);
         assert_eq!(l.house_left("a", 3601.0), HOUSE_HOUR);
+    }
+
+    /// The book as the database is to keep it: a stake up is a row, a stake partly paid
+    /// out gives back what is left of it, one gone is out (module notes).
+    #[test]
+    fn the_book_tells_what_to_keep() {
+        let mut l = Ledger { open: vec![stake(1, 50, &[2]), stake(2, 50, &[1])], ..Default::default() };
+        let (put, gone) = l.diff();
+        assert_eq!((put.len(), gone.len()), (2, 0));
+        assert_eq!((put[0].character.as_str(), put[0].count), ("c1", 50));
+        l.saved();
+        assert_eq!(l.diff(), (Vec::new(), Vec::new()), "nothing new");
+        // An NPC's: 4 notes worth 40; 25 of it paid out: 1 note's worth left (15 of 40).
+        l.open.push(Stake { payer: Payer::Npc, item: 0x99, count: 4, first: 40, amount: 15, key: "n".into(), ..stake(3, 15, &[]) });
+        assert!(l.pot(1, game::CARAVAN, 15, 100));
+        let (put, gone) = l.diff();
+        assert_eq!(gone, vec!["k1".to_string(), "k2".to_string()]);
+        assert_eq!((put.len(), put[0].form, put[0].count), (1, 0x99, 1));
+        assert!(l.new_key() != l.new_key());
     }
 
     #[test]

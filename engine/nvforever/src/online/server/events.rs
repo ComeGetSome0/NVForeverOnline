@@ -455,8 +455,25 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                             for r in done.kept() {
                                 store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.0));
                             }
+                            // Items back and drops cleared: their loose rows go (§26.45).
+                            let gone: Vec<u32> = done.items.iter().chain(&done.cleared).map(|r| r.0).collect();
+                            if !gone.is_empty() {
+                                store.set_loose(Vec::new(), gone, false);
+                            }
                         }
                         let filled = nvf_play::script::with_world(rt, sim, |rt| fill_loot(&mut rt.game, &f, &mut ev_rng()));
+                        // Given by the loot presets: kept as one operation, each container's
+                        // rows as they are now (§26.45).
+                        if !filled.is_empty() {
+                            use super::ops::{Command, Holder, Live};
+                            let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+                            let mut cmd = Command::new("loot", "server", format!("{}: {} containers from presets", f.title, filled.len()), fnv_game::online::ops::Plan::new());
+                            for r in &filled {
+                                cmd = cmd.rows_of(Holder::Container(*r));
+                            }
+                            online_state.ops.keep(&mut live, cmd);
+                        }
+                        let filled = filled.len();
                         info!(
                             "event: {} made anew: {filled} containers given loot from presets, {} guards back alive, {} containers refilled, {} items back, {} locks locked again, {} dropped items cleared",
                             f.title,
@@ -510,14 +527,14 @@ static LOOT_RNG: OnceLock<Mutex<super::loot::Rng>> = OnceLock::new();
 
 /// The dungeon's containers that a loot line names, each emptied and given a roll of its
 /// preset (`loot`, §26.33). Returns the containers filled.
-fn fill_loot(game: &mut fnv_game::Game<'_>, f: &Found, rng: &mut super::loot::Rng) -> usize {
+fn fill_loot(game: &mut fnv_game::Game<'_>, f: &Found, rng: &mut super::loot::Rng) -> Vec<FormId> {
     if f.loot.is_empty() {
-        return 0;
+        return Vec::new();
     }
     let placed = game.world.placed;
     let forms = game.world.forms;
     let refs: Vec<FormId> = placed.by_cell.get(&f.cell).into_iter().flatten().copied().collect();
-    let mut filled = 0;
+    let mut filled = Vec::new();
     for r in refs {
         let Some(p) = placed.get(r) else { continue };
         if forms.sig(p.base).as_ref() != Some(b"CONT") {
@@ -530,7 +547,7 @@ fn fill_loot(game: &mut fnv_game::Game<'_>, f: &Found, rng: &mut super::loot::Rn
         let _ = game.world.remove_all_items(r);
         let got = super::loot::give(game, r, preset, rng, "event");
         debug!("event: loot: {} {r} from [{}]: {}", game.data.name(p.base), preset.name, if got.is_empty() { "nothing this time".into() } else { got.join(", ") });
-        filled += 1;
+        filled.push(r);
     }
     filled
 }

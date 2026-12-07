@@ -2243,6 +2243,24 @@ fn take_events(
                     // An online server checks the hit first (`authority`): its weapon, damage,
                     // reach and rate.
                     let mut by_rules = false;
+                    // On an online server, the operations' path (`server::ops::Act`, §26.45):
+                    // its session, the checks below, then applied; the numbers are the rules'.
+                    let act = if server() {
+                        match online_state.ops.begin(online_state.sessions.current(id), "hit") {
+                            Ok(a) => Some(a),
+                            Err(why) => {
+                                info!("online: player {}'s hit dropped: {why}", id + 1);
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let refuse = |ops: &mut server::ops::Ops| {
+                        if let Some(a) = act {
+                            ops.refuse(a);
+                        }
+                    };
                     if server() {
                         let shown = online_state.peers.get(&id).and_then(|p| p.samples.back()).map_or(0, |&(_, s)| s.weapon);
                         // Where the target stood over the last moments (lag compensation):
@@ -2253,6 +2271,7 @@ fn take_events(
                         };
                         if let (Some(c), Some(sim)) = (combat.as_deref(), sim.as_deref()) {
                             if !online_state.authority.check_hit(c, &sim.world, id, by, shown, &h, &past, now) {
+                                refuse(&mut online_state.ops);
                                 continue;
                             }
                         }
@@ -2277,6 +2296,7 @@ fn take_events(
                                     Err((kind, why)) => {
                                         let who = online_state.characters.name_of(id);
                                         online_state.hits.refuse(online_state.characters.store(), id, &who, kind, &why, now);
+                                        refuse(&mut online_state.ops);
                                         continue;
                                     }
                                 }
@@ -2286,16 +2306,21 @@ fn take_events(
                     let on_player = h.target == FormId::PLAYER_REF || online_state.peers.values().any(|p| p.actor == Some(h.target));
                     if on_player && !online_state.friendly_fire {
                         info!("online: player {}'s hit on player {} dropped: friendly fire is off", id + 1, h.target);
+                        refuse(&mut online_state.ops);
                         continue;
                     }
                     // No player hurts another in a safe zone (`zones`).
                     if let (true, true, Some(sim)) = (on_player, server(), sim.as_deref()) {
                         if online_state.zones.zone_of_hit(&sim.world, by, h.target, now).is_some() {
+                            refuse(&mut online_state.ops);
                             continue;
                         }
                     }
                     info!("online: player {} ({by}) hit {} for {:.1}", id + 1, h.target, h.dealt);
                     remote_hits.write(RemoteHit { by, hit: h, by_rules });
+                    if let Some(a) = act {
+                        online_state.ops.done(a);
+                    }
                 }
                 None => warn!("online: player {} sent a hit this game cannot read", id + 1),
             },

@@ -108,9 +108,10 @@ impl Stashes {
     }
 
     /// The server: merchant container `c` was restocked: its watchers are told so (not
-    /// another player's barter) and sent it again; the database keeps it.
+    /// another player's barter) and sent it again (the database keeps it by the restock's
+    /// operation, `server::vendors`).
     pub(super) fn restocked(&mut self, c: u32) {
-        self.touched(c, true);
+        self.touched(c, false);
         self.restocked.insert(c);
     }
 
@@ -216,6 +217,24 @@ pub fn share_containers_server(
                 }
             }
             info!("stash: {put} of {} containers players changed are as the database keeps them", kept.len());
+            // And the loose references the players' hands changed (§26.45).
+            if let Some((rows, seeded)) = online_state.characters.take_kept_loose() {
+                let out = super::server::loose::restore(&mut super::server::loose::Live { world: &mut sim.world }, &rows, seeded);
+                info!(
+                    "loose: {} rows kept: {} drops lie as the snapshot had them, {} lie again, {} placed again ({} under a new number), {} taken items gone, {} drops picked up after the snapshot gone{}",
+                    rows.len(),
+                    out.kept,
+                    out.lain,
+                    out.placed,
+                    out.gone.len(),
+                    out.taken,
+                    out.picked,
+                    if seeded { String::new() } else { format!(", {} drops of the snapshot kept as rows for the first time", out.seeded) }
+                );
+                if let Some(store) = online_state.characters.store() {
+                    store.set_loose(out.put, out.gone, true);
+                }
+            }
         }
     }
     let st = &mut online_state.stash;

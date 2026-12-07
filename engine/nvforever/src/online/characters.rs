@@ -141,6 +141,9 @@ pub struct Kept {
     level_asked: Option<Instant>,
     /// The server: the containers the database keeps, read at start, for `online::stash`.
     kept_containers: Option<Vec<(String, Vec<nvf_store::ItemRow>)>>,
+    /// The server: the loose references the database keeps and whether they were filled
+    /// from a world before (§26.45), read at start, for `server::loose`.
+    kept_loose: Option<(Vec<nvf_store::LooseRow>, bool)>,
     /// The server: players with no character kept here, for `online::life`'s first join.
     new_here: Vec<u8>,
     /// The server: players whose kept character came back, with where it was last (cell,
@@ -445,6 +448,12 @@ impl Kept {
     pub(super) fn take_kept_containers(&mut self) -> Option<Vec<(String, Vec<nvf_store::ItemRow>)>> {
         self.kept_containers.take()
     }
+
+    /// The loose references the database keeps, and whether they were seeded (once, after
+    /// it opened).
+    pub(super) fn take_kept_loose(&mut self) -> Option<(Vec<nvf_store::LooseRow>, bool)> {
+        self.kept_loose.take()
+    }
 }
 
 /// Seconds since the first call: the clock of `online::holdings`'s watch.
@@ -594,11 +603,27 @@ fn open_store(k: &mut Kept) {
     }
     k.store_tried = true;
     match store_path().map(|p| (nvf_store::Store::open(&p), p)) {
-        Some((Ok(s), p)) => {
+        Some((Ok(mut s), p)) => {
             info!("characters: the server's database is {} ({} characters kept), written on a thread of its own", p.display(), s.characters().map_or(0, |c| c.len()));
+            // Stakes up when it last stopped go back to their characters, once, before any
+            // character is read (§26.45).
+            match s.return_stakes() {
+                Ok(back) if back.is_empty() => {}
+                Ok(back) => {
+                    for (who, form, n) in &back {
+                        info!("characters: {who}'s stake of {n} x {form:#010X}, up when the server stopped, given back");
+                    }
+                    info!("characters: {} stakes up when the server stopped given back to their characters", back.len());
+                }
+                Err(e) => error!("characters: the stakes kept could not be given back: {e}"),
+            }
             match s.items_of_kind(nvf_store::OWNER_CONTAINER) {
                 Ok(c) => k.kept_containers = Some(c),
                 Err(e) => error!("characters: the containers kept could not be read: {e}"),
+            }
+            match (s.loose(), s.meta(nvf_store::META_LOOSE_SEEDED)) {
+                (Ok(rows), Ok(seeded)) => k.kept_loose = Some((rows, seeded.is_some())),
+                (Err(e), _) | (_, Err(e)) => error!("characters: the loose items kept could not be read: {e}"),
             }
             k.store = Some(nvf_store::StoreThread::spawn(s));
         }
@@ -710,14 +735,26 @@ fn truth<'a>(k: &'a mut std::collections::BTreeMap<u8, Last>, world: &'a mut fnv
 /// server's counts) and checksums (one that parts twice in a row is answered with the
 /// whole inventory); the worn items a player's state names that its stand-in does not
 /// hold are logged, and shots with no ammunition spent. What to send.
+///
+/// An item used (`intent::USE`: an aid item, a book, food) goes the operations' way
+/// (`server::ops`, §26.45): the message once (its session and number: a copy heard again
+/// is not taken again, so an item is not used up twice nor its effects had twice), checked
+/// against the stand-in, taken by the game's rules (`Game::consume`, `read_book`), then
+/// kept as an operation (the character's rows in the database at once). The rest (spent
+/// ammunition, put on, taken off, worn down) are frequent and stay on the stand-in, kept
+/// with the character's save, the message's number guarding them the same.
+#[allow(clippy::too_many_arguments)]
 fn server_holdings(
     k: &mut Kept,
+    (ops, sessions): (&mut super::server::ops::Ops, &nvf_net::sessions::Sessions),
     actors: &std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)>,
     rt: &mut nvf_play::script::Runtime,
     sim: &mut nvf_play::sim::SimState,
     heard: Vec<(u8, net::Progress)>,
 ) -> Vec<net::Progress> {
+    use super::server::ops::{Command, Holder, Key, Live};
     use nvf_net::net::intent;
+    let stand_ins: std::collections::BTreeMap<u8, Option<FormId>> = actors.iter().map(|(id, a)| (*id, a.0)).collect();
     let mut out = Vec::new();
     let name = |k: &Kept, id: u8| k.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone());
     // The server's own moves of the player's items are on it already: each made whole, with
@@ -732,6 +769,13 @@ fn server_holdings(
     for (id, what) in heard {
         match what {
             net::Progress::Intents { serial, list } => {
+                // Once (module notes): a copy of the message heard again takes nothing.
+                if let Some(s) = sessions.current(id) {
+                    if !ops.first(Key { session: s, kind: "intents", serial }) {
+                        info!("holdings: {}'s intents #{serial} heard again: not taken again", name(k, id));
+                        continue;
+                    }
+                }
                 let seen = k.intents_seen.entry(id).or_default();
                 *seen = (*seen).max(serial);
                 let actor = actors.get(&id).and_then(|a| a.0);
@@ -817,6 +861,12 @@ fn server_holdings(
                     };
                     if kind == intent::USE && sig == Some(*b"ALCH") && taken.is_ok() {
                         k.used.insert((id, form), Instant::now());
+                    }
+                    // A use taken: kept as an operation, the character's rows at once.
+                    if kind == intent::USE && taken.is_ok() {
+                        let who = name(k, id);
+                        let mut live = Live { world: &mut sim.world, kept: k, actors: stand_ins.clone() };
+                        ops.keep(&mut live, Command::new("use", &who, format!("{value} of {form:#010X}"), fnv_game::online::ops::Plan::new()).rows_of(Holder::Player(id)));
                     }
                     if kind == intent::SPENT && sig == Some(*b"AMMO") {
                         k.shots.entry(id).or_default().1 += i64::from(value);
@@ -1563,7 +1613,7 @@ pub fn keep_characters(
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             let actors: std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)> = online_state.peers.iter().map(|(id, p)| (*id, (p.actor, p.samples.back().map(|s| s.1)))).collect();
             let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
-            out.extend(server_holdings(k, &actors, rt, sim, intents));
+            out.extend(server_holdings(k, (&mut online_state.ops, &online_state.sessions), &actors, rt, sim, intents));
             out.extend(server_progress(k, &actors, rt, sim, progress));
             // The needs (§26.31): the Hardcore needs rise on the stand-ins, and each player is
             // told the server's now and then.

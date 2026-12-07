@@ -24,6 +24,10 @@
 //!   in one transaction of its own (a savepoint in the thread's batch), so a failure keeps
 //!   none of it and leaves the rest of the batch as it is. Its answer comes once the batch
 //!   is committed: only then is the operation *saved*.
+//! - **Loose items and stakes** (schema 7, §26.45): an item a player dropped (its reference,
+//!   [`LooseRow`]) and one taken off the world, and a stake put up ([`StakeRow`]), kept in
+//!   the operation that made them, with the character's side; stakes up when a server
+//!   starts are given back once ([`Store::return_stakes`]).
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
 //!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
@@ -118,7 +122,41 @@ pub const MIGRATIONS: &[&str] = &[
         detail  TEXT NOT NULL
     );
 ",
+    // 7 (online stage 4, the rest, §26.45): what lies loose in the world by the players'
+    // hands, kept with the operation that put it there or took it ([`LooseRow`]); the
+    // stakes up in the server's book ([`StakeRow`]); small facts of the store's own
+    // ([`Store::meta`]).
+    "
+    CREATE TABLE loose (
+        ref        INTEGER PRIMARY KEY,
+        lies       INTEGER NOT NULL DEFAULT 1,
+        form       INTEGER NOT NULL,
+        count      INTEGER NOT NULL,
+        condition  REAL,
+        mods       INTEGER NOT NULL DEFAULT 0,
+        cell       INTEGER NOT NULL,
+        x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL,
+        rx REAL NOT NULL, ry REAL NOT NULL, rz REAL NOT NULL,
+        at         INTEGER NOT NULL
+    );
+    CREATE TABLE stakes (
+        id         TEXT PRIMARY KEY,
+        character  TEXT NOT NULL COLLATE NOCASE,
+        form       INTEGER NOT NULL,
+        count      INTEGER NOT NULL,
+        detail     TEXT NOT NULL,
+        at         INTEGER NOT NULL
+    );
+    CREATE TABLE meta (
+        key    TEXT PRIMARY KEY,
+        value  TEXT NOT NULL
+    );
+",
 ];
+
+/// [`Store::meta`]'s key: the loose items' rows were first filled from the world (§26.45:
+/// a database of schema 6 has none, while its world's snapshot has the players' drops).
+pub const META_LOOSE_SEEDED: &str = "loose-seeded";
 
 /// The character version this build saves ([`CharacterRow::rev`]): 1, its progression is
 /// the server's (online-server.md §25, stage 3).
@@ -228,6 +266,38 @@ pub struct CharacterRow {
     pub rev: i64,
 }
 
+/// A reference of the world the players' hands changed, as kept (schema 7, §26.45).
+///
+/// - `lies`: an item a player dropped (a reference the server made), lying at `cell` and
+///   `pos` (`rot`), `count` of `form` with its condition and mods: the world after a restart
+///   has it so, whatever its snapshot says.
+/// - not `lies`: a reference a player took that is not a drop (one the plugins placed): the
+///   world after a restart has it gone (its other fields are what it was).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LooseRow {
+    pub reference: u32,
+    pub lies: bool,
+    pub form: u32,
+    pub count: i32,
+    pub condition: Option<f32>,
+    pub mods: u8,
+    pub cell: u32,
+    pub pos: [f32; 3],
+    pub rot: [f32; 3],
+}
+
+/// A stake up in the server's book (schema 7, §26.45): `count` of `form` taken off
+/// `character`, kept until the stake is won, lost or given back; a server that starts
+/// with stakes kept gives each back to its character once ([`Store::return_stakes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StakeRow {
+    pub id: String,
+    pub character: String,
+    pub form: u32,
+    pub count: i32,
+    pub detail: String,
+}
+
 /// The answer to a [`Op::LoadCharacter`]: the character, none kept, or the error.
 pub type Loaded = Result<Option<CharacterRow>, String>;
 
@@ -242,6 +312,13 @@ pub struct Operation {
     pub detail: String,
     pub containers: Vec<(String, Vec<ItemRow>)>,
     pub characters: Vec<(String, Vec<ItemRow>)>,
+    /// Loose references as they are after it (a drop's, a pickup's), and those no longer
+    /// kept (a dropped item picked up: gone with its reference).
+    pub loose: Vec<LooseRow>,
+    pub loose_gone: Vec<u32>,
+    /// Stakes up after it, and those no longer up (won, lost).
+    pub stakes: Vec<StakeRow>,
+    pub stakes_gone: Vec<String>,
 }
 
 /// How an operation was kept: new, or its key was kept before (its rows written again).
@@ -378,6 +455,63 @@ impl Store {
         rows.collect()
     }
 
+    /// The loose references kept (schema 7), by reference.
+    pub fn loose(&self) -> Result<Vec<LooseRow>, Error> {
+        let mut st = self.db.prepare("SELECT ref, lies, form, count, condition, mods, cell, x, y, z, rx, ry, rz FROM loose ORDER BY ref")?;
+        let rows = st.query_map([], |r| {
+            Ok(LooseRow { reference: r.get(0)?, lies: r.get(1)?, form: r.get(2)?, count: r.get(3)?, condition: r.get(4)?, mods: r.get(5)?, cell: r.get(6)?, pos: [r.get(7)?, r.get(8)?, r.get(9)?], rot: [r.get(10)?, r.get(11)?, r.get(12)?] })
+        })?;
+        rows.collect()
+    }
+
+    /// Loose references kept anew (`put`, replacing a row of the same reference) and no
+    /// longer (`gone`), the gone first, in one transaction; with `seeded`, the loose rows
+    /// are marked filled from the world ([`META_LOOSE_SEEDED`]).
+    pub fn set_loose(&mut self, put: &[LooseRow], gone: &[u32], seeded: bool) -> Result<(), Error> {
+        let tx = self.db.transaction()?;
+        set_loose_in(&tx, put, gone, seeded)?;
+        tx.commit()
+    }
+
+    /// The store's own fact `key`, if kept.
+    pub fn meta(&self, key: &str) -> Result<Option<String>, Error> {
+        self.db.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0)).optional()
+    }
+
+    /// The stakes up (schema 7), by id.
+    pub fn stakes(&self) -> Result<Vec<StakeRow>, Error> {
+        let mut st = self.db.prepare("SELECT id, character, form, count, detail FROM stakes ORDER BY id")?;
+        let rows = st.query_map([], |r| Ok(StakeRow { id: r.get(0)?, character: r.get(1)?, form: r.get(2)?, count: r.get(3)?, detail: r.get(4)? }))?;
+        rows.collect()
+    }
+
+    /// A server starting with stakes up (it stopped, or fell, with a game open): each is
+    /// given back to its character, `count` of `form` on its items, and taken out of the
+    /// book, all in one transaction, so it is given back once (§26.45). A stake whose
+    /// character is not kept is dropped. What was given back: (character, form, count).
+    pub fn return_stakes(&mut self) -> Result<Vec<(String, u32, i32)>, Error> {
+        let tx = self.db.transaction()?;
+        let stakes: Vec<StakeRow> = {
+            let mut st = tx.prepare("SELECT id, character, form, count, detail FROM stakes ORDER BY id")?;
+            let rows = st.query_map([], |r| Ok(StakeRow { id: r.get(0)?, character: r.get(1)?, form: r.get(2)?, count: r.get(3)?, detail: r.get(4)? }))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut back = Vec::new();
+        for s in stakes {
+            let kept: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM characters WHERE name = ?1)", params![s.character], |r| r.get(0))?;
+            if kept && s.count > 0 && s.form != 0 {
+                tx.execute("INSERT INTO items (owner_kind, owner, form, count) VALUES (?1, ?2, ?3, ?4)", params![OWNER_CHARACTER, s.character, s.form, s.count])?;
+                audit_in(&tx, "stake returned", &s.character, &format!("{} of {:#010X}: {} ({})", s.count, s.form, s.detail, s.id))?;
+                back.push((s.character.clone(), s.form, s.count));
+            } else {
+                audit_in(&tx, "stake dropped", &s.character, &format!("{} of {:#010X}: {} ({}): no character kept", s.count, s.form, s.detail, s.id))?;
+            }
+            tx.execute("DELETE FROM stakes WHERE id = ?1", params![s.id])?;
+        }
+        tx.commit()?;
+        Ok(back)
+    }
+
     /// Everything `owner` of `owner_kind` holds, its rows in order (none: no row kept).
     pub fn items_of(&self, owner_kind: &str, owner: &str) -> Result<Vec<ItemRow>, Error> {
         let mut st = self.db.prepare_cached("SELECT form, count, condition, item_owner, equipped, mods, live FROM items WHERE owner_kind = ?1 AND owner = ?2 ORDER BY id")?;
@@ -483,6 +617,11 @@ impl Store {
                 Op::Audit { kind, who, detail } => {
                     if let Err(e) = audit_in(&tx, &kind, &who, &detail) {
                         errors.push(format!("the audit entry {kind} of {who} could not be kept: {e}"));
+                    }
+                }
+                Op::SetLoose { put, gone, seeded } => {
+                    if let Err(e) = set_loose_in(&tx, &put, &gone, seeded) {
+                        errors.push(format!("{} loose references could not be kept ({} gone): {e}", put.len(), gone.len()));
                     }
                 }
                 Op::LoadCharacter { name, reply } => answers.push((reply, load_character_in(&tx, &name).map_err(|e| e.to_string()))),
@@ -654,10 +793,39 @@ fn commit_in(db: &Connection, op: &Operation) -> Result<Committed, Error> {
             save_items_in(db, OWNER_CHARACTER, name, rows)?;
         }
     }
+    set_loose_in(db, &op.loose, &op.loose_gone, false)?;
+    for id in &op.stakes_gone {
+        db.execute("DELETE FROM stakes WHERE id = ?1", params![id])?;
+    }
+    let mut st = db.prepare_cached("INSERT OR REPLACE INTO stakes (id, character, form, count, detail, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+    for s in &op.stakes {
+        st.execute(params![s.id, s.character, s.form, s.count, s.detail, now()])?;
+    }
     if new {
         audit_in(db, &op.kind, &op.who, &op.detail)?;
     }
     Ok(if new { Committed::Saved } else { Committed::Again })
+}
+
+fn put_loose_in(db: &Connection, put: &[LooseRow]) -> Result<(), Error> {
+    let mut st = db.prepare_cached(
+        "INSERT OR REPLACE INTO loose (ref, lies, form, count, condition, mods, cell, x, y, z, rx, ry, rz, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+    )?;
+    for l in put {
+        st.execute(params![l.reference, l.lies, l.form, l.count, l.condition, l.mods, l.cell, l.pos[0], l.pos[1], l.pos[2], l.rot[0], l.rot[1], l.rot[2], now()])?;
+    }
+    Ok(())
+}
+
+fn set_loose_in(db: &Connection, put: &[LooseRow], gone: &[u32], seeded: bool) -> Result<(), Error> {
+    for r in gone {
+        db.execute("DELETE FROM loose WHERE ref = ?1", params![r])?;
+    }
+    put_loose_in(db, put)?;
+    if seeded {
+        db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')", params![META_LOOSE_SEEDED])?;
+    }
+    Ok(())
 }
 
 fn audit_in(db: &Connection, kind: &str, who: &str, detail: &str) -> Result<(), Error> {
@@ -687,6 +855,8 @@ pub enum Op {
     LogIn { name: String, password: String, reply: Sender<AccountAnswer> },
     /// [`Store::commit`], answered on `reply` (if any) once its batch is committed.
     Commit { op: Operation, reply: Option<Sender<CommitAnswer>> },
+    /// [`Store::set_loose`].
+    SetLoose { put: Vec<LooseRow>, gone: Vec<u32>, seeded: bool },
 }
 
 /// The most ops one batch takes [design: a frame's worth for 150 players, §16.1].
@@ -784,6 +954,11 @@ impl StoreThread {
         let (reply, answer) = channel();
         self.send(Op::Commit { op, reply: Some(reply) });
         answer
+    }
+
+    /// [`Op::SetLoose`].
+    pub fn set_loose(&self, put: Vec<LooseRow>, gone: Vec<u32>, seeded: bool) {
+        self.send(Op::SetLoose { put, gone, seeded });
     }
 
     /// Wait until everything queued so far is committed.
@@ -1002,7 +1177,7 @@ mod tests {
     }
 
     fn op(key: &str, container: Vec<ItemRow>, character: Vec<ItemRow>) -> Operation {
-        Operation { op: key.into(), kind: "take".into(), who: "Benny".into(), detail: "1 of 0x0F".into(), containers: vec![("0x00104C40".into(), container)], characters: vec![("Benny".into(), character)] }
+        Operation { op: key.into(), kind: "take".into(), who: "Benny".into(), detail: "1 of 0x0F".into(), containers: vec![("0x00104C40".into(), container)], characters: vec![("Benny".into(), character)], ..Default::default() }
     }
 
     /// An operation keeps both sides as they are after it, and its key once.
@@ -1026,8 +1201,8 @@ mod tests {
         assert_eq!(s.items_of(OWNER_CONTAINER, "0x00104C40").unwrap(), vec![caps(19)]);
     }
 
-    /// A schema 5 file (before operations) opens as schema 6 with its characters, a copy
-    /// of it beside.
+    /// A schema 5 file (before operations) opens as the newest schema with its characters,
+    /// a copy of it beside.
     #[test]
     fn a_schema_5_file_gains_operations_and_keeps_its_characters() {
         let dir = temp("schema5");
@@ -1044,7 +1219,7 @@ mod tests {
             s.save_character("Benny", &row(b"x", vec![ItemRow { form: 0x0F, count: 7, ..Default::default() }])).unwrap();
         }
         let mut s = Store::open(&path).unwrap();
-        assert_eq!(s.version().unwrap(), 6);
+        assert_eq!(s.version().unwrap(), MIGRATIONS.len() as i64);
         assert_eq!(s.load_character("Benny").unwrap().unwrap().items[0].count, 7);
         s.commit(&op("k", Vec::new(), Vec::new())).unwrap();
         assert_eq!(s.operations().unwrap().len(), 1);
@@ -1080,6 +1255,66 @@ mod tests {
         assert_eq!(look.items_of(OWNER_CHARACTER, "Benny").unwrap(), vec![caps(15)]);
         drop((t, look, side));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A drop is kept with its character's side in one operation, a pickup takes its row
+    /// away with it; a schema 6 file gains the tables (§26.45) and is not yet seeded.
+    #[test]
+    fn loose_items_go_with_their_operation() {
+        let dir = temp("loose");
+        let path = dir.join("server.sqlite3");
+        {
+            let mut db = Connection::open(&path).unwrap();
+            for (i, step) in MIGRATIONS.iter().take(6).enumerate() {
+                let tx = db.transaction().unwrap();
+                tx.execute_batch(step).unwrap();
+                tx.pragma_update(None, "user_version", (i + 1) as i64).unwrap();
+                tx.commit().unwrap();
+            }
+        }
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!(s.version().unwrap(), 7);
+        assert_eq!(s.meta(META_LOOSE_SEEDED).unwrap(), None, "a schema 6 file's world is read once first");
+        let caps = |n| ItemRow { form: 0x0F, count: n, ..Default::default() };
+        s.save_character("Benny", &row(b"x", vec![caps(5)])).unwrap();
+        let lying = LooseRow { reference: 0xFF00_0010, lies: true, form: 0x0F, count: 3, condition: None, mods: 0, cell: 0x1234, pos: [1.0, 2.0, 3.0], rot: [0.0; 3] };
+        let dropped = Operation { op: "d".into(), kind: "drop".into(), characters: vec![("Benny".into(), vec![caps(2)])], loose: vec![lying.clone()], ..Default::default() };
+        s.commit(&dropped).unwrap();
+        assert_eq!(s.loose().unwrap(), vec![lying.clone()]);
+        assert_eq!(s.items_of(OWNER_CHARACTER, "Benny").unwrap(), vec![caps(2)]);
+        let pick = Operation { op: "p".into(), kind: "pickup".into(), characters: vec![("Benny".into(), vec![caps(5)])], loose_gone: vec![lying.reference], ..Default::default() };
+        s.commit(&pick).unwrap();
+        assert_eq!(s.loose().unwrap(), Vec::new());
+        s.set_loose(&[LooseRow { lies: false, ..lying.clone() }], &[], true).unwrap();
+        assert_eq!(s.meta(META_LOOSE_SEEDED).unwrap().as_deref(), Some("1"));
+        assert!(!s.loose().unwrap()[0].lies);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stakes up when the server stops are given back once, each to its character, in one
+    /// transaction with their rows taken out (§26.45).
+    #[test]
+    fn stakes_up_are_given_back_once() {
+        let mut s = Store::in_memory().unwrap();
+        let caps = |n| ItemRow { form: 0x0F, count: n, ..Default::default() };
+        s.save_character("Benny", &row(b"x", vec![caps(100)])).unwrap();
+        let stake = StakeRow { id: "r:1".into(), character: "Benny".into(), form: 0x0F, count: 40, detail: "caravan".into() };
+        let ghost = StakeRow { id: "r:2".into(), character: "Nobody".into(), ..stake.clone() };
+        let up = Operation { op: "s".into(), kind: "stake".into(), characters: vec![("Benny".into(), vec![caps(60)])], stakes: vec![stake.clone(), ghost], ..Default::default() };
+        s.commit(&up).unwrap();
+        assert_eq!(s.stakes().unwrap().len(), 2);
+        assert_eq!(s.return_stakes().unwrap(), vec![("Benny".to_string(), 0x0F, 40)]);
+        let total = |s: &Store| s.items_of(OWNER_CHARACTER, "Benny").unwrap().iter().map(|r| r.count).sum::<i32>();
+        assert_eq!(total(&s), 100, "given back");
+        assert_eq!(s.return_stakes().unwrap(), Vec::new(), "once");
+        assert_eq!(total(&s), 100);
+        assert!(s.stakes().unwrap().is_empty());
+        // A stake won is out of the book with the win, in one operation.
+        s.commit(&Operation { op: "s2".into(), stakes: vec![stake.clone()], characters: vec![("Benny".into(), vec![caps(60)])], ..Default::default() }).unwrap();
+        s.commit(&Operation { op: "w".into(), stakes_gone: vec![stake.id.clone()], characters: vec![("Benny".into(), vec![caps(140)])], ..Default::default() }).unwrap();
+        assert_eq!(s.return_stakes().unwrap(), Vec::new());
+        assert_eq!(total(&s), 140);
     }
 
     #[test]

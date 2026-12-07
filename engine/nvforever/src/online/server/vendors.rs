@@ -235,8 +235,13 @@ pub(in crate::online) fn vendors_server(time: Res<Time>, mut online_state: ResMu
         let line = nvf_play::script::with_world(rt, sim, |rt| restock(&mut rt.game, k, rule, rng));
         info!("vendor: {} restocked ({}): {line}", sim.ref_name(None, k.merchant.0).unwrap_or("?"), rule.name);
         online_state.stash.restocked(k.stock.0);
-        if let Some(store) = online_state.characters.store() {
-            store.audit("restock", "server", &format!("{:#010X} ({}): {line}", k.merchant.0, rule.name));
+        // Made by the game's rules (a container rolled anew, presets, caps): kept as one
+        // operation, the container's rows as they are now and its line (§26.45).
+        {
+            use super::ops::{Command, Holder, Live};
+            let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+            let detail = format!("{:#010X} ({}): {line}", k.merchant.0, rule.name);
+            online_state.ops.keep(&mut live, Command::new("restock", "server", detail, fnv_game::online::ops::Plan::new()).rows_of(Holder::Container(k.stock)));
         }
         if rule.restock > 0.0 {
             k.next = Some(clock + f64::from(rule.restock) * 60.0);
