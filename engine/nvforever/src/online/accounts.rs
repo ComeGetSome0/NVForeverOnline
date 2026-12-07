@@ -231,6 +231,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
         for id in due {
             st.kick_at.remove(&id);
             if let Some(s) = sessions.current(id) {
+                info!("accounts: player {id} was sent away: its plugins are not the server's");
                 kicks.push((s, "its plugins are not the server's".into()));
             }
         }
@@ -240,6 +241,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
             let since = *st.joined.entry(id).or_insert(now);
             let waiting = e.phase != nvf_net::sessions::Phase::Connected || e.checking.is_some();
             if let Some(within) = st.login_within.filter(|w| !waiting && now.duration_since(since) >= *w) {
+                info!("accounts: player {id} was logged in to no account {} s after it joined: sent away", within.as_secs());
                 kicks.push((e.id, format!("logged in to no account {} s after it joined", within.as_secs())));
                 st.joined.remove(&id);
             }
@@ -270,7 +272,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
                         None => Some("your game did not say which plugins it loads: update it".to_string()),
                     };
                     if let Some(why) = why {
-                        info!("accounts: {sid}'s {} as {name:?} refused: {why}", if register { "registration" } else { "log-in" });
+                        info!("accounts: player {}'s {} as {name:?} refused: {why} (session {})", sid.slot(), if register { "registration" } else { "log-in" }, sid.generation);
                         store.audit("plugins refused", &name, &why);
                         refuse(&why);
                         continue;
@@ -282,7 +284,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
                     // Logged in already, or a check of its own under way.
                     Err(nvf_net::sessions::Refusal::Busy | nvf_net::sessions::Refusal::NoSession) => continue,
                     Err(nvf_net::sessions::Refusal::Taken) => {
-                        info!("accounts: {sid}'s {} as {name:?} refused: another player has it, or is logging in to it", if register { "registration" } else { "log-in" });
+                        info!("accounts: player {}'s {} as {name:?} refused: another player has it, or is logging in to it (session {})", sid.slot(), if register { "registration" } else { "log-in" }, sid.generation);
                         refuse("that account is playing already");
                         continue;
                     }
@@ -293,7 +295,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
                     if let Some(times) = made {
                         times.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
                         if times.len() >= REGISTER_PER_HOUR {
-                            warn!("accounts: {sid} would register {name:?}: {REGISTER_PER_HOUR} from its address this hour already");
+                            warn!("accounts: player {} would register {name:?}: {REGISTER_PER_HOUR} from its address this hour already", sid.slot());
                             store.audit("register refused", &name, "too many from the address");
                             sessions.check_failed(&ticket);
                             refuse("too many accounts made from your address this hour");
@@ -301,7 +303,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
                         }
                     }
                 } else if paused(st.fails.get(&name.to_ascii_lowercase()), now) || from.is_some_and(|a| paused(st.fails_from.get(&a), now)) {
-                    warn!("accounts: {sid} would log in to {name:?}: paused after failed log-ins");
+                    warn!("accounts: player {} would log in to {name:?}: paused after failed log-ins", sid.slot());
                     store.audit("log-in refused", &name, "paused after failed log-ins");
                     sessions.check_failed(&ticket);
                     refuse("too many failed log-ins: wait a minute");
@@ -325,11 +327,11 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
                     None => Err("your game's list of plugins does not read: update it".to_string()),
                 };
                 match &said {
-                    Ok((n, a)) => info!("accounts: {sid} loads the server's {n} plugins, the same bytes, and the game's {a} archives, the same fingerprints"),
+                    Ok((n, a)) => info!("accounts: player {id} loads the server's {n} plugins, the same bytes, and the game's {a} archives, the same fingerprints"),
                     Err(why) => {
                         // Told why, then sent away (module notes): the server does not
                         // trust the game's own check.
-                        info!("accounts: {sid}: {why}; sent away in {} s", KICK_AFTER.as_secs());
+                        info!("accounts: player {id}: {why}; sent away in {} s", KICK_AFTER.as_secs());
                         refuse(why);
                         st.kick_at.entry(id).or_insert(now + KICK_AFTER);
                     }
@@ -356,7 +358,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
         let sid = p.ticket.session;
         match &answer {
             Ok(name) if sessions.authenticated(&p.ticket, name) => {
-                info!("accounts: {sid} {} {name}", if p.register { "registered and logged in as" } else { "logged in as" });
+                info!("accounts: player {} {} {name} (session {})", sid.slot(), if p.register { "registered and logged in as" } else { "logged in as" }, sid.generation);
                 store.audit(what, name, "");
                 link.for_session(sid, |l| l.name_guest(sid.slot(), name));
                 if let Some(peer) = online_state.peers.get_mut(&sid.slot()) {
@@ -371,12 +373,12 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
             }
             // Its session is over (or another is in its slot): nobody is logged in by it.
             Ok(name) => {
-                info!("accounts: the answer to {sid}'s {what} as {name} came after it ended: nobody is logged in by it");
+                info!("accounts: the answer to player {}'s {what} as {name} came after its session ({}) ended: nobody is logged in by it", sid.slot(), sid.generation);
                 store.audit(&format!("{what} dropped"), name, "its session had ended");
                 sessions.check_failed(&p.ticket);
             }
             Err(why) => {
-                info!("accounts: {sid}'s {what} as {:?} refused: {why}", p.name);
+                info!("accounts: player {}'s {what} as {:?} refused: {why}", sid.slot(), p.name);
                 store.audit(&format!("{what} refused"), &p.name, why);
                 sessions.check_failed(&p.ticket);
                 if !p.register {

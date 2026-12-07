@@ -330,7 +330,7 @@ pub fn let_in(link: &net::Link, sessions: &mut Sessions) {
     let loaded: Vec<SessionId> = sessions.iter().filter(|e| e.closing.is_none() && e.phase == Phase::CharacterLoaded).map(|e| e.id).collect();
     for s in loaded {
         if link.admit_session(s) && sessions.synchronizing(s) {
-            bevy::log::info!("gate: {s} has its character: the others see it now");
+            bevy::log::info!("gate: player {} has its character: the others see it now (session {})", s.slot(), s.generation);
         }
     }
 }
