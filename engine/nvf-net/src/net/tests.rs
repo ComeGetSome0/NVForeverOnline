@@ -418,7 +418,7 @@ fn host_relays_between_guests() {
             && seen[1].contains(&Event::State { id: 0, state: state(99.0) })
     });
     // From its state, or earlier from the host's names (`Msg::Names`).
-    let joined = Event::Joined { id: ida, name: String::new() };
+    let joined = Event::Joined { id: ida, name: String::new(), generation: 0 };
     assert!(seen[2].contains(&joined) || welcomed[2].contains(&joined));
 
     a.bye();
@@ -768,4 +768,247 @@ fn packets_are_the_recorded_bytes() {
         assert_eq!(now, then, "line {i} of golden-packets.txt");
     }
     assert_eq!(text.lines().count(), recorded.lines().count(), "the number of samples");
+}
+
+// The sessions (crate::sessions, online-server.md §26.43): the six cases of the Online
+// architecture's stage 3, each on a host and guests on loopback, the host's events fed to
+// a `Sessions` table in their order as the server does.
+
+use crate::sessions::{AccountId, Closed, Heard, Phase, Refusal, SessionId, Sessions};
+
+/// Feed every event of the host to `table`, in order; what it made of them.
+fn hear_all(table: &mut Sessions, events: &[Event], now: Instant) -> Vec<Heard> {
+    events.iter().map(|e| table.hear(e, now)).collect()
+}
+
+/// The session a `Joined` of `seen` opened for slot `id`.
+fn joined(seen: &[Event], id: u8) -> SessionId {
+    seen.iter()
+        .find_map(|e| match e {
+            Event::Joined { id: i, generation, .. } if *i == id => Some(SessionId::new(id, *generation)),
+            _ => None,
+        })
+        .expect("joined")
+}
+
+/// Log `s` in to `name` at once (the database said yes).
+fn log_in(table: &mut Sessions, s: SessionId, name: &str) {
+    let t = table.reserve(s, name).unwrap();
+    assert!(table.authenticated(&t, name));
+}
+
+/// Case 1: a slot's player leaves and a new one takes the slot, both in one frame's
+/// events. The new player is another session: logged in to nothing, holding nothing;
+/// what the old one sent before it left is its own, not the new player's.
+#[test]
+fn sessions_a_slot_reused_in_one_frame_is_a_new_session() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
+    let mut table = Sessions::default();
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    hear_all(&mut table, &seen[0], clock);
+    let id = a.id().unwrap();
+    let old = joined(&seen[0], id);
+    log_in(&mut table, old, "Courier");
+    // The host's stream first (a guest's goes once it has heard the host's).
+    host.send_reliable(Some(id), vec![1]);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Reliable { .. })));
+    // In one frame of the host: A sends an item and leaves, B joins in its slot.
+    a.send_reliable(None, vec![7, 7]);
+    let mut b = Session::join(&[addr], "B", new_token()).unwrap();
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::Reliable { .. })));
+    let mut batch = seen[0].clone();
+    a.bye();
+    drop(a);
+    let seen = run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    batch.extend(seen[0].iter().cloned());
+    assert_eq!(b.id(), Some(id), "the same slot: {batch:?}");
+    let heard = hear_all(&mut table, &batch, clock);
+    let new = joined(&batch, id);
+    assert_ne!(new, old, "another generation");
+    assert!(matches!(heard.iter().find(|h| matches!(h, Heard::From(_))), Some(Heard::From(s)) if *s == old), "the item was the old session's: {heard:?}");
+    assert!(heard.iter().any(|h| matches!(h, Heard::Closed(e, Closed::Left) if e.id == old)), "{heard:?}");
+    assert_eq!(table.phase(new), Some(Phase::Connected));
+    assert!(table.account(new).is_none(), "the new player inherits no log-in");
+    assert!(table.holder(&AccountId::new("courier")).is_none(), "the account is free");
+    assert!(!host.is_session(old) && host.is_session(new));
+}
+
+/// Case 2: two players log in to one account at once (both passwords being checked): the
+/// second is refused before its check, whatever the database would say.
+#[test]
+fn sessions_one_account_one_log_in_at_a_time() {
+    let (mut host, mut g, _) = host_and(2);
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
+    let mut table = Sessions::default();
+    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[1..].iter().all(|s| s.iter().any(|e| matches!(e, Event::Welcomed(_)))));
+    hear_all(&mut table, &seen[0], clock);
+    let (sa, sb) = (joined(&seen[0], a.id().unwrap()), joined(&seen[0], b.id().unwrap()));
+    let ta = table.reserve(sa, "Boone").unwrap();
+    assert_eq!(table.reserve(sb, "BOONE"), Err(Refusal::Taken));
+    // A's password was wrong: B may try now, and A's late answer takes nothing.
+    table.check_failed(&ta);
+    let tb = table.reserve(sb, "boone").unwrap();
+    assert!(!table.authenticated(&ta, "Boone"), "a failed check's ticket is spent");
+    assert!(table.authenticated(&tb, "Boone"));
+    assert_eq!(table.reserve(sa, "Boone"), Err(Refusal::Taken));
+}
+
+/// Case 3: the database answers a log-in after its player left: nothing is logged in,
+/// and the account is free for the next.
+#[test]
+fn sessions_a_late_answer_after_leaving_is_dropped() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
+    let mut table = Sessions::default();
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    hear_all(&mut table, &seen[0], clock);
+    let sa = joined(&seen[0], a.id().unwrap());
+    let ticket = table.reserve(sa, "Veronica").unwrap();
+    a.bye();
+    drop(a);
+    // Another player is in the slot before the answer comes.
+    let mut b = Session::join(&[addr], "B", new_token()).unwrap();
+    let seen = run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[0].contains(&Event::Left(sa.slot())) && seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    hear_all(&mut table, &seen[0], clock);
+    let sb = joined(&seen[0], b.id().unwrap());
+    assert_eq!(sb.slot(), sa.slot());
+    assert!(!table.authenticated(&ticket, "Veronica"), "the answer was for a session that is over");
+    table.check_failed(&ticket);
+    assert!(table.account(sb).is_none() && table.holder(&AccountId::new("veronica")).is_none());
+    assert!(table.reserve(sb, "Veronica").is_ok(), "the account is free");
+}
+
+/// Case 4: a player's link drops and comes back from a new address with its token: the
+/// same session, its log-in kept; no new session is opened.
+#[test]
+fn sessions_a_return_from_a_new_address_is_the_same_session() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
+    let mut table = Sessions::default();
+    a.set_state(state(1.0));
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::State { .. })));
+    hear_all(&mut table, &seen[0], clock);
+    let id = a.id().unwrap();
+    let s = joined(&seen[0], id);
+    log_in(&mut table, s, "Arcade");
+    clock += LOST_AFTER + Duration::from_secs(1);
+    host.tick(clock);
+    let heard = hear_all(&mut table, &host.take_events(), clock);
+    assert!(heard.iter().any(|h| matches!(h, Heard::Lost(x) if *x == s)), "{heard:?}");
+    assert!(table.get(s).unwrap().lost.is_some());
+    let Role::Guest { token, .. } = a.role else { unreachable!() };
+    let mut back = Session::join(&[addr], "A", token).unwrap();
+    drop(a);
+    back.set_state(state(2.0));
+    let seen = run(&mut [&mut host, &mut back], &mut clock, step, |seen| seen[0].contains(&Event::Back(id)));
+    let heard = hear_all(&mut table, &seen[0], clock);
+    assert!(heard.iter().all(|h| !matches!(h, Heard::Opened { .. } | Heard::Closed(..))), "{heard:?}");
+    assert_eq!(host.session(id), Some(s), "the link's generation is kept");
+    assert!(table.get(s).unwrap().lost.is_none());
+    assert_eq!(table.name(s), Some("Arcade"));
+}
+
+/// Case 5: a lost player's grace runs out: its session closes as expired, its account is
+/// free, and logging in to it again (a new session) is taken.
+#[test]
+fn sessions_the_grace_running_out_closes_the_session() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
+    let mut table = Sessions::default();
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    hear_all(&mut table, &seen[0], clock);
+    let s = joined(&seen[0], a.id().unwrap());
+    log_in(&mut table, s, "Raul");
+    drop(a);
+    // What it sent before it went quiet is read first (at the clock it came by).
+    std::thread::sleep(Duration::from_millis(20));
+    host.tick(clock);
+    hear_all(&mut table, &host.take_events(), clock);
+    clock += LOST_AFTER + Duration::from_secs(1);
+    host.tick(clock);
+    let heard = hear_all(&mut table, &host.take_events(), clock);
+    assert!(heard.iter().any(|h| matches!(h, Heard::Lost(x) if *x == s)), "{heard:?}");
+    clock += GRACE;
+    host.tick(clock);
+    let heard = hear_all(&mut table, &host.take_events(), clock);
+    assert!(heard.iter().any(|h| matches!(h, Heard::Closed(e, Closed::Expired) if e.id == s)), "{heard:?}");
+    assert!(table.get(s).is_none() && table.holder(&AccountId::new("raul")).is_none());
+    let mut again = Session::join(&[addr], "Raul", new_token()).unwrap();
+    // On the test's clock, which ran on past the grace.
+    if let Role::Guest { last_heard, .. } = &mut again.role {
+        *last_heard = clock;
+    }
+    let seen = run(&mut [&mut host, &mut again], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    hear_all(&mut table, &seen[0], clock);
+    let s2 = joined(&seen[0], again.id().unwrap());
+    assert_ne!(s2, s);
+    log_in(&mut table, s2, "Raul");
+}
+
+/// Case 6: the server sends an admin away and a new player takes the freed slot before
+/// the server hears the end: the new player is not the admin (nor logged in), a kick
+/// still meant for the old session does not touch it, and nothing addressed to the old
+/// session reaches it.
+#[test]
+fn sessions_a_kicked_admins_slot_goes_to_a_stranger() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
+    let mut table = Sessions::default();
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    hear_all(&mut table, &seen[0], clock);
+    let admin = joined(&seen[0], a.id().unwrap());
+    log_in(&mut table, admin, "Admin");
+    // The server's `kick`: the session closes, then the link drops it.
+    assert!(table.closing(admin, Closed::Kicked("by the operator".into())));
+    assert!(host.kick_session(admin));
+    assert!(table.account(admin).is_none(), "a closing session is nobody's");
+    let mut b = Session::join(&[addr], "Stranger", new_token()).unwrap();
+    let seen = run(&mut [&mut host, &mut b, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    assert_eq!(b.id(), Some(admin.slot()), "the freed slot");
+    // Still meant for the admin: neither a second kick nor an item reaches the stranger.
+    assert!(!host.kick_session(admin));
+    assert!(!host.is_session(admin));
+    let heard = hear_all(&mut table, &seen[0], clock);
+    assert!(heard.iter().any(|h| matches!(h, Heard::Closed(e, Closed::Kicked(_)) if e.id == admin)), "{heard:?}");
+    let stranger = joined(&seen[0], admin.slot());
+    assert_eq!(table.phase(stranger), Some(Phase::Connected));
+    assert!(table.account(stranger).is_none() && table.name(stranger).is_none());
+    assert!(table.reserve(stranger, "Admin").is_ok(), "only with the admin's password");
+}
+
+/// What an online server addresses to one player goes only to the session its game
+/// names (`Session::set_sessions`): a new player the link put in the slot before the game
+/// heard of it gets nothing meant for the last.
+#[test]
+fn sessions_what_is_meant_for_a_session_reaches_only_it() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let old = joined(&seen[0], a.id().unwrap());
+    host.set_sessions(HashMap::from([(old.slot(), old.generation)]));
+    a.bye();
+    drop(a);
+    let mut b = Session::join(&[addr], "B", new_token()).unwrap();
+    run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    assert_eq!(b.id(), Some(old.slot()));
+    // The game has not heard of B yet: its items for slot 1 are A's.
+    host.send_reliable(Some(old.slot()), vec![5]);
+    assert!(!host.kick(old.slot()), "nor its kick");
+    host.send_reliable(None, vec![6]);
+    let seen = run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Reliable { item, .. } if item == &vec![6])));
+    assert!(!seen[1].iter().any(|e| matches!(e, Event::Reliable { item, .. } if item == &vec![5])), "{:?}", seen[1]);
+    // Once the game knows B, B is addressed.
+    let new = host.session(old.slot()).unwrap();
+    host.set_sessions(HashMap::from([(new.slot(), new.generation)]));
+    host.send_reliable(Some(new.slot()), vec![7]);
+    run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Reliable { item, .. } if item == &vec![7])));
 }

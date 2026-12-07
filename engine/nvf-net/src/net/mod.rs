@@ -238,11 +238,14 @@ struct Peer {
     /// The host's reliable stream with this guest, and its number (host only).
     rel: Reliable,
     epoch: u16,
+    /// The host's number for this player among all it took (`crate::sessions`): kept
+    /// through a dropout, never given again.
+    generation: u32,
 }
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Reliable::new(), epoch: 0 }
+        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Reliable::new(), epoch: 0, generation: 0 }
     }
 
     /// Keep `look`; whether it is new.
@@ -356,6 +359,12 @@ pub struct Session {
     per_address: usize,
     refused_address: u64,
     last_prune: Option<Instant>,
+    /// A host's last generation given to a new player ([`Peer::generation`]).
+    generations: u32,
+    /// An online server's sessions as its game last knew them (slot, generation;
+    /// [`Session::set_sessions`]): what it addresses to one player goes only to the
+    /// session it means. `None`: every player in a slot is the one meant.
+    sessions: Option<HashMap<u8, u32>>,
 }
 
 /// What a host's guard refused so far ([`Session::guard_counts`]).
@@ -419,7 +428,7 @@ impl Session {
     }
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
-        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None })
+        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None })
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -479,8 +488,25 @@ impl Session {
         self.cloaked = Some(cloaked);
     }
 
+    /// An online server's sessions as its game knows them now (`crate::sessions`): from
+    /// now on what it sends to one player (a reliable item, progress for one, a hit, an
+    /// answer to its steps, its actors, its name, its admission, a kick) goes only to the
+    /// player of that slot whose generation the game names. A new player the link put in
+    /// a slot before the game heard of it hears nothing meant for the last one.
+    pub fn set_sessions(&mut self, sessions: HashMap<u8, u32>) {
+        self.sessions = Some(sessions);
+    }
+
+    /// Whether what the game addresses to slot `id` goes (module notes, [`Session::set_sessions`]).
+    fn meant(&self, id: u8) -> bool {
+        self.sessions.as_ref().is_none_or(|m| self.peers.iter().find(|p| p.id == id).is_some_and(|p| m.get(&id) == Some(&p.generation)))
+    }
+
     /// Let player `id` in (module notes); a new player in its slot is not.
     pub fn admit(&mut self, id: u8) {
+        if !self.meant(id) {
+            return;
+        }
         if let Some(a) = &mut self.admitted {
             a.insert(id);
         }
@@ -488,6 +514,9 @@ impl Session {
 
     /// A host's: player `id` is called `name` (its account's), whatever its Hellos say.
     pub fn name_guest(&mut self, id: u8, name: &str) {
+        if !self.meant(id) {
+            return;
+        }
         let name = truncate(name);
         if let Some(p) = self.peers.iter_mut().find(|p| p.id == id) {
             p.named = true;
@@ -744,6 +773,9 @@ impl Session {
         }
         self.progress.seq = self.progress.seq.wrapping_add(1);
         let one = what.for_one().filter(|_| id == 0);
+        if one.is_some_and(|o| !self.meant(o)) {
+            return;
+        }
         let msg = Msg::Progress { id, seq: self.progress.seq, what };
         let to: Vec<SocketAddr> = match &self.role {
             Role::Host => self.peers.iter().filter(|p| one.is_none_or(|o| p.id == o)).filter_map(|p| p.addr).collect(),
@@ -760,7 +792,7 @@ impl Session {
     /// An NPC's hit on guest `id`, for that guest to take (as [`Session::send_hit`]; host
     /// only).
     pub fn send_hit_to(&mut self, id: u8, hit: Vec<u8>) {
-        if !self.is_host() || hit.len() > HIT_MAX {
+        if !self.is_host() || hit.len() > HIT_MAX || !self.meant(id) {
             return;
         }
         let Some(addr) = self.peers.iter().find(|p| p.id == id).and_then(|p| p.addr) else { return };
@@ -807,6 +839,9 @@ impl Session {
     /// Queue `item` on the reliable stream: a host's to guest `to` (None: every guest), a
     /// guest's to the host (`to` is ignored).
     pub fn send_reliable(&mut self, to: Option<u8>, item: Vec<u8>) {
+        if to.is_some_and(|t| !self.meant(t)) {
+            return;
+        }
         if self.is_host() {
             for p in self.peers.iter_mut().filter(|p| to.is_none_or(|t| t == p.id)) {
                 p.rel.push(item.clone());
@@ -827,6 +862,10 @@ impl Session {
     /// The host sends player `id` away (an online server's `kick`, online-server.md §26):
     /// it hears the host's goodbye and leaves, the others hear it gone. Whether it was here.
     pub fn kick(&mut self, id: u8) -> bool {
+        self.meant(id) && self.send_away(id)
+    }
+
+    fn send_away(&mut self, id: u8) -> bool {
         if !self.is_host() || id == 0 {
             return false;
         }
@@ -842,13 +881,38 @@ impl Session {
         true
     }
 
+    /// The session of the player in slot `id` now (host only): its slot and generation.
+    pub fn session(&self, id: u8) -> Option<crate::sessions::SessionId> {
+        if !self.is_host() {
+            return None;
+        }
+        self.peers.iter().find(|p| p.id == id).map(|p| crate::sessions::SessionId::new(id, p.generation))
+    }
+
+    /// Whether `session` is the player in its slot now (a dropout keeps it so; a new
+    /// player in the slot is another).
+    pub fn is_session(&self, session: crate::sessions::SessionId) -> bool {
+        self.session(session.slot()) == Some(session)
+    }
+
+    /// [`Session::kick`], only if `session` is still the player in its slot.
+    pub fn kick_session(&mut self, session: crate::sessions::SessionId) -> bool {
+        self.is_session(session) && self.send_away(session.slot())
+    }
+
     /// The host's answer to guest `to`'s steps (§18.2).
     pub fn send_move_ack(&mut self, to: u8, ack: MoveAck) {
+        if !self.meant(to) {
+            return;
+        }
         let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return };
         self.sock_send(&Msg::MoveAck(ack), addr);
     }
 
     pub fn send_actors(&mut self, to: u8, poses: &[ActorPose]) {
+        if !self.meant(to) {
+            return;
+        }
         let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return };
         self.actor_seq = self.actor_seq.wrapping_add(1);
         for chunk in poses.chunks(crate::repl::ACTORS_PER_PACKET) {
@@ -1166,10 +1230,12 @@ impl Session {
                 // A new guest in a slot an earlier one had counts from 1 too.
                 self.progress.forget(id);
                 self.anims.forget(id);
-                self.peers.push(Peer { addr: Some(from), token, name: truncate(&name), epoch, ..Peer::new(id, now) });
+                self.generations = self.generations.wrapping_add(1).max(1);
+                let generation = self.generations;
+                self.peers.push(Peer { addr: Some(from), token, name: truncate(&name), epoch, generation, ..Peer::new(id, now) });
                 self.last_names = None;
                 self.sock_send(&Msg::Welcome { id }, from);
-                self.events.push(Event::Joined { id, name });
+                self.events.push(Event::Joined { id, name, generation });
                 self.events.push(Event::RelReset { id });
             }
             Msg::State { seq, state, .. } => {
@@ -1396,7 +1462,7 @@ impl Session {
                     Some(i) => &mut self.peers[i],
                     None => {
                         self.peers.push(Peer::new(peer, now));
-                        self.events.push(Event::Joined { id: peer, name: String::new() });
+                        self.events.push(Event::Joined { id: peer, name: String::new(), generation: 0 });
                         self.peers.last_mut().unwrap()
                     }
                 };
@@ -1418,7 +1484,7 @@ impl Session {
                     Some(i) => &mut self.peers[i],
                     None => {
                         self.peers.push(Peer::new(peer, now));
-                        self.events.push(Event::Joined { id: peer, name: String::new() });
+                        self.events.push(Event::Joined { id: peer, name: String::new(), generation: 0 });
                         self.peers.last_mut().unwrap()
                     }
                 };
@@ -1506,7 +1572,7 @@ impl Session {
                         Some(i) => &mut self.peers[i],
                         None => {
                             self.peers.push(Peer::new(peer, now));
-                            self.events.push(Event::Joined { id: peer, name: String::new() });
+                            self.events.push(Event::Joined { id: peer, name: String::new(), generation: 0 });
                             self.peers.last_mut().unwrap()
                         }
                     };
@@ -1802,6 +1868,40 @@ impl Link {
     /// [`Session::kick`].
     pub fn kick(&self, id: u8) -> bool {
         self.with(|s| s.kick(id))
+    }
+
+    /// [`Session::kick_session`]: sends away only that session, never a newer player the
+    /// link has already put in its slot.
+    pub fn kick_session(&self, session: crate::sessions::SessionId) -> bool {
+        self.with(|s| s.kick_session(session))
+    }
+
+    /// [`Session::set_sessions`].
+    pub fn set_sessions(&self, sessions: HashMap<u8, u32>) {
+        self.with(|s| s.set_sessions(sessions))
+    }
+
+    /// [`Session::session`].
+    pub fn session(&self, id: u8) -> Option<crate::sessions::SessionId> {
+        self.with(|s| s.session(id))
+    }
+
+    /// Run `f` on the link only while `session` is the player in its slot, under one
+    /// lock: what it sends cannot reach a newer player the link put there meanwhile
+    /// (`crate::sessions`). `None` when it is not.
+    pub fn for_session<R>(&self, session: crate::sessions::SessionId, f: impl FnOnce(&mut Session) -> R) -> Option<R> {
+        self.with(|s| s.is_session(session).then(|| f(s)))
+    }
+
+    /// [`Session::send_reliable`] to `session` alone, if it is still the player in its
+    /// slot. Whether it went.
+    pub fn send_to(&self, session: crate::sessions::SessionId, item: Vec<u8>) -> bool {
+        self.for_session(session, |s| s.send_reliable(Some(session.slot()), item)).is_some()
+    }
+
+    /// [`Session::admit`] for `session`, if it is still the player in its slot.
+    pub fn admit_session(&self, session: crate::sessions::SessionId) -> bool {
+        self.for_session(session, |s| s.admit(session.slot())).is_some()
     }
 
     pub fn send_progress(&self, what: Progress) {

@@ -614,8 +614,11 @@ pub enum Event {
     Welcomed(u8),
     /// The host had no free slot (guests only).
     Refused,
-    /// A peer joined (`name` is empty when only its state has been seen).
-    Joined { id: u8, name: String },
+    /// A peer joined (`name` is empty when only its state has been seen). On the host,
+    /// `generation` numbers this player among every one the link has taken (a player in a
+    /// slot another had is another generation; one back from a dropout keeps its own,
+    /// `crate::sessions::SessionId`); 0 on a guest.
+    Joined { id: u8, name: String, generation: u32 },
     State { id: u8, state: PlayerState },
     /// A peer went quiet; it keeps its slot for [`GRACE`].
     Lost(u8),
@@ -679,4 +682,41 @@ pub enum Event {
     /// Some of the host's moving actors (guests only), with the host's clock when they
     /// went (milliseconds) and this game's when they came.
     Actors { ms: u32, here_ms: u32, poses: Vec<ActorPose> },
+}
+
+impl Event {
+    /// The player whose event this is on the host (its slot): one it sent, or its joining,
+    /// dropout, return and leaving; `None` for what only a guest hears from the host.
+    pub fn sender(&self) -> Option<u8> {
+        match self {
+            Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } => Some(*id),
+            Event::State { id, .. }
+            | Event::Named { id, .. }
+            | Event::Look { id, .. }
+            | Event::Inputs { id, .. }
+            | Event::Reliable { id, .. }
+            | Event::Hit { id, .. }
+            | Event::Unlocked { id, .. }
+            | Event::Door { id, .. }
+            | Event::Campfire { id, .. }
+            | Event::Table { id, .. }
+            | Event::Anim { id, .. }
+            | Event::Progress { id, .. } => Some(*id),
+            Event::Welcomed(_)
+            | Event::Refused
+            | Event::HostLost
+            | Event::HostBack
+            | Event::HostGone
+            | Event::HostKey { .. }
+            | Event::HostKeyChanged { .. }
+            | Event::Npcs(_)
+            | Event::Clock(_)
+            | Event::Lines(_)
+            | Event::Presence { .. }
+            | Event::Wear(_)
+            | Event::Revived { .. }
+            | Event::Actors { .. }
+            | Event::MoveAck(_) => None,
+        }
+    }
 }
