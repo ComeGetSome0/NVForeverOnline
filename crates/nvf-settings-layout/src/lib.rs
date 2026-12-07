@@ -153,7 +153,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Sprint",
         ],
     ),
-    // Ship 0.8.1 co-op: the controller's split holds (`controls:padbind:`, nvf-play
+    // Ship 0.8.1 online: the controller's split holds (`controls:padbind:`, nvf-play
     // `bindings::SPLITS`) have no rows; they wait for the controller bindings' own PR
     // (nvf-play `pad::binding::KINDS`).
     section(
@@ -224,7 +224,7 @@ pub const SECTIONS: &[Section] = &[
         ],
     ),
     // The screens' own controls (`MODE_CONTROLS`, owner 2026-11-22: every multiplayer, minigame
-    // and Photo Mode key rebindable on both devices). Answering a co-op question:
+    // and Photo Mode key rebindable on both devices). Answering an online question:
     section(
         "Controls",
         Some("Multiplayer Questions"),

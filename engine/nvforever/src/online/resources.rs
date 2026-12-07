@@ -236,7 +236,7 @@ pub fn differs(ours: &[ArchivePrint], theirs: &[ArchivePrint]) -> Option<String>
         return None;
     }
     let mut line = words.join("; ");
-    while line.len() > nvf_coop::repl::ACCOUNT_TEXT_MAX {
+    while line.len() > nvf_net::repl::ACCOUNT_TEXT_MAX {
         line.pop();
     }
     Some(line)

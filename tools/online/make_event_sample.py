@@ -4,7 +4,7 @@ docs/design/online-server.md section 6.1 and 8, phase P3. The plugin has one que
 start-game-enabled, whose script runs from its source (NVForever compiles a unit whose
 source names its own functions, fnv_game::source_compile). On an online server, every
 ROUND seconds of real time, it makes each player a participant and gives each 10 XP and
-5 caps (RewardParticipants), then clears the round. In solo or co-op it does nothing
+5 caps (RewardParticipants), then clears the round. In solo or online play it does nothing
 (IsOnlineServer).
 
 Game data is never written: pass a folder of your own, an NVForever home's `mods`

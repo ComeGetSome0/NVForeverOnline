@@ -1,4 +1,4 @@
-//! A blackjack table several players sit at, against one dealer (the co-op fork; there is
+//! A blackjack table several players sit at, against one dealer (the online fork; there is
 //! no such table in the game). One player's game owns it ([`Shared`]): the shoe, the
 //! dealer's cards and every seat. Each seat is played on a [`Table`] of its own (the owner
 //! keeps one per seat), whose every card comes from the shared shoe; the cards each seat's

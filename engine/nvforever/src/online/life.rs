@@ -33,10 +33,10 @@
 //! Not yet [design]: a body drawn as the character's corpse (a bag stands for it),
 //! bodies kept over a server restart. Log: `life: ...`.
 
-use super::Coop;
+use super::OnlineState;
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_coop::repl::{self, Life};
+use nvf_net::repl::{self, Life};
 use nvf_play::loading::TravelRequest;
 use nvf_play::Travel;
 use std::sync::OnceLock;
@@ -217,7 +217,7 @@ fn spawn_at(world: &fnv_sim::World<'_>, point: Option<FormId>, fell: Option<(For
 /// The server sends player `id` where `m` says: its arrival there is right (`authority`).
 fn expect(authority: &mut super::authority::Authority, id: u8, m: &Life, now: f32) {
     if let Life::SpawnAt { world, interior, pos, .. } = m {
-        let place = if *interior != 0 { nvf_coop::net::Place::Interior(*interior) } else { nvf_coop::net::Place::Exterior(*world) };
+        let place = if *interior != 0 { nvf_net::net::Place::Interior(*interior) } else { nvf_net::net::Place::Exterior(*world) };
         authority.expect(id, place, *pos, now);
     }
 }
@@ -226,20 +226,20 @@ fn expect(authority: &mut super::authority::Authority, id: u8, m: &Life, now: f3
 #[allow(clippy::too_many_arguments)]
 pub fn lives_server(
     time: Res<Time>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
-    let coop = &mut *coop;
-    let heard = std::mem::take(&mut coop.repl.life_in);
-    let Some(link) = coop.link.as_ref() else {
-        coop.life = Lives::default();
+    let online_state = &mut *online_state;
+    let heard = std::mem::take(&mut online_state.repl.life_in);
+    let Some(link) = online_state.link.as_ref() else {
+        online_state.life = Lives::default();
         return;
     };
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let now = time.elapsed_secs();
     let set = settings();
-    let st = &mut coop.life;
+    let st = &mut online_state.life;
     if st.resolved.is_none() {
         let find = |name: &str| fnv_game::functions::console::form(&rt.game, name).map_err(|e| warn!("life: {name:?} is no form of this load order ({e}): left out"));
         let mut names = std::collections::BTreeMap::new();
@@ -264,36 +264,36 @@ pub fn lives_server(
         st.resolved = Some(r);
     }
     let res = st.resolved.clone().unwrap_or_default();
-    let name = |id: u8| coop.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
+    let name = |id: u8| online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
     // Characters new here start at the first-join list's point.
-    for id in coop.characters.take_new_here() {
+    for id in online_state.characters.take_new_here() {
         let Some(first) = res.first.first().copied() else { continue };
         if let Some((m, cell)) = spawn_at(&sim.world, Some(first), None, &res.kit) {
             info!("life: {} is new here: it starts at {} ({cell}) with {} stacks", name(id), res.names.get(&first).map_or("?", String::as_str), res.kit.len());
             // The kit is the server's gift: on the player's stand-in (`characters`).
             for (f, n) in &res.kit {
-                coop.characters.moved(id, f.0, *n);
+                online_state.characters.moved(id, f.0, *n);
             }
-            expect(&mut coop.authority, id, &m, now);
+            expect(&mut online_state.authority, id, &m, now);
             link.send_reliable(Some(id), repl::pack_life(&m));
         }
     }
     // Characters that came back go back where they were.
-    for (id, cell, pos, yaw) in coop.characters.take_returning() {
+    for (id, cell, pos, yaw) in online_state.characters.take_returning() {
         let (w, interior) = match sim.world.placed.world_of(cell) {
             Some(w) => (w.0, 0),
             None => (0, cell.0),
         };
         info!("life: {} comes back where it was: {cell} at ({:.0}, {:.0}, {:.0})", name(id), pos[0], pos[1], pos[2]);
         let m = Life::SpawnAt { world: w, interior, pos, yaw, kit: Vec::new() };
-        expect(&mut coop.authority, id, &m, now);
+        expect(&mut online_state.authority, id, &m, now);
         link.send_reliable(Some(id), repl::pack_life(&m));
     }
     // Deaths are the server's word (module notes): a stand-in out of health.
-    st.dead.retain(|id| coop.peers.contains_key(id));
+    st.dead.retain(|id| online_state.peers.contains_key(id));
     let mut died = Vec::new();
-    for (&id, q) in &coop.peers {
-        let Some(r) = q.actor.filter(|_| !st.dead.contains(&id) && coop.characters.on_stand_in(id)) else { continue };
+    for (&id, q) in &online_state.peers {
+        let Some(r) = q.actor.filter(|_| !st.dead.contains(&id) && online_state.characters.on_stand_in(id)) else { continue };
         if sim.world.peek(r).is_none() {
             continue;
         }
@@ -336,7 +336,7 @@ pub fn lives_server(
         }
         st.bodies.push((body, name(id), now));
         info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; {} spawn points offered", name(id), moved.len(), points.len());
-        if let Some(store) = coop.characters.store() {
+        if let Some(store) = online_state.characters.store() {
             store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], moved.len()));
             if let Some(inv) = sim.world.peek(body).and_then(|s| s.inventory.as_ref()) {
                 store.move_items(nvf_store::OWNER_CONTAINER, &super::stash::owner(body.0), super::stash::rows_of(inv), vec![(name(id), moved)]);
@@ -367,16 +367,16 @@ pub fn lives_server(
                 info!("life: {} comes back at {what} ({cell}) with {} stacks", name(id), res.kit.len());
                 // Whole again (stage 2).
                 st.dead.remove(&id);
-                if let Some(a) = coop.peers.get(&id).and_then(|q| q.actor) {
+                if let Some(a) = online_state.peers.get(&id).and_then(|q| q.actor) {
                     super::holdings::heal_whole(&mut rt.game, a);
                 }
                 for (f, n) in &res.kit {
-                    coop.characters.moved(id, f.0, *n);
+                    online_state.characters.moved(id, f.0, *n);
                 }
-                if let Some(store) = coop.characters.store() {
+                if let Some(store) = online_state.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                 }
-                expect(&mut coop.authority, id, &m, now);
+                expect(&mut online_state.authority, id, &m, now);
                 link.send_reliable(Some(id), repl::pack_life(&m));
             }
             _ => {}
@@ -396,24 +396,24 @@ pub fn lives_server(
 /// A player's game, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
 pub fn lives_client(
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut travel: MessageWriter<TravelRequest>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
 ) {
-    let coop = &mut *coop;
-    let heard = std::mem::take(&mut coop.repl.life_in);
-    let Some(link) = coop.link.as_ref() else {
-        coop.life = Lives::default();
+    let online_state = &mut *online_state;
+    let heard = std::mem::take(&mut online_state.repl.life_in);
+    let Some(link) = online_state.link.as_ref() else {
+        online_state.life = Lives::default();
         return;
     };
     // Only once the server was heard (its rules and world on their way).
-    if !coop.server_heard() {
+    if !online_state.server_heard() {
         return;
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
-    let st = &mut coop.life;
+    let st = &mut online_state.life;
     let dead = rt.game.is_dead(FormId::PLAYER_REF);
     if dead && !st.fell_told {
         st.fell_told = true;
@@ -451,7 +451,7 @@ pub fn lives_client(
                     let n = sim.world.remove_item(FormId::PLAYER_REF, item, n).unwrap_or(0);
                     if n > 0 {
                         moved += 1;
-                        coop.characters.excuse(item.0, n);
+                        online_state.characters.excuse(item.0, n);
                     }
                 }
                 info!("life: this player's things ({moved} stacks) are in its body {container:#010X}; {} spawn points offered", st.points.len());
@@ -469,8 +469,8 @@ pub fn lives_client(
                 if let (true, Some(c)) = (dead, corner.as_deref_mut()) {
                     c.push("You respawned".into());
                 }
-                coop.downed_at = None;
-                coop.told_respawn = false;
+                online_state.downed_at = None;
+                online_state.told_respawn = false;
                 st.fell_told = false;
                 st.emptied = false;
                 st.points.clear();

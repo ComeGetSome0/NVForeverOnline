@@ -51,7 +51,7 @@ pub const PERIOD: f32 = 2.0;
 const BLEND_CUT: f32 = 0.5;
 
 /// On another player's puppet: its player is cloaked by its own game's or an online
-/// server's word (`nvf_coop` `more_flag::CLOAKED`, online-server.md §26.37), so its body is
+/// server's word (`nvf_net` `more_flag::CLOAKED`, online-server.md §26.37), so its body is
 /// drawn see-through as an actor's at Chameleon 1 or more, whatever this world's copy of it
 /// holds; taken off when the field ends.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]

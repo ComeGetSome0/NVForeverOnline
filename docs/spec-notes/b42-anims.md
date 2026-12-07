@@ -5,7 +5,7 @@ the engine can play them natively (they otherwise rely on script-extender plugin
 engine does not load). Learnt from the mods' folder layout, their readme/ini text and
 the KF files' text keys; nothing of theirs is copied here or shipped.
 Code: `crates/fnv-actor/src/b42.rs` (folders, rules), `engine/nvforever/src/consume_anims.rs`
-(playing), `engine/nvf-coop/src/net.rs` (`AnimCue`, kind 16).
+(playing), `engine/nvf-net/src/net.rs` (`AnimCue`, kind 16).
 
 ## Consume (B42 Inject)
 

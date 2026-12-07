@@ -693,7 +693,7 @@ pub struct Quantity {
     /// The stack's size, the most it can move.
     pub max: i32,
     pub amount: i32,
-    /// The prompt's line instead of "How many?" (the co-op trade's price, `crate::coop_social::barter`).
+    /// The prompt's line instead of "How many?" (the online trade's price, `crate::online::social::barter`).
     pub label: Option<&'static str>,
 }
 
@@ -932,7 +932,7 @@ pub struct MenuModel {
     amount: Option<i32>,
     /// The container menu is picking a living actor's pocket ([`Steal`]).
     pub steal: Option<Steal>,
-    /// A co-op guest's container menu: quest items are the host's (it carries the
+    /// An online guest's container menu: quest items are the host's (it carries the
     /// quests) and are not listed (owner, items 123 and 130).
     pub guest: bool,
     /// Inventory: the Misc folder open, if any ([`Folder`]).
@@ -940,10 +940,10 @@ pub struct MenuModel {
     /// Inventory: the player's Caravan cards, one entry a card, set by the engine from
     /// the scripts' game ([`MenuModel::set_cards`]).
     pub cards: Vec<FormId>,
-    /// A co-op trade between two players drawn on the barter screen
-    /// (`crate::coop_social::barter`): its rows and commands are that module's, not
+    /// An online trade between two players drawn on the barter screen
+    /// (`crate::online::social::barter`): its rows and commands are that module's, not
     /// [`MenuModel::apply`]'s.
-    pub coop: bool,
+    pub player_trade: bool,
     /// An online server's player (`crate::menu::OnlineTrade`, online-server.md §18.3): an
     /// accepted trade is asked of the server, which makes it, before anything moves here.
     pub online: bool,
@@ -1248,7 +1248,7 @@ impl MenuModel {
             guest: false,
             folder: None,
             cards: Vec::new(),
-            coop: false,
+            player_trade: false,
             online: false,
             asked: None,
             waiting: false,
@@ -1356,7 +1356,7 @@ impl MenuModel {
                     let before = l.rows.len();
                     l.rows.retain(|r| !r.quest);
                     if l.rows.len() != before {
-                        bevy::log::info!("menu: {} quest item row(s) left out: the host's quests' (co-op guest)", before - l.rows.len());
+                        bevy::log::info!("menu: {} quest item row(s) left out: the host's quests' (online guest)", before - l.rows.len());
                     }
                 }
                 // The player's tweak keeps worn things out of a container's exchange [design: docs/design/tweaks.md].

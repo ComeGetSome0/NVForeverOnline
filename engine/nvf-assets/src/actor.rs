@@ -1511,7 +1511,7 @@ pub fn dismember_mesh(cpu: &Mesh, partitions: &[Partition], keep: impl Fn(&Parti
 /// for a mesh that has none. Bevy picks the skinned pipeline for a mesh that has joint
 /// attributes, while an entity with no `SkinnedMesh` is given the bind group without
 /// joint matrices; wgpu refuses every such draw as a validation error [observed: the
-/// owner's co-op guest, ship17, 2026-11-13: the B42 Loot pickup of the Exposed Prostitute
+/// owner's online guest, ship17, 2026-11-13: the B42 Loot pickup of the Exposed Prostitute
 /// Outfit held its skinned body, and the twenty errors let through closed the game].
 /// The vertices stay where the file has them, in the shape's own space.
 pub fn rigid_mesh(cpu: &Mesh) -> Option<Mesh> {

@@ -203,7 +203,7 @@ observed: the five casinos]:
     camera is nearer the reels than halfway to third person the player's body is out of
     its view (it came between the camera and the reels, ship4 2026-11-11).
   - Co-op: each player's slots view names the machine, the stops, the spin's number and how
-    long it has turned (`nvf_play::coop_tables::SlotsView`), so the others see the same
+    long it has turned (`nvf_play::online::minigames::tables::SlotsView`), so the others see the same
     reels turn and stop on that machine, and hear its pull and its win or loss there.
 - **The flat reels** (the fallback): three reels side by side, each a window three symbols
   high on a pale ground with the payline across the middle, the symbols the record's
@@ -243,7 +243,7 @@ observed: the five casinos]:
   242), played on the puppet's upper body.
 - **Co-op, the host decides the reels** (item 170, nvf-play `slots/coop.rs`) [design]: each
   player plays their own machine with their own chips. A guest's pull takes its bet and asks
-  the host for the roll (`coop_tables::SlotsAction::Spin`, its table the machine); the host
+  the host for the roll (`online::minigames::tables::SlotsAction::Spin`, its table the machine); the host
   rolls with its own generator (or to the test aid's line the spin carries) and answers with
   one `SlotsPlay` (machine, player, spin number, bet, the stops, what the line pays), and the
   guest's reels turn to those stops; the guest pays itself from its own session, so the

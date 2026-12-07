@@ -1254,7 +1254,7 @@ impl Plugin for LipsPlugin {
             .add_systems(PreUpdate, untouch)
             .add_systems(
                 Update,
-                // Faces stand still while photo mode holds the view (co-op).
+                // Faces stand still while photo mode holds the view (online).
                 (drive.run_if(nvf_play::photo_mode::view_live), turn_heads)
                     .chain()
                     // An online server draws no faces: nobody looks at them there.

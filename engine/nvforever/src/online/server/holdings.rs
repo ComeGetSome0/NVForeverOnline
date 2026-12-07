@@ -29,7 +29,7 @@
 //!   says when a player dies (`online::life`).
 
 use fnv_sim::{FormId, Inventory};
-use nvf_coop::net::{self, intent};
+use nvf_net::net::{self, intent};
 use std::collections::BTreeMap;
 
 /// How long a fall in an item's count waits for a move that explains it (seconds).

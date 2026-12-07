@@ -1,7 +1,7 @@
 //! kNVSE's AnimGroupOverride files as clip replacements (docs/spec-notes/knvse-anim-folders.md):
 //! the files a mod gives, by the clip name they stand in for ([`override_stems`]), and
 //! the file that plays for a clip name now ([`pick`]). The player's rigs take their list
-//! from the game every frame (`player_body.rs`). The other bodies (NPCs, and the co-op
+//! from the game every frame (`player_body.rs`). The other bodies (NPCs, and the online
 //! puppets, which have no actor in this game) take the files the folders give their
 //! weapon with no condition ([`HeldOverrides`], `fnv_game` `weapon_anim_files`): their
 //! stance's aim and draw clips (`weapons::Stance::load_with`), and their attack, reload
@@ -59,7 +59,7 @@ fn share(script: Option<Res<nvf_play::script::ScriptState>>, world: Option<Res<c
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     let Some(files) = game.weapon_anim_files(false) else { return };
     let map: HashMap<FormId, Arc<ByStem>> = files.into_iter().map(|(w, list)| (w, Arc::new(override_stems(&list)))).filter(|(_, m)| !m.is_empty()).collect();
-    info!("anim overrides: {} form(s) with third-person files no condition holds back (NPCs and co-op puppets holding them)", map.len());
+    info!("anim overrides: {} form(s) with third-person files no condition holds back (NPCs and online puppets holding them)", map.len());
     if let Ok(mut m) = held.map.lock() {
         *m = map;
     }

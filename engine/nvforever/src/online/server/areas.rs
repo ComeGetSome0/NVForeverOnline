@@ -1,14 +1,14 @@
-//! Co-op replication: players in one game in different places, far apart (overnight
-//! item 109) [design: overnight-results `coop-multi-area-feasibility-1108.md`, its step 1
+//! Online replication: players in one game in different places, far apart (overnight
+//! item 109) [design: overnight-results `online_state-multi-area-feasibility-1108.md`, its step 1
 //! and the AI half of step 2].
 //!
 //! The host's game simulates each guest's surroundings as it does its own while the
 //! guest is away from it:
 //!
 //! - **Scripts, OnLoad and packages**: the cells around each guest are in
-//!   `Game::loaded_cells` with the host's (`Game::set_coop_cells`).
+//!   `Game::loaded_cells` with the host's (`Game::set_online_cells`).
 //! - **The AI's high process**: the residents there walk, take up their packages and
-//!   fight every frame (`Streamer::coop_areas`, `residents::simulated`), on the navmesh:
+//!   fight every frame (`Streamer::online_areas`, `residents::simulated`), on the navmesh:
 //!   the host's physics covers its own cells only, so there is no collision there.
 //! - **Drawing**: each guest draws its own surroundings (its own streamer), with the
 //!   host's actors there where the host's AI has them (`Residents::simulated_undrawn`,
@@ -65,19 +65,19 @@ pub(in crate::online) struct Areas {
 
 /// The host's side, each frame: the guests' surroundings join what it simulates.
 #[allow(clippy::type_complexity)]
-pub(in crate::online) fn coop_areas(
+pub(in crate::online) fn online_areas(
     time: Res<Time>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut streamer: ResMut<Streamer>,
     (mut script, residents, world, loc): (Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<Residents>>, Option<Res<WorldData>>, Option<Res<Location>>),
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
 ) {
-    let coop = &mut *coop;
-    let hosting = coop.link.as_ref().is_some_and(|l| l.is_host());
+    let online_state = &mut *online_state;
+    let hosting = online_state.link.as_ref().is_some_and(|l| l.is_host());
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     let (Some(game), Some(world), Some(loc), true) = (game, world, loc, hosting) else {
-        if !streamer.coop_areas.is_empty() {
-            streamer.coop_areas.clear();
+        if !streamer.online_areas.is_empty() {
+            streamer.online_areas.clear();
         }
         if let Some(p) = phys.as_deref_mut().filter(|p| !p.extra_centres.is_empty() || !p.extra_interiors.is_empty()) {
             p.extra_centres.clear();
@@ -90,7 +90,7 @@ pub(in crate::online) fn coop_areas(
     let mut areas = Vec::new();
     let mut now_list = Vec::new();
     let mut cells = BTreeSet::new();
-    for (&id, p) in coop.peers.iter().filter(|(_, p)| !p.lost) {
+    for (&id, p) in online_state.peers.iter().filter(|(_, p)| !p.lost) {
         let Some((_, s)) = p.samples.back() else { continue };
         let centre = fnv_world::cell_of(s.feet[0], s.feet[1]);
         match s.place {
@@ -112,32 +112,32 @@ pub(in crate::online) fn coop_areas(
         }
         now_list.push((id, s.place, centre));
     }
-    if now_list != coop.areas.last {
+    if now_list != online_state.areas.last {
         for (id, place, centre) in &now_list {
-            if !coop.areas.last.iter().any(|(i, p, c)| i == id && p == place && c == centre) {
-                info!("co-op areas: player {} is away from the host, in {}: its surroundings are simulated here", id + 1, place_name(&world, *place, *centre));
+            if !online_state.areas.last.iter().any(|(i, p, c)| i == id && p == place && c == centre) {
+                info!("online areas: player {} is away from the host, in {}: its surroundings are simulated here", id + 1, place_name(&world, *place, *centre));
             }
         }
-        for (id, ..) in coop.areas.last.iter().filter(|(i, ..)| !now_list.iter().any(|(j, ..)| j == i)) {
-            info!("co-op areas: player {} is back in the host's area (or gone)", id + 1);
+        for (id, ..) in online_state.areas.last.iter().filter(|(i, ..)| !now_list.iter().any(|(j, ..)| j == i)) {
+            info!("online areas: player {} is back in the host's area (or gone)", id + 1);
         }
-        coop.areas.last = now_list;
+        online_state.areas.last = now_list;
     }
     // An online server's physics holds its players' squares outdoors in its worldspace too
     // (P8): their actors get bodies and the real combat there, not `far_combat`'s.
     if let Some(p) = phys.as_deref_mut() {
         let centres: Vec<(i32, i32)> = if p.space == nvf_play::phys::cells::Space::Exterior {
-            coop.areas.last.iter().filter_map(|(_, place, c)| matches!(place, Place::Exterior(w) if *w == p.worldspace).then_some(*c)).collect()
+            online_state.areas.last.iter().filter_map(|(_, place, c)| matches!(place, Place::Exterior(w) if *w == p.worldspace).then_some(*c)).collect()
         } else {
             Vec::new()
         };
         if p.extra_centres != centres {
-            info!("co-op areas: the server's physics holds {} player area(s) besides its own", centres.len());
+            info!("online areas: the server's physics holds {} player area(s) besides its own", centres.len());
             p.extra_centres = centres;
         }
         // Its players' interiors, each in a space of its own (P8): a tag kept while the
         // interior is held, the lowest free one for a new one.
-        let inside: Vec<u32> = coop.areas.last.iter().filter_map(|(_, place, _)| match place { Place::Interior(c) if p.space != nvf_play::phys::cells::Space::Interior(*c) => Some(*c), _ => None }).collect();
+        let inside: Vec<u32> = online_state.areas.last.iter().filter_map(|(_, place, _)| match place { Place::Interior(c) if p.space != nvf_play::phys::cells::Space::Interior(*c) => Some(*c), _ => None }).collect();
         let before = p.extra_interiors.len();
         p.extra_interiors.retain(|c, _| inside.contains(c));
         for c in inside {
@@ -146,18 +146,18 @@ pub(in crate::online) fn coop_areas(
             }
             match free_space(|t| p.extra_interiors.values().any(|u| *u == t) || p.extra_worlds.values().any(|e| e.0 == t)) {
                 Some(t) => {
-                    info!("co-op areas: the server's physics holds interior {c:#010X} in space {t}");
+                    info!("online areas: the server's physics holds interior {c:#010X} in space {t}");
                     p.extra_interiors.insert(c, t);
                 }
-                None => warn!("co-op areas: no space left for interior {c:#010X}: its actors stay simulated undrawn"),
+                None => warn!("online areas: no space left for interior {c:#010X}: its actors stay simulated undrawn"),
             }
         }
         if p.extra_interiors.len() < before {
-            info!("co-op areas: the server's physics holds {} player interior(s)", p.extra_interiors.len());
+            info!("online areas: the server's physics holds {} player interior(s)", p.extra_interiors.len());
         }
         // Its players in other worldspaces, each worldspace a space of its own (P8), with
         // their squares: tags from the same pool as the interiors'.
-        let worlds = if p.space == nvf_play::phys::cells::Space::Exterior { other_worlds(&coop.areas.last, p.worldspace) } else { BTreeMap::new() };
+        let worlds = if p.space == nvf_play::phys::cells::Space::Exterior { other_worlds(&online_state.areas.last, p.worldspace) } else { BTreeMap::new() };
         let before = p.extra_worlds.len();
         p.extra_worlds.retain(|w, _| worlds.contains_key(w));
         for (w, centres) in worlds {
@@ -168,25 +168,25 @@ pub(in crate::online) fn coop_areas(
             let used = |t: u8| p.extra_interiors.values().any(|u| *u == t) || p.extra_worlds.values().any(|e| e.0 == t);
             match free_space(used) {
                 Some(t) => {
-                    info!("co-op areas: the server's physics holds worldspace {w:#010X} in space {t}");
+                    info!("online areas: the server's physics holds worldspace {w:#010X} in space {t}");
                     p.extra_worlds.insert(w, (t, centres));
                 }
-                None => warn!("co-op areas: no space left for worldspace {w:#010X}: its actors stay simulated undrawn"),
+                None => warn!("online areas: no space left for worldspace {w:#010X}: its actors stay simulated undrawn"),
             }
         }
         if p.extra_worlds.len() < before {
-            info!("co-op areas: the server's physics holds {} other worldspace(s)", p.extra_worlds.len());
+            info!("online areas: the server's physics holds {} other worldspace(s)", p.extra_worlds.len());
         }
     }
-    if streamer.coop_areas != areas {
-        streamer.coop_areas = areas;
+    if streamer.online_areas != areas {
+        streamer.online_areas = areas;
     }
     // The interiors a player waiting for its place's state (`replication`) may be answered
     // about: loaded, and everyone present there in the actor stream.
-    coop.repl.inside_ready.clear();
-    if coop.repl.sync_waits() {
-        let sent: std::collections::HashSet<u32> = coop.repl.host_npcs.iter().map(|n| n.reference).collect();
-        for (_, place, _) in &coop.areas.last {
+    online_state.repl.inside_ready.clear();
+    if online_state.repl.sync_waits() {
+        let sent: std::collections::HashSet<u32> = online_state.repl.host_npcs.iter().map(|n| n.reference).collect();
+        for (_, place, _) in &online_state.areas.last {
             let Place::Interior(c) = *place else { continue };
             let cell = nvf_play::phys::cells::PhysCell::Interior(c);
             // With every physics space taken the interior is simulated undrawn: nothing of
@@ -194,26 +194,26 @@ pub(in crate::online) fn coop_areas(
             let apart = phys.as_deref().is_none_or(|p| p.extra_interiors.contains_key(&c) || free_space(|t| p.extra_interiors.values().any(|u| *u == t) || p.extra_worlds.values().any(|e| e.0 == t)).is_some());
             let loaded = !apart || (streamer.extra_interiors.contains_key(&c) && phys.as_deref().is_none_or(|p| p.cells.contains_key(&cell)));
             if loaded && residents.as_deref().is_none_or(|r| r.present_in(c).all(|x| sent.contains(&x))) {
-                coop.repl.inside_ready.insert(c);
+                online_state.repl.inside_ready.insert(c);
             }
         }
         // The start place's own interior (a server started indoors).
         if let Place::Interior(c) = here {
             if phys.as_deref().is_none_or(|p| p.loading_done()) {
-                coop.repl.inside_ready.insert(c);
+                online_state.repl.inside_ready.insert(c);
             }
         }
     }
-    game.set_coop_cells(cells);
+    game.set_online_cells(cells);
     // The cost: frame time, the process's memory and each area's actors, now and then.
-    let a = &mut coop.areas;
+    let a = &mut online_state.areas;
     a.frames += 1;
     a.frame_secs += time.delta_secs();
     let now = time.elapsed_secs();
     if now - a.last_log >= LOG_EVERY {
         let undrawn = residents.as_deref().map(|r| r.simulated_undrawn(&world, &streamer)).unwrap_or_default();
         let per: Vec<String> = streamer
-            .coop_areas
+            .online_areas
             .iter()
             .zip(&a.last)
             .map(|(area, (id, place, centre))| {
@@ -222,7 +222,7 @@ pub(in crate::online) fn coop_areas(
             })
             .collect();
         info!(
-            "co-op areas: {} away from the host; host frame avg {:.2} ms over {} frames; private memory {} MB; script cells {}{}{}",
+            "online areas: {} away from the host; host frame avg {:.2} ms over {} frames; private memory {} MB; script cells {}{}{}",
             per.len(),
             1000.0 * a.frame_secs / a.frames.max(1) as f32,
             a.frames,

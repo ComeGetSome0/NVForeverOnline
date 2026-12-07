@@ -14,7 +14,7 @@
 //!
 //! Log: `roles: ...`.
 
-use crate::online::Coop;
+use crate::online::OnlineState;
 use bevy::prelude::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -43,8 +43,8 @@ pub fn is_admin_name(name: &str) -> bool {
 }
 
 /// Whether player `id` is logged in to an admin's account.
-pub fn is_admin(coop: &Coop, id: u8) -> bool {
-    coop.accounts.account_of(id).is_some_and(is_admin_name)
+pub fn is_admin(online_state: &OnlineState, id: u8) -> bool {
+    online_state.accounts.account_of(id).is_some_and(is_admin_name)
 }
 
 /// Make the account `name` an admin, or not, for this run; one no longer an admin leaves
@@ -79,8 +79,8 @@ pub fn is_god_name(name: &str) -> bool {
 }
 
 /// Whether player `id` is in godmode.
-pub fn is_god(coop: &Coop, id: u8) -> bool {
-    coop.accounts.account_of(id).is_some_and(is_god_name)
+pub fn is_god(online_state: &OnlineState, id: u8) -> bool {
+    online_state.accounts.account_of(id).is_some_and(is_god_name)
 }
 
 /// Put the account `name` in godmode or take it out. Refused for one not an admin.

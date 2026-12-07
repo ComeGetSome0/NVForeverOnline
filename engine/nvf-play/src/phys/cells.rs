@@ -11,7 +11,7 @@ use fnv_world::cell_of;
 /// Exterior squares loaded around the player's square in each direction.
 pub const RADIUS: i32 = 1;
 /// Squares of another worldspace loaded around each of its players there (P8): 5 x 5, the
-/// squares whose actors the server draws there (nvforever `coop::areas`).
+/// squares whose actors the server draws there (nvforever `online::areas`).
 pub const WORLD_RADIUS: i32 = 2;
 /// Extra squares a loaded cell may lag behind before it is dropped.
 pub const HYSTERESIS: i32 = 1;
@@ -78,7 +78,7 @@ pub fn plan(space: Space, loaded: &[PhysCell], feet: [f32; 3]) -> Plan {
 /// [`plan`] with more exterior centres (grid squares) kept loaded as the player's is, in
 /// the same worldspace, and more interiors kept loaded (in spaces of their own,
 /// `fnv_phys::PhysWorld::set_ref_space`): an online server's players (nvforever
-/// `coop::areas`, P8). Inside, the interior, and those interiors.
+/// `online::areas`, P8). Inside, the interior, and those interiors.
 pub fn plan_with(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i32)], interiors: &[u32], worlds: &[(u32, Vec<(i32, i32)>)]) -> Plan {
     let mut p = plan_one(space, loaded, feet, extra);
     // Another worldspace's square stays while one of its players is within reach of it.

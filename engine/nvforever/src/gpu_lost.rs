@@ -1,5 +1,5 @@
 //! A lost GPU device, or another GPU error the game cannot draw past (owner's 5-player
-//! co-op stress test, 2026-11-05: the AMD driver dropped the device and the game then
+//! online stress test, 2026-11-05: the AMD driver dropped the device and the game then
 //! panicked in Bevy on a buffer map).
 //!
 //! What happens: Bevy's renderer reports the error to [`crate::crash`]'s render error

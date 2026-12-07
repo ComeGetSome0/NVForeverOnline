@@ -118,7 +118,7 @@ Code: `engine/nvf-play/src/grass_fire.rs` (the model, the ignition, the actors),
 - The host decides [design]: only the host lights, spreads and puts out fires and burns
   NPCs. Each patch the host lights goes to every guest as a reliable `GrassFire` effect
   (patch, ground height, fire, item, who lit it, seconds left to burn,
-  `nvf_coop::repl::Effect`); the guest burns that patch for those seconds
+  `nvf_net::repl::Effect`); the guest burns that patch for those seconds
   (`Fires::light_remote`), so its grass glows and chars, and its flames, smoke and
   light come from the same events as the host's (§6), with the same patch-seeded spots.
 - A guest's own burning landing (its Flamer's flame, an incendiary round) is not lit on

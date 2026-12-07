@@ -1,6 +1,6 @@
 //! The slot machines in use now, by placed machine (item 170): this player's own (the open
-//! menu's [`super::Session::machine`]) and, in co-op, the other players' (their table
-//! views, `crate::coop_tables::SlotsView`, which name the machine, the stops and how long
+//! menu's [`super::Session::machine`]) and, in online play, the other players' (their table
+//! views, `crate::online::minigames::tables::SlotsView`, which name the machine, the stops and how long
 //! the spin has turned). nvforever `slots_view.rs` turns the reels of each on the machine
 //! in the world, so a passer-by sees the same spin and result as the player at it.
 //!
@@ -9,7 +9,7 @@
 //! 0.25 s; a view missed shows the reels at the new stops].
 
 use super::{reel_positions, Phase, SlotsScreen, REEL_STOPS};
-use crate::coop_tables::{game, SlotsView, Tables, VIEW_STALE};
+use crate::online::minigames::tables::{game, SlotsView, Tables, VIEW_STALE};
 use crate::pause::AidTime;
 use crate::script::ScriptState;
 use bevy::prelude::*;
@@ -22,7 +22,7 @@ use std::collections::HashMap;
 pub enum Player {
     /// This player's, the open menu's.
     Me,
-    /// Another co-op player's (its id).
+    /// Another online player's (its id).
     Other(u8),
 }
 

@@ -19,7 +19,7 @@
 //!   into the solid as a thin light band round its middle (owner, playtest 119, item 160).
 //!   The solids' UVs (balls 1 to 8) are drawn in towards their cell's middle by
 //!   [`UV_INSET`] texels, so they never sample outside the cell [design].
-//! - **Watchers**: a co-op player near a table another player plays sees its balls too, as
+//! - **Watchers**: an online player near a table another player plays sees its balls too, as
 //!   replayed from each shot's strike (`nvf_play::pool::PoolWatch`).
 //! - **The lamp** ([`table_light`]): a soft warm downlight over the cloth while a table is
 //!   played (one's own or one watched), fading in as the game starts and out after, so the

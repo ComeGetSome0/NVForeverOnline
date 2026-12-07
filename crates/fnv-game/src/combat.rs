@@ -90,7 +90,7 @@ pub struct DestructionChange {
 }
 
 /// Whether a hit on an actor that is in a conversation with a player does no damage
-/// (co-op; owner 2026-11-10: "Players only and a setting"): a hit that is not a
+/// (online; owner 2026-11-10: "Players only and a setting"): a hit that is not a
 /// player's never lands (another NPC's, a creature's, a trap's, an explosion nobody
 /// owns); a player's lands unless the host's setting says nobody may kill it meanwhile.
 pub fn talk_guard(by_player: bool, players_may_kill: bool) -> bool {
@@ -439,8 +439,8 @@ impl Game<'_> {
             .base_data_source(r)
             .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
         let ghost = r != FormId::PLAYER_REF && self.is_ghost(r);
-        // An online server's player in godmode (`Game::coop_gods`).
-        invulnerable || ghost || self.coop_gods.contains(&r) || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
+        // An online server's player in godmode (`Game::online_gods`).
+        invulnerable || ghost || self.online_gods.contains(&r) || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
     }
 
     /// A creature's own attack: its damage (CREA DATA Damage) and its reach (RNAM Attack
@@ -474,17 +474,17 @@ impl Game<'_> {
         if self.is_dead(r) {
             return false;
         }
-        // A co-op guest's kill is the player's, as a companion's is: GetKiller, IsKiller
+        // An online guest's kill is the player's, as a companion's is: GetKiller, IsKiller
         // player, OnDeath's killer, kill counts and karma all see the player, so the host's
         // quests move on exactly as for its own kill (owner, item 130 Q2) [design].
         let raw_killer = killer;
         let killer = killer.map(|k| self.as_player(k));
         // Karma and murder are judged while the victim still lives (`crate::crime`). A
         // guest's karma, kill count and kill challenges are its own character's, queued
-        // for it rather than given to the host's player (`crate::coop_kills`; plan §4.2,
+        // for it rather than given to the host's player (`crate::online::kills`; plan §4.2,
         // owner, 2026-11-18) [design].
         if killer == Some(FormId::PLAYER_REF) && r != FormId::PLAYER_REF {
-            match raw_killer.filter(|&k| self.is_coop_actor(k)) {
+            match raw_killer.filter(|&k| self.is_online_actor(k)) {
                 Some(guest) => {
                     let from = self.crimes.notes.len();
                     let karma = self.player_kills_karma(r, false);
@@ -495,7 +495,7 @@ impl Game<'_> {
                             _ => None,
                         })
                         .collect();
-                    self.coop_guest_killed(r, guest, karma, infamy);
+                    self.remote_client_killed(r, guest, karma, infamy);
                 }
                 None => {
                     self.player_kills(r);
@@ -638,7 +638,7 @@ impl Game<'_> {
         let amount = amount * self.damage_mult(caster, target);
         let dealt = amount.max(0.0).min((before - floor).max(0.0));
         actor::add_damage(self, target, HEALTH, dealt);
-        let players_side = caster.is_some_and(|c| self.kill_earns_xp(c) || self.is_coop_actor(c));
+        let players_side = caster.is_some_and(|c| self.kill_earns_xp(c) || self.is_online_actor(c));
         if let Some(c) = caster {
             self.note_player_hit(target, c, dealt);
         }
@@ -701,14 +701,14 @@ impl Game<'_> {
             let corpse = self.is_dead(target);
             return HitResult { health, max_health, immune: true, corpse, overkill: if corpse { damage.max(0.0) } else { 0.0 }, ..HitResult::default() };
         }
-        // In a conversation with a player (co-op): only the players' hits land, or
+        // In a conversation with a player (online): only the players' hits land, or
         // nobody's when the host's setting is off ([`talk_guard`]).
-        if self.coop_talking.contains(&target) {
-            let by_player = info.attacker.is_some_and(|a| a == FormId::PLAYER_REF || self.is_coop_actor(a));
-            if talk_guard(by_player, self.coop_talk_kill) {
+        if self.online_talking.contains(&target) {
+            let by_player = info.attacker.is_some_and(|a| a == FormId::PLAYER_REF || self.is_online_actor(a));
+            if talk_guard(by_player, self.online_talk_kill) {
                 let health = actor::actor_value(self, target, HEALTH).unwrap_or(max_health);
                 tracing::info!(
-                    "co-op: {target} is in a conversation with a player: the hit by {} does no damage ({})",
+                    "online: {target} is in a conversation with a player: the hit by {} does no damage ({})",
                     info.attacker.map_or_else(|| "nobody".to_string(), |a| a.to_string()),
                     if by_player { "the host's setting: players cannot kill it meanwhile" } else { "not a player's" }
                 );
@@ -762,7 +762,7 @@ impl Game<'_> {
         self.jip.hits.insert(target, rec);
         self.jip_event("hit", Some(target), Vec::new());
         actor::add_damage(self, target, HEALTH, dealt);
-        let players_side = info.attacker.is_some_and(|a| self.kill_earns_xp(a) || self.is_coop_actor(a));
+        let players_side = info.attacker.is_some_and(|a| self.kill_earns_xp(a) || self.is_online_actor(a));
         if let Some(a) = info.attacker {
             self.note_player_hit(target, a, dealt);
         }
@@ -812,10 +812,10 @@ impl Game<'_> {
         if info.attacker == Some(FormId::PLAYER_REF) {
             let part = crate::challenges::body_part(info.limb.map(|l| l.condition), info.location);
             self.challenge_hit(target, info.weapon, part, dealt, info.critical, out.crippled);
-        } else if let Some(guest) = info.attacker.filter(|&a| self.is_coop_actor(a)) {
-            // A guest's hit counts towards its own character's challenges (`crate::coop_kills`).
+        } else if let Some(guest) = info.attacker.filter(|&a| self.is_online_actor(a)) {
+            // A guest's hit counts towards its own character's challenges (`crate::online::kills`).
             let part = crate::challenges::body_part(info.limb.map(|l| l.condition), info.location);
-            self.coop_kills.hits_out.push(crate::coop_kills::HitCredit { player: guest, target, weapon: info.weapon, part, dealt, critical: info.critical, crippled: out.crippled });
+            self.online_kills.hits_out.push(crate::online::kills::HitCredit { player: guest, target, weapon: info.weapon, part, dealt, critical: info.critical, crippled: out.crippled });
         }
         // Immortal mode 1 holds the player at 1 HP: no death, no knockout.
         if health <= floor && !self.is_dead(target) && immortal == 0 {
@@ -865,12 +865,12 @@ impl Game<'_> {
     /// gives a projectile reference for a ranged hit on a non-actor, and we have no
     /// projectile references.]
     ///
-    /// A co-op guest's shot (its actor the attacker) is the player's, as a companion's
+    /// An online guest's shot (its actor the attacker) is the player's, as a companion's
     /// kill is (`Game::kill`): the blocks see the player as the attacker, and the player's
     /// weapon questions answer for the guest's shot ([`Game::shot_for_player`]), so the
     /// tutorial's bottles count a guest's hits as the host's (item 111) [design].
     pub fn hit_object(&mut self, target: FormId, info: HitInfo) -> bool {
-        let guest = info.attacker.filter(|&a| self.is_coop_actor(a));
+        let guest = info.attacker.filter(|&a| self.is_online_actor(a));
         let attacker = info.attacker.map(|a| self.as_player(a));
         let was = self.shot_for_player;
         if guest.is_some() {

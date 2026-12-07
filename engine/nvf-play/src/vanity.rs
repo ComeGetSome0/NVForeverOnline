@@ -8,7 +8,7 @@
 //!   turns it off [design]. A run-time change (the console's `setgs fVanityModeAutoDelay`)
 //!   counts from the next frame ([`delay_of`]) [hypothesis: as the original reads its game
 //!   settings]. The camera shows this player's own body from outside, with no name tag over
-//!   it: in co-op that is the one body more in this player's view (the 2026-11-20 split
+//!   it: in online play that is the one body more in this player's view (the 2026-11-20 split
 //!   relay frames: every untagged body was its own player's, the frames taken after
 //!   `vanity camera: on`) [observed].
 //! - **What** [hypothesis: the original's circling camera is not captured; observer check
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(v.step(1000.0, false, true, 0.0), None);
     }
 
-    /// `setgs fVanityModeAutoDelay 0` turns it off for the run (the co-op test runs, where
+    /// `setgs fVanityModeAutoDelay 0` turns it off for the run (the online test runs, where
     /// nobody touches a player for minutes), as a change of the master's 120 does.
     #[test]
     fn a_console_change_of_the_delay_counts() {

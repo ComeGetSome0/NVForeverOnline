@@ -721,7 +721,7 @@ mod tests {
     use super::*;
     use fnv_actor::weapon::{ClipFacts, Stage};
 
-    /// An NPC's or co-op puppet's Colt Anaconda: the speed loader's shapes, which the
+    /// An NPC's or online puppet's Colt Anaconda: the speed loader's shapes, which the
     /// model rests hidden, spawn hidden; the cylinder and casings show.
     #[test]
     fn an_actors_revolver_holds_no_speed_loader() {

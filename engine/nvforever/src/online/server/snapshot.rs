@@ -14,7 +14,7 @@
 //! Not yet [design]: a snapshot at shutdown (the save is written by a thread a quitting
 //! game does not wait for), a body's time to go (it starts again after a restart).
 
-use crate::online::Coop;
+use crate::online::OnlineState;
 use bevy::prelude::*;
 use std::sync::OnceLock;
 
@@ -84,18 +84,18 @@ pub struct Snapshots {
 /// Each frame on a server (module notes).
 pub fn take_snapshots(
     time: Res<Time<Real>>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut saves: MessageWriter<nvf_play::save::SaveRequest>,
     mut done: MessageReader<nvf_play::save::SaveDone>,
 ) {
-    let coop = &mut *coop;
+    let online_state = &mut *online_state;
     let done: Vec<nvf_play::save::SaveDone> = done.read().cloned().collect();
-    if !coop.link.as_ref().is_some_and(|l| l.is_host()) {
+    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) {
         return;
     }
     let now = time.elapsed_secs();
     let every = MINUTES.get().copied().unwrap_or(5.0) * 60.0;
-    let st = &mut coop.snapshot;
+    let st = &mut online_state.snapshot;
     // The first a minute after the start, then every `every`.
     let last = *st.last.get_or_insert(now - every + 60.0);
     if st.now || now - last >= every {
@@ -111,7 +111,7 @@ pub fn take_snapshots(
             (Ok(()), Ok(bytes)) => {
                 st.taken += 1;
                 info!("snapshot: the world kept in the database ({} KB, snapshot {})", bytes.len() / 1024, st.taken);
-                if let Some(store) = coop.characters.store() {
+                if let Some(store) = online_state.characters.store() {
                     store.save_world(bytes);
                 }
             }

@@ -3,7 +3,7 @@
 //!
 //! - **Where it lies.** While a player is down, its puppet's pelvis here is where it is
 //!   revived from: [`Peer::body`], told to the crosshair's targeting through
-//!   `nvf_play::coop_social::Mate::body`, so the "Revive" rollover is on the body where it
+//!   `nvf_play::online::social::Mate::body`, so the "Revive" rollover is on the body where it
 //!   slid or rolled to, not where the player stood when it went down.
 //! - **Getting up.** Revived, its own game gets the player up from where its body lies
 //!   with the knockdown's get-up clip (`player_knockdown.rs`). Here its puppet does the
@@ -17,9 +17,9 @@
 //!   without a snap (owner, 2026-11-09: "adjust discrepancies while they get up, try not
 //!   to snap/teleport"; [`BLEND_FROM`]). A corpse that stays down is left where it lies. It starts when the revived player's own body starts (its state stops
 //!   saying `flag::LYING`), so both screens see it get up together. Without a body, a ragdoll pose or a clip, the puppet is drawn anew
-//!   standing, as before. Log: `co-op: <name> gets up face up (<clip>, 2.3 s)`.
+//!   standing, as before. Log: `online: <name> gets up face up (<clip>, 2.3 s)`.
 
-use crate::online::{label, Coop, Puppet};
+use crate::online::{label, OnlineState, Puppet};
 use crate::knockouts::{bone, face_up, pelvis_head};
 use crate::limbs::ActorRig;
 use crate::locomotion::{Dying, Locomotion};
@@ -72,7 +72,7 @@ type Body = (Entity, &'static RefVisual, &'static ActorRig, Option<&'static Loco
 pub(in crate::online) fn bodies(
     mut commands: Commands,
     time: Res<Time>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     mut ragdolls: ResMut<Ragdolls>,
     mut puppets: Query<Body, With<Puppet>>,
@@ -80,7 +80,7 @@ pub(in crate::online) fn bodies(
     parents: Query<&ChildOf>,
 ) {
     let now = time.elapsed_secs();
-    for (&id, p) in coop.peers.iter_mut() {
+    for (&id, p) in online_state.peers.iter_mut() {
         let found = p.root.and_then(|e| puppets.get_mut(e).ok());
         if p.down {
             p.body = found.as_ref().and_then(|(_, _, rig, ..)| bone(rig, &globals, "Bip01 Pelvis")).map(nvf_play::space::to_game);
@@ -90,7 +90,7 @@ pub(in crate::online) fn bodies(
         let name = label(id, &p.name);
         let Some((e, v, rig, lo, mut t, gt, corpse)) = found else {
             if matches!(rising, Rising::Start { since } if now - since > START_WAIT) {
-                info!("co-op: {name}'s body is not here to get up: drawn standing");
+                info!("online: {name}'s body is not here to get up: drawn standing");
                 p.rising = None;
                 p.redraw = true;
             }
@@ -100,14 +100,14 @@ pub(in crate::online) fn bodies(
             // The revived player's own body still lies (`flag::LYING`): so does this one.
             // (At least [`MIN_LIE`]: the loser of a duel starts here at its fall, maybe
             // before its first sample saying it lies has come.)
-            Rising::Start { since } if now - since < START_WAIT && (now - since < MIN_LIE || p.samples.back().is_some_and(|(_, s)| s.has(nvf_coop::net::flag::LYING))) => {}
+            Rising::Start { since } if now - since < START_WAIT && (now - since < MIN_LIE || p.samples.back().is_some_and(|(_, s)| s.has(nvf_net::net::flag::LYING))) => {}
             Rising::Start { since } => {
                 let lying = pelvis_head(rig, &globals);
                 let side = usize::from(face_up(rig, &globals) == Some(false));
                 let clip: Option<Arc<_>> = lo.and_then(|lo| lo.set.getup[side].clone().or_else(|| lo.set.getup[1 - side].clone()));
                 let (Some(clip), Some((pelvis, head)), true) = (clip, lying, corpse) else {
                     if now - since > START_WAIT || !corpse {
-                        info!("co-op: {name} stands up (no ragdoll or get-up clip): drawn standing");
+                        info!("online: {name} stands up (no ragdoll or get-up clip): drawn standing");
                         p.rising = None;
                         p.redraw = true;
                     }
@@ -124,7 +124,7 @@ pub(in crate::online) fn bodies(
                     t.rotation = Quat::from_rotation_z(-s.yaw);
                 }
                 let length = clip.clip.length();
-                info!("co-op: {name} gets up face {} ({}, {length:.1} s)", if side == 0 { "up" } else { "down" }, clip.clip.name);
+                info!("online: {name} gets up face {} ({}, {length:.1} s)", if side == 0 { "up" } else { "down" }, clip.clip.name);
                 commands.entity(e).insert(Dying { clip: Some(clip), t: 0.0 });
                 p.rising = Some(Rising::Align { pelvis, head, length });
             }
@@ -147,7 +147,7 @@ pub(in crate::online) fn bodies(
                         shift_local = to_local.transform_vector3(shift);
                         t.rotation = (turn * t.rotation).normalize();
                         t.translation += shift_local;
-                        info!("co-op: {name} laid over its body: turned {:.0}°, moved {:.0} units", angle.to_degrees(), shift.length());
+                        info!("online: {name} laid over its body: turned {:.0}°, moved {:.0} units", angle.to_degrees(), shift.length());
                     }
                 }
                 p.rising = Some(Rising::Up { start: now, length, turn, shift: shift_local });
@@ -163,7 +163,7 @@ pub(in crate::online) fn bodies(
                 if now >= start + length {
                     commands.entity(e).remove::<Dying>();
                     p.rising = None;
-                    info!("co-op: {name} is up: follows its player again");
+                    info!("online: {name} is up: follows its player again");
                 }
             }
         }

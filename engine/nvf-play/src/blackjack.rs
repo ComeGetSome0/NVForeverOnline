@@ -14,9 +14,9 @@
 //!   ([`DEAL_GAP`]); the buttons wait until they are down.
 //! - The first time, the help message `HelpBlackjack` comes up over the menu, as
 //!   lockpicking's (`crate::lockpick::help`).
-//! - It is a `PlayState::Menu`: the world and the game clock stand still (in co-op they
-//!   go on, `crate::coop_tables`).
-//! - **In co-op the table is shared** (`fnv_game::blackjack::shared`): opened where
+//! - It is a `PlayState::Menu`: the world and the game clock stand still (in online play they
+//!   go on, `crate::online::minigames::tables`).
+//! - **In online play the table is shared** (`fnv_game::blackjack::shared`): opened where
 //!   another player near this one already sits at the same casino's table, it takes a seat
 //!   at theirs ([`SharedSeat`]); else this game owns a new one ([`SharedBlackjack`]) that
 //!   the others can sit at. Deal says the player is ready with the bet; the round is dealt
@@ -52,7 +52,7 @@ use crate::PlaySet;
 use bevy::prelude::*;
 use crate::ui_pointer::PointerState;
 use fnv_game::blackjack::{self as rules, Action, BlackjackRequest, CasinoDef, Card, Closed, Event, Outcome, Phase, Refusal, Rules, Seat, Table};
-use crate::coop_tables::{game, BlackjackAction, BlackjackView as SharedView, Tables};
+use crate::online::minigames::tables::{game, BlackjackAction, BlackjackView as SharedView, Tables};
 use fnv_game::blackjack::shared::{Follow, Followed, Shared};
 use fnv_sim::FormId;
 use fnv_util::words::{tr, trf};
@@ -149,7 +149,7 @@ pub struct Session {
     auto: bool,
     /// Asked to leave during a round: the menu leaves once it is over.
     leave_after: bool,
-    /// At a co-op table shared with other players.
+    /// At an online table shared with other players.
     pub shared: Option<SharedSeat>,
     /// The other players' seats at a shared table, as this game shows them.
     pub others: Vec<OtherSeat>,
@@ -220,7 +220,7 @@ fn after_discard(discard: &Option<(f32, Vec<Shown>)>, t: f32) -> f32 {
     discard.as_ref().map_or(t, |(d, _)| t.max(d + DISCARD_SECONDS))
 }
 
-/// This player's seat at a shared co-op table.
+/// This player's seat at a shared online table.
 #[derive(Debug, Clone)]
 pub struct SharedSeat {
     /// The table's owner (this player, when it is this game's [`SharedBlackjack`]).
@@ -240,7 +240,7 @@ impl SharedSeat {
     }
 }
 
-/// The shared table this game owns, if any (co-op).
+/// The shared table this game owns, if any (online).
 #[derive(Resource, Default)]
 pub struct SharedBlackjack(pub Option<Shared>);
 
@@ -584,7 +584,7 @@ fn open(
     stats.opened += 1;
     let rng = ChaCha8Rng::seed_from_u64(aid.seed.unwrap_or_else(|| seed(r.casino, now)));
     let table_rules = Rules { min_bet: r.min_bet, max_bet: r.max_bet, payout: def.payout, stay_soft17: def.stay_soft17 };
-    // In co-op: a seat at a near player's table at this casino, else a table of our own.
+    // In online play: a seat at a near player's table at this casino, else a table of our own.
     let shared = tables.as_deref_mut().filter(|t| t.on).and_then(|t| {
         let me = t.me?;
         let theirs = t.near_at(r.casino.0, game::BLACKJACK).and_then(|(_, b)| SharedView::decode(b)).map(|v| v.owner).filter(|o| *o != me);
@@ -598,7 +598,7 @@ fn open(
                 let mut own = Shared::new(table_rules, def.decks, def.shuffle_share, ChaCha8Rng::seed_from_u64(seed(r.casino, now + 1.0)));
                 own.sit(me);
                 owned.0 = Some(own);
-                info!("blackjack: a shared table at {} (co-op): the others can sit at it", def.name);
+                info!("blackjack: a shared table at {} (online): the others can sit at it", def.name);
                 SharedSeat { owner: me, me, follow: Follow::default(), view: None, asked: now, gone_since: None }
             }
         })

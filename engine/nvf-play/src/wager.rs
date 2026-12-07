@@ -27,7 +27,7 @@ pub enum Payer {
 /// it (-, a stake, a thing sold), or 0: the stake is lost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wager {
-    /// `crate::coop_tables::game`, or [`TRADE`].
+    /// `crate::online::minigames::tables::game`, or [`TRADE`].
     pub game: u8,
     pub payer: Payer,
     pub place: u32,

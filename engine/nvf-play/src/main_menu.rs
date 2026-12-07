@@ -572,7 +572,7 @@ fn choose(
         Entry::Load => request.0 = Some(Page::Load { selected: 0 }),
         Entry::JoinLobby => match lobby.as_mut() {
             Some(l) => l.open(crate::lobby::Mode::Join),
-            None => warn!("main menu: co-op is not in this build"),
+            None => warn!("main menu: online is not in this build"),
         },
         Entry::Settings => request.0 = Some(Page::Settings { selected: None }),
         Entry::Quit => {

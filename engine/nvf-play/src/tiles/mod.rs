@@ -362,7 +362,7 @@ impl HudTiles<'_> {
         // reticle::draw: the prompt also goes under true sights/the scope, and when
         // the enemy bar names this target; only the crosshair obeys movement [design].
         let reticle = playing && !creating && !driven && !wheel && !self.sights.as_ref().is_some_and(|s| s.0) && !self.scope.as_ref().is_some_and(|s| s.on);
-        // The Pip-Boy up while still playing (co-op's live Pip-Boy, the glance): no
+        // The Pip-Boy up while still playing (online's live Pip-Boy, the glance): no
         // crosshair; no prompt under the full Pip-Boy (`reticle::draw`) [owner's playtest
         // 2026-11-04].
         let pip_up = crate::reticle::pipboy_hides_crosshair(self.pipboy.as_deref(), self.glance.as_deref());

@@ -859,7 +859,7 @@ impl Game<'_> {
 
     /// The rule of [`Game::hostile_to`], read-only: `aggression` gives an actor's
     /// Aggression; `None` when it gives none for an actor the rule asks about. Another
-    /// player's actor (co-op) is never hostile by this rule.
+    /// player's actor (online) is never hostile by this rule.
     fn hostility(&self, actor: FormId, other: FormId, aggression: &dyn Fn(FormId) -> Option<i64>) -> Option<Hostile> {
         if actor == other || self.is_any_player(actor) || !self.world.is_enabled(actor).unwrap_or(false) {
             return Some(Hostile::No);
@@ -880,9 +880,9 @@ impl Game<'_> {
         if self.provocations.holds(actor, other) {
             return Some(Hostile::Grudge);
         }
-        // Another player of a co-op game is attacked whenever the player would be
-        // (`crate::coop`) [design].
-        if self.is_coop_actor(other) {
+        // Another player of an online game is attacked whenever the player would be
+        // (`crate::online::character`) [design].
+        if self.is_online_actor(other) {
             return self.hostility(actor, FormId::PLAYER_REF, aggression);
         }
         // The player's teammates "act and react as if in the player faction for the
@@ -1033,7 +1033,7 @@ impl Game<'_> {
     /// troopers 2,800 units off, which the owner never saw in the original; the radius
     /// is the one distance the records give such an actor; observer checks 144 and 163].
     /// The player is left to the aggro radius rules ([`Game::aggro_tick`]) and the
-    /// on-sight rule as before, and so is every player of a co-op game or an online server
+    /// on-sight rule as before, and so is every player of an online game or an online server
     /// (their actors, [`Game::is_any_player`]): an online server's NPCs never measured its
     /// clients, whose faction enmity is the player's (the owner's P8, 2026-11-28).
     pub(crate) fn neutral_out_of_reach(&mut self, detector: FormId, target: FormId, at: [f32; 3]) -> bool {
@@ -1469,12 +1469,12 @@ impl Game<'_> {
 }
 
 /// `actor.StartCombat target` ([`Game::start_combat`]).
-/// A co-op random encounter's `StartCombat player` is with the player nearest the
-/// attacker (`crate::coop::COOP_ENCOUNTERS`, item 131).
+/// An online random encounter's `StartCombat player` is with the player nearest the
+/// attacker (`crate::online::character::ONLINE_ENCOUNTERS`, item 131).
 pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let mut target = a.form(0)?;
-    if target == FormId::PLAYER_REF && ctx.self_ref.is_some_and(|s| g.coop_encounter(s)) {
+    if target == FormId::PLAYER_REF && ctx.self_ref.is_some_and(|s| g.online_encounter(s)) {
         if let Some((p, _)) = g.nearest_player(r) {
             target = p;
         }

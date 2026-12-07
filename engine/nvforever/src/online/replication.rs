@@ -1,11 +1,11 @@
-//! Co-op replication, the test build's engine side (docs/design/coop-replication.md):
+//! Online replication, the test build's engine side (docs/design/coop-replication.md):
 //! the host's world is the one world, and each guest's game draws it.
 //!
 //! - **Change log (§6.1, phase 2).** The host's `fnv_sim::World` keeps the references
 //!   written to (`World::set_tracking`, `take_touched`). Every [`TICK`] the host reads
 //!   the components of the touched ones (and every [`SWEEP`] of all it holds near each
 //!   guest, so a reference coming into a guest's area goes too), and sends each guest
-//!   what differs from what it last sent that guest ([`nvf_coop::repl::Shadow`]), on the
+//!   what differs from what it last sent that guest ([`nvf_net::repl::Shadow`]), on the
 //!   reliable stream. A value still as the plugins place it is not sent: both games
 //!   have it.
 //! - **Desync detector.** Every [`DIGEST_EVERY`] a guest hashes what it holds of the
@@ -36,7 +36,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
-use nvf_coop::repl::{self, comp, ActorPose, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
+use nvf_net::repl::{self, comp, ActorPose, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
 use bevy::text::FontSize;
@@ -175,7 +175,7 @@ pub(super) struct Repl {
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
     /// with their serial: their whole area goes again at the next sweep, then the answer.
     sync_asked: Vec<SyncAsk>,
-    /// The host's: players' interiors loaded with their NPCs drawn (`areas::coop_areas`;
+    /// The host's: players' interiors loaded with their NPCs drawn (`areas::online_areas`;
     /// looked at only while a guest waits for an answer).
     pub(super) inside_ready: HashSet<u32>,
     /// A guest's: the NPCs the host listed for the answer of this serial (`Effect::Here`).
@@ -289,11 +289,11 @@ impl Perf {
 }
 
 /// Every frame: the frame time, and a new slot for the replication time spent in it.
-pub(super) fn frame_clock(mut coop: ResMut<Coop>, real: Res<Time<Real>>) {
-    if coop.link.is_none() && !solo_perf() {
+pub(super) fn frame_clock(mut online_state: ResMut<OnlineState>, real: Res<Time<Real>>) {
+    if online_state.link.is_none() && !solo_perf() {
         return;
     }
-    let p = &mut coop.repl.perf;
+    let p = &mut online_state.repl.perf;
     p.frames.push(real.delta_secs() * 1000.0);
     p.spent.push(0.0);
 }
@@ -392,7 +392,7 @@ fn is_authored(world: &fnv_sim::World, r: FormId, v: &Value) -> bool {
 /// Whether the host's NPC `n` is near a guest in `place` at `feet` (P4: each guest is sent
 /// the NPCs near it alone): in its interior, or in its worldspace within [`REACH`]. One
 /// whose space is not said is sent.
-fn npc_near(n: &nvf_coop::net::NpcState, place: Place, feet: [f32; 3]) -> bool {
+fn npc_near(n: &nvf_net::net::NpcState, place: Place, feet: [f32; 3]) -> bool {
     match place {
         _ if n.space == 0 => true,
         Place::Interior(c) => n.space == c,
@@ -419,7 +419,7 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
 pub(super) fn replicate(
     mut commands: Commands,
     time: Res<Time>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     (mut sim, mut script, actor_world, mut residents): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<ActorWorld>>, Option<ResMut<Residents>>),
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
@@ -429,24 +429,24 @@ pub(super) fn replicate(
 ) {
     let started = Instant::now();
     let now = time.elapsed_secs();
-    let coop = &mut *coop;
-    ONLINE_LOOT.store(super::server() || coop.server_heard(), std::sync::atomic::Ordering::Relaxed);
-    coop.repl.picked.extend(picked.read().map(|p| p.reference));
-    let Some(link) = coop.link.as_ref() else {
+    let online_state = &mut *online_state;
+    ONLINE_LOOT.store(super::server() || online_state.server_heard(), std::sync::atomic::Ordering::Relaxed);
+    online_state.repl.picked.extend(picked.read().map(|p| p.reference));
+    let Some(link) = online_state.link.as_ref() else {
         if let Some(s) = sim.as_deref_mut() {
             s.world.set_tracking(false);
         }
         if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-            rt.game.coop_effects = None;
+            rt.game.online_effects = None;
         }
-        if !coop.repl.shadows.is_empty() || !coop.repl.slow.is_empty() {
-            coop.repl = Repl::default();
+        if !online_state.repl.shadows.is_empty() || !online_state.repl.slow.is_empty() {
+            online_state.repl = Repl::default();
         }
         if let Some(p) = phys.as_deref_mut().filter(|p| !p.follow_only.is_empty()) {
             p.follow_only.clear();
         }
         if solo_perf() {
-            perf_line(coop, now);
+            perf_line(online_state, now);
         }
         return;
     };
@@ -454,32 +454,32 @@ pub(super) fn replicate(
     let Some(sim) = sim.as_deref_mut() else { return };
     // What this game's physics carries goes to the other players: a guest's to the host,
     // the host's to every guest.
-    send_carry(coop, grab.as_deref(), phys.as_deref(), now);
+    send_carry(online_state, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
-        let moved = host_side(coop, sim, script.as_deref_mut(), actor_world.as_deref(), phys.as_deref(), now);
-        host_loose(coop, sim, now);
+        let moved = host_side(online_state, sim, script.as_deref_mut(), actor_world.as_deref(), phys.as_deref(), now);
+        host_loose(online_state, sim, now);
         moved
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::JoinedServer`,
-        // coop.rs module notes): what the host's stream changes here (an NPC dressed as the
+        // online_state.rs module notes): what the host's stream changes here (an NPC dressed as the
         // host has it, `World::wear_as`) would be kept in it, and every save this guest
         // makes is that game. Queue item 165: a Goodsprings Powder Ganger the host had dead
         // and searched was undressed here (`wear_as` with no items) before the game was
         // kept, and stood in his underwear when the owner loaded that save solo. The
         // stream waits in the inbox meanwhile.
-        if !coop.repl.held_for_solo && !coop.repl.inbox.is_empty() {
-            coop.repl.held_for_solo = true;
+        if !online_state.repl.held_for_solo && !online_state.repl.inbox.is_empty() {
+            online_state.repl.held_for_solo = true;
             info!("replication: the host's stream waits until this game is kept as the guest's own");
         }
         Vec::new()
     } else {
-        if std::mem::take(&mut coop.repl.held_for_solo) {
-            info!("replication: this game is kept as the guest's own; the host's stream ({} messages waiting) is applied", coop.repl.inbox.len());
+        if std::mem::take(&mut online_state.repl.held_for_solo) {
+            info!("replication: this game is kept as the guest's own; the host's stream ({} messages waiting) is applied", online_state.repl.inbox.len());
         }
-        let moved = guest_side(&mut commands, coop, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
-        forge(coop, sim, now);
-        for (form, n) in std::mem::take(&mut coop.repl.excuses) {
-            coop.characters.excuse(form, n);
+        let moved = guest_side(&mut commands, online_state, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
+        forge(online_state, sim, now);
+        for (form, n) in std::mem::take(&mut online_state.repl.excuses) {
+            online_state.characters.excuse(form, n);
         }
         moved
     };
@@ -495,7 +495,7 @@ pub(super) fn replicate(
             }
         } else {
             p.follow_only.extend(moved.iter().copied());
-            if let Some((id, _)) = coop.repl.carrying {
+            if let Some((id, _)) = online_state.repl.carrying {
                 p.follow_only.remove(&id);
             }
         }
@@ -510,23 +510,23 @@ pub(super) fn replicate(
     // Their enable children with them (Sunny's bottles follow VCG02BottleMarkerREF: the
     // stream enabled the marker, the bottles were drawn with no collision body, and a
     // guest's shots went through them; owner playtest 2026-11-22).
-    let refreshed = std::mem::take(&mut coop.repl.refreshed);
+    let refreshed = std::mem::take(&mut online_state.repl.refreshed);
     if !refreshed.is_empty() {
         for r in super::with_enable_children(sim.refs, refreshed.into_iter().map(FormId).collect()) {
             changed.write(nvf_play::RefChanged::new(r.0));
         }
     }
     let ms = started.elapsed().as_secs_f32() * 1000.0;
-    coop.repl.perf.add_spent(ms);
-    perf_line(coop, now);
+    online_state.repl.perf.add_spent(ms);
+    perf_line(online_state, now);
 }
 
 /// A guest: the pose of the object its physics moves goes to the host while held, and
 /// after it lets go until the body sleeps (a throw, a drop), so the host's game moves its
 /// own copy (the host is the world's authority; nothing else tells it).
-fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: Option<&nvf_play::phys::PhysState>, now: f32) {
-    let (Some(link), Some(phys)) = (coop.link.as_ref(), phys) else { return };
-    let r = &mut coop.repl;
+fn send_carry(online_state: &mut OnlineState, grab: Option<&nvf_play::grab::GrabState>, phys: Option<&nvf_play::phys::PhysState>, now: f32) {
+    let (Some(link), Some(phys)) = (online_state.link.as_ref(), phys) else { return };
+    let r = &mut online_state.repl;
     let held = grab.and_then(|g| g.held.as_ref()).and_then(|h| match h.on {
         fnv_phys::GripOn::Ref(id) => Some(id),
         fnv_phys::GripOn::Ragdoll(_) => None,
@@ -569,12 +569,12 @@ pub(super) fn tell_rules(link: &Link, id: u8, friendly_fire: bool, unlocked: u8)
     }
 }
 
-fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
+fn host_side(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
-    sim.world.set_unlocked(coop.unlocked & repl::UNLOCK_DOORS != 0, coop.unlocked & repl::UNLOCK_CONTAINERS != 0);
+    sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
     let mut moved = Vec::new();
-    let Some(link) = coop.link.as_ref() else { return moved };
-    let r = &mut coop.repl;
+    let Some(link) = online_state.link.as_ref() else { return moved };
+    let r = &mut online_state.repl;
     // The account's messages go on at once, placed players or not: a player's state is
     // taken only once it is logged in (online-server.md §26.2), so its log-in must not
     // wait for one.
@@ -585,34 +585,34 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             r.account_in.extend(repl::unpack_account(&item).map(|m| (id, m)));
         }
     }
-    let guests: Vec<(u8, Place, [f32; 3], f32)> = coop.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
+    let guests: Vec<(u8, Place, [f32; 3], f32)> = online_state.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     if guests.is_empty() {
         sim.world.set_tracking(false);
         r.dirty.clear();
         if let Some(g) = game {
-            g.coop_effects = None;
+            g.online_effects = None;
         }
         return moved;
     }
     sim.world.set_tracking(true);
     // The script effects the host's scripts asked for go to every guest (§7, phase 4).
     if let Some(g) = game {
-        let asked = std::mem::take(g.coop_effects.get_or_insert_with(Vec::new));
+        let asked = std::mem::take(g.online_effects.get_or_insert_with(Vec::new));
         let mut effects: Vec<Effect> = asked
             .into_iter()
             .map(|e| match e {
-                fnv_game::sound::CoopEffect::Sound { sound, at } => Effect::Sound { sound: sound.0, at_ref: at.0, pos: [0.0; 3] },
-                fnv_game::sound::CoopEffect::Music(m) => Effect::Music { music: m.0 },
-                fnv_game::sound::CoopEffect::Anim { on, group, flag } => Effect::Anim { on: on.0, group, flag: flag.clamp(0, 2) as u8, settled: false },
-                fnv_game::sound::CoopEffect::AnimReset(on) => Effect::AnimReset { on: on.0 },
+                fnv_game::sound::OnlineEffect::Sound { sound, at } => Effect::Sound { sound: sound.0, at_ref: at.0, pos: [0.0; 3] },
+                fnv_game::sound::OnlineEffect::Music(m) => Effect::Music { music: m.0 },
+                fnv_game::sound::OnlineEffect::Anim { on, group, flag } => Effect::Anim { on: on.0, group, flag: flag.clamp(0, 2) as u8, settled: false },
+                fnv_game::sound::OnlineEffect::AnimReset(on) => Effect::AnimReset { on: on.0 },
             })
             .collect();
         // The lobby's rules (item 122): when they change, and again for a stream started anew.
-        if r.rules_sent != Some((coop.friendly_fire, coop.unlocked)) {
-            r.rules_sent = Some((coop.friendly_fire, coop.unlocked));
-            info!("replication: the rules go to the guests: friendly fire {}, locks open for anyone: {}", if coop.friendly_fire { "on" } else { "off" }, super::unlocked_name(coop.unlocked));
-            effects.push(Effect::Rules { friendly_fire: coop.friendly_fire, unlocked: coop.unlocked });
+        if r.rules_sent != Some((online_state.friendly_fire, online_state.unlocked)) {
+            r.rules_sent = Some((online_state.friendly_fire, online_state.unlocked));
+            info!("replication: the rules go to the guests: friendly fire {}, locks open for anyone: {}", if online_state.friendly_fire { "on" } else { "off" }, super::unlocked_name(online_state.unlocked));
+            effects.push(Effect::Rules { friendly_fire: online_state.friendly_fire, unlocked: online_state.unlocked });
         }
         // The body parts gone on the host (item 176).
         effects.append(&mut r.dismembered);
@@ -668,15 +668,15 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     // carrier, put down within reach of it.
                     if super::server() {
                         use super::server::checks;
-                        let actor = coop.peers.get(&id).and_then(|p| p.actor);
+                        let actor = online_state.peers.get(&id).and_then(|p| p.actor);
                         let at = actor.and_then(|a| checks::spot_of(&sim.world, a));
                         let base = sim.world.peek(rf).map(|s| s.base).or_else(|| sim.world.placed.get(rf).map(|p| p.base));
                         let dynamic = phys.map(|p| p.world.ref_spins(rf.0)).filter(|b| !b.is_empty()).map(|b| b.iter().any(Option::is_some));
                         let living = sim.is_actor(rf.0) && !script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(rf));
                         let kind = checks::Carried { sig: base.and_then(|b| sim.forms.sig(b)), item: base.is_some_and(|b| sim.world.forms.item(b).is_some()), living, dynamic };
                         if let Err(why) = checks::judge_carry(kind, at, checks::spot_of(&sim.world, rf), c.pos) {
-                            let who = coop.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
-                            coop.checks.refuse(coop.characters.store(), &who, id, "carry", &format!("{} {rf}: {why}", sim.ref_name(None, rf.0).unwrap_or("?")), now);
+                            let who = online_state.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
+                            online_state.checks.refuse(online_state.characters.store(), &who, id, "carry", &format!("{} {rf}: {why}", sim.ref_name(None, rf.0).unwrap_or("?")), now);
                             r.resend(id, c.reference);
                             continue;
                         }
@@ -722,15 +722,15 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                             // holds, has in hand or spent lately.
                             if super::server() {
                                 use super::server::checks;
-                                let actor = coop.peers.get(&id).and_then(|p| p.actor);
+                                let actor = online_state.peers.get(&id).and_then(|p| p.actor);
                                 let at = actor.and_then(|a| checks::spot_of(&sim.world, a));
-                                let in_hand = coop.peers.get(&id).and_then(|p| p.samples.back()).map_or(0, |(_, s)| s.weapon);
-                                let had = super::characters::held_by(&coop.characters, actor, &sim.world, id, item).is_some_and(|n| n > 0) || coop.hits.has_spent(id, &[(item, 0)], now, super::server::hits::THROWN_WINDOW);
+                                let in_hand = online_state.peers.get(&id).and_then(|p| p.samples.back()).map_or(0, |(_, s)| s.weapon);
+                                let had = super::characters::held_by(&online_state.characters, actor, &sim.world, id, item).is_some_and(|n| n > 0) || online_state.hits.has_spent(id, &[(item, 0)], now, super::server::hits::THROWN_WINDOW);
                                 let blast = matches!(sim.forms.sig(FormId(item)).as_ref().map(|s| &s[..]), Some(b"EXPL" | b"ENCH" | b"PROJ"));
                                 let space = at.and_then(|a| a.0);
                                 if let Err(why) = checks::judge_grass(at, (space, pos), item == in_hand || had, blast && in_hand != 0) {
-                                    let who = coop.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
-                                    coop.checks.refuse(coop.characters.store(), &who, id, "grass fire", &format!("{item:#010X} at ({:.0}, {:.0}, {:.0}): {why}", pos[0], pos[1], pos[2]), now);
+                                    let who = online_state.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
+                                    online_state.checks.refuse(online_state.characters.store(), &who, id, "grass fire", &format!("{item:#010X} at ({:.0}, {:.0}, {:.0}): {why}", pos[0], pos[1], pos[2]), now);
                                     continue;
                                 }
                             }
@@ -932,13 +932,13 @@ fn snapshot_lag(floor: &mut Option<i64>, here_ms: u32, host_ms: u32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
+fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
-    sim.world.set_unlocked(coop.unlocked & repl::UNLOCK_DOORS != 0, coop.unlocked & repl::UNLOCK_CONTAINERS != 0);
+    sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
     // The references whose place changed here (their collision follows).
     let mut moved = Vec::new();
-    let Some(link) = coop.link.as_ref() else { return moved };
-    let r = &mut coop.repl;
+    let Some(link) = online_state.link.as_ref() else { return moved };
+    let r = &mut online_state.repl;
     for e in std::mem::take(&mut r.inbox) {
         match e {
             Event::RelReset { .. } => {
@@ -966,8 +966,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         if let Value::Enabled { enabled, deleted } = c.value {
                             r.enabled_heard.insert(c.reference, now);
                             if enabled && !deleted {
-                                coop.host_disabled.remove(&c.reference);
-                            } else if coop.host_disabled.insert(c.reference) && coop.npcs.remove(&c.reference).is_some() {
+                                online_state.host_disabled.remove(&c.reference);
+                            } else if online_state.host_disabled.insert(c.reference) && online_state.npcs.remove(&c.reference).is_some() {
                                 info!("replication: the host disabled {:#010X}: not followed here any more", c.reference);
                             }
                         }
@@ -993,9 +993,9 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         if let (Value::Anim { hostile, .. }, Some(g)) = (&c.value, script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game)) {
                             let rf = FormId(c.reference);
                             if *hostile {
-                                g.coop_hostile.insert(rf);
+                                g.online_hostile.insert(rf);
                             } else {
-                                g.coop_hostile.remove(&rf);
+                                g.online_hostile.remove(&rf);
                             }
                         }
                         match c.value {
@@ -1084,15 +1084,15 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                     }
                                 }
                                 // The server's word for this player (`standing`).
-                                Effect::Standing { hardcore, god } => coop.standing = Some((hardcore, god)),
+                                Effect::Standing { hardcore, god } => online_state.standing = Some((hardcore, god)),
                                 // How far the other players' name tags are seen (`standing`, §26.38).
-                                Effect::TagRange { units } => coop.tag_range = Some(units),
+                                Effect::TagRange { units } => online_state.tag_range = Some(units),
                                 Effect::Rules { friendly_fire, unlocked } => {
-                                    if (coop.friendly_fire, coop.unlocked) != (friendly_fire, unlocked) {
+                                    if (online_state.friendly_fire, online_state.unlocked) != (friendly_fire, unlocked) {
                                         info!("replication: the host's rules: friendly fire {}, locks open for anyone: {}", if friendly_fire { "on" } else { "off" }, super::unlocked_name(unlocked));
                                     }
-                                    coop.friendly_fire = friendly_fire;
-                                    coop.unlocked = unlocked;
+                                    online_state.friendly_fire = friendly_fire;
+                                    online_state.unlocked = unlocked;
                                 }
                             }
                         }
@@ -1124,9 +1124,9 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         health: p.health,
                     };
                     if super::traced(p.reference) {
-                        info!("co-op trace: {:08X} pose heard at {now:.3}: ({:.0}, {:.0}, {:.0})", p.reference, n.feet[0], n.feet[1], n.feet[2]);
+                        info!("online trace: {:08X} pose heard at {now:.3}: ({:.0}, {:.0}, {:.0})", p.reference, n.feet[0], n.feet[1], n.feet[2]);
                     }
-                    let t = coop.npcs.entry(p.reference).or_default();
+                    let t = online_state.npcs.entry(p.reference).or_default();
                     t.samples.push_back((now, n));
                     while t.samples.len() > 8 {
                         t.samples.pop_front();
@@ -1145,7 +1145,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
         let feet = player.feet;
         // Not this game's own created references, nor its actors hidden as not in the
         // host's world here (`not_in_hosts_world`).
-        let hidden = &coop.hidden;
+        let hidden = &online_state.hidden;
         let refs: Vec<FormId> = sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && k.0 < GUEST_CREATED && !hidden.contains(&k)).collect();
         let mut d = Digest { refs: Vec::new() };
         for rf in refs {
@@ -1256,7 +1256,7 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
             let s = slow.entry(c.reference).or_default();
             let changed = (s.furniture, s.weapon, s.space) != (*furniture, *weapon, *space);
             (s.furniture, s.weapon, s.space) = (*furniture, *weapon, *space);
-            // The compass's hostile mark (`Game::coop_hostile`, set by `guest_side`).
+            // The compass's hostile mark (`Game::online_hostile`, set by `guest_side`).
             s.hostile = *hostile;
             changed
         }
@@ -1287,19 +1287,19 @@ const DROP_STILL: f32 = 1.0;
 /// The server: its players' dropped items and pickups (queue item 135, module notes),
 /// each checked first (`online::server::checks`, §26.20): a drop only of what the
 /// player's stand-in holds and near it, a pickup only within its reach.
-fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
+fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, now: f32) {
     use super::server::checks::{self, Spot};
-    let Some(link) = coop.link.as_ref() else { return };
-    let heard = std::mem::take(&mut coop.repl.loose_in);
-    let r = &mut coop.repl;
+    let Some(link) = online_state.link.as_ref() else { return };
+    let heard = std::mem::take(&mut online_state.repl.loose_in);
+    let r = &mut online_state.repl;
     for (id, l) in heard {
-        let actor = coop.peers.get(&id).and_then(|p| p.actor);
-        let who = coop.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
+        let actor = online_state.peers.get(&id).and_then(|p| p.actor);
+        let who = online_state.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
         let at: Option<Spot> = actor.and_then(|a| checks::spot_of(&sim.world, a));
         match l {
             Loose::Dropped { local, base, count, cell, pos, rot, mods, condition } => {
                 let cell = (cell != 0).then_some(FormId(cell));
-                let held = super::characters::held_by(&coop.characters, actor, &sim.world, id, base);
+                let held = super::characters::held_by(&online_state.characters, actor, &sim.world, id, base);
                 let judged = checks::drop_count(held, count).and_then(|n| {
                     if !pos.iter().chain(rot.iter()).all(|x| x.is_finite()) {
                         return Err("not a place".into());
@@ -1310,10 +1310,10 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
                     Ok(n) => n,
                     Err(why) => {
                         let what = format!("{} x{count} ({base:#010X}): {why}", sim.name(FormId(base)).unwrap_or("?"));
-                        coop.checks.refuse(coop.characters.store(), &who, id, "drop", &what, now);
+                        online_state.checks.refuse(online_state.characters.store(), &who, id, "drop", &what, now);
                         // Its game takes its own copy away, and is told what it holds.
                         link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference: local, base, count: 0 }));
-                        coop.characters.recount(id, base);
+                        online_state.characters.recount(id, base);
                         continue;
                     }
                 };
@@ -1326,10 +1326,10 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
                         // Off the player's stand-in (`online::characters`); the reference
                         // keeps the units' condition and mods (§26.39): those of the unit the
                         // player's game says it dropped, when the stand-in has one (§26.41).
-                        coop.characters.moved_units(id, base, -n, super::characters::Units::To(made, mods, condition));
+                        online_state.characters.moved_units(id, base, -n, super::characters::Units::To(made, mods, condition));
                         if n < count {
-                            coop.checks.refuse(coop.characters.store(), &who, id, "drop", &format!("{} x{count} ({base:#010X}): its stand-in held {n}, which alone is placed", sim.name(FormId(base)).unwrap_or("?")), now);
-                            coop.characters.recount(id, base);
+                            online_state.checks.refuse(online_state.characters.store(), &who, id, "drop", &format!("{} x{count} ({base:#010X}): its stand-in held {n}, which alone is placed", sim.name(FormId(base)).unwrap_or("?")), now);
+                            online_state.characters.recount(id, base);
                         }
                         info!("replication: player {} dropped {} x{n}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"));
                         link.send_reliable(Some(id), repl::pack_loose(&Loose::Made { local, host: made.0 }));
@@ -1337,7 +1337,7 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
                     Err(e) => {
                         warn!("replication: player {}'s dropped {base:#010X} cannot be made here: {e:?}", id + 1);
                         link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference: local, base, count: 0 }));
-                        coop.characters.recount(id, base);
+                        online_state.characters.recount(id, base);
                     }
                 }
             }
@@ -1355,7 +1355,7 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
                     Some((base, count, true, dropped)) => {
                         if let Err(why) = checks::within(at, checks::spot_of(&sim.world, rf), checks::PICK_REACH) {
                             let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
-                            coop.checks.refuse(coop.characters.store(), &who, id, "pickup", &what, now);
+                            online_state.checks.refuse(online_state.characters.store(), &who, id, "pickup", &what, now);
                             link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
                             r.resend(id, reference);
                             continue;
@@ -1364,10 +1364,10 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
                         // wear, §26.39); its owner stays the theft's business below.
                         let kept = sim.world.peek(rf).map(|s| fnv_sim::inventory::Extra { condition: s.extra.condition, mods: s.extra.mods, ..Default::default() }).filter(|e| !e.is_plain());
                         let _ = sim.world.set_deleted(rf, true);
-                        coop.characters.moved_units(id, base, count.max(1), kept.map_or(super::characters::Units::Any, super::characters::Units::With));
+                        online_state.characters.moved_units(id, base, count.max(1), kept.map_or(super::characters::Units::Any, super::characters::Units::With));
                         // A world item another owns is a theft by the game's rules.
                         if !dropped {
-                            coop.characters.crime(id, super::characters::Crime::Took { reference: rf, item: FormId(base), count: count.max(1) });
+                            online_state.characters.crime(id, super::characters::Crime::Took { reference: rf, item: FormId(base), count: count.max(1) });
                         }
                         info!("replication: player {} took {} x{count} {rf}: gone for every player", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
                     }
@@ -1386,17 +1386,17 @@ fn host_loose(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, now: f32) {
 /// A client: the forging test aid's acts (`online::server::checks` module notes), one
 /// every [`checks::FORGE_EVERY`] seconds once its character is ready, whatever its own
 /// world holds.
-fn forge(coop: &mut Coop, sim: &nvf_play::sim::SimState, now: f32) {
+fn forge(online_state: &mut OnlineState, sim: &nvf_play::sim::SimState, now: f32) {
     use super::server::checks::{self, Act};
     static ACTS: std::sync::OnceLock<Vec<Act>> = std::sync::OnceLock::new();
     let acts = ACTS.get_or_init(checks::forged_acts);
-    let n = coop.repl.forge.0;
-    let (Some(&act), Some(link), true) = (acts.get(n), coop.link.as_ref(), coop.characters.made_or_kept()) else { return };
-    let since = *coop.repl.forge.1.get_or_insert(now);
+    let n = online_state.repl.forge.0;
+    let (Some(&act), Some(link), true) = (acts.get(n), online_state.link.as_ref(), online_state.characters.made_or_kept()) else { return };
+    let since = *online_state.repl.forge.1.get_or_insert(now);
     if now < since + checks::FORGE_AFTER + checks::FORGE_EVERY * n as f32 {
         return;
     }
-    coop.repl.forge.0 += 1;
+    online_state.repl.forge.0 += 1;
     warn!("checks: test aid: this player forges {act:?}");
     match act {
         Act::Drop { form, count, far } => {
@@ -1444,7 +1444,7 @@ fn forge(coop: &mut Coop, sim: &nvf_play::sim::SimState, now: f32) {
         Act::Campfire(reference) => link.send_campfire(reference),
         Act::Needs(v) => {
             *checks::FORGED_NEEDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.map(f64::from));
-            coop.characters.send_soon();
+            online_state.characters.send_soon();
         }
     }
 }
@@ -1550,9 +1550,9 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
     }
 }
 
-fn perf_line(coop: &mut Coop, now: f32) {
-    let r = &mut coop.repl;
-    let Some(link) = coop.link.as_ref() else {
+fn perf_line(online_state: &mut OnlineState, now: f32) {
+    let r = &mut online_state.repl;
+    let Some(link) = online_state.link.as_ref() else {
         // The solo baseline ([`PERF_ENV`]).
         let since = *r.perf.since.get_or_insert(now);
         if now - since >= PERF_EVERY {
@@ -1621,9 +1621,9 @@ fn perf_line(coop: &mut Coop, now: f32) {
     }
     info!("{line}");
     if std::env::var(HUD_ENV).is_ok_and(|v| v == "1") {
-        coop.repl_hud = Some(line);
+        online_state.repl_hud = Some(line);
     }
-    let r = &mut coop.repl;
+    let r = &mut online_state.repl;
     r.perf.traffic = traffic.into_iter().map(|t| (t.id, t)).collect();
     r.perf.frames.clear();
     r.perf.spent.clear();
@@ -1635,35 +1635,35 @@ fn perf_line(coop: &mut Coop, now: f32) {
 pub(super) struct ReplHud;
 
 /// The host's: every body part gone here goes to the guests (`Effect::Dismember`).
-pub(super) fn dismember_out(mut coop: ResMut<Coop>, mut gone: MessageReader<nvf_play::dismember::Dismembered>) {
-    let host = coop.link.as_ref().is_some_and(|l| l.is_host()) && coop.peers.values().any(|p| !p.lost);
+pub(super) fn dismember_out(mut online_state: ResMut<OnlineState>, mut gone: MessageReader<nvf_play::dismember::Dismembered>) {
+    let host = online_state.link.as_ref().is_some_and(|l| l.is_host()) && online_state.peers.values().any(|p| !p.lost);
     for d in gone.read() {
         if host {
             info!("replication: {:#010X} lost part {} ({}): the guests see it too", d.form_id, d.part, if d.exploded { "exploded" } else { "severed" });
-            coop.repl.dismembered.push(Effect::Dismember { actor: d.form_id, data: d.data.0, part: d.part as u16, location: d.location, exploded: d.exploded, point: d.point, dir: d.dir });
+            online_state.repl.dismembered.push(Effect::Dismember { actor: d.form_id, data: d.data.0, part: d.part as u16, location: d.location, exploded: d.exploded, point: d.point, dir: d.dir });
         }
     }
 }
 
 /// The host's: the grass patches its fires light go to the guests (`Effect::GrassFire`):
 /// the host decides where a fire starts and how it spreads, each guest burns the same
-/// patches [design: owner 2026-11-14, co-op grass fires].
-pub(super) fn grass_fire_out(mut coop: ResMut<Coop>, gf: Option<ResMut<nvf_play::grass_fire::GrassFires>>, mut sent: Local<u64>) {
+/// patches [design: owner 2026-11-14, online grass fires].
+pub(super) fn grass_fire_out(mut online_state: ResMut<OnlineState>, gf: Option<ResMut<nvf_play::grass_fire::GrassFires>>, mut sent: Local<u64>) {
     let Some(mut gf) = gf else { return };
-    let host = coop.link.as_ref().is_some_and(|l| l.is_host()) && coop.peers.values().any(|p| !p.lost);
+    let host = online_state.link.as_ref().is_some_and(|l| l.is_host()) && online_state.peers.values().any(|p| !p.lost);
     gf.fires.record = host;
     if !host {
         gf.fires.lit.clear();
-        coop.repl.grass_asked.clear();
-        coop.repl.grass_for.clear();
+        online_state.repl.grass_asked.clear();
+        online_state.repl.grass_for.clear();
         return;
     }
     // A guest that joined, or stands in its place after the syncing screen: the fires as
     // they are now, burning patches and burnt-out ones.
-    let joined = std::mem::take(&mut coop.repl.grass_for);
+    let joined = std::mem::take(&mut online_state.repl.grass_for);
     if !joined.is_empty() {
         let snap: Vec<Effect> = gf.fires.snapshot().into_iter().map(grass_effect).collect();
-        if let Some(link) = coop.link.as_mut() {
+        if let Some(link) = online_state.link.as_mut() {
             for id in joined {
                 if snap.is_empty() {
                     continue;
@@ -1676,9 +1676,9 @@ pub(super) fn grass_fire_out(mut coop: ResMut<Coop>, gf: Option<ResMut<nvf_play:
             }
         }
     }
-    if !coop.repl.grass_asked.is_empty() {
-        info!("replication: {} burning landing(s) of the guests: the grass there is lit here as for the host's own", coop.repl.grass_asked.len());
-        let asked = std::mem::take(&mut coop.repl.grass_asked);
+    if !online_state.repl.grass_asked.is_empty() {
+        info!("replication: {} burning landing(s) of the guests: the grass there is lit here as for the host's own", online_state.repl.grass_asked.len());
+        let asked = std::mem::take(&mut online_state.repl.grass_asked);
         gf.asked.extend(asked);
     }
     let lit = std::mem::take(&mut gf.fires.lit);
@@ -1689,7 +1689,7 @@ pub(super) fn grass_fire_out(mut coop: ResMut<Coop>, gf: Option<ResMut<nvf_play:
         info!("replication: a grass fire burns here ({} patches lit this frame): the guests burn the same patches", lit.len());
     }
     *sent += lit.len() as u64;
-    coop.repl.grass_lit.extend(lit.into_iter().map(grass_effect));
+    online_state.repl.grass_lit.extend(lit.into_iter().map(grass_effect));
 }
 
 /// A lit (or burnt-out) patch as the effect the guests take.
@@ -1702,12 +1702,12 @@ fn grass_effect(p: nvf_play::grass_fire::LitPatch) -> Effect {
 /// A guest's: the host's lit grass patches, handed to the fires here
 /// (`nvf_play::grass_fire::GrassFires::remote`), which light nothing of their own while
 /// this game is a guest.
-pub(super) fn grass_fire_in(mut coop: ResMut<Coop>, gf: Option<ResMut<nvf_play::grass_fire::GrassFires>>) {
+pub(super) fn grass_fire_in(mut online_state: ResMut<OnlineState>, gf: Option<ResMut<nvf_play::grass_fire::GrassFires>>) {
     let Some(mut gf) = gf else {
-        coop.repl.grass_lit.clear();
+        online_state.repl.grass_lit.clear();
         return;
     };
-    let guest = coop.link.as_ref().is_some_and(|l| !l.is_host());
+    let guest = online_state.link.as_ref().is_some_and(|l| !l.is_host());
     if gf.guest != guest {
         info!("replication: grass fires {}", if guest { "follow the host's (this game lights none of its own)" } else { "are this game's own again" });
         gf.guest = guest;
@@ -1719,7 +1719,7 @@ pub(super) fn grass_fire_in(mut coop: ResMut<Coop>, gf: Option<ResMut<nvf_play::
     }
     let ask = std::mem::take(&mut gf.ask);
     if !ask.is_empty() {
-        if let Some(link) = coop.link.as_mut() {
+        if let Some(link) = online_state.link.as_mut() {
             info!("replication: {} burning landing(s) of this player: the host lights the grass", ask.len());
             let effects: Vec<Effect> = ask.iter().map(|l| Effect::GrassLanded { pos: l.point, item: l.item.0 }).collect();
             for item in repl::pack_effects(&effects, ITEM) {
@@ -1727,7 +1727,7 @@ pub(super) fn grass_fire_in(mut coop: ResMut<Coop>, gf: Option<ResMut<nvf_play::
             }
         }
     }
-    for e in std::mem::take(&mut coop.repl.grass_lit) {
+    for e in std::mem::take(&mut online_state.repl.grass_lit) {
         let Effect::GrassFire { x, y, z, fire, item, by, secs } = e else { continue };
         gf.remote.push(nvf_play::grass_fire::LitPatch { key: (x, y), z, fire, item: FormId(item), by: (by != 0).then_some(FormId(by)), secs });
     }
@@ -1735,12 +1735,12 @@ pub(super) fn grass_fire_in(mut coop: ResMut<Coop>, gf: Option<ResMut<nvf_play::
 
 /// A guest's: the host's gone body parts, taken off here (the game's record, read by
 /// IsLimbGone) and drawn as the host's were (`crate::dismember`).
-pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut out: MessageWriter<nvf_play::dismember::Dismembered>) {
-    if coop.repl.dismembered.is_empty() || coop.link.as_ref().is_none_or(|l| l.is_host()) {
+pub(super) fn dismember_in(mut online_state: ResMut<OnlineState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut out: MessageWriter<nvf_play::dismember::Dismembered>) {
+    if online_state.repl.dismembered.is_empty() || online_state.link.as_ref().is_none_or(|l| l.is_host()) {
         return;
     }
     let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
-    for e in std::mem::take(&mut coop.repl.dismembered) {
+    for e in std::mem::take(&mut online_state.repl.dismembered) {
         let Effect::Dismember { actor, data, part, location, exploded, point, dir } = e else { continue };
         // Once: a digest may send it again.
         if g.dismember(FormId(actor), &[(location, exploded)], None).is_empty() {
@@ -1754,10 +1754,10 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
 /// The host's: each body at rest here (`crate::ragdoll::Ragdolls::rest`, not one still
 /// falling) as a [`Value::Pose`], for the guests ([`corpses_in`]). Sent with the actors the
 /// host draws or simulates (`host_side`), so a guest that comes by later gets it too.
-pub(super) fn corpses_out(mut coop: ResMut<Coop>, ragdolls: Res<crate::ragdoll::Ragdolls>, time: Res<Time>, mut last: Local<f32>) {
-    let coop = &mut *coop;
-    if !coop.link.as_ref().is_some_and(|l| l.is_host()) || coop.peers.is_empty() {
-        coop.repl.host_rest.clear();
+pub(super) fn corpses_out(mut online_state: ResMut<OnlineState>, ragdolls: Res<crate::ragdoll::Ragdolls>, time: Res<Time>, mut last: Local<f32>) {
+    let online_state = &mut *online_state;
+    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) || online_state.peers.is_empty() {
+        online_state.repl.host_rest.clear();
         return;
     }
     // As often as the change log goes out (`TICK`).
@@ -1766,7 +1766,7 @@ pub(super) fn corpses_out(mut coop: ResMut<Coop>, ragdolls: Res<crate::ragdoll::
         return;
     }
     *last = now;
-    let r = &mut coop.repl;
+    let r = &mut online_state.repl;
     r.host_rest.retain(|id, _| ragdolls.rest.contains_key(id) && !ragdolls.falling.contains(id));
     for (&id, rest) in ragdolls.rest.iter().filter(|(id, _)| !ragdolls.falling.contains(id) && **id != FormId::PLAYER_REF.0) {
         let pose = Value::Pose { bones: rest.iter().map(|b| b.as_ref().map(pose_bone)).collect() };
@@ -1781,16 +1781,16 @@ pub(super) fn corpses_out(mut coop: ResMut<Coop>, ragdolls: Res<crate::ragdoll::
 /// in sight here keeps its own fall; one drawn dead (the guest came by afterwards, or
 /// drew it again) is put in the host's pose at once [playtest 119 items 145 and 161].
 pub(super) fn corpses_in(
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut ragdolls: ResMut<crate::ragdoll::Ragdolls>,
     phys: Option<ResMut<nvf_play::phys::PhysState>>,
     mut corpses: Query<(&crate::limbs::ActorRig, &mut crate::ragdoll::Corpse)>,
 ) {
-    if coop.repl.poses_in.is_empty() {
+    if online_state.repl.poses_in.is_empty() {
         return;
     }
     let mut phys = phys;
-    for (id, bones) in std::mem::take(&mut coop.repl.poses_in) {
+    for (id, bones) in std::mem::take(&mut online_state.repl.poses_in) {
         let pose: Vec<Option<fnv_collide::Iso>> = bones.iter().map(|b| b.as_ref().map(iso_of_bone)).collect();
         let drawn = corpses.iter_mut().find(|(rig, _)| rig.reference == id);
         if let Some((_, mut c)) = drawn {
@@ -1832,8 +1832,8 @@ fn iso_of_bone(b: &PoseBone) -> fnv_collide::Iso {
     fnv_collide::Iso { translation: b.at, rotation: [c0.x, c1.x, c2.x, c0.y, c1.y, c2.y, c0.z, c1.z, c2.z] }
 }
 
-pub(super) fn hud(mut commands: Commands, mut coop: ResMut<Coop>, mut shown: Query<&mut Text, With<ReplHud>>) {
-    let Some(line) = coop.repl_hud.take() else { return };
+pub(super) fn hud(mut commands: Commands, mut online_state: ResMut<OnlineState>, mut shown: Query<&mut Text, With<ReplHud>>) {
+    let Some(line) = online_state.repl_hud.take() else { return };
     let text = line.replace("; ", "\n");
     match shown.single_mut() {
         Ok(mut t) => t.0 = text,

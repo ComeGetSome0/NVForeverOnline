@@ -1,7 +1,7 @@
 //! Player voices in the game (docs/design/player-voices.md, `fnv_game::player_voice`).
 //!
 //! - **Sets.** Read once the data is mounted: every `nvforever\voices\*.json` of the data
-//!   (the MO2 mod folder `NVForever Player Voices`; the co-op package's own sets in
+//!   (the MO2 mod folder `NVForever Player Voices`; the online package's own sets in
 //!   `coop-assets\nvforever\voices` beside the exe, laid over the data by nvforever's start:
 //!   the six base-game sets, references to the game's own lines, no audio and no Nexus
 //!   set [owner via parity 2026-11-23]), then every `*.json` in the folder
@@ -17,8 +17,8 @@
 //!   with a ghoul voice, each sex with its own [owner 2026-11-06]. The choice stays in the
 //!   save; the creator offers only the voices that fit.
 //! - **Settings** (Gameplay): First Person Quips (the player's own character says its
-//!   voice's lines; `Game::quips`) and Party Quips (the other players' lines in co-op,
-//!   read by the co-op code).
+//!   voice's lines; `Game::quips`) and Party Quips (the other players' lines in online play,
+//!   read by the online code).
 //! - **Preview** ([`PreviewVoice`]): the creator asks for a line of a voice; one of its
 //!   first-person lines is played flat at the voice's rate (`crate::voice`).
 //! - **Test aid** `NVF_PLAY_TEST_VOICE=<set id>`: the player has that voice from the start,
@@ -62,7 +62,7 @@ impl VoiceSets {
 pub struct QuipSwitches {
     /// First Person Quips.
     pub first_person: bool,
-    /// Party Quips: hear the other players' quips (co-op).
+    /// Party Quips: hear the other players' quips (online).
     pub party: bool,
 }
 
@@ -234,7 +234,7 @@ impl Plugin for PlayerVoicePlugin {
                 key: "party-quips",
                 group: crate::pause::GROUP_MENUS,
                 label: "Party Quips",
-                note: "On: in co-op you hear the other players' characters speak in their voices. Off: their lines are silent and have no subtitles.",
+                note: "On: in online play you hear the other players' characters speak in their voices. Off: their lines are silent and have no subtitles.",
                 switches: "",
                 get: |w| w.resource::<QuipSwitches>().party,
                 set: |w, on| w.resource_mut::<QuipSwitches>().party = on,
@@ -252,7 +252,7 @@ mod tests {
         format!(r#"{{"format": "nvforever.voice_set/1", "id": "{id}", "name": "{name}", "sex": "female", "lines": []}}"#)
     }
 
-    /// The co-op package's sets (`coop-assets\nvforever\voices` beside the exe, laid over the
+    /// The online package's sets (`coop-assets\nvforever\voices` beside the exe, laid over the
     /// data as loose files, as nvforever's start does with `Vfs::add_loose_dir`) are read
     /// with a mod's in the data's own `nvforever\voices`; an id read before is left out
     /// [design: owner via parity 2026-11-23, the vanilla sets ship, no Nexus set does].

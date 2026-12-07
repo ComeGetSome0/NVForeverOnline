@@ -68,7 +68,7 @@ pub struct ScriptHud {
     /// The response the companion wheel's companion says now, drawn by the wheel
     /// (`crate::companion_wheel`) instead of here.
     pub wheel_line: Option<String>,
-    /// The other players' quips heard now (co-op, `crate::party_quips`): "Name", the
+    /// The other players' quips heard now (online, `crate::party_quips`): "Name", the
     /// text, and until when it is shown.
     pub party_lines: Vec<(String, String, std::time::Instant)>,
     /// Each line on screen (speaker, INFO): when it was first drawn, in real time, and
@@ -385,7 +385,7 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
             on_screen.push(if g.tweaks.subtitle_names { format!("{who}: {text}") } else { text });
         }
     }
-    // The other players' quips (co-op), drawn like any line said nearby.
+    // The other players' quips (online), drawn like any line said nearby.
     let now = std::time::Instant::now();
     for (who, text, _) in hud.party_lines.iter().filter(|l| l.2 > now) {
         subs.push(format!("{who}: {text}{}", if talking { " (not drawn: in dialogue)" } else { "" }));

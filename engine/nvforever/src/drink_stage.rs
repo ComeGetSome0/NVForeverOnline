@@ -9,7 +9,7 @@
 //!   systems place the camera again on the next frame. While this player drinks and
 //!   before a win, the camera is on `DrinkWorld::shot` the same way: the contest camera
 //!   across the counter, the drinkers seen from the front (no fill light).
-//! - **The fill light** [design: drink-b's co-op frames, 2026-11-12, showed the winner as a
+//! - **The fill light** [design: drink-b's online frames, 2026-11-12, showed the winner as a
 //!   silhouette against the saloon's bright windows; the saloon's own lights over the
 //!   tables are north of the table, behind the dancer. Parity, 2026-11-12: subtle, as the
 //!   original's interior fill, no hotspot, nothing on the walls or floor popping on or

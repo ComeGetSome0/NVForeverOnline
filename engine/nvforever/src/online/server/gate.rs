@@ -16,7 +16,7 @@
 //!   let into the others' only then ([`Gate::let_in`]). Admitted before log-in: the
 //!   handshake and presence (joining, losing and regaining the link, leaving, its name)
 //!   and its look (kept for its stand-in; the link passes it to nobody before log-in,
-//!   `nvf_coop::net::Session::admit`). A player's game shows the log-in form over a black
+//!   `nvf_net::net::Session::admit`). A player's game shows the log-in form over a black
 //!   backdrop and holds every control until then (`nvf_play::joining`), so an honest
 //!   player loses nothing.
 //! - **Rate.** Each player has a bucket per kind: [`Rule::burst`] messages at once, then
@@ -27,8 +27,8 @@
 //!
 //! Dropped messages are logged at most once a second a player, with why and which kinds.
 
-use nvf_coop::net::{self, Event};
-use nvf_coop::repl;
+use nvf_net::net::{self, Event};
+use nvf_net::repl;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
@@ -77,19 +77,19 @@ const LOOK: Rule = row("look", Class::Link, 2.0, 5.0, net::LOOK_MAX);
 /// A predicting player's steps: a few a packet, at its physics rate.
 const INPUTS: Rule = row("movement steps", Class::Movement, 120.0, 120.0, net::INPUTS_MAX);
 /// A log-in, and the list of plugins and the sheet before it, each in a few parts.
-const ACCOUNT: Rule = row("account", Class::Account, 4.0, 32.0, nvf_coop::rel::ITEM_MAX);
+const ACCOUNT: Rule = row("account", Class::Account, 4.0, 32.0, nvf_net::rel::ITEM_MAX);
 /// The chat takes one line each half second itself (`online::chat`).
-const CHAT: Rule = row("chat", Class::Action, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
-const ITEMS: Rule = row("item dropped or taken", Class::Action, 30.0, 60.0, nvf_coop::rel::ITEM_MAX);
-const STASH: Rule = row("container", Class::Action, 30.0, 60.0, nvf_coop::rel::ITEM_MAX);
-const TRADE: Rule = row("barter or crafting", Class::Action, 10.0, 20.0, nvf_coop::rel::ITEM_MAX);
-const WAGER: Rule = row("wager", Class::Action, 10.0, 40.0, nvf_coop::rel::ITEM_MAX);
-const LIFE: Rule = row("death or respawn", Class::Action, 4.0, 8.0, nvf_coop::rel::ITEM_MAX);
-const CARRY: Rule = row("object carried", Class::Action, 60.0, 60.0, nvf_coop::rel::ITEM_MAX);
+const CHAT: Rule = row("chat", Class::Action, 4.0, 8.0, nvf_net::rel::ITEM_MAX);
+const ITEMS: Rule = row("item dropped or taken", Class::Action, 30.0, 60.0, nvf_net::rel::ITEM_MAX);
+const STASH: Rule = row("container", Class::Action, 30.0, 60.0, nvf_net::rel::ITEM_MAX);
+const TRADE: Rule = row("barter or crafting", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+const WAGER: Rule = row("wager", Class::Action, 10.0, 40.0, nvf_net::rel::ITEM_MAX);
+const LIFE: Rule = row("death or respawn", Class::Action, 4.0, 8.0, nvf_net::rel::ITEM_MAX);
+const CARRY: Rule = row("object carried", Class::Action, 60.0, 60.0, nvf_net::rel::ITEM_MAX);
 /// A digest goes every few seconds, in parts over a big area.
-const DIGEST: Rule = row("digest", Class::Action, 30.0, 120.0, nvf_coop::rel::ITEM_MAX);
-const EFFECTS: Rule = row("effects", Class::Action, 10.0, 20.0, nvf_coop::rel::ITEM_MAX);
-const RELIABLE: Rule = row("reliable item", Class::Action, 10.0, 20.0, nvf_coop::rel::ITEM_MAX);
+const DIGEST: Rule = row("digest", Class::Action, 30.0, 120.0, nvf_net::rel::ITEM_MAX);
+const EFFECTS: Rule = row("effects", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+const RELIABLE: Rule = row("reliable item", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
 /// Hits: an automatic weapon's rate, each sent in copies the link counts once.
 const HIT: Rule = row("hit", Class::Action, 30.0, 60.0, net::HIT_MAX);
 const UNLOCK: Rule = row("unlock", Class::Action, 5.0, 10.0, 0);
@@ -259,7 +259,7 @@ impl Gate {
         true
     }
 
-    /// The link's guard (online-server.md §26.2, `nvf_coop::secure`): what it refused,
+    /// The link's guard (online-server.md §26.2, `nvf_net::secure`): what it refused,
     /// logged at most once a second while it goes on (`guard: ...`). Cookies are logged
     /// only by the ten a second or more: each join is answered with one.
     pub fn log_guard(&mut self, now: net::GuardCounts, wall: Instant) {
@@ -293,7 +293,7 @@ impl Gate {
     }
 
     /// The link lets in each player the server keeps a character for (module notes): from
-    /// then on the others hear it and it hears them (`nvf_coop::net::Session::admit`).
+    /// then on the others hear it and it hears them (`nvf_net::net::Session::admit`).
     pub fn let_in(&mut self, link: &net::Link, here: &[u8], character: impl Fn(u8) -> bool) {
         self.let_in.retain(|id| here.contains(id));
         for &id in here {
@@ -314,7 +314,7 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nvf_coop::net::Progress;
+    use nvf_net::net::Progress;
 
     fn chat() -> Event {
         Event::Reliable { id: 2, item: repl::pack_chat(&repl::Chat::Say { channel: repl::chat_channel::GLOBAL, text: "hi".into() }) }

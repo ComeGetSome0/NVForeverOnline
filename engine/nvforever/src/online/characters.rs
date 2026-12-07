@@ -6,18 +6,18 @@
 //!   committed in batches, never on the frame). When a player asks (a part of `total` 0
 //!   from it), it looks its character up by the player's name and, when the read comes
 //!   back, sends it in parts (`net::Progress::CharacterPart`), or a part of `total` 0: none
-//!   is kept. A character a player sends is checked (it reads back as a co-op player
+//!   is kept. A character a player sends is checked (it reads back as an online player
 //!   record) and kept, replacing the last: its level and XP as columns, its inventory as
 //!   rows of `items` ([`split_items`]), the rest as JSON; each is logged in the database's
 //!   audit.
 //! - **The client** asks every [`ASK_EVERY`] until the server answers (a request sent
 //!   when the player joins may come before its game takes it), puts the character it is
-//!   sent on its own player (`fnv_game::coop::CoopPlayer::put_on_game`), or keeps the one
+//!   sent on its own player (`fnv_game::online::character::OnlineCharacter::put_on_game`), or keeps the one
 //!   it has when none is kept, and only then sends its own: [`SAVE_EVERY`] after, every
 //!   [`SAVE_EVERY`] while it plays, and once more as it leaves (the game quits or goes to
 //!   the main menu, [`send_on_leaving`]), so a new client's fresh character never replaces
 //!   a kept one and a leaving player loses nothing of its last minute.
-//! - **What is sent**: `CoopPlayer::copy_of_player` as JSON, in parts (`nvf_coop::parts`:
+//! - **What is sent**: `OnlineCharacter::copy_of_player` as JSON, in parts (`nvf_net::parts`:
 //!   compressed, limited in count, size and inflation).
 //! - **Names**: a character goes by its account's name (§26.10), and a client that cannot put its kept character on sends none that
 //!   run (the review of 2026-11-27).
@@ -34,9 +34,9 @@
 //!
 //! - **The server keeps the character on the player's stand-in** (server authority, stage
 //!   0, online-server.md §25): a character read back or sent is put on the player's actor
-//!   in the server's world (`CoopPlayer::put_on_actor`, once the actor exists), with each
+//!   in the server's world (`OnlineCharacter::put_on_actor`, once the actor exists), with each
 //!   part from its owner (`online::ownership`: stage 0, the position the server's, the rest
-//!   the client's). The level, XP, perks and the rest of [`fnv_game::coop::Character`]
+//!   the client's). The level, XP, perks and the rest of [`fnv_game::online::character::Character`]
 //!   have no place on an actor that is not the game's own player: the server keeps them
 //!   beside it ([`Kept::last`]). The server saves each player itself from its stand-in
 //!   every [`SAVE_EVERY`], as it leaves (before its stand-in goes) and when the server
@@ -45,7 +45,7 @@
 //!   skills, S.P.E.C.I.A.L., karma and the other actor values are taken from its copy
 //!   ([`Kept::last`]), never from what a client sends. The XP and karma of the server's
 //!   own events (kill credit, an event's reward, a script's change) go on it by the game's
-//!   rules, the experience perks included (`fnv_game::coop_rules`, the character put on
+//!   rules, the experience perks included (`fnv_game::online::rules`, the character put on
 //!   the server's own `0x14` for the call); a level-up a client took is checked by the
 //!   level-up menu's rules and taken, or answered with the server's character
 //!   (`Progress::CharSync`, which carries the character with the items); a character sent
@@ -53,11 +53,11 @@
 //!   before (rev 0) is checked by the rules at its first load, never changed: what does
 //!   not fit is audited "suspect" and listed by the `suspects` command.
 
-use super::Coop;
+use super::OnlineState;
 use bevy::prelude::*;
 use fnv_sim::inventory::Extra;
 use fnv_sim::FormId;
-use nvf_coop::net;
+use nvf_net::net;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -115,8 +115,8 @@ pub struct Kept {
     answered: std::collections::BTreeSet<u8>,
     /// The server: reads under way.
     lookups: Vec<Lookup>,
-    /// Parts heard, by sender (`nvf_coop::parts`: limited in count, size and inflation).
-    parts: nvf_coop::parts::Reassembly,
+    /// Parts heard, by sender (`nvf_net::parts`: limited in count, size and inflation).
+    parts: nvf_net::parts::Reassembly,
     /// Heard, for [`keep_characters`].
     pub heard: Vec<(u8, net::Progress)>,
     /// The client: the server answered (a character put on, or none kept), and when this
@@ -212,7 +212,7 @@ pub struct Kept {
     /// the player's stand-in (module notes).
     last: std::collections::BTreeMap<u8, Last>,
     /// The server: players who left, their characters as their stand-ins had them then.
-    leaving: Vec<(u8, Option<fnv_game::coop::CoopPlayer>)>,
+    leaving: Vec<(u8, Option<fnv_game::online::character::OnlineCharacter>)>,
     /// The server: when it last saved its players itself.
     saved_at: Option<Instant>,
 }
@@ -231,7 +231,7 @@ pub(super) enum Crime {
 /// A player's character as the server last kept it ([`Kept::last`]).
 pub(super) struct Last {
     name: String,
-    player: fnv_game::coop::CoopPlayer,
+    player: fnv_game::online::character::OnlineCharacter,
     to_put: bool,
 }
 
@@ -358,7 +358,7 @@ impl Kept {
 
     /// The server: player `id` left; `copy` is its character as its stand-in had it (read
     /// before the stand-in goes), saved by [`keep_characters`].
-    pub(super) fn left(&mut self, id: u8, copy: Option<fnv_game::coop::CoopPlayer>) {
+    pub(super) fn left(&mut self, id: u8, copy: Option<fnv_game::online::character::OnlineCharacter>) {
         if self.keeps.contains(&id) && self.last.contains_key(&id) {
             self.leaving.push((id, copy));
         }
@@ -442,8 +442,8 @@ fn clock() -> f32 {
 /// What the server holds of player `id`'s item `form` (module notes): its stand-in's
 /// count (its last kept character's while that is not on it yet) and the server's moves
 /// not yet on it; `None` before any character of the player is known here.
-pub(super) fn held(coop: &Coop, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
-    held_by(&coop.characters, coop.peers.get(&id).and_then(|p| p.actor), world, id, form)
+pub(super) fn held(online_state: &OnlineState, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
+    held_by(&online_state.characters, online_state.peers.get(&id).and_then(|p| p.actor), world, id, form)
 }
 
 /// [`held`], with the player's stand-in `actor`.
@@ -472,9 +472,9 @@ fn store_path() -> Option<std::path::PathBuf> {
     fnv_install::EngineHome::user().map(|h| h.root.join("server.sqlite3"))
 }
 
-/// `bytes` as the parts of `serial` for player `to` (`nvf_coop::parts`).
+/// `bytes` as the parts of `serial` for player `to` (`nvf_net::parts`).
 fn parts(to: u8, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
-    let chunks = nvf_coop::parts::pack(bytes);
+    let chunks = nvf_net::parts::pack(bytes);
     let total = chunks.len() as u16;
     chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharacterPart { to, serial, index: i as u16, total, bytes: c }).collect()
 }
@@ -484,7 +484,7 @@ fn parts(to: u8, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
 #[derive(Debug, Default, PartialEq)]
 struct SyncBody {
     items: std::collections::BTreeMap<u32, i32>,
-    character: Option<fnv_game::coop::Character>,
+    character: Option<fnv_game::online::character::Character>,
     special: Option<std::collections::BTreeMap<String, f32>>,
     /// The server's needs (§26.31, `needs::ORDER`), which the player's game takes. An older
     /// game reads past it.
@@ -518,7 +518,7 @@ impl SyncBody {
     }
 
     /// The whole of `p`: its items, character and attributes.
-    fn of(p: &fnv_game::coop::CoopPlayer) -> SyncBody {
+    fn of(p: &fnv_game::online::character::OnlineCharacter) -> SyncBody {
         SyncBody { items: super::holdings::counts(p.actor.inventory.as_ref()), character: Some(p.character.clone()), special: Some(p.actor.actor_values.clone()), needs: Some(super::needs::of_extra(&p.extra)) }
     }
 }
@@ -526,7 +526,7 @@ impl SyncBody {
 /// A [`SyncBody`] as the parts of a `CharSync` (`online::holdings`).
 fn sync_parts(to: u8, serial: u32, body: &SyncBody) -> Vec<net::Progress> {
     let bytes = body.to_bytes();
-    let chunks = nvf_coop::parts::pack(&bytes);
+    let chunks = nvf_net::parts::pack(&bytes);
     let total = chunks.len() as u16;
     chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharSync { to, serial, index: i as u16, total, bytes: c }).collect()
 }
@@ -538,7 +538,7 @@ const XP_TOLD_AFTER: Duration = Duration::from_secs(2);
 /// A character as the database keeps it: its inventory taken out as rows (one per
 /// inventory group: form, count and what sets the group apart), level and XP beside it,
 /// the rest as JSON (§16.2).
-pub fn split_items(mut player: fnv_game::coop::CoopPlayer) -> nvf_store::CharacterRow {
+pub fn split_items(mut player: fnv_game::online::character::OnlineCharacter) -> nvf_store::CharacterRow {
     let items = player
         .actor
         .inventory
@@ -561,8 +561,8 @@ pub fn split_items(mut player: fnv_game::coop::CoopPlayer) -> nvf_store::Charact
 
 /// A kept character as a client takes it: its items put back in its inventory. A row
 /// kept before items were rows (schema 1) has its inventory in its state, which stands.
-pub fn join_items(row: &nvf_store::CharacterRow) -> Result<fnv_game::coop::CoopPlayer, String> {
-    let mut player: fnv_game::coop::CoopPlayer = serde_json::from_slice(&row.state).map_err(|e| e.to_string())?;
+pub fn join_items(row: &nvf_store::CharacterRow) -> Result<fnv_game::online::character::OnlineCharacter, String> {
+    let mut player: fnv_game::online::character::OnlineCharacter = serde_json::from_slice(&row.state).map_err(|e| e.to_string())?;
     if player.actor.inventory.is_none() {
         let mut inv = fnv_sim::Inventory::new();
         for i in &row.items {
@@ -597,7 +597,7 @@ fn open_store(k: &mut Kept) {
 /// This client's character, copied in the played world (`nvf_play::script::with_world`:
 /// outside it the runtime holds a stand-in with no player), as parts for the server.
 fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut nvf_play::sim::SimState>) -> Vec<net::Progress> {
-    let copy = sim.and_then(|sim| nvf_play::script::with_world(rt, sim, |rt| fnv_game::coop::CoopPlayer::copy_of_player(&rt.game, 2)));
+    let copy = sim.and_then(|sim| nvf_play::script::with_world(rt, sim, |rt| fnv_game::online::character::OnlineCharacter::copy_of_player(&rt.game, 2)));
     let Some(p) = copy else {
         warn!("characters: this player's character could not be copied");
         return Vec::new();
@@ -616,7 +616,7 @@ fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut 
 
 /// Put `p` on stand-in `r` (module notes), keeping what the stand-in itself sets on its
 /// actor (`online::stand_ins`: its AI off, sneaking as its player, a test's ghost).
-fn put_on_stand_in(g: &mut fnv_game::Game, r: FormId, p: &fnv_game::coop::CoopPlayer) -> Result<(), String> {
+fn put_on_stand_in(g: &mut fnv_game::Game, r: FormId, p: &fnv_game::online::character::OnlineCharacter) -> Result<(), String> {
     let own = g.extra.get(&r).map(|x| (x.ai_off, x.ghost, x.force_sneak));
     p.put_on_actor(g, r)?;
     if let Some((ai_off, ghost, sneak)) = own {
@@ -643,8 +643,8 @@ fn put_on_stand_in(g: &mut fnv_game::Game, r: FormId, p: &fnv_game::coop::CoopPl
 
 /// The server's copy of a player's character from its stand-in `r`, or `None` when
 /// there is none to read.
-pub(super) fn copy_of_stand_in(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, r: FormId) -> Option<fnv_game::coop::CoopPlayer> {
-    let mut p = nvf_play::script::with_world(rt, sim, |rt| fnv_game::coop::CoopPlayer::copy_of_actor(&rt.game, r, 2))?;
+pub(super) fn copy_of_stand_in(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, r: FormId) -> Option<fnv_game::online::character::OnlineCharacter> {
+    let mut p = nvf_play::script::with_world(rt, sim, |rt| fnv_game::online::character::OnlineCharacter::copy_of_actor(&rt.game, r, 2))?;
     // The level and skills put on the stand-in are the character's, kept beside (`put_on_stand_in`).
     (p.extra.level, p.extra.player_skills) = (None, None);
     Some(p)
@@ -652,10 +652,10 @@ pub(super) fn copy_of_stand_in(rt: &mut nvf_play::script::Runtime, sim: &mut nvf
 
 /// The server saves player `id` itself (module notes): its last kept character with the
 /// server's parts from `server` (its stand-in's copy; none: as last kept).
-fn save_by_server(store: &nvf_store::StoreThread, last: &mut Last, server: Option<&fnv_game::coop::CoopPlayer>, why: &str) {
+fn save_by_server(store: &nvf_store::StoreThread, last: &mut Last, server: Option<&fnv_game::online::character::OnlineCharacter>, why: &str) {
     let player = match server {
-        // The stand-in has no character (`CoopPlayer::copy_of_actor`): the server's own.
-        Some(s) => super::ownership::compose(&fnv_game::coop::CoopPlayer { character: last.player.character.clone(), ..s.clone() }, &last.player),
+        // The stand-in has no character (`OnlineCharacter::copy_of_actor`): the server's own.
+        Some(s) => super::ownership::compose(&fnv_game::online::character::OnlineCharacter { character: last.player.character.clone(), ..s.clone() }, &last.player),
         None => last.player.clone(),
     };
     last.player = player.clone();
@@ -667,9 +667,9 @@ fn save_by_server(store: &nvf_store::StoreThread, last: &mut Last, server: Optio
 }
 
 /// The server saves every player it keeps a character for, from their stand-ins.
-fn save_all_by_server(coop: &mut Coop, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
-    let actors: Vec<(u8, Option<FormId>)> = coop.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
-    save_these_by_server(&mut coop.characters, &actors, rt, sim, why);
+fn save_all_by_server(online_state: &mut OnlineState, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
+    let actors: Vec<(u8, Option<FormId>)> = online_state.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
+    save_these_by_server(&mut online_state.characters, &actors, rt, sim, why);
 }
 
 /// [`save_all_by_server`] of the players `actors` names, with their stand-ins.
@@ -704,7 +704,7 @@ fn server_holdings(
     sim: &mut nvf_play::sim::SimState,
     heard: Vec<(u8, net::Progress)>,
 ) -> Vec<net::Progress> {
-    use nvf_coop::net::intent;
+    use nvf_net::net::intent;
     let mut out = Vec::new();
     let name = |k: &Kept, id: u8| k.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone());
     for (id, form, count, units) in std::mem::take(&mut k.moves) {
@@ -885,7 +885,7 @@ fn server_holdings(
                         if !k.used.get(&(id, reference)).is_some_and(|t| t.elapsed() < USE_GAIN_WINDOW) {
                             return Err("nothing of that used lately".into());
                         }
-                        if !fnv_game::coop::use_gives_item(rt.game.data, r, FormId(form)) {
+                        if !fnv_game::online::character::use_gives_item(rt.game.data, r, FormId(form)) {
                             return Err(format!("using it gives no {form:#010X}"));
                         }
                         return Ok(());
@@ -898,7 +898,7 @@ fn server_holdings(
                         return Err("no activator".into());
                     }
                     let script = nvf_play::script::with_world(rt, sim, |rt| rt.game.ref_script(r)).ok_or("no script")?;
-                    if !fnv_game::coop::script_adds_item(rt.game.data, script, FormId(form)) {
+                    if !fnv_game::online::character::script_adds_item(rt.game.data, script, FormId(form)) {
                         return Err(format!("its script gives no {form:#010X}"));
                     }
                     nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(a, r)).map(|_| ())
@@ -996,10 +996,10 @@ fn server_holdings(
 
 /// The server's copy of player `id`'s whole character: its stand-in's (when it is on it)
 /// with the character the server keeps, else its last kept.
-fn server_character(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) -> Option<fnv_game::coop::CoopPlayer> {
+fn server_character(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) -> Option<fnv_game::online::character::OnlineCharacter> {
     let last = k.last.get(&id)?;
     match actor.filter(|_| !last.to_put).and_then(|a| copy_of_stand_in(rt, sim, a)) {
-        Some(c) => Some(fnv_game::coop::CoopPlayer { character: last.player.character.clone(), heading_deg: last.player.heading_deg, pitch_deg: last.player.pitch_deg, ..c }),
+        Some(c) => Some(fnv_game::online::character::OnlineCharacter { character: last.player.character.clone(), heading_deg: last.player.heading_deg, pitch_deg: last.player.pitch_deg, ..c }),
         None => Some(last.player.clone()),
     }
 }
@@ -1018,7 +1018,7 @@ pub(super) fn pocket_chance(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nv
     .map(|r| r.0)
 }
 
-/// `f` on player `id`'s character as the game's player (`CoopPlayer::as_player`), which
+/// `f` on player `id`'s character as the game's player (`OnlineCharacter::as_player`), which
 /// keeps nothing of what `f` does to it: a reading of its skills and items by the game's
 /// rules (`online::server::checks`).
 pub(super) fn as_character<R>(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> R) -> Result<R, String> {
@@ -1026,7 +1026,7 @@ pub(super) fn as_character<R>(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut 
     nvf_play::script::with_world(rt, sim, |rt| base.as_player(&mut rt.game, f)).map(|r| r.0)
 }
 
-/// `f` on player `id`'s character by the game's rules (`CoopPlayer::as_player`): taken
+/// `f` on player `id`'s character by the game's rules (`OnlineCharacter::as_player`): taken
 /// when it is `Ok` (put on the stand-in again), left as it was when not.
 fn on_character<R>(k: &mut Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> Result<R, String>) -> Result<R, String> {
     let base = server_character(k, id, actor, rt, sim).ok_or("no character known")?;
@@ -1054,7 +1054,7 @@ fn server_progress(
     for id in std::mem::take(&mut k.to_check) {
         let Some(last) = k.last.get(&id) else { continue };
         let who = last.name.clone();
-        match nvf_play::script::with_world(rt, sim, |rt| last.player.as_player(&mut rt.game, fnv_game::coop_rules::suspect)) {
+        match nvf_play::script::with_world(rt, sim, |rt| last.player.as_player(&mut rt.game, fnv_game::online::rules::suspect)) {
             Ok((lines, _)) if !lines.is_empty() => {
                 warn!("characters: {who}'s character, kept before the server checked progressions, does not fit the rules: {}; left as it is", lines.join("; "));
                 if let Some(store) = k.store.as_ref() {
@@ -1130,10 +1130,10 @@ fn server_progress(
         let actor = actors.get(&id).and_then(|a| a.0);
         let (serial, taken) = match what {
             net::Progress::LevelUp { serial, bytes } => {
-                let choice = serde_json::from_slice::<fnv_game::coop_rules::LevelUpChoice>(&bytes).map_err(|e| e.to_string());
+                let choice = serde_json::from_slice::<fnv_game::online::rules::LevelUpChoice>(&bytes).map_err(|e| e.to_string());
                 let taken = choice.and_then(|c| {
                     let level = c.level;
-                    on_character(k, id, actor, rt, sim, |g| fnv_game::coop_rules::take_level_up(g, &c)).map(|points| (level, points))
+                    on_character(k, id, actor, rt, sim, |g| fnv_game::online::rules::take_level_up(g, &c)).map(|points| (level, points))
                 });
                 match taken {
                     Ok((level, points)) => {
@@ -1153,7 +1153,7 @@ fn server_progress(
                 let taken = if points == 0 {
                     Err(format!("attribute {code} raised with no point to give"))
                 } else {
-                    on_character(k, id, actor, rt, sim, |g| fnv_game::coop_rules::raise_special(g, code)).map(|()| {
+                    on_character(k, id, actor, rt, sim, |g| fnv_game::online::rules::raise_special(g, code)).map(|()| {
                         k.special_points.insert(id, points - 1);
                     })
                 };
@@ -1187,7 +1187,7 @@ fn server_progress(
 
 /// The client (module notes, `online::holdings`): the server's counts taken as they are, its
 /// own uses told, its checksum sent, and a test's forged item added.
-fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(u8, net::Progress)>, levelups: Vec<fnv_game::coop_rules::LevelUpChoice>, out: &mut Vec<net::Progress>) {
+fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(u8, net::Progress)>, levelups: Vec<fnv_game::online::rules::LevelUpChoice>, out: &mut Vec<net::Progress>) {
     let p = FormId::PLAYER_REF;
     for (_, what) in heard {
         let (items, whole) = match what {
@@ -1315,9 +1315,9 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());
     let forms = sim.forms;
     k.tracker.observe(inv, now, |f, falls| {
-        sources.iter().find(|(_, s)| fnv_game::coop::script_adds_item(data, *s, FormId(f))).map(|(r, _)| *r).or_else(|| {
+        sources.iter().find(|(_, s)| fnv_game::online::character::script_adds_item(data, *s, FormId(f))).map(|(r, _)| *r).or_else(|| {
             // A use's gain: an ingestible used lately whose effects give it (an empty bottle).
-            falls.iter().map(|(g, _)| *g).find(|&g| forms.sig(FormId(g)) == Some(*b"ALCH") && fnv_game::coop::use_gives_item(data, FormId(g), FormId(f)))
+            falls.iter().map(|(g, _)| *g).find(|&g| forms.sig(FormId(g)) == Some(*b"ALCH") && fnv_game::online::character::use_gives_item(data, FormId(g), FormId(f)))
         })
     });
     out.extend(k.tracker.take(now, |f| matches!(forms.sig(FormId(f)).as_ref(), Some(b"ALCH" | b"BOOK" | b"INGR"))));
@@ -1355,46 +1355,46 @@ fn forge_of(v: &str) -> Option<(u32, i32)> {
 
 /// Each frame (module notes).
 pub fn keep_characters(
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut activated: MessageReader<nvf_play::world_sounds::Activated>,
     levelup_menu: Option<ResMut<nvf_play::levelup::LevelUpMenu>>,
 ) {
     let mut levelups = levelup_menu.map(|mut m| std::mem::take(&mut m.taken)).unwrap_or_default();
-    let coop = &mut *coop;
+    let online_state = &mut *online_state;
     let now = clock();
-    coop.characters.activated.extend(activated.read().map(|a| (a.reference, now)));
-    coop.characters.activated.retain(|(_, t)| now - t <= GAIN_WINDOW);
-    let Some(link) = coop.link.as_ref() else {
-        coop.characters = Kept::default();
+    online_state.characters.activated.extend(activated.read().map(|a| (a.reference, now)));
+    online_state.characters.activated.retain(|(_, t)| now - t <= GAIN_WINDOW);
+    let Some(link) = online_state.link.as_ref() else {
+        online_state.characters = Kept::default();
         return;
     };
     let server = super::server();
     let host = link.is_host();
-    let heard = std::mem::take(&mut coop.characters.heard);
+    let heard = std::mem::take(&mut online_state.characters.heard);
     let mut out: Vec<net::Progress> = Vec::new();
     if server && host {
-        let k = &mut coop.characters;
+        let k = &mut online_state.characters;
         open_store(k);
         let Some(store) = k.store.as_ref() else { return };
         for e in store.errors() {
             error!("characters: the database: {e}");
         }
         // A player that left asks again when it comes back; its parts and reads are dropped.
-        k.answered.retain(|id| coop.peers.contains_key(id));
-        k.parts.retain(|id| coop.peers.contains_key(&id));
-        k.lookups.retain(|l| coop.peers.contains_key(&l.id));
-        k.keeps.retain(|id| coop.peers.contains_key(id));
-        k.making.retain(|id| coop.peers.contains_key(id));
+        k.answered.retain(|id| online_state.peers.contains_key(id));
+        k.parts.retain(|id| online_state.peers.contains_key(&id));
+        k.lookups.retain(|l| online_state.peers.contains_key(&l.id));
+        k.keeps.retain(|id| online_state.peers.contains_key(id));
+        k.making.retain(|id| online_state.peers.contains_key(id));
         // Characters players sent, and their requests. A character is its account's and goes
         // by its name (`online::accounts`, one session an account): a player logged in to
         // none keeps nothing.
         let (heard, intents): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         for (id, what) in heard {
             let net::Progress::CharacterPart { serial, index, total, bytes, .. } = what else { continue };
-            let Some(name) = coop.accounts.account_of(id).map(str::to_string) else {
-                if coop.accounts.tell_needs_account(id) {
+            let Some(name) = online_state.accounts.account_of(id).map(str::to_string) else {
+                if online_state.accounts.tell_needs_account(id) {
                     info!("characters: player {id} is logged in to no account: nothing is kept for it until it is");
                 }
                 continue;
@@ -1415,16 +1415,16 @@ pub fn keep_characters(
                 continue;
             }
             // Kept only when it reads back as a character.
-            match serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole) {
+            match serde_json::from_slice::<fnv_game::online::character::OnlineCharacter>(&whole) {
                 Ok(mut player) => {
                     // Each part from its owner (`online::ownership`): the server's from its
                     // copy on the player's stand-in (where it is, as the server holds its
                     // actor, `online::authority`, not as its game says: where it comes back;
                     // its items, stage 1), else from its last kept character.
                     let on_stand_in = k.last.get(&id).is_some_and(|l| !l.to_put);
-                    let stand_in = coop.peers.get(&id).and_then(|p| p.actor).filter(|_| on_stand_in);
+                    let stand_in = online_state.peers.get(&id).and_then(|p| p.actor).filter(|_| on_stand_in);
                     let server_copy = match (stand_in, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-                        (Some(a), Some(rt), Some(sim)) => copy_of_stand_in(rt, sim, a).map(|c| fnv_game::coop::CoopPlayer { character: k.last.get(&id).map(|l| l.player.character.clone()).unwrap_or_default(), ..c }),
+                        (Some(a), Some(rt), Some(sim)) => copy_of_stand_in(rt, sim, a).map(|c| fnv_game::online::character::OnlineCharacter { character: k.last.get(&id).map(|l| l.player.character.clone()).unwrap_or_default(), ..c }),
                         _ => None,
                     };
                     // Its account's name, whatever its game says (§26.10).
@@ -1438,14 +1438,14 @@ pub fn keep_characters(
                             // The needs (§26.31): the server's, and the player's word on them
                             // only as the world allows (`needs`).
                             let (ours, theirs) = (super::needs::of_extra(&server.extra), super::needs::of_extra(&sent.extra));
-                            let (kept, not) = super::needs::merge(ours, theirs, coop.needs.allow(id, now));
+                            let (kept, not) = super::needs::merge(ours, theirs, online_state.needs.allow(id, now));
                             super::needs::set_extra(&mut player.extra, kept);
                             for (code, why) in not {
                                 let i = super::needs::ORDER.iter().position(|c| *c == code).unwrap_or(0);
-                                coop.needs.refuse(Some(store), id, &name, code, theirs[i], kept[i], why, now);
+                                online_state.needs.refuse(Some(store), id, &name, code, theirs[i], kept[i], why, now);
                             }
                             let parted = kept.iter().zip(theirs).any(|(a, b)| (a - b).abs() > super::needs::PARTED);
-                            if coop.needs.tell(id, parted, super::server_hardcore(), now) {
+                            if online_state.needs.tell(id, parted, super::server_hardcore(), now) {
                                 k.serial = k.serial.wrapping_add(1);
                                 let body = SyncBody { items: super::holdings::counts(player.actor.inventory.as_ref()), needs: Some(kept), ..SyncBody::default() };
                                 out.extend(sync_parts(id, k.serial, &body));
@@ -1476,7 +1476,7 @@ pub fn keep_characters(
                         // `online::creation`) [design].
                         None => info!("characters: {name}'s first character here is as its game made it"),
                     }
-                    let place = coop.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
+                    let place = online_state.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
                     if let (None, Some((cell, pos, rot))) = (stand_in, place) {
                         (player.actor.cell, player.actor.pos, player.actor.rot) = (Some(cell), pos, rot);
                     }
@@ -1556,24 +1556,24 @@ pub fn keep_characters(
                 save_by_server(store, &mut last, server, "left");
             }
         }
-        k.last.retain(|id, _| coop.peers.contains_key(id));
-        k.intents_seen.retain(|id, _| coop.peers.contains_key(id));
-        k.parted.retain(|id, _| coop.peers.contains_key(id));
-        k.shots.retain(|id, _| coop.peers.contains_key(id));
-        k.advanced.retain(|(id, _), _| coop.peers.contains_key(id));
-        k.fall_credit.retain(|id, _| coop.peers.contains_key(id));
-        k.worn_told.retain(|(id, _)| coop.peers.contains_key(id));
-        k.health_parted.retain(|id, _| coop.peers.contains_key(id));
-        k.special_points.retain(|id, _| coop.peers.contains_key(id));
-        k.used.retain(|(id, _), t| coop.peers.contains_key(id) && t.elapsed() < USE_GAIN_WINDOW);
-        k.xp_due.retain(|id, _| coop.peers.contains_key(id));
-        k.progress_in.retain(|(id, _, _)| coop.peers.contains_key(id));
-        k.stolen.retain(|s| coop.peers.contains_key(&s.0));
-        k.crimes.retain(|s| coop.peers.contains_key(&s.0));
+        k.last.retain(|id, _| online_state.peers.contains_key(id));
+        k.intents_seen.retain(|id, _| online_state.peers.contains_key(id));
+        k.parted.retain(|id, _| online_state.peers.contains_key(id));
+        k.shots.retain(|id, _| online_state.peers.contains_key(id));
+        k.advanced.retain(|(id, _), _| online_state.peers.contains_key(id));
+        k.fall_credit.retain(|id, _| online_state.peers.contains_key(id));
+        k.worn_told.retain(|(id, _)| online_state.peers.contains_key(id));
+        k.health_parted.retain(|id, _| online_state.peers.contains_key(id));
+        k.special_points.retain(|id, _| online_state.peers.contains_key(id));
+        k.used.retain(|(id, _), t| online_state.peers.contains_key(id) && t.elapsed() < USE_GAIN_WINDOW);
+        k.xp_due.retain(|id, _| online_state.peers.contains_key(id));
+        k.progress_in.retain(|(id, _, _)| online_state.peers.contains_key(id));
+        k.stolen.retain(|s| online_state.peers.contains_key(&s.0));
+        k.crimes.retain(|s| online_state.peers.contains_key(&s.0));
         // Characters to put on their players' stand-ins, once those exist.
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             for (id, last) in k.last.iter_mut().filter(|(_, l)| l.to_put) {
-                let Some(r) = coop.peers.get(id).and_then(|p| p.actor).filter(|r| sim.world.peek(*r).is_some()) else { continue };
+                let Some(r) = online_state.peers.get(id).and_then(|p| p.actor).filter(|r| sim.world.peek(*r).is_some()) else { continue };
                 match nvf_play::script::with_world(rt, sim, |rt| put_on_stand_in(&mut rt.game, r, &last.player)) {
                     Ok(()) => debug!("characters: {}'s character is on its stand-in {r}", last.name),
                     Err(e) => warn!("characters: {}'s character could not be put on its stand-in {r}: {e}", last.name),
@@ -1584,7 +1584,7 @@ pub fn keep_characters(
         // The server's own moves, then the players' intents and checksums (module notes,
         // `online::holdings`).
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-            let actors: std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)> = coop.peers.iter().map(|(id, p)| (*id, (p.actor, p.samples.back().map(|s| s.1)))).collect();
+            let actors: std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)> = online_state.peers.iter().map(|(id, p)| (*id, (p.actor, p.samples.back().map(|s| s.1)))).collect();
             let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
             out.extend(server_holdings(k, &actors, rt, sim, intents));
             out.extend(server_progress(k, &actors, rt, sim, progress));
@@ -1592,9 +1592,9 @@ pub fn keep_characters(
             // told the server's now and then.
             let placed: Vec<(u8, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| a.map(|a| (*id, a))).collect();
             let hardcore = super::server_hardcore();
-            super::needs::tick(&mut coop.needs, &placed, hardcore, rt, sim, now);
+            super::needs::tick(&mut online_state.needs, &placed, hardcore, rt, sim, now);
             for &(id, a) in &placed {
-                if !coop.needs.tell(id, false, hardcore, now) {
+                if !online_state.needs.tell(id, false, hardcore, now) {
                     continue;
                 }
                 let needs = nvf_play::script::with_world(rt, sim, |rt| super::needs::of(&mut rt.game, a));
@@ -1607,14 +1607,14 @@ pub fn keep_characters(
         if k.saved_at.get_or_insert_with(Instant::now).elapsed() >= SAVE_EVERY {
             k.saved_at = Some(Instant::now());
             if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-                let actors: Vec<(u8, Option<FormId>)> = coop.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
+                let actors: Vec<(u8, Option<FormId>)> = online_state.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
                 save_these_by_server(k, &actors, rt, sim, "every minute");
             }
         }
-    } else if coop.server_heard() {
+    } else if online_state.server_heard() {
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
         let me = link.id();
-        let k = &mut coop.characters;
+        let k = &mut online_state.characters;
         let (heard, syncs): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         if let (true, Some(sim)) = (k.ready.is_some(), sim.as_deref_mut()) {
             client_holdings(k, me, rt, sim, syncs, std::mem::take(&mut levelups), &mut out);
@@ -1631,7 +1631,7 @@ pub fn keep_characters(
                 continue;
             }
             let Some(whole) = k.parts.take(0, serial, index, total, bytes) else { continue };
-            let player = serde_json::from_slice::<fnv_game::coop::CoopPlayer>(&whole).ok();
+            let player = serde_json::from_slice::<fnv_game::online::character::OnlineCharacter>(&whole).ok();
             let put = match (player, sim.as_deref_mut()) {
                 (Some(p), Some(sim)) => nvf_play::script::with_world(rt, sim, |rt| p.put_on_game(&mut rt.game)),
                 (None, _) => Err("the kept character does not read".into()),
@@ -1687,7 +1687,7 @@ pub fn keep_characters(
 /// character at once, before the link is gone; the server commits what it queued (module
 /// notes).
 pub fn send_on_leaving(
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     (mut to_menu, mut exit): (MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<AppExit>),
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
@@ -1697,22 +1697,22 @@ pub fn send_on_leaving(
         (_, Some(_)) => "the game quits",
         _ => return,
     };
-    let coop = &mut *coop;
-    if super::server() && coop.characters.store.is_some() {
+    let online_state = &mut *online_state;
+    if super::server() && online_state.characters.store.is_some() {
         // Every player saved from its stand-in first (module notes).
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-            save_all_by_server(coop, rt, sim, "the server stops");
+            save_all_by_server(online_state, rt, sim, "the server stops");
         }
         info!("characters: the server stops ({why}): what is queued is committed");
-        if let Some(store) = coop.characters.store.as_ref() {
+        if let Some(store) = online_state.characters.store.as_ref() {
             store.flush();
         }
         return;
     }
-    if !coop.server_heard() {
+    if !online_state.server_heard() {
         return;
     }
-    let k = &mut coop.characters;
+    let k = &mut online_state.characters;
     if k.ready.is_none() || k.broken || k.sent_leaving {
         return;
     }
@@ -1720,7 +1720,7 @@ pub fn send_on_leaving(
     info!("characters: leaving the server ({why}): this player's character goes now");
     let out = own_parts(k, rt, sim.as_deref_mut());
     k.sent_leaving = true;
-    if let Some(link) = coop.link.as_ref() {
+    if let Some(link) = online_state.link.as_ref() {
         for what in out {
             link.send_progress(what);
         }
@@ -1752,7 +1752,7 @@ mod tests {
         let bytes: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
         let sent = parts(3, 9, &bytes);
         assert!(sent.len() > 1);
-        let mut r = nvf_coop::parts::Reassembly::default();
+        let mut r = nvf_net::parts::Reassembly::default();
         let mut whole = None;
         for p in sent.into_iter().rev() {
             if let net::Progress::CharacterPart { serial, index, total, bytes, .. } = p {
@@ -1775,7 +1775,7 @@ mod tests {
     #[test]
     fn a_sync_reads_back_as_the_servers_counts() {
         let counts: std::collections::BTreeMap<u32, i32> = [(0xF, 250), (0x15169, 3)].into_iter().collect();
-        let mut r = nvf_coop::parts::Reassembly::default();
+        let mut r = nvf_net::parts::Reassembly::default();
         let mut whole = None;
         let body = SyncBody { items: counts.clone(), ..Default::default() };
         for p in sync_parts(2, 5, &body) {
@@ -1785,7 +1785,7 @@ mod tests {
         }
         assert_eq!(SyncBody::from_bytes(&whole.unwrap()).unwrap(), body);
         // With the character and its attributes.
-        let whole = SyncBody { items: counts, character: Some(fnv_game::coop::Character { level: Some(7), xp: 2100.0, ..Default::default() }), special: Some([("Strength".to_string(), 6.0)].into_iter().collect()), needs: Some([10.0, 120.5, 40.0, 0.0]) };
+        let whole = SyncBody { items: counts, character: Some(fnv_game::online::character::Character { level: Some(7), xp: 2100.0, ..Default::default() }), special: Some([("Strength".to_string(), 6.0)].into_iter().collect()), needs: Some([10.0, 120.5, 40.0, 0.0]) };
         assert_eq!(SyncBody::from_bytes(&whole.to_bytes()).unwrap(), whole);
     }
 
@@ -1797,7 +1797,7 @@ mod tests {
         inv.add(FormId(0x0000_000F), 250);
         inv.add_extra(FormId(0x0000_0E3D), 1, fnv_sim::inventory::Extra { condition: Some(0.4), equipped: true, mods: 2, ..Default::default() });
         inv.add_extra(FormId(0x0000_0E3D), 2, fnv_sim::inventory::Extra { condition: Some(1.0), ..Default::default() });
-        let mut player: fnv_game::coop::CoopPlayer = serde_json::from_value(serde_json::json!({
+        let mut player: fnv_game::online::character::OnlineCharacter = serde_json::from_value(serde_json::json!({
             "slot": 2,
             "actor": { "base": "0x00000007", "cell": null, "pos": [0.0, 0.0, 0.0], "rot": [0.0, 0.0, 0.0], "enabled": true, "deleted": false, "count": 1, "open": false },
             "character": {},

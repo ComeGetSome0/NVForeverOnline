@@ -1,0 +1,15 @@
+[package]
+name = "nvf-net"
+description = "Online (private fork): the UDP link between an online server and its players' games"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Nothing of Bevy or the game: engine/nvforever/src/online.rs draws the other players and
+# runs the server's side.
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# The link's encryption (online-server.md §17.1): the Noise protocol, its NX pattern with
+# X25519, ChaCha20-Poly1305 and BLAKE2s, all pure Rust. Apache-2.0/MIT.
+snow = "0.10"

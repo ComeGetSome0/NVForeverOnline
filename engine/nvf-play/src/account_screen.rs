@@ -1,5 +1,5 @@
 //! The log-in screen of an online server (private fork, docs/design/online-server.md
-//! §17.2, phase A1; the network side is nvforever `coop::accounts`).
+//! §17.2, phase A1; the network side is nvforever `online::accounts`).
 //!
 //! - **Shown** ([`AccountScreen::show`]) once the server has welcomed a player whose game
 //!   names no account, and again after the server refused a log-in or a registration

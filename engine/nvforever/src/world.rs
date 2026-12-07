@@ -287,10 +287,10 @@ pub struct Streamer {
     /// Destroyed references drawn with their destruction stage's replacement model
     /// (`destroyed.rs`): kept here so a cell drawn again draws them so.
     pub model_overrides: HashMap<u32, String>,
-    /// Co-op replication, the host's: its guests' surroundings, away from the host's own
+    /// Online replication, the host's: its guests' surroundings, away from the host's own
     /// (`online::replication`). Not drawn here; their residents run in the high process as
     /// those drawn do (`residents::simulated`).
-    pub coop_areas: Vec<fnv_ai::LoadedArea>,
+    pub online_areas: Vec<fnv_ai::LoadedArea>,
     /// An online server's players' interiors drawn beside its own place, each its one
     /// cell (P8; `online::areas`): their actors are drawn and fight there.
     pub extra_interiors: HashMap<u32, Entity>,
@@ -450,7 +450,7 @@ pub fn stream(
     // cell, at its own coordinates (they overlap this place's; nobody sees the server's
     // window), its collision in a space of its own (`nvf_play::phys`).
     let want_inside: Vec<u32> = if crate::online::server() {
-        streamer.coop_areas.iter().filter_map(|a| match a.space { fnv_nav::Space::Interior(c) if Some(c) != streamer.interior => Some(c), _ => None }).collect()
+        streamer.online_areas.iter().filter_map(|a| match a.space { fnv_nav::Space::Interior(c) if Some(c) != streamer.interior => Some(c), _ => None }).collect()
     } else {
         Vec::new()
     };
@@ -987,13 +987,13 @@ fn loaded_models(_: &LoadOrder, _: &Placement, base: &BaseObject) -> bool {
 
 /// Start reading ahead the cells within `ring` steps of `centre` that are not drawn or
 /// The centres an online server draws besides its own player's (P8): its players' squares
-/// outdoors in `world` (`Streamer::coop_areas`, set by `online::areas`); none elsewhere.
+/// outdoors in `world` (`Streamer::online_areas`, set by `online::areas`); none elsewhere.
 fn server_centres(streamer: &Streamer, world: u32) -> Vec<(i32, i32)> {
     if !crate::online::server() {
         return Vec::new();
     }
     streamer
-        .coop_areas
+        .online_areas
         .iter()
         .filter(|a| a.space == fnv_nav::Space::World(world))
         .filter_map(|a| {

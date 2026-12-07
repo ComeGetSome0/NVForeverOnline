@@ -6,15 +6,15 @@ use crate::online::*;
 /// An online server: which of its players hear which (P4): those in the same place within
 /// [`HEARING`] of each other, from their newest states, every [`HEARING_EVERY`]. The link
 /// passes a player's state, look and animations on only to those
-/// (`nvf_coop::net::Session::set_interest`).
-pub(in crate::online) fn share_interest(time: Res<Time>, coop: Res<Coop>, mut at: Local<f32>) {
-    let Some(link) = coop.link.as_ref().filter(|l| l.is_host()) else { return };
+/// (`nvf_net::net::Session::set_interest`).
+pub(in crate::online) fn share_interest(time: Res<Time>, online_state: Res<OnlineState>, mut at: Local<f32>) {
+    let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
     let now = time.elapsed_secs();
     if now - *at < HEARING_EVERY {
         return;
     }
     *at = now;
-    let players: Vec<(u8, Place, [f32; 3])> = coop.peers.iter().filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet))).collect();
+    let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.iter().filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet))).collect();
     link.set_interest(hearing(&players));
 }
 
@@ -115,7 +115,7 @@ pub(in crate::online) const HEALTH_EVERY: f32 = 0.25;
 /// A host's NPCs as it draws them, for the guests (module notes).
 #[allow(clippy::type_complexity)]
 pub(in crate::online) fn share_npcs(
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     actors: Query<(&RefVisual, &Transform, Option<&Locomotion>, Option<&WeaponHold>, Has<Dying>, &InheritedVisibility, Option<&crate::furniture::OnFurniture>, Option<&crate::outfits::Dressed>), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
     fighters: Res<Fighters>,
     mut attacks: MessageReader<PlayAttack>,
@@ -123,23 +123,23 @@ pub(in crate::online) fn share_npcs(
     (mut sim, actor_world, time): (Option<ResMut<nvf_play::sim::SimState>>, Option<Res<ActorWorld>>, Res<Time>),
     (residents, streamer, world, mut script): (Option<Res<Residents>>, Res<Streamer>, Option<Res<WorldData>>, Option<ResMut<nvf_play::script::ScriptState>>),
 ) {
-    let coop = &mut *coop;
-    let Some(link) = coop.link.as_ref().filter(|l| l.is_host()) else {
+    let online_state = &mut *online_state;
+    let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else {
         attacks.clear();
         return;
     };
     for a in attacks.read().filter(|a| matches!(a.kind, Move::Attack)) {
-        let c = coop.npc_attacks.entry(a.actor).or_default();
+        let c = online_state.npc_attacks.entry(a.actor).or_default();
         *c = c.wrapping_add(1);
     }
-    if coop.peers.is_empty() {
-        coop.repl.host_npcs.clear();
+    if online_state.peers.is_empty() {
+        online_state.repl.host_npcs.clear();
         return;
     }
     // The other players' actors are drawn as puppets here (the puppet only says so once
     // it is first posed, `act`): a guest's own stand-in, sent as an NPC, stood frozen where
     // it was first drawn.
-    let players: HashSet<u32> = coop.peers.values().filter_map(|p| p.actor).map(|r| r.0).collect();
+    let players: HashSet<u32> = online_state.peers.values().filter_map(|p| p.actor).map(|r| r.0).collect();
     // The residents simulated round a guest away from the host and not drawn (`areas`).
     let undrawn = match (residents.as_deref(), world.as_deref()) {
         (Some(res), Some(world)) => res.simulated_undrawn(world, &streamer),
@@ -215,7 +215,7 @@ pub(in crate::online) fn share_npcs(
         if let Some(was) = sent_at.insert(r, t.translation.to_array()) {
             let far = (t.translation.x - was[0]).hypot(t.translation.y - was[1]);
             if far > NPC_JUMP {
-                info!("co-op: {r:08X} drawn here {far:.0} units on from last frame (sent so){}", if furniture != 0 { ", on furniture" } else { "" });
+                info!("online: {r:08X} drawn here {far:.0} units on from last frame (sent so){}", if furniture != 0 { ", on furniture" } else { "" });
             }
         }
         let level = actor_world.as_deref().map_or(fnv_sim::zones::LevelAt::plain(0), |w| w.level(r));
@@ -227,7 +227,7 @@ pub(in crate::online) fn share_npcs(
             flags,
             // Its fighting pose's weapon, else its weapon use's, else the one drawn on it.
             weapon: fighters.weapon(r).or_else(|| using.get(&r).copied()).or_else(|| dressed.and_then(|d| d.weapon).filter(|_| hold.is_some_and(|h| h.drawn))).map_or(0, |w| w.0),
-            attacks: coop.npc_attacks.get(&r).copied().unwrap_or(0),
+            attacks: online_state.npc_attacks.get(&r).copied().unwrap_or(0),
             furniture,
             base: sim.as_deref().and_then(|s| s.base_of(r)).map_or(0, |b| b.0),
             level: level.level,
@@ -246,7 +246,7 @@ pub(in crate::online) fn share_npcs(
                 .or_else(|| sim.as_deref().map(|s| space_of_ref(&s.world, FormId(r))))
                 .unwrap_or(0),
             // Filled in below, as the host's world has it.
-            health: nvf_coop::net::HEALTH_UNKNOWN,
+            health: nvf_net::net::HEALTH_UNKNOWN,
         });
         // What it is drawn wearing and holding: each game rolls carried items from its
         // own random numbers (item 71), so the guests dress their copies in this.
@@ -269,11 +269,11 @@ pub(in crate::online) fn share_npcs(
             // drawn, turned to the player it fights and aiming at its chest, so a guest
             // draws it fighting and plays each of its attacks (the owner's online test of
             // 2026-11-28: NPCs near the players never drew their weapons).
-            let far = coop.far.fighters.get(&r).filter(|_| !dead);
+            let far = online_state.far.fighters.get(&r).filter(|_| !dead);
             let mut pitch = 0.0;
             if let Some(f) = far {
                 flags |= npc_flag::DRAWN | if f.weapon.is_some() { npc_flag::AIMING } else { 0 };
-                if let Some(t) = coop.peers.get(&f.target_player).and_then(|p| p.samples.back()).map(|&(_, s)| s.feet) {
+                if let Some(t) = online_state.peers.get(&f.target_player).and_then(|p| p.samples.back()).map(|&(_, s)| s.feet) {
                     let (dx, dy, dz) = (t[0] - feet[0], t[1] - feet[1], t[2] - feet[2]);
                     let flat = dx.hypot(dy);
                     if flat > 1.0 {
@@ -294,7 +294,7 @@ pub(in crate::online) fn share_npcs(
                 pitch,
                 flags,
                 weapon: fighters.weapon(r).or(far.and_then(|f| f.weapon)).map_or(0, |w| w.0),
-                attacks: coop.npc_attacks.get(&r).copied().unwrap_or(0),
+                attacks: online_state.npc_attacks.get(&r).copied().unwrap_or(0),
                 furniture: furniture.unwrap_or(0),
                 base: sim.as_deref().and_then(|s| s.base_of(r)).map_or(base, |b| b.0),
                 level: level.level,
@@ -304,7 +304,7 @@ pub(in crate::online) fn share_npcs(
                 space: match space {
                     fnv_nav::Space::Interior(c) | fnv_nav::Space::World(c) => c,
                 },
-                health: nvf_coop::net::HEALTH_UNKNOWN,
+                health: nvf_net::net::HEALTH_UNKNOWN,
             });
         }
     }
@@ -314,20 +314,20 @@ pub(in crate::online) fn share_npcs(
     // the host and stood at the elevator on the guest for good).
     let now_secs = time.elapsed_secs();
     let sending: HashSet<u32> = npcs.iter().map(|n| n.reference).collect();
-    coop.sent_npcs.retain(|r, since| {
+    online_state.sent_npcs.retain(|r, since| {
         if sending.contains(r) {
             if since.take().is_some() {
-                info!("co-op: {r:08X} drawn here again: its own state goes to the guests");
+                info!("online: {r:08X} drawn here again: its own state goes to the guests");
             }
             return true;
         }
         if since.is_none() {
-            info!("co-op: {r:08X} not drawn here: sent from where its AI has it for {NPC_LINGER} s");
+            info!("online: {r:08X} not drawn here: sent from where its AI has it for {NPC_LINGER} s");
         }
         now_secs - *since.get_or_insert(now_secs) < NPC_LINGER
     });
     if let Some(res) = residents.as_deref() {
-        for (&r, _) in coop.sent_npcs.iter().filter(|(r, _)| !sending.contains(r)) {
+        for (&r, _) in online_state.sent_npcs.iter().filter(|(r, _)| !sending.contains(r)) {
             let Some((space, feet, heading)) = res.walker_of(r) else { continue };
             let dead = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(FormId(r)));
             let level = actor_world.as_deref().map_or(fnv_sim::zones::LevelAt::plain(0), |w| w.level(r));
@@ -340,7 +340,7 @@ pub(in crate::online) fn share_npcs(
                 pitch: 0.0,
                 flags: if dead { npc_flag::DEAD } else if furniture.is_some() { npc_flag::SEATED } else { 0 },
                 weapon: 0,
-                attacks: coop.npc_attacks.get(&r).copied().unwrap_or(0),
+                attacks: online_state.npc_attacks.get(&r).copied().unwrap_or(0),
                 furniture: furniture.unwrap_or(0),
                 base: sim.as_deref().and_then(|s| s.base_of(r)).map_or(0, |b| b.0),
                 level: level.level,
@@ -350,12 +350,12 @@ pub(in crate::online) fn share_npcs(
                 space: match space {
                     fnv_nav::Space::Interior(c) | fnv_nav::Space::World(c) => c,
                 },
-                health: nvf_coop::net::HEALTH_UNKNOWN,
+                health: nvf_net::net::HEALTH_UNKNOWN,
             });
         }
     }
     for r in sending {
-        coop.sent_npcs.insert(r, None);
+        online_state.sent_npcs.insert(r, None);
     }
     // The replication build dresses the guests' NPCs by the change log's Look (the
     // host's worn list, `replication`); two senders could disagree and the NPC would
@@ -364,7 +364,7 @@ pub(in crate::online) fn share_npcs(
     link.set_wear(Vec::new());
     if npcs.len().abs_diff(*told) >= 5 || (*told == 0) != npcs.is_empty() {
         *told = npcs.len();
-        info!("co-op: sending the guests {} NPCs", npcs.len());
+        info!("online: sending the guests {} NPCs", npcs.len());
     }
     // Each one's health as this world has it, for the bars over their heads on the guests'
     // screens: a guest's copy takes no damage (the owner's test of 2026-11-29: the bars
@@ -394,8 +394,8 @@ pub(in crate::online) fn share_npcs(
     }
     // Their places, for lag compensation (`authority`).
     if server() {
-        coop.authority.note_npcs(&npcs, now_secs);
+        online_state.authority.note_npcs(&npcs, now_secs);
     }
     // The replication build sends them on its compact stream (`replication`).
-    coop.repl.host_npcs = npcs;
+    online_state.repl.host_npcs = npcs;
 }

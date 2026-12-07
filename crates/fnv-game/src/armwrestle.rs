@@ -15,7 +15,7 @@
 //! - **The bout** ([`Phase`]): a [`COUNTDOWN`] in which taps do nothing, then the pull,
 //!   until the meter reaches an end or [`TIME_LIMIT`] runs out; then the side the meter
 //!   leans to wins (a dead-centre meter: the side with more taps, then side 0) [design].
-//! - **Host-authoritative** (part B, co-op): the host keeps the one [`Bout`]; a guest's
+//! - **Host-authoritative** (part B, online): the host keeps the one [`Bout`]; a guest's
 //!   taps are sent to it and applied there with [`Bout::tap`], and the whole struct is
 //!   what is replicated. Everything a screen draws is in it.
 //! - **The NPC opponent** ([`NpcTapper`]): taps at a rate from its Strength and a little

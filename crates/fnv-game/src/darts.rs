@@ -17,7 +17,7 @@
 //!   checkout routes and goes for treble 20 more often the more is bet [observed: AIPlan].
 //! - **Stakes**: 50 to 300 caps in steps of 50; a win pays back twice the stake, a forfeit
 //!   or an interrupted match is a loss [observed: MatchStart, Settle, Close].
-//! - **In co-op** a match can be between two players instead of the opponent: the board's
+//! - **In online play** a match can be between two players instead of the opponent: the board's
 //!   owner keeps the [`Match`] and each player throws on its own turn (the fork's design).
 
 /// The board's numbers clockwise from the top [observed: Score, AIPlan].

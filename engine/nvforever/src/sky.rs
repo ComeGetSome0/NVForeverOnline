@@ -2120,7 +2120,7 @@ pub fn update_clouds(
     photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
 ) {
     let Ok(cam_t) = cam.single() else { return };
-    // Photo mode holding the view (co-op): the clouds follow the camera and stand still.
+    // Photo mode holding the view (online): the clouds follow the camera and stand still.
     if photo.is_some_and(|p| p.holds_view()) {
         for (_, _, mut t, _) in &mut clouds {
             t.translation = cam_t.translation;
@@ -2212,7 +2212,7 @@ pub fn update_night_sky(
     let cam_pos = cam_t.translation;
     let moved = cam_pos - last_cam.unwrap_or(cam_pos);
     *last_cam = Some(cam_pos);
-    // Photo mode holding the view (co-op): the stars and the moon follow the camera where
+    // Photo mode holding the view (online): the stars and the moon follow the camera where
     // they stood; the hour's changes show when the view goes live again.
     if photo.is_some_and(|p| p.holds_view()) {
         for (mut t, _, _) in &mut stars {
@@ -2413,7 +2413,7 @@ pub fn update_sky(
         sky.advance_fade(dt);
         sky.set_hour(h, false);
     }
-    // Photo mode holding the view (co-op): the hour and the weather go on, the sky drawn
+    // Photo mode holding the view (online): the hour and the weather go on, the sky drawn
     // stays as it was (it follows the camera), and what changed shows when the view goes
     // live again (`changed` is left set).
     if photo.is_some_and(|p| p.holds_view()) {

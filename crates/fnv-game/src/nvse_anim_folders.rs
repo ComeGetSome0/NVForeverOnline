@@ -858,7 +858,7 @@ impl Game<'_> {
     /// Per form named by an entry with no condition: that entry's third-person (`first`
     /// false) or first-person files, the lowest priority first as for an actor
     /// ([`files_by_form`]); `None` before the folders are read. For the bodies the engine
-    /// draws with no actor of their own here (a co-op puppet), which take the files their
+    /// draws with no actor of their own here (an online puppet), which take the files their
     /// weapon's entries give [hypothesis: an entry for a weapon form is for any actor
     /// holding it].
     pub fn weapon_anim_files(&self, first: bool) -> Option<HashMap<FormId, Vec<String>>> {

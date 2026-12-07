@@ -51,8 +51,8 @@ fn server(f: &Fixture) -> Game<'_> {
     let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
     g.new_game();
     g.online_server = true;
-    g.coop_actors.insert(A, "A".into());
-    g.coop_actors.insert(B, "B".into());
+    g.online_actors.insert(A, "A".into());
+    g.online_actors.insert(B, "B".into());
     g.set_personal(QUEST);
     g
 }
@@ -123,7 +123,7 @@ fn with_no_player_of_its_own_only_the_players_cells_are_loaded() {
     assert!(g.loaded_cells.contains(&start));
     g.set_no_player();
     assert!(g.loaded_cells.is_empty(), "{:?}", g.loaded_cells);
-    g.set_coop_cells([theirs].into());
+    g.set_online_cells([theirs].into());
     assert_eq!(g.loaded_cells.iter().copied().collect::<Vec<_>>(), vec![theirs]);
     g.player_entered(Some(start));
     assert!(!g.loaded_cells.contains(&start));
@@ -139,7 +139,7 @@ fn a_subjects_rewards_go_to_its_player() {
     let mut g = server(&f);
     // The player's stand-in, as the server makes one (any reference with an inventory).
     let a = g.world.place(STAND_IN, None, [0.0; 3], [0.0; 3], 1).unwrap();
-    g.coop_actors.insert(a, "A".into());
+    g.online_actors.insert(a, "A".into());
     let xp = g.player.xp;
     g.with_subject(a, |g| query(g, "player.AddItem OnlineHide 3
 player.RemoveItem OnlineHide 1

@@ -104,7 +104,7 @@ impl Doors {
         self.map.get(&id).map(|d| d.motion.is_open())
     }
 
-    /// Every door known here (co-op shares the ones that move, nvforever `coop.rs`).
+    /// Every door known here (online shares the ones that move, nvforever `online.rs`).
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.map.keys().copied()
     }

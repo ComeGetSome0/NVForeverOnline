@@ -199,7 +199,7 @@ pub enum Event {
 /// Who drinks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Who {
-    /// A player by co-op id (0 the host, or the one player alone).
+    /// A player by online id (0 the host, or the one player alone).
     Player(u8),
     /// An NPC by reference.
     Npc(u32),
@@ -291,7 +291,7 @@ pub struct Slot {
     pub pushes: PushPlan,
     phase: [f32; 2],
     pub npc: Option<NpcBrain>,
-    /// A co-op guest's copy ([`Contest::follower`]): it never passes out by itself.
+    /// An online guest's copy ([`Contest::follower`]): it never passes out by itself.
     #[serde(default)]
     pub follower: bool,
 }
@@ -403,7 +403,7 @@ pub struct Contest {
     pub tick: u32,
     /// Settled: the winner (`None` a draw).
     pub winner: Option<Option<usize>>,
-    /// A co-op guest's copy of the host's contest: its ticks move the circles (drinks,
+    /// An online guest's copy of the host's contest: its ticks move the circles (drinks,
     /// pushes, steering, all from the seed) but never pass anyone out nor settle it;
     /// those come from the host ([`Contest::mark_out`], [`Contest::settle_as`]).
     #[serde(default)]

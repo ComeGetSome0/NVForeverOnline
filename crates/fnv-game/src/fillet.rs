@@ -16,7 +16,7 @@
 //!   game, 90 s at 10 caps down to 40 s at 100, that stops between rounds; a win pays back
 //!   twice the stake [observed: BeginGame, Settle]. Leaving before the first round gives
 //!   the stake back; after, it is lost.
-//! - **In co-op** the others at the table watch, and take their turns at it one after
+//! - **In online play** the others at the table watch, and take their turns at it one after
 //!   another; or two players race (the fork's design): one sets a bet and challenges, the
 //!   other matches it, and both play the same prompts at once. A finish beats a loss;
 //!   between two finishes fewer mistakes win, then the faster time in the rounds

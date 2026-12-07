@@ -10,22 +10,22 @@ pub const GAME_EXE: &str = "nvforever.exe";
 #[cfg(not(windows))]
 pub const GAME_EXE: &str = "nvforever";
 
-/// The co-op build of the game (NVForever-MP), shipped beside [`GAME_EXE`] in the co-op
-/// package: the launcher's Play Co-Op starts it.
+/// The online build of the game (NVForever-MP), shipped beside [`GAME_EXE`] in the online
+/// package: the launcher's Play Online starts it.
 #[cfg(windows)]
-pub const COOP_EXE: &str = "nvforever-coop.exe";
+pub const ONLINE_EXE: &str = "nvforever-coop.exe";
 #[cfg(not(windows))]
-pub const COOP_EXE: &str = "nvforever-coop";
+pub const ONLINE_EXE: &str = "nvforever-coop";
 
-/// The co-op build beside the launcher, if this package has one.
-pub fn find_coop() -> Option<PathBuf> {
+/// The online build beside the launcher, if this package has one.
+pub fn find_online() -> Option<PathBuf> {
     let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    Some(here.join(COOP_EXE)).filter(|p| p.is_file())
+    Some(here.join(ONLINE_EXE)).filter(|p| p.is_file())
 }
 
-/// The co-op build's own home (settings, saves, mods, logs), beside the game's: its saves
-/// carry co-op state the plain game does not read, and its mods are its own.
-pub fn coop_home(main: &Path) -> PathBuf {
+/// The online build's own home (settings, saves, mods, logs), beside the game's: its saves
+/// carry online state the plain game does not read, and its mods are its own.
+pub fn online_home(main: &Path) -> PathBuf {
     match main.file_name() {
         Some(n) => main.with_file_name(format!("{} Co-op", n.to_string_lossy())),
         None => main.join("coop"),
@@ -196,11 +196,11 @@ mod tests {
         assert!(a[2].ends_with("q.nvfsave"));
     }
 
-    /// Play Co-Op: the co-op build's home sits beside the game's, never inside it.
+    /// Play Online: the online build's home sits beside the game's, never inside it.
     #[test]
-    fn coop_home_beside() {
+    fn online_home_beside() {
         let main = PathBuf::from("Documents").join("My Games").join("NVForever");
-        assert_eq!(coop_home(&main), PathBuf::from("Documents").join("My Games").join("NVForever Co-op"));
+        assert_eq!(online_home(&main), PathBuf::from("Documents").join("My Games").join("NVForever Online"));
     }
 
     /// #2938: the Game folder box's first guess.

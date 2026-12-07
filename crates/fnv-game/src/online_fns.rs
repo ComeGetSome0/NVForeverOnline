@@ -5,11 +5,11 @@
 //! is compiled from its source (`crate::source_compile`).
 //!
 //! - **Who the players are** ([`Game::online_players`]): on a server, the players'
-//!   stand-in actors (`Game::coop_actors`), in the order they were made (join order); in
-//!   solo and co-op, the player first, then co-op's other players.
+//!   stand-in actors (`Game::online_actors`), in the order they were made (join order); in
+//!   solo and online, the player first, then online's other players.
 //! - **Participants** of a shared quest ([`Game::online_participants`]): players a script
 //!   adds, one by one, all near a reference, or all who hit an actor within the kill
-//!   credit's window (`crate::coop_kills`). Kept until `ClearQuestParticipants`; not
+//!   credit's window (`crate::online::kills`). Kept until `ClearQuestParticipants`; not
 //!   saved [design: an event's round lasts minutes].
 //! - **Rewards** ([`OnlineReward`]): `RewardParticipants` queues XP, caps and an item for
 //!   each participant; the engine sends each its own ([`Game::take_online_rewards`]),
@@ -147,7 +147,7 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
 
 impl Game<'_> {
     /// The players: on a server its players' actors in join order; else the player,
-    /// then co-op's other players (module notes; the player layer's `Game::players`).
+    /// then online's other players (module notes; the player layer's `Game::players`).
     pub fn online_players(&self) -> Vec<FormId> {
         self.players()
     }
@@ -167,7 +167,7 @@ impl Game<'_> {
     }
 
     /// Queue `quest`'s reward for each of its participants (the player's own, in solo or
-    /// co-op, is given at once); the number rewarded.
+    /// online, is given at once); the number rewarded.
     pub fn reward_online_participants(&mut self, quest: FormId, xp: f64, caps: i32, item: Option<(FormId, i32)>) -> usize {
         let players: Vec<FormId> = self.online_participants.get(&quest).map(|s| s.iter().copied().collect()).unwrap_or_default();
         for &player in &players {
@@ -236,8 +236,8 @@ impl Game<'_> {
     }
 
     /// This game's player takes `xp` (as RewardXP gives it: its perks change it) and
-    /// `caps` (as AddItem adds them, the note shown). The XP gained. (Was co-op's
-    /// `take_coop_reward`, which story co-op's removal took with it.)
+    /// `caps` (as AddItem adds them, the note shown). The XP gained. (Was online's
+    /// `take_online_reward`, which story online's removal took with it.)
     pub fn take_reward(&mut self, xp: f64, caps: i32) -> Result<f64, String> {
         /// Bottle caps [observed: FalloutNV.esm MISC Caps001 0x0000000F].
         const CAPS: FormId = FormId(0x0000_000F);

@@ -23,9 +23,9 @@
 //! - `travel=<marker FormID>`: what a click on that map marker of the World Map does (the
 //!   fast-travel question, docs/spec-notes/fast-travel.md); `key=use` takes the chosen
 //!   answer (Yes at first), `key=down` moves to No. `travel=mate`: the same for the
-//!   first other co-op player's head on a map (queue item 134).
+//!   first other online player's head on a map (queue item 134).
 //! - `heads=open`: the Map Icon button of the World or Local Map (the head box opens or
-//!   closes); `heads=<n>`: a click on the box's head `n` (0-based, `crate::coop_heads`).
+//!   closes); `heads=<n>`: a click on the box's head `n` (0-based, `crate::online::heads`).
 //! - `note=<note FormID>`: on the DATA page's Notes tab, select that note and use it as a
 //!   click on its row would (a holotape plays or stops, `crate::holotape`).
 //! - `placemarker`: on the DATA page's maps, Place Marker (X, a click on its hint): the
@@ -59,7 +59,7 @@ enum Step {
     Click(AidTarget, bool),
     Drag(Vec2),
     Travel(u32),
-    /// `travel=mate`: the first other co-op player.
+    /// `travel=mate`: the first other online player.
     TravelMate,
     /// The Map Icon button (`None`), or a click on a head of its box.
     Heads(Option<usize>),
@@ -187,7 +187,7 @@ fn run(
     (mut ask, mut repair, mut modding): (MessageWriter<FastTravelAsk>, MessageWriter<super::repair::RepairInput>, MessageWriter<super::item_mod::ModInput>),
     mut hold: ResMut<super::hotkey_panel::HotkeyHold>,
     mut use_pipboy: ResMut<super::UsePipBoy>,
-    (mates, mut data): (Option<Res<super::glance::CoopMates>>, Option<ResMut<super::data::DataState>>),
+    (mates, mut data): (Option<Res<super::glance::OnlineMates>>, Option<ResMut<super::data::DataState>>),
     mut change: ResMut<super::transition::PageChange>,
 ) {
     let Some(now) = time.world_secs() else { return };
@@ -234,10 +234,10 @@ fn run(
             }
             Step::TravelMate => match mates.as_ref().and_then(|m| m.0.first()) {
                 Some(m) => {
-                    info!("test aid: pipboy travel to the co-op player {} ({:08X})", m.name, m.reference);
+                    info!("test aid: pipboy travel to the online player {} ({:08X})", m.name, m.reference);
                     ask.write(FastTravelAsk(m.reference));
                 }
-                None => warn!("test aid: pipboy travel=mate, but no other co-op player is known"),
+                None => warn!("test aid: pipboy travel=mate, but no other online player is known"),
             },
             Step::Heads(h) => {
                 if let Some(d) = data.as_mut() {

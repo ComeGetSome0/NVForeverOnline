@@ -26,7 +26,7 @@
 //!   (default: the current folder).
 //! - `NVF_PLAY_TEST_SHOTS_WALL=<unix seconds>`: the `NVF_PLAY_TEST_SHOTS` items written
 //!   `w<seconds>` count from that wall-clock instant instead, so two windows started apart
-//!   (co-op) film the same moment under the same name; without it they count from the
+//!   (online) film the same moment under the same name; without it they count from the
 //!   game's start. `w` items alone are enough: no play-time item is needed.
 //! - `NVF_PLAY_TEST_FACE=<seconds:reference FormID hex,...>`: at each time, put the player
 //!   [`FACE_DISTANCE`] units in front of the reference, by the arrival rule, facing it

@@ -1,5 +1,5 @@
 //! The encrypted link's keys (private fork, docs/design/online-server.md §17.1, phase A1;
-//! `nvf_coop::secure`).
+//! `nvf_net::secure`).
 //!
 //! - **A host's key pair** is made at its first start and kept in its home
 //!   ([`HOST_KEY_FILE`], the private key in hex): the same every run, so its guests can
@@ -8,11 +8,11 @@
 //!   <key>` a line) and refuses a host whose key changed, as SSH does: the line goes, by
 //!   hand, when the host was set up again on purpose.
 //!
-//! Log: `co-op: this host's key is <fingerprint>`, `co-op: the host at <address> is
-//! <fingerprint> (first join: kept)`, `co-op: the host at <address> has another key ...`.
+//! Log: `online: this host's key is <fingerprint>`, `online: the host at <address> is
+//! <fingerprint> (first join: kept)`, `online: the host at <address> has another key ...`.
 
 use bevy::prelude::*;
-use nvf_coop::secure::{self, Identity};
+use nvf_net::secure::{self, Identity};
 use std::net::SocketAddr;
 
 /// A host's private key, in its home.
@@ -33,8 +33,8 @@ pub fn identity() -> Identity {
     let id = Identity::generate();
     if let Some(f) = &file {
         match std::fs::create_dir_all(f.parent().unwrap_or(f)).and_then(|()| std::fs::write(f, format!("{}\n", id.private_hex()))) {
-            Ok(()) => info!("co-op: a new host key, kept in {}", f.display()),
-            Err(e) => warn!("co-op: the host key cannot be kept in {}: {e}; a new one each run", f.display()),
+            Ok(()) => info!("online: a new host key, kept in {}", f.display()),
+            Err(e) => warn!("online: the host key cannot be kept in {}: {e}; a new one each run", f.display()),
         }
     }
     id
@@ -70,7 +70,7 @@ pub fn keep(addr: SocketAddr, key: &[u8]) {
     all.push((addr, key.to_vec()));
     let text: String = all.iter().map(|(a, k)| format!("{a} {}\n", secure::hex(k))).collect();
     if let Err(e) = std::fs::create_dir_all(f.parent().unwrap_or(&f)).and_then(|()| std::fs::write(&f, text)) {
-        warn!("co-op: the host's key cannot be kept in {}: {e}", f.display());
+        warn!("online: the host's key cannot be kept in {}: {e}", f.display());
     }
 }
 
@@ -84,11 +84,11 @@ pub fn netbot_password() -> String {
     if let Some(p) = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| t.trim().to_string()).filter(|p| p.len() >= 16) {
         return p;
     }
-    let p = format!("{:016x}{:016x}", nvf_coop::net::new_token(), nvf_coop::net::new_token());
+    let p = format!("{:016x}{:016x}", nvf_net::net::new_token(), nvf_net::net::new_token());
     if let Some(f) = &file {
         if let Err(e) = std::fs::create_dir_all(f.parent().unwrap_or(f)).and_then(|()| std::fs::write(f, format!("{p}
 "))) {
-            warn!("co-op: the netbots' password cannot be kept in {}: {e}; a new one each run", f.display());
+            warn!("online: the netbots' password cannot be kept in {}: {e}; a new one each run", f.display());
         }
     }
     p

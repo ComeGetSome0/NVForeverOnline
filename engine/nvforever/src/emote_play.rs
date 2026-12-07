@@ -17,7 +17,7 @@
 //! a menu).
 //!
 //! **The others**: what this player plays goes out in its state (`PlayerState::emote`:
-//! the emote, its clip, phase and time, `coop.rs`), its yaw the emote's heading; each
+//! the emote, its clip, phase and time, `online_state.rs`), its yaw the emote's heading; each
 //! puppet plays what its player sends as a full-body idle, from where its player is in
 //! it when first seen (one who joins late sees it under way). Its name tag follows its head
 //! bone, in an emote or not (`crate::mate_heads`).
@@ -45,7 +45,7 @@ use nvf_assets::actor::{bind_clip, ActorCtx, ActorParts, PreparedSkeleton};
 use nvf_assets::anim_blend::{Animator, Mode};
 use nvf_assets::anim_play::Clip;
 use nvf_assets::model::ModelCtx;
-use nvf_coop::net::{emote as phase, EmoteState};
+use nvf_net::net::{emote as phase, EmoteState};
 use nvf_play::bindings::{Control, ControlInput};
 use nvf_play::control::Pov;
 use nvf_play::emotes::{vanilla, EmoteAsk, EmoteBook, Shape, CATALOG};
@@ -56,14 +56,14 @@ use std::sync::Arc;
 /// The standing idle under an emote's clip [observed: `Fallout - Meshes.bsa`].
 const STAND: &str = "meshes\\characters\\_male\\locomotion\\mtidle.kf";
 
-/// What this player's emote sends (`coop.rs`): the state, and the heading the body keeps.
+/// What this player's emote sends (`online_state.rs`): the state, and the heading the body keeps.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
 pub struct LocalEmote {
     pub state: EmoteState,
     pub heading: Option<f32>,
 }
 
-/// What the other players emote, by their puppets' references (written by `coop.rs`).
+/// What the other players emote, by their puppets' references (written by `online_state.rs`).
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct PeerEmotes(pub Vec<(u32, EmoteState)>);
 

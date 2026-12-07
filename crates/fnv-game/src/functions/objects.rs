@@ -64,7 +64,7 @@ impl Game<'_> {
     /// as PlaceAtMe makes its references ([`place_at_me`]), at a place the caller chooses:
     /// the stress tests' battles (nvf-play `stress.rs`) put fighters where no reference
     /// stands. A created actor (or leveled actor list) becomes a resident as PlaceAtMe's do.
-    /// [`Game::create_at`] under the FormID `id` (a co-op guest's copy of an actor the
+    /// [`Game::create_at`] under the FormID `id` (an online guest's copy of an actor the
     /// host's game created, numbered as the host numbers it: `World::place_as`), its
     /// leveled lists read at `level` (the host's), so its pick, drawn look and carried
     /// items are the host's: they are seeded by the reference.

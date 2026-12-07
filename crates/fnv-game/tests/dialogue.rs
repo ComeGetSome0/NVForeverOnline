@@ -174,7 +174,7 @@ const H_BEGIN_SAY: u32 = 0xA73;
 // TopicSource in its Add Topics.
 const T_B_HAND: u32 = 0xA74;
 const B_HAND: u32 = 0xA75;
-// A line whose begin script names QTick (a co-op conversation holds that quest's GameMode).
+// A line whose begin script names QTick (an online conversation holds that quest's GameMode).
 const T_HOLD_Q: u32 = 0xA76;
 const H_HOLD_Q: u32 = 0xA77;
 const PATROL_REF: u32 = 0x322;
@@ -1909,7 +1909,7 @@ fn a_goodbye_whose_begin_script_makes_its_speaker_say_a_line_stays_in_the_conver
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { info, cut: true, .. } if info == FormId(B_ASK))));
 }
 
-/// Co-op: the world goes on behind the conversation (`Game::no_pause`), but a quest that
+/// Online: the world goes on behind the conversation (`Game::no_pause`), but a quest that
 /// one of its lines' result scripts names runs no GameMode until the conversation ends, as
 /// behind the original's dialogue menu. The Fort's confiscation quest otherwise gave the
 /// gear back on the weather station guard's begin script and took it again after his end
@@ -3132,7 +3132,7 @@ fn known_topics_newest_first() {
     assert_eq!(ids(&old), vec![1, 2, 3]);
 }
 
-/// A co-op guest says the host's lines (`Game::set_remote_speech`): the host times them,
+/// An online guest says the host's lines (`Game::set_remote_speech`): the host times them,
 /// so they never end here on their own and their end scripts do not run here; the next
 /// list replaces them. A line of the guest's own by an actor the host runs stops; its own
 /// Goodbye greeting at the player does not.
@@ -3181,7 +3181,7 @@ fn the_hosts_lines_are_said_without_their_scripts() {
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { speaker, cut: true, .. } if speaker == FormId(NPC2_REF))));
 }
 
-/// A co-op guest: an update of the host's line that comes a little late does not take its
+/// An online guest: an update of the host's line that comes a little late does not take its
 /// time left back up (that starts the sound over), a line said again does.
 #[test]
 fn a_hosts_line_come_late_is_not_said_again() {

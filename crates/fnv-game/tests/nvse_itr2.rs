@@ -533,7 +533,7 @@ fn the_active_quest_is_the_pip_boys() {
     assert_eq!(form(&mut g, "GetCurrentQuest"), 0x901);
 }
 
-/// Co-op's live Pip-Boy: the MenuMode function answers for it (JAM's loot menu and JVO
+/// Online's live Pip-Boy: the MenuMode function answers for it (JAM's loot menu and JVO
 /// hide on it) while the game stays unpaused and in game mode.
 #[test]
 fn a_live_menu_answers_menu_mode_without_pausing() {

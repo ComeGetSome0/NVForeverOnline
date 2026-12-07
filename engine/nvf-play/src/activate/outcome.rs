@@ -53,15 +53,15 @@ pub enum Action {
     /// A door whose reference is flagged Inaccessible (header bit 8): it shows its name
     /// with "Inaccessible" and E does nothing (docs/spec-notes/cells-refs.md §2).
     Inaccessible,
-    /// Another player in co-op (the fork): E opens the interaction wheel
-    /// (`crate::coop_social`), not the world's activation.
+    /// Another player in online play (the fork): E opens the interaction wheel
+    /// (`crate::online::social`), not the world's activation.
     Player,
-    /// Another player down in co-op, aimed at where the body lies: E revives them
-    /// (`nvforever`'s `coop.rs`), not the world's activation, using `with` (its name: a
-    /// Stimpak, or a drink with Quack Surgeon, `fnv_game::coop_perks::revive_item`);
+    /// Another player down in online play, aimed at where the body lies: E revives them
+    /// (`nvforever`'s `online.rs`), not the world's activation, using `with` (its name: a
+    /// Stimpak, or a drink with Quack Surgeon, `fnv_game::online::perks::revive_item`);
     /// `None`: this player has nothing to revive with.
     Revive { with: Option<String> },
-    /// A co-op guest at an NPC the host's active quest is on: the host leads it, so E only
+    /// An online guest at an NPC the host's active quest is on: the host leads it, so E only
     /// says to wait for them (`host`: the host's name; owner, item 130 Q1).
     HostOnly { host: String },
     /// A knocked-out companion a Stimpak gets up (the player's Revive Unconscious

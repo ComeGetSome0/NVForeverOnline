@@ -10,7 +10,7 @@
 //!   refused rather than changed.
 //! - **Characters** ([`Store::save_character`], [`Store::load_character`]): one row per
 //!   character, by name (case-insensitive): its level and XP as columns, the rest of its
-//!   state as the engine's own bytes (the co-op player record without its inventory), and
+//!   state as the engine's own bytes (the online player record without its inventory), and
 //!   its items as rows of `items` (§16.2), one per stack, owner the character. Saving
 //!   replaces the row and its items in one transaction.
 //! - **Moves** ([`Store::move_items`]): items a player took from, or put in, a container,

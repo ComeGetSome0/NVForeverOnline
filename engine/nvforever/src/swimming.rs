@@ -41,8 +41,8 @@
 //!   from, its idle layers, whether it has a character (`PhysState::npcs`) and whether
 //!   that swims and rests on the bed ([`pose_line`]). A fade thus writes a few lines and
 //!   its end one with the base clip alone at weight 1.
-//! - **Co-op players**: the other players' bodies here are no characters of this game's
-//!   physics; they swim while their own games say so (`nvf_coop::net::more_flag::SWIMMING`),
+//! - **Online players**: the other players' bodies here are no characters of this game's
+//!   physics; they swim while their own games say so (`nvf_net::net::more_flag::SWIMMING`),
 //!   handed over in [`Swimmers`] (item 121).
 
 use crate::limbs::ActorRig;
@@ -139,8 +139,8 @@ impl Plugin for SwimmingPlugin {
     }
 }
 
-/// References swimming by another game's word: the co-op players whose own games have them
-/// in the water (`coop.rs` fills it each frame).
+/// References swimming by another game's word: the online players whose own games have them
+/// in the water (`online_state.rs` fills it each frame).
 #[derive(Resource, Default)]
 pub struct Swimmers(pub std::collections::HashSet<u32>);
 

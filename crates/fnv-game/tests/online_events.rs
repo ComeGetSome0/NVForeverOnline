@@ -63,8 +63,8 @@ fn a_servers_event_rewards_its_participants_one_each() {
     let f = fixture();
     let mut g = game(&f);
     g.online_server = true;
-    g.coop_actors.insert(A, "A".into());
-    g.coop_actors.insert(B, "B".into());
+    g.online_actors.insert(A, "A".into());
+    g.online_actors.insert(B, "B".into());
     assert_eq!(n(&mut g, "IsOnlineServer"), 1.0);
     assert_eq!(n(&mut g, "GetPlayerCount"), 2.0);
     assert_eq!(query(&mut g, "ref r\nset r to GetNthPlayer 1\nSetFunctionValue r"), XVal::Ref(B.0));

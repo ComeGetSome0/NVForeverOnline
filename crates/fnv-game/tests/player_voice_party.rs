@@ -1,4 +1,4 @@
-//! The player's voice in co-op, its reactions and its place comments
+//! The player's voice in online play, its reactions and its place comments
 //! (docs/design/player-voices.md §4-§6, `fnv_game::player_voice`): what is picked, what is
 //! sent to the other players, what is heard here, and how often. No game data: the lines
 //! are carried lines made from the sets themselves.
@@ -81,7 +81,7 @@ fn info(l: &Loaded, k: usize) -> FormId {
 }
 
 #[test]
-fn in_coop_every_line_is_sent_and_only_first_person_ones_are_heard_here() {
+fn online_every_line_is_sent_and_only_first_person_ones_are_heard_here() {
     let l = load();
     let mut g = game(&l);
     // Alone: a party-only line is never picked.
@@ -89,8 +89,8 @@ fn in_coop_every_line_is_sent_and_only_first_person_ones_are_heard_here() {
     assert!(g.quip.out.is_empty());
     assert_eq!(g.player_quip("Hit"), Some(info(&l, 0)));
     assert!(g.quip.out.is_empty(), "nothing is sent without others");
-    // In co-op the party-only line goes to the others and the player says its own.
-    g.quips.coop = true;
+    // In online play the party-only line goes to the others and the player says its own.
+    g.quips.online = true;
     g.time += QUIP_GAP;
     assert_eq!(g.player_quip("Attack"), None);
     assert_eq!(g.quip.out, vec![info(&l, 1)]);
@@ -114,7 +114,7 @@ fn in_coop_every_line_is_sent_and_only_first_person_ones_are_heard_here() {
 fn a_deed_is_answered_at_most_every_react_every_and_gunfire_never() {
     let l = load();
     let mut g = game(&l);
-    g.quips.coop = true;
+    g.quips.online = true;
     assert_eq!(g.player_reacts(Deed::ThrowGrenade, true), None, "not in a fight of its own");
     assert_eq!(g.player_reacts(Deed::ThrowGrenade, false), Some(info(&l, 2)));
     assert_eq!(g.quip.out, vec![info(&l, 2)]);
@@ -196,19 +196,19 @@ fn a_fight_is_remarked_on_as_it_begins_and_ends_with_a_gap_between_lines() {
     assert_eq!(g.quip.skipped.last().map(|s| (s.0.as_str(), s.1.as_str())), Some(("fight start", "the set has no first-person line for it")));
 }
 
-/// In co-op the player's own grunt (no voice-set line for the event) goes to the others
+/// In online play the player's own grunt (no voice-set line for the event) goes to the others
 /// with the voice type it is said in; when a set line went out for the event, that is
 /// what the others hear and the grunt stays here (one line per event, item 106). Solo
 /// nothing is sent.
 #[test]
-fn in_coop_the_players_own_grunt_is_sent_once() {
+fn online_the_players_own_grunt_is_sent_once() {
     let l = load();
     let mut g = game(&l);
     let grunt = FormId(0x0004_1E64);
     // Solo: nothing goes out.
     g.share_own_line(grunt, g.quip.out.len());
     assert!(g.quip.own_out.is_empty());
-    g.quips.coop = true;
+    g.quips.online = true;
     // No set line went out for the event: the grunt does.
     g.share_own_line(grunt, g.quip.out.len());
     assert_eq!(g.quip.own_out.len(), 1);

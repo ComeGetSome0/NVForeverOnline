@@ -1,4 +1,4 @@
-//! The Pip-Boy glance (the co-op fork's own [design: owner 2026-11-03, in place of the
+//! The Pip-Boy glance (the online fork's own [design: owner 2026-11-03, in place of the
 //! Realtime Pip-Boy Map, Real Time Equipment and Holo Panel mods, which need a script
 //! extender and fight the Pip-Boy menus]): Pip-Boy Glance (G, rebindable) raises the arm
 //! while the player keeps walking and looking around, with no menu and no pause, and
@@ -16,7 +16,7 @@
 //! - **The screen** shows two kinds of tab, along its foot: **MAP**, a live local map
 //!   centred on the player and turned with the player's heading (forward is up), with
 //!   the outline of the place, the doors leading elsewhere, the known map markers, the
-//!   active quest's markers and the other co-op players ([`render_map`]; drawn on the
+//!   active quest's markers and the other online players ([`render_map`]; drawn on the
 //!   CPU into an image, a few times a second); and the inventory's categories
 //!   (**WEAPONS**, **APPAREL**, **AID**, **MISC**, **AMMO**), a wrist inventory to
 //!   browse, equip, use and drop from while moving (the inventory menu's own rules,
@@ -83,7 +83,7 @@ pub enum MarkKind {
     Place { found: bool },
     /// The active quest's target.
     Quest,
-    /// Another co-op player.
+    /// Another online player.
     Mate,
 }
 
@@ -128,9 +128,9 @@ pub struct LiveMap {
     pub marks: Vec<LiveMark>,
 }
 
-/// The other co-op players, for the map (written by nvforever `coop.rs`).
+/// The other online players, for the map (written by nvforever `online.rs`).
 #[derive(Resource, Default, Debug, Clone)]
-pub struct CoopMates(pub Vec<Mate>);
+pub struct OnlineMates(pub Vec<Mate>);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mate {
@@ -144,15 +144,15 @@ pub struct Mate {
     /// Its reference in this world: the map's fast travel to this player asks for it
     /// (`crate::pipboy::data::travel`).
     pub reference: u32,
-    /// The head it chose for the map (`crate::coop_heads`), empty for the plain Vault Boy.
+    /// The head it chose for the map (`crate::online::heads`), empty for the plain Vault Boy.
     pub head: String,
     /// In combat, or somewhere no one may fast travel to it (a conversation, a scene, fast
     /// travel turned off): no trip to it now.
     pub combat: bool,
     pub no_travel: bool,
-    /// Drawn on the maps (the Pip-Boy's world and local maps, the glance's): a co-op
+    /// Drawn on the maps (the Pip-Boy's world and local maps, the glance's): an online
     /// game's players are, an online server's are not (owner, 2026-12-01: the others'
-    /// marks on the map are co-op's, not online's). The Friends list keeps them all.
+    /// marks on the map are online's, not online's). The Friends list keeps them all.
     pub on_map: bool,
 }
 
@@ -261,8 +261,8 @@ pub fn arm_clip(pip: &PipBoy, glance: &Glance) -> Option<f32> {
     }
 }
 
-/// What a player's Pip-Boy is doing, as the other co-op players see it (nvforever
-/// `coop.rs`, `pipboy_check.rs`).
+/// What a player's Pip-Boy is doing, as the other online players see it (nvforever
+/// `online.rs`, `pipboy_check.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Check {
     #[default]
@@ -311,7 +311,7 @@ pub(super) struct MapPicture;
 pub struct MapImage(pub Handle<Image>);
 
 pub(super) fn setup(app: &mut App) {
-    app.init_resource::<Glance>().init_resource::<CoopMates>().init_resource::<ControlHold>().add_systems(Startup, make_image);
+    app.init_resource::<Glance>().init_resource::<OnlineMates>().init_resource::<ControlHold>().add_systems(Startup, make_image);
     crate::settings::add_setting(
         app,
         crate::settings::Setting {
@@ -553,7 +553,7 @@ pub(super) struct View {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct Reads<'w> {
     location: Option<Res<'w, crate::Location>>,
-    mates: Res<'w, CoopMates>,
+    mates: Res<'w, OnlineMates>,
     map_image: Option<Res<'w, MapImage>>,
     kit: ResMut<'w, Kit>,
     data: Option<Res<'w, GameData>>,

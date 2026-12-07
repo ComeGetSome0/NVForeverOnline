@@ -7,7 +7,7 @@
 //!   fuel when grass grows on it: the renderer, which places the grass, says so per cell
 //!   ([`Fires::add_fuel`]) and forgets a cell when it unloads ([`Fires::forget_cell`]).
 //!   What burnt there is kept ([`Fires::kept`]) and burnt again when the cell loads, so
-//!   burnt grass stays burnt for the session [design: owner 2026-11-15 via parity, co-op:
+//!   burnt grass stays burnt for the session [design: owner 2026-11-15 via parity, online:
 //!   a player who comes later finds the grass another burnt]. Not kept in saves.
 //! - **Spread.** A burning patch lights each patch within [`FireRules::jump`] patches of
 //!   it that has fuel and has not burnt (so a fire crosses the bare ground between
@@ -220,10 +220,10 @@ pub enum FireEvent {
     Ended { fire: Fire },
 }
 
-/// A patch the host's fire lit, for the co-op guests ([`Fires::record`]) and lit on a
+/// A patch the host's fire lit, for the online guests ([`Fires::record`]) and lit on a
 /// guest as the host's ([`Fires::light_remote`]): the host decides where a fire starts
 /// and how it spreads, and every player sees the same patches burn [design: owner
-/// 2026-11-14, "i want that in here too", co-op].
+/// 2026-11-14, "i want that in here too", online].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LitPatch {
     pub key: Key,
@@ -283,7 +283,7 @@ pub struct Fires {
     pub dirty: bool,
     pub events: Vec<FireEvent>,
     pub stats: FireStats,
-    /// The host's in co-op: every patch lit is also kept in [`Fires::lit`] for the guests.
+    /// The host's in online play: every patch lit is also kept in [`Fires::lit`] for the guests.
     pub record: bool,
     pub lit: Vec<LitPatch>,
 }
@@ -511,7 +511,7 @@ impl Fires {
         }
     }
 
-    /// A co-op guest's: light a patch as the host's fire did. No spread is planned here
+    /// An online guest's: light a patch as the host's fire did. No spread is planned here
     /// (the host sends each patch it lights) and no grass need grow here (a guest's grass
     /// may be thinner). Returns whether this started the fire here; `None` when the patch
     /// burns already.
@@ -723,7 +723,7 @@ pub struct GrassFires {
     catch_clock: f32,
     /// A landing found no grass: said once, with the nearest grass.
     told_no_grass: bool,
-    /// A co-op guest's (set by `nvforever`'s co-op): the host decides where fires start
+    /// An online guest's (set by `nvforever`'s online): the host decides where fires start
     /// and spread; this game lights nothing itself and burns the patches the host sends
     /// ([`GrassFires::remote`]), and only its own player catches fire here (the host's
     /// fire burns its NPCs).
@@ -960,7 +960,7 @@ mod tests {
         [c[0], c[1], 100.0]
     }
 
-    /// Co-op: a guest with no grass of its own, lit only from the host's recorded
+    /// Online: a guest with no grass of its own, lit only from the host's recorded
     /// patches as they come, burns the same patches and ends up with the same map.
     #[test]
     fn a_guest_burns_what_the_host_sends() {
@@ -1167,7 +1167,7 @@ mod tests {
         assert_eq!(f.ignite([32.0, 32.0, 0.0], ITEM, None), Err(Refused::Burnt));
     }
 
-    /// Co-op (owner 2026-11-15): grass the host burnt where a guest was not is burnt when
+    /// Online (owner 2026-11-15): grass the host burnt where a guest was not is burnt when
     /// the guest gets there, whether the guest saw it burn from afar or joined later, and
     /// the host still has it after it walked away.
     #[test]

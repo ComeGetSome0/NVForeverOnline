@@ -26,7 +26,7 @@
 //!   after a split, the one at the hand being played [hypothesis: they mark the active
 //!   hand; the owner's screenshot of an unsplit hand shows none; which arrow is which hand
 //!   by their places].
-//! - In co-op, the other players at the shared table (`nvf_play::blackjack::OtherSeat`)
+//! - In online play, the other players at the shared table (`nvf_play::blackjack::OtherSeat`)
 //!   sit at the felt's other card boxes: each a copy of the `Hand1`/`Hand2` models and of
 //!   the chips, this player's seat turned about the boxes' centre ([`BOX_CENTRE`]) by
 //!   [`BOX_STEP`] a box, the next seat in the owner's order in the next box on the right
@@ -81,7 +81,7 @@ const CHIP_STACK_GAP: f32 = 2.0;
 /// The bet's spot: this far in front of the seat's first card (towards the player) and
 /// this far to its left [design: the chip models' own spot, `Chips_1` at (-9.9, 0.25) in
 /// NV_Blackjack-Chip_001.NIF, is by the box on the right, where the next seat's cards land
-/// in co-op]; the felt this far under the cards [hypothesis].
+/// in online play]; the felt this far under the cards [hypothesis].
 const BET_FORWARD: f32 = 4.5;
 const BET_LEFT: f32 = 1.0;
 const FELT_BELOW_CARDS: f32 = 0.12;

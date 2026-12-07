@@ -378,14 +378,14 @@ pub struct VatsStats {
 
 #[derive(Resource, Default)]
 pub struct VatsMode {
-    /// In a co-op session (set by the co-op link, nvforever `coop`): the world's clock is
+    /// In an online session (set by the online link, nvforever `online`): the world's clock is
     /// every player's, so V starts the classic style with its targets, parts, view and
     /// pictures but leaves the clock at full speed, choosing and firing alike, and no
     /// camera shot slows it [design: the owner 2026-11-12, "keep time freeze for solo
     /// only but use the limb selection and visual effects it has for both"].
     pub shared_clock: bool,
-    /// The other co-op players' bodies (their puppets, and their actors on the host),
-    /// set by the co-op link: never VATS targets [design: the co-op run of 2026-11-12,
+    /// The other online players' bodies (their puppets, and their actors on the host),
+    /// set by the online link: never VATS targets [design: the online run of 2026-11-12,
     /// where each player's VATS selected the other player before the dogs attacking them].
     pub fellow_players: Vec<u32>,
     pub phase: Phase,
@@ -1228,7 +1228,7 @@ fn read_keys(
     }
     // The player's tweak: entered not aiming, every shot from the hip [design: docs/design/tweaks.md].
     let hip_fire = tweaks.as_ref().is_some_and(|t| t.vats_hip_fire) && !vats.aimed_before;
-    // In a co-op game V is the real-time lock's (`crate::rt_vats`): this mode slows the
+    // In an online game V is the real-time lock's (`crate::rt_vats`): this mode slows the
     // clock, which one player cannot do to the others.
     let rt_on = lock.is_some_and(|l| l.active());
     let pressed = |c: Control| playing && input.just_pressed(c) && !(rt_on && c == Control::Vats);
@@ -1667,7 +1667,7 @@ fn regenerate(script: Option<&mut ScriptState>, sim: &mut SimState, rate: f32, d
 /// V: start marking if the weapon and the AP allow (§3).
 #[allow(clippy::too_many_arguments)]
 /// The style V starts and its clock while targets are chosen: the settings' in solo; in a
-/// co-op session the classic style at full speed ([`VatsMode::shared_clock`]).
+/// online session the classic style at full speed ([`VatsMode::shared_clock`]).
 fn entry_style(shared_clock: bool, style: VatsStyle, slowdown: f32) -> (VatsStyle, f32) {
     if shared_clock {
         (VatsStyle::Classic, 1.0)

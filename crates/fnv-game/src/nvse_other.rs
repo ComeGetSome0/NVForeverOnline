@@ -281,10 +281,10 @@ pub const ENGINE_GAME_LOCK_PREFIX: &str = "nvforever:";
 
 impl Game<'_> {
     /// The control groups locked now: DisablePlayerControls', every plugin's
-    /// DisablePlayerControlsAlt's and, on a co-op guest, the host's scene's
-    /// ([`Game::coop_host_locks`]) (the engine reads this).
+    /// DisablePlayerControlsAlt's and, on an online guest, the host's scene's
+    /// ([`Game::online_host_locks`]) (the engine reads this).
     /// The groups held by a story script's DisablePlayerControls ([`Game::story_locked`])
-    /// and any plugin's Alt lock: what a co-op host's scene holds its guests with (owner,
+    /// and any plugin's Alt lock: what an online host's scene holds its guests with (owner,
     /// 2026-11-09: "only story scenes"). A lock from the script of something the host
     /// uses (a companion's repair message boxes, an activator, a terminal) is the host's
     /// alone.
@@ -320,11 +320,11 @@ impl Game<'_> {
     }
 
     /// [`Game::controls_locked`] without NVForever's own in-world mini-games' locks
-    /// ([`ENGINE_GAME_LOCK_PREFIX`]): what a co-op scene holds this player with. At a
+    /// ([`ENGINE_GAME_LOCK_PREFIX`]): what an online scene holds this player with. At a
     /// drinking contest's table the other drinkers' bodies stay drawn.
     pub fn scene_locks(&self) -> [bool; 7] {
         let mut out = self.player.controls_disabled;
-        for (o, l) in out.iter_mut().zip(self.coop_host_locks) {
+        for (o, l) in out.iter_mut().zip(self.online_host_locks) {
             *o |= l;
         }
         for (_, locks) in self.other.alt_locks.iter().filter(|(k, _)| !k.starts_with(ENGINE_GAME_LOCK_PREFIX)) {
@@ -337,7 +337,7 @@ impl Game<'_> {
 
     pub fn controls_locked(&self) -> [bool; 7] {
         let mut out = self.player.controls_disabled;
-        for (o, l) in out.iter_mut().zip(self.coop_host_locks) {
+        for (o, l) in out.iter_mut().zip(self.online_host_locks) {
             *o |= l;
         }
         for locks in self.other.alt_locks.values() {

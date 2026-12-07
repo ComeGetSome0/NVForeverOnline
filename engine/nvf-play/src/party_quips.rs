@@ -1,10 +1,10 @@
-//! Player voices in co-op, and the comments and reactions of the player's own voice
+//! Player voices in online play, and the comments and reactions of the player's own voice
 //! (docs/design/player-voices.md §4-§6, phases 2-4; `fnv_game::player_voice`).
 //!
-//! - **Sending.** In a co-op session with others in it the game picks the player's quips
-//!   among all its voice's lines (`QuipSettings::coop`) and lists them
+//! - **Sending.** In an online session with others in it the game picks the player's quips
+//!   among all its voice's lines (`QuipSettings::online`) and lists them
 //!   (`QuipState::out`); each is sent to everyone as a table action
-//!   (`coop_tables::game::VOICE`, table 0): the voice set's id and the INFO. Log:
+//!   (`online::minigames::tables::game::VOICE`, table 0): the voice set's id and the INFO. Log:
 //!   `party quip: sent <set> <info>`.
 //! - **The player's own lines** (item 106, 2026-11-09): a combat line the player says that
 //!   is not its voice set's (the GenericPlayer hit, power-attack and death grunts) is sent
@@ -22,7 +22,7 @@
 //!   [`AIMED_AT_SECONDS`]: this player's voice answers (`Game::player_reacts`), heard by
 //!   the others and, for a first-person line, here. Log: `party quip: <name> <deed>: ...`.
 //! - **Comments** (phase 4): every frame the game looks at its place and quest comments
-//!   (`Game::player_comments`); also without co-op. Log: `player voice: comment <event>
+//!   (`Game::player_comments`); also without online. Log: `player voice: comment <event>
 //!   <line>: <text>`.
 //! - **Fight remarks** (item 64, 2026-11-07): as a fight with the player begins and a few
 //!   seconds after it ends (`Game::player_fight_lines`); also solo. Log: `player voice:
@@ -31,8 +31,8 @@
 //!   said: <why>` (another quip playing, too soon after the last line, the set has no
 //!   first-person line for it, ...).
 
-use crate::coop_social::SocialMates;
-use crate::coop_tables::{game, Tables, R, W};
+use crate::online::social::SocialMates;
+use crate::online::minigames::tables::{game, Tables, R, W};
 use crate::player::Player;
 use crate::player_voice::{QuipSwitches, VoiceSets};
 use crate::script::ScriptState;
@@ -130,15 +130,15 @@ pub fn aims_at(eye: [f32; 3], yaw: f32, at: [f32; 3]) -> bool {
     cos >= AIM_CONE.cos()
 }
 
-/// The co-op switch into the game, the player's quips out.
+/// The online switch into the game, the player's quips out.
 fn send(mates: Option<Res<SocialMates>>, mut tables: Option<ResMut<Tables>>, mut script: ResMut<ScriptState>, mut party: ResMut<PartyQuips>) {
     let Some(rt) = script.rt.as_mut() else { return };
     let g = &mut rt.game;
     let others = mates.as_deref().is_some_and(|m| !m.mates.is_empty());
-    let coop = tables.as_deref().is_some_and(|t| t.on) && others;
-    if g.quips.coop != coop {
-        g.quips.coop = coop;
-        info!("party quip: {}", if coop { "the other players hear this player's voice" } else { "no other players: quips are this player's own" });
+    let online = tables.as_deref().is_some_and(|t| t.on) && others;
+    if g.quips.online != online {
+        g.quips.online = online;
+        info!("party quip: {}", if online { "the other players hear this player's voice" } else { "no other players: quips are this player's own" });
     }
     let out = std::mem::take(&mut g.quip.out);
     let own = std::mem::take(&mut g.quip.own_out);

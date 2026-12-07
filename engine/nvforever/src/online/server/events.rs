@@ -39,11 +39,11 @@
 //!
 //! Log: `event: ...`.
 
-use crate::online::Coop;
+use crate::online::OnlineState;
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_coop::net::Place;
-use nvf_coop::repl::{self, chat_channel, Chat};
+use nvf_net::net::Place;
+use nvf_net::repl::{self, chat_channel, Chat};
 use std::sync::{Mutex, OnceLock};
 
 /// Seconds between the events' rounds.
@@ -341,32 +341,32 @@ fn set_door(world: &mut fnv_sim::World<'_>, f: &Found, open: bool) {
 }
 
 /// The players in `cell`.
-fn inside(coop: &Coop, cell: FormId) -> Vec<u8> {
-    coop.peers.iter().filter(|(_, p)| !p.lost && p.samples.back().is_some_and(|(_, s)| s.place == Place::Interior(cell.0))).map(|(&id, _)| id).collect()
+fn inside(online_state: &OnlineState, cell: FormId) -> Vec<u8> {
+    online_state.peers.iter().filter(|(_, p)| !p.lost && p.samples.back().is_some_and(|(_, s)| s.place == Place::Interior(cell.0))).map(|(&id, _)| id).collect()
 }
 
 /// Words to every player: a chat line on Everyone and a notice.
-fn announce(coop: &Coop, text: &str) {
-    let Some(link) = coop.link.as_ref() else { return };
+fn announce(online_state: &OnlineState, text: &str) {
+    let Some(link) = online_state.link.as_ref() else { return };
     let line = repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: SPEAKER.into(), text: text.into() });
-    for &id in coop.peers.keys() {
+    for &id in online_state.peers.keys() {
         link.send_reliable(Some(id), line.clone());
         link.send_reliable(Some(id), repl::pack_notice(text));
     }
-    info!("event: said to {} players: {text}", coop.peers.len());
+    info!("event: said to {} players: {text}", online_state.peers.len());
 }
 
 /// The players inside moved out by the door, each told `text`.
-fn move_out(coop: &mut Coop, f: &Found, text: &str, now: f32) -> usize {
-    let ids = inside(coop, f.cell);
+fn move_out(online_state: &mut OnlineState, f: &Found, text: &str, now: f32) -> usize {
+    let ids = inside(online_state, f.cell);
     let (world, interior, pos, yaw) = f.out;
     let place = if interior != 0 { Place::Interior(interior) } else { Place::Exterior(world) };
     for &id in &ids {
-        let Some(link) = coop.link.as_ref() else { break };
-        coop.authority.expect(id, place, pos, now);
+        let Some(link) = online_state.link.as_ref() else { break };
+        online_state.authority.expect(id, place, pos, now);
         link.send_reliable(Some(id), repl::pack_life(&repl::Life::SpawnAt { world, interior, pos, yaw, kit: Vec::new() }));
         link.send_reliable(Some(id), repl::pack_notice(text));
-        info!("event: player {} ({}) moved out of {} to ({:.0}, {:.0}, {:.0})", id + 1, coop.peers.get(&id).map_or("?", |p| p.name.as_str()), f.title, pos[0], pos[1], pos[2]);
+        info!("event: player {} ({}) moved out of {} to ({:.0}, {:.0}, {:.0})", id + 1, online_state.peers.get(&id).map_or("?", |p| p.name.as_str()), f.title, pos[0], pos[1], pos[2]);
     }
     ids.len()
 }
@@ -377,18 +377,18 @@ fn left(at: f32, now: f32) -> f32 {
 }
 
 /// Each frame on a server (module notes).
-pub(in crate::online) fn events_server(time: Res<Time>, mut coop: ResMut<Coop>, mut ev: ResMut<Events>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut ev: ResMut<Events>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let now = time.elapsed_secs();
     if now - ev.last < EVERY {
         return;
     }
     ev.last = now;
     let Some(rules) = RULES.get().filter(|r| !r.is_empty()) else { return };
-    if !coop.link.as_ref().is_some_and(|l| l.is_host()) {
+    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) {
         return;
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
-    let coop = &mut *coop;
+    let online_state = &mut *online_state;
     // Started once the world is there: each door found and shut.
     if ev.running.is_none() {
         let mut list = Vec::new();
@@ -444,14 +444,14 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut coop: ResMut<Coop>, 
                 if let Some(&m) = rule.warn.iter().rev().find(|&&m| now + SLACK >= opens - m * 60.0 && now < opens && !run.said.contains(&m)) {
                     // Only the nearest warning due is said (a late start skips the larger ones).
                     run.said.extend(rule.warn.iter().filter(|&&w| w >= m));
-                    announce(coop, &words(&rule.say_warn, &f.title, left(opens, now).ceil().max(1.0).min(m)));
+                    announce(online_state, &words(&rule.say_warn, &f.title, left(opens, now).ceil().max(1.0).min(m)));
                 }
                 if now >= opens {
                     // Nobody stands inside while it is made anew.
-                    move_out(coop, &f, &words(&rule.say_moved, &f.title, 0.0), now);
+                    move_out(online_state, &f, &words(&rule.say_moved, &f.title, 0.0), now);
                     if rule.reset {
                         let done = nvf_play::script::with_world(rt, sim, |rt| rt.game.reset_dungeon(f.cell));
-                        if let Some(store) = coop.characters.store() {
+                        if let Some(store) = online_state.characters.store() {
                             for r in done.kept() {
                                 store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.0));
                             }
@@ -470,7 +470,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut coop: ResMut<Coop>, 
                     set_door(&mut sim.world, &f, true);
                     run.phase = Phase::Open { shuts: now + rule.open * 60.0, next: opens.max(now - rule.every * 60.0) + rule.every * 60.0 };
                     run.said.clear();
-                    announce(coop, &words(&rule.say_open, &f.title, rule.open));
+                    announce(online_state, &words(&rule.say_open, &f.title, rule.open));
                     info!("event: {} open: door {} unlocked", f.title, f.door);
                 }
             }
@@ -478,19 +478,19 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut coop: ResMut<Coop>, 
                 world_hold(&mut sim.world, &f);
                 if let Some(&m) = rule.close_warn.iter().rev().find(|&&m| now + SLACK >= shuts - m * 60.0 && now < shuts && !run.said.contains(&m)) {
                     run.said.extend(rule.close_warn.iter().filter(|&&w| w >= m));
-                    announce(coop, &words(&rule.say_close_warn, &f.title, left(shuts, now).ceil().max(1.0).min(m)));
+                    announce(online_state, &words(&rule.say_close_warn, &f.title, left(shuts, now).ceil().max(1.0).min(m)));
                 }
                 if now >= shuts {
                     set_door(&mut sim.world, &f, false);
-                    let moved = if rule.on_close == OnClose::Out { move_out(coop, &f, &words(&rule.say_moved, &f.title, 0.0), now) } else { 0 };
+                    let moved = if rule.on_close == OnClose::Out { move_out(online_state, &f, &words(&rule.say_moved, &f.title, 0.0), now) } else { 0 };
                     run.phase = Phase::Shut { opens: next.max(now + 1.0) };
                     run.said.clear();
-                    announce(coop, &words(&rule.say_close, &f.title, 0.0));
-                    info!("event: {} shut: door {} locked, {moved} players moved out, {} still inside", f.title, f.door, inside(coop, f.cell).len());
+                    announce(online_state, &words(&rule.say_close, &f.title, 0.0));
+                    info!("event: {} shut: door {} locked, {moved} players moved out, {} still inside", f.title, f.door, inside(online_state, f.cell).len());
                 }
             }
         }
-        let inside_now = inside(coop, f.cell).len();
+        let inside_now = inside(online_state, f.cell).len();
         shown.push(match run.phase {
             Phase::Shut { opens } => format!("{} ({}): shut, opens in {:.1} min; {inside_now} players inside", rule.name, f.title, left(opens, now)),
             Phase::Open { shuts, .. } => format!("{} ({}): open, shuts in {:.1} min; {inside_now} players inside", rule.name, f.title, left(shuts, now)),

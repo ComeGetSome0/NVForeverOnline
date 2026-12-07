@@ -2075,7 +2075,7 @@ fn the_players_drops_are_marked_and_others_are_not() {
     w.add_item(made, id(PISTOL), 1).unwrap();
     let other = w.drop_item(made, id(PISTOL), 1).unwrap()[0];
     assert!(!w.peek(other).unwrap().player_drop && !w.peek(made).unwrap().player_drop);
-    // A save keeps the mark (a co-op host's world saves the players' drops).
+    // A save keeps the mark (an online host's world saves the players' drops).
     let text = serde_json::to_string(&w.snapshot()).unwrap();
     let back = World::restore(&f.forms, &f.refs, &serde_json::from_str(&text).unwrap()).unwrap();
     assert!(back.peek(by_hand).unwrap().player_drop && !back.peek(other).unwrap().player_drop);
@@ -2728,7 +2728,7 @@ fn a_later_plugin_moves_and_deletes_references_into_one_cell_each() {
     assert_eq!(cells_of(SAFE_REF), vec![(id(CELL_A), 1)]);
 }
 
-/// `World::place_as`: a co-op guest's copy of a reference the host's game created, under
+/// `World::place_as`: an online guest's copy of a reference the host's game created, under
 /// the host's number; a number taken, or not a dynamic one, is refused, and the guest's
 /// own references are numbered from where it moved its counter.
 #[test]
@@ -2745,7 +2745,7 @@ fn a_reference_placed_under_a_chosen_number_keeps_it() {
     assert_eq!(w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1), Ok(FormId(0xFF80_0000)));
 }
 
-// ---- co-op replication (docs/design/coop-replication.md) ------------------------
+// ---- online replication (docs/design/coop-replication.md) ------------------------
 
 #[test]
 fn a_world_keeps_no_touched_references_unless_asked() {
@@ -2818,7 +2818,7 @@ fn an_npc_is_dressed_as_the_host_has_it() {
     assert!(!guest.wear_as(FormId::PLAYER_REF, &worn).unwrap());
 }
 
-/// A co-op guest dresses its copy of an NPC as the host's game has it (World::dress_as,
+/// An online guest dresses its copy of an NPC as the host's game has it (World::dress_as,
 /// queue 2026-11-07 item 71): what the host's game rolled replaces the guest's own
 /// choice, items it lacks are given, and what else it carries stays.
 #[test]

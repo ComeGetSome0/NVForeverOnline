@@ -45,7 +45,7 @@ impl Game<'_> {
         if !self.online_services {
             return false;
         }
-        // Test aid `NVF_PLAY_TEST_REMOTE_TALK` (nvforever `coop.rs`): every talk.
+        // Test aid `NVF_PLAY_TEST_REMOTE_TALK` (nvforever `online.rs`): every talk.
         if self.remote_talk_all {
             return true;
         }

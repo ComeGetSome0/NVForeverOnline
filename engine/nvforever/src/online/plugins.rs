@@ -82,7 +82,7 @@ pub struct Manifest {
 /// The most plugins a list may name (FormIDs have one byte for it).
 pub const MOST: usize = 255;
 /// The most bytes of a refusal (`repl::ACCOUNT_TEXT_MAX`).
-const WORDS: usize = nvf_coop::repl::ACCOUNT_TEXT_MAX;
+const WORDS: usize = nvf_net::repl::ACCOUNT_TEXT_MAX;
 /// How the server's refusal of a game's plugins begins (the client keeps such a refusal
 /// as the reason it was sent away, `online::leave`).
 pub const REFUSAL: &str = "your plugins are not the server's";
@@ -867,8 +867,8 @@ mod tests {
         let theirs: Vec<Entry> = (0..9).map(|i| e(&format!("{long}x{i}.esp"), 1, "x")).collect();
         let why = differs(&ours, &theirs).unwrap();
         assert!(why.len() <= WORDS);
-        let m = nvf_coop::repl::Account::Answer { name: String::new(), why: why.clone() };
-        assert_eq!(nvf_coop::repl::unpack_account(&nvf_coop::repl::pack_account(&m)), Some(m));
+        let m = nvf_net::repl::Account::Answer { name: String::new(), why: why.clone() };
+        assert_eq!(nvf_net::repl::unpack_account(&nvf_net::repl::pack_account(&m)), Some(m));
     }
 
     #[test]

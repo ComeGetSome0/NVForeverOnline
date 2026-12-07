@@ -1,5 +1,5 @@
 // The stop settle: NVForever's own damped springs (one per channel), not sampled from any
-// mod [our choice, 2026-11-23: the 0.8.1 co-op ship carries no mod data]. Each channel is
+// mod [our choice, 2026-11-23: the 0.8.1 online ship carries no mod data]. Each channel is
 // `sin(2π f t) · e^(-k t) · (1 - (t/L)²)`, scaled so its largest swing is `peak`: a kick
 // that overshoots once or twice and is still by `L` seconds.
 

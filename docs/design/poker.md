@@ -128,7 +128,7 @@ read off the pictures by eye [observed]; the code names the rectangles.
 [design] One table, played by its owner's game; the others see it and send choices.
 
 - The first player to open poker (console `poker`) with no poker table near owns the
-  table and deals, as alone. A player near it (`coop_tables::WATCH_RANGE`) who opens poker
+  table and deals, as alone. A player near it (`online::minigames::tables::WATCH_RANGE`) who opens poker
   joins that table instead, whatever casino letter was typed, and waits for the hand in
   play to end.
 - Between hands the owner seats each waiting player in an opponent's place: an opponent

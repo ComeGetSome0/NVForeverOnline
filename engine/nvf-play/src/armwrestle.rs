@@ -23,7 +23,7 @@
 //!   [`RESULT_HOLD`] after it the player gets
 //!   up (against another player both at the winner's time, so they rise together), the game lets the Settler go back to his package, and the end view (nvforever
 //!   `match_end`, item 166) shows the winner cheering.
-//! - **Co-op** (part B, `crate::armwrestle_coop`): the match is the deciding game's (the
+//! - **Online** (part B, `crate::online::minigames::armwrestle`): the match is the deciding game's (the
 //!   host's). This screen sits the player down (`ArmSeat::at`, its side the stool's),
 //!   sends its taps (`ArmSeat::taps`), asks for a bout against the opponent once he sits
 //!   (`ArmSeat::want_npc`) and draws the bout it is sent (`ArmSeat::bout`) instead of
@@ -31,10 +31,10 @@
 //!
 //! Log lines start `arm wrestle:`.
 
-use crate::armwrestle_coop::{ArmBodies, ArmSeat, Wrestler, TABLE_KEY};
+use crate::online::minigames::armwrestle::{ArmBodies, ArmSeat, Wrestler, TABLE_KEY};
 use crate::bindings::{mode_key, Control};
 use crate::casino_hud::CasinoFaces;
-use crate::coop_tables::Tables;
+use crate::online::minigames::tables::Tables;
 use crate::furniture::PlayerSeat;
 use crate::pause::AidTime;
 use crate::script::{with_world, ScriptState};
@@ -128,7 +128,7 @@ pub struct Arm {
     pub foe: Option<FormId>,
     pub foe_name: String,
     pub foe_strength: f32,
-    /// The opponent is another player (its co-op id): both get up together, and its
+    /// The opponent is another player (its online id): both get up together, and its
     /// puppet reacts in the end view.
     pub foe_player: Option<u8>,
     pub foe_state: Foe,
@@ -167,7 +167,7 @@ pub struct ArmEnded {
     pub won: bool,
     /// The NPC opponent's reference.
     pub opponent: Option<u32>,
-    /// The other player's co-op id, when it was a player.
+    /// The other player's online id, when it was a player.
     pub peer: Option<u8>,
 }
 
@@ -286,14 +286,14 @@ fn open(
         foe_player: None,
         foe_state: Foe::Coming,
         foe_seated_at: None,
-        // In co-op the stool's side: the match is the table's, not this player's.
-        side: if arm.coop { i as u8 } else { 0 },
+        // In online play the stool's side: the match is the table's, not this player's.
+        side: if arm.online { i as u8 } else { 0 },
         player_strength,
         leaving: false,
         left_at: None,
         opened: time.elapsed_secs(),
     });
-    if arm.coop {
+    if arm.online {
         arm.at = Some((TABLE_KEY, i as u8, player_strength.round().clamp(0.0, 255.0) as u8));
         arm.asked_npc = false;
     }
@@ -334,7 +334,7 @@ fn keys(input: crate::bindings::ModeInput, time: AidTime, mut screen: ResMut<Arm
     let now = time.elapsed_secs();
     let test = test_aid();
     let test_taps = test.map(|t| t.0);
-    if arm.coop {
+    if arm.online {
         // The deciding game runs the bout: this screen sends what the player does. With a
         // player on the other stool the bout starts by itself; with the opponent seated
         // there, the start key asks for it.
@@ -344,7 +344,7 @@ fn keys(input: crate::bindings::ModeInput, time: AidTime, mut screen: ResMut<Arm
                 let seated = a.foe_seated_at.filter(|_| a.foe.is_some());
                 let start = input.just_pressed(TAP) || input.key_just_pressed(KeyCode::Enter) || seated.is_some_and(|t| test.is_some_and(|aid| now - t >= aid.1));
                 if seated.is_some() && start && !arm.asked_npc {
-                    info!("arm wrestle: asks for the bout against {} (co-op)", a.foe_name);
+                    info!("arm wrestle: asks for the bout against {} (online)", a.foe_name);
                     arm.want_npc = true;
                     arm.asked_npc = true;
                 }
@@ -426,9 +426,9 @@ fn test_aid() -> Option<(f32, f32)> {
 fn step(time: AidTime, mut screen: ResMut<ArmScreen>, mut flourish: MessageWriter<crate::flourish::Flourish>, arm: Res<ArmSeat>, tables: Option<Res<Tables>>, sim: Res<SimState>) {
     let Some(a) = screen.0.as_mut() else { return };
     let now = time.elapsed_secs();
-    if arm.coop {
+    if arm.online {
         // The match the deciding game sends, while this player wrestles in it.
-        let me = tables.as_deref().and_then(|t| t.me).unwrap_or(crate::armwrestle_coop::HOST);
+        let me = tables.as_deref().and_then(|t| t.me).unwrap_or(crate::online::minigames::armwrestle::HOST);
         if let (Some((_, b, who)), Some(side)) = (arm.bout.as_ref(), arm.my_side(me)) {
             a.side = side;
             a.npc = None;
@@ -442,7 +442,7 @@ fn step(time: AidTime, mut screen: ResMut<ArmScreen>, mut flourish: MessageWrite
                 Wrestler::Npc(_) => None,
             };
             if a.page == Page::Offer && b.phase != Phase::Done {
-                info!("arm wrestle: the bout begins against {} (co-op, side {side})", a.foe_name);
+                info!("arm wrestle: the bout begins against {} (online, side {side})", a.foe_name);
                 a.page = Page::Bout;
             }
             if a.page != Page::Offer {
@@ -451,7 +451,7 @@ fn step(time: AidTime, mut screen: ResMut<ArmScreen>, mut flourish: MessageWrite
         }
     }
     let Some(b) = a.bout.as_mut() else { return };
-    if !arm.coop {
+    if !arm.online {
         b.step(now);
         if let Some(npc) = a.npc.as_mut() {
             npc.drive(b, 1 - a.side, now);

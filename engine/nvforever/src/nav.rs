@@ -475,7 +475,7 @@ pub(crate) fn show_actor(
     // it was, and the next spawn drew a second one; detection measured both by turns).
     // Not those the caller took away this frame (`taken`): its commands run after this
     // system, so they are still in `roots`, and despawning one again was a Bevy error a
-    // frame (co-op puppets redrawn as the host's look changed, guest log 2026-11-13: 646).
+    // frame (online puppets redrawn as the host's look changed, guest log 2026-11-13: 646).
     let bodies = || bodies_of(roots.iter().map(|(e, v, p)| (e, v.0, p.parent())), reference, world_root, taken);
     if !visible {
         for e in bodies_to_let_go(root, spawned, bodies) {
@@ -577,7 +577,7 @@ pub(crate) fn show_actor(
     if let Some(mut lo) = lo {
         let step = t.translation.truncate() - before.0.truncate();
         // Put there, not walked: a step longer than any frame's walk or run (a script's
-        // move, a co-op guest's jump to where the host has it, `online::NpcTrack::pose`)
+        // move, an online guest's jump to where the host has it, `online::NpcTrack::pose`)
         // has no speed, so no walk clip is asked for and no slide is measured (laptop
         // 1110e: one "moves with no movement clip" line per actor at its enable).
         let placed = step.length() > PLACED_STEP.max(PLACED_SPEED * dt);
@@ -786,7 +786,7 @@ mod tests {
         let e = |n| Entity::from_raw_u32(n).unwrap();
         let (world_root, elsewhere) = (e(1), e(2));
         let puppet = 0xFE00_C000;
-        // The puppet's old body (taken away by co-op's draw this frame), a stray of it, one
+        // The puppet's old body (taken away by online's draw this frame), a stray of it, one
         // under another root and another actor's.
         let roots = [(e(10), puppet, world_root), (e(11), puppet, world_root), (e(12), puppet, elsewhere), (e(13), 0x0010_0000, world_root)];
         let none = std::collections::HashSet::new();

@@ -58,9 +58,9 @@ pub(super) fn add(app: &mut App) {
 }
 
 /// The level-up by notice while this game plays on a server (`nvf_play::levelup_notice`).
-fn levelup_by_notice(coop: Res<Coop>, notice: Option<ResMut<nvf_play::levelup_notice::LevelUpNotice>>) {
+fn levelup_by_notice(online_state: Res<OnlineState>, notice: Option<ResMut<nvf_play::levelup_notice::LevelUpNotice>>) {
     let Some(mut n) = notice else { return };
-    let on = coop.server_heard();
+    let on = online_state.server_heard();
     if n.on != on {
         info!("levelup notice: {}", if on { "on (an online server's player)" } else { "off" });
         n.on = on;

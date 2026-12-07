@@ -108,7 +108,7 @@ pub fn probe(
 }
 
 /// The landscape height at game (x, y) in worldspace `world` (FormID), whichever one is
-/// drawn here (a co-op host simulates actors in its guests' worldspaces too).
+/// drawn here (an online host simulates actors in its guests' worldspaces too).
 ///
 /// Each cell's heights are read from its LAND record once and kept ([`LAND_KEPT`] cells):
 /// read again for every undrawn resident every frame they cost an online server's frame

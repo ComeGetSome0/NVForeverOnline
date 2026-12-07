@@ -142,8 +142,8 @@ impl Hits {
 
     /// Player `id`'s state as it came (§26.37): when it began sneaking, its newest attack
     /// and reload.
-    pub(in crate::online) fn observe(&mut self, id: u8, s: &nvf_coop::net::PlayerState, now: f32) {
-        if s.has(nvf_coop::net::flag::SNEAKING) {
+    pub(in crate::online) fn observe(&mut self, id: u8, s: &nvf_net::net::PlayerState, now: f32) {
+        if s.has(nvf_net::net::flag::SNEAKING) {
             self.sneak_since.entry(id).or_insert(now);
         } else {
             self.sneak_since.remove(&id);
@@ -166,7 +166,7 @@ impl Hits {
     /// Whether player `id`'s power attack is taken for a hit at `now`: a fresh swing
     /// marked a power attack, not sooner than [`POWER_GAP`] after its last (module notes).
     pub(in crate::online) fn power_swing(&mut self, id: u8, target: FormId, now: f32) -> Result<(), String> {
-        use nvf_coop::net::attack;
+        use nvf_net::net::attack;
         let Some(&(c, kind, began)) = self.swings.get(&id) else { return Err("no attack seen".into()) };
         if kind < attack::POWER {
             return Err("its newest attack is no power attack".into());
@@ -285,7 +285,7 @@ impl Hits {
 /// player's newest state, and whether the shooter is cloaked by the server's word.
 #[derive(Clone, Copy, Default)]
 pub(in crate::online) struct Seen {
-    pub target_player: Option<nvf_coop::net::PlayerState>,
+    pub target_player: Option<nvf_net::net::PlayerState>,
     pub shooter_cloaked: bool,
 }
 
@@ -303,13 +303,13 @@ pub(in crate::online) fn judge(
     mut phys: Option<&mut nvf_play::phys::PhysState>,
     parts: Option<&nvf_play::hitvol::ActorParts>,
     space: Option<u8>,
-    (id, by, history): (u8, FormId, &[(f32, nvf_coop::net::PlayerState)]),
+    (id, by, history): (u8, FormId, &[(f32, nvf_net::net::PlayerState)]),
     seen: Seen,
     h: &mut RelayedHit,
     past: &[[f32; 3]],
     now: f32,
 ) -> Result<(), (&'static str, String)> {
-    use nvf_coop::net::{attack, flag};
+    use nvf_net::net::{attack, flag};
     let state = history.last().map(|(_, s)| *s);
     let weapon = h.weapon.or(c.fists_id()).ok_or(("hit", "no weapon".to_string()))?;
     let base = c.forms.weapons.get(&weapon).ok_or(("hit", format!("{weapon} is no weapon")))?.clone();
@@ -644,7 +644,7 @@ mod tests {
     /// second; a sneak attack needs sneaking a while (§26.37).
     #[test]
     fn power_and_sneak_are_the_servers() {
-        use nvf_coop::net::{attack, flag, Place, PlayerState};
+        use nvf_net::net::{attack, flag, Place, PlayerState};
         let mut h = Hits::default();
         let mut s = PlayerState::at(Place::Interior(1), [0.0; 3], 0.0);
         h.observe(1, &s, 0.0);
@@ -684,7 +684,7 @@ mod tests {
     /// The kind loaded: the one spent last, unknown after a reload since (§26.37).
     #[test]
     fn the_kind_loaded_is_the_one_spent_last() {
-        use nvf_coop::net::{Place, PlayerState};
+        use nvf_net::net::{Place, PlayerState};
         let mut h = Hits::default();
         let mut s = PlayerState::at(Place::Interior(1), [0.0; 3], 0.0);
         h.observe(1, &s, 0.0);

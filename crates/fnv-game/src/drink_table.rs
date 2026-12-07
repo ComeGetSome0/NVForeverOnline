@@ -26,7 +26,7 @@
 //!   old round table loads with the props on the counter and no table.
 //! - **Fixed numbers** ([`Bar::refs`]): every piece is made under the same number in
 //!   every game, as arm wrestling's table (`crate::armwrestle_table::REFS`), so that in
-//!   co-op the bottle a player activates is the same reference on every screen. A number
+//!   online the bottle a player activates is the same reference on every screen. A number
 //!   already taken is not replaced by another: the piece is then not made (logged).
 //! - **The stand marks** ([`mark`]): slot `i` of the contest stands at mark `i`, on the
 //!   floor at the counter, facing it [design: up to four drinkers; standing, as at a bar].
@@ -146,7 +146,7 @@ pub const BARS: &[Bar] = &[Bar {
     // the chest to the camera is clear and nothing is within 60 of the camera round it,
     // the wall NVGSWallDoor 0x00107D81 97 over it; the bar room's light
     // BasementLightKeyNeutral 0x00106C17 hangs over the counter's end at (-96, -530,
-    // 3614); design: a dancer seen against the windows was a silhouette in drink-b's co-op
+    // 3614); design: a dancer seen against the windows was a silhouette in drink-b's online
     // frames, 2026-11-12].
     stage: [-60.0, -700.0],
     stage_bearing: std::f32::consts::PI + 0.35,
@@ -292,7 +292,7 @@ fn wanted(g: &Game, bar: &Bar) -> Vec<(FormId, FormId, [f32; 3], f32, f32)> {
 }
 
 /// Make the pieces of every bar whose cell is loaded and that lack them (any one missing
-/// is made again), under the bar's fixed numbers: a co-op guest makes its own under the
+/// is made again), under the bar's fixed numbers: an online guest makes its own under the
 /// same numbers as the host's. Nothing with a load order lacking the cell or the bases.
 /// Returns what was made.
 pub fn ensure(g: &mut Game) -> Vec<FormId> {

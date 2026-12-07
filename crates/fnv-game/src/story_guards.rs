@@ -12,7 +12,7 @@
 //! - **The clock.** Game time ([`Game::time`]): it stands still in menus, conversations
 //!   and loading screens. It also stands still while anyone says a line (SayTo, Say), so
 //!   that a scene that is slow but going on is never cut short [design].
-//! - **Where it runs.** Only where the world's logic runs: not on a co-op guest, which
+//! - **Where it runs.** Only where the world's logic runs: not on an online guest, which
 //!   follows its host's story [design].
 //! - Not saved: a game loaded in the middle of a guarded stretch starts its clock again
 //!   at the load [design].

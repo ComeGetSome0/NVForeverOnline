@@ -1,5 +1,5 @@
-//! The Pip-Boy checked on a third-person body (the co-op fork's own [design: owner
-//! 2026-11-03]): the player's own body and the co-op puppets of other players raise the
+//! The Pip-Boy checked on a third-person body (the online fork's own [design: owner
+//! 2026-11-03]): the player's own body and the online puppets of other players raise the
 //! left arm and look at it while that player has the Pip-Boy up, so everyone sees who is
 //! checking theirs.
 //!
@@ -19,7 +19,7 @@
 //! - **Upper body only**: the clips drive the whole body (priority 15, the head 95)
 //!   [observed]; the legs, the pelvis and the root are left to the walk, so a player who
 //!   glances while moving keeps walking (as the stimpak idle is, `npc_stimpaks.rs`).
-//! - The co-op state says which: `nvf_coop::net::PlayerState::pipboy`
+//! - The online state says which: `nvf_net::net::PlayerState::pipboy`
 //!   (`nvf_play::pipboy::glance::Check`).
 
 use crate::limbs::ActorRig;
@@ -184,7 +184,7 @@ impl CheckPlay {
 pub struct PlayerCheck(pub CheckPlay);
 
 /// What each other player's Pip-Boy does, by its puppet's reference (written by
-/// `coop.rs`).
+/// `online_state.rs`).
 #[derive(Resource, Default)]
 pub struct PuppetChecks(pub HashMap<u32, Check>);
 

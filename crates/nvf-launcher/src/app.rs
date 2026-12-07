@@ -30,8 +30,8 @@ enum Page {
     Settings,
     Mods,
     Game,
-    /// The co-op build: Play Co-Op and the mods it is made with (NVForever-MP).
-    Coop,
+    /// The online build: Play Online and the mods it is made with (NVForever-MP).
+    Online,
 }
 
 enum NewsState {
@@ -147,14 +147,14 @@ pub struct App {
     // Starting the game.
     newest: Option<NewestSave>,
     exe: Option<PathBuf>,
-    /// The co-op build beside the launcher ([`launch::find_coop`]), when the package has one.
-    coop_exe: Option<PathBuf>,
-    /// The CO-OP page's firewall status for the co-op exe ([`crate::firewall`]): whether its
+    /// The online build beside the launcher ([`launch::find_online`]), when the package has one.
+    online_exe: Option<PathBuf>,
+    /// The ONLINE page's firewall status for the online exe ([`crate::firewall`]): whether its
     /// rules let it in (`None` while being read), and whether the allow button's request runs.
     firewall: Arc<std::sync::Mutex<(Option<bool>, bool)>>,
     child: Option<Child>,
     /// Test aid: `NVF_LAUNCHER_SHOT=<file.png>[;page]` saves the window once the news has
-    /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, coop).
+    /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, online).
     shot: Option<(PathBuf, u32)>,
 }
 
@@ -211,7 +211,7 @@ impl App {
             upd_open: false,
             newest: None,
             exe: None,
-            coop_exe: launch::find_coop(),
+            online_exe: launch::find_online(),
             firewall: Arc::new(std::sync::Mutex::new((None, false))),
             child: None,
             shot: std::env::var_os("NVF_LAUNCHER_SHOT").map(|p| (PathBuf::from(p), 0)),
@@ -220,7 +220,7 @@ impl App {
             Ok("settings") => Page::Settings,
             Ok("mods") => Page::Mods,
             Ok("game") => Page::Game,
-            Ok("coop") => Page::Coop,
+            Ok("coop") => Page::Online,
             Ok("update") => {
                 app.upd_open = true;
                 Page::Home
@@ -528,9 +528,9 @@ impl App {
         }
     }
 
-    /// Play Co-Op: the co-op build at its main menu (Join), in its own
-    /// home beside the game's ([`launch::coop_home`]), which is given the game folder set here.
-    fn start_coop(&mut self, ctx: &egui::Context) {
+    /// Play Online: the online build at its main menu (Join), in its own
+    /// home beside the game's ([`launch::online_home`]), which is given the game folder set here.
+    fn start_online(&mut self, ctx: &egui::Context) {
         if !self.edits.is_empty() {
             let r = self.save_settings();
             let bad = r.is_err();
@@ -544,11 +544,11 @@ impl App {
             self.message = Some((NEEDS_FOLDER_FIRST.into(), true));
             return;
         }
-        let (Some(exe), Some(home)) = (self.coop_exe.clone(), self.home.as_ref().map(|h| launch::coop_home(&h.root))) else {
-            self.message = Some((format!("{} was not found beside the launcher.", launch::COOP_EXE), true));
+        let (Some(exe), Some(home)) = (self.online_exe.clone(), self.home.as_ref().map(|h| launch::online_home(&h.root))) else {
+            self.message = Some((format!("{} was not found beside the launcher.", launch::ONLINE_EXE), true));
             return;
         };
-        if let Err(e) = coop_home_ready(&home, Config::from_ini(&self.ini_text).game_dir.as_deref()) {
+        if let Err(e) = online_home_ready(&home, Config::from_ini(&self.ini_text).game_dir.as_deref()) {
             self.message = Some((format!("{}: {e}", home.display()), true));
             return;
         }
@@ -564,27 +564,27 @@ impl App {
         }
     }
 
-    /// The Co-op page: what the co-op build is, Play Co-Op, and the minigame mods it is made
+    /// The Online page: what the online build is, Play Online, and the minigame mods it is made
     /// with, which are other authors' and so are not in this package.
-    fn coop_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Co-op");
-        ui.label(RichText::new("NVForever-MP, the co-op build: play the Mojave with friends on an online server. It runs on the game and its DLC alone, with its own saves, settings and mods folder.").color(WEAK));
+    fn online_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Online");
+        ui.label(RichText::new("NVForever-MP, the online build: play the Mojave with friends on an online server. It runs on the game and its DLC alone, with its own saves, settings and mods folder.").color(WEAK));
         ui.add_space(8.0);
         let running = self.child.is_some();
-        ui.add_enabled_ui(self.coop_exe.is_some() && !running, |ui| {
-            if big_button(ui, "Play Co-Op", "join an online server", true).clicked() {
-                self.start_coop(ui.ctx());
+        ui.add_enabled_ui(self.online_exe.is_some() && !running, |ui| {
+            if big_button(ui, "Play Online", "join an online server", true).clicked() {
+                self.start_online(ui.ctx());
             }
         });
-        if self.coop_exe.is_none() {
-            ui.label(RichText::new(format!("{} is not beside the launcher: this package has no co-op build.", launch::COOP_EXE)).color(BAD));
+        if self.online_exe.is_none() {
+            ui.label(RichText::new(format!("{} is not beside the launcher: this package has no online build.", launch::ONLINE_EXE)).color(BAD));
         }
         #[cfg(windows)]
         self.firewall_row(ui);
         ui.add_space(16.0);
         ui.heading("Recommended mods");
         ui.label(
-            RichText::new("Co-op is built to play these minigames together (shared tables, stakes and celebrations), to use these extra emotes and to offer the ghoul companions' voices to a ghoul character, but they are other authors' mods and are not included. Co-op plays fine without them: their tables and boards are simply not in the world, the emote wheel uses the game's own animations, and the Voice row offers the human voices. To add them, download each from Nexus Mods and put its files in the co-op mods folder.")
+            RichText::new("Online is built to play these minigames together (shared tables, stakes and celebrations), to use these extra emotes and to offer the ghoul companions' voices to a ghoul character, but they are other authors' mods and are not included. Online plays fine without them: their tables and boards are simply not in the world, the emote wheel uses the game's own animations, and the Voice row offers the human voices. To add them, download each from Nexus Mods and put its files in the online mods folder.")
                 .color(WEAK),
         );
         ui.add_space(6.0);
@@ -605,23 +605,23 @@ impl App {
             });
             ui.add_space(4.0);
         }
-        if let Some(home) = self.home.as_ref().map(|h| launch::coop_home(&h.root)) {
+        if let Some(home) = self.home.as_ref().map(|h| launch::online_home(&h.root)) {
             ui.add_space(4.0);
-            if ui.button("Open co-op mods folder").clicked() {
+            if ui.button("Open online mods folder").clicked() {
                 let mods = EngineHome::new(&home).mods();
                 let _ = std::fs::create_dir_all(&mods);
                 launch::open_folder(&mods);
             }
-            ui.label(RichText::new(format!("Co-op's saves, settings and logs are in {}", home.display())).small().color(WEAK));
+            ui.label(RichText::new(format!("Online's saves, settings and logs are in {}", home.display())).small().color(WEAK));
         }
     }
 
-    /// Hosting: "Allow co-op through Windows Firewall" and whether the rules let the co-op exe in
+    /// Hosting: "Allow online through Windows Firewall" and whether the rules let the online exe in
     /// ([`crate::firewall`]). The rules are read once, on a thread, when the page is first shown;
     /// the button asks Windows to add them (its own UAC prompt) and reads them again after.
     #[cfg(windows)]
     fn firewall_row(&mut self, ui: &mut egui::Ui) {
-        let Some(exe) = self.coop_exe.clone() else { return };
+        let Some(exe) = self.online_exe.clone() else { return };
         let (allowed, busy) = *self.firewall.lock().unwrap_or_else(|e| e.into_inner());
         if allowed.is_none() && !busy {
             self.firewall.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
@@ -637,7 +637,7 @@ impl App {
             let ok = allowed == Some(true);
             ui.label(RichText::new(crate::firewall::status_text(if busy { None } else { allowed })).color(if ok { GOOD } else if allowed == Some(false) && !busy { BAD } else { WEAK }));
             ui.add_enabled_ui(!busy, |ui| {
-                if ui.button("Allow co-op through Windows Firewall").on_hover_text("Windows asks you to agree, then adds a rule letting LAN players reach this co-op build.").clicked() {
+                if ui.button("Allow online through Windows Firewall").on_hover_text("Windows asks you to agree, then adds a rule letting LAN players reach this online build.").clicked() {
                     self.firewall.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
                     let (state, ctx) = (self.firewall.clone(), ui.ctx().clone());
                     std::thread::spawn(move || {
@@ -687,7 +687,7 @@ impl eframe::App for App {
             Page::Settings => self.settings_page(ui),
             Page::Mods => self.mods_page(ui),
             Page::Game => self.game_page(ui),
-            Page::Coop => self.coop_page(ui),
+            Page::Online => self.online_page(ui),
         });
         // Last, after everything that can draw a link (a post's Markdown is in the central
         // panel): egui's own link opening would skip the https rule.
@@ -795,7 +795,7 @@ impl App {
     fn nav(&mut self, root: &mut egui::Ui) {
         egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(12))).show(root, |ui| {
             ui.add_space(4.0);
-            for (page, name) in [(Page::Home, "HOME"), (Page::Settings, "SETTINGS"), (Page::Mods, "MODS"), (Page::Game, "GAME FOLDER"), (Page::Coop, "CO-OP")] {
+            for (page, name) in [(Page::Home, "HOME"), (Page::Settings, "SETTINGS"), (Page::Mods, "MODS"), (Page::Game, "GAME FOLDER"), (Page::Online, "ONLINE")] {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
                     self.message = None;
@@ -855,8 +855,8 @@ impl App {
                                 self.start(ctx, s);
                             }
                         }
-                        if self.coop_exe.is_some() && !running && big_button(ui, "Play Co-Op", "join an online server", false).clicked() {
-                            self.start_coop(ctx);
+                        if self.online_exe.is_some() && !running && big_button(ui, "Play Online", "join an online server", false).clicked() {
+                            self.start_online(ctx);
                         }
                         if self.newest.is_some() && !running && big_button(ui, "Main menu", "load or start a game", false).clicked() {
                             self.start(ctx, Start::MainMenu);
@@ -873,7 +873,7 @@ impl App {
 
 const REPO: &str = "https://github.com/LootJunkieAzza/NVForever";
 
-/// The other authors' mods co-op is made with (the Co-op page): name, what it adds, Nexus
+/// The other authors' mods online is made with (the Online page): name, what it adds, Nexus
 /// page. The three minigames are Luke2172's, Animated Greetings is Wombat's, Fully Functional
 /// Ghoul Race is SeerixTyphon's [observed: their Nexus pages, 2026-11-23]. Animated Greetings'
 /// clips (`meshes\AG_*.kf`) are the emote wheel's extra gestures (nvf-play emotes.rs), the
@@ -888,9 +888,9 @@ const RECOMMENDED: [(&str, &str, &str); 5] = [
     ("Fully Functional Ghoul Race", "A playable ghoul, for the ghoul player voices (Raul, Dean, Beatrix)", "https://www.nexusmods.com/newvegas/mods/56961"),
 ];
 
-/// The co-op home made ready: its INI is given the game folder `game` when it has none, so
-/// co-op starts on the folder the launcher has set.
-fn coop_home_ready(home: &std::path::Path, game: Option<&std::path::Path>) -> std::io::Result<()> {
+/// The online home made ready: its INI is given the game folder `game` when it has none, so
+/// online starts on the folder the launcher has set.
+fn online_home_ready(home: &std::path::Path, game: Option<&std::path::Path>) -> std::io::Result<()> {
     std::fs::create_dir_all(home)?;
     let Some(game) = game else { return Ok(()) };
     let ini = EngineHome::new(home).config_file();
@@ -2222,7 +2222,7 @@ fn preview(body: &str, open: bool) -> (&str, bool) {
 mod tests {
     use super::*;
 
-    /// The Co-op page's links are web pages the launcher will open (`launch::open_url`).
+    /// The Online page's links are web pages the launcher will open (`launch::open_url`).
     #[test]
     fn recommended_mods_open() {
         for (_, _, url) in RECOMMENDED {
@@ -2230,16 +2230,16 @@ mod tests {
         }
     }
 
-    /// The co-op home is given the game folder once, and a folder it has is kept.
+    /// The online home is given the game folder once, and a folder it has is kept.
     #[test]
-    fn coop_home_gets_the_game_folder() {
+    fn online_home_gets_the_game_folder() {
         let home = std::env::temp_dir().join(format!("nvf-launcher-coop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let game = std::path::Path::new("C:/Games/FNV");
-        coop_home_ready(&home, Some(game)).unwrap();
+        online_home_ready(&home, Some(game)).unwrap();
         let ini = EngineHome::new(&home).config_file();
         assert_eq!(Config::from_ini(&std::fs::read_to_string(&ini).unwrap()).game_dir.as_deref(), Some(game));
-        coop_home_ready(&home, Some(std::path::Path::new("C:/Other"))).unwrap();
+        online_home_ready(&home, Some(std::path::Path::new("C:/Other"))).unwrap();
         assert_eq!(Config::from_ini(&std::fs::read_to_string(&ini).unwrap()).game_dir.as_deref(), Some(game));
         let _ = std::fs::remove_dir_all(&home);
     }

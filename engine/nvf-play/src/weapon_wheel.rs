@@ -83,7 +83,7 @@ pub fn point(degrees: f32, r: f32) -> Vec2 {
 
 /// The pointer after a frame: the right stick, pushed past its dead zone, points it at the
 /// rim; otherwise the mouse's travel moves it, no farther out than [`REACH`]. Shared by
-/// every wheel that picks this way (the co-op interaction wheel, `crate::coop_social`).
+/// every wheel that picks this way (the online interaction wheel, `crate::online::social`).
 pub(crate) fn steer(pointer: Vec2, moved: Vec2, stick: Option<Vec2>) -> Vec2 {
     match stick {
         Some(s) if s.length() >= STICK_DEAD => s.normalize() * REACH,

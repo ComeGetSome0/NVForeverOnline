@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
-/// The prefixes of the server's answer and status lines (`coop::admin`).
+/// The prefixes of the server's answer and status lines (`online::admin`).
 pub const REPLY: &str = "NVF-REPLY ";
 pub const STATUS: &str = "NVF-STATUS ";
 

@@ -28,7 +28,7 @@ pub(super) fn add(app: &mut App) {
     app
         // The NPCs round each player go to it, and the areas round the players run
         // (`areas`), before the replication stream is written.
-        .add_systems(Update, (share_npcs, areas::coop_areas).chain().in_set(OnlineSet::World))
+        .add_systems(Update, (share_npcs, areas::online_areas).chain().in_set(OnlineSet::World))
         // Its players hear only those near them (P4, [`share_interest`]).
         .add_systems(Update, share_interest.after(take_events))
         // A player's movement run on the server (`predict`, §18.2), before its stand-in is
@@ -41,10 +41,10 @@ pub(super) fn add(app: &mut App) {
         .init_resource::<admin::Admin>()
         .add_systems(Update, admin::admin.before(snapshot::take_snapshots))
         .add_systems(Update, (replication::dismember_out, replication::grass_fire_out, replication::corpses_out).before(replication::replicate))
-        .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
+        .add_systems(Update, far_combat::far_fights.after(areas::online_areas).before(replication::replicate))
         // The world's objects come back on their own clocks (`respawn`, §26.28), once the
         // players' areas are known.
-        .add_systems(Update, respawn::world_respawn.after(areas::coop_areas).before(replication::replicate))
+        .add_systems(Update, respawn::world_respawn.after(areas::online_areas).before(replication::replicate))
         // The server's events (`events`, §26.32): a dungeon's door on a schedule, after the
         // respawn's round so a dungeon made anew is not undone by it.
         .init_resource::<events::Events>()

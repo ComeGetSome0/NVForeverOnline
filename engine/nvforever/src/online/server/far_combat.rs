@@ -23,7 +23,7 @@
 //!   second, a blow's [`BLOW_SECONDS`]); a shot hits by [`hit_chance`], a blow always.
 //!   A hit deals the weapon's base damage (all its projectiles), a creature's own attack
 //!   damage, and goes to the guest's game as every hit on its actor does
-//!   (`CombatStats::coop_hits`). The guest's copy plays the attack (`npc_attacks`) and
+//!   (`CombatStats::online_hits`). The guest's copy plays the attack (`npc_attacks`) and
 //!   shows the weapon ([`FarFighter::weapon`]).
 //! - **Not through the land**: a hit lands only when the land does not rise between the
 //!   two ([`land_between`]); an actor the AI has under the land is put on it first
@@ -33,7 +33,7 @@
 //! - The guest's hits on these actors land on the host already (`Game::hit_object`) and
 //!   make them fight back by the same rule.
 //!
-//! Log: `co-op far fights: <actor> fights player <n> ...` once per fight, and a count every
+//! Log: `online far fights: <actor> fights player <n> ...` once per fight, and a count every
 //! [`LOG_EVERY`] while any goes on.
 
 use crate::online::*;
@@ -135,17 +135,17 @@ fn space_of(place: Place) -> Space {
 #[allow(clippy::type_complexity)]
 pub(in crate::online) fn far_fights(
     time: Res<Time>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     streamer: Res<Streamer>,
     (mut script, residents, world, sim): (Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<Residents>>, Option<Res<WorldData>>, Option<Res<nvf_play::sim::SimState>>),
     (combat, mut stats): (Option<ResMut<Combat>>, ResMut<CombatStats>),
 ) {
-    let coop = &mut *coop;
-    let hosting = coop.link.as_ref().is_some_and(|l| l.is_host());
+    let online_state = &mut *online_state;
+    let hosting = online_state.link.as_ref().is_some_and(|l| l.is_host());
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     let (Some(game), Some(residents), Some(world), Some(sim), Some(mut combat), true) = (game, residents, world, sim, combat, hosting) else {
-        if !coop.far.fighters.is_empty() {
-            coop.far = FarFights::default();
+        if !online_state.far.fighters.is_empty() {
+            online_state.far = FarFights::default();
         }
         return;
     };
@@ -155,15 +155,15 @@ pub(in crate::online) fn far_fights(
         combat.share_npc_shots = true;
     }
     let now = time.elapsed_secs();
-    if now - coop.far.last_step < STEP {
+    if now - online_state.far.last_step < STEP {
         return;
     }
-    coop.far.last_step = now;
-    if coop.far.rng == 0 {
-        coop.far.rng = 0x9E37_79B9_7F4A_7C15;
+    online_state.far.last_step = now;
+    if online_state.far.rng == 0 {
+        online_state.far.rng = 0x9E37_79B9_7F4A_7C15;
     }
     // The guests' actors here, where they are.
-    let guests: Vec<(u8, FormId, Space, [f32; 3])> = coop
+    let guests: Vec<(u8, FormId, Space, [f32; 3])> = online_state
         .peers
         .iter()
         // One that is down is no one's target until it is up again.
@@ -172,7 +172,7 @@ pub(in crate::online) fn far_fights(
         .map(|(id, a, (sp, f))| (id, a, sp, f))
         .collect();
     let undrawn = if guests.is_empty() { Vec::new() } else { residents.simulated_undrawn(&world, &streamer) };
-    let far = &mut coop.far;
+    let far = &mut online_state.far;
     let mut still = HashSet::new();
     let mut shots: Vec<nvf_play::combat::ShotCopy> = Vec::new();
     for (r, _, space, feet, _, _) in undrawn {
@@ -217,7 +217,7 @@ pub(in crate::online) fn far_fights(
             let weapon = sim.world.equipment(me).unwrap_or_default().into_iter().find(|w| combat.forms.weapons.contains_key(w));
             let gun = weapon.is_some_and(|w| combat.forms.weapons.get(&w).is_some_and(|ws| crate::npc_combat::is_gun(&combat, ws, w)));
             let own = if weapon.is_none() { game.creature_attack(me).map_or("fists".to_string(), |c| format!("its own attack ({} damage)", c.0)) } else { String::new() };
-            info!("co-op far fights: {me} fights player {} away from the host, with {}", pid + 1, weapon.map_or(own, |w| w.to_string()));
+            info!("online far fights: {me} fights player {} away from the host, with {}", pid + 1, weapon.map_or(own, |w| w.to_string()));
             FarFighter { weapon, gun, next: now, target_player: pid, distance: 0.0, blocked_logged: false }
         });
         f.target_player = pid;
@@ -252,12 +252,12 @@ pub(in crate::online) fn far_fights(
                 far.blocked += 1;
                 if !f.blocked_logged {
                     f.blocked_logged = true;
-                    info!("co-op far fights: {me} holds its attack on player {}: the land is between them ({:.0} units, feet z {:.0} and {:.0})", pid + 1, d, feet[2], tfeet[2]);
+                    info!("online far fights: {me} holds its attack on player {}: the land is between them ({:.0} units, feet z {:.0} and {:.0})", pid + 1, d, feet[2], tfeet[2]);
                 }
                 continue;
             }
         }
-        *coop.npc_attacks.entry(r).or_default() = coop.npc_attacks.get(&r).copied().unwrap_or(0).wrapping_add(1);
+        *online_state.npc_attacks.entry(r).or_default() = online_state.npc_attacks.get(&r).copied().unwrap_or(0).wrapping_add(1);
         let lands = !f.gun || crate::npc_combat::next_unit(&mut far.rng) < hit_chance(d, gun_range);
         // A gun's shot, for the guests to draw (`nvf_play::combat::Combat::sent_shots`): from
         // its eyes to the player's chest, or past it when it misses.
@@ -283,7 +283,7 @@ pub(in crate::online) fn far_fights(
             (None, None) => 1.0,
         };
         far.hits += 1;
-        stats.coop_hits.push((Some(me), RelayedHit { target, dealt, weapon: f.weapon, location: 0, critical: false, limb: None, armour: None, taken: false, blast_at: None }));
+        stats.online_hits.push((Some(me), RelayedHit { target, dealt, weapon: f.weapon, location: 0, critical: false, limb: None, armour: None, taken: false, blast_at: None }));
     }
     // Fights that ended (its target gone, it dead or out of the area): the AI holds again.
     if !shots.is_empty() {
@@ -299,7 +299,7 @@ pub(in crate::online) fn far_fights(
         far.last_log = now;
         let mut each: Vec<String> = far.fighters.iter().map(|(r, f)| format!("{:#010X} {:.0} away", r, f.distance)).collect();
         each.sort();
-        info!("co-op far fights: {} actors fighting guests away from the host; {} hits, {} misses, {} held by the land so far; {}", far.fighters.len(), far.hits, far.misses, far.blocked, each.join(", "));
+        info!("online far fights: {} actors fighting guests away from the host; {} hits, {} misses, {} held by the land so far; {}", far.fighters.len(), far.hits, far.misses, far.blocked, each.join(", "));
     }
 }
 

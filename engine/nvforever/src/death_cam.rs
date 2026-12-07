@@ -33,11 +33,11 @@
 //!   later; it stays black while the player is dead. Real seconds, menus excluded, like
 //!   the blur: the slow motion does not stretch it. It is drawn over the blur and over
 //!   whatever fade a modifier puts on the screen (`imagespace.rs`, as sleeping's fade).
-//! - **In co-op** (private fork; `coop.rs` sets [`DeathCam::downed_in_coop`]): the
+//! - **In online play** (private fork; `online_state.rs` sets [`DeathCam::downed_online`]): the
 //!   player is down, not dead, and waits to be revived or to respawn: no slow motion (the
 //!   host's clock is everyone's world); the blur and the fade to black stay (owner's pick
 //!   2026-11-06, queue item 46: the respawn and revive lines are drawn on the black,
-//!   `nvf_play::coop_downed`). Revived, the screen stays black for [`REVIVED_HOLD`]
+//!   `nvf_play::online::downed`). Revived, the screen stays black for [`REVIVED_HOLD`]
 //!   ("<name> is reviving you") and comes back over [`REVIVED_FADE`], in time to watch
 //!   the get-up.
 //! - The player alive again (a save loaded, a script resurrecting): the ragdoll leaves
@@ -83,7 +83,7 @@ pub const BLUR_IN: f32 = 2.5;
 /// seconds and then slowly fade the screen to black"; the duration is chosen as slow].
 pub const FADE_DELAY: f32 = 2.0;
 pub const FADE_SECONDS: f32 = 4.0;
-/// Co-op, revived: real seconds the screen stays as black as it was, then the real
+/// Online, revived: real seconds the screen stays as black as it was, then the real
 /// seconds it takes to come back [design: queue item 46, "when revived, fade back in to
 /// watch the get-up"].
 pub const REVIVED_HOLD: f32 = 1.2;
@@ -115,9 +115,9 @@ pub struct DeathCam {
     down: Option<Down>,
     /// Deaths shown, for the exit report.
     deaths: u32,
-    /// Co-op: a death is a downed player (module notes).
-    pub downed_in_coop: bool,
-    /// Co-op: revived, the black the screen had then and the real seconds since.
+    /// Online: a death is a downed player (module notes).
+    pub downed_online: bool,
+    /// Online: revived, the black the screen had then and the real seconds since.
     revived: Option<(f32, f32)>,
 }
 
@@ -149,8 +149,8 @@ impl DeathCam {
         self.down.as_ref().map_or(0.0, |d| black_at(d.real))
     }
 
-    /// Co-op: revived, the screen still black ([`REVIVED_HOLD`]): what was said on it
-    /// stays (`coop.rs`).
+    /// Online: revived, the screen still black ([`REVIVED_HOLD`]): what was said on it
+    /// stays (`online_state.rs`).
     pub fn revived_hold(&self) -> bool {
         self.revived.is_some_and(|(from, t)| from > 0.0 && t < REVIVED_HOLD)
     }
@@ -223,7 +223,7 @@ pub fn black_at(t: f32) -> f32 {
     smoothstep((t - FADE_DELAY) / FADE_SECONDS)
 }
 
-/// Co-op, revived `t` real seconds ago with the screen `from` black: as black for
+/// Online, revived `t` real seconds ago with the screen `from` black: as black for
 /// [`REVIVED_HOLD`], then back over [`REVIVED_FADE`].
 pub fn revived_black(from: f32, t: f32) -> f32 {
     from * (1.0 - smoothstep((t - REVIVED_HOLD) / REVIVED_FADE))
@@ -276,7 +276,7 @@ pub(crate) fn watch(
                     (Some(_), true) => "the body drops as a ragdoll, the camera stays put and looks at it",
                     (None, _) => "no ragdoll for the body, the view sinks to the floor",
                 },
-                if cam.downed_in_coop { "no slow motion (down in co-op)".to_string() } else { format!("slow motion ×{SLOW} for {SLOW_END:.1} s") }
+                if cam.downed_online { "no slow motion (down in online play)".to_string() } else { format!("slow motion ×{SLOW} for {SLOW_END:.1} s") }
             );
             cam.deaths += 1;
             cam.down = Some(Down { third, real: 0.0, game: 0.0, body, view: None, last: None, rested: false, fading: false, black: false });
@@ -312,12 +312,12 @@ pub(crate) fn watch(
             }
         }
         (Some(d), false) => {
-            // Down in co-op and revived: the black goes slowly (module notes).
-            if cam.downed_in_coop {
+            // Down in online play and revived: the black goes slowly (module notes).
+            if cam.downed_online {
                 let from = black_at(d.real);
                 if from > 0.0 {
                     cam.revived = Some((from, 0.0));
-                    info!("death camera: revived in co-op with the screen {:.0}% black: it comes back over {REVIVED_FADE:.1} s after {REVIVED_HOLD:.1} s", from * 100.0);
+                    info!("death camera: revived in online play with the screen {:.0}% black: it comes back over {REVIVED_FADE:.1} s after {REVIVED_HOLD:.1} s", from * 100.0);
                 }
             }
             if let Some((root, _)) = d.body {
@@ -342,7 +342,7 @@ pub(crate) fn watch(
             }
         }
     }
-    let want = cam.down.as_ref().filter(|_| !cam.downed_in_coop).map_or(1.0, |d| slow_at(d.real));
+    let want = cam.down.as_ref().filter(|_| !cam.downed_online).map_or(1.0, |d| slow_at(d.real));
     if let Some(s) = scale.as_deref_mut().filter(|s| s.0 != want) {
         s.0 = want;
     }

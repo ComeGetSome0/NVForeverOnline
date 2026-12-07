@@ -154,7 +154,7 @@ struct Segment {
 /// 13-unit text, in the game's lettering as the sneak word above it].
 const LABEL_SIZE: f32 = 16.0;
 
-/// The dark backing under both bars, fading out at its edges as the co-op message box
+/// The dark backing under both bars, fading out at its edges as the online message box
 /// does [design: owner's pick of 2026-11-06, mockup 1B, lighter here to keep the world
 /// in view].
 const BACKING: f32 = 0.6;

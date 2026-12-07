@@ -169,9 +169,9 @@ const GOD_KEPT_LIMBS: std::ops::RangeInclusive<u16> = 25..=30;
 /// effects are kept off before they get here (`nvf-play` `combat::hit_player`,
 /// `Game::change_value`), so this is the script functions' check only: `add_modifier` is
 /// also how an effect's modifier is held and released, and a release must still lower.
-/// An online server's player in godmode (`Game::coop_gods`) is kept whole the same way.
+/// An online server's player in godmode (`Game::online_gods`) is kept whole the same way.
 pub(crate) fn god_keeps_whole(g: &Game, actor: FormId, code: u16) -> bool {
-    ((actor == FormId::PLAYER_REF && g.toggles.god_mode) || g.coop_gods.contains(&actor)) && (code == crate::actor_values::HEALTH || GOD_KEPT_LIMBS.contains(&code))
+    ((actor == FormId::PLAYER_REF && g.toggles.god_mode) || g.online_gods.contains(&actor)) && (code == crate::actor_values::HEALTH || GOD_KEPT_LIMBS.contains(&code))
 }
 
 fn set_damage_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
@@ -584,7 +584,7 @@ pub fn is_weapon_out(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String
     if base_of(g, r).and_then(|b| g.data.sig(b)).as_ref() == Some(b"CREA") && super::items::equipped_weapon(g, r).is_none() {
         return yes(false);
     }
-    // A co-op guest's shot, run as the player's (item 111): its weapon was out.
+    // An online guest's shot, run as the player's (item 111): its weapon was out.
     if r == FormId::PLAYER_REF && g.shot_for_player.is_some() {
         return yes(true);
     }
@@ -634,7 +634,7 @@ impl Game<'_> {
     /// (`Game::set_held_weapon`: NPCs' weapons are not equipped in the inventories here).
     pub fn weapon_anim_type(&mut self, actor: FormId) -> i64 {
         let held = self.extra.get(&actor).and_then(|e| e.held_weapon);
-        // A co-op guest's shot, run as the player's (item 111): its weapon.
+        // An online guest's shot, run as the player's (item 111): its weapon.
         if let Some(w) = self.shot_for_player.filter(|w| actor == FormId::PLAYER_REF && w.0 != 0) {
             return self.data.weapon_anim_types.get(&w).copied().map_or(1, weapon_anim_code);
         }

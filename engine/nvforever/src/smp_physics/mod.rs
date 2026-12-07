@@ -14,7 +14,7 @@
 //!   actor's animated pose and its simulated bones are written back.
 //! - The settings are `NVSMPPhysics.ini`'s ([`ini`]); the F7 menu is not built yet.
 //!
-//! Co-op: every machine simulates the actors it draws, a guest its host's player and
+//! Online: every machine simulates the actors it draws, a guest its host's player and
 //! NPCs as replicated; nothing of the physics is sent (docs/spec-notes/smp-physics.md §7).
 
 pub mod gen;
@@ -623,7 +623,7 @@ fn rig_generated(
 /// The bones' and the actors' transforms; not the cameras, which `simulate` reads too.
 type Placed<'w, 's> = Query<'w, 's, (&'static mut Transform, &'static mut GlobalTransform), (Without<SmpRig>, Without<Camera3d>)>;
 
-/// Whether the cloth stands still this frame: in photo mode (alone or in co-op, owner
+/// Whether the cloth stands still this frame: in photo mode (alone or in online play, owner
 /// 2026-11-15: "physics should pause in photomode"), the pause menu, a menu or a loading
 /// screen, as the original's physics stands still while the game is paused [design].
 /// Dialogue keeps it running (the speaker goes on moving).
@@ -706,7 +706,7 @@ fn simulate(
         let seen = in_view(pos, scale, camera.map(|c| c.0), camera.and_then(|c| c.1), settings.collision_distance);
         if held || !seen {
             // Nothing moves and nothing is written: the bones keep their places under
-            // the actor (whose pose photo mode holds in co-op).
+            // the actor (whose pose photo mode holds in online play).
             rig.held_at.get_or_insert(root);
             away += usize::from(!held);
             continue;

@@ -179,10 +179,10 @@ pub enum Control {
     // screen is up, so they may share keys and buttons with the play controls [design,
     // owner 2026-11-22: "all multiplayer buttons emote, photomode and anything else should
     // have a changabel bind for keyboard and controller", "minigames need to be playable"].
-    /// A co-op question's yes: an invitation, shared progress, the story wait's teleport,
+    /// An online question's yes: an invitation, shared progress, the story wait's teleport,
     /// a match lobby's invitation.
     Accept,
-    /// A co-op question's no.
+    /// An online question's no.
     Decline,
     /// A minigame's start, drink or next turn (darts, pool, the fillet race, arm wrestling,
     /// the drinking contest).
@@ -337,7 +337,7 @@ pub const MODE_CONTROLS: usize = 21;
 /// while the screen is up [design].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModeGroup {
-    /// A co-op question (Accept, Decline).
+    /// An online question (Accept, Decline).
     Ask,
     /// A minigame's own page and play.
     Minigame,
@@ -1274,7 +1274,7 @@ pub fn read_controls(text: &str, b: &mut Bindings, bad: &mut Vec<String>) -> (us
             n if n.is_empty() || n.eq_ignore_ascii_case("none") => Ok(if (kinds.is_none() || !crate::pad::binding::KINDS) && split_origin(c).is_some() { Some(PadBinding::BuiltIn) } else { None }),
             n => match PadBinding::parse(n) {
                 Ok(PadBinding::BuiltIn) if split_origin(c).is_none() => Err(format!("{n:?}: only a split hold is built in")),
-                // Ship 0.8.1 co-op: no binding kinds; the split holds stay built in
+                // Ship 0.8.1 online: no binding kinds; the split holds stay built in
                 // (`crate::pad::binding::KINDS`).
                 Ok(_) if !crate::pad::binding::KINDS && split_origin(c).is_some() => Ok(Some(PadBinding::BuiltIn)),
                 Ok(PadBinding::Hold(_) | PadBinding::Double(_) | PadBinding::Combo { .. }) if !crate::pad::binding::KINDS => Err(format!("{n:?}: hold, double-tap and combo bindings aren't in this build")),
@@ -1909,7 +1909,7 @@ pub struct ControlInput<'w, 's> {
     pub ask: Option<Res<'w, AskHold>>,
 }
 
-/// A screen in the world (a co-op question: an invitation, shared progress, the story
+/// A screen in the world (an online question: an invitation, shared progress, the story
 /// wait's teleport, a match lobby's invitation; the drinking contest) takes its own
 /// controls' keys and buttons from the play controls (A is Activate's, B the Pip-Boy's by
 /// default): while it is up, and after it goes until they are let go [design, owner
@@ -1990,7 +1990,7 @@ pub(crate) fn settle_ask_hold(mut a: ResMut<AskHold>, mut t: ResMut<AskTake>, mo
 pub struct FreedKeys(pub Vec<KeyCode>);
 
 /// What the real-time Pip-Boy holds back from the game's controls (`crate::pipboy::glance`):
-/// all of them while the full Pip-Boy is open with the world running on in co-op
+/// all of them while the full Pip-Boy is open with the world running on in online play
 /// (`crate::menu::LiveMenu`: its keys are the menu's), and while the glance is up on a
 /// controller the buttons the wrist inventory takes (the D-pad, X and Y).
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]

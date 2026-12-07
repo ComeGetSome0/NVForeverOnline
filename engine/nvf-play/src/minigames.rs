@@ -7,7 +7,7 @@
 //! - **Opening.** E on a reference whose base is the darts mod's board activator
 //!   (`zzDartsPracticeBoard`) or the fillet mod's knife (`zzKnifeGame`), by Editor ID, so
 //!   wherever the plugins sit in the load order. It is a `PlayState::Menu` like the casino
-//!   tables (in co-op the world goes on, `crate::coop_tables`).
+//!   tables (in online play the world goes on, `crate::online::minigames::tables`).
 //! - **Keys** [design, owner 2026-11-22]. Every key below is the default of a control of
 //!   the Controls tab's Minigames and Minigame Stakes rows (`crate::bindings::MODE_CONTROLS`):
 //!   Space Start / Next, Tab Leave, 1-5 the choices, Q/E the bet, R Back to the Menu, the
@@ -25,9 +25,9 @@
 //!   cursor meets the board's face ([`BoardFrame`]); the darts are the mod's models, flying
 //!   from the hand and stuck in the board (nvforever `darts_world.rs`). Only the scores,
 //!   the timing bar and the crosshair are drawn over the view.
-//! - **Darts in co-op.** At a board another player near is at, the menu offers their
+//! - **Darts in online play.** At a board another player near is at, the menu offers their
 //!   board: Space asks to throw against them, and they play the match instead of the
-//!   opponent, each throwing on its own turn ([`crate::coop_tables::DartsAction`]).
+//!   opponent, each throwing on its own turn ([`crate::online::minigames::tables::DartsAction`]).
 //! - **Stakes between players.** Every players' match is staked first, from 0
 //!   ([`crate::stake`]; the board's owner leads, its view carries every seat's offer):
 //!   W Auto Match, A Raise, F Accept, Tab Leave. Each game takes its own player's stake;
@@ -35,9 +35,9 @@
 //!   match loses its stake and the others share it ([`left_share`]).
 //! - **Fillet.** A menu (1 Play, 2 Practice), the bet page (Q/E 10..100, Space start).
 //!   Space starts each round; press the key shown at the knife's gap. A miss hurts 10
-//!   health; a staked game has its clock. In co-op a table someone near is at is theirs
+//!   health; a staked game has its clock. In online play a table someone near is at is theirs
 //!   until they leave: the others watch (the watchers' panel) and take their turn after.
-//! - **Fillet races in co-op.** 3 on the menu sets a stake, from 0 (A Raise, W back to 0,
+//! - **Fillet races in online play.** 3 on the menu sets a stake, from 0 (A Raise, W back to 0,
 //!   F Accept), and opens a challenge at the knife; another player who opens the same
 //!   knife sees it, Auto Matches (W) and Accepts (F) it (a race at 0 is for nothing),
 //!   and after a countdown both play the same prompts at once, the rounds following each
@@ -49,7 +49,7 @@
 //! stab.
 
 use crate::darts_foes::{self, DartsOpponent};
-use crate::coop_tables::{game, DartsAction, DartsView, DuelView, FilletAction, FilletView, Tables, DARTS_AI};
+use crate::online::minigames::tables::{game, DartsAction, DartsView, DuelView, FilletAction, FilletView, Tables, DARTS_AI};
 use crate::pause::AidTime;
 use crate::script::{with_world, ScriptState};
 use crate::sfx::PcmSound;
@@ -101,7 +101,7 @@ pub const UP: [f32; 3] = [-22.0, LINE[1], 0.0];
 pub const WAIT: [f32; 3] = [-48.0, LINE[1] - 50.0, 0.0];
 /// Where the camera stands, local: fixed behind the line and to the right of the
 /// thrower, a little above the bull, looking at it [design: owner 2026-11-04; the mod's
-/// camera stood 64 in front of the bull, where a co-op friend at the line stood in the
+/// camera stood 64 in front of the bull, where an online friend at the line stood in the
 /// view].
 pub const EYE: [f32; 3] = [16.0, LINE[1] - 36.0, 8.0];
 /// Where the camera stands on this player's own turn, local: their eyes at the line,
@@ -328,7 +328,7 @@ pub enum FPage {
     Offer(u8),
 }
 
-/// A fillet race (co-op), on this player's side.
+/// A fillet race (online), on this player's side.
 #[derive(Debug, Clone)]
 pub struct Duel {
     pub bet: u32,
@@ -712,7 +712,7 @@ fn bets_left(d: &mut Darts, gone: usize, rt: Option<&mut crate::script::Runtime>
 /// caps sent once, every other seat's offer heard, and the owner's agreement taken (its
 /// caps held); players gone from the staked match leave their stakes to the rest.
 #[allow(clippy::too_many_arguments)]
-fn guest_bets(d: &mut Darts, b: &crate::coop_tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
+fn guest_bets(d: &mut Darts, b: &crate::online::minigames::tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
     // A new staked match (none yet, or the last one settled): this player's stake, from 0.
     if d.bets.is_none() || (d.bets_done && b.agreed.is_none()) {
         if !in_it || b.agreed.is_some() {
@@ -871,7 +871,7 @@ fn darts_keys(
                 return;
             }
             if keys.just_pressed(Control::GameChoice1) {
-                // In co-op the Challenge page (the house's player, or a players' match);
+                // In online play the Challenge page (the house's player, or a players' match);
                 // alone, the bet page as before.
                 d.page = if tables.as_deref().is_some_and(|t| t.on) { Page::Challenge } else { Page::Bet };
             } else if keys.just_pressed(Control::GameChoice2) {
@@ -1542,7 +1542,7 @@ fn fillet_keys(
 ) {
     let Some(f) = screen.0.as_mut() else { return };
     let now = time.elapsed_secs();
-    let coop = tables.as_deref().is_some_and(|t| t.on);
+    let online = tables.as_deref().is_some_and(|t| t.on);
     use crate::bindings::Control;
     if keys.just_pressed(Control::GameLeave) || keys.key_just_pressed(KeyCode::Escape) {
         if f.page == FPage::Bet {
@@ -1587,7 +1587,7 @@ fn fillet_keys(
             if keys.just_pressed(Control::GameChoice1) {
                 f.duel_bet = false;
                 f.page = FPage::Bet;
-            } else if keys.just_pressed(Control::GameChoice3) && coop {
+            } else if keys.just_pressed(Control::GameChoice3) && online {
                 f.duel_bet = true;
                 f.bet = 0;
                 f.page = FPage::Bet;
@@ -2014,7 +2014,7 @@ pub fn darts_view(d: &Darts, me: u8, now: f32, foe: Option<u32>) -> Option<Darts
         teams: d.teams,
         thrower: d.thrower().unwrap_or(255),
         lobby: d.gather.as_ref().map(|g| g.view()),
-        bets: d.bets.as_ref().map(|st| crate::coop_tables::StakeView {
+        bets: d.bets.as_ref().map(|st| crate::online::minigames::tables::StakeView {
             seats: std::iter::once((me, st.funds, st.sent)).filter(|_| d.funds_in).chain(st.others.iter().filter_map(|(p, s)| Some((*p, s.funds?, s.offer)))).collect(),
             agreed: st.agreed,
             gone: d.bets_gone.clone(),
@@ -2050,7 +2050,7 @@ pub fn fillet_view(f: &Fillet) -> Option<FilletView> {
         return None;
     }
     let g = f.game.as_ref();
-    let duel = f.duel.as_ref().map(|d| DuelView { bet: d.bet, seed: d.seed, foe: d.foe, seconds: g.map_or(0.0, |g| g.elapsed), want: d.want, rivals: crate::coop_tables::rival_places(&d.rivals) });
+    let duel = f.duel.as_ref().map(|d| DuelView { bet: d.bet, seed: d.seed, foe: d.foe, seconds: g.map_or(0.0, |g| g.elapsed), want: d.want, rivals: crate::online::minigames::tables::rival_places(&d.rivals) });
     Some(FilletView {
         stake: g.map_or(0, |g| g.stake),
         round: g.map_or(0, |g| g.round),
@@ -2156,7 +2156,7 @@ fn draw(
         // At the table in 3D the world shows through (the mod's HUD lies over the view).
         let shade = if stage.shown(f.knife) && f.page == FPage::Play { Color::NONE } else { Color::srgba(0.05, 0.03, 0.02, 0.9) };
         let root = commands.spawn((MinigameRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(shade), GlobalZIndex(25))).id();
-        let coop = tables.as_deref().is_some_and(|t| t.on);
+        let online = tables.as_deref().is_some_and(|t| t.on);
         let plain;
         let faces = match casino.as_deref() {
             Some(f) => f,
@@ -2165,7 +2165,7 @@ fn draw(
                 &plain
             }
         };
-        commands.entity(root).with_children(|p| draw_fillet(p, f, &stage, now, &name, coop, faces));
+        commands.entity(root).with_children(|p| draw_fillet(p, f, &stage, now, &name, online, faces));
     }
 }
 
@@ -2332,7 +2332,7 @@ fn draw_bar_and_chalk(p: &mut ChildSpawnerCommands, d: &Darts, now: f32, name: &
 /// [observed: TableChalk.nif LFFPrompt1..5].
 const GAP_AT: [(f32, f32); 5] = [(-8.773, 4.081), (-6.462, 8.034), (-3.565, 9.525), (-0.223, 9.366), (3.858, 4.769)];
 
-fn draw_fillet(p: &mut ChildSpawnerCommands, f: &Fillet, stage: &FilletStage, now: f32, name: &dyn Fn(u8) -> String, coop: bool, faces: &crate::casino_hud::CasinoFaces) {
+fn draw_fillet(p: &mut ChildSpawnerCommands, f: &Fillet, stage: &FilletStage, now: f32, name: &dyn Fn(u8) -> String, online: bool, faces: &crate::casino_hud::CasinoFaces) {
     use crate::bindings::{hint, Control};
     match f.page {
         FPage::Busy(q) => {
@@ -2361,7 +2361,7 @@ fn draw_fillet(p: &mut ChildSpawnerCommands, f: &Fillet, stage: &FilletStage, no
             use crate::bindings::Control;
             use crate::match_lobby::{key_row, menu_card};
             let mut rows = vec![key_row(Control::GameChoice1, "Play for caps"), key_row(Control::GameChoice2, "Practice")];
-            if coop {
+            if online {
                 rows.push(key_row(Control::GameChoice3, "Race other players"));
             }
             rows.push(key_row(Control::GameLeave, "Leave"));

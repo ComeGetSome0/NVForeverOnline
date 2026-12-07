@@ -1223,7 +1223,7 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
     if let Some(t) = talk {
         t.layers(player);
     }
-    // A co-op player checking the Pip-Boy (`pipboy_check.rs`) over all of it.
+    // An online player checking the Pip-Boy (`pipboy_check.rs`) over all of it.
     if let Some(c) = check {
         c.layers(player);
     }

@@ -354,7 +354,7 @@ pub(crate) struct MarkerShown {
     pub name: String,
     /// Its reputation line, the World Map's markers' with one.
     pub detail: Option<String>,
-    /// A co-op player's head (`data::MapMark::head`): drawn whole and at the head's size over the
+    /// An online player's head (`data::MapMark::head`): drawn whole and at the head's size over the
     /// location icons ([`with_heads`]), not as the template crops and sizes a location icon.
     pub head: bool,
 }
@@ -838,7 +838,7 @@ fn with_map_picture(ui: &Ui, mut pieces: Vec<Piece>, picture: Option<Piece>) -> 
     pieces
 }
 
-/// A co-op player's head on the pages drawn from the file, its square's side in the file's units
+/// An online player's head on the pages drawn from the file, its square's side in the file's units
 /// whatever the magnification, as the arrow keeps its size [design]: the face fills only the
 /// middle of its message icon, so at 56 it came out about 12 px across in a 960x540 frame
 /// [observed: duo-heads-apart2, 2026-11-23]; 80 shows a face about 17 px there (about 34 at
@@ -849,7 +849,7 @@ pub(crate) const HEAD_ON_PAGE: f64 = 80.0;
 /// The gap kept between a head nudged aside and the arrow or head it would cover [design].
 const HEAD_NUDGE_GAP: f64 = 2.0;
 
-/// `pieces` with each co-op head's row (`heads`, [`MarkerShown::head`]) drawn as a head: the
+/// `pieces` with each online head's row (`heads`, [`MarkerShown::head`]) drawn as a head: the
 /// file's `MapMarkerTemplate` sizes every row by `user0` (a location icon's [`data::MARKER`]) and
 /// crops its picture to an icon's piece of the marker atlas, so a Vault Boy face put through it
 /// came out a few-pixel scrap (owner, 2026-11-23: "those heads don't look like head at all").
@@ -1667,7 +1667,7 @@ pub struct Written {
     told_line: Option<String>,
     counted: Checked,
     places_told: Option<String>,
-    /// The co-op heads last logged (`with_heads`), so a still page logs them once.
+    /// The online heads last logged (`with_heads`), so a still page logs them once.
     heads_told: Option<String>,
     /// Final passes in a row that failed, the tab and frame the last was for, the tree it met, and
     /// its reason.
@@ -1887,7 +1887,7 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut MapT
                 told.iter().map(|(r, moved)| format!("{:.0} square at {:.0}, {:.0}{}", r.width, r.left, r.top, if *moved { ", moved off the arrow" } else { "" })).collect::<Vec<_>>().join("; ")
             );
             if !told.is_empty() && w.heads_told.as_ref() != Some(&said) {
-                info!("tiles: {MAP_MENU} co-op heads: {said}");
+                info!("tiles: {MAP_MENU} online heads: {said}");
                 w.heads_told = Some(said);
             }
         }
@@ -3800,7 +3800,7 @@ mod tests {
     #[test]
     fn a_co_op_head_is_drawn_whole_and_large_over_the_location_icons_and_off_the_arrow() {
         // The head's row listed first, so the file's order would draw the icon over it.
-        let head = MarkerShown { icon: crate::coop_heads::PLAIN.into(), head: true, ..marker(7, [0.3, 0.3], false) };
+        let head = MarkerShown { icon: crate::online::heads::PLAIN.into(), head: true, ..marker(7, [0.3, 0.3], false) };
         let (mut ui, mut t) = (tree_changed(with_world), MapTiles::default());
         run(&mut ui, Some(world(1.0, [0.5, 0.5], vec![head, marker(8, [0.3, 0.3], false)])), &mut t).unwrap();
         let tile = |form| t.written.world.markers.iter().find(|r| r.key == form).unwrap().tile;
@@ -3813,14 +3813,14 @@ mod tests {
         let (hc, ic) = (centre(h.rect), centre(icon.rect));
         assert!((hc.0 - ic.0).abs() < 1e-6 && (hc.1 - ic.1).abs() < 1e-6, "centred where the row stands, away from the arrow");
         assert!(h.crop.is_none(), "the whole face, not an icon's piece of the atlas");
-        assert!(matches!(&h.look, Look::Picture { name, source: Source::Own, fit: Fit::Stretch } if name == crate::coop_heads::PLAIN), "{:?}", h.look);
+        assert!(matches!(&h.look, Look::Picture { name, source: Source::Own, fit: Fit::Stretch } if name == crate::online::heads::PLAIN), "{:?}", h.look);
         assert!((icon.rect.width - f64::from(data::MARKER)).abs() < 1e-6, "the icon keeps the file's size");
     }
 
     #[test]
     fn a_co_op_head_on_the_players_arrow_is_moved_beside_it_so_both_show() {
         // The guest a few metres from the host at world scale: the same spot as the arrow (0.5, 0.5).
-        let head = MarkerShown { icon: crate::coop_heads::PLAIN.into(), head: true, ..marker(7, [0.5, 0.5], false) };
+        let head = MarkerShown { icon: crate::online::heads::PLAIN.into(), head: true, ..marker(7, [0.5, 0.5], false) };
         let (mut ui, mut t) = (tree_changed(with_world), MapTiles::default());
         run(&mut ui, Some(world(1.0, [0.5, 0.5], vec![head])), &mut t).unwrap();
         let row = t.written.world.markers.iter().find(|r| r.key == 7).unwrap().tile;

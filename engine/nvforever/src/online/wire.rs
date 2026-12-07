@@ -1,4 +1,4 @@
-//! How the game's own payloads go over the link (`nvf_coop::net` carries them as bytes): a
+//! How the game's own payloads go over the link (`nvf_net::net` carries them as bytes): a
 //! player's look, a hit and a hurt. Shared by the server and the players.
 
 use crate::online::*;
@@ -8,7 +8,7 @@ use crate::online::*;
 /// parts, and the three FaceGen lists, each list a count and its items. After it the
 /// character's name: its length and its UTF-8 bytes (at most [`NAME_MAX`]; 0 for none).
 /// After the name, when the player chose one, the head the others draw this player as on
-/// their maps: its length and the icon's path (`nvf_play::coop_heads`, at most
+/// their maps: its length and the icon's path (`nvf_play::online::heads`, at most
 /// [`HEAD_MAX`] bytes; nothing for the plain Vault Boy).
 pub fn encode_look(look: Option<&Look>, name: &str, head: &str) -> Vec<u8> {
     let mut b = look_only(look);

@@ -1665,7 +1665,7 @@ impl Ai {
             && a.chat.is_none()
             && !self.coming.contains(&actor)
             && game.dialogue.as_ref().is_none_or(|d| d.actor != actor)
-            && !game.coop_talking.contains(&actor)
+            && !game.online_talking.contains(&actor)
     }
 
     /// The time `actor` is updated for now, or `None` when it waits ([`Ai::calm_frames`]):

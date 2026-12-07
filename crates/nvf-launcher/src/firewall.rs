@@ -1,12 +1,12 @@
-//! The CO-OP page's "Allow co-op through Windows Firewall" (owner via parity 2026-11-23: "launcher
+//! The ONLINE page's "Allow online through Windows Firewall" (owner via parity 2026-11-23: "launcher
 //! button that removes the pop up would be good"). Online play goes through Steam's relays
-//! (`nvf-coop` steam.rs), outbound, with no rule needed; a direct LAN game without Steam needs
+//! (`nvf-net` steam.rs), outbound, with no rule needed; a direct LAN game without Steam needs
 //! other players' packets let in;
 //! Windows Firewall asks once per program path, and on a network marked Public that prompt is easy
 //! to miss. The button asks Windows to run one elevated PowerShell command, so Windows shows its
 //! own UAC prompt and the player agrees there: the old rules named [`RULE`] are removed (a moved
 //! install would otherwise leave them behind), then inbound allow rules for UDP and TCP are added
-//! for the installed co-op exe's exact path, on the Private and Public profiles. The launcher never
+//! for the installed online exe's exact path, on the Private and Public profiles. The launcher never
 //! changes the firewall itself; the status line only reads the rules.
 
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -77,7 +77,7 @@ pub fn covers(output: &str, exe: &Path) -> bool {
 pub fn status_text(allowed: Option<bool>) -> &'static str {
     match allowed {
         Some(true) => "Firewall: allowed",
-        // Online play goes through Steam's relays (nvf-coop steam.rs), which need no rule.
+        // Online play goes through Steam's relays (nvf-net steam.rs), which need no rule.
         Some(false) => "Firewall: not set (LAN players without Steam may not be able to join you)",
         None => "Firewall: checking…",
     }

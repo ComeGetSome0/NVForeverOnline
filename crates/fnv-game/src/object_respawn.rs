@@ -237,7 +237,7 @@ impl Game<'_> {
                 ClockKind::Died
             } else if placed_actor(r) && rules.unique {
                 ClockKind::Unique
-            } else if rules.corpses && !self.is_coop_actor(r) && !placed.get(r).is_some_and(|p| p.in_persistent_group) {
+            } else if rules.corpses && !self.is_online_actor(r) && !placed.get(r).is_some_and(|p| p.in_persistent_group) {
                 ClockKind::Corpse
             } else {
                 continue;

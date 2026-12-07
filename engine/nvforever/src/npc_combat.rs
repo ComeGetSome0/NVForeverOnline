@@ -689,7 +689,7 @@ pub struct Fighters {
     grenade_rng: u64,
     /// Each fighter's pose this frame.
     poses: HashMap<u32, Pose>,
-    /// Co-op puppets' poses (coop.rs): kept until changed, not cleared each frame.
+    /// Online puppets' poses (online_state.rs): kept until changed, not cleared each frame.
     puppets: HashMap<u32, Pose>,
     /// People locked on their target this frame: they see it and are not running from
     /// it; where its feet are drawn (`residents` turns them to it and holds them on it,
@@ -720,7 +720,7 @@ pub struct Fighters {
     player_swing_at: f32,
 }
 
-/// A co-op puppet's aim (coop.rs), drawn as a fighter's ([`Fighters::set_puppet`]).
+/// An online puppet's aim (online_state.rs), drawn as a fighter's ([`Fighters::set_puppet`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PuppetPose {
     pub pitch: f32,
@@ -730,7 +730,7 @@ pub struct PuppetPose {
 }
 
 impl Fighters {
-    /// A co-op puppet aims (and may attack) as a fighter does, or (None) stands down.
+    /// An online puppet aims (and may attack) as a fighter does, or (None) stands down.
     pub fn set_puppet(&mut self, actor: u32, pose: Option<PuppetPose>) {
         match pose {
             Some(p) => {
@@ -3681,7 +3681,7 @@ mod tests {
         let gun = WeaponStats { clip_size: 2, ..Default::default() };
         execution = RangedAttack::for_weapon(&gun, Some(execution), || ranged_cycle(&gun));
         let (cycle, _) = execution.firearm_mut().unwrap();
-        // A shot with a wind-up leaves no earlier than the tick after its pull (co-op's
+        // A shot with a wind-up leaves no earlier than the tick after its pull (online's
         // Another Millenia rule in `fnv_combat::attack::Cycle::step`), so two ticks.
         let fired = (0..2).any(|_| cycle.step(&Default::default(), Input { trigger: true, dt: 0.3, carried: 20, ..Default::default() }).iter().any(|e| matches!(e, Event::Fired { .. })));
         assert!(fired);

@@ -33,18 +33,8 @@ pub mod editor;
 pub mod container_anim;
 pub mod control;
 pub mod campfire;
-pub mod armwrestle_coop;
-pub mod drink_coop;
-pub mod coop_audio;
-pub mod coop_companions;
-pub mod coop_downed;
 pub mod sync_icon;
-pub mod coop_heads;
-pub mod coop_social;
-pub mod coop_subtitles;
-pub mod coop_talk;
-pub mod coop_tables;
-pub mod coop_progress;
+pub mod online;
 
 pub mod armwrestle;
 pub mod darts_foes;
@@ -141,7 +131,7 @@ pub fn no_own_player() -> bool {
     NO_OWN_PLAYER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Co-op lobby screens (private fork).
+/// Online lobby screens (private fork).
 pub mod lobby;
 pub mod account_screen;
 pub mod special_window;
@@ -522,7 +512,7 @@ pub struct ItemUsed {
     pub limb: Option<u16>,
 }
 
-/// Aid items with an animation of their own (the co-op fork's consume animations,
+/// Aid items with an animation of their own (the online fork's consume animations,
 /// `consume_anims.rs` in the game): their consume sound is held back to play with the
 /// animation ([`crate::ui_sounds`]), and while `refuse` says why, Hardcore refuses any
 /// aid item (the menu's use is undone: [`crate::script`]).
@@ -575,11 +565,11 @@ impl Plugin for PlayPlugin {
             .add_plugins(tiles::TilesPlugin)
             .add_plugins(pipboy::PipBoyPlugin)
             .add_plugins(terminal::TerminalPlugin)
-            .add_plugins((coop_tables::CoopTablesPlugin, coop_social::CoopSocialPlugin, coop_downed::CoopDownedPlugin, coop_heads::CoopHeadsPlugin, coop_audio::CoopAudioPlugin, coop_companions::CoopCompanionsPlugin, coop_subtitles::CoopSubtitlesPlugin, coop_talk::CoopTalkPlugin, minigames::MinigamesPlugin, pool::PoolPlugin, bash::BashPlugin, flourish::FlourishPlugin, match_lobby::MatchLobbyPlugin, table_spots::TableSpotsPlugin, casino_hud::CasinoHudPlugin))
+            .add_plugins((online::minigames::tables::OnlineTablesPlugin, online::social::OnlineSocialPlugin, online::downed::OnlineDownedPlugin, online::heads::OnlineHeadsPlugin, online::audio::OnlineAudioPlugin, online::companions::OnlineCompanionsPlugin, online::dialogue::subtitles::OnlineSubtitlesPlugin, online::dialogue::talk::OnlineTalkPlugin, minigames::MinigamesPlugin, pool::PoolPlugin, bash::BashPlugin, flourish::FlourishPlugin, match_lobby::MatchLobbyPlugin, table_spots::TableSpotsPlugin, casino_hud::CasinoHudPlugin))
             .add_plugins(armwrestle::ArmWrestlePlugin)
             .add_plugins(drink_contest::DrinkContestPlugin)
-            .add_plugins(armwrestle_coop::ArmCoopPlugin)
-            .add_plugins(drink_coop::DrinkCoopPlugin)
+            .add_plugins(online::minigames::armwrestle::ArmOnlinePlugin)
+            .add_plugins(online::minigames::drink::DrinkOnlinePlugin)
             .add_plugins(tutorial_menu::TutorialMenuPlugin)
             .add_plugins(campfire::CampfirePlugin)
             .add_plugins(drink_world::DrinkWorldPlugin)
@@ -680,7 +670,7 @@ mod tests {
                 !l.starts_with("impl Plugin for") && !l.starts_with("pub struct") && !l.starts_with("struct") && !l.starts_with("//")
             })
         };
-        // Ship 0.8.1 co-op: Photo Mode is its own PR; its plugins stay in the source, unadded.
+        // Ship 0.8.1 online: Photo Mode is its own PR; its plugins stay in the source, unadded.
         let missing: Vec<&String> = plugins.iter().filter(|p| !added(p) && !["PhotoModePlugin", "PhotoLightsPlugin"].contains(&p.as_str())).collect();
         assert!(missing.is_empty(), "plugins never added: {missing:?}");
     }

@@ -702,7 +702,7 @@ impl<'a> Game<'a> {
     }
 
     /// A script's activation of a talker with the player as the activator opens the
-    /// conversation as [`Game::start_dialogue`] does, except that the co-op story gate
+    /// conversation as [`Game::start_dialogue`] does, except that the online story gate
     /// does not hold it: it is the script's scene ([`Game::script_talks`]).
     pub fn start_script_dialogue(&mut self, actor: FormId, topic: Option<FormId>) -> Result<FormId, String> {
         self.open_dialogue(actor, topic, false)
@@ -757,16 +757,16 @@ impl<'a> Game<'a> {
             return Err(format!("{} is unconscious", data.name(actor)));
         }
         let topic = topic.or(data.greeting).ok_or("the load order has no GREETING topic")?;
-        // A co-op guest is spoken to by no script, and greeted by no line (their scripts
+        // An online guest is spoken to by no script, and greeted by no line (their scripts
         // could move the quests, which are the host's): its conversation opens on the
-        // choices, which trade, play and change chips only (`crate::coop`).
-        if self.coop_guest {
+        // choices, which trade, play and change chips only (`crate::online::character`).
+        if self.is_remote_client {
             if forced {
-                return Err(format!("{} does not start conversations with a co-op guest", data.name(actor)));
+                return Err(format!("{} does not start conversations with an online guest", data.name(actor)));
             }
             let choices = self.guest_opening(actor, topic);
             if !choices.iter().any(|c| Some(c.topic) != data.goodbye) {
-                return Err(format!("{} has nothing to trade or play with a co-op guest", data.name(actor)));
+                return Err(format!("{} has nothing to trade or play with an online guest", data.name(actor)));
             }
             let first = choices[0].info;
             self.dialogue = Some(Conversation { actor, through, line: None, choices, topic_list: true, lines: 0, then: None, ending: false });
@@ -862,7 +862,7 @@ impl<'a> Game<'a> {
             if end {
                 self.dialogue_transition();
             }
-            // In co-op the world goes on behind the conversation: the quests this script
+            // In online play the world goes on behind the conversation: the quests this script
             // names wait for it to end, as they would behind the dialogue menu
             // (`Game::talk_held_quests`).
             if self.no_pause && self.dialogue.is_some() {
@@ -1211,7 +1211,7 @@ impl<'a> Game<'a> {
             // NVForever's own: a traveling merchant's greeting lists Caravan too
             // (`crate::caravan_traders`).
             self.merchant_caravan_in_list(actor, topic, &mut out);
-            if self.coop_guest {
+            if self.is_remote_client {
                 out = self.guest_choices(actor, out);
             }
             return self.itr_menu(actor, out);
@@ -1245,8 +1245,8 @@ impl<'a> Game<'a> {
                 out.extend(self.offer(actor, &[Link { topic: bye, from: None }]));
             }
         }
-        // A co-op guest trades, plays and changes chips only (`crate::coop`).
-        if self.coop_guest {
+        // An online guest trades, plays and changes chips only (`crate::online::character`).
+        if self.is_remote_client {
             out = self.guest_choices(actor, out);
         }
         // ITR's hide and order rules and custom entries (`crate::nvse_itr2`).

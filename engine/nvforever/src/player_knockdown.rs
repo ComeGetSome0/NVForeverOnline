@@ -10,7 +10,7 @@
 //!   §5.4]: while the body flies and lies the camera stays exactly where it was when the
 //!   player fell, not turning: at the eye in first person, which then shows the body from
 //!   outside (the view leaves first person), and where the third-person camera was in third
-//!   person. A duel's loser (`nvf_play::coop_social`, NVForever's own) is followed
+//!   person. A duel's loser (`nvf_play::online::social`, NVForever's own) is followed
 //!   instead: the camera moves behind and above the thrown body on the winner's side
 //!   ([`CHASE_BACK`], [`CHASE_UP`]) and keeps looking at it (halfway from the pelvis to
 //!   the head), so the player sees their own fall, and getting up [design: owner
@@ -71,7 +71,7 @@ pub struct PlayerKnockdown {
     /// Knockdowns shown and get-up clips played, for the exit report.
     shown: u32,
     clips: u32,
-    /// Co-op: another player revived this one where the body lies (`coop.rs`). The next
+    /// Online: another player revived this one where the body lies (`online_state.rs`). The next
     /// frame knocks the player down in that pose, so they get up as a duel's loser does,
     /// the camera following the body.
     pub revived: bool,
@@ -80,15 +80,15 @@ pub struct PlayerKnockdown {
 }
 
 impl PlayerKnockdown {
-    /// Revived in co-op, the body still lies: about to get up (`coop.rs`, the others'
-    /// copies of this player wait for it, `coop/revive.rs`).
+    /// Revived in online play, the body still lies: about to get up (`online_state.rs`, the others'
+    /// copies of this player wait for it, `online_state/revive.rs`).
     pub fn revive_lying(&self) -> bool {
         self.revived || self.reviving || self.down.as_ref().is_some_and(|d| d.revive && matches!(d.phase, Phase::Lying))
     }
 
     /// The body lies, about to get up: knocked down (a duel lost, a revive) and not yet
-    /// rising. Co-op tells the others (`flag::LYING`), whose copies of this player get up
-    /// when it does (`coop/revive.rs`).
+    /// rising. Online tells the others (`flag::LYING`), whose copies of this player get up
+    /// when it does (`online_state/revive.rs`).
     pub fn lying(&self) -> bool {
         self.revive_lying() || self.down.as_ref().is_some_and(|d| matches!(d.phase, Phase::Lying))
     }
@@ -145,7 +145,7 @@ struct Down {
     parent: Option<Affine3A>,
     /// When the get-up clip was first seen playing (real seconds since the fall).
     seen_at: Option<f32>,
-    /// A co-op revive's knockdown.
+    /// An online revive's knockdown.
     revive: bool,
 }
 
@@ -242,7 +242,7 @@ fn watch(
     data: Option<Res<GameData>>,
     mut ragdolls: ResMut<Ragdolls>,
     (mut phys, mut player, death): (Option<ResMut<PhysState>>, ResMut<Player>, Res<crate::death_cam::DeathCam>),
-    mut social: Option<ResMut<nvf_play::coop_social::Social>>,
+    mut social: Option<ResMut<nvf_play::online::social::Social>>,
     (globals, cams, locals): (Query<&GlobalTransform>, Query<&Transform, With<PlayerCamera>>, Query<&Transform, Without<PlayerCamera>>),
     mut kd: ResMut<PlayerKnockdown>,
     mut pushes: MessageWriter<nvf_play::combat::ActorPush>,
@@ -252,7 +252,7 @@ fn watch(
     let me = FormId::PLAYER_REF;
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let kd = &mut *kd;
-    // Revived in co-op: down again at once, in the pose the body lies in (no shove), to
+    // Revived in online play: down again at once, in the pose the body lies in (no shove), to
     // get up from it. Not while still dead or the death camera still has the body.
     if kd.revived && !rt.game.is_dead(me) && !death.down() {
         kd.revived = false;

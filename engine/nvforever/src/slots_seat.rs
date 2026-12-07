@@ -20,7 +20,7 @@
 //!   Loose on a losing `Result`, the cheer for a winning one's `celebrate` seconds.
 //! - **Holding the seat**: while the menu is open the menu's keys (W spins, S bets the
 //!   most) are not movement: they do not get the player up (`PlayerSeat::leave` cleared).
-//! - **Co-op** [design: no wire change]: the stool goes out as any furniture
+//! - **Online** [design: no wire change]: the stool goes out as any furniture
 //!   (`PlayerState::furniture`), so the puppet sits on it with its getting-on and
 //!   getting-off clips; the idle goes out in the emote's place (`PlayerState::emote`) with
 //!   an id from [`SLOT_EMOTE`] on, which the emotes leave alone (`crate::emote_play`), and
@@ -40,7 +40,7 @@ use fnv_game::idles::IdleSource;
 use nvf_assets::actor::{bind_clip, ActorCtx, ActorParts};
 use nvf_assets::anim_play::Clip;
 use nvf_assets::model::ModelCtx;
-use nvf_coop::net::{emote as phase, EmoteState};
+use nvf_net::net::{emote as phase, EmoteState};
 use nvf_play::slots::seat::SeatPhase;
 use nvf_play::slots::{SlotsScreen, SlotsSeat, SlotsSpin, SpinPhase};
 use std::collections::HashMap;
@@ -95,7 +95,7 @@ pub fn is_slot_emote(id: u8) -> bool {
     Act::from_id(id).is_some()
 }
 
-/// This player's slot idle, as it goes to the others (`coop.rs`).
+/// This player's slot idle, as it goes to the others (`online_state.rs`).
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct SlotIdle {
     /// The act, the idle's serial on the third-person body and when it began (real s).

@@ -22,7 +22,7 @@
 //! place for the chosen one. Cards, places and buttons can be clicked. Esc leaves before
 //! the game; any key goes on from the results.
 //!
-//! - **Against another player** (the co-op fork, `crate::coop_social`): accepted from the
+//! - **Against another player** (the online fork, `crate::online::social`): accepted from the
 //!   interaction wheel, both games open the menu at the bet: the inviter proposes a stake
 //!   in caps, the other matches it, raises it or leaves ([`crate::stake`]; night pass
 //!   2026-11-11). Each game takes its own player's stake when the deck goes to the other
@@ -93,7 +93,7 @@ pub struct CaravanView {
     pub image: Handle<Image>,
 }
 
-/// A game against another player, between this menu and `crate::coop_social`.
+/// A game against another player, between this menu and `crate::online::social`.
 #[derive(Resource, Default, Debug)]
 pub struct PvpWire {
     /// Open the menu against this player (taken when opened).
@@ -133,7 +133,7 @@ pub enum PvpIn {
     Deck(Vec<FormId>),
     Move(Move),
     Forfeit,
-    /// This player's own link to the session dropped (`crate::coop_social`): the one who
+    /// This player's own link to the session dropped (`crate::online::social`): the one who
     /// disconnects loses, so this player forfeits and a stake held stays lost.
     Dropped,
 }
@@ -280,7 +280,7 @@ pub struct Session {
     /// Parsed additional directional keys from `BetterCaravan.ini`.
     pub better_keys: BetterCaravanKeys,
     rng: ChaCha8Rng,
-    /// Against another player (co-op).
+    /// Against another player (online).
     pub pvp: Option<Pvp>,
     /// The reactions to the game's result, sent once (item 127).
     pub moods: Vec<crate::flourish::HandMood>,
@@ -825,7 +825,7 @@ pub fn pay(world: &mut fnv_sim::World<'_>, forms: &fnv_sim::forms::FormStore, ho
 /// The player's ante `p` told to an online server (`crate::wager`): each kind of money, then
 /// the change of the last note.
 fn wager_payment(opponent: FormId, p: &Payment) {
-    let g = crate::coop_tables::game::CARAVAN;
+    let g = crate::online::minigames::tables::game::CARAVAN;
     if p.caps > 0 {
         crate::wager::npc(g, opponent, CAPS, -i64::from(p.caps));
     }
@@ -1245,7 +1245,7 @@ fn apply(
                             with_world(rt, &mut sim, |rt| {
                                 let _ = rt.game.world.remove_item(FormId::PLAYER_REF, CAPS, ante as i32);
                             });
-                            crate::wager::players(crate::coop_tables::game::CARAVAN, CAPS, -i64::from(ante), &[p.mate]);
+                            crate::wager::players(crate::online::minigames::tables::game::CARAVAN, CAPS, -i64::from(ante), &[p.mate]);
                             p.held = ante;
                             s.staked = true;
                             info!("caravan: the player's stake of {ante} caps held (pot {}); the player has {} caps", ante * 2, player_caps(&mut sim));
@@ -1337,7 +1337,7 @@ fn start_game(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimSta
     s.show_help(rt, rules::Help::Starting, bindings);
 }
 
-/// The menu against another player, asked for by `crate::coop_social`: at the bet, the
+/// The menu against another player, asked for by `crate::online::social`: at the bet, the
 /// stake to agree ([`crate::stake`]).
 /// The rest of [`open_pvp`]'s resources, in one parameter.
 type OpenPvpRes<'w> = (ResMut<'w, CaravanStats>, Option<ResMut<'w, crate::corner_messages::CornerMessages>>, MessageWriter<'w, UiSound>, Res<'w, crate::bindings::Bindings>, ResMut<'w, SimState>);
@@ -1538,7 +1538,7 @@ fn pvp_step(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState
                         with_world(rt, sim, |rt| {
                             let _ = rt.game.world.add_item(FormId::PLAYER_REF, CAPS, back as i32);
                         });
-                        crate::wager::players(crate::coop_tables::game::CARAVAN, CAPS, i64::from(back), &[]);
+                        crate::wager::players(crate::online::minigames::tables::game::CARAVAN, CAPS, i64::from(back), &[]);
                     }
                     info!("caravan: {} left before the deal: the player's stake {held} back, theirs {theirs} won; the player has {} caps", s.opponent_name, player_caps(sim));
                     s.status = Some(if theirs > 0 { format!("{} left the game. You win {theirs} caps.", s.opponent_name) } else { format!("{} left the game.", s.opponent_name) });
@@ -1817,7 +1817,7 @@ fn settle(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, 
             with_world(rt, sim, |rt| {
                 let _ = rt.game.world.add_item(FormId::PLAYER_REF, CAPS, (held + ante) as i32);
             });
-            crate::wager::players(crate::coop_tables::game::CARAVAN, CAPS, i64::from(held + ante), &[]);
+            crate::wager::players(crate::online::minigames::tables::game::CARAVAN, CAPS, i64::from(held + ante), &[]);
         }
         // The results screen's winnings and losses count the stake as the NPC game's ante.
         if winner == PLAYER {
@@ -1867,7 +1867,7 @@ fn settle(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, 
             None
         }
     });
-    crate::wager::npc(crate::coop_tables::game::CARAVAN, opponent, CAPS, if winner == PLAYER { i64::from(ante) * 2 } else { 0 });
+    crate::wager::npc(crate::online::minigames::tables::game::CARAVAN, opponent, CAPS, if winner == PLAYER { i64::from(ante) * 2 } else { 0 });
     if let Some(p) = paid {
         info!("caravan: the opponent's ante {ante} paid with {}", payment_text(&p, forms));
     }

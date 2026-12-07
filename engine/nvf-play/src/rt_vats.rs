@@ -1,12 +1,12 @@
-//! Real-time VATS (docs/spec-notes/realtime-vats.md): in a co-op game the VATS key locks
+//! Real-time VATS (docs/spec-notes/realtime-vats.md): in an online game the VATS key locks
 //! on to a hostile instead of slowing the clock, which one player cannot do to the
 //! others. The rules and every default are `fnv_combat::rt_vats`'s (the settings file of
 //! the RealtimeVatsNV mod the owner asked for, queue item 196); this is the game's side.
 //!
-//! - **When** ([`RtVats::active`]): in a co-op session (`allowed`, set by the co-op
+//! - **When** ([`RtVats::active`]): in an online session (`allowed`, set by the online
 //!   link, for the host and every guest), or solo with the V.A.T.S. style Real time
 //!   (`crate::vats_classic::VatsStyle::RealTime`); `bEnabled` true either way. The old
-//!   switch "Real-time VATS in co-op" (`realtime-vats`) is retired: co-op is always real
+//!   switch "Real-time VATS online" (`realtime-vats`) is retired: online is always real
 //!   time, and an old INI's value is read and ignored ([`load_config`]). Otherwise V is VATS mode (`crate::vats_mode`), whose V this takes over
 //!   while active [design: the fork owner 2026-11-12, "it should be based on the real time
 //!   vats mod but just using the new limb darwing technique instaead of the diamond", and
@@ -138,11 +138,11 @@ pub struct Stats {
 #[derive(Resource)]
 pub struct RtVats {
     pub cfg: Config,
-    /// In a co-op session: set by the co-op link.
+    /// In an online session: set by the online link.
     pub allowed: bool,
     /// Solo with the V.A.T.S. style Real time (`crate::vats_classic::VatsStyle::RealTime`).
     pub solo: bool,
-    /// The other players' bodies (set by the co-op link): never a target.
+    /// The other players' bodies (set by the online link): never a target.
     pub fellow_players: Vec<u32>,
     lock: Option<Lock>,
     crit: CritMeter,
@@ -370,7 +370,7 @@ fn look_round(look: &mut Look, cfg: &Config, limb: Limb, skill: f32, held: Optio
                 .filter_map(|(id, aimed, angle, distance)| {
                     let (r, g) = (FormId(id), &mut rt.game);
                     let fighting = g.awareness.get(r).and_then(|x| x.combat_target()).is_some_and(|(t, _)| t == FormId::PLAYER_REF);
-                    let hostile = fighting || g.coop_hostile.contains(&r) || g.would_attack(r, FormId::PLAYER_REF);
+                    let hostile = fighting || g.online_hostile.contains(&r) || g.would_attack(r, FormId::PLAYER_REF);
                     (!g.is_dead(r) && (hostile || held == Some(id) || angle <= CROSSHAIR_DEG.to_radians())).then_some((id, aimed, angle, distance, hostile))
                 })
                 .collect()
@@ -736,9 +736,9 @@ fn publish(rt: &RtVats, look: &mut Look) {
 fn load_config(file: Option<Res<crate::settings::SettingsFile>>, mut rt: ResMut<RtVats>) {
     let Some(path) = file.and_then(|f| f.0.clone()) else { return };
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    // The retired switch "Real-time VATS in co-op": read, told, ignored.
+    // The retired switch "Real-time VATS online": read, told, ignored.
     if let Some(v) = fnv_install::ini_get(&text, crate::settings::SECTION, SETTING_KEY) {
-        info!("realtime vats: [{}] {SETTING_KEY}={v} is retired and ignored: co-op is always real time", crate::settings::SECTION);
+        info!("realtime vats: [{}] {SETTING_KEY}={v} is retired and ignored: online is always real time", crate::settings::SECTION);
     }
     let (cfg, bad) = Config::read(|name| fnv_install::ini_get(&text, SECTION, name));
     for name in &bad {
@@ -958,7 +958,7 @@ mod tests {
         assert!(!rt.active(), "bEnabled off turns it off everywhere");
         (rt.solo, rt.cfg.enabled) = (false, true);
         rt.allowed = true;
-        assert!(rt.active(), "co-op is always real time");
+        assert!(rt.active(), "online is always real time");
         rt.cfg.enabled = false;
         assert!(!rt.active());
     }

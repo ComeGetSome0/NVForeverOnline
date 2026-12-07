@@ -8,7 +8,7 @@ use fnv_sim::FormId;
 
 pub use crate::casino::{add_earnings, opening, winnings_level, CasinoDef, Closed};
 
-/// A table several players sit at against one dealer (the co-op fork).
+/// A table several players sit at against one dealer (the online fork).
 pub mod shared;
 use rand_chacha::ChaCha8Rng;
 use rand_core::RngCore;

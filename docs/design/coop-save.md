@@ -9,12 +9,12 @@ of the original (which has one player) [design].
 
 **Per player** (each of players 2–4 has its own copy; player 1 keeps the fields it had):
 
-| Part | Player 1 (unchanged) | Players 2–4 (`fnv_game::coop::CoopPlayer`) |
+| Part | Player 1 (unchanged) | Players 2–4 (`fnv_game::online::character::CoopPlayer`) |
 |---|---|---|
 | Actor: base form, cell, position, rotation, inventory (equipped items, condition, mods), S.P.E.C.I.A.L. the world holds, scale, equip locks | `sim.refs[0x00000014]` (`fnv_sim::world::RefState`) | `actor` (the same type) |
 | Heading and view pitch | the save header's `place` | `heading_deg`, `pitch_deg` |
 | Health and every other actor value (base, permanent and temporary modifiers, damage), dead, unconscious, factions, level | `extra[0x00000014]` (`RefExtra`) | `extra` (the same type) |
-| Character: name, sex, look, race, level, XP, perks, tag skills and slots, skill points, need stages, misc statistics, kill counts, notes and holotapes, power armour training, Caravan cards | `player` (`PlayerState`) | `character` (`fnv_game::coop::Character`, those fields of `PlayerState`) |
+| Character: name, sex, look, race, level, XP, perks, tag skills and slots, skill points, need stages, misc statistics, kill counts, notes and holotapes, power armour training, Caravan cards | `player` (`PlayerState`) | `character` (`fnv_game::online::character::Character`, those fields of `PlayerState`) |
 | Magic effects active on the character (aid, abilities, worn enchantments, needs' and radiation effects) | `effects` with target the player | `effects` |
 | Engine: first/third person and distance, sneak, always run, flashlight, magazine of the weapon in hand | `EngineSnapshot` | `EngineSnapshot::coop` (`nvf_play::save::CoopEngine`) |
 
@@ -32,7 +32,7 @@ reads as one player, and a one-player save is byte-for-byte what it was.
 
 - **Body, game part**: `GameSnapshot::coop`, a list of `CoopPlayer`, in slot order. Each
   has `slot` (2–4). A list naming a slot outside 2–4 or one slot twice fails the load
-  (`fnv_game::coop::checked`).
+  (`fnv_game::online::character::checked`).
 - **Body, engine part**: `EngineSnapshot::coop`, a list of `CoopEngine` by the same slots.
 - **Header**: `SaveHeader::coop`, `{slot, name, level}` per player, for the load list
   (filled from the body's characters when saving).

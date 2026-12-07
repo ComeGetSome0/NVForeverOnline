@@ -39,7 +39,7 @@ Decisions taken with the owner (2026-11-05 planning session):
 - **Combat barks** `crates/fnv-game/src/combat_lines.rs`: Hit, HealthHalf/Quarter,
   Crippled, Death and DeathResponse, Attack, NoAmmo, OnFire, Poisoned, the detection
   changes, with the game's own chances and timers.
-- **Co-op lines** `engine/nvf-coop/src/net.rs`: `Msg::Lines` sends `LineView { speaker,
+- **Co-op lines** `engine/nvf-net/src/net.rs`: `Msg::Lines` sends `LineView { speaker,
   target, topic, info, remaining, flags }` from the host to guests. Players already have
   speaker ids (`LineView::HOST`, `LineView::guest(id)`). Looks travel as `Msg::Look`
   (`encode_look` in `engine/nvforever/src/online.rs`). The protocol is at `VERSION` 15.

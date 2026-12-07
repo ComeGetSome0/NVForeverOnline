@@ -23,10 +23,10 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     if g.message_disabled(m) {
         return none();
     }
-    // A co-op guest is in the host's game: the DLCs' "has been loaded" start messages
+    // An online guest is in the host's game: the DLCs' "has been loaded" start messages
     // its own start quests show are not for it (owner, 2026-11-08, queue item 83). Its
     // own save keeps none of this session's quest stages, so it sees them in its own game.
-    if g.coop_guest && g.data.edid_of.get(&m).is_some_and(|e| dlc_start_message(e)) {
+    if g.is_remote_client && g.data.edid_of.get(&m).is_some_and(|e| dlc_start_message(e)) {
         return none();
     }
     // Too few variables for the text: the message does not show [documented: GECK wiki
@@ -750,7 +750,7 @@ impl TextureSwaps {
         self.generation += 1;
     }
 
-    /// A co-op guest: draw the host's swap of `on`'s `shape` (names as
+    /// An online guest: draw the host's swap of `on`'s `shape` (names as
     /// [`texture_swap_names`] gives them) when this game does not have it yet. Whether it
     /// was new.
     pub fn follow_host(&mut self, on: fnv_sim::FormId, shape: String, texture: String) -> bool {
@@ -1027,8 +1027,8 @@ pub fn set_actor_alpha(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
 pub fn reset_3d_state(g: &mut Game, ctx: &Ctx, _: &Args) -> Result<Value, String> {
     let on = ctx.subject()?;
     g.anims.reset(on);
-    if let Some(out) = g.coop_effects.as_mut().filter(|o| o.len() < crate::sound::MAX_PENDING) {
-        out.push(crate::sound::CoopEffect::AnimReset(on));
+    if let Some(out) = g.online_effects.as_mut().filter(|o| o.len() < crate::sound::MAX_PENDING) {
+        out.push(crate::sound::OnlineEffect::AnimReset(on));
     }
     none()
 }

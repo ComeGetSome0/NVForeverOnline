@@ -30,9 +30,9 @@
 //! Without `--predict` nothing of this runs: the player's state says where it is and the
 //! server checks it (`authority`). Log: `predict: ...`.
 
-use super::{server as on_server, Coop};
+use super::{server as on_server, OnlineState};
 use bevy::prelude::*;
-use nvf_coop::net::{self, InputFrame, MoveAck, Place};
+use nvf_net::net::{self, InputFrame, MoveAck, Place};
 use nvf_play::phys::PhysState;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -141,10 +141,10 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// The server's part (module notes): each player's character run from its steps, and the
 /// answers. `space_of` gives a player's place's physics space where the server has it.
-pub(super) fn server(coop: &mut Coop, phys: &mut PhysState, now: f32, space_of: impl Fn(&PhysState, Place) -> Option<u8>) {
-    let Some(link) = coop.link.as_ref() else { return };
-    let ids: Vec<u8> = coop.peers.keys().copied().collect();
-    coop.predict.keep(|id| ids.contains(&id));
+pub(super) fn server(online_state: &mut OnlineState, phys: &mut PhysState, now: f32, space_of: impl Fn(&PhysState, Place) -> Option<u8>) {
+    let Some(link) = online_state.link.as_ref() else { return };
+    let ids: Vec<u8> = online_state.peers.keys().copied().collect();
+    online_state.predict.keep(|id| ids.contains(&id));
     for id in phys.remote.keys().copied().collect::<Vec<_>>() {
         if !ids.contains(&id) {
             if let Some(c) = phys.remote.remove(&id) {
@@ -152,10 +152,10 @@ pub(super) fn server(coop: &mut Coop, phys: &mut PhysState, now: f32, space_of: 
             }
         }
     }
-    for (&id, p) in &coop.peers {
+    for (&id, p) in &online_state.peers {
         // Only a player that sends its steps (one that does not, a bot or an older game,
         // stands where its state says).
-        if !coop.predict.queues.contains_key(&id) && !coop.predict.last_run.contains_key(&id) {
+        if !online_state.predict.queues.contains_key(&id) && !online_state.predict.last_run.contains_key(&id) {
             continue;
         }
         let Some(&(_, state)) = p.samples.back() else { continue };
@@ -176,23 +176,23 @@ pub(super) fn server(coop: &mut Coop, phys: &mut PhysState, now: f32, space_of: 
             c.space = space;
             phys.world.set_actor_space(reference, space);
             phys.world.place_character(&mut c, state.feet);
-            coop.predict.queues.remove(&id);
+            online_state.predict.queues.remove(&id);
         }
-        let steps: Vec<(u32, InputFrame)> = coop.predict.queues.get_mut(&id).map(|q| q.drain(..).collect()).unwrap_or_default();
+        let steps: Vec<(u32, InputFrame)> = online_state.predict.queues.get_mut(&id).map(|q| q.drain(..).collect()).unwrap_or_default();
         // No ground loaded under it yet (its area's physics comes in as it arrives; the
         // server has no cells of its own since phase G): its steps are not run, it stands
         // where its state says, and nothing is answered, so its own game goes on with its
         // own steps (a run on no ground fell through the world and took the player down
         // with it, the owner's test of 2026-11-30).
         if !phys.ground_loaded(space, c.feet) {
-            if coop.predict.waiting.insert(id) {
+            if online_state.predict.waiting.insert(id) {
                 info!("predict: player {}'s ground is not loaded here yet: its steps wait", id + 1);
             }
             phys.world.place_character(&mut c, state.feet);
             phys.remote.insert(id, c);
             continue;
         }
-        if coop.predict.waiting.remove(&id) {
+        if online_state.predict.waiting.remove(&id) {
             info!("predict: player {}'s ground is loaded: its steps run", id + 1);
         }
         if !steps.is_empty() {
@@ -201,8 +201,8 @@ pub(super) fn server(coop: &mut Coop, phys: &mut PhysState, now: f32, space_of: 
         for (seq, f) in &steps {
             let f = held_to(*f, super::authority::MAX_SPEED);
             phys.world.move_character(&mut c, input_of(&f));
-            coop.predict.last_run.insert(id, *seq);
-            coop.predict.run += 1;
+            online_state.predict.last_run.insert(id, *seq);
+            online_state.predict.run += 1;
         }
         // Far below where its own game has it: something gave way here (a cell gone under
         // it): put back where the state says, and not answered.
@@ -213,18 +213,18 @@ pub(super) fn server(coop: &mut Coop, phys: &mut PhysState, now: f32, space_of: 
             continue;
         }
         // The answer.
-        if let Some(&seq) = coop.predict.last_run.get(&id) {
-            let due = coop.predict.answered.get(&id).is_none_or(|t| now - t >= ACK_EVERY);
+        if let Some(&seq) = online_state.predict.last_run.get(&id) {
+            let due = online_state.predict.answered.get(&id).is_none_or(|t| now - t >= ACK_EVERY);
             if due {
                 link.send_move_ack(id, MoveAck { seq, place: state.place, feet: c.feet, vertical_speed: c.vertical_speed, grounded: c.grounded, swimming: c.swimming });
-                coop.predict.answered.insert(id, now);
+                online_state.predict.answered.insert(id, now);
             }
         }
         phys.remote.insert(id, c);
     }
-    if now - coop.predict.told_at >= 60.0 && coop.predict.run > 0 {
-        coop.predict.told_at = now;
-        info!("predict: {} players' characters, {} steps run so far", phys.remote.len(), coop.predict.run);
+    if now - online_state.predict.told_at >= 60.0 && online_state.predict.run > 0 {
+        online_state.predict.told_at = now;
+        info!("predict: {} players' characters, {} steps run so far", phys.remote.len(), online_state.predict.run);
     }
 }
 
@@ -245,34 +245,34 @@ fn takes(ack: &MoveAck, mine: [f32; 3], here: Option<Place>) -> bool {
 
 /// The client's part (module notes): on while its server predicts; the steps sent, the
 /// answers taken. `here`: this player's place now.
-pub(super) fn client(coop: &mut Coop, phys: &mut PhysState, now: f32, server_predicts: bool, here: Option<Place>) {
-    let on = server_predicts && coop.is_guest();
-    if on != coop.predict.on {
-        coop.predict.on = on;
+pub(super) fn client(online_state: &mut OnlineState, phys: &mut PhysState, now: f32, server_predicts: bool, here: Option<Place>) {
+    let on = server_predicts && online_state.is_guest();
+    if on != online_state.predict.on {
+        online_state.predict.on = on;
         phys.move_log.on = on;
         phys.move_log.steps.clear();
         info!("predict: {}", if on { "this server predicts movement: this player's steps go to it" } else { "off" });
     }
     if !on {
-        coop.predict.acks.clear();
+        online_state.predict.acks.clear();
         return;
     }
-    let Some(link) = coop.link.as_ref() else { return };
-    if now - coop.predict.sent_at >= SEND_EVERY && !phys.move_log.steps.is_empty() {
-        coop.predict.sent_at = now;
+    let Some(link) = online_state.link.as_ref() else { return };
+    if now - online_state.predict.sent_at >= SEND_EVERY && !phys.move_log.steps.is_empty() {
+        online_state.predict.sent_at = now;
         let newest: Vec<&(u32, fnv_phys::CharacterInput, [f32; 3])> = phys.move_log.steps.iter().rev().take(net::INPUTS_MAX).collect();
         let first = newest.last().map_or(0, |s| s.0);
         let frames: Vec<InputFrame> = newest.iter().rev().map(|s| frame_of(&s.1)).collect();
         link.send_inputs(first, &frames);
     }
-    for ack in std::mem::take(&mut coop.predict.acks) {
+    for ack in std::mem::take(&mut online_state.predict.acks) {
         let Some(i) = phys.move_log.steps.iter().position(|s| s.0 == ack.seq) else { continue };
         let mine = phys.move_log.steps[i].2;
         if !takes(&ack, mine, here) {
             if dist(mine, ack.feet) > OFF_BY {
-                coop.predict.skipped += 1;
-                if coop.predict.skipped <= 5 || coop.predict.skipped.is_power_of_two() {
-                    info!("predict: the server's answer to step {} not taken: run in {:?} {:.0} units away, this player is in {here:?} ({} so far)", ack.seq, ack.place, dist(mine, ack.feet), coop.predict.skipped);
+                online_state.predict.skipped += 1;
+                if online_state.predict.skipped <= 5 || online_state.predict.skipped.is_power_of_two() {
+                    info!("predict: the server's answer to step {} not taken: run in {:?} {:.0} units away, this player is in {here:?} ({} so far)", ack.seq, ack.place, dist(mine, ack.feet), online_state.predict.skipped);
                 }
             }
             continue;
@@ -293,10 +293,10 @@ pub(super) fn client(coop: &mut Coop, phys: &mut PhysState, now: f32, server_pre
         if let Some(s) = phys.move_log.steps.get_mut(i) {
             s.2 = ack.feet;
         }
-        coop.predict.corrections += 1;
-        coop.predict.replayed += since.len() as u64;
-        if coop.predict.corrections <= 5 || coop.predict.corrections.is_power_of_two() {
-            info!("predict: the server put this player {:.0} units from its own step {}: taken, {} steps run again ({} corrections so far)", dist(mine, ack.feet), ack.seq, since.len(), coop.predict.corrections);
+        online_state.predict.corrections += 1;
+        online_state.predict.replayed += since.len() as u64;
+        if online_state.predict.corrections <= 5 || online_state.predict.corrections.is_power_of_two() {
+            info!("predict: the server put this player {:.0} units from its own step {}: taken, {} steps run again ({} corrections so far)", dist(mine, ack.feet), ack.seq, since.len(), online_state.predict.corrections);
         }
         phys.player = Some(c);
         phys.drawn_from_here();

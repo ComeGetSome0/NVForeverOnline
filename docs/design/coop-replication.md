@@ -48,7 +48,7 @@ small enough for home connections and the same PCs that run the game today.
 
 ## 3. Where we are (survey of claude/morning-build, 2026-11-07)
 
-**Transport.** One UDP socket on its own thread (nvf-coop net.rs), with optional Steam
+**Transport.** One UDP socket on its own thread (nvf-net net.rs), with optional Steam
 Networking Messages. **There is no reliable channel.** One-off events are sent three
 times (`HIT_COPIES`) and de-duplicated, and state is re-sent until it lands.
 
@@ -300,7 +300,7 @@ are it'll come up once that menu closes".
   scripts name one in their compiled reference list, while that quest is not completed
   or failed (`fnv_game::Game::story_npc`). Jed at Zion counts through HonestHearts.esm
   INFO 0x0100F195, which starts NVDLC02MQ01.
-- **Within sight**: 2000 units in the same space (`fnv_game::coop::STORY_NEAR`), for both
+- **Within sight**: 2000 units in the same space (`fnv_game::online::character::STORY_NEAR`), for both
   the gate and a script's move.
 - **The gate** (`Game::story_gate`, host only): the host's talk with a story NPC, and a
   story NPC's Dialogue package (force greet or Say To), wait while any other player is
@@ -310,7 +310,7 @@ are it'll come up once that menu closes".
   Jed's 250-unit greeting). Guests not within sight are left where they are, and the
   host waits for them until each is near (`Repl::wait_for`). The move itself is not held
   (a MoveTo runs mid-script).
-- **The prompts** are the co-op invitation's banner (`nvf_play::coop_social::StoryPrompt`):
+- **The prompts** are the co-op invitation's banner (`nvf_play::online::social::StoryPrompt`):
   the host's "WAITING FOR PLAYERS..." with no keys; a far guest's "<HOST> IS WAITING FOR
   YOU" with only "Y) Teleport to the host" (refused in combat), which neither lapses nor
   can be declined. A prompt shows only while that player is in `PlayState::Playing` and

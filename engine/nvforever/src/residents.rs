@@ -415,7 +415,7 @@ fn hop_or_obstacle(phys: &mut PhysState, id: u32, f: &fnv_nav::Follower, walker:
 /// The walker takes the last stretch of a walk, game units [our choice].
 const LAST_STRETCH: f32 = 64.0;
 
-/// A co-op guest's drawn copy of the host's actor a frame's move longer than its run
+/// An online guest's drawn copy of the host's actor a frame's move longer than its run
 /// would cover, up to this far (units), is caught up over a few frames rather than put
 /// on at once [design: the Nipton survivor, running about 516 units/s between his
 /// patrol points, was "put 49-57 units on in one frame" on a guest 10 times in a run
@@ -1108,7 +1108,7 @@ struct Resident {
     /// A script put it somewhere (MoveTo) this frame: off its furniture at once.
     moved: bool,
     /// Told to get on this furniture at once and not on it yet (`SitOn` with `at_once`):
-    /// a co-op host sends it as on it meanwhile ([`Residents::being_put_on`]).
+    /// an online host sends it as on it meanwhile ([`Residents::being_put_on`]).
     putting_on: Option<u32>,
     /// Not yet looked at for furniture its package names, as it first joins the AI
     /// ([`Core::first_seats`]).
@@ -1259,7 +1259,7 @@ struct Core {
     /// Cells whose actors were handed over (`all`), and the worldspace whose grid squares
     /// the exterior ones are: a grid square names another cell in another worldspace.
     cells_seen: HashSet<CellKey>,
-    /// A co-op host: the exterior cells of other worldspaces (or of this one while the
+    /// An online host: the exterior cells of other worldspaces (or of this one while the
     /// host is indoors) around guests away from it whose actors were handed over, by
     /// worldspace and grid square ([`ResidentsCore::take_cells`]).
     far_seen: HashSet<(u32, (i32, i32))>,
@@ -1483,7 +1483,7 @@ pub struct Residents {
     /// The game state of the package choice without `--play`.
     own: Option<Box<Game<'static>>>,
     core: Core,
-    /// A co-op guest's (`crate::online`): the host runs the world, so no actor here thinks
+    /// An online guest's (`crate::online`): the host runs the world, so no actor here thinks
     /// (no package, walk or fight); each is drawn where the host draws it, by reference.
     /// An actor the host has not drawn stays where it is. `None` in any other game.
     pub remote: Option<HashMap<u32, RemotePose>>,
@@ -1528,7 +1528,7 @@ impl Residents {
     }
 
     /// The furniture actor `id` is being put on at once (wanted so, or told so and not
-    /// on it yet): drawn but without `OnFurniture` for a frame or two, a co-op host sends
+    /// on it yet): drawn but without `OnFurniture` for a frame or two, an online host sends
     /// it as on it, not as off (item 204d: after a load the host drew the crucified a
     /// frame before it seated them, sent them as off, and a guest played their exit
     /// clip and climbed back on).
@@ -1548,16 +1548,16 @@ impl Residents {
         seated_by_ai(a.activity, a.using.map(|f| f.0))
     }
 
-    /// Co-op replication, the host's: the residents it simulates in its guests'
-    /// surroundings (`Streamer::coop_areas`) and does not draw itself, each as
+    /// Online replication, the host's: the residents it simulates in its guests'
+    /// surroundings (`Streamer::online_areas`) and does not draw itself, each as
     /// (reference, base, space, feet, heading, walking). A guest draws them by these.
     pub fn simulated_undrawn(&self, world: &WorldData, streamer: &Streamer) -> Vec<(u32, u32, Space, [f32; 3], f32, bool)> {
-        if streamer.coop_areas.is_empty() {
+        if streamer.online_areas.is_empty() {
             return Vec::new();
         }
         // Every player's area at once (P4: with many players, a lookup each, not a walk
         // over every area for every resident).
-        let areas = AreaIndex::of(&streamer.coop_areas);
+        let areas = AreaIndex::of(&streamer.online_areas);
         self.core
             .list
             .iter()
@@ -1618,7 +1618,7 @@ impl AreaIndex {
     }
 }
 
-/// Where the host of a co-op game draws one of its actors ([`Residents::remote`]).
+/// Where the host of an online game draws one of its actors ([`Residents::remote`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RemotePose {
     pub feet: [f32; 3],
@@ -1628,7 +1628,7 @@ pub struct RemotePose {
     /// it already (not walking up to it): a guest sits it there too.
     pub furniture: Option<(u32, bool)>,
     /// Where the host has it: its interior cell or the worldspace it stands in
-    /// (`nvf_coop::net::NpcState::space`; 0: not told, where it was here). It is drawn
+    /// (`nvf_net::net::NpcState::space`; 0: not told, where it was here). It is drawn
     /// only where that is loaded here [playtest 119 item 151: the NCR Embassy's MPs,
     /// fighting inside on the host, were drawn over the Strip on a guest outside].
     pub space: u32,
@@ -2106,7 +2106,7 @@ impl Core {
             }
         }
         if self.list.len() > had {
-            info!("ai: {} actors of the cells around co-op guests away from the host join ({} in all)", self.list.len() - had, self.list.len());
+            info!("ai: {} actors of the cells around online guests away from the host join ({} in all)", self.list.len() - had, self.list.len());
         }
     }
 
@@ -2116,7 +2116,7 @@ impl Core {
             Some(c) => [CellKey::Interior(c)].into(),
             None => streamer.loaded.keys().map(|g| CellKey::Exterior(*g)).collect(),
         };
-        // A co-op host: the cells around each guest away from it are simulated too
+        // An online host: the cells around each guest away from it are simulated too
         // (`crate::online::areas`), so their actors join as the host's own cells' do. Before
         // (night of 2026-11-09) only the host's cells and the interiors behind their doors
         // were taken: a guest at Primm found it empty. Exterior cells of the worldspace the
@@ -2124,7 +2124,7 @@ impl Core {
         // (Freeside, the Strip, a DLC's), or of this one while the host is indoors, by
         // [`Self::take_far_cells`].
         let mut far = Vec::new();
-        for area in &streamer.coop_areas {
+        for area in &streamer.online_areas {
             match area.space {
                 Space::Interior(c) => {
                     now.insert(CellKey::Interior(c));
@@ -2256,8 +2256,8 @@ impl Core {
     fn process_levels(&mut self, game: &Game, world: &WorldData, streamer: &Streamer) {
         // A far walk stops where it comes into the loaded area (`fnv_ai::process`).
         let loaded = match streamer.interior {
-            Some(c) => fnv_ai::LoadedArea { space: Space::Interior(c), cells: Default::default(), also: streamer.coop_areas.clone() },
-            None => fnv_ai::LoadedArea { space: Space::World(world.world), cells: streamer.loaded.keys().copied().collect(), also: streamer.coop_areas.clone() },
+            Some(c) => fnv_ai::LoadedArea { space: Space::Interior(c), cells: Default::default(), also: streamer.online_areas.clone() },
+            None => fnv_ai::LoadedArea { space: Space::World(world.world), cells: streamer.loaded.keys().copied().collect(), also: streamer.online_areas.clone() },
         };
         if self.ai.loaded() != Some(&loaded) {
             self.ai.set_loaded(Some(loaded));
@@ -2818,13 +2818,13 @@ impl Core {
                 matches!(r.seat, Seat::Ordered(..) | Seat::GettingUp(_))
                     || held_by_talk(game, &self.ai, r.actor)
                     // The one this player is talking to stays where it is until the talk
-                    // ends: in a co-op session the world goes on behind a conversation,
+                    // ends: in an online session the world goes on behind a conversation,
                     // and Sunny Smiles walked off during her own "Meet me outside" line,
                     // whose script changed her package (queue item 197). Solo the whole
                     // world stands still then, as in the original.
                     || game.dialogue.as_ref().is_some_and(|c| c.actor == r.actor)
-                    // ... and the one another player is talking to (`nvf_play::coop_talk`).
-                    || game.coop_talking.contains(&r.actor)
+                    // ... and the one another player is talking to (`nvf_play::online::dialogue::talk`).
+                    || game.online_talking.contains(&r.actor)
                     || self.staggering.contains(&r.actor.0)
                     || self.drawing.contains(&r.actor.0)
             })
@@ -2850,10 +2850,10 @@ impl Core {
         held.extend(panicking.iter().copied());
         self.prepare(game, restored);
         // A menu, a conversation or a loading screen holds the game: nobody moves.
-        // In co-op a minigame table does not hold it (`nvf_play::coop_tables`).
-        // Nor, in a co-op session, any menu or conversation (queue item 195).
-        self.held_now = ((game.menu.is_some() || game.dialogue.is_some()) && !nvf_play::coop_tables::keeps_world()) || game.loading;
-        // In co-op the Wait menu does not hold the world (queue item 195), but the hours
+        // In online play a minigame table does not hold it (`nvf_play::online::minigames::tables`).
+        // Nor, in an online session, any menu or conversation (queue item 195).
+        self.held_now = ((game.menu.is_some() || game.dialogue.is_some()) && !nvf_play::online::minigames::tables::keeps_world()) || game.loading;
+        // In online play the Wait menu does not hold the world (queue item 195), but the hours
         // waited still pass for the residents, as they do held: a schedule or a GameMode
         // block keyed to the hour goes on (issue #2445, Chauncey's warp to the bathhouse
         // at 15 h while the host waits in the steam room) [observed: ship-081 solo run of
@@ -3273,7 +3273,7 @@ impl Core {
         self.ai.events.clear();
     }
 
-    /// A co-op guest's frame in place of [`Core::think`] (`Residents::remote`): nobody
+    /// An online guest's frame in place of [`Core::think`] (`Residents::remote`): nobody
     /// thinks; each actor the host draws is put where the host has it, with no physics
     /// body of its own here to walk it anywhere else. The game is told that place too:
     /// what is measured from the actor (where its lines are heard, `nvf_play::voice`;
@@ -3326,7 +3326,7 @@ impl Core {
         }
     }
 
-    /// The actors a game places ([`Core::scripted`]) put where it has them, as a co-op
+    /// The actors a game places ([`Core::scripted`]) put where it has them, as an online
     /// guest's are put where the host has them ([`Core::follow`]): no physics body walks
     /// them meanwhile; one is made again where it stands once it is let go (`coast`).
     fn place_scripted(&mut self, mut phys: Option<&mut PhysState>) {
@@ -3720,10 +3720,10 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
 }
 
 /// Whether a place is in the cells drawn now.
-/// Whether a place is drawn here or in a co-op guest's surroundings the host simulates
-/// (`Streamer::coop_areas`): its residents are in the high process.
+/// Whether a place is drawn here or in an online guest's surroundings the host simulates
+/// (`Streamer::online_areas`): its residents are in the high process.
 fn simulated(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
-    drawn(world, streamer, space, feet) || streamer.coop_areas.iter().any(|a| a.holds(space, feet))
+    drawn(world, streamer, space, feet) || streamer.online_areas.iter().any(|a| a.holds(space, feet))
 }
 
 fn drawn(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
@@ -3732,7 +3732,7 @@ fn drawn(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -
         (Space::Interior(c), _) if streamer.extra_interiors.contains_key(&c) => true,
         // An online server's players in other worldspaces: their squares' actors are drawn
         // there (no cell is drawn, its collision is in a space of its own, P8).
-        (Space::World(w), _) if w != world.world && crate::online::server() && streamer.coop_areas.iter().any(|a| a.space == Space::World(w) && a.cells.contains(&fnv_world::cell_of(feet[0], feet[1]))) => true,
+        (Space::World(w), _) if w != world.world && crate::online::server() && streamer.online_areas.iter().any(|a| a.space == Space::World(w) && a.cells.contains(&fnv_world::cell_of(feet[0], feet[1]))) => true,
         (Space::Interior(c), Some(i)) => c == i,
         (Space::World(w), None) => w == world.world && streamer.loaded.contains_key(&fnv_world::cell_of(feet[0], feet[1])),
         _ => false,
@@ -4086,7 +4086,7 @@ pub fn drive(
         // furniture has it (walking up to it, on it or getting off: `on`). One waiting for
         // a seat or refused one stands free and follows the landscape.
         let on_landscape = !on;
-        // A co-op guest's actor the host draws: where the host draws it.
+        // An online guest's actor the host draws: where the host draws it.
         let feet = if remote.is_some_and(|m| m.contains_key(&r.actor.0)) {
             // A short jump of where the host has it is caught up at a run's pace
             // ([`catch_up`]), not put on in one frame; a long one (a script's move) is.
@@ -4103,7 +4103,7 @@ pub fn drive(
             let put = (feet[0] - from[0]).hypot(feet[1] - from[1]);
             if r.spawned && visible && put > PLACED_JUMP.max(CATCH_UP_RATE * top * dt) {
                 info!(
-                    "co-op: {:08X} copy put {put:.0} units on: drawn last frame {drawn_last}, body found {}, same space {}, the host's place moved {:.0} this frame",
+                    "online: {:08X} copy put {put:.0} units on: drawn last frame {drawn_last}, body found {}, same space {}, the host's place moved {:.0} this frame",
                     r.actor.0,
                     body.is_some(),
                     r.last_space == Some(w.space),
@@ -4356,10 +4356,10 @@ const BODY_CHECK_EVERY: f32 = 2.0;
 /// The bodies [`one_body_each`] counts: every actor rig but the other players' puppets.
 type DrawnBodies<'w, 's> = Query<'w, 's, (Entity, &'static crate::limbs::ActorRig, &'static GlobalTransform, Has<crate::online::Remote>, Has<crate::locomotion::Dying>), Without<crate::online::Puppet>>;
 
-/// Each placed actor is drawn once (queue item 124: a co-op guest saw a second copy of an
+/// Each placed actor is drawn once (queue item 124: an online guest saw a second copy of an
 /// NPC standing in the first): every [`BODY_CHECK_EVERY`] seconds, the references with more
 /// than one body are told in the log once each, with every body's place and kind, and
-/// which one is the body its AI walks. The other players' puppets are left out (`coop.rs`
+/// which one is the body its AI walks. The other players' puppets are left out (`online_state.rs`
 /// draws them by their own numbers).
 pub fn one_body_each(
     time: Res<Time>,

@@ -108,7 +108,7 @@ fn fits(g: &mut Game, r: FormId) -> bool {
     g.data.sig(base) == Some(*b"NPC_")
         && g.present(r)
         && !g.is_dead(r)
-        && !g.is_coop_actor(r)
+        && !g.is_online_actor(r)
         && !fnv_game::functions::essential(g, r)
         && g.services(r) == 0
         && !g.actor_race(r).is_some_and(|race| g.data.child_races.contains(&race))

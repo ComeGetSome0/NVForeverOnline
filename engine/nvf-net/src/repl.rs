@@ -1,0 +1,1876 @@
+//! Online replication's records (docs/design/coop-replication.md §6): what the host's
+//! world changed, per reference and component, carried on the reliable stream
+//! ([`crate::rel`]); the compact stream of moving actors, unreliable, newest wins; the
+//! guest's digests of what it holds, for the desync detector (§11); and the script
+//! effects the host's scripts asked for (§7). Nothing here knows about the game: the
+//! values are what `engine/nvforever/src/replication.rs` reads from and writes to it.
+//!
+//! An item on the reliable stream is a kind byte, then its records. Little-endian.
+
+use crate::net::Place;
+use std::collections::HashMap;
+
+/// Reliable item kinds.
+pub mod kind {
+    /// Host to guest: changes ([`super::Change`]).
+    pub const CHANGES: u8 = 1;
+    /// Guest to host: what the guest holds of references ([`super::Digest`]).
+    pub const DIGEST: u8 = 2;
+    /// Host to guest: script effects ([`super::Effect`]).
+    pub const EFFECTS: u8 = 3;
+    /// Guest to host: an object the guest's physics moves (held, or falling after a
+    /// throw or a drop), with its pose.
+    pub const CARRY: u8 = 4;
+    /// Both ways: a player's dropped items (queue item 135, [`Loose`]).
+    pub const LOOSE: u8 = 5;
+    /// Both ways: an online server's shared containers ([`Stash`]).
+    pub const STASH: u8 = 6;
+    /// Both ways: a player's death and respawn on an online server ([`Life`]).
+    pub const LIFE: u8 = 7;
+    /// Both ways: an online server's accounts ([`Account`]).
+    pub const ACCOUNT: u8 = 8;
+    /// Server to client: words for the player's screen ([`pack_notice`]).
+    pub const NOTICE: u8 = 9;
+    /// Both ways: a player's barter and crafting asked of an online server ([`Trade`]).
+    pub const TRADE: u8 = 10;
+    /// Both ways: an online server's chat ([`Chat`]).
+    pub const CHAT: u8 = 11;
+    /// Client to server: what a player staked, won, sold to or bought of another
+    /// ([`Wager`]).
+    pub const WAGER: u8 = 12;
+    /// Both ways: an online server's game master tools ([`Gm`]).
+    pub const GM: u8 = 13;
+}
+
+/// A move of a player's items in a game of chance, or between two players (online-server.md
+/// §26.6; nvf-play `wager`): `change` of `item` to it (+) or from it (-), 0 a stake lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wager {
+    pub game: u8,
+    pub payer: u8,
+    pub place: u32,
+    pub item: u32,
+    pub change: i32,
+    pub with: Vec<u8>,
+}
+
+/// The most players a [`Wager`] names.
+pub const WAGER_WITH: usize = 16;
+
+pub fn pack_wager(w: &Wager) -> Vec<u8> {
+    let mut b = vec![kind::WAGER, w.game, w.payer];
+    for v in [w.place, w.item, w.change as u32] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    let with = &w.with[..w.with.len().min(WAGER_WITH)];
+    b.push(with.len() as u8);
+    b.extend_from_slice(with);
+    b
+}
+
+pub fn unpack_wager(item: &[u8]) -> Option<Wager> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::WAGER {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let (game, payer, place, form, change) = (r.u8()?, r.u8()?, r.u32()?, r.u32()?, r.u32()? as i32);
+    let n = r.u8()? as usize;
+    if n > WAGER_WITH {
+        return None;
+    }
+    let with = r.take(n)?.to_vec();
+    (r.0.is_empty() && change != i32::MIN).then_some(Wager { game, payer, place, item: form, change, with })
+}
+
+/// An online server's chat (the owner, 2026-12-01): a player says something to every
+/// player or to those near it; the server sends each line to whom it is for, with the
+/// sayer's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chat {
+    /// Client to server: say `text` on `channel` ([`chat_channel`]).
+    Say { channel: u8, text: String },
+    /// Server to client: `from` said `text` on `channel` (empty `from`: the server).
+    Line { channel: u8, from: String, text: String },
+}
+
+/// The chat's channels.
+pub mod chat_channel {
+    /// Every player on the server.
+    pub const GLOBAL: u8 = 0;
+    /// The players near the sayer.
+    pub const NEAR: u8 = 1;
+}
+
+/// The longest chat line, bytes (longer is cut at a character's edge).
+pub const CHAT_MAX: usize = 200;
+/// The longest name with a chat line, bytes.
+const CHAT_NAME_MAX: usize = 48;
+
+/// `s` cut to at most `max` bytes at a character's edge.
+fn cut(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+pub fn pack_chat(m: &Chat) -> Vec<u8> {
+    let mut b = vec![kind::CHAT];
+    let put = |b: &mut Vec<u8>, s: &str, max: usize| {
+        let s = cut(s, max);
+        b.push(s.len() as u8);
+        b.extend_from_slice(s.as_bytes());
+    };
+    match m {
+        Chat::Say { channel, text } => {
+            b.extend_from_slice(&[0, *channel]);
+            put(&mut b, text, CHAT_MAX);
+        }
+        Chat::Line { channel, from, text } => {
+            b.extend_from_slice(&[1, *channel]);
+            put(&mut b, from, CHAT_NAME_MAX);
+            put(&mut b, text, CHAT_MAX);
+        }
+    }
+    b
+}
+
+pub fn unpack_chat(item: &[u8]) -> Option<Chat> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::CHAT {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let (what, channel) = (r.u8()?, r.u8()?);
+    let text = |r: &mut Reader, max: usize| -> Option<String> {
+        let n = r.u8()? as usize;
+        (n <= max).then_some(())?;
+        Some(String::from_utf8_lossy(r.take(n)?).into_owned())
+    };
+    let m = match what {
+        0 => Chat::Say { channel, text: text(&mut r, CHAT_MAX)? },
+        1 => {
+            let from = text(&mut r, CHAT_NAME_MAX)?;
+            Chat::Line { channel, from, text: text(&mut r, CHAT_MAX)? }
+        }
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// An online server's game master tools (online-server.md §26.26; the owner, 2026-12-05:
+/// "for the GM a window with a search over items, and spawn them"): the server says which
+/// of its players are game masters, a game master's game asks for items, the server checks
+/// and gives them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gm {
+    /// Server to client: whether this player is a game master now.
+    Role { admin: bool },
+    /// Client to server: give this player `count` of the item `form`.
+    Spawn { form: u32, count: i32 },
+}
+
+pub fn pack_gm(m: &Gm) -> Vec<u8> {
+    let mut b = vec![kind::GM];
+    match m {
+        Gm::Role { admin } => b.extend_from_slice(&[0, *admin as u8]),
+        Gm::Spawn { form, count } => {
+            b.push(1);
+            b.extend_from_slice(&form.to_le_bytes());
+            b.extend_from_slice(&count.to_le_bytes());
+        }
+    }
+    b
+}
+
+pub fn unpack_gm(item: &[u8]) -> Option<Gm> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::GM {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let m = match r.u8()? {
+        0 => Gm::Role { admin: r.u8()? != 0 },
+        1 => Gm::Spawn { form: r.u32()?, count: r.u32()? as i32 },
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// A player's barter and crafting, run by an online server (online-server.md P6): the
+/// client asks, the server checks and moves, the client's menu applies it on the answer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trade {
+    /// Client to server: barter with `merchant` (its goods in `stock`): the player sells
+    /// `sell` and buys `buy` (form, count) and gets `paid` caps (negative: pays them).
+    Barter { serial: u32, merchant: u32, stock: u32, sell: Vec<(u32, i32)>, buy: Vec<(u32, i32)>, paid: i32 },
+    /// Client to server: make recipe `recipe` `times` times (its ingredients and outputs
+    /// as the client's game read them, (form, count) for one making).
+    Craft { serial: u32, recipe: u32, times: i32, uses: Vec<(u32, i32)>, makes: Vec<(u32, i32)> },
+    /// Server to client: asked thing `serial` done; the client's menu applies it.
+    Done { serial: u32 },
+    /// Server to client: asked thing `serial` refused (`why` in a few words).
+    Refused { serial: u32, why: String },
+    /// Client to server: the barter menu with `merchant` opened (its goods in `stock` as
+    /// the client's game has them): the server sends the goods it holds and its prices
+    /// (online-server.md §26.35).
+    Open { merchant: u32, stock: u32 },
+    /// Server to client: the prices of a barter with `merchant` (its goods in `stock` on
+    /// the server): what one unit of value costs the player (`buy`) and fetches (`sell`).
+    Prices { merchant: u32, stock: u32, buy: f32, sell: f32 },
+    /// Server to client: the merchant's goods in `stock` were restocked; the view that
+    /// follows is the new stock, not another player's barter.
+    Restocked { stock: u32 },
+}
+
+
+/// Stacks one side of a [`Trade`] carries at most.
+pub const TRADE_STACKS: usize = 64;
+
+pub fn pack_trade(m: &Trade) -> Vec<u8> {
+    let mut b = vec![kind::TRADE];
+    let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+    let list = |b: &mut Vec<u8>, l: &[(u32, i32)]| {
+        let l = &l[..l.len().min(TRADE_STACKS)];
+        b.extend_from_slice(&(l.len() as u32).to_le_bytes());
+        for (f, n) in l {
+            b.extend_from_slice(&f.to_le_bytes());
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+    };
+    match m {
+        Trade::Barter { serial, merchant, stock, sell, buy, paid } => {
+            u(&mut b, 0);
+            u(&mut b, *serial);
+            u(&mut b, *merchant);
+            u(&mut b, *stock);
+            list(&mut b, sell);
+            list(&mut b, buy);
+            u(&mut b, *paid as u32);
+        }
+        Trade::Craft { serial, recipe, times, uses, makes } => {
+            u(&mut b, 1);
+            u(&mut b, *serial);
+            u(&mut b, *recipe);
+            u(&mut b, *times as u32);
+            list(&mut b, uses);
+            list(&mut b, makes);
+        }
+        Trade::Done { serial } => {
+            u(&mut b, 2);
+            u(&mut b, *serial);
+        }
+        Trade::Refused { serial, why } => {
+            u(&mut b, 3);
+            u(&mut b, *serial);
+            let w = &why.as_bytes()[..why.len().min(120)];
+            u(&mut b, w.len() as u32);
+            b.extend_from_slice(w);
+        }
+        Trade::Open { merchant, stock } => {
+            u(&mut b, 4);
+            u(&mut b, *merchant);
+            u(&mut b, *stock);
+        }
+        Trade::Prices { merchant, stock, buy, sell } => {
+            u(&mut b, 5);
+            u(&mut b, *merchant);
+            u(&mut b, *stock);
+            u(&mut b, buy.to_bits());
+            u(&mut b, sell.to_bits());
+        }
+        Trade::Restocked { stock } => {
+            u(&mut b, 6);
+            u(&mut b, *stock);
+        }
+    }
+    b
+}
+
+pub fn unpack_trade(item: &[u8]) -> Option<Trade> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::TRADE {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let list = |r: &mut Reader| -> Option<Vec<(u32, i32)>> {
+        let n = r.u32()? as usize;
+        if n > TRADE_STACKS {
+            return None;
+        }
+        (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect()
+    };
+    let m = match r.u32()? {
+        0 => {
+            let (serial, merchant, stock) = (r.u32()?, r.u32()?, r.u32()?);
+            let (sell, buy) = (list(&mut r)?, list(&mut r)?);
+            Trade::Barter { serial, merchant, stock, sell, buy, paid: r.u32()? as i32 }
+        }
+        1 => {
+            let (serial, recipe, times) = (r.u32()?, r.u32()?, r.u32()? as i32);
+            let (uses, makes) = (list(&mut r)?, list(&mut r)?);
+            Trade::Craft { serial, recipe, times, uses, makes }
+        }
+        2 => Trade::Done { serial: r.u32()? },
+        3 => {
+            let serial = r.u32()?;
+            let n = (r.u32()? as usize).min(120);
+            Trade::Refused { serial, why: String::from_utf8_lossy(r.take(n)?).into_owned() }
+        }
+        4 => Trade::Open { merchant: r.u32()?, stock: r.u32()? },
+        5 => {
+            let (merchant, stock) = (r.u32()?, r.u32()?);
+            let (buy, sell) = (f32::from_bits(r.u32()?), f32::from_bits(r.u32()?));
+            if !(buy.is_finite() && sell.is_finite() && buy >= 0.0 && sell >= 0.0) {
+                return None;
+            }
+            Trade::Prices { merchant, stock, buy, sell }
+        }
+        6 => Trade::Restocked { stock: r.u32()? },
+        _ => return None,
+    };
+    Some(m)
+}
+
+/// The components of a reference (§6.1).
+pub mod comp {
+    pub const ENABLED: u8 = 0;
+    pub const PLACE: u8 = 1;
+    pub const OPEN: u8 = 2;
+    pub const LOCK: u8 = 3;
+    pub const LIFE: u8 = 4;
+    pub const LOOK: u8 = 5;
+    pub const EXISTS: u8 = 6;
+    pub const ANIM: u8 = 7;
+    pub const ITEM: u8 = 8;
+    pub const POSE: u8 = 9;
+    pub const COUNT: usize = 10;
+}
+
+/// A component's value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// Enabled, and taken away (deleted).
+    Enabled { enabled: bool, deleted: bool },
+    /// Where it is: its cell (0: a worldspace's persistent reference with none), position,
+    /// rotation (radians) and the scale a script set (0: none).
+    Place { cell: u32, pos: [f32; 3], rot: [f32; 3], scale: f32 },
+    Open(bool),
+    /// Locked and the lock's level; `has` false: no lock at all.
+    Lock { has: bool, locked: bool, level: u8 },
+    /// Dead.
+    Life { dead: bool },
+    /// What decides how an actor is drawn: its base, the level and rolls its leveled
+    /// picks are read with, and what it wears and holds (the host's equipped items).
+    Look { base: u32, level: u16, all_levels: bool, rolls: u8, worn: Vec<u32> },
+    /// A reference the host's game created (a dynamic FormID): its base and where it
+    /// was made.
+    Exists { base: u32, cell: u32, pos: [f32; 3], rot: [f32; 3] },
+    /// The furniture an actor uses (0: none) and the weapon it holds (0: none), and
+    /// whether it is hostile to the players in the host's game (a guest's compass).
+    /// `space`: its interior cell, or the worldspace it stands in, in the host's world
+    /// (`net::NpcState::space`; 0: not told).
+    Anim { furniture: u32, weapon: u32, hostile: bool, space: u32 },
+    /// An item a player dropped, lying in the host's world (queue item 135): its base,
+    /// how many, and where it was made. Every player sees it and any one can take it.
+    /// `mods` and `condition` are its unit's (a modded weapon, a worn armour; §26.41), so
+    /// it is drawn modded and comes into the taker's inventory so.
+    Item { base: u32, count: i32, cell: u32, pos: [f32; 3], rot: [f32; 3], mods: u8, condition: Option<f32> },
+    /// A dead actor's body as it lies at rest in the host's world: per ragdoll body (in
+    /// the ragdoll's body order), its bone's place and turn (None: a body without a
+    /// pose). A guest lays its copy down in it, at rest, instead of dropping it from a
+    /// death pose of its own (playtest 119 items 145 and 161: bodies knelt upright, or
+    /// fell from the sky one by one, on a guest that came by after the deaths).
+    Pose { bones: Vec<Option<PoseBone>> },
+}
+
+/// One ragdoll body of a [`Value::Pose`]: its bone's place (game units, game space) and
+/// turn (a unit quaternion x, y, z, w, each times [`PoseBone::Q`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PoseBone {
+    pub at: [f32; 3],
+    pub turn: [i16; 4],
+}
+
+impl PoseBone {
+    pub const Q: f32 = 32767.0;
+
+    /// From a unit quaternion (x, y, z, w).
+    pub fn new(at: [f32; 3], q: [f32; 4]) -> PoseBone {
+        PoseBone { at, turn: q.map(|v| (v.clamp(-1.0, 1.0) * Self::Q).round() as i16) }
+    }
+
+    /// The turn as a unit quaternion (x, y, z, w).
+    pub fn quat(&self) -> [f32; 4] {
+        let q = self.turn.map(|v| f32::from(v) / Self::Q);
+        let n = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if n > 1e-6 {
+            q.map(|v| v / n)
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        }
+    }
+}
+
+/// The most ragdoll bodies a [`Value::Pose`] carries.
+pub const MAX_POSE_BONES: usize = 64;
+
+impl Value {
+    pub fn comp(&self) -> u8 {
+        match self {
+            Value::Enabled { .. } => comp::ENABLED,
+            Value::Place { .. } => comp::PLACE,
+            Value::Open(_) => comp::OPEN,
+            Value::Lock { .. } => comp::LOCK,
+            Value::Life { .. } => comp::LIFE,
+            Value::Look { .. } => comp::LOOK,
+            Value::Exists { .. } => comp::EXISTS,
+            Value::Anim { .. } => comp::ANIM,
+            Value::Item { .. } => comp::ITEM,
+            Value::Pose { .. } => comp::POSE,
+        }
+    }
+
+    fn write(&self, b: &mut Vec<u8>) {
+        match self {
+            Value::Enabled { enabled, deleted } => b.push(u8::from(*enabled) | u8::from(*deleted) << 1),
+            Value::Place { cell, pos, rot, scale } => {
+                b.extend_from_slice(&cell.to_le_bytes());
+                for v in pos.iter().chain(rot.iter()).chain(std::iter::once(scale)) {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Value::Open(o) => b.push(u8::from(*o)),
+            Value::Lock { has, locked, level } => {
+                b.push(u8::from(*has) | u8::from(*locked) << 1);
+                b.push(*level);
+            }
+            Value::Life { dead } => b.push(u8::from(*dead)),
+            Value::Look { base, level, all_levels, rolls, worn } => {
+                b.extend_from_slice(&base.to_le_bytes());
+                b.extend_from_slice(&level.to_le_bytes());
+                b.push(u8::from(*all_levels));
+                b.push(*rolls);
+                let n = worn.len().min(MAX_WORN);
+                b.push(n as u8);
+                for w in &worn[..n] {
+                    b.extend_from_slice(&w.to_le_bytes());
+                }
+            }
+            Value::Exists { base, cell, pos, rot } => {
+                b.extend_from_slice(&base.to_le_bytes());
+                b.extend_from_slice(&cell.to_le_bytes());
+                for v in pos.iter().chain(rot.iter()) {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Value::Anim { furniture, weapon, hostile, space } => {
+                b.extend_from_slice(&furniture.to_le_bytes());
+                b.extend_from_slice(&weapon.to_le_bytes());
+                b.push(u8::from(*hostile));
+                b.extend_from_slice(&space.to_le_bytes());
+            }
+            Value::Item { base, count, cell, pos, rot, mods, condition } => {
+                b.extend_from_slice(&base.to_le_bytes());
+                b.extend_from_slice(&count.to_le_bytes());
+                b.extend_from_slice(&cell.to_le_bytes());
+                for v in pos.iter().chain(rot.iter()) {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+                b.push(*mods);
+                b.extend_from_slice(&condition_bits(*condition).to_le_bytes());
+            }
+            Value::Pose { bones } => {
+                let n = bones.len().min(MAX_POSE_BONES);
+                b.push(n as u8);
+                for bone in &bones[..n] {
+                    match bone {
+                        None => b.push(0),
+                        Some(p) => {
+                            b.push(1);
+                            for v in p.at {
+                                b.extend_from_slice(&v.to_le_bytes());
+                            }
+                            for v in p.turn {
+                                b.extend_from_slice(&v.to_le_bytes());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn read(comp: u8, r: &mut Reader) -> Option<Value> {
+        Some(match comp {
+            comp::ENABLED => {
+                let f = r.u8()?;
+                Value::Enabled { enabled: f & 1 != 0, deleted: f & 2 != 0 }
+            }
+            comp::PLACE => {
+                let cell = r.u32()?;
+                let pos = [r.f32()?, r.f32()?, r.f32()?];
+                let rot = [r.f32()?, r.f32()?, r.f32()?];
+                Value::Place { cell, pos, rot, scale: r.f32()? }
+            }
+            comp::OPEN => Value::Open(r.u8()? != 0),
+            comp::LOCK => {
+                let f = r.u8()?;
+                Value::Lock { has: f & 1 != 0, locked: f & 2 != 0, level: r.u8()? }
+            }
+            comp::LIFE => Value::Life { dead: r.u8()? != 0 },
+            comp::LOOK => {
+                let base = r.u32()?;
+                let level = r.u16()?;
+                let all_levels = r.u8()? != 0;
+                let rolls = r.u8()?;
+                let n = r.u8()? as usize;
+                if n > MAX_WORN {
+                    return None;
+                }
+                let worn = (0..n).map(|_| r.u32()).collect::<Option<Vec<_>>>()?;
+                Value::Look { base, level, all_levels, rolls, worn }
+            }
+            comp::EXISTS => {
+                let base = r.u32()?;
+                let cell = r.u32()?;
+                let pos = [r.f32()?, r.f32()?, r.f32()?];
+                Value::Exists { base, cell, pos, rot: [r.f32()?, r.f32()?, r.f32()?] }
+            }
+            comp::ANIM => Value::Anim { furniture: r.u32()?, weapon: r.u32()?, hostile: r.u8()? != 0, space: r.u32()? },
+            comp::ITEM => {
+                let base = r.u32()?;
+                let count = r.u32()? as i32;
+                let cell = r.u32()?;
+                let pos = [r.f32()?, r.f32()?, r.f32()?];
+                let rot = [r.f32()?, r.f32()?, r.f32()?];
+                let mods = r.u8()? & 7;
+                Value::Item { base, count, cell, pos, rot, mods, condition: condition_of(r.u32()?) }
+            }
+            comp::POSE => {
+                let n = r.u8()? as usize;
+                if n > MAX_POSE_BONES {
+                    return None;
+                }
+                let mut bones = Vec::with_capacity(n);
+                for _ in 0..n {
+                    bones.push(match r.u8()? {
+                        0 => None,
+                        1 => {
+                            let at = [r.f32()?, r.f32()?, r.f32()?];
+                            let turn = [r.u16()? as i16, r.u16()? as i16, r.u16()? as i16, r.u16()? as i16];
+                            Some(PoseBone { at, turn })
+                        }
+                        _ => return None,
+                    });
+                }
+                Value::Pose { bones }
+            }
+            _ => return None,
+        })
+    }
+
+    /// A short hash of the value, for digests.
+    pub fn hash(&self) -> u32 {
+        let mut b = Vec::with_capacity(48);
+        b.push(self.comp());
+        self.write(&mut b);
+        fnv1a(&b)
+    }
+}
+
+/// The most worn items a look carries.
+pub const MAX_WORN: usize = 16;
+
+/// One change: reference `reference`'s component now has `value`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub reference: u32,
+    pub value: Value,
+}
+
+/// Pack changes into reliable items of at most `max` bytes each.
+pub fn pack_changes(changes: &[Change], max: usize) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut cur = vec![kind::CHANGES];
+    let mut rec = Vec::with_capacity(64);
+    for c in changes {
+        rec.clear();
+        rec.extend_from_slice(&c.reference.to_le_bytes());
+        rec.push(c.value.comp());
+        c.value.write(&mut rec);
+        if cur.len() + rec.len() > max && cur.len() > 1 {
+            out.push(std::mem::replace(&mut cur, vec![kind::CHANGES]));
+        }
+        cur.extend_from_slice(&rec);
+    }
+    if cur.len() > 1 {
+        out.push(cur);
+    }
+    out
+}
+
+/// The changes of a [`kind::CHANGES`] item (None: it does not parse).
+pub fn unpack_changes(item: &[u8]) -> Option<Vec<Change>> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::CHANGES {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let mut out = Vec::new();
+    while !r.0.is_empty() {
+        let reference = r.u32()?;
+        let comp = r.u8()?;
+        out.push(Change { reference, value: Value::read(comp, &mut r)? });
+    }
+    Some(out)
+}
+
+/// A guest's digest: for each reference, a hash of the components it holds
+/// ([`digest_of`]). The host compares with its own and sends again what differs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Digest {
+    pub refs: Vec<(u32, u32)>,
+}
+
+/// One reference's digest from its components' values (in any order).
+pub fn digest_of<'a>(values: impl IntoIterator<Item = &'a Value>) -> u32 {
+    let mut hs: Vec<u32> = values.into_iter().map(Value::hash).collect();
+    hs.sort_unstable();
+    let mut b = Vec::with_capacity(hs.len() * 4);
+    for h in hs {
+        b.extend_from_slice(&h.to_le_bytes());
+    }
+    fnv1a(&b)
+}
+
+pub fn pack_digest(d: &Digest, max: usize) -> Vec<Vec<u8>> {
+    let per = (max - 1) / 8;
+    d.refs
+        .chunks(per.max(1))
+        .map(|c| {
+            let mut b = vec![kind::DIGEST];
+            for (r, h) in c {
+                b.extend_from_slice(&r.to_le_bytes());
+                b.extend_from_slice(&h.to_le_bytes());
+            }
+            b
+        })
+        .collect()
+}
+
+pub fn unpack_digest(item: &[u8]) -> Option<Digest> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::DIGEST || rest.len() % 8 != 0 {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let mut refs = Vec::new();
+    while !r.0.is_empty() {
+        refs.push((r.u32()?, r.u32()?));
+    }
+    Some(Digest { refs })
+}
+
+/// An object a guest's physics moves (held with Z or E, or falling after it let go):
+/// where its reference is now. The host puts its own copy there, so the host's game and
+/// the other guests see the guest carry it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Carry {
+    pub reference: u32,
+    pub pos: [f32; 3],
+    pub rot: [f32; 3],
+    /// Let go and at rest: the last of this object's poses.
+    pub done: bool,
+}
+
+pub fn pack_carry(c: &Carry) -> Vec<u8> {
+    let mut b = vec![kind::CARRY];
+    b.extend_from_slice(&c.reference.to_le_bytes());
+    for v in c.pos.iter().chain(c.rot.iter()) {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.push(c.done as u8);
+    b
+}
+
+pub fn unpack_carry(item: &[u8]) -> Option<Carry> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::CARRY {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let reference = r.u32()?;
+    let mut f = [0.0f32; 6];
+    for v in f.iter_mut() {
+        *v = r.f32()?;
+    }
+    let done = r.u8()? != 0;
+    Some(Carry { reference, pos: [f[0], f[1], f[2]], rot: [f[3], f[4], f[5]], done })
+}
+
+/// A player's dropped items (queue item 135): the host's world holds the one copy, so a
+/// drop shows for everyone and a pickup takes it away for everyone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Loose {
+    /// Guest to host: the guest dropped `count` of `base`; its own reference `local` has
+    /// come to rest there. The host makes it in its world. `mods` and `condition` are the
+    /// dropped unit's, for the server to take that unit off the stand-in (§26.41).
+    Dropped { local: u32, base: u32, count: i32, cell: u32, pos: [f32; 3], rot: [f32; 3], mods: u8, condition: Option<f32> },
+    /// Host to the dropping guest: its `local` reference is `host` in the host's world.
+    Made { local: u32, host: u32 },
+    /// Guest to host: the guest took the host's `reference`.
+    Took { reference: u32 },
+    /// Host to guest: someone took `reference` first: the guest gives back the `count` of
+    /// `base` its own game put in its inventory.
+    Refused { reference: u32, base: u32, count: i32 },
+}
+
+/// A unit's condition on the wire: its fraction's bits, all ones for none (§26.41).
+fn condition_bits(c: Option<f32>) -> u32 {
+    c.filter(|c| c.is_finite()).map_or(u32::MAX, |c| c.clamp(0.0, 1.0).to_bits())
+}
+
+/// [`condition_bits`] read back.
+fn condition_of(bits: u32) -> Option<f32> {
+    (bits != u32::MAX).then(|| f32::from_bits(bits)).filter(|c| c.is_finite()).map(|c| c.clamp(0.0, 1.0))
+}
+
+pub fn pack_loose(l: &Loose) -> Vec<u8> {
+    let mut b = vec![kind::LOOSE];
+    // A tag, then whole words.
+    let mut u = |v: u32| b.extend_from_slice(&v.to_le_bytes());
+    match *l {
+        Loose::Dropped { local, base, count, cell, pos, rot, mods, condition } => {
+            u(0);
+            u(local);
+            u(base);
+            u(count as u32);
+            u(cell);
+            for v in pos.iter().chain(rot.iter()) {
+                u(v.to_bits());
+            }
+            u(u32::from(mods));
+            u(condition_bits(condition));
+        }
+        Loose::Made { local, host } => {
+            u(1);
+            u(local);
+            u(host);
+        }
+        Loose::Took { reference } => {
+            u(2);
+            u(reference);
+        }
+        Loose::Refused { reference, base, count } => {
+            u(3);
+            u(reference);
+            u(base);
+            u(count as u32);
+        }
+    }
+    b
+}
+
+pub fn unpack_loose(item: &[u8]) -> Option<Loose> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::LOOSE {
+        return None;
+    }
+    let mut r = Reader(rest);
+    Some(match r.u32()? {
+        0 => {
+            let (local, base, count, cell) = (r.u32()?, r.u32()?, r.u32()? as i32, r.u32()?);
+            let pos = [r.f32()?, r.f32()?, r.f32()?];
+            let rot = [r.f32()?, r.f32()?, r.f32()?];
+            let mods = (r.u32()? & 7) as u8;
+            Loose::Dropped { local, base, count, cell, pos, rot, mods, condition: condition_of(r.u32()?) }
+        }
+        1 => Loose::Made { local: r.u32()?, host: r.u32()? },
+        2 => Loose::Took { reference: r.u32()? },
+        3 => Loose::Refused { reference: r.u32()?, base: r.u32()?, count: r.u32()? as i32 },
+        _ => return None,
+    })
+}
+
+/// An online server's shared containers (docs/design/online-server.md §18.1, D10): every
+/// container and body is one, in the server's world; whoever takes an item first has it.
+/// A client's menu moves items in its own game at once and tells the server, which
+/// answers with the container as it now is, or gives a move back.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stash {
+    /// Client to server: the player opened `container`'s menu: its contents now, and
+    /// again each time they change while it is open.
+    Open { container: u32 },
+    /// Client to server: the menu closed.
+    Close { container: u32 },
+    /// Client to server: the player took `count` of `item` (its own game moved it).
+    Take { container: u32, item: u32, count: i32 },
+    /// Client to server: the player put `count` of `item` in.
+    Put { container: u32, item: u32, count: i32 },
+    /// Server to client: page `page` of `pages` of `container`'s contents as of `serial`
+    /// (form, count), at most [`STASH_PAGE`] a page.
+    View { container: u32, serial: u32, page: u16, pages: u16, items: Vec<(u32, i32)> },
+    /// Server to client: a move it did not take: `count` of `item` goes back, out of the
+    /// player's inventory (`put` false: a take) or into it (`put` true). `gone`: another
+    /// player took it first; else the player was out of reach.
+    Refused { container: u32, item: u32, count: i32, put: bool, gone: bool },
+    /// Client to server: the player, sneaking, would take `count` of `item` from `victim`'s
+    /// pocket (`put`: place it there). Nothing moved in its game yet.
+    Steal { serial: u32, victim: u32, item: u32, count: i32, put: bool },
+    /// Server to client: what came of the asked steal `serial` ([`stolen`]).
+    Stolen { serial: u32, how: u8 },
+}
+
+/// What came of a [`Stash::Steal`].
+pub mod stolen {
+    /// Unnoticed: the server moved it, the client's game does.
+    pub const DONE: u8 = 0;
+    /// The victim noticed; nothing moved.
+    pub const CAUGHT: u8 = 1;
+    /// The server does not allow it (out of reach, not sneaking, no such item there).
+    pub const REFUSED: u8 = 2;
+    /// The victim has caught this player before.
+    pub const CAUGHT_BEFORE: u8 = 3;
+}
+
+/// Stacks one [`Stash::View`] page carries at most (8 bytes each).
+pub const STASH_PAGE: usize = 96;
+
+pub fn pack_stash(m: &Stash) -> Vec<u8> {
+    let mut b = vec![kind::STASH];
+    let mut u = |v: u32| b.extend_from_slice(&v.to_le_bytes());
+    match m {
+        Stash::Open { container } => {
+            u(0);
+            u(*container);
+        }
+        Stash::Close { container } => {
+            u(1);
+            u(*container);
+        }
+        Stash::Take { container, item, count } => {
+            u(2);
+            u(*container);
+            u(*item);
+            u(*count as u32);
+        }
+        Stash::Put { container, item, count } => {
+            u(3);
+            u(*container);
+            u(*item);
+            u(*count as u32);
+        }
+        Stash::View { container, serial, page, pages, items } => {
+            u(4);
+            u(*container);
+            u(*serial);
+            u(u32::from(*page) | (u32::from(*pages) << 16));
+            let items = &items[..items.len().min(STASH_PAGE)];
+            u(items.len() as u32);
+            for (item, count) in items {
+                u(*item);
+                u(*count as u32);
+            }
+        }
+        Stash::Refused { container, item, count, put, gone } => {
+            u(5);
+            u(*container);
+            u(*item);
+            u(*count as u32);
+            u(u32::from(*put) | u32::from(*gone) << 1);
+        }
+        Stash::Steal { serial, victim, item, count, put } => {
+            u(6);
+            u(*serial);
+            u(*victim);
+            u(*item);
+            u(*count as u32);
+            u(u32::from(*put));
+        }
+        Stash::Stolen { serial, how } => {
+            u(7);
+            u(*serial);
+            u(u32::from(*how));
+        }
+    }
+    b
+}
+
+pub fn unpack_stash(item: &[u8]) -> Option<Stash> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::STASH {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let m = match r.u32()? {
+        0 => Stash::Open { container: r.u32()? },
+        1 => Stash::Close { container: r.u32()? },
+        2 => Stash::Take { container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
+        3 => Stash::Put { container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
+        4 => {
+            let (container, serial, pp, n) = (r.u32()?, r.u32()?, r.u32()?, r.u32()? as usize);
+            let (page, pages) = ((pp & 0xFFFF) as u16, (pp >> 16) as u16);
+            if n > STASH_PAGE || page >= pages {
+                return None;
+            }
+            let items = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
+            Stash::View { container, serial, page, pages, items }
+        }
+        5 => {
+            let (container, item, count, flags) = (r.u32()?, r.u32()?, r.u32()? as i32, r.u32()?);
+            Stash::Refused { container, item, count, put: flags & 1 != 0, gone: flags & 2 != 0 }
+        }
+        6 => Stash::Steal { serial: r.u32()?, victim: r.u32()?, item: r.u32()?, count: r.u32()? as i32, put: r.u32()? != 0 },
+        7 => Stash::Stolen { serial: r.u32()?, how: u8::try_from(r.u32()?).ok()? },
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// `items` as the pages of one [`Stash::View`] (one empty page for an empty container).
+pub fn stash_pages(container: u32, serial: u32, items: &[(u32, i32)]) -> Vec<Stash> {
+    let chunks: Vec<&[(u32, i32)]> = if items.is_empty() { vec![&[]] } else { items.chunks(STASH_PAGE).collect() };
+    let pages = chunks.len() as u16;
+    chunks.into_iter().enumerate().map(|(i, c)| Stash::View { container, serial, page: i as u16, pages, items: c.to_vec() }).collect()
+}
+
+/// A player's death and respawn on an online server (docs/design/online-server.md §11.1,
+/// D5): its body is a container where it fell, with everything it carried; it comes back at
+/// a spawn point with the server's starting kit.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Life {
+    /// Client to server: this player died here (cell, feet, heading in radians).
+    Fell { cell: u32, pos: [f32; 3], yaw: f32 },
+    /// Server to client: its body is `container`; the client puts what it carried in it
+    /// ([`Stash::Put`]). `points`: the spawn points' names, nearest first (at most
+    /// [`POINTS_MAX`], each at most [`POINT_NAME_MAX`] bytes).
+    Body { container: u32, points: Vec<String> },
+    /// Client to server: the player asks to come back at `choice` of the points offered.
+    Respawn { choice: u8 },
+    /// Server to client: come back here (an exterior's worldspace, or 0 and an interior
+    /// cell), with `kit` (form, count; at most [`KIT_MAX`]).
+    SpawnAt { world: u32, interior: u32, pos: [f32; 3], yaw: f32, kit: Vec<(u32, i32)> },
+}
+
+/// Stacks a [`Life::SpawnAt`] kit carries at most.
+pub const KIT_MAX: usize = 64;
+/// Spawn point names a [`Life::Body`] carries at most, and the longest (bytes).
+pub const POINTS_MAX: usize = 16;
+pub const POINT_NAME_MAX: usize = 64;
+
+pub fn pack_life(m: &Life) -> Vec<u8> {
+    let mut b = vec![kind::LIFE];
+    let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+    match m {
+        Life::Fell { cell, pos, yaw } => {
+            u(&mut b, 0);
+            u(&mut b, *cell);
+            for v in pos.iter().chain(std::iter::once(yaw)) {
+                u(&mut b, v.to_bits());
+            }
+        }
+        Life::Body { container, points } => {
+            u(&mut b, 1);
+            u(&mut b, *container);
+            let points: Vec<&String> = points.iter().filter(|p| p.len() <= POINT_NAME_MAX).take(POINTS_MAX).collect();
+            u(&mut b, points.len() as u32);
+            for p in points {
+                b.push(p.len() as u8);
+                b.extend_from_slice(p.as_bytes());
+            }
+        }
+        Life::Respawn { choice } => {
+            u(&mut b, 2);
+            b.push(*choice);
+        }
+        Life::SpawnAt { world, interior, pos, yaw, kit } => {
+            u(&mut b, 3);
+            u(&mut b, *world);
+            u(&mut b, *interior);
+            for v in pos.iter().chain(std::iter::once(yaw)) {
+                u(&mut b, v.to_bits());
+            }
+            let kit = &kit[..kit.len().min(KIT_MAX)];
+            u(&mut b, kit.len() as u32);
+            for (item, count) in kit {
+                u(&mut b, *item);
+                u(&mut b, *count as u32);
+            }
+        }
+    }
+    b
+}
+
+pub fn unpack_life(item: &[u8]) -> Option<Life> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::LIFE {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let m = match r.u32()? {
+        0 => Life::Fell { cell: r.u32()?, pos: [r.f32()?, r.f32()?, r.f32()?], yaw: r.f32()? },
+        1 => {
+            let (container, n) = (r.u32()?, r.u32()? as usize);
+            if n > POINTS_MAX {
+                return None;
+            }
+            let mut points = Vec::with_capacity(n);
+            for _ in 0..n {
+                let len = r.u8()? as usize;
+                if len > POINT_NAME_MAX {
+                    return None;
+                }
+                points.push(String::from_utf8_lossy(r.take(len)?).into_owned());
+            }
+            Life::Body { container, points }
+        }
+        2 => Life::Respawn { choice: r.u8()? },
+        3 => {
+            let (world, interior, pos, yaw) = (r.u32()?, r.u32()?, [r.f32()?, r.f32()?, r.f32()?], r.f32()?);
+            let n = r.u32()? as usize;
+            if n > KIT_MAX {
+                return None;
+            }
+            let kit = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
+            Life::SpawnAt { world, interior, pos, yaw, kit }
+        }
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// An online server's accounts (docs/design/online-server.md §17.2, phase A1): only on the
+/// encrypted link (`crate::secure`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Account {
+    /// Client to server: make an account and log in to it.
+    Register { name: String, password: String },
+    /// Client to server: log in.
+    LogIn { name: String, password: String },
+    /// Server to client: logged in to `name` (its case as kept), or `why` not (`name`
+    /// empty), in words to show.
+    Answer { name: String, why: String },
+    /// Client to server: part `index` of `total` of the new character's sheet (`serial`;
+    /// `fnv_game::chargen::Sheet` as JSON, packed by `crate::parts`), §17.3.
+    SheetPart { serial: u32, index: u16, total: u16, bytes: Vec<u8> },
+    /// Server to client: the sheet is taken (`why` empty), or why not.
+    SheetAnswer { why: String },
+    /// Client to server: part `index` of `total` of the plugins its game loads (`serial`;
+    /// nvforever `online::plugins`' list with each file's size and SHA-256, packed by
+    /// `crate::parts`), before its log-in.
+    PluginsPart { serial: u32, index: u16, total: u16, bytes: Vec<u8> },
+    /// Server to client: part `index` of `total` of the server's plugins (`serial`;
+    /// nvforever `online::plugins::Manifest`, packed by `crate::parts`), sent once its
+    /// stream starts, before any log-in (protocol 169).
+    ManifestPart { serial: u32, index: u16, total: u16, bytes: Vec<u8> },
+    /// Client to server: send plugin `file` (its place in the manifest) from byte `offset`
+    /// on, a window of it (nvforever `online::plugin_sync`).
+    FileAsk { file: u16, offset: u64 },
+    /// Server to client: `bytes` of plugin `file` from byte `offset`, at most
+    /// [`FILE_CHUNK`] of them.
+    FileChunk { file: u16, offset: u64, bytes: Vec<u8> },
+}
+
+/// The most bytes of a plugin one [`Account::FileChunk`] carries (a reliable item holds
+/// `crate::rel::ITEM_MAX`).
+pub const FILE_CHUNK: usize = 1024;
+
+/// The longest name, password and answer an [`Account`] message carries (bytes).
+pub const ACCOUNT_TEXT_MAX: usize = 240;
+
+pub fn pack_account(m: &Account) -> Vec<u8> {
+    let mut b = vec![kind::ACCOUNT];
+    let text = |b: &mut Vec<u8>, t: &str| {
+        let t = &t.as_bytes()[..t.len().min(ACCOUNT_TEXT_MAX)];
+        b.push(t.len() as u8);
+        b.extend_from_slice(t);
+    };
+    match m {
+        Account::Register { name, password } => {
+            b.push(0);
+            text(&mut b, name);
+            text(&mut b, password);
+        }
+        Account::LogIn { name, password } => {
+            b.push(1);
+            text(&mut b, name);
+            text(&mut b, password);
+        }
+        Account::Answer { name, why } => {
+            b.push(2);
+            text(&mut b, name);
+            text(&mut b, why);
+        }
+        Account::SheetPart { serial, index, total, bytes } | Account::PluginsPart { serial, index, total, bytes } | Account::ManifestPart { serial, index, total, bytes } => {
+            b.push(match m {
+                Account::SheetPart { .. } => 3,
+                Account::PluginsPart { .. } => 5,
+                _ => 6,
+            });
+            b.extend_from_slice(&serial.to_le_bytes());
+            b.extend_from_slice(&index.to_le_bytes());
+            b.extend_from_slice(&total.to_le_bytes());
+            let n = bytes.len().min(u16::MAX as usize);
+            b.extend_from_slice(&(n as u16).to_le_bytes());
+            b.extend_from_slice(&bytes[..n]);
+        }
+        Account::SheetAnswer { why } => {
+            b.push(4);
+            text(&mut b, why);
+        }
+        Account::FileAsk { file, offset } => {
+            b.push(7);
+            b.extend_from_slice(&file.to_le_bytes());
+            b.extend_from_slice(&offset.to_le_bytes());
+        }
+        Account::FileChunk { file, offset, bytes } => {
+            b.push(8);
+            b.extend_from_slice(&file.to_le_bytes());
+            b.extend_from_slice(&offset.to_le_bytes());
+            let n = bytes.len().min(FILE_CHUNK);
+            b.extend_from_slice(&(n as u16).to_le_bytes());
+            b.extend_from_slice(&bytes[..n]);
+        }
+    }
+    b
+}
+
+pub fn unpack_account(item: &[u8]) -> Option<Account> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::ACCOUNT {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let tag = r.u8()?;
+    fn text(r: &mut Reader) -> Option<String> {
+        let n = r.u8()? as usize;
+        if n > ACCOUNT_TEXT_MAX {
+            return None;
+        }
+        String::from_utf8(r.take(n)?.to_vec()).ok()
+    }
+    let m = match tag {
+        0..=2 => {
+            let (a, b) = (text(&mut r)?, text(&mut r)?);
+            match tag {
+                0 => Account::Register { name: a, password: b },
+                1 => Account::LogIn { name: a, password: b },
+                _ => Account::Answer { name: a, why: b },
+            }
+        }
+        3 | 5 | 6 => {
+            let (serial, index, total, n) = (r.u32()?, r.u16()?, r.u16()?, r.u16()? as usize);
+            let bytes = r.take(n)?.to_vec();
+            match tag {
+                3 => Account::SheetPart { serial, index, total, bytes },
+                5 => Account::PluginsPart { serial, index, total, bytes },
+                _ => Account::ManifestPart { serial, index, total, bytes },
+            }
+        }
+        4 => Account::SheetAnswer { why: text(&mut r)? },
+        7 | 8 => {
+            let file = r.u16()?;
+            let offset = r.take(8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default()))?;
+            if tag == 7 {
+                Account::FileAsk { file, offset }
+            } else {
+                let n = r.u16()? as usize;
+                if n > FILE_CHUNK {
+                    return None;
+                }
+                Account::FileChunk { file, offset, bytes: r.take(n)?.to_vec() }
+            }
+        }
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// [`Effect::Rules`]'s `unlocked`: doors' locks open for anyone; containers' too.
+pub const UNLOCK_DOORS: u8 = 1;
+pub const UNLOCK_CONTAINERS: u8 = 2;
+
+/// The longest notice (bytes).
+pub const NOTICE_MAX: usize = 200;
+
+/// An online server's words for one player's screen (entering a safe zone, ...).
+pub fn pack_notice(text: &str) -> Vec<u8> {
+    let t = &text.as_bytes()[..text.len().min(NOTICE_MAX)];
+    let mut b = vec![kind::NOTICE, t.len() as u8];
+    b.extend_from_slice(t);
+    b
+}
+
+pub fn unpack_notice(item: &[u8]) -> Option<String> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::NOTICE {
+        return None;
+    }
+    let (&n, text) = rest.split_first()?;
+    (text.len() == n as usize && text.len() <= NOTICE_MAX).then(|| String::from_utf8_lossy(text).into_owned())
+}
+
+/// A visible side effect of a host script (§7), played by each guest.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    /// A sound form, at a reference (0: none) or a place, as the host played it.
+    Sound { sound: u32, at_ref: u32, pos: [f32; 3] },
+    /// A music type asked for (MUSC FormID), 0: back to the location's.
+    Music { music: u32 },
+    /// The session's rules the host set in the lobby: whether players can hurt each
+    /// other (item 122), and which locks open for anyone (an online server's `--unlock`:
+    /// [`UNLOCK_DOORS`], [`UNLOCK_CONTAINERS`]). Sent when they change and when a guest's
+    /// stream starts.
+    Rules { friendly_fire: bool, unlocked: u8 },
+    /// An online server to one player (online-server.md §26.25): the server's Hardcore
+    /// mode, which that player's game plays by whatever its own setting, and whether that
+    /// player is in godmode (an admin's). Sent when its stream starts and when either
+    /// changes.
+    Standing { hardcore: bool, god: bool },
+    /// An online server to one player (online-server.md §26.38): how far away the other
+    /// players' name tags are seen at most (game units, its `--nametag-range`), whatever
+    /// that player's own setting. Sent in an item of its own (a game before it drops an
+    /// item with a record it does not know, so only this) when the player's stream starts.
+    TagRange { units: u16 },
+    /// A script played animation group `group` (the bytecode's code) on reference `on`
+    /// with start flag `flag`. `settled`: what the host's scripts last asked of it before
+    /// this guest's stream started, shown as a draw shows it, not played anew.
+    Anim { on: u32, group: u16, flag: u8, settled: bool },
+    /// A script reset reference `on`'s animation state (`Reset3DState`).
+    AnimReset { on: u32 },
+    /// A body part of `actor` went on the host (severed, or `exploded`): part `part` of
+    /// body part data `data`, GetHitLocation's `location`, hit at `point` going `dir`;
+    /// each guest takes it off and throws the same gore (item 176: Jeannie May's head,
+    /// KillActor, was whole on the guest).
+    Dismember { actor: u32, data: u32, part: u16, location: i32, exploded: bool, point: [f32; 3], dir: [f32; 3] },
+    /// The syncing screen's hand-shake (queue item 186): a guest that has just joined or
+    /// come back after going down asks (`done` false) once it stands in its place; the
+    /// host sends that guest its whole area again and then answers (`done` true) with the
+    /// same `serial`, after those changes on the same ordered stream.
+    /// `place` and `feet`: where the guest stands, which the host must hold it at before it
+    /// answers (online-server.md 26.4); the answer says them back.
+    Sync { serial: u32, done: bool, place: Place, feet: [f32; 3] },
+    /// Host to guest, before the answer `serial`: NPCs the host has near the guest in that
+    /// place (in parts; one may be empty).
+    Here { serial: u32, npcs: Vec<u32> },
+    /// A grass patch the host's fire lit (`nvf_play::grass_fire::LitPatch`): patch
+    /// `(x, y)` with its ground at `z`, of fire `fire`, started with object effect `item`
+    /// by `by` (0: a player), burning `secs`. Each guest burns the same patch: the host
+    /// decides where fires start and spread.
+    GrassFire { x: i32, y: i32, z: f32, fire: u32, item: u32, by: u32, secs: f32 },
+    /// Guest to host: a burning shot or blast of the guest's own (object effect `item`)
+    /// landed at `pos`; the host lights the grass there as for its own.
+    GrassLanded { pos: [f32; 3], item: u32 },
+}
+
+pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut cur = vec![kind::EFFECTS];
+    for e in effects {
+        let mut rec = Vec::with_capacity(24);
+        match e {
+            Effect::Sound { sound, at_ref, pos } => {
+                rec.push(0);
+                rec.extend_from_slice(&sound.to_le_bytes());
+                rec.extend_from_slice(&at_ref.to_le_bytes());
+                for v in pos {
+                    rec.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Effect::Music { music } => {
+                rec.push(1);
+                rec.extend_from_slice(&music.to_le_bytes());
+            }
+            Effect::Rules { friendly_fire, unlocked } => {
+                rec.push(3);
+                rec.push(u8::from(*friendly_fire));
+                rec.push(*unlocked);
+            }
+            Effect::Standing { hardcore, god } => {
+                rec.push(12);
+                rec.push(u8::from(*hardcore));
+                rec.push(u8::from(*god));
+            }
+            Effect::TagRange { units } => {
+                rec.push(13);
+                rec.extend_from_slice(&units.to_le_bytes());
+            }
+            Effect::Anim { on, group, flag, settled } => {
+                rec.push(4);
+                rec.extend_from_slice(&on.to_le_bytes());
+                rec.extend_from_slice(&group.to_le_bytes());
+                rec.push(*flag);
+                rec.push(u8::from(*settled));
+            }
+            Effect::AnimReset { on } => {
+                rec.push(5);
+                rec.extend_from_slice(&on.to_le_bytes());
+            }
+            Effect::Dismember { actor, data, part, location, exploded, point, dir } => {
+                rec.push(7);
+                rec.extend_from_slice(&actor.to_le_bytes());
+                rec.extend_from_slice(&data.to_le_bytes());
+                rec.extend_from_slice(&part.to_le_bytes());
+                rec.extend_from_slice(&location.to_le_bytes());
+                rec.push(u8::from(*exploded));
+                for v in point.iter().chain(dir) {
+                    rec.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Effect::Sync { serial, done, place, feet } => {
+                rec.push(8);
+                rec.extend_from_slice(&serial.to_le_bytes());
+                rec.push(u8::from(*done));
+                let (kind, form) = match place {
+                    Place::Interior(c) => (0u8, *c),
+                    Place::Exterior(w) => (1, *w),
+                };
+                rec.push(kind);
+                rec.extend_from_slice(&form.to_le_bytes());
+                for v in feet {
+                    rec.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Effect::Here { serial, npcs } => {
+                rec.push(11);
+                rec.extend_from_slice(&serial.to_le_bytes());
+                rec.extend_from_slice(&(npcs.len() as u16).to_le_bytes());
+                for n in npcs {
+                    rec.extend_from_slice(&n.to_le_bytes());
+                }
+            }
+            Effect::GrassFire { x, y, z, fire, item, by, secs } => {
+                rec.push(9);
+                rec.extend_from_slice(&x.to_le_bytes());
+                rec.extend_from_slice(&y.to_le_bytes());
+                rec.extend_from_slice(&z.to_le_bytes());
+                rec.extend_from_slice(&fire.to_le_bytes());
+                rec.extend_from_slice(&item.to_le_bytes());
+                rec.extend_from_slice(&by.to_le_bytes());
+                rec.extend_from_slice(&secs.to_le_bytes());
+            }
+            Effect::GrassLanded { pos, item } => {
+                rec.push(10);
+                for v in pos {
+                    rec.extend_from_slice(&v.to_le_bytes());
+                }
+                rec.extend_from_slice(&item.to_le_bytes());
+            }
+        }
+        if cur.len() + rec.len() > max && cur.len() > 1 {
+            out.push(std::mem::replace(&mut cur, vec![kind::EFFECTS]));
+        }
+        cur.extend_from_slice(&rec);
+    }
+    if cur.len() > 1 {
+        out.push(cur);
+    }
+    out
+}
+
+pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::EFFECTS {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let mut out = Vec::new();
+    while !r.0.is_empty() {
+        out.push(match r.u8()? {
+            0 => Effect::Sound { sound: r.u32()?, at_ref: r.u32()?, pos: [r.f32()?, r.f32()?, r.f32()?] },
+            1 => Effect::Music { music: r.u32()? },
+            // 2 was a script's move of the host's player, which a server has none of
+            // (protocol 165): unused.
+            3 => Effect::Rules { friendly_fire: r.u8()? != 0, unlocked: r.u8()? },
+            12 => Effect::Standing { hardcore: r.u8()? != 0, god: r.u8()? != 0 },
+            13 => Effect::TagRange { units: r.u16()? },
+            4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
+            5 => Effect::AnimReset { on: r.u32()? },
+            // 6: a host's checkpoint, story online's (removed, protocol 144).
+            7 => Effect::Dismember {
+                actor: r.u32()?,
+                data: r.u32()?,
+                part: r.u16()?,
+                location: r.u32()? as i32,
+                exploded: r.u8()? != 0,
+                point: [r.f32()?, r.f32()?, r.f32()?],
+                dir: [r.f32()?, r.f32()?, r.f32()?],
+            },
+            8 => {
+                let (serial, done) = (r.u32()?, r.u8()? != 0);
+                let place = match (r.u8()?, r.u32()?) {
+                    (0, c) => Place::Interior(c),
+                    (1, w) => Place::Exterior(w),
+                    _ => return None,
+                };
+                Effect::Sync { serial, done, place, feet: [r.f32()?, r.f32()?, r.f32()?] }
+            }
+            11 => {
+                let (serial, n) = (r.u32()?, r.u16()?);
+                Effect::Here { serial, npcs: (0..n).map(|_| r.u32()).collect::<Option<Vec<u32>>>()? }
+            }
+            10 => Effect::GrassLanded { pos: [r.f32()?, r.f32()?, r.f32()?], item: r.u32()? },
+            9 => Effect::GrassFire { x: r.u32()? as i32, y: r.u32()? as i32, z: r.f32()?, fire: r.u32()?, item: r.u32()?, by: r.u32()?, secs: r.f32()? },
+            _ => return None,
+        });
+    }
+    Some(out)
+}
+
+/// What the host knows each guest holds, by reference and component: a change goes
+/// only when the value differs from it (§6.3: a reference that changed five times in a
+/// tick goes once). The reliable stream delivers every change, so what was sent is what
+/// the guest has; when the stream starts again ([`Shadow::clear`]) everything goes again.
+#[derive(Default)]
+pub struct Shadow {
+    held: HashMap<(u32, u8), Value>,
+}
+
+impl Shadow {
+    /// Whether `value` must go (and note it as sent).
+    pub fn take(&mut self, reference: u32, value: &Value) -> bool {
+        let key = (reference, value.comp());
+        if self.held.get(&key) == Some(value) {
+            return false;
+        }
+        self.held.insert(key, value.clone());
+        true
+    }
+
+    /// The guest no longer has `reference` as sent (a digest said otherwise): every
+    /// component goes again.
+    pub fn forget(&mut self, reference: u32) {
+        self.held.retain(|(r, _), _| *r != reference);
+    }
+
+    /// What the guest holds of `reference`, as sent.
+    pub fn of(&self, reference: u32) -> impl Iterator<Item = &Value> {
+        self.held.iter().filter(move |((r, _), _)| *r == reference).map(|(_, v)| v)
+    }
+
+    pub fn clear(&mut self) {
+        self.held.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+}
+
+// ---- the compact actor stream (§6.3) ------------------------------------------------
+
+/// One moving actor's pose, 18 bytes on the wire (against 41 for `net::NpcState`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActorPose {
+    pub reference: u32,
+    /// Feet, game units (quantised to a quarter unit, ±2 million units).
+    pub feet: [f32; 3],
+    /// Heading, radians (quantised to 1/65536 of a turn).
+    pub heading: f32,
+    /// Aim up or down, radians (to about 0.7 degree).
+    pub pitch: f32,
+    /// `net::npc_flag` bits.
+    pub flags: u8,
+    /// Attacks begun (wrapping).
+    pub attacks: u8,
+    /// Its health in percent (`net::HEALTH_UNKNOWN`: not told), for the bar over its head
+    /// on a guest's screen (a guest's copy takes no damage of its own).
+    pub health: u8,
+}
+
+pub const ACTOR_BYTES: usize = 19;
+/// Actor poses per packet (fits the 1200-byte budget with the header).
+pub const ACTORS_PER_PACKET: usize = 60;
+const QUARTER: f32 = 4.0;
+const I24_MAX: i32 = (1 << 23) - 1;
+
+fn put_i24(b: &mut Vec<u8>, v: f32) {
+    let q = (v * QUARTER).round().clamp(-(I24_MAX as f32), I24_MAX as f32) as i32;
+    b.extend_from_slice(&q.to_le_bytes()[..3]);
+}
+
+fn get_i24(r: &mut Reader) -> Option<f32> {
+    let b = r.take(3)?;
+    let v = i32::from_le_bytes([b[0], b[1], b[2], if b[2] & 0x80 != 0 { 0xFF } else { 0 }]);
+    Some(v as f32 / QUARTER)
+}
+
+impl ActorPose {
+    pub fn write(&self, b: &mut Vec<u8>) {
+        b.extend_from_slice(&self.reference.to_le_bytes());
+        for v in self.feet {
+            put_i24(b, v);
+        }
+        let turn = self.heading.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+        b.extend_from_slice(&((turn * 65536.0).round() as u32 as u16).to_le_bytes());
+        b.push(((self.pitch / std::f32::consts::FRAC_PI_2).clamp(-1.0, 1.0) * 127.0).round() as i8 as u8);
+        b.push(self.flags);
+        b.push(self.attacks);
+        b.push(self.health);
+    }
+
+    pub fn read(r: &mut Reader) -> Option<ActorPose> {
+        let reference = r.u32()?;
+        let feet = [get_i24(r)?, get_i24(r)?, get_i24(r)?];
+        let heading = f32::from(r.u16()?) / 65536.0 * std::f32::consts::TAU;
+        let pitch = f32::from(r.u8()? as i8) / 127.0 * std::f32::consts::FRAC_PI_2;
+        Some(ActorPose { reference, feet, heading, pitch, flags: r.u8()?, attacks: r.u8()?, health: r.u8()? })
+    }
+
+    /// The same pose as the guest will draw it (quantised), to compare with the last sent.
+    pub fn quantised(&self) -> ActorPose {
+        let mut b = Vec::with_capacity(ACTOR_BYTES);
+        self.write(&mut b);
+        ActorPose::read(&mut Reader(&b)).expect("own encoding")
+    }
+}
+
+/// How often an actor's pose goes to a guest (§6.3): at `distance` game units from the
+/// guest, `in_view` when it is in front of the guest. Hz.
+pub fn pose_hz(distance: f32, in_view: bool) -> f32 {
+    // 20 m and 60 m, at 70 units a metre (about 1.43 cm a unit).
+    const NEAR: f32 = 20.0 * 70.0;
+    const FAR: f32 = 60.0 * 70.0;
+    match (distance, in_view) {
+        (d, true) if d <= NEAR => 20.0,
+        (d, _) if d <= NEAR => 10.0,
+        (d, true) if d <= FAR => 10.0,
+        _ => 3.0,
+    }
+}
+
+/// Whether `at` is in front of a player at `eye` looking along `yaw` (compass radians),
+/// within a generous 120 degree cone.
+pub fn in_view(eye: [f32; 3], yaw: f32, at: [f32; 3]) -> bool {
+    let (dx, dy) = (at[0] - eye[0], at[1] - eye[1]);
+    let d = dx.hypot(dy);
+    if d < 1.0 {
+        return true;
+    }
+    // Compass heading: 0 north (+Y), π/2 east (+X).
+    let (fx, fy) = (yaw.sin(), yaw.cos());
+    (dx * fx + dy * fy) / d >= (60f32).to_radians().cos()
+}
+
+// ---- reading ------------------------------------------------------------------------
+
+pub struct Reader<'a>(pub &'a [u8]);
+
+impl<'a> Reader<'a> {
+    pub fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Some(a)
+    }
+
+    pub fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+
+    pub fn u16(&mut self) -> Option<u16> {
+        self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    pub fn u32(&mut self) -> Option<u32> {
+        self.take(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    pub fn f32(&mut self) -> Option<f32> {
+        self.u32().map(f32::from_bits)
+    }
+}
+
+pub fn fnv1a(b: &[u8]) -> u32 {
+    let mut h: u32 = 0x811C_9DC5;
+    for &x in b {
+        h ^= u32::from(x);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A game master's messages read back as they went; a cut one does not parse.
+    #[test]
+    fn gm_round_trips() {
+        for m in [Gm::Role { admin: true }, Gm::Role { admin: false }, Gm::Spawn { form: 0x0001_5169, count: 25 }] {
+            let b = pack_gm(&m);
+            assert_eq!(unpack_gm(&b), Some(m));
+            assert_eq!(unpack_gm(&b[..b.len() - 1]), None);
+        }
+        assert_eq!(unpack_gm(&pack_chat(&Chat::Say { channel: 0, text: "hi".into() })), None);
+    }
+
+    #[test]
+    fn chat_lines_round_trip_and_are_cut_at_a_character() {
+        for m in [Chat::Say { channel: chat_channel::NEAR, text: "привет".into() }, Chat::Line { channel: chat_channel::GLOBAL, from: "Courier".into(), text: "hello".into() }] {
+            let b = pack_chat(&m);
+            assert_eq!(unpack_chat(&b), Some(m));
+            assert_eq!(unpack_chat(&b[..b.len() - 1]), None);
+        }
+        let long = "ж".repeat(150);
+        let Some(Chat::Say { text, .. }) = unpack_chat(&pack_chat(&Chat::Say { channel: 0, text: long })) else { panic!() };
+        assert_eq!(text.chars().count(), CHAT_MAX / 2);
+    }
+
+    fn every_kind() -> Vec<Change> {
+        vec![
+            Change { reference: 0x10A202, value: Value::Enabled { enabled: true, deleted: false } },
+            Change { reference: 0x5, value: Value::Place { cell: 0x1234, pos: [1.5, -2.0, 300.25], rot: [0.0, 0.1, 3.0], scale: 0.0 } },
+            Change { reference: 0x6, value: Value::Open(true) },
+            Change { reference: 0x7, value: Value::Lock { has: true, locked: false, level: 50 } },
+            Change { reference: 0x8, value: Value::Life { dead: true } },
+            Change { reference: 0x9, value: Value::Look { base: 0x1F, level: 12, all_levels: true, rolls: 2, worn: vec![0x10, 0x11, 0x12] } },
+            Change { reference: 0xFF00_0001, value: Value::Exists { base: 0x22, cell: 0x33, pos: [1.0; 3], rot: [0.5; 3] } },
+            Change { reference: 0xA, value: Value::Anim { furniture: 0x44, weapon: 0x55, hostile: true, space: 0x0010_4C00 } },
+            Change { reference: 0xFF00_0002, value: Value::Item { base: 0x15169, count: 3, cell: 0x33, pos: [1.0, 2.0, 3.0], rot: [0.0, 0.0, 1.5], mods: 0, condition: None } },
+            Change { reference: 0xFF00_0003, value: Value::Item { base: 0x7EA24, count: 1, cell: 0x33, pos: [1.0, 2.0, 3.0], rot: [0.0; 3], mods: 7, condition: Some(0.5) } },
+            Change { reference: 0xFF00_0003, value: Value::Pose { bones: vec![Some(PoseBone::new([10.0, -20.5, 300.0], [0.0, 0.0, 0.70710677, 0.70710677])), None, Some(PoseBone { at: [1.0, 2.0, 3.0], turn: [-32767, 0, 0, 1] })] } },
+        ]
+    }
+
+    #[test]
+    fn a_pose_bone_keeps_its_turn() {
+        let q = [0.1f32, -0.2, 0.3, 0.9];
+        let n = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let unit = q.map(|v| v / n);
+        let back = PoseBone::new([0.0; 3], unit).quat();
+        assert!(back.iter().zip(&unit).all(|(a, b)| (a - b).abs() < 1e-4), "{back:?}");
+    }
+
+    #[test]
+    fn every_stash_message_round_trips_and_a_view_goes_in_pages() {
+        let all = [
+            Stash::Open { container: 0x0010_4C40 },
+            Stash::Close { container: 0x0010_4C40 },
+            Stash::Take { container: 0x0010_4C40, item: 0x0F, count: 25 },
+            Stash::Put { container: 0xFF00_0042, item: 0x0001_5169, count: 1 },
+            Stash::View { container: 0x0010_4C40, serial: 7, page: 1, pages: 2, items: vec![(0x0F, 120), (0x0001_5169, -1)] },
+            Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 25, put: true, gone: false },
+            Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 1, put: false, gone: true },
+        ];
+        for m in all {
+            let b = pack_stash(&m);
+            assert_eq!(unpack_stash(&b), Some(m));
+            assert_eq!(unpack_stash(&b[..b.len() - 1]), None);
+            assert!(unpack_loose(&b).is_none() && unpack_carry(&b).is_none());
+        }
+        for m in [
+            Trade::Barter { serial: 4, merchant: 0x0010_4C0F, stock: 0x0010_4C40, sell: vec![(0x0001_5169, 2)], buy: vec![(0x0F, 3), (0x0002_9F21, 1)], paid: -120 },
+            Trade::Craft { serial: 5, recipe: 0x0015_A0B1, times: 2, uses: vec![(0x0001_5169, 1)], makes: vec![(0x0002_9F21, 1)] },
+            Trade::Done { serial: 4 },
+            Trade::Refused { serial: 5, why: "out of reach".into() },
+            Trade::Open { merchant: 0x0010_4C0F, stock: 0x0010_4C40 },
+            Trade::Prices { merchant: 0x0010_4C0F, stock: 0x0010_4C40, buy: 1.3, sell: 0.7 },
+            Trade::Restocked { stock: 0x0010_4C40 },
+        ] {
+            let b = pack_trade(&m);
+            assert_eq!(unpack_trade(&b), Some(m));
+            assert_eq!(unpack_trade(&b[..b.len() - 1]), None);
+            assert!(unpack_stash(&b).is_none());
+        }
+        let items: Vec<(u32, i32)> = (0..200).map(|i| (i, 1)).collect();
+        let pages = stash_pages(9, 3, &items);
+        assert_eq!(pages.len(), 3);
+        let mut back = Vec::new();
+        for p in &pages {
+            let Some(Stash::View { pages: n, items, .. }) = unpack_stash(&pack_stash(p)) else { panic!() };
+            assert_eq!(n, 3);
+            back.extend(items);
+        }
+        assert_eq!(back, items);
+        assert!(pack_stash(&pages[0]).len() < 1100, "a page fits a reliable frame");
+        assert_eq!(stash_pages(9, 4, &[]).len(), 1);
+    }
+
+    #[test]
+    fn a_notice_round_trips_and_a_long_one_is_cut() {
+        let b = pack_notice("Safe zone: Goodsprings");
+        assert_eq!(unpack_notice(&b).as_deref(), Some("Safe zone: Goodsprings"));
+        assert_eq!(unpack_notice(&b[..b.len() - 1]), None);
+        assert_eq!(unpack_notice(&pack_notice(&"x".repeat(500))).map(|t| t.len()), Some(NOTICE_MAX));
+        assert!(unpack_account(&b).is_none());
+    }
+
+    #[test]
+    fn every_account_message_round_trips() {
+        let all = [
+            Account::Register { name: "Cass".into(), password: "whiskey-sour".into() },
+            Account::LogIn { name: "cass".into(), password: "whiskey-sour".into() },
+            Account::Answer { name: "Cass".into(), why: String::new() },
+            Account::Answer { name: String::new(), why: "wrong name or password".into() },
+            Account::SheetPart { serial: 3, index: 1, total: 2, bytes: vec![1, 2, 3] },
+            Account::PluginsPart { serial: 4, index: 0, total: 1, bytes: vec![9, 8] },
+            Account::SheetAnswer { why: String::new() },
+            Account::SheetAnswer { why: "the attributes add up to 70, not 40".into() },
+            Account::ManifestPart { serial: 5, index: 2, total: 3, bytes: vec![7; 900] },
+            Account::FileAsk { file: 12, offset: 300 << 20 },
+            Account::FileChunk { file: 12, offset: 5 << 30, bytes: vec![0xAB; FILE_CHUNK] },
+            Account::FileChunk { file: 0, offset: 0, bytes: Vec::new() },
+        ];
+        for m in all {
+            assert!(pack_account(&m).len() <= crate::rel::ITEM_MAX, "fits a reliable item");
+            let b = pack_account(&m);
+            assert_eq!(unpack_account(&b), Some(m));
+            assert_eq!(unpack_account(&b[..b.len() - 1]), None);
+            assert!(unpack_life(&b).is_none() && unpack_stash(&b).is_none());
+        }
+    }
+
+    #[test]
+    fn every_life_message_round_trips() {
+        let all = [
+            Life::Fell { cell: 0x000D_AEBB, pos: [-71608.0, 2048.0, 8377.4], yaw: 1.5 },
+            Life::Body { container: 0xFF00_0123, points: vec!["Goodsprings".into(), "Prospector Saloon".into()] },
+            Life::Body { container: 0xFF00_0124, points: Vec::new() },
+            Life::Respawn { choice: 1 },
+            Life::SpawnAt { world: 0, interior: 0x0010_8F39, pos: [1148.0, -1820.0, 3336.0], yaw: 0.0, kit: vec![(0x0F, 25), (0x0001_5169, 2)] },
+        ];
+        for m in all {
+            let b = pack_life(&m);
+            assert_eq!(unpack_life(&b), Some(m));
+            assert_eq!(unpack_life(&b[..b.len() - 1]), None);
+            assert!(unpack_stash(&b).is_none() && unpack_loose(&b).is_none());
+        }
+    }
+
+    #[test]
+    fn every_loose_message_round_trips() {
+        let all = [
+            Loose::Dropped { local: 0xFF80_0001, base: 0x15169, count: 3, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0, 0.1, 3.0], mods: 0, condition: None },
+            Loose::Dropped { local: 0xFF80_0002, base: 0x7EA24, count: 1, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0; 3], mods: 5, condition: Some(0.84) },
+            Loose::Made { local: 0xFF80_0001, host: 0xFF00_0042 },
+            Loose::Took { reference: 0xFF00_0042 },
+            Loose::Refused { reference: 0xFF00_0042, base: 0x15169, count: 3 },
+        ];
+        for l in all {
+            let b = pack_loose(&l);
+            assert_eq!(unpack_loose(&b), Some(l));
+            assert_eq!(unpack_loose(&b[..b.len() - 1]), None);
+            assert!(unpack_carry(&b).is_none() && unpack_changes(&b).is_none());
+        }
+    }
+
+    #[test]
+    fn a_carried_object_reaches_the_host_as_sent() {
+        let c = Carry { reference: 0x0010_4C10, pos: [1.5, -2.25, 900.0], rot: [0.1, 0.0, -3.0], done: true };
+        assert_eq!(unpack_carry(&pack_carry(&c)), Some(c));
+        assert_eq!(unpack_carry(&pack_carry(&c)[..10]), None);
+        assert!(unpack_digest(&pack_carry(&c)).is_none());
+    }
+
+    #[test]
+    fn every_change_round_trips() {
+        let all = every_kind();
+        let items = pack_changes(&all, 1100);
+        assert_eq!(items.len(), 1);
+        assert_eq!(unpack_changes(&items[0]).unwrap(), all);
+        // Many are cut into items under the budget, nothing lost.
+        let many: Vec<Change> = (0..500).flat_map(|_| every_kind()).collect();
+        let items = pack_changes(&many, 1100);
+        assert!(items.len() > 1 && items.iter().all(|i| i.len() <= 1100));
+        let back: Vec<Change> = items.iter().flat_map(|i| unpack_changes(i).unwrap()).collect();
+        assert_eq!(back, many);
+        // A cut item does not parse.
+        assert!(unpack_changes(&items[0][..items[0].len() - 1]).is_none());
+    }
+
+    #[test]
+    fn a_change_goes_once_until_it_differs() {
+        let mut s = Shadow::default();
+        let v = Value::Open(true);
+        assert!(s.take(1, &v));
+        assert!(!s.take(1, &v));
+        assert!(s.take(1, &Value::Open(false)));
+        assert!(s.take(1, &Value::Enabled { enabled: true, deleted: false }));
+        s.forget(1);
+        assert!(s.take(1, &Value::Open(false)));
+        s.clear();
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn a_digest_is_the_same_whatever_the_order() {
+        let a = [Value::Open(true), Value::Enabled { enabled: false, deleted: false }];
+        let b = [a[1].clone(), a[0].clone()];
+        assert_eq!(digest_of(&a), digest_of(&b));
+        assert_ne!(digest_of(&a), digest_of(&[Value::Open(true)]));
+        let d = Digest { refs: (0..300).map(|i| (i, i * 7)).collect() };
+        let items = pack_digest(&d, 1100);
+        assert!(items.len() == 3);
+        let back: Vec<(u32, u32)> = items.iter().flat_map(|i| unpack_digest(i).unwrap().refs).collect();
+        assert_eq!(back, d.refs);
+    }
+
+    #[test]
+    fn effects_round_trip() {
+        let e = vec![
+            Effect::Sound { sound: 0x1, at_ref: 0x2, pos: [3.0, 4.0, 5.0] },
+            Effect::Music { music: 0x77 },
+            Effect::Rules { friendly_fire: true, unlocked: UNLOCK_DOORS },
+            Effect::Rules { friendly_fire: false, unlocked: 0 },
+            Effect::Standing { hardcore: true, god: false },
+            Effect::Standing { hardcore: false, god: true },
+            Effect::TagRange { units: 1350 },
+            Effect::Anim { on: 0x0008_D36C, group: 0x10, flag: 1, settled: false },
+            Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
+            Effect::AnimReset { on: 0x0010_4C16 },
+            Effect::Dismember { actor: 0x0008_D74C, data: 0x0001_3F0B, part: 1, location: 1, exploded: true, point: [26574.0, -33489.0, 7043.0], dir: [0.0, -1.0, 0.0] },
+            Effect::Sync { serial: 7, done: false, place: Place::Interior(0x0010_57F1), feet: [-14.0, 599.0, 544.5] },
+            Effect::Sync { serial: 7, done: true, place: Place::Exterior(0x000D_A726), feet: [0.0; 3] },
+            Effect::Here { serial: 7, npcs: vec![0x0010_4C79, 0xFF00_0001] },
+            Effect::Here { serial: 8, npcs: Vec::new() },
+            Effect::GrassFire { x: -1052, y: 21, z: 8123.5, fire: 3, item: 0x0004_4B30, by: 0, secs: 6.25 },
+            Effect::GrassFire { x: 4, y: -9, z: -12.0, fire: 1, item: 0x0004_4B30, by: 0x0010_4C80, secs: 0.0 },
+            Effect::GrassLanded { pos: [-67900.5, 1630.0, 8410.25], item: 0x0004_4B30 },
+        ];
+        let items = pack_effects(&e, 1100);
+        assert_eq!(unpack_effects(&items[0]).unwrap(), e);
+    }
+
+    #[test]
+    fn a_pose_is_18_bytes_and_close_enough() {
+        let p = ActorPose { reference: 0x0010_2030, feet: [-123_456.3, 98_765.6, -1_234.9], heading: 5.0, pitch: -0.4, flags: 0x15, attacks: 200, health: 42 };
+        let mut b = Vec::new();
+        p.write(&mut b);
+        assert_eq!(b.len(), ACTOR_BYTES);
+        let q = ActorPose::read(&mut Reader(&b)).unwrap();
+        assert_eq!(q.reference, p.reference);
+        for k in 0..3 {
+            assert!((q.feet[k] - p.feet[k]).abs() <= 0.125 + 1e-3, "{k}: {} vs {}", q.feet[k], p.feet[k]);
+        }
+        assert!((q.heading - p.heading).abs() < 1e-3);
+        assert!((q.pitch - p.pitch).abs() < 0.013);
+        assert_eq!((q.flags, q.attacks), (p.flags, p.attacks));
+        // Quantising twice changes nothing (what is compared with the last sent).
+        assert_eq!(q.quantised(), q);
+        // The packet budget holds.
+        const _: () = assert!(ACTORS_PER_PACKET * ACTOR_BYTES + 16 <= 1200);
+    }
+
+    #[test]
+    fn near_actors_in_view_go_most_often() {
+        assert_eq!(pose_hz(500.0, true), 20.0);
+        assert_eq!(pose_hz(500.0, false), 10.0);
+        assert_eq!(pose_hz(3000.0, true), 10.0);
+        assert_eq!(pose_hz(3000.0, false), 3.0);
+        assert_eq!(pose_hz(9000.0, true), 3.0);
+        // Facing north (+Y): ahead is in view, behind is not.
+        assert!(in_view([0.0; 3], 0.0, [0.0, 100.0, 0.0]));
+        assert!(!in_view([0.0; 3], 0.0, [0.0, -100.0, 0.0]));
+        assert!(in_view([0.0; 3], std::f32::consts::FRAC_PI_2, [100.0, 10.0, 0.0]));
+    }
+}

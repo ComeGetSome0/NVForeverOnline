@@ -822,7 +822,7 @@ fn measure(
     mut shots: MessageReader<ShotFired>,
     (mut impacts, mut hits, mut booms, mut puppet_shots): (MessageReader<ImpactFx>, MessageReader<ActorHit>, MessageReader<ExplosionFx>, MessageReader<crate::online::PuppetShot>),
     (sfx, visuals): (Option<Res<Sfx>>, Option<Res<ShotVisuals>>),
-    // Co-op puppets (coop.rs) are other players: on the host, targets as the player is
+    // Online puppets (online_state.rs) are other players: on the host, targets as the player is
     // (their actors' AI is off, so they watch nobody); elsewhere, not measured at all.
     actors: Query<(Watched, Has<crate::online::Puppet>)>,
     (point_lights, spot_lights, camera, world): Scene,
@@ -834,7 +834,7 @@ fn measure(
     for s in shots.read() {
         hear_shot(state, combat.as_deref().and_then(|c| c.forms.weapons.get(&s.weapon)), s);
     }
-    // The other players' shots too (coop.rs), heard as the player's are.
+    // The other players' shots too (online_state.rs), heard as the player's are.
     for s in puppet_shots.read() {
         let level = combat.as_deref().and_then(|c| c.forms.weapons.get(&s.weapon)).and_then(|w| w.sound_level.as_deref());
         let loud = level.map_or(0.0, |l| state.settings.unwrap_or_default().firing_sound(l));
@@ -958,7 +958,7 @@ fn measure(
     // GetLineOfSight ([`bodies_seen`]), at the point the camera looks for.
     let mut bodies: Vec<(u32, [f32; 3])> = Vec::new();
     for ((rig, g, vis, dying, corpse, name), puppet) in &actors {
-        if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) {
+        if !vis.get() || (puppet && !rt.game.is_online_actor(FormId(rig.reference))) {
             continue;
         }
         if dying || corpse || rt.game.is_dead(FormId(rig.reference)) {

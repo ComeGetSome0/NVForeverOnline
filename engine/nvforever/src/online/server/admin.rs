@@ -11,7 +11,7 @@
 //!   (`fnv_game::online_fns::PlayerChange`).
 //! - **Status**: `NVF-STATUS <json>` on standard output once a second: the uptime, the
 //!   frame time, players (name, place, traffic), NPCs, the game's clock and memory.
-//! - **Bots** (`bots <n>`): light network bots (`netbot.exe` beside the server, nvf-coop's
+//! - **Bots** (`bots <n>`): light network bots (`netbot.exe` beside the server, nvf-net's
 //!   load-test client) join this server, each its own process, stopped with `bots stop`
 //!   or when the server ends.
 //! - **Test aid** `NVF_SERVER_TEST_COMMANDS="<seconds>:<command>;..."`: commands run as if
@@ -20,7 +20,7 @@
 //!
 //! Log: `admin: ...`.
 
-use crate::online::Coop;
+use crate::online::OnlineState;
 use bevy::prelude::*;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
@@ -144,12 +144,12 @@ const HELP: &str = "commands:
   stop                              end the server";
 
 /// The player `who` names: its number, or the start of its name (one only).
-fn player_named(coop: &Coop, who: &str) -> Result<u8, String> {
+fn player_named(online_state: &OnlineState, who: &str) -> Result<u8, String> {
     if let Ok(id) = who.parse::<u8>() {
-        return coop.peers.contains_key(&id).then_some(id).ok_or_else(|| format!("no player {id}"));
+        return online_state.peers.contains_key(&id).then_some(id).ok_or_else(|| format!("no player {id}"));
     }
     let low = who.to_lowercase();
-    let found: Vec<u8> = coop.peers.iter().filter(|(_, p)| p.name.to_lowercase().starts_with(&low)).map(|(id, _)| *id).collect();
+    let found: Vec<u8> = online_state.peers.iter().filter(|(_, p)| p.name.to_lowercase().starts_with(&low)).map(|(id, _)| *id).collect();
     match found.as_slice() {
         [id] => Ok(*id),
         [] => Err(format!("no player named {who:?}")),
@@ -179,7 +179,7 @@ type Running<'w> = (
 #[allow(clippy::too_many_arguments)]
 pub fn admin(
     time: Res<Time<Real>>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut admin: ResMut<Admin>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
@@ -218,7 +218,7 @@ pub fn admin(
     let mut lines: Vec<String> = admin.lines.as_ref().and_then(|l| l.lock().ok()).map(|l| l.try_iter().collect()).unwrap_or_default();
     let due = admin.script.iter().take_while(|(at, _)| now - admin.began >= *at).count();
     lines.extend(admin.script.drain(..due).map(|(_, l)| l));
-    let coop = &mut *coop;
+    let online_state = &mut *online_state;
     for line in lines {
         let line = line.trim();
         if line.is_empty() {
@@ -226,12 +226,12 @@ pub fn admin(
         }
         info!("admin: > {line}");
         if line.eq_ignore_ascii_case("cells") {
-            for l in cells_report(coop, sim.as_deref(), script.as_deref(), &active) {
+            for l in cells_report(online_state, sim.as_deref(), script.as_deref(), &active) {
                 reply(l);
             }
             continue;
         }
-        match command(line, coop, admin, sim.as_deref_mut(), script.as_deref_mut()) {
+        match command(line, online_state, admin, sim.as_deref_mut(), script.as_deref_mut()) {
             Ok(Some(Stop)) => {
                 reply("the server stops");
                 stop_bots(&mut admin.bots);
@@ -246,7 +246,7 @@ pub fn admin(
     if now - admin.last_status >= STATUS_EVERY {
         let secs = (now - admin.last_status).max(1e-3);
         admin.last_status = now;
-        let status = status(coop, admin, sim.as_deref(), script.as_deref(), now, secs, &active);
+        let status = status(online_state, admin, sim.as_deref(), script.as_deref(), now, secs, &active);
         println!("{STATUS} {status}");
         admin.frames = 0;
         admin.frame_secs = 0.0;
@@ -257,14 +257,14 @@ pub fn admin(
 struct Stop;
 
 /// Run one command line (module notes).
-fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_play::sim::SimState>, script: Option<&mut nvf_play::script::ScriptState>) -> Result<Option<Stop>, String> {
+fn command(line: &str, online_state: &mut OnlineState, admin: &mut Admin, sim: Option<&mut nvf_play::sim::SimState>, script: Option<&mut nvf_play::script::ScriptState>) -> Result<Option<Stop>, String> {
     let (word, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(w, r)| (w, r.trim()));
     let args: Vec<&str> = rest.split_whitespace().collect();
-    let link = || coop.link.as_ref().filter(|l| l.is_host()).ok_or("the server is not hosting yet");
+    let link = || online_state.link.as_ref().filter(|l| l.is_host()).ok_or("the server is not hosting yet");
     match word.to_ascii_lowercase().as_str() {
         "help" | "?" => reply(HELP),
         "status" => {
-            reply(format!("{} of {} players, {} bots started", coop.peers.len(), PORT.get().map_or(0, |p| p.1), admin.bots.len()));
+            reply(format!("{} of {} players, {} bots started", online_state.peers.len(), PORT.get().map_or(0, |p| p.1), admin.bots.len()));
             reply(format!("script cells loaded {}; memory {} MB", script.as_ref().and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.loaded_cells.len()), crate::online::areas::private_mb().unwrap_or(0)));
         }
         "plugins" => {
@@ -277,16 +277,16 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             }
         }
         "players" => {
-            if coop.peers.is_empty() {
+            if online_state.peers.is_empty() {
                 reply("nobody is on the server");
             }
-            for (id, p) in &coop.peers {
+            for (id, p) in &online_state.peers {
                 let at = p.samples.back().map(|(_, s)| place_text(s, script.as_deref())).unwrap_or_else(|| "nowhere yet".into());
                 reply(format!("{id:>3}  {}  {at}{}", if p.name.is_empty() { "(not logged in)" } else { p.name.as_str() }, if p.lost { "  (lost)" } else { "" }));
             }
         }
         "suspects" => {
-            let list = &coop.characters.suspects;
+            let list = &online_state.characters.suspects;
             if list.is_empty() {
                 reply("no suspect characters found this run (each is checked at its first load)");
             }
@@ -304,14 +304,14 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
                 "off" => false,
                 _ => return Err("admin <player> on|off".into()),
             };
-            let id = player_named(coop, args[0])?;
-            let account = coop.accounts.account_of(id).ok_or("the player is not logged in")?.to_string();
+            let id = player_named(online_state, args[0])?;
+            let account = online_state.accounts.account_of(id).ok_or("the player is not logged in")?.to_string();
             crate::online::roles::set_admin(&account, on);
             reply(format!("{account} is {} an admin (this run)", if on { "now" } else { "no longer" }));
         }
         "god" if (1..=2).contains(&args.len()) => {
-            let id = player_named(coop, args[0])?;
-            let account = coop.accounts.account_of(id).ok_or("the player is not logged in")?.to_string();
+            let id = player_named(online_state, args[0])?;
+            let account = online_state.accounts.account_of(id).ok_or("the player is not logged in")?.to_string();
             let on = match args.get(1).map(|a| a.to_ascii_lowercase()) {
                 None => !crate::online::roles::is_god_name(&account),
                 Some(a) if a == "on" => true,
@@ -319,7 +319,7 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
                 Some(_) => return Err("god <player> [on|off]".into()),
             };
             crate::online::roles::set_god(&account, on)?;
-            link()?.send_reliable(Some(id), nvf_coop::repl::pack_notice(if on { "Godmode on" } else { "Godmode off" }));
+            link()?.send_reliable(Some(id), nvf_net::repl::pack_notice(if on { "Godmode on" } else { "Godmode off" }));
             reply(format!("godmode {} for {account}", if on { "on" } else { "off" }));
         }
         "npc" if args.is_empty() => {
@@ -339,20 +339,20 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
         }
         "say" if !rest.is_empty() => {
             let link = link()?;
-            for id in coop.peers.keys() {
-                link.send_reliable(Some(*id), nvf_coop::repl::pack_notice(&format!("Server: {rest}")));
+            for id in online_state.peers.keys() {
+                link.send_reliable(Some(*id), nvf_net::repl::pack_notice(&format!("Server: {rest}")));
             }
-            reply(format!("said to {} players: {rest}", coop.peers.len()));
+            reply(format!("said to {} players: {rest}", online_state.peers.len()));
         }
         "tell" if args.len() >= 2 => {
-            let id = player_named(coop, args[0])?;
+            let id = player_named(online_state, args[0])?;
             let text = rest[args[0].len()..].trim();
-            link()?.send_reliable(Some(id), nvf_coop::repl::pack_notice(&format!("Server: {text}")));
-            reply(format!("said to {}: {text}", coop.peers[&id].name));
+            link()?.send_reliable(Some(id), nvf_net::repl::pack_notice(&format!("Server: {text}")));
+            reply(format!("said to {}: {text}", online_state.peers[&id].name));
         }
         "kick" if args.len() == 1 => {
-            let id = player_named(coop, args[0])?;
-            let name = coop.peers[&id].name.clone();
+            let id = player_named(online_state, args[0])?;
+            let name = online_state.peers[&id].name.clone();
             if link()?.kick(id) {
                 reply(format!("{name} (player {id}) was sent away"));
             } else {
@@ -360,15 +360,15 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             }
         }
         "give" if (2..=3).contains(&args.len()) => {
-            let id = player_named(coop, args[0])?;
+            let id = player_named(online_state, args[0])?;
             let count: i32 = args.get(2).map_or(Ok(1), |c| c.parse().map_err(|_| format!("not a count: {c}")))?;
-            let actor = coop.peers[&id].actor.ok_or("the player has no body here yet")?;
+            let actor = online_state.peers[&id].actor.ok_or("the player has no body here yet")?;
             let (sim, rt) = game(sim, script)?;
             let item = form_named(&rt.game, args[1]).ok_or_else(|| format!("no form {:?}", args[1]))?;
             // The script's AddItem puts it on the player's stand-in, the server's truth
             // (`characters`), and its game is told (`PlayerChange`).
             run_as(rt, sim, actor, &format!("player.AddItem {item} {count}"))?;
-            reply(format!("gave {count} x {} to {}", rt.game.data.name(item), coop.peers[&id].name));
+            reply(format!("gave {count} x {} to {}", rt.game.data.name(item), online_state.peers[&id].name));
         }
         "spawn" if !args.is_empty() => {
             let (form, more) = (args[0], &args[1..]);
@@ -377,22 +377,22 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
                 None => (1, more),
             };
             let id = match more {
-                [] => *coop.peers.keys().next().ok_or("nobody is on the server to spawn beside")?,
-                ["at", who] => player_named(coop, who)?,
+                [] => *online_state.peers.keys().next().ok_or("nobody is on the server to spawn beside")?,
+                ["at", who] => player_named(online_state, who)?,
                 _ => return Err("spawn <form> [count] [at <player>]".into()),
             };
-            let actor = coop.peers[&id].actor.ok_or("the player has no body here yet")?;
+            let actor = online_state.peers[&id].actor.ok_or("the player has no body here yet")?;
             let (sim, rt) = game(sim, script)?;
             let base = form_named(&rt.game, form).ok_or_else(|| format!("no form {form:?}"))?;
             let made = run_as(rt, sim, actor, &format!("player.PlaceAtMe {base} {count}"))?;
-            reply(format!("spawned {count} x {} beside {}: {made}", rt.game.data.name(base), coop.peers[&id].name));
+            reply(format!("spawned {count} x {} beside {}: {made}", rt.game.data.name(base), online_state.peers[&id].name));
         }
         "run" if !args.is_empty() => {
             let (actor, line) = match args.as_slice() {
                 ["on", who, ..] => {
-                    let id = player_named(coop, who)?;
+                    let id = player_named(online_state, who)?;
                     let skip = rest.find(who).map_or(0, |i| i + who.len());
-                    (Some(coop.peers[&id].actor.ok_or("the player has no body here yet")?), rest[skip..].trim())
+                    (Some(online_state.peers[&id].actor.ok_or("the player has no body here yet")?), rest[skip..].trim())
                 }
                 _ => (None, rest),
             };
@@ -415,7 +415,7 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             reply(format!("the clock moved on {hours} h: {}", clock_text(&sim.world)?));
         }
         "respawn" if args.is_empty() => {
-            let players = crate::online::respawn::players(coop);
+            let players = crate::online::respawn::players(online_state);
             let (sim, rt) = game(sim, script)?;
             let lines = nvf_play::script::with_world(rt, sim, |rt| respawn_lines(&rt.game, &players));
             for l in lines {
@@ -432,7 +432,7 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
                 let mut n = 0;
                 for (r, kind) in due {
                     if let Some(done) = game.respawn_object(r, kind) {
-                        crate::online::respawn::after_reset(coop, game, &done, "the operator's respawn now");
+                        crate::online::respawn::after_reset(online_state, game, &done, "the operator's respawn now");
                         n += 1;
                     }
                 }
@@ -491,7 +491,7 @@ fn command(line: &str, coop: &mut Coop, admin: &mut Admin, sim: Option<&mut nvf_
             reply(format!("{count} bots join for {secs} s, {spacing} units apart"));
         }
         "save" => {
-            coop.snapshot.now = true;
+            online_state.snapshot.now = true;
             reply("the world is kept in the database now");
         }
         "stop" | "quit" | "exit" => return Ok(Some(Stop)),
@@ -510,7 +510,7 @@ fn clock_text(world: &fnv_sim::World<'_>) -> Result<String, String> {
 const RESPAWN_LINES: usize = 60;
 
 /// `respawn`'s lines: each running clock, the soonest first, and what holds it.
-fn respawn_lines(game: &fnv_game::Game<'_>, players: &[(nvf_coop::net::Place, [f32; 3])]) -> Vec<String> {
+fn respawn_lines(game: &fnv_game::Game<'_>, players: &[(nvf_net::net::Place, [f32; 3])]) -> Vec<String> {
     let hours = crate::online::respawn::hours(game);
     let mut pending = game.respawn_pending(hours);
     pending.sort_by(|a, b| a.left.total_cmp(&b.left));
@@ -561,11 +561,11 @@ pub(in crate::online) fn run_as(rt: &mut nvf_play::script::Runtime, sim: &mut nv
 }
 
 /// Where a player's state puts it, in words: the worldspace and cell or the interior.
-fn place_text(s: &nvf_coop::net::PlayerState, script: Option<&nvf_play::script::ScriptState>) -> String {
+fn place_text(s: &nvf_net::net::PlayerState, script: Option<&nvf_play::script::ScriptState>) -> String {
     let name = |id: u32| script.and_then(|s| s.rt.as_ref()).map_or_else(|| format!("{id:08X}"), |rt| rt.game.data.name(FormId(id)));
     match s.place {
-        nvf_coop::net::Place::Interior(c) => format!("{} ({:.0}, {:.0}, {:.0})", name(c), s.feet[0], s.feet[1], s.feet[2]),
-        nvf_coop::net::Place::Exterior(w) => {
+        nvf_net::net::Place::Interior(c) => format!("{} ({:.0}, {:.0}, {:.0})", name(c), s.feet[0], s.feet[1], s.feet[2]),
+        nvf_net::net::Place::Exterior(w) => {
             let (x, y) = fnv_world::cell_of(s.feet[0], s.feet[1]);
             format!("{} cell ({x}, {y})", name(w))
         }
@@ -658,10 +658,10 @@ fn start_place(sim: Option<&nvf_play::sim::SimState>, loc: Option<&nvf_play::Loc
 }
 
 /// A player's place from its state.
-fn player_spot(sim: Option<&nvf_play::sim::SimState>, s: &nvf_coop::net::PlayerState) -> Spot {
+fn player_spot(sim: Option<&nvf_play::sim::SimState>, s: &nvf_net::net::PlayerState) -> Spot {
     match s.place {
-        nvf_coop::net::Place::Interior(c) => Spot { cell: Some(FormId(c)), outdoors: None, interior: Some(c) },
-        nvf_coop::net::Place::Exterior(w) => {
+        nvf_net::net::Place::Interior(c) => Spot { cell: Some(FormId(c)), outdoors: None, interior: Some(c) },
+        nvf_net::net::Place::Exterior(w) => {
             let sq = fnv_world::cell_of(s.feet[0], s.feet[1]);
             let cell = sim.and_then(|sim| sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&sq)).copied());
             Spot { cell, outdoors: Some((w, sq)), interior: None }
@@ -670,7 +670,7 @@ fn player_spot(sim: Option<&nvf_play::sim::SimState>, s: &nvf_coop::net::PlayerS
 }
 
 /// The `cells` command's lines (module notes).
-fn cells_report(coop: &Coop, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, active: &Active) -> Vec<String> {
+fn cells_report(online_state: &OnlineState, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, active: &Active) -> Vec<String> {
     let rt = script.and_then(|s| s.rt.as_ref());
     let name = |c: Option<FormId>| c.map_or_else(|| "no cell".to_string(), |c| rt.map_or_else(|| c.to_string(), |rt| rt.game.data.name(c)));
     // The living NPCs and creatures placed round a place: its 3 x 3 squares outdoors, its
@@ -693,7 +693,7 @@ fn cells_report(coop: &Coop, sim: Option<&nvf_play::sim::SimState>, script: Opti
         active.streamer.map_or(0, |s| s.loaded.len()),
         active.phys.map_or(0, |p| p.cells.len())
     )];
-    for (id, p) in &coop.peers {
+    for (id, p) in &online_state.peers {
         let Some((_, s)) = p.samples.back() else { continue };
         let spot = player_spot(sim, s);
         out.push(format!("player {id} {}: {} {:?}: {}; {} NPCs placed round it (3 x 3)", p.name, name(spot.cell), spot.outdoors.map(|o| o.1), active.of(spot, rt).text(), npcs_round(spot)));
@@ -701,7 +701,7 @@ fn cells_report(coop: &Coop, sim: Option<&nvf_play::sim::SimState>, script: Opti
     match active.start {
         Some(sp) => {
             let runs = active.of(sp, rt);
-            let near = coop.peers.values().filter_map(|p| p.samples.back()).any(|(_, s)| {
+            let near = online_state.peers.values().filter_map(|p| p.samples.back()).any(|(_, s)| {
                 let ps = player_spot(sim, s);
                 ps.cell == sp.cell || matches!((ps.outdoors, sp.outdoors), (Some((w1, a)), Some((w2, b))) if w1 == w2 && (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= 2)
             });
@@ -723,11 +723,11 @@ fn tenth(x: f64) -> f64 {
 }
 
 /// The status line's JSON (module notes).
-fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32, active: &Active) -> String {
-    let traffic: BTreeMap<u8, (u64, u64)> = coop.link.as_ref().map(|l| l.traffic().into_iter().map(|t| (t.id, (t.sent, t.heard))).collect()).unwrap_or_default();
+fn status(online_state: &OnlineState, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32, active: &Active) -> String {
+    let traffic: BTreeMap<u8, (u64, u64)> = online_state.link.as_ref().map(|l| l.traffic().into_iter().map(|t| (t.id, (t.sent, t.heard))).collect()).unwrap_or_default();
     let mut players = Vec::new();
     let (mut up, mut down) = (0u64, 0u64);
-    for (id, p) in &coop.peers {
+    for (id, p) in &online_state.peers {
         let (sent, heard) = traffic.get(id).copied().unwrap_or_default();
         let (was_sent, was_heard) = admin.traffic.get(id).copied().unwrap_or((sent, heard));
         let (out, inb) = (sent.saturating_sub(was_sent), heard.saturating_sub(was_heard));
@@ -741,8 +741,8 @@ fn status(coop: &Coop, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>,
             "feet": state.map(|s| [s.feet[0].round(), s.feet[1].round(), s.feet[2].round()]),
             "actor": p.actor.map(|a| format!("{:08X}", a.0)),
             "lost": p.lost,
-            "admin": crate::online::roles::is_admin(coop, *id),
-            "god": crate::online::roles::is_god(coop, *id),
+            "admin": crate::online::roles::is_admin(online_state, *id),
+            "god": crate::online::roles::is_god(online_state, *id),
             "kbs_out": tenth(out as f64 / 1024.0 / f64::from(secs)),
             "kbs_in": tenth(inb as f64 / 1024.0 / f64::from(secs)),
         }));

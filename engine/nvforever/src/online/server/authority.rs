@@ -52,7 +52,7 @@
 use bevy::prelude::*;
 use fnv_sim::FormId;
 use super::passages::{near, Passages, ARRIVE};
-use nvf_coop::net::Place;
+use nvf_net::net::Place;
 use std::collections::{BTreeMap, VecDeque};
 
 /// The fastest a player may move, game units a second [design: a sprinting player with
@@ -303,7 +303,7 @@ impl Authority {
 
     /// The NPCs' places now (the server's NPC states), kept [`LAG_BACK`] for lag
     /// compensation (module notes).
-    pub(in crate::online) fn note_npcs(&mut self, npcs: &[nvf_coop::net::NpcState], now: f32) {
+    pub(in crate::online) fn note_npcs(&mut self, npcs: &[nvf_net::net::NpcState], now: f32) {
         if now - self.trail_at < TRAIL_EVERY {
             return;
         }
@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn an_npcs_recent_places_are_kept_for_a_hits_target() {
         let mut a = Authority::default();
-        let npc = |x: f32| nvf_coop::net::NpcState { reference: 0x1234, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0, health: 100 };
+        let npc = |x: f32| nvf_net::net::NpcState { reference: 0x1234, feet: [x, 0.0, 0.0], heading: 0.0, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0, health: 100 };
         for (i, t) in [0.0f32, 0.06, 0.12, 0.18, 0.24, 0.30].into_iter().enumerate() {
             a.note_npcs(&[npc(i as f32 * 100.0)], t);
         }

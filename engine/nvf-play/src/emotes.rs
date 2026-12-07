@@ -89,7 +89,7 @@ const fn looped(key: &'static str, name: &'static str, category: Category, enter
 use Category::*;
 
 /// Every emote, in the order the wire numbers them (an emote's id is its index plus one,
-/// `nvf_coop::net::EmoteState`): new ones go at the end. The clips are those the request
+/// `nvf_net::net::EmoteState`): new ones go at the end. The clips are those the request
 /// of 2026-11-09 named, checked in the load order's BSAs [observed: `Fallout - Meshes.bsa`
 /// and `HonestHearts - Main.bsa` listings; the lengths from fnvtool `nif anim`]. Left out:
 /// prop idles (a bottle, a guitar) and the hologram and creature clips of the same names.
@@ -609,7 +609,7 @@ fn input(
 }
 
 pub mod draw {
-    //! The emote wheel's look: the co-op interaction wheel's (`crate::coop_social::draw`),
+    //! The emote wheel's look: the online interaction wheel's (`crate::online::social::draw`),
     //! eight slices with the emotes' names.
 
     use super::{angle_of, EmoteBook, EmoteSlots, EmoteWheel, CATALOG, SLOTS};

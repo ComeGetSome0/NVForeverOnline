@@ -1,6 +1,6 @@
-//! Real-time VATS: the rules of the co-op lock-on (docs/spec-notes/realtime-vats.md).
+//! Real-time VATS: the rules of the online lock-on (docs/spec-notes/realtime-vats.md).
 //!
-//! In a co-op game the clock cannot stop for one player, so the VATS key locks on to a
+//! In an online game the clock cannot stop for one player, so the VATS key locks on to a
 //! hostile instead: shots at the locked target land by the VATS hit chance of the limb
 //! aimed at, Action Points drain while the lock is held and with every shot, a kill hands
 //! the lock on to the next hostile, and hits charge a critical meter. The behaviour and

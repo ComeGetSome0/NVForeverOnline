@@ -106,7 +106,7 @@ impl Game<'_> {
     /// stand-in, else 1 (another player's hit, a fall, an explosion with no owner).
     pub fn npc_damage_to(&self, attacker: Option<FormId>, target: FormId) -> f64 {
         match attacker {
-            Some(a) if self.npc_damage_mult != 1.0 && self.is_coop_actor(target) && self.npc_strength_applies(a) => self.npc_damage_mult,
+            Some(a) if self.npc_damage_mult != 1.0 && self.is_online_actor(target) && self.npc_strength_applies(a) => self.npc_damage_mult,
             _ => 1.0,
         }
     }

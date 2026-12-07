@@ -31,12 +31,12 @@
 //! (37 for 00), `spin`, `help` closes the help message, `exit` leaves. At exit, when the
 //! menu was asked for: "roulette summary: …".
 //!
-//! In co-op (`crate::coop_tables`) the wheel is shared [design]: the first player to open
+//! In online play (`crate::online::minigames::tables`) the wheel is shared [design]: the first player to open
 //! a casino's roulette owns the wheel there; the others near who open roulette at the same
 //! casino bet at it. Each player bets their own chips on the felt, and sees the others'
 //! stacks there in their colours (nvforever `roulette_view.rs`). Only the owner's Finish
 //! Bet spins, for everyone: the others' games follow its spin (the same sequence, pocket
-//! and time, [`CoopSeat`]) and each pays its own bets. A guest whose owner has gone for
+//! and time, [`OnlineSeat`]) and each pays its own bets. A guest whose owner has gone for
 //! [`GONE_SECONDS`] owns its wheel from then on.
 
 pub mod screen;
@@ -48,7 +48,7 @@ use crate::sfx::PlaySound;
 use crate::sim::SimState;
 use crate::{PlaySet, PlayState};
 use bevy::prelude::*;
-use crate::coop_tables::{game, RouletteView as TableRoulette, Tables};
+use crate::online::minigames::tables::{game, RouletteView as TableRoulette, Tables};
 use crate::ui_pointer::{Button, PointerState};
 use fnv_game::casino;
 use fnv_util::words::{tr, trf};
@@ -74,9 +74,9 @@ pub const FIRST_POINT: &str = "D12";
 /// A guest whose wheel's owner is unheard this long owns its wheel from then on [design].
 pub const GONE_SECONDS: f32 = 4.0;
 
-/// In co-op: the wheel this player bets at; its owner spins it for everyone at it.
+/// In online play: the wheel this player bets at; its owner spins it for everyone at it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct CoopSeat {
+pub struct OnlineSeat {
     pub owner: u8,
     pub me: u8,
     pub owner_name: String,
@@ -86,7 +86,7 @@ pub struct CoopSeat {
     pub gone_since: Option<f32>,
 }
 
-impl CoopSeat {
+impl OnlineSeat {
     pub fn owns(&self) -> bool {
         self.owner == self.me
     }
@@ -178,11 +178,11 @@ pub struct Session {
     /// camera stand where it does, the room around it the backdrop (nvforever
     /// `roulette_view.rs`).
     pub table_ref: Option<FormId>,
-    /// In co-op: the shared wheel.
-    pub coop: Option<CoopSeat>,
+    /// In online play: the shared wheel.
+    pub online: Option<OnlineSeat>,
     /// The other players betting at the same wheel.
     pub others: Vec<OtherBets>,
-    /// In co-op: this player pressed Finish Bet and waits for the others' (item 156).
+    /// In online play: this player pressed Finish Bet and waits for the others' (item 156).
     pub confirmed: bool,
     /// "Waiting for other bets... (names)" while this player is done and others are not.
     pub wait_line: Option<String>,
@@ -194,15 +194,15 @@ impl Session {
         self.phase == Phase::Betting && self.table.can_place(&self.cursor, self.bet, self.chips).is_ok()
     }
 
-    /// Whether this player spins the wheel (alone, or its co-op owner).
+    /// Whether this player spins the wheel (alone, or its online owner).
     pub fn spins_wheel(&self) -> bool {
-        self.coop.as_ref().is_none_or(|c| c.owns())
+        self.online.as_ref().is_none_or(|c| c.owns())
     }
 
     /// Whether Finish Bet can be pressed: alone, when it can spin; at a shared wheel, until
     /// this player is done betting (item 156).
     pub fn can_finish(&self) -> bool {
-        if self.coop.is_some() {
+        if self.online.is_some() {
             self.phase == Phase::Betting && !self.confirmed
         } else {
             self.can_spin()
@@ -214,9 +214,9 @@ impl Session {
         self.phase == Phase::Betting && self.spins_wheel() && (!self.table.bets.is_empty() || self.others.iter().any(|o| !o.bets.is_empty()))
     }
 
-    /// In co-op: whose wheel it is and what the others have on it.
+    /// In online play: whose wheel it is and what the others have on it.
     pub fn table_line(&self) -> Option<String> {
-        let c = self.coop.as_ref()?;
+        let c = self.online.as_ref()?;
         let mut parts = vec![if c.owns() { "Your wheel".to_string() } else { format!("{}'s wheel", c.owner_name) }];
         for o in &self.others {
             let total: u32 = o.bets.iter().map(|b| b.1).sum();
@@ -416,7 +416,7 @@ fn seed(aid: &RouletteAid, casino: FormId, now: f32) -> u64 {
     })
 }
 
-/// Roulette's stats, corner messages, key bindings, co-op tables and the play world.
+/// Roulette's stats, corner messages, key bindings, online tables and the play world.
 type RouletteExtras<'w> = (ResMut<'w, RouletteStats>, Option<ResMut<'w, crate::corner_messages::CornerMessages>>, Res<'w, crate::bindings::Bindings>, Option<Res<'w, Tables>>, Option<Res<'w, crate::PlayWorld>>);
 
 #[allow(clippy::too_many_arguments)]
@@ -487,20 +487,20 @@ fn open(
         Some(t) => info!("roulette: at the table {t} in the world (asked by {:?})", asked.table),
         None => info!("roulette: no table of {} near in the world; the menu draws its table alone", def.roulette_model.as_deref().unwrap_or("(no model)")),
     }
-    // In co-op: bets at a near player's wheel at this casino, else a wheel of our own.
-    let coop = tables.as_deref().filter(|t| t.on).and_then(|t| {
+    // In online play: bets at a near player's wheel at this casino, else a wheel of our own.
+    let online = tables.as_deref().filter(|t| t.on).and_then(|t| {
         let me = t.me?;
         let theirs = t.near.iter().filter(|p| **p != me).find_map(|p| {
             t.view(*p).filter(|v| v.0 == asked.casino.0 && v.1 == game::ROULETTE).and_then(|v| TableRoulette::decode(v.2)).filter(|v| v.owner == *p).map(|v| (*p, v.spin))
         });
         Some(match theirs {
             Some((owner, spin)) => {
-                info!("roulette: betting at {}'s wheel (co-op)", t.name(owner));
-                CoopSeat { owner, me, owner_name: t.name(owner), spins: spin, gone_since: None }
+                info!("roulette: betting at {}'s wheel (online)", t.name(owner));
+                OnlineSeat { owner, me, owner_name: t.name(owner), spins: spin, gone_since: None }
             }
             None => {
-                info!("roulette: a shared wheel at {} (co-op): the others can bet at it", def.name);
-                CoopSeat { owner: me, me, owner_name: t.name(me), spins: 0, gone_since: None }
+                info!("roulette: a shared wheel at {} (online): the others can bet at it", def.name);
+                OnlineSeat { owner: me, me, owner_name: t.name(me), spins: 0, gone_since: None }
             }
         })
     });
@@ -523,7 +523,7 @@ fn open(
         forced: None,
         rng: ChaCha8Rng::seed_from_u64(seed(&aid, asked.casino, now)),
         table_ref,
-        coop,
+        online,
         others: Vec::new(),
         confirmed: false,
         wait_line: None,
@@ -779,7 +779,7 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
                 }
                 Err(_) => play(sounds::INVALID),
             },
-            RouletteInput::Spin if s.coop.is_some() && s.phase == Phase::Betting => {
+            RouletteInput::Spin if s.online.is_some() && s.phase == Phase::Betting => {
                 // At a shared wheel Finish Bet says this player is done; the wheel spins
                 // once every player at it is (`follow_wheel`) (owner, playtest 119, 156).
                 if !s.confirmed {
@@ -791,7 +791,7 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
             }
             RouletteInput::Spin => {
                 if !s.spins_wheel() {
-                    let owner = s.coop.as_ref().map(|c| c.owner_name.clone()).unwrap_or_default();
+                    let owner = s.online.as_ref().map(|c| c.owner_name.clone()).unwrap_or_default();
                     s.status = Some([format!("{owner} spins the wheel."), String::new()]);
                     play(sounds::INVALID);
                     continue;
@@ -806,7 +806,7 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
                 if !start_spin(s, &mut sim, now, clip, pocket) {
                     continue;
                 }
-                if let Some(c) = s.coop.as_mut() {
+                if let Some(c) = s.online.as_mut() {
                     c.spins += 1;
                 }
                 stats.spins += 1;
@@ -835,12 +835,12 @@ fn start_spin(s: &mut Session, sim: &mut SimState, since: f32, clip: u8, pocket:
     true
 }
 
-/// In co-op: the others at this wheel (their bets, for the felt), and at a guest the
+/// In online play: the others at this wheel (their bets, for the felt), and at a guest the
 /// owner's spin followed: the same sequence, pocket and start.
 #[allow(clippy::too_many_arguments)]
 fn follow_wheel(time: AidTime, tables: Option<Res<Tables>>, mut screen: ResMut<RouletteScreen>, mut sim: ResMut<SimState>, mut stats: ResMut<RouletteStats>, mut sounds: MessageWriter<PlaySound>) {
     let Some(s) = screen.0.as_mut() else { return };
-    let Some(c) = s.coop.clone() else { return };
+    let Some(c) = s.online.clone() else { return };
     let Some(t) = tables.as_deref().filter(|t| t.on) else { return };
     let now = time.elapsed_secs();
     let casino = s.casino.0;
@@ -871,7 +871,7 @@ fn follow_wheel(time: AidTime, tables: Option<Res<Tables>>, mut screen: ResMut<R
             let pocket = s.forced.take().unwrap_or_else(|| rules::spin(&mut s.rng));
             let clip = (rand_core::RngCore::next_u32(&mut s.rng) % 3 + 1) as u8;
             if start_spin(s, &mut sim, now, clip, pocket) {
-                if let Some(c) = s.coop.as_mut() {
+                if let Some(c) = s.online.as_mut() {
                     c.spins += 1;
                 }
                 stats.spins += 1;
@@ -883,7 +883,7 @@ fn follow_wheel(time: AidTime, tables: Option<Res<Tables>>, mut screen: ResMut<R
     }
     let owner = views.iter().find(|(p, v)| *p == c.owner && v.owner == c.owner).map(|(_, v)| v.clone());
     let Some(v) = owner else {
-        let seat = s.coop.as_mut().expect("checked above");
+        let seat = s.online.as_mut().expect("checked above");
         let since = *seat.gone_since.get_or_insert(now);
         if now - since > GONE_SECONDS && s.phase == Phase::Betting {
             info!("roulette: {}'s wheel is gone; the wheel is this player's now", seat.owner_name);
@@ -894,12 +894,12 @@ fn follow_wheel(time: AidTime, tables: Option<Res<Tables>>, mut screen: ResMut<R
         }
         return;
     };
-    s.coop.as_mut().expect("checked above").gone_since = None;
+    s.online.as_mut().expect("checked above").gone_since = None;
     if !(v.spinning && v.spin != c.spins && s.phase == Phase::Betting) {
         return;
     }
     let Some(pocket) = v.pocket else { return };
-    s.coop.as_mut().expect("checked above").spins = v.spin;
+    s.online.as_mut().expect("checked above").spins = v.spin;
     if start_spin(s, &mut sim, now - v.elapsed.max(0.0), v.clip.clamp(1, 3), pocket) {
         info!("roulette: following {}'s spin {} ({:.1} s in)", c.owner_name, v.spin, v.elapsed);
         stats.spins += 1;
@@ -1031,7 +1031,7 @@ pub fn report_progress_fixture(step: usize) -> RouletteScreen {
         forced: None,
         rng: ChaCha8Rng::seed_from_u64(step as u64),
         table_ref: None,
-        coop: None,
+        online: None,
         others: vec![],
         confirmed: false,
         wait_line: None,

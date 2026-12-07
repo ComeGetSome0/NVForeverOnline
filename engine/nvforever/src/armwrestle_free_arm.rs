@@ -319,7 +319,7 @@ pub fn rest(
                     };
                     Some(((e, r.clone()), phase))
                 })
-                // Another player's puppet on it (co-op): seated while near enough, the
+                // Another player's puppet on it (online): seated while near enough, the
                 // reach letting go as it gets up.
                 .or_else(|| {
                     rigs.iter()

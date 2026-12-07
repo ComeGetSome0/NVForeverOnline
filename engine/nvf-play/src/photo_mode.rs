@@ -27,9 +27,9 @@
 //! and the view goes back to the player as it was (first or third person, the field of
 //! view).
 //!
-//! **Solo and co-op** [owner, 2026-11-09 23:43]. Alone, the game pauses: the world stands
+//! **Solo and online** [owner, 2026-11-09 23:43]. Alone, the game pauses: the world stands
 //! still as under a menu (`PlayState::Menu`) and so does the picture (the virtual clock,
-//! `crate::pause::freeze_picture`). In co-op nothing is paused: the world, its NPCs,
+//! `crate::pause::freeze_picture`). In online play nothing is paused: the world, its NPCs,
 //! combat, the other players and the clock go on in every game, and enemies can still
 //! attack the photographer; only this player's view holds still to frame the shot
 //! ([`HeldView`]: what is drawn keeps the place and pose it had when photo mode opened,
@@ -536,8 +536,8 @@ pub struct PhotoMode {
     pub on: bool,
     /// Open and taking the controls this frame (no console over it).
     pub active: bool,
-    /// Opened in co-op: the world goes on, only the view holds.
-    pub coop: bool,
+    /// Opened in online play: the world goes on, only the view holds.
+    pub online: bool,
     pub settings: PhotoSettings,
     /// The tab shown ([`Tab::ALL`]) and the option chosen on it.
     pub tab: usize,
@@ -584,13 +584,13 @@ pub struct PhotoMode {
 impl PhotoMode {
     /// Alone, photo mode holds the world as a menu does.
     pub fn holds_world(&self) -> bool {
-        self.on && !self.coop
+        self.on && !self.online
     }
 
-    /// In co-op, photo mode holds only this player's view: what is drawn stands still (poses,
+    /// In online play, photo mode holds only this player's view: what is drawn stands still (poses,
     /// particles, faces, water, wind, clouds, the sky) while the world goes on under it.
     pub fn holds_view(&self) -> bool {
-        self.on && self.coop
+        self.on && self.online
     }
 
     /// Brightness, saturation and contrast factors for the grade while open.
@@ -734,7 +734,7 @@ struct GridRoot;
 #[derive(Component)]
 struct NoticeRoot;
 
-/// Co-op: what is drawn holds the pose it had when photo mode opened, while the game reads
+/// Online: what is drawn holds the pose it had when photo mode opened, while the game reads
 /// the live one. After the transforms are propagated each frame, every entity that moved
 /// is drawn where it was then (its `GlobalTransform` swapped for the one kept at the
 /// start); at the next frame's start the live one goes back, so the simulation, the
@@ -756,7 +756,7 @@ struct HeldView {
 pub struct HeldViewSet;
 
 /// Run condition: photo mode is closed, so what only moves the picture runs. While it is
-/// open those systems wait and catch up on close: in co-op the world's clock goes on under
+/// open those systems wait and catch up on close: in online play the world's clock goes on under
 /// the held view, and alone the paused clock leaves a few on the real clock (lip sync).
 pub fn view_live(photo: Option<Res<PhotoMode>>) -> bool {
     !photo.is_some_and(|p| p.on)
@@ -815,8 +815,8 @@ impl Plugin for PhotoModePlugin {
     }
 }
 
-/// Whether the player is in a co-op game (the lobby lists its players).
-fn in_coop(lobby: Option<&crate::lobby::LobbyState>) -> bool {
+/// Whether the player is in an online game (the lobby lists its players).
+fn is_online(lobby: Option<&crate::lobby::LobbyState>) -> bool {
     lobby.is_some_and(|l| !l.players.is_empty())
 }
 
@@ -898,10 +898,10 @@ fn toggle(
     if resuming {
         return;
     }
-    // `open-coop` (test aid): opened as in a co-op game, the world going on under the held
+    // `open-coop` (test aid): opened as in an online game, the world going on under the held
     // view, so the hold can be checked in one window.
-    let as_coop = by_aid(&mut aid_actions, "open-coop");
-    let asked = std::mem::take(&mut request.0) || by_aid(&mut aid_actions, "open") || as_coop || pressed;
+    let as_online = by_aid(&mut aid_actions, "open-coop");
+    let asked = std::mem::take(&mut request.0) || by_aid(&mut aid_actions, "open") || as_online || pressed;
     if !asked {
         return;
     }
@@ -915,7 +915,7 @@ fn toggle(
         Projection::Perspective(p) => p.fov,
         _ => crate::free_cam::vertical_fov(75.0),
     };
-    let coop = in_coop(lobby.as_deref()) || as_coop;
+    let online = is_online(lobby.as_deref()) || as_online;
     let pivot = body.pivot.unwrap_or(p.eye());
     let cam = space::to_game(t.translation);
     let v = [pivot[0] - cam[0], pivot[1] - cam[1], pivot[2] - cam[2]];
@@ -927,16 +927,16 @@ fn toggle(
         (v[0].atan2(v[1]), (v[2] / len).asin().clamp(-MAX_PITCH, MAX_PITCH), len.clamp(MIN_DIST, MAX_DIST))
     };
     let f = &mut *photo;
-    (f.on, f.active, f.coop, f.selected, f.panel_hidden, f.shot, f.warning, f.held, f.notice) = (true, true, coop, 0, false, Shot::Idle, None, None, None);
+    (f.on, f.active, f.online, f.selected, f.panel_hidden, f.shot, f.warning, f.held, f.notice) = (true, true, online, 0, false, Shot::Idle, None, None, None);
     (f.heading, f.pitch, f.dist, f.pan, f.pov, f.vfov) = (heading, pitch, dist, [0.0; 3], control.pov, vfov);
     (f.tab, f.free_at, f.auto_focus, f.light_row) = (0, None, dist, 0);
     f.lights.clear();
     f.settings = PhotoSettings::new(game_fov(vfov));
     control.pov = Pov::Third;
-    if !coop {
+    if !online {
         next.set(PlayState::Menu);
     }
-    let what = if coop { "co-op: the view holds, the world goes on" } else { "solo: the game pauses" };
+    let what = if online { "online: the view holds, the world goes on" } else { "solo: the game pauses" };
     info!("photo mode: open ({what}), zoom {:.0}°", f.settings.fov);
 }
 
@@ -944,7 +944,7 @@ fn close_photo(photo: &mut PhotoMode, control: &mut PlayerControl, next: &mut Ne
     photo.on = false;
     photo.active = false;
     control.pov = photo.pov;
-    if !photo.coop {
+    if !photo.online {
         next.set(PlayState::Playing);
     }
     photo.settings.reset();
@@ -1400,7 +1400,7 @@ fn adjust(
 const HIT_LINE: &str = "You are being hit!";
 const FIGHT_LINE: &str = "Enemies nearby: combat!";
 
-/// A hit on the player or a fight starting puts a warning on the panel (co-op: the world
+/// A hit on the player or a fight starting puts a warning on the panel (online: the world
 /// goes on).
 fn warn_on_hits(
     real: Res<Time<Real>>,
@@ -1409,7 +1409,7 @@ fn warn_on_hits(
     after: Option<Res<crate::after_combat::AfterCombat>>,
     mut photo: ResMut<PhotoMode>,
 ) {
-    // This game's own hits, and on a co-op guest the host's hits on this player (the
+    // This game's own hits, and on an online guest the host's hits on this player (the
     // host runs the fights there: no fight is seen in the guest's own world).
     let player = fnv_sim::FormId::PLAYER_REF;
     let own = hits.read().filter(|h| h.form_id == player.0).count();
@@ -1543,9 +1543,9 @@ fn hide_interface(
 /// What the held view holds: drawn things, not the cameras or the interface.
 type Drawn = (Without<Camera>, Without<Node>, Without<crate::photo_lights::PhotoLightSource>);
 
-/// Co-op: what is drawn on the frame photo mode opens is kept.
+/// Online: what is drawn on the frame photo mode opens is kept.
 fn keep_start(photo: Res<PhotoMode>, mut held: ResMut<HeldView>, all: Query<(Entity, &GlobalTransform), Drawn>, cams: Query<Entity, With<PlayerCamera>>, children: Query<&Children>) {
-    let want = photo.on && photo.coop;
+    let want = photo.on && photo.online;
     if want == held.on {
         return;
     }
@@ -1560,7 +1560,7 @@ fn keep_start(photo: Res<PhotoMode>, mut held: ResMut<HeldView>, all: Query<(Ent
     info!("photo mode: the view holds ({} things drawn as they are now; the world goes on)", held.frozen.len());
 }
 
-/// Co-op: draw what moved where it was kept; the live place is put back at the next
+/// Online: draw what moved where it was kept; the live place is put back at the next
 /// frame's start ([`restore_live`]).
 fn hold_view(mut held: ResMut<HeldView>, mut moved: Query<(Entity, &mut GlobalTransform), (Changed<GlobalTransform>, Drawn)>) {
     if !held.on {
@@ -1779,7 +1779,7 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
                 y += warn_h;
             }
             c.text_in(p, FontKind::Title, "PHOTO MODE", PAD, y - 4.0, false, bright);
-            let mode = if f.coop { "Co-op: the world goes on" } else { "Paused" };
+            let mode = if f.online { "Online: the world goes on" } else { "Paused" };
             c.text_in(p, FontKind::Body, mode, PAD, y + title_h - 14.0, false, dim);
             y += title_h + 30.0;
             // The tabs: the one shown bright and underlined.
@@ -2230,17 +2230,17 @@ mod tests {
     }
 
     #[test]
-    fn solo_holds_the_world_and_coop_does_not() {
+    fn solo_holds_the_world_and_online_does_not() {
         let mut f = PhotoMode { on: true, ..Default::default() };
         assert!(f.holds_world());
-        f.coop = true;
+        f.online = true;
         assert!(!f.holds_world());
         assert_eq!(f.look(), Some((1.0, 1.0, 1.0)));
         f.on = false;
         assert!(!f.holds_world());
         assert_eq!(f.look(), None);
-        assert!(in_coop(Some(&crate::lobby::LobbyState { players: vec!["a (host)".into(), "b".into()], ..Default::default() })));
-        assert!(!in_coop(Some(&crate::lobby::LobbyState::default())));
-        assert!(!in_coop(None));
+        assert!(is_online(Some(&crate::lobby::LobbyState { players: vec!["a (host)".into(), "b".into()], ..Default::default() })));
+        assert!(!is_online(Some(&crate::lobby::LobbyState::default())));
+        assert!(!is_online(None));
     }
 }

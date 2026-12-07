@@ -1,5 +1,5 @@
 //! The online screens (private fork, not upstream; the network side is nvforever
-//! `coop.rs`). The main menu's Join Server entry opens the join screen: the server's
+//! `online.rs`). The main menu's Join Server entry opens the join screen: the server's
 //! address typed in, Join, and once the server answers the game starts again in the
 //! world joined to it ([`JoinRun`]), where the server puts this player's character (the
 //! log-in screen first, `crate::account_screen`).
@@ -77,7 +77,7 @@ pub enum Joining {
     Failed(String),
 }
 
-/// What the network side says (written by nvforever `coop.rs`).
+/// What the network side says (written by nvforever `online.rs`).
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 pub struct LobbyState {
     /// The players on the server, this game's first.

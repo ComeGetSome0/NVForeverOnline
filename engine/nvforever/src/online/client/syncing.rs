@@ -1,7 +1,7 @@
 //! The syncing screen (queue item 186, the owner's addition of 2026-11-10) [design].
 //!
 //! A guest that has just joined sees a black screen with the Swift Learner picture and "Syncing..."
-//! (`nvf_play::coop_downed::SyncingScreen`) until its game holds the host's world as it is
+//! (`nvf_play::online::downed::SyncingScreen`) until its game holds the host's world as it is
 //! now, so it never sees what its own world had there (an NPC the server's scripts had
 //! disabled still standing, NPCs where its own game left them).
 //!
@@ -21,13 +21,13 @@
 //! - **Never stuck.** It comes down after [`GIVE_UP`] whatever has come, and at once if
 //!   the host is lost or the lobby ends (log lines say which).
 //!
-//! Log: `co-op: syncing: ...`.
+//! Log: `online: syncing: ...`.
 
-use crate::online::{at_main_menu, place_of, Coop, HIDE_AFTER, HOST_SETTLE};
+use crate::online::{at_main_menu, place_of, OnlineState, HIDE_AFTER, HOST_SETTLE};
 use bevy::prelude::*;
-use nvf_coop::net::Place;
-use nvf_coop::repl::{self, Effect};
-use nvf_play::coop_downed::SyncingScreen;
+use nvf_net::net::Place;
+use nvf_net::repl::{self, Effect};
+use nvf_play::online::downed::SyncingScreen;
 use nvf_play::loading::Loading;
 use nvf_play::Location;
 use std::collections::HashSet;
@@ -77,7 +77,7 @@ fn ready(now: f32, answered: Option<f32>, presence: bool, host_here_since: Optio
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn syncing(
     time: Res<Time>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     loading: Option<Res<Loading>>,
     loc: Option<Res<Location>>,
     player: Option<Res<nvf_play::player::Player>>,
@@ -86,14 +86,14 @@ pub(in crate::online) fn syncing(
     mut st: Local<Sync>,
 ) {
     let now = time.elapsed_secs();
-    let coop = &mut *coop;
-    let welcomed = coop.is_guest() && coop.link.as_ref().and_then(|l| l.id()).is_some();
+    let online_state = &mut *online_state;
+    let welcomed = online_state.is_guest() && online_state.link.as_ref().and_then(|l| l.id()).is_some();
     if !st.decided {
         if !welcomed {
             return;
         }
         st.decided = true;
-        info!("co-op: syncing: a first join: the syncing screen holds until this game has the host's world");
+        info!("online: syncing: a first join: the syncing screen holds until this game has the host's world");
         st.up = true;
         st.since = now;
     }
@@ -102,23 +102,23 @@ pub(in crate::online) fn syncing(
         return;
     }
     let down = |st: &mut Sync, screen: &mut SyncingScreen, why: &str| {
-        info!("co-op: syncing: {why}: the syncing screen comes down after {:.1} s", now - st.since);
+        info!("online: syncing: {why}: the syncing screen comes down after {:.1} s", now - st.since);
         st.up = false;
         screen.0 = false;
     };
-    if !welcomed || coop.host_lost || at_main_menu(main_menu.as_deref()) {
+    if !welcomed || online_state.host_lost || at_main_menu(main_menu.as_deref()) {
         down(&mut st, &mut screen, "the host is gone or the lobby ended");
         return;
     }
     screen.0 = true;
     // The server's plugins checked, fetched or the game starting again with them
     // (`plugin_sync`): held, and not given up on meanwhile.
-    if coop.plugin_sync.busy() {
+    if online_state.plugin_sync.busy() {
         st.since = now;
         return;
     }
     if now - st.since >= GIVE_UP {
-        let what = match (st.answered, coop.presence.complete) {
+        let what = match (st.answered, online_state.presence.complete) {
             (None, _) => "no answer from the host",
             (Some(_), false) => "the host's presence list not whole",
             _ => "the host's NPCs not settled",
@@ -132,17 +132,17 @@ pub(in crate::online) fn syncing(
     }
     let settled = *st.settled.get_or_insert(now);
     // The answer to what was asked.
-    if let (Some((serial, _)), Some(done)) = (st.asked, coop.repl.sync_done) {
+    if let (Some((serial, _)), Some(done)) = (st.asked, online_state.repl.sync_done) {
         if done == serial && st.answered.is_none() {
             st.answered = Some(now);
-            info!("co-op: syncing: the host's answer came {:.1} s after the ask", now - st.asked.map_or(now, |(_, at)| at));
+            info!("online: syncing: the host's answer came {:.1} s after the ask", now - st.asked.map_or(now, |(_, at)| at));
         }
     }
     if st.answered.is_none() && now - settled >= ASK_AFTER && (st.asked.is_none_or(|(_, at)| now - at >= ASK_AGAIN) || st.asked_in.is_some() && st.asked_in != loc.as_deref().map(place_of)) {
         // This game's digest first (the host sends back what its own save changed here),
         // then, on a later frame, the ask behind it on the same stream.
         if st.digest.is_none_or(|at| st.asked.is_some_and(|(_, asked)| asked >= at)) {
-            coop.repl.digest_now();
+            online_state.repl.digest_now();
             st.digest = Some(now);
             return;
         }
@@ -151,18 +151,18 @@ pub(in crate::online) fn syncing(
         }
         let serial = st.asked.map_or(1, |(s, _)| s + 1);
         let (Some(place), Some(feet)) = (loc.as_deref().map(place_of), player.as_deref().map(|p| p.feet)) else { return };
-        if let Some(link) = coop.link.as_ref() {
+        if let Some(link) = online_state.link.as_ref() {
             for item in repl::pack_effects(&[Effect::Sync { serial, done: false, place, feet }], 1000) {
                 link.send_reliable(None, item);
             }
-            info!("co-op: syncing: asked the host for its world here ({serial})");
+            info!("online: syncing: asked the host for its world here ({serial})");
             st.asked = Some((serial, now));
             st.asked_in = Some(place);
         }
     }
     let here = loc.as_deref().map(place_of);
-    let host_here_since = coop.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
-    if ready(now, st.answered, coop.presence.complete, host_here_since) {
+    let host_here_since = online_state.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
+    if ready(now, st.answered, online_state.presence.complete, host_here_since) {
         down(&mut st, &mut screen, &format!("synced ({})", if host_here_since.is_some() { "the host's NPCs placed here" } else { "the host elsewhere" }));
     }
 }
@@ -177,14 +177,14 @@ pub(in crate::online) fn syncing(
 /// place from the server: it stays where its game started).
 pub(in crate::online) fn join_flow(
     time: Res<Time<Real>>,
-    coop: Res<Coop>,
+    online_state: Res<OnlineState>,
     loading: Option<Res<Loading>>,
     mut joining: ResMut<nvf_play::joining::Joining>,
     mut screen: ResMut<SyncingScreen>,
     mut st: Local<JoinFlow>,
 ) {
     let now = time.elapsed_secs();
-    let online = coop.link.as_ref().and_then(|l| l.id()).is_some() && coop.server_heard();
+    let online = online_state.link.as_ref().and_then(|l| l.id()).is_some() && online_state.server_heard();
     if !online || st.finished {
         joining.set(nvf_play::joining::Phase::Playing);
         if !online {
@@ -192,8 +192,8 @@ pub(in crate::online) fn join_flow(
         }
         return;
     }
-    let logged = matches!(coop.accounts.answered, Some(Ok(_)));
-    let ready = logged && !coop.characters.to_make() && coop.characters.made_or_kept();
+    let logged = matches!(online_state.accounts.answered, Some(Ok(_)));
+    let ready = logged && !online_state.characters.to_make() && online_state.characters.made_or_kept();
     if !ready {
         joining.set(nvf_play::joining::Phase::Backdrop);
         st.ready_at = None;
@@ -203,9 +203,9 @@ pub(in crate::online) fn join_flow(
     joining.set(nvf_play::joining::Phase::Covered);
     screen.0 = true;
     let busy = loading.as_deref().is_some_and(|l| l.active() || l.server_busy);
-    let placed = coop.life.placed;
+    let placed = online_state.life.placed;
     if (placed && !busy && now - since >= 0.5) || (!placed && now - since >= JOIN_PLACE_WAIT) {
-        info!("co-op: joining: {} after {:.1} s: playing", if placed { "in its place, the place's state here" } else { "no place from the server: where this game started" }, now - since);
+        info!("online: joining: {} after {:.1} s: playing", if placed { "in its place, the place's state here" } else { "no place from the server: where this game started" }, now - since);
         st.finished = true;
         screen.0 = false;
         joining.set(nvf_play::joining::Phase::Playing);
@@ -282,22 +282,22 @@ const ARRIVE_JUMP: f32 = 4000.0;
 pub(in crate::online) fn arrive(
     time: Res<Time<Real>>,
     game_time: Res<Time>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     loading: Option<ResMut<Loading>>,
     loc: Option<Res<Location>>,
     player: Option<Res<nvf_play::player::Player>>,
     mut st: Local<Arrive>,
 ) {
     let Some(mut loading) = loading else { return };
-    let coop = &mut *coop;
-    let online = coop.server_heard() && coop.link.as_ref().and_then(|l| l.id()).is_some();
+    let online_state = &mut *online_state;
+    let online = online_state.server_heard() && online_state.link.as_ref().and_then(|l| l.id()).is_some();
     let here = loc.as_deref().map(place_of);
     let feet = player.as_deref().map(|p| p.feet);
     let (Some(here), Some(feet), true) = (here, feet, online) else {
         st.going = None;
         st.place = here;
         st.feet = feet;
-        coop.arrival = Arrival::default();
+        online_state.arrival = Arrival::default();
         if loading.server_busy {
             loading.server_busy = false;
         }
@@ -305,7 +305,7 @@ pub(in crate::online) fn arrive(
     };
     let now = time.elapsed_secs();
     if !loading.active() {
-        coop.arrival.at = None;
+        online_state.arrival.at = None;
     }
     let jumped = matches!(here, Place::Exterior(_)) && st.feet.is_some_and(|f| (f[0] - feet[0]).hypot(f[1] - feet[1]) > ARRIVE_JUMP);
     st.feet = Some(feet);
@@ -315,10 +315,10 @@ pub(in crate::online) fn arrive(
     if loading.active() && ((new && st.going.is_none_or(|g| g.place != here)) || (jumped && st.going.is_none())) {
         st.going = Some(Going { place: here, since: now, digest: false, asked: None, answered: None });
         loading.server_busy = true;
-        coop.npcs.clear();
-        coop.unheard.clear();
-        coop.arrival = Arrival { at: Some(here), synced: None };
-        info!("co-op: arriving in {here:?}: the loading screen waits for the server's state of it");
+        online_state.npcs.clear();
+        online_state.unheard.clear();
+        online_state.arrival = Arrival { at: Some(here), synced: None };
+        info!("online: arriving in {here:?}: the loading screen waits for the server's state of it");
     }
     st.place = Some(here);
     let Some(mut g) = st.going else {
@@ -329,25 +329,25 @@ pub(in crate::online) fn arrive(
     if now - g.since >= ARRIVE_GIVE_UP {
         done = Some("gave up waiting for the server's state".to_string());
     } else if let Some(serial) = g.asked {
-        if g.answered.is_none() && coop.repl.sync_done == Some(serial) {
+        if g.answered.is_none() && online_state.repl.sync_done == Some(serial) {
             g.answered = Some(now);
-            let npcs = if coop.repl.here_in.0 == serial { std::mem::take(&mut coop.repl.here_in.1) } else { HashSet::new() };
-            coop.arrival.synced = Some((here, game_time.elapsed_secs(), npcs));
+            let npcs = if online_state.repl.here_in.0 == serial { std::mem::take(&mut online_state.repl.here_in.1) } else { HashSet::new() };
+            online_state.arrival.synced = Some((here, game_time.elapsed_secs(), npcs));
         }
-        if let (Some(at), Some((_, npcs))) = (g.answered, coop.arrival.synced_in(Some(here))) {
-            let missing = npcs.iter().filter(|r| !coop.npcs.contains_key(r)).count();
+        if let (Some(at), Some((_, npcs))) = (g.answered, online_state.arrival.synced_in(Some(here))) {
+            let missing = npcs.iter().filter(|r| !online_state.npcs.contains_key(r)).count();
             if missing == 0 || now - at >= ARRIVE_NPCS {
                 done = Some(format!("the server's state came ({} NPCs, {missing} not heard)", npcs.len()));
             }
         }
     } else if !g.digest {
         // What this game holds there from an earlier visit, for the server to set right.
-        coop.repl.digest_now();
+        online_state.repl.digest_now();
         g.digest = true;
     } else if now - g.since >= ARRIVE_ASK_AFTER {
         st.serial = st.serial.wrapping_add(1);
         let serial = ARRIVE_SERIALS + st.serial;
-        if let Some(link) = coop.link.as_ref() {
+        if let Some(link) = online_state.link.as_ref() {
             for item in repl::pack_effects(&[Effect::Sync { serial, done: false, place: here, feet }], 1000) {
                 link.send_reliable(None, item);
             }
@@ -356,7 +356,7 @@ pub(in crate::online) fn arrive(
     }
     st.going = Some(g);
     if let Some(why) = done {
-        info!("co-op: arriving in {:?}: {why} after {:.2} s", g.place, now - g.since);
+        info!("online: arriving in {:?}: {why} after {:.2} s", g.place, now - g.since);
         st.going = None;
         loading.server_busy = false;
     }

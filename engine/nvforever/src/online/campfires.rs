@@ -1,4 +1,4 @@
-//! Lit campfires in co-op (owner's request 2026-11-07, after queue item 54): a campfire of
+//! Lit campfires in online play (owner's request 2026-11-07, after queue item 54): a campfire of
 //! Burning Campfire Redone (`fnv_game::campfire`) that one player lights burns in every
 //! player's game, and goes out in all of them together [design].
 //!
@@ -24,15 +24,15 @@
 //! On an online server a guest's campfire is lit only within reach of its stand-in
 //! (`checks::PICK_REACH`, §26.31; refused: `checks: player N (name)'s campfire refused`).
 //!
-//! Log: `co-op: campfire 0x… lit for <guest>: …`, `co-op: campfire 0x… burns in the
-//! host's game: lit here (5 fires)`, `co-op: campfire 0x…: out in the host's game, N
+//! Log: `online: campfire 0x… lit for <guest>: …`, `online: campfire 0x… burns in the
+//! host's game: lit here (5 fires)`, `online: campfire 0x…: out in the host's game, N
 //! fires out here`.
 
-use super::{label, Coop};
+use super::{label, OnlineState};
 use bevy::prelude::*;
 use fnv_game::campfire::Lit;
 use fnv_sim::FormId;
-use nvf_coop::net;
+use nvf_net::net;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The host makes its list again this often (seconds).
@@ -46,7 +46,7 @@ const OWN_HELD: f32 = 3.0;
 /// (seconds) of the first are one request.
 const COPIES_WITHIN: f32 = 0.5;
 
-/// What co-op keeps of the campfires ([`Coop::campfires`]).
+/// What online keeps of the campfires ([`OnlineState::campfires`]).
 #[derive(Default)]
 pub(super) struct Shared {
     /// A host's: the campfires lit in its game, and guests' requests (who, which) not yet
@@ -74,21 +74,21 @@ impl Shared {
     }
 }
 
-/// Campfires in co-op (module notes).
-pub(super) fn share_campfires(mut coop: ResMut<Coop>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
+/// Campfires in online play (module notes).
+pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let now = time.elapsed_secs();
-    let coop = &mut *coop;
-    let (Some(link), Some(mut sim), Some(mut script)) = (coop.link.as_ref(), sim, script) else {
-        if coop.link.is_none() {
-            coop.campfires = Shared::default();
+    let online_state = &mut *online_state;
+    let (Some(link), Some(mut sim), Some(mut script)) = (online_state.link.as_ref(), sim, script) else {
+        if online_state.link.is_none() {
+            online_state.campfires = Shared::default();
         }
         return;
     };
     let script = &mut *script;
     let mine = std::mem::take(&mut script.campfires_lit);
     let Some(rt) = script.rt.as_mut() else { return };
-    let c = &mut coop.campfires;
-    let peers = &coop.peers;
+    let c = &mut online_state.campfires;
+    let peers = &online_state.peers;
     let name = |id: u8| label(id, &peers.get(&id).map_or(String::new(), |p| p.name.clone()));
     if link.is_host() {
         c.lit.extend(mine);
@@ -99,7 +99,7 @@ pub(super) fn share_campfires(mut coop: ResMut<Coop>, time: Res<Time>, sim: Opti
         // (§26.31).
         if super::server() {
             use super::server::checks;
-            let (refused, store) = (&mut coop.checks, coop.characters.store());
+            let (refused, store) = (&mut online_state.checks, online_state.characters.store());
             asked.retain(|&(id, r)| {
                 let at = peers.get(&id).and_then(|p| p.actor).and_then(|a| checks::spot_of(&sim.world, a));
                 match checks::within(at, checks::spot_of(&sim.world, FormId(r)), checks::PICK_REACH) {
@@ -115,10 +115,10 @@ pub(super) fn share_campfires(mut coop: ResMut<Coop>, time: Res<Time>, sim: Opti
         let list = nvf_play::script::with_world(rt, &mut sim, |rt| {
             for (id, r) in asked {
                 match rt.game.light_campfire(FormId(r)) {
-                    Ok(Lit::Placed(fires)) => info!("co-op: campfire {r:#010X} lit for {}: {} fires placed", name(id), fires.len()),
-                    Ok(Lit::Restarted(fires)) => info!("co-op: campfire {r:#010X} lit for {}: burning already, {} fires start again", name(id), fires.len()),
+                    Ok(Lit::Placed(fires)) => info!("online: campfire {r:#010X} lit for {}: {} fires placed", name(id), fires.len()),
+                    Ok(Lit::Restarted(fires)) => info!("online: campfire {r:#010X} lit for {}: burning already, {} fires start again", name(id), fires.len()),
                     Err(e) => {
-                        warn!("co-op: campfire {r:#010X} not lit for {}: {e}", name(id));
+                        warn!("online: campfire {r:#010X} not lit for {}: {e}", name(id));
                         continue;
                     }
                 }
@@ -138,7 +138,7 @@ pub(super) fn share_campfires(mut coop: ResMut<Coop>, time: Res<Time>, sim: Opti
     }
     for r in mine {
         if c.own.insert(r, now).is_none() {
-            info!("co-op: this player lit campfire {r:#010X}: the host lights it too");
+            info!("online: this player lit campfire {r:#010X}: the host lights it too");
         }
         c.here.insert(r);
         link.send_campfire(r);
@@ -159,10 +159,10 @@ pub(super) fn share_campfires(mut coop: ResMut<Coop>, time: Res<Time>, sim: Opti
                         let n = match lit {
                             Lit::Placed(f) | Lit::Restarted(f) => f.len(),
                         };
-                        info!("co-op: campfire {r:#010X} burns in the host's game: lit here ({n} fires)");
+                        info!("online: campfire {r:#010X} burns in the host's game: lit here ({n} fires)");
                     }
                     Err(e) => {
-                        warn!("co-op: campfire {r:#010X} burns in the host's game, not here: {e}");
+                        warn!("online: campfire {r:#010X} burns in the host's game, not here: {e}");
                         continue;
                     }
                 }
@@ -172,7 +172,7 @@ pub(super) fn share_campfires(mut coop: ResMut<Coop>, time: Res<Time>, sim: Opti
             if !full {
                 let n = rt.game.put_out_campfire(id, true);
                 if n > 0 {
-                    info!("co-op: campfire {r:#010X}: its silent fires are out in the host's game, {n} out here");
+                    info!("online: campfire {r:#010X}: its silent fires are out in the host's game, {n} out here");
                 }
             }
         }
@@ -181,7 +181,7 @@ pub(super) fn share_campfires(mut coop: ResMut<Coop>, time: Res<Time>, sim: Opti
                 return true;
             }
             let n = rt.game.put_out_campfire(FormId(*r), false);
-            info!("co-op: campfire {r:#010X}: out in the host's game, {n} fires out here");
+            info!("online: campfire {r:#010X}: out in the host's game, {n} fires out here");
             false
         });
     });

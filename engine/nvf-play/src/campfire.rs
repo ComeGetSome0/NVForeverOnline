@@ -11,8 +11,8 @@
 //! plugin, campfires keep their single action.
 //!
 //! What this player lit (either action) is queued in
-//! [`crate::script::ScriptState::campfires_lit`] for co-op, which keeps lit campfires the
-//! same in every player's game (`nvforever::coop`, `share_campfires`).
+//! [`crate::script::ScriptState::campfires_lit`] for online, which keeps lit campfires the
+//! same in every player's game (`nvforever::online`, `share_campfires`).
 //!
 //! While the campfire under the crosshair burns (its fires stand at it,
 //! [`fnv_game::game::Game::campfire_fires`]), the prompt drops "Light fire" and keeps

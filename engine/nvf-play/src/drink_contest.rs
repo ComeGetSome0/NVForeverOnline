@@ -3,15 +3,15 @@
 //! deterministic from a seed); this is what a player sees and does, in the casino games'
 //! HUD [design; the original game has no drinking contest].
 //!
-//! - **Starting** ([`DrinkStart`]): sent by drink-b's stake page (`drink_coop`), alone or
-//!   in co-op on every machine with the same seed and drinkers, once the bottle prop
+//! - **Starting** ([`DrinkStart`]): sent by drink-b's stake page (`drink_online`), alone or
+//!   in online play on every machine with the same seed and drinkers, once the bottle prop
 //!   (drink-c) is activated. The screen opens at once ([`DrinkScreen`]). The world goes on
 //!   under it (the drinkers' idles, a pass-out's fall: drink-c); the player's moving,
 //!   looking, fighting, Pip-Boy and sneaking are held while it is open, as a script's
 //!   DisablePlayerControls would ([`LOCK_KEY`]). [`npc_drinker`] and [`player_drinker`]
 //!   make the drinkers, Endurance from their records.
 //! - **Ticks**: the contest runs whole ticks at `TICK_HZ` from aid time, catching up when
-//!   frames are slow. **Co-op** ([`DrinkLink`], filled by drink-b): every screen runs the
+//!   frames are slow. **Online** ([`DrinkLink`], filled by drink-b): every screen runs the
 //!   whole contest from the seed; the host's ([`DrinkLink::authority`]) decides who passes
 //!   out and who wins, the guests' copies are followers (`Contest::follower`) that take
 //!   the host's places ([`SlotSnap`]), pass-outs and winner. The other players' steering
@@ -63,7 +63,7 @@ pub const LOCK_KEY: &str = "nvforever:drink_contest";
 const LOCKS: [bool; 7] = [true, true, true, false, true, true, true];
 
 /// Start a contest (see the module notes). This player's slot: [`DrinkLink::local`] in
-/// co-op, else the first player among `drinkers`.
+/// online, else the first player among `drinkers`.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct DrinkStart {
     /// The bottle's reference (the contest's key).
@@ -91,7 +91,7 @@ pub struct DrinkEnded {
     pub pot: u32,
 }
 
-/// One slot as the host last saw it (co-op).
+/// One slot as the host last saw it (online).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SlotSnap {
     pub pos: [f32; 2],
@@ -105,7 +105,7 @@ pub struct SlotSnap {
     pub step: u32,
 }
 
-/// The co-op hook (drink-b fills it; the default, off, is one player alone).
+/// The online hook (drink-b fills it; the default, off, is one player alone).
 #[derive(Resource, Debug, Clone, Default)]
 pub struct DrinkLink {
     pub on: bool,
@@ -292,7 +292,7 @@ pub fn npc_drinker(rt: &mut crate::script::Runtime, sim: &mut SimState, r: FormI
     Drinker { who: Who::Npc(r.0), name, endurance: endurance.round().clamp(1.0, 10.0) as u8 }
 }
 
-/// This player as a drinker (`id` the co-op id, 0 alone).
+/// This player as a drinker (`id` the online id, 0 alone).
 pub fn player_drinker(rt: &mut crate::script::Runtime, sim: &mut SimState, id: u8, name: &str) -> Drinker {
     let endurance = with_world(rt, sim, |rt| fnv_game::functions::actor_value(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::ENDURANCE).unwrap_or(5.0));
     Drinker { who: Who::Player(id), name: name.into(), endurance: endurance.round().clamp(1.0, 10.0) as u8 }
@@ -323,7 +323,7 @@ fn open(mut starts: MessageReader<DrinkStart>, mut screen: ResMut<DrinkScreen>, 
             continue;
         }
         // The last gate: an NPC drinker who may not drink ([`Fit`]) is left out, whatever
-        // started the contest. Alone only: a co-op contest's list is the deciding game's,
+        // started the contest. Alone only: an online contest's list is the deciding game's,
         // the same slots on every screen, and holds no NPCs.
         let mut s = s.clone();
         if !link.on {
@@ -337,8 +337,8 @@ fn open(mut starts: MessageReader<DrinkStart>, mut screen: ResMut<DrinkScreen>, 
         let who: Vec<String> = d.contest.drinkers.iter().map(|x| format!("{} (Endurance {})", x.name, x.endurance)).collect();
         let role = match (link.on, link.authority) {
             (false, _) => "",
-            (true, true) => " (co-op, deciding)",
-            (true, false) => " (co-op, following)",
+            (true, true) => " (online, deciding)",
+            (true, false) => " (online, following)",
         };
         info!("drink contest: starts at {:08X}, seed {}, stake {}, pot {}: {}; this player slot {:?}{role}", s.bottle, s.seed, s.stake, d.contest.pot(), who.join(", "), d.me);
         screen.0 = Some(d);

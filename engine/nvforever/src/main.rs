@@ -118,7 +118,7 @@ mod light_shadow_casters;
 mod light_shadow_detail;
 mod light_shadows;
 mod lights;
-// Photo Mode is left out of the 0.8.1 co-op ship (its own PR after it): its lights are not
+// Photo Mode is left out of the 0.8.1 online ship (its own PR after it): its lights are not
 // registered, the code stays for that PR.
 #[allow(dead_code)]
 mod photo_lights;
@@ -158,9 +158,9 @@ mod provoked;
 mod weapons;
 mod lodgen;
 mod nav;
-// Co-op prototype (private fork): --host / --join.
+// Online prototype (private fork): --host / --join.
 mod online;
-// B42 Inject / Interact item animations, seen by co-op players too (consume_anims.rs).
+// B42 Inject / Interact item animations, seen by online players too (consume_anims.rs).
 mod consume_anims;
 // The drinking contest's win shot: one camera on the dancing winner, lit (drink_stage.rs).
 mod drink_stage;
@@ -666,7 +666,7 @@ struct Args {
     /// (Layer 4, nvf-play) instead of the free-fly camera.
     #[arg(long)]
     play: bool,
-    /// Online server (coop.rs): the UDP port it serves on (47960 by default). Only with
+    /// Online server (online_state.rs): the UDP port it serves on (47960 by default). Only with
     /// `--server`: a player's own game never hosts.
     #[arg(long, requires = "server", conflicts_with = "join")]
     host: Option<u16>,
@@ -682,12 +682,13 @@ struct Args {
     /// With --account: make the account first (registration).
     #[arg(long, requires = "account")]
     register: bool,
-    /// Co-op prototype: the NPC the other players are drawn as (base FormID, hex);
+    /// Online prototype: the NPC the other players are drawn as (base FormID, hex);
     /// Sunny Smiles by default.
-    #[arg(long, default_value = "0x104E84", value_parser = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| e.to_string()))]
-    coop_base: u32,
+    // The flag keeps its old name, `--coop-base` (online-server.md §26.42).
+    #[arg(long = "coop-base", default_value = "0x104E84", value_parser = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| e.to_string()))]
+    stand_in_base: u32,
     /// Online server: the most players it takes (P4; 1 to 250).
-    #[arg(long, requires = "server", default_value_t = nvf_coop::net::DEFAULT_GUESTS)]
+    #[arg(long, requires = "server", default_value_t = nvf_net::net::DEFAULT_GUESTS)]
     max_players: usize,
     /// Online server (online-server.md §26.2): the most players from one address (1 to
     /// 250); the server's own PC is not limited.
@@ -719,7 +720,7 @@ struct Args {
     server: bool,
     /// Online server (online-server.md §4, phase P2): which quests run. `own` (the default)
     /// runs no quest of the official masters but those --keep-quests lists; `all` runs every
-    /// quest, as co-op does.
+    /// quest, as online does.
     #[arg(long, requires = "server", value_parser = ["own", "all"], default_value = "own")]
     server_quests: String,
     /// Online server, `--server-quests own`: a file naming the official masters' quests that
@@ -770,7 +771,7 @@ struct Args {
     #[arg(long, requires = "server", default_value_t = DEFAULT_TICK_HZ, value_parser = clap::value_parser!(u32).range(1..=240))]
     tick_hz: u32,
     /// Online server (online-server.md §9.5, D6): whether players can hurt each other
-    /// (co-op's Friendly Fire, which is off by default there).
+    /// (online's Friendly Fire, which is off by default there).
     #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
     pvp: String,
     /// Online server (online-server.md §26.38): how far away the other players' name tags
@@ -1438,7 +1439,7 @@ fn main() -> AppExit {
     }
     let mut args = Args::parse_from(&line);
     let _ = COMMAND_LINE.set(line);
-    // An online server (coop.rs `server`): hosts at once, nobody plays, nothing to hear.
+    // An online server (online_state.rs `server`): hosts at once, nobody plays, nothing to hear.
     if args.server {
         online::set_server();
         args.host = args.host.or(Some(online::DEFAULT_PORT));
@@ -1721,7 +1722,7 @@ fn main() -> AppExit {
     // (`online::plugins`): a server's at once, a player's when it joins.
     online::plugins::set_paths(args.plugins.iter().map(|n| (n.clone(), fnv_install::plugins::plugin_path_in(args.data(), &plugin_roots, n))).collect());
     online::plugins::set_share_mb(args.plugin_share_mb);
-    // Co-op replication: the official masters' quests are the host's story.
+    // Online replication: the official masters' quests are the host's story.
     online::set_story_plugins(&args.plugins, &MASTERS);
     online::accounts::set_client(args.account.as_deref(), args.register);
     if args.server {
@@ -1738,7 +1739,7 @@ fn main() -> AppExit {
         // actors ask again and again (online-server.md §25, the profile of 2026-12-02).
         fnv_nav::path::set_failure_memory(SERVER_PATH_FAILURE_SECONDS);
         eprintln!("server: path searches stop after {SERVER_PATH_CAP} triangles a leg; one that finds no way is remembered {SERVER_PATH_FAILURE_SECONDS} s");
-        // PvP is on on a server unless it says otherwise (co-op's Friendly Fire is off).
+        // PvP is on on a server unless it says otherwise (online's Friendly Fire is off).
         std::env::set_var(online::FRIENDLY_FIRE_ENV, if args.pvp == "on" { "1" } else { "0" });
         eprintln!("server: PvP {}", args.pvp);
         online::set_server_tag_range(args.nametag_range);
@@ -2026,7 +2027,7 @@ fn main() -> AppExit {
     if args.server || args.join.is_some() {
         online::plugins::start_hashing();
     }
-    // NVForever's own pictures (the co-op perks' and the interaction wheel's icons,
+    // NVForever's own pictures (the online perks' and the interaction wheel's icons,
     // `Interface\Icons\NVForever`) ship in `coop-assets` beside the exe, laid over the data
     // as loose files, so a plain install has them without a mod manager [design: owner
     // via parity 2026-11-23, "The extra perks are in the build right?"]. Their paths are
@@ -2482,7 +2483,7 @@ fn main() -> AppExit {
                 resolution: bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0),
                 position: args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At),
                 // Taking over a load: shown once its loading screen is up (handoff.rs).
-                // An online server's stays hidden (coop.rs `server`).
+                // An online server's stays hidden (online_state.rs `server`).
                 visible: args.handoff.is_none() && !args.server,
                 // Measuring frame times: not held to the display's refresh, unless
                 // `NVF_FRAME_TIMES_VSYNC=1` holds it there (measuring what a heavy
@@ -2655,7 +2656,7 @@ fn main() -> AppExit {
         centre: None,
         waiting: Vec::new(),
         model_overrides: Default::default(),
-        coop_areas: Vec::new(),
+        online_areas: Vec::new(),
         extra_interiors: Default::default(),
         travels: 0,
     })
@@ -2885,8 +2886,8 @@ fn main() -> AppExit {
             app.add_plugins(knockouts::KnockoutsPlugin);
             app.add_plugins(pose_watch::PoseWatchPlugin);
             app.add_plugins(actor_twins::ActorTwinsPlugin);
-            // Co-op (private fork): idle until a lobby is opened or joined.
-            app.add_plugins(online::OnlinePlugin(online::Config { host: args.host, join: args.join.clone(), name: if args.server { "Server".into() } else { String::new() }, base: args.coop_base, max_players: args.max_players, per_address: args.players_per_address, login_seconds: args.login_seconds }));
+            // Online (private fork): idle until a lobby is opened or joined.
+            app.add_plugins(online::OnlinePlugin(online::Config { host: args.host, join: args.join.clone(), name: if args.server { "Server".into() } else { String::new() }, base: args.stand_in_base, max_players: args.max_players, per_address: args.players_per_address, login_seconds: args.login_seconds }));
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).

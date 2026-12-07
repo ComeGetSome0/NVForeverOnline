@@ -88,7 +88,7 @@ pub struct PhysState {
     /// ([`MoveLog`], online-server.md §18.2); kept only while [`MoveLog::on`].
     pub move_log: MoveLog,
     /// An online server's players' characters, run from their movement steps (§18.2,
-    /// nvforever `coop::predict`), by player id; not in [`PhysState::npcs`].
+    /// nvforever `online::predict`), by player id; not in [`PhysState::npcs`].
     pub remote: BTreeMap<u8, Character>,
     /// Only the players' cells are loaded (an online server once its start is in,
     /// `crate::no_own_player`): set each frame by the streaming system. During the start
@@ -100,7 +100,7 @@ pub struct PhysState {
     /// The worldspace or the interior being played.
     pub space: Space,
     /// More exterior grid squares whose 3x3 stays loaded, as the player's does, in the
-    /// worldspace being played: an online server's players' (nvforever `coop::areas`, P8).
+    /// worldspace being played: an online server's players' (nvforever `online::areas`, P8).
     pub extra_centres: Vec<(i32, i32)>,
     /// More interiors kept loaded, each in a space of its own (its tag, 1 and up;
     /// `fnv_phys::PhysWorld::set_ref_space`): an online server's players' (P8).
@@ -123,8 +123,8 @@ pub struct PhysState {
     /// Placed references whose pose [`PhysState::settle_placed`] wrote to the simulation
     /// this frame (for `crate::moved`).
     pub moved_now: Vec<u32>,
-    /// Placed references whose pose another game owns: a co-op guest's copies of what the
-    /// host's world moves (`nvforever::coop::replication`). [`PhysState::settle_placed`]
+    /// Placed references whose pose another game owns: an online guest's copies of what the
+    /// host's world moves (`nvforever::online::replication`). [`PhysState::settle_placed`]
     /// does not write them back, so this game's own simulation of them never overrides
     /// the host's pose; their collision is built again where the host puts them.
     pub follow_only: BTreeSet<u32>,
@@ -1515,7 +1515,7 @@ impl PhysState {
     }
 
     /// Where a reference with one dynamic body is now, by its body (position and angles,
-    /// as the settle write-back would put them), and whether the body sleeps. Co-op
+    /// as the settle write-back would put them), and whether the body sleeps. Online
     /// replication sends a guest's carried object to the host with it.
     pub fn ref_pose_now(&self, id: u32) -> Option<([f32; 3], [f32; 3], bool)> {
         let (local, scale) = match self.created.get(&id) {
@@ -2200,7 +2200,7 @@ impl PhysState {
     }
 
     /// The player's drawn feet start from where its character stands now, not from where
-    /// the last step left it (an online server's correction, nvforever `coop::predict`):
+    /// the last step left it (an online server's correction, nvforever `online::predict`):
     /// no blend across the jump.
     pub fn drawn_from_here(&mut self) {
         if let Some(c) = &self.player {

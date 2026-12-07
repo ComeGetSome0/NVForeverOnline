@@ -24,7 +24,7 @@
 //!   - blackjack and poker: a hand won;
 //!   - arm wrestling: a bout won (`crate::armwrestle`, which asks for it itself);
 //!   - the drinking contest: the last one conscious (`crate::drink_contest`, likewise).
-//! - **Everyone in the match sees and hears it.** No new co-op message is needed. Each
+//! - **Everyone in the match sees and hears it.** No new online message is needed. Each
 //!   screen finds the moment in the state it already shows: the darts sides' hits, the
 //!   pool table's balls, the blackjack seats' settled rounds, the poker table's winners.
 //!   The board's or table's owner and the players at it see the same match, so each plays

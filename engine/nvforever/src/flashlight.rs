@@ -26,10 +26,10 @@
 //!   surfaces, third-person body/weapon (`BODY_LAYER`) and non-shadow-casting world spot
 //!   lamps (`LIGH` `SPOT`) keep full strength.
 //! - Detection does not count it (`detection.rs`).
-//! - Another co-op player's light ([`remote_spot`], `coop.rs`) is the same light on their
+//! - Another online player's light ([`remote_spot`], `online_state.rs`) is the same light on their
 //!   puppet. The puppet is drawn on the world's layer 0, so its head, arms and weapon
 //!   would cast into its own cone, as the player's own body did before it got
-//!   `sky::BODY_LAYER`: a dark wedge swinging over the lit ground (owner's co-op video
+//!   `sky::BODY_LAYER`: a dark wedge swinging over the lit ground (owner's online video
 //!   2026-11-12, "synced flashlights have some weird shading"). Its shadow map starts at
 //!   [`REMOTE_NEAR`] instead, beyond what the puppet holds in front of it; walls farther
 //!   than that still stop it.
@@ -72,8 +72,8 @@ impl Plugin for FlashlightPlugin {
 }
 
 /// The light's place and rotation (Bevy space) for the player's eye (game space),
-/// heading and pitch. Another co-op player's light goes on their puppet the same way
-/// (`coop.rs`).
+/// heading and pitch. Another online player's light goes on their puppet the same way
+/// (`online_state.rs`).
 pub(crate) fn placement(eye: [f32; 3], heading: f32, pitch: f32) -> Transform {
     let at = [eye[0] + AHEAD * heading.sin(), eye[1] + AHEAD * heading.cos(), eye[2] - DOWN];
     // A spot light looks down its -z, as a camera does.
@@ -115,7 +115,7 @@ pub(crate) fn spot() -> SpotLight {
     }
 }
 
-/// Another co-op player's flashlight: [`spot`], with shadows that start past their puppet.
+/// Another online player's flashlight: [`spot`], with shadows that start past their puppet.
 pub(crate) fn remote_spot() -> SpotLight {
     SpotLight { shadow_map_near_z: REMOTE_NEAR, ..spot() }
 }

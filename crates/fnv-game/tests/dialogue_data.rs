@@ -72,7 +72,7 @@ fn the_masters_dialogue() {
     vms07_shared_greetings_remain_selectable_with_controlled_eligibility(&mut l);
 }
 
-/// A co-op guest's lines (`Game::guest_lines`) hold the casino cashiers' chip exchange
+/// An online guest's lines (`Game::guest_lines`) hold the casino cashiers' chip exchange
 /// (owner 2026-11-05): the 17 lines of vDialogueCasinoCashier that buy chips for caps, NCR
 /// or Legion money or cash them in, shared by every casino's cashier by faction, and the 5
 /// that lead to them (the Tops cashier's greeting, the "how many chips" and "which

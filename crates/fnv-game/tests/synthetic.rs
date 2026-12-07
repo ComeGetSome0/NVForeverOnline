@@ -894,7 +894,7 @@ NoSuchQuest");
     assert!(!g.quest(b).running, "but starts nothing");
     assert!(!g.set_stage(b, 10), "and SetStage sets nothing");
     assert!(!g.quest(b).stages_done.contains(&10));
-    // A game played without the gate (a co-op save), then gated: the master's quest stops.
+    // A game played without the gate (an online save), then gated: the master's quest stops.
     let mut g = Game::new(&d, World::new(&forms, &refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
     g.new_game();
     assert!(g.quest(b).running);
@@ -903,17 +903,17 @@ NoSuchQuest");
     assert!(g.quest(k).running, "the kept one runs on");
 }
 
-/// An online server's character coming back (`CoopPlayer::put_on_game`,
+/// An online server's character coming back (`OnlineCharacter::put_on_game`,
 /// online-server.md §5.3, P7): a copy of the player taken, the player changed, the copy
 /// put back: character, inventory and actor values as they were, the place as it is now.
 #[test]
 fn a_kept_character_is_put_back_on_the_player() {
-    use fnv_game::coop::CoopPlayer;
+    use fnv_game::online::character::OnlineCharacter;
     let f = fixture();
     let mut g = game(&f);
     g.new_game();
     g.world.get(FormId::PLAYER_REF).unwrap();
-    let mut kept = CoopPlayer::copy_of_player(&g, 2).unwrap();
+    let mut kept = OnlineCharacter::copy_of_player(&g, 2).unwrap();
     kept.character.xp = 321.0;
     kept.character.name = Some("Kept".into());
     kept.actor.inventory.get_or_insert_with(fnv_sim::Inventory::new).add(FormId(0x4242), 3);
@@ -1001,20 +1001,20 @@ fn a_load_starts_the_start_enabled_quests_the_save_does_not_hold() {
     assert!(!h.quest_state(q()).running);
 }
 
-/// Players 2–4 of a co-op game (docs/design/coop-save.md): each keeps its own actor
+/// Players 2–4 of an online game (docs/design/coop-save.md): each keeps its own actor
 /// (inventory, place), values (health damage), character and effects through a save,
 /// apart from the game's own player and from each other; the quests stay shared.
 #[test]
-fn coop_players_round_trip_apart_from_the_player() {
-    use fnv_game::coop::{CoopError, CoopPlayer};
+fn online_players_round_trip_apart_from_the_player() {
+    use fnv_game::online::character::{CoopError, OnlineCharacter};
     let f = fixture();
     let mut g = game(&f);
     g.new_game();
     g.world.get(FormId::PLAYER_REF).unwrap();
-    // A one-player snapshot writes no `coop`.
+    // A one-player snapshot writes no `online`.
     assert!(!serde_json::to_string(&g.snapshot()).unwrap().contains("\"coop\""));
     let health = 16u16;
-    let mut p2 = CoopPlayer::copy_of_player(&g, 2).unwrap();
+    let mut p2 = OnlineCharacter::copy_of_player(&g, 2).unwrap();
     p2.character.name = Some("Second".into());
     p2.character.xp = 250.0;
     p2.character.perks.insert(FormId(0xABC), 1);
@@ -1022,14 +1022,14 @@ fn coop_players_round_trip_apart_from_the_player() {
     p2.actor.inventory.get_or_insert_with(fnv_sim::Inventory::new).add(FormId(0x4242), 3);
     p2.extra.av_damage.insert(health, 40.0);
     p2.heading_deg = 90.0;
-    let mut p4 = CoopPlayer::copy_of_player(&g, 4).unwrap();
+    let mut p4 = OnlineCharacter::copy_of_player(&g, 4).unwrap();
     p4.character.name = Some("Fourth".into());
     p4.extra.dead = true;
-    g.set_coop_player(p4).unwrap();
-    g.set_coop_player(p2.clone()).unwrap();
-    assert_eq!(g.coop.iter().map(|p| p.slot).collect::<Vec<_>>(), vec![2, 4]);
-    assert_eq!(g.set_coop_player(CoopPlayer { slot: 1, ..p2.clone() }), Err(CoopError::BadSlot(1)));
-    assert_eq!(g.set_coop_player(CoopPlayer { slot: 5, ..p2.clone() }), Err(CoopError::BadSlot(5)));
+    g.set_online_player(p4).unwrap();
+    g.set_online_player(p2.clone()).unwrap();
+    assert_eq!(g.online.iter().map(|p| p.slot).collect::<Vec<_>>(), vec![2, 4]);
+    assert_eq!(g.set_online_player(OnlineCharacter { slot: 1, ..p2.clone() }), Err(CoopError::BadSlot(1)));
+    assert_eq!(g.set_online_player(OnlineCharacter { slot: 5, ..p2.clone() }), Err(CoopError::BadSlot(5)));
     g.set_stage(FormId(QUEST), 10);
     let s = g.snapshot();
     let text = serde_json::to_string(&s).unwrap();
@@ -1037,10 +1037,10 @@ fn coop_players_round_trip_apart_from_the_player() {
     assert_eq!(back, s);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
     let h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
-    assert_eq!(h.coop, g.coop);
-    assert_eq!(h.coop_player(2), Some(&p2));
-    assert!(h.coop_player(3).is_none());
-    assert!(h.coop_player(4).unwrap().extra.dead);
+    assert_eq!(h.online, g.online);
+    assert_eq!(h.online_player(2), Some(&p2));
+    assert!(h.online_player(3).is_none());
+    assert!(h.online_player(4).unwrap().extra.dead);
     // The game's own player kept none of it.
     assert_eq!(h.player.name, g.player.name);
     assert!(h.player.perks.is_empty());
@@ -1051,12 +1051,12 @@ fn coop_players_round_trip_apart_from_the_player() {
     assert_eq!(text.matches("\"quests\"").count(), 1);
     // A snapshot naming one slot twice is refused.
     let mut twice = back.clone();
-    twice.coop.push(twice.coop[0].clone());
+    twice.online.push(twice.online[0].clone());
     let world = World::restore(&f.forms, &f.refs, &twice.sim).unwrap();
     assert!(Game::restore(&f.data, world, g.cfg, &twice).is_err());
 }
 
-/// A co-op guest's save (private fork): its own game as it was when it joined, with the
+/// An online guest's save (private fork): its own game as it was when it joined, with the
 /// character as it is in the host's world; the place, quests and time stay its own.
 #[test]
 fn a_guests_save_keeps_its_own_place_and_world_with_the_character_now() {
@@ -1104,13 +1104,13 @@ type SnapshotChange<'a> = Box<dyn Fn(&mut fnv_game::game::GameSnapshot) + 'a>;
 /// say (#1590): a good snapshot passes, and each refusal is the restores' own.
 #[test]
 fn a_snapshot_says_whether_the_restores_take_it() {
-    use fnv_game::coop::CoopPlayer;
+    use fnv_game::online::character::OnlineCharacter;
     use fnv_game::game::GameSnapshot;
     let f = fixture();
     let mut g = game(&f);
     g.new_game();
     g.world.get(FormId::PLAYER_REF).unwrap();
-    let p2 = CoopPlayer::copy_of_player(&g, 2).unwrap();
+    let p2 = OnlineCharacter::copy_of_player(&g, 2).unwrap();
     let good = g.snapshot();
     let restores = |s: &GameSnapshot| World::restore(&f.forms, &f.refs, &s.sim).and_then(|w| Game::restore(&f.data, w, g.cfg, s).map(|_| ()));
     assert_eq!(good.check(), Ok(()));
@@ -1120,8 +1120,8 @@ fn a_snapshot_says_whether_the_restores_take_it() {
         ("unsupported snapshot format \"fnv.sim.state/2\"", Box::new(|s| s.sim.format = "fnv.sim.state/2".into())),
         ("bad rng_word_pos \"x\"", Box::new(|s| s.rng_word_pos = "x".into())),
         ("bad rng_word_pos \"y\"", Box::new(|s| s.sim.rng_word_pos = "y".into())),
-        ("given twice", Box::new(|s| s.coop = vec![p2.clone(), p2.clone()])),
-        ("slots are", Box::new(|s| s.coop = vec![CoopPlayer { slot: 1, ..p2.clone() }])),
+        ("given twice", Box::new(|s| s.online = vec![p2.clone(), p2.clone()])),
+        ("slots are", Box::new(|s| s.online = vec![OnlineCharacter { slot: 1, ..p2.clone() }])),
     ];
     for (why, change) in bad {
         let mut s = good.clone();
@@ -4345,7 +4345,7 @@ fn player_control_locks_are_kept_per_plugin() {
     assert_eq!(g.controls_locked(), [true, false, false, false, false, false, false], "the other plugin's lock stays");
 }
 
-/// Only a story script's locks hold a co-op host's guests (owner, 2026-11-09: "only story
+/// Only a story script's locks hold an online host's guests (owner, 2026-11-09: "only story
 /// scenes", coop-replication.md §7.1): a quest's lock is a story lock, an object
 /// script's on something the player uses is not, and EnablePlayerControls clears both.
 #[test]
@@ -5373,7 +5373,7 @@ fn a_campfire_is_lit_once_and_its_fires_do_not_stack() {
     assert!(again.iter().all(|&f| g.world.peek(f).is_none_or(|s| s.deleted() && !s.enabled())));
     // Unlit before: nothing is taken away.
     assert!(g.keep_first_fires(other, &[]).is_empty());
-    // Co-op: held, its silent fires out as the host's are, then all out.
+    // Online: held, its silent fires out as the host's are, then all out.
     assert!(g.campfire_full(fire_place));
     assert_eq!(g.hold_campfire(fire_place), placed.len());
     assert_eq!(g.put_out_campfire(fire_place, true), fnv_game::campfire::QUIET_COUNT);
@@ -5438,7 +5438,7 @@ fn a_campfire_whose_script_places_the_fire_is_lit_off_the_list() {
     assert!(g.light_campfire(other).is_err());
 }
 
-/// Co-op replication, phase 4 (docs/design/coop-replication.md §11): a guest's game runs
+/// Online replication, phase 4 (docs/design/coop-replication.md §11): a guest's game runs
 /// none of the world's logic. The story's quests (its plugins in `story_plugins`) and the
 /// world references' GameMode and OnLoad blocks stop; a mod's quest goes on; with the gate
 /// off (solo and the host) everything runs as before.

@@ -34,7 +34,7 @@ impl Game<'_> {
         let data = self.data;
         let Some(def) = data.quests.get(&quest) else { return Vec::new() };
         let open: Vec<i32> = match () {
-            _ if self.coop_guest => return Vec::new(),
+            _ if self.is_remote_client => return Vec::new(),
             _ => {
                 let Some(state) = self.quests.get(&quest) else { return Vec::new() };
                 state.objectives.iter().filter(|(_, o)| o.displayed && !o.completed).map(|(i, _)| *i).collect()

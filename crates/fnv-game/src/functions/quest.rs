@@ -48,7 +48,7 @@ pub fn start_quest(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> 
     // A replication guest's own script started it: its script runs here
     // (`Game::guest_own_quest`).
     if g.guest_own_quest(q, true) {
-        tracing::info!("co-op: this guest's own script started quest {}: its script runs here until it stops", q);
+        tracing::info!("online: this guest's own script started quest {}: its script runs here until it stops", q);
     }
     none()
 }

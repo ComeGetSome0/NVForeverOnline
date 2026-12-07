@@ -10,7 +10,7 @@
 //!   ([`depart`]) the trip goes out as a door's does (`crate::loading::TravelRequest`),
 //!   the clock moves on by the travel time ([`travel_hours`]) and the player's teammates
 //!   come along (`fnv_game::Game::bring_teammates`).
-//! - In co-op, the other players' heads on the World and Local Maps are asked for as
+//! - In online play, the other players' heads on the World and Local Maps are asked for as
 //!   their references (queue item 134): [`answer`] refuses while that player is in combat
 //!   or where no one may travel to it (`super::super::glance::Mate`), else tries this
 //!   player's refusals as for a found marker; [`go`] lands [`BESIDE`] units to that
@@ -163,7 +163,7 @@ pub fn question(template: &str, name: &str) -> String {
 }
 
 /// The hours a trip passes on the clock: none while another player is connected
-/// (co-op, owner 2026-11-09, queue item 173: one player's trip does not move the shared
+/// (online, owner 2026-11-09, queue item 173: one player's trip does not move the shared
 /// clock, needs, weather and timers for everyone) [design]; solo, the walk's hours.
 pub fn trip_hours(hours: f64, others: usize) -> f64 {
     if others > 0 {
@@ -183,17 +183,17 @@ pub fn travel_hours(distance: f32, walk: f32, time_scale: f64) -> f64 {
     distance as f64 / walk as f64 * time_scale / 3600.0
 }
 
-/// How far to a co-op player's right a trip to it lands (game units) [design: clear of its
+/// How far to an online player's right a trip to it lands (game units) [design: clear of its
 /// body, about two steps].
 pub const BESIDE: f32 = 64.0;
 
-/// Where a trip to a co-op player standing at `feet`, facing `yaw` (radians, clockwise
+/// Where a trip to an online player standing at `feet`, facing `yaw` (radians, clockwise
 /// from north), lands: [`BESIDE`] to its right [design].
 pub fn beside(feet: [f32; 3], yaw: f32) -> [f32; 3] {
     [feet[0] + BESIDE * yaw.cos(), feet[1] - BESIDE * yaw.sin(), feet[2]]
 }
 
-/// NVForever's own refusal for a co-op player in combat or a scene [design: no game setting
+/// NVForever's own refusal for an online player in combat or a scene [design: no game setting
 /// says it].
 pub fn mate_refusal(name: &str) -> String {
     format!("You cannot fast travel to {name} right now.")
@@ -293,7 +293,7 @@ pub fn answer(
     mut sim: ResMut<SimState>,
     mut script: Option<ResMut<ScriptState>>,
     (phys, location, actors, cues, world): Around,
-    mates: Option<Res<super::super::glance::CoopMates>>,
+    mates: Option<Res<super::super::glance::OnlineMates>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     limbs: Option<Res<crate::combat::PlayerLimbs>>,
 ) {
@@ -302,7 +302,7 @@ pub fn answer(
     let mate = mates.as_ref().and_then(|m| m.0.iter().find(|m| m.reference == marker).cloned());
     if let Some(m) = mate.as_ref().filter(|m| m.combat || m.no_travel) {
         let text = mate_refusal(&m.name);
-        info!("fast travel: to the co-op player {} refused ({}); the box says {text:?}", m.name, if m.combat { "in combat" } else { "in a conversation or scene" });
+        info!("fast travel: to the online player {} refused ({}); the box says {text:?}", m.name, if m.combat { "in combat" } else { "in a conversation or scene" });
         st.popup = Some(Popup::refused(text));
         return;
     }
@@ -314,7 +314,7 @@ pub fn answer(
     let found = st.markers.iter().flatten().find(|m| m.form == marker).cloned();
     let m = match (found, &mate) {
         (Some(m), _) => m,
-        // A co-op player: always a target, named as it is called.
+        // An online player: always a target, named as it is called.
         (None, Some(mate)) => read::Marker { form: marker, name: mate.name.clone(), flags: 2, ..Default::default() },
         (None, None) => {
             warn!("fast travel: {} is not a named map marker", FormId(marker));
@@ -420,7 +420,7 @@ pub fn go(
     location: Res<Location>,
     mut pending: ResMut<Pending>,
     mut menu: MessageWriter<MenuInput>,
-    mates: Option<Res<super::super::glance::CoopMates>>,
+    mates: Option<Res<super::super::glance::OnlineMates>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
     let Some(&FastTravelGo(marker)) = goes.read().last() else { return };
@@ -442,7 +442,7 @@ pub fn go(
         let rot = [0.0, 0.0, mate.yaw];
         let travel = Travel { world, interior: mate.interior, feet, heading_deg: crate::activate::outcome::heading_deg(rot), pitch_deg: None };
         info!(
-            "fast travel: to the co-op player {} ({}): arrive beside it at {feet:?} {}, {hours:.2} hours on the clock",
+            "fast travel: to the online player {} ({}): arrive beside it at {feet:?} {}, {hours:.2} hours on the clock",
             mate.name,
             FormId(marker),
             match (mate.interior, from) {
@@ -510,14 +510,14 @@ pub fn depart(
     mut passed: MessageWriter<HourPassed>,
     landing: Option<ResMut<crate::save::FastTravelLanding>>,
     screen: Option<ResMut<crate::loading::Loading>>,
-    mates: Option<Res<super::super::glance::CoopMates>>,
+    mates: Option<Res<super::super::glance::OnlineMates>>,
     (tweaks, hold): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<WeatherHold>>),
 ) {
     if *state.get() != PlayState::Playing {
         return;
     }
     let Some(mut t) = pending.0.take() else { return };
-    // Co-op: no time passes while another player is connected (owner, item 173).
+    // Online: no time passes while another player is connected (owner, item 173).
     let others = mates.as_ref().map_or(0, |m| m.0.len());
     let hours = trip_hours(t.hours, others);
     if hours != t.hours {

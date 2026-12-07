@@ -149,7 +149,7 @@ pub struct Prompt {
 
 /// Under the name of an empty container or body [owner 2026-10-27].
 const EMPTY: &str = "[Empty]";
-/// Under the name of a downed player one has nothing to revive with (co-op) [design].
+/// Under the name of a downed player one has nothing to revive with (online) [design].
 const NOTHING_TO_REVIVE_WITH: &str = "[No Stimpak]";
 /// A greyed prompt's strength [design].
 const GREY: f32 = 0.45;
@@ -411,7 +411,7 @@ fn style_pick(w: &mut World, name: &str) -> bool {
 
 /// Whether the Pip-Boy keeps the crosshair off the screen: the full Pip-Boy (Tab) or the
 /// glance (G) anywhere from coming up to gone down. Paused, the full Pip-Boy leaves
-/// `PlayState::Playing` and the crosshair goes with it; but in co-op it opens live
+/// `PlayState::Playing` and the crosshair goes with it; but in online play it opens live
 /// (`crate::menu::LiveMenu`), the state stays `Playing`, and the glance never pauses, so
 /// both are asked here [owner's playtest 2026-11-04: the crosshair drew over both].
 pub fn pipboy_hides_crosshair(full: Option<&crate::pipboy::PipBoy>, glance: Option<&crate::pipboy::glance::Glance>) -> bool {
@@ -655,7 +655,7 @@ fn draw(
         Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), Without<Root>>,
         Query<(&Bar, &mut Visibility, &mut Node, &mut ImageNode), (Without<Root>, Without<Cross>)>,
     ),
-    (texts, pipboy, glance, menu, modded, no_prompt, campfires, arm, arm_seat, (roots, mut rebuild)): (Query<Entity, With<Texts>>, Option<Res<crate::pipboy::PipBoy>>, Option<Res<crate::pipboy::glance::Glance>>, Option<Res<crate::menu::ActiveMenu>>, Option<Res<ScriptHidesReticle>>, Option<Res<ScriptHidesPrompt>>, Option<Res<crate::campfire::Campfires>>, Option<Res<crate::armwrestle::ArmScreen>>, Option<Res<crate::armwrestle_coop::ArmSeat>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild)),
+    (texts, pipboy, glance, menu, modded, no_prompt, campfires, arm, arm_seat, (roots, mut rebuild)): (Query<Entity, With<Texts>>, Option<Res<crate::pipboy::PipBoy>>, Option<Res<crate::pipboy::glance::Glance>>, Option<Res<crate::menu::ActiveMenu>>, Option<Res<ScriptHidesReticle>>, Option<Res<ScriptHidesPrompt>>, Option<Res<crate::campfire::Campfires>>, Option<Res<crate::armwrestle::ArmScreen>>, Option<Res<crate::online::minigames::armwrestle::ArmSeat>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild)),
 ) {
     // Record only what this drawing pass shows, including early hidden returns
     // [design: #2528, test_aid/activation_sweep.rs].
@@ -733,11 +733,11 @@ fn draw(
     if !playing || sights {
         return;
     }
-    // The Pip-Boy up while still playing (co-op's live Pip-Boy, the glance): no crosshair;
+    // The Pip-Boy up while still playing (online's live Pip-Boy, the glance): no crosshair;
     // the prompt stays under the glance (the player still walks and acts), not under the
     // full Pip-Boy, whose menu holds the controls.
-    // So does the co-op trade's barter screen, open while playing (`crate::coop_social::barter`).
-    let trading = menu.as_ref().is_some_and(|m| m.0.as_ref().is_some_and(|m| m.coop));
+    // So does the online trade's barter screen, open while playing (`crate::online::social::barter`).
+    let trading = menu.as_ref().is_some_and(|m| m.0.as_ref().is_some_and(|m| m.player_trade));
     let pip_up = pipboy_hides_crosshair(pipboy.as_deref(), glance.as_deref()) || trading;
     if logged.7 != Some(pip_up) {
         if pip_up || logged.7.is_some() {
@@ -745,7 +745,7 @@ fn draw(
         }
         logged.7 = Some(pip_up);
     }
-    // Nor over an arm-wrestling match: its card holds the keys (in co-op it stays up
+    // Nor over an arm-wrestling match: its card holds the keys (in online play it stays up
     // while playing) [owner (via the lead, 2026-11-11): "E) Interact P2" over the bout].
     let wrestling = arm.is_some_and(|a| a.0.is_some());
     let menu_up = pipboy.as_deref().is_some_and(|p| p.shown()) || trading || wrestling;

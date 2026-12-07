@@ -392,7 +392,7 @@ impl MultiGame {
         };
     }
 
-    /// The state as [`MULTI_BYTES`] bytes (for the co-op view).
+    /// The state as [`MULTI_BYTES`] bytes (for the online view).
     pub fn encode(&self) -> [u8; MULTI_BYTES] {
         let winner = match self.winner {
             None => 0xFF,

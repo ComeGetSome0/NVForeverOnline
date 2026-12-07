@@ -418,7 +418,7 @@ fn test_streamer(interior: Option<u32>) -> Streamer {
         waiting: default(),
         model_overrides: default(),
         travels: 0,
-        coop_areas: Vec::new(),
+        online_areas: Vec::new(),
         extra_interiors: Default::default(),
     }
 }
@@ -459,7 +459,7 @@ fn live_imagespace_traits_refresh_while_set_cell_image_space_waits_for_next_load
 
     let mut a = App::new();
     a.insert_resource(Time::<()>::default())
-        // The co-op duel sweep in `update_grade` reads the real clock.
+        // The online duel sweep in `update_grade` reads the real clock.
         .insert_resource(Time::<bevy::time::Real>::default())
         .insert_resource(world)
         .insert_resource(test_streamer(Some(CELL_INT)))
@@ -795,7 +795,7 @@ fn live_set_worldspace_imagespace_and_exterior_cell_imagespace_precedence() {
 
     let mut a = App::new();
     a.insert_resource(Time::<()>::default())
-        // The co-op duel sweep in `update_grade` reads the real clock.
+        // The online duel sweep in `update_grade` reads the real clock.
         .insert_resource(Time::<bevy::time::Real>::default())
         .insert_resource(world)
         .insert_resource(streamer)
@@ -889,7 +889,7 @@ fn live_weather_rgb_colors_adapters_and_transition_override_reach_sky_and_grade(
 
     let mut a = App::new();
     a.insert_resource(Time::<()>::default())
-        // The co-op duel sweep in `update_grade` reads the real clock.
+        // The online duel sweep in `update_grade` reads the real clock.
         .insert_resource(Time::<bevy::time::Real>::default())
         .insert_resource(world)
         .insert_resource(test_streamer(None))
@@ -1013,7 +1013,7 @@ fn on_cell_enter_script_updates_cell_lighting_fog_and_imagespace_live() {
 
     let mut a = App::new();
     a.insert_resource(Time::<()>::default())
-        // The co-op duel sweep in `update_grade` reads the real clock.
+        // The online duel sweep in `update_grade` reads the real clock.
         .insert_resource(Time::<bevy::time::Real>::default())
         .insert_resource(world)
         .insert_resource(test_streamer(Some(CELL_INT_LIGHT)))

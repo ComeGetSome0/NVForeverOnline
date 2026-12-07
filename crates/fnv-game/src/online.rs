@@ -1,0 +1,12 @@
+//! The game's side of the online game: the other players' characters as the server keeps
+//! them ([`character`]), their rules ([`rules`], [`perks`]), the services NPCs give them
+//! ([`services`]) and their kills and hits ([`kills`]) (docs/design/online-server.md).
+
+pub mod character;
+pub mod kills;
+pub mod perks;
+pub mod rules;
+pub mod services;
+
+#[cfg(test)]
+mod actor_tests;

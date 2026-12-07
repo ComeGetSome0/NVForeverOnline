@@ -21,7 +21,7 @@ use bevy::prelude::*;
 /// At most this many lights [design: the plan's "about 4"; each may cast shadows].
 pub const MAX_LIGHTS: usize = 4;
 
-/// Lights the drawn light carries so co-op's held view leaves it alone (it moves while
+/// Lights the drawn light carries so online's held view leaves it alone (it moves while
 /// the view holds).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhotoLightSource(pub usize);

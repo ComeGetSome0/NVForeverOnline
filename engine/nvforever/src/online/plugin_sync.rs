@@ -12,11 +12,11 @@
 //! - **The client**, on a thread, hashes its own plugins and plans (`plugins::plan`):
 //!   - the same: it logs in (`accounts`);
 //!   - a master missing or other bytes, or a plugin the server does not hand out: it does
-//!     not play there, and the main menu says why (`leave`, [`Coop::ended_why`]);
+//!     not play there, and the main menu says why (`leave`, [`OnlineState::ended_why`]);
 //!   - otherwise it fetches what it lacks into `<home>/server-plugins/<address>/`
 //!     (`plugins::server_dir`; never the game's folder: `fnv_install::guard_write`), each
 //!     file to `<name>.part` first, its SHA-256 checked, then renamed; the syncing screen
-//!     says how far ([`nvf_play::coop_downed::SyncingDetail`]);
+//!     says how far ([`nvf_play::online::downed::SyncingDetail`]);
 //!   - then it starts again with exactly the server's list (`--plugins`, the folder as
 //!     `--plugin-dir`, opened before the mods folder and the game's Data), joined to the
 //!     same server: through a load's handoff with a window (`handoff::join_with`), at once
@@ -35,9 +35,9 @@
 //! Log: `plugins: ...`.
 
 use super::plugins::{self, Asset, Entry, Manifest, Plan};
-use super::Coop;
+use super::OnlineState;
 use bevy::prelude::*;
-use nvf_coop::repl::{self, Account};
+use nvf_net::repl::{self, Account};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -115,7 +115,7 @@ pub struct PluginSync {
     served: BTreeMap<u8, u64>,
     serial: u32,
     /// The client.
-    parts: nvf_coop::parts::Reassembly,
+    parts: nvf_net::parts::Reassembly,
     client: Client,
 }
 
@@ -146,10 +146,10 @@ impl PluginSync {
 }
 
 /// The server, each frame (module notes).
-pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
-    let coop = &mut *coop;
-    let Some(link) = coop.link.as_ref() else { return };
-    let st = &mut coop.plugin_sync;
+pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>) {
+    let online_state = &mut *online_state;
+    let Some(link) = online_state.link.as_ref() else { return };
+    let st = &mut online_state.plugin_sync;
     if st.manifest.is_none() {
         let Some(local) = plugins::local() else { return };
         let mut assets = Vec::new();
@@ -207,12 +207,12 @@ pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
         st.manifest = Some(m);
     }
     let Some(m) = st.manifest.as_ref() else { return };
-    st.sent.retain(|id| coop.peers.contains_key(id));
-    st.served.retain(|id, _| coop.peers.contains_key(id));
+    st.sent.retain(|id| online_state.peers.contains_key(id));
+    st.served.retain(|id, _| online_state.peers.contains_key(id));
     // The manifest to each player once (again after its stream started anew).
-    let new: Vec<u8> = coop.peers.keys().copied().filter(|id| !st.sent.contains(id)).collect();
+    let new: Vec<u8> = online_state.peers.keys().copied().filter(|id| !st.sent.contains(id)).collect();
     if !new.is_empty() {
-        let parts = nvf_coop::parts::pack(&plugins::to_bytes(m));
+        let parts = nvf_net::parts::pack(&plugins::to_bytes(m));
         let total = parts.len() as u16;
         for id in new {
             st.serial = st.serial.wrapping_add(1);
@@ -224,7 +224,7 @@ pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
     }
     // Asks for plugins.
     let mut asks = Vec::new();
-    coop.repl.account_in.retain(|(id, a)| match a {
+    online_state.repl.account_in.retain(|(id, a)| match a {
         Account::FileAsk { file, offset } => {
             asks.push((*id, *file as usize, *offset));
             false
@@ -235,7 +235,7 @@ pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
     let budget = 2 * (0..items).filter(|&i| plugins::item_shared(m, i)).filter_map(|i| plugins::item(m, i)).map(|(_, size, _)| size).sum::<u64>() + 2 * WINDOW;
     let now = Instant::now();
     for (id, file, offset) in asks {
-        if coop.accounts.account_of(id).is_some() {
+        if online_state.accounts.account_of(id).is_some() {
             continue;
         }
         let Some((name, size, _)) = plugins::item(m, file).filter(|(_, size, _)| plugins::item_shared(m, file) && offset < *size) else {
@@ -250,7 +250,7 @@ pub fn plugin_sync_server(mut coop: ResMut<Coop>) {
             link.kick(id);
             continue;
         }
-        coop.accounts.busy(id, now);
+        online_state.accounts.busy(id, now);
         let path = if file < m.plugins.len() { plugins::path_of(file) } else { st.files.get(file - m.plugins.len()).map(PathBuf::as_path) };
         let read = path.ok_or_else(|| "no file".to_string()).and_then(|p| read_window(p, offset, n).map_err(|e| format!("{}: {e}", p.display())));
         match read {
@@ -351,8 +351,8 @@ fn http_fetch(base: &str, m: &Manifest, left: &[usize], blobs: &Path, progress: 
 }
 
 /// The home folder this server's plugins go in.
-fn folder(coop: &Coop) -> Option<PathBuf> {
-    Some(plugins::server_dir(&fnv_install::EngineHome::default_root()?, coop.join_code.as_deref()?))
+fn folder(online_state: &OnlineState) -> Option<PathBuf> {
+    Some(plugins::server_dir(&fnv_install::EngineHome::default_root()?, online_state.join_code.as_deref()?))
 }
 
 /// Start fetching item `file` of `m` (`plugins::item`) into the home's files `dir`, under
@@ -389,7 +389,7 @@ fn next_asks(got: u64, asked: u64, size: u64) -> Vec<u64> {
 }
 
 /// Ask for what of `d` is not yet asked for ([`next_asks`]).
-fn ask_ahead(link: &nvf_coop::net::Link, d: &mut Download) {
+fn ask_ahead(link: &nvf_net::net::Link, d: &mut Download) {
     for offset in next_asks(d.got, d.asked, d.entry.size) {
         link.send_reliable(None, repl::pack_account(&Account::FileAsk { file: d.file as u16, offset }));
         d.asked = offset + WINDOW;
@@ -481,13 +481,13 @@ fn restart(m: &Manifest, dir: &Path, at: &str, joins: &mut MessageWriter<nvf_pla
 /// The client, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
 pub fn plugin_sync_client(
-    mut coop: ResMut<Coop>,
-    mut detail: ResMut<nvf_play::coop_downed::SyncingDetail>,
+    mut online_state: ResMut<OnlineState>,
+    mut detail: ResMut<nvf_play::online::downed::SyncingDetail>,
     mut joins: MessageWriter<nvf_play::lobby::JoinRun>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let coop = &mut *coop;
-    if coop.link.is_none() || !coop.is_guest() {
+    let online_state = &mut *online_state;
+    if online_state.link.is_none() || !online_state.is_guest() {
         if detail.0.is_some() {
             detail.0 = None;
         }
@@ -495,8 +495,8 @@ pub fn plugin_sync_client(
     }
     let mut manifests = Vec::new();
     let mut chunks = Vec::new();
-    let st = &mut coop.plugin_sync;
-    coop.repl.account_in.retain(|(id, a)| match a {
+    let st = &mut online_state.plugin_sync;
+    online_state.repl.account_in.retain(|(id, a)| match a {
         Account::ManifestPart { serial, index, total, bytes } => {
             manifests.extend(st.parts.take(*id, *serial, *index, *total, bytes.clone()));
             false
@@ -507,10 +507,10 @@ pub fn plugin_sync_client(
         }
         _ => true,
     });
-    let dir = folder(coop);
-    let at = coop.join_code.clone();
-    let st = &mut coop.plugin_sync;
-    let Some(link) = coop.link.as_ref() else { return };
+    let dir = folder(online_state);
+    let at = online_state.join_code.clone();
+    let st = &mut online_state.plugin_sync;
+    let Some(link) = online_state.link.as_ref() else { return };
     let refuse = refused;
     if let Some(whole) = manifests.pop() {
         if !matches!(st.client, Client::Waiting) {
@@ -527,8 +527,8 @@ pub fn plugin_sync_client(
                 });
                 st.client = Client::Checking { manifest: m, plan: Mutex::new(rx) };
             }
-            (None, _) => refuse("the server's list of plugins does not read: update the game".into(), st, &mut coop.ended_why),
-            (_, None) => refuse("NVForever's home folder is not known".into(), st, &mut coop.ended_why),
+            (None, _) => refuse("the server's list of plugins does not read: update the game".into(), st, &mut online_state.ended_why),
+            (_, None) => refuse("NVForever's home folder is not known".into(), st, &mut online_state.ended_why),
         }
     }
     match std::mem::take(&mut st.client) {
@@ -540,7 +540,7 @@ pub fn plugin_sync_client(
             st.client = match got {
                 Err(TryRecvError::Empty) => Client::Checking { manifest, plan },
                 Err(TryRecvError::Disconnected) => {
-                    refuse("this game's plugins could not be checked".into(), st, &mut coop.ended_why);
+                    refuse("this game's plugins could not be checked".into(), st, &mut online_state.ended_why);
                     Client::Refused
                 }
                 Ok(Plan::Same) => {
@@ -556,14 +556,14 @@ pub fn plugin_sync_client(
                     Client::Ready
                 }
                 Ok(Plan::Refuse(why)) => {
-                    refuse(why, st, &mut coop.ended_why);
+                    refuse(why, st, &mut online_state.ended_why);
                     Client::Refused
                 }
                 Ok(Plan::Restart) => match (dir.as_deref(), at.as_deref()) {
                     (Some(dir), Some(at)) => match restart(&manifest, dir, at, &mut joins, &mut exit) {
                         Ok(()) => Client::Restarting,
                         Err(why) => {
-                            refuse(why, st, &mut coop.ended_why);
+                            refuse(why, st, &mut online_state.ended_why);
                             Client::Refused
                         }
                     },
@@ -618,11 +618,11 @@ pub fn plugin_sync_client(
                     Client::Fetching { manifest, left: left.into_iter().rev().collect(), now: None, total, done }
                 }
                 Ok(HttpEnd::Failed(why)) => {
-                    refuse(why, st, &mut coop.ended_why);
+                    refuse(why, st, &mut online_state.ended_why);
                     Client::Refused
                 }
                 Err(TryRecvError::Disconnected) => {
-                    refuse("the server's files could not be fetched".into(), st, &mut coop.ended_why);
+                    refuse("the server's files could not be fetched".into(), st, &mut online_state.ended_why);
                     Client::Refused
                 }
                 Ok(HttpEnd::Done) => {
@@ -631,7 +631,7 @@ pub fn plugin_sync_client(
                         (Some(dir), Some(at)) => match restart(&manifest, dir, at, &mut joins, &mut exit) {
                             Ok(()) => Client::Restarting,
                             Err(why) => {
-                                refuse(why, st, &mut coop.ended_why);
+                                refuse(why, st, &mut online_state.ended_why);
                                 Client::Refused
                             }
                         },
@@ -684,13 +684,13 @@ pub fn plugin_sync_client(
                     drop(d);
                     let _ = std::fs::remove_file(part);
                 }
-                refuse(why, st, &mut coop.ended_why);
+                refuse(why, st, &mut online_state.ended_why);
             } else if now.is_none() && left.is_empty() {
                 detail.0 = Some("Starting again with the server's files".into());
                 match (dir.as_deref(), at.as_deref()) {
                     (Some(dir), Some(at)) => match restart(&manifest, dir, at, &mut joins, &mut exit) {
                         Ok(()) => st.client = Client::Restarting,
-                        Err(why) => refuse(why, st, &mut coop.ended_why),
+                        Err(why) => refuse(why, st, &mut online_state.ended_why),
                     },
                     _ => st.client = Client::Refused,
                 }
@@ -705,8 +705,8 @@ pub fn plugin_sync_client(
         other => st.client = other,
     }
     // The game is sent back to the main menu with the reason (`leave`).
-    if matches!(st.client, Client::Refused) && coop.ended_why.is_some() && !coop.ended {
-        coop.ended = true;
+    if matches!(st.client, Client::Refused) && online_state.ended_why.is_some() && !online_state.ended {
+        online_state.ended = true;
     }
     if !st.busy() && detail.0.is_some() {
         detail.0 = None;
@@ -769,14 +769,14 @@ mod tests {
     #[test]
     fn the_manifest_goes_in_parts_and_comes_back_whole() {
         let m = Manifest { plugins: (0..200).map(|i| Entry { name: format!("Plugin number {i}.esp"), size: i * 1000, sha256: fnv_util::sha256::hex(&i.to_le_bytes()), ..Default::default() }).collect(), share_max: 5, ..Default::default() };
-        let parts = nvf_coop::parts::pack(&plugins::to_bytes(&m));
+        let parts = nvf_net::parts::pack(&plugins::to_bytes(&m));
         assert!(parts.len() > 1, "a long one goes in more than one part");
-        let mut r = nvf_coop::parts::Reassembly::default();
+        let mut r = nvf_net::parts::Reassembly::default();
         let total = parts.len() as u16;
         let mut whole = None;
         for (i, p) in parts.into_iter().enumerate() {
             let item = repl::pack_account(&Account::ManifestPart { serial: 1, index: i as u16, total, bytes: p });
-            assert!(item.len() <= nvf_coop::rel::ITEM_MAX);
+            assert!(item.len() <= nvf_net::rel::ITEM_MAX);
             let Some(Account::ManifestPart { serial, index, total, bytes }) = repl::unpack_account(&item) else { panic!() };
             whole = r.take(0, serial, index, total, bytes).or(whole);
         }

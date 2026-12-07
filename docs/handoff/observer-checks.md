@@ -2269,7 +2269,7 @@ Fallout Behavior, Weapon Drawn, Continue During Combat).
      "<name> (<n>) added" for its own lines and, for a co-op guest, "<host> handed out
      <name> (<n>)": one line per item for the hand-outs taken until none has come for half a second, the counts
      added up, so Doc Mitchell's 25 single 9mm adds are one "9mm Round (25)" line
-     (`nvf_play::coop_progress::gift_lines`) [design]. To check, in the original: on a
+     (`nvf_play::online::progress::gift_lines`) [design]. To check, in the original: on a
      new game, let Doc Mitchell hand over his gear at the exit (VCG01: 6 bobby pins, 4
      stimpaks, a 9mm pistol and its rounds) and take screenshots every 0.5 s for 15 s.
      Note each line's exact form (name and count order, the word used), whether the

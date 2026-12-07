@@ -210,7 +210,7 @@ impl ControlRow {
 /// Control `c` has a row with `device`: every control, but the controller's split holds
 /// with no key (`crate::bindings::PAD_ONLY`) with the keyboard and mouse.
 fn has_row(c: Control, device: InputDevice) -> bool {
-    // Ship 0.8.1 co-op: the split holds have no controller rows (`crate::pad::binding::KINDS`).
+    // Ship 0.8.1 online: the split holds have no controller rows (`crate::pad::binding::KINDS`).
     if device == InputDevice::Controller && !crate::pad::binding::KINDS && crate::bindings::pad_placed(c) {
         return false;
     }
@@ -1164,7 +1164,7 @@ mod tests {
         assert_eq!(pad[..9], ["[Input]", "device", "button-style", "automatic-input", "rumble", "", "[Look]", "invert", "sensitivity"]);
         assert!(pad.iter().any(|n| n == "padbind:Jump"));
         assert_eq!(pad.iter().filter(|n| n.starts_with("padbind:")).count(), GAME_CONTROLS.len() - crate::bindings::SPLITS.len(), "every control once with a controller but the split holds (ship 0.8.1: `pad::binding::KINDS` off)");
-        // Ship 0.8.1 co-op (`pad::binding::KINDS` off): no split-hold or timing rows.
+        // Ship 0.8.1 online (`pad::binding::KINDS` off): no split-hold or timing rows.
         assert!(!pad.iter().any(|n| ["padbind:Toggle Light", "padbind:Holster Weapon", "padbind:Orbit Camera", "hold-time", "double-tap", "combo-window"].contains(&n.as_str())));
         assert!(!kb.iter().any(|n| n == "bind:Orbit Camera" || n == "hold-time"));
         // An empty tab, and a search that found nothing: nothing.

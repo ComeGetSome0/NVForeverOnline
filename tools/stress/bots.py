@@ -4,7 +4,7 @@ headless bots spread over the map.
 Usage: python tools/stress/bots.py <bots> <seconds> <out dir> [hz]
 with NVF_EXE (nvforever.exe) and NVF_DATA (the game's Data folder) set, as the smoke runner
 reads them. Each bot (`nvforever --play --headless --join`) goes to its own spot (test aid
-moveto) and walks about (test aid move keys); the server's own log lines `co-op areas: ...
+moveto) and walks about (test aid move keys); the server's own log lines `online areas: ...
 host frame avg X ms ...; private memory M MB` are gathered and summed up. hz: the server's
 frames a second (NVF_SERVER_HZ; 0 = unpaced, what a frame costs). The bots run on the same
 machine: their share of the CPU is in the server's numbers. With NVF_BOTS_PROFILE=<seconds>
@@ -72,7 +72,7 @@ def main():
     lines = lines_of(os.path.join(sh, "out.txt"))
     rows = []
     for line in lines:
-        m = re.search(r"co-op areas: (\d+) away from the host; host frame avg ([\d.]+) ms over (\d+) frames; private memory (\d+) MB", line)
+        m = re.search(r"online areas: (\d+) away from the host; host frame avg ([\d.]+) ms over (\d+) frames; private memory (\d+) MB", line)
         if m:
             rows.append((int(m.group(1)), float(m.group(2)), int(m.group(3)), int(m.group(4))))
     for r in rows:

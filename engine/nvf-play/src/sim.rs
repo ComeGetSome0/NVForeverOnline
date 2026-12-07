@@ -132,8 +132,8 @@ impl SimState {
     /// (SetActorFullName, [`fnv_game::Game::script_name`]) comes first: it renames every
     /// reference of the base [documented: GECK wiki SetActorFullName].
     pub fn ref_name<'s>(&'s self, game: Option<&'s fnv_game::Game<'_>>, form_id: u32) -> Option<&'s str> {
-        // Another player of a co-op game goes by its player's name.
-        if let Some(n) = game.and_then(|g| g.coop_actors.get(&FormId(form_id))) {
+        // Another player of an online game goes by its player's name.
+        if let Some(n) = game.and_then(|g| g.online_actors.get(&FormId(form_id))) {
             return Some(n);
         }
         // NVForever's poker tables (blackjack tables in the plugins).
@@ -267,8 +267,8 @@ impl Plugin for SimPlugin {
         // order every frame; which comes first in the game is [hypothesis]: the capture of
         // docs/spec-notes/layer5-captures.md §9 only shows a quest script's own clock
         // change reaching object scripts in the same frame).
-        // In co-op the clock goes on behind a minigame table (`crate::coop_tables`).
-        app.add_systems(Update, advance_clock.run_if(crate::coop_tables::world_goes_on).before(PlaySet::Scripts));
+        // In online play the clock goes on behind a minigame table (`crate::online::minigames::tables`).
+        app.add_systems(Update, advance_clock.run_if(crate::online::minigames::tables::world_goes_on).before(PlaySet::Scripts));
     }
 }
 

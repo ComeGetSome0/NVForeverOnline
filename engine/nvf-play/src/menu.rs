@@ -171,9 +171,9 @@ impl PromptKeys {
     }
 }
 
-/// The full Pip-Boy (the inventory, Tab) opened with the world running on: in a co-op
+/// The full Pip-Boy (the inventory, Tab) opened with the world running on: in an online
 /// session the other players go on, so the Pip-Boy does not pause it [design: the
-/// real-time Pip-Boy, 2026-11-03]. `allowed` is set by the co-op link while in a session
+/// real-time Pip-Boy, 2026-11-03]. `allowed` is set by the online link while in a session
 /// and the setting is on; `open` while such a menu is up. The menu then stays in
 /// `PlayState::Playing`: the game clock, physics and AI go on, the player's controls are
 /// held (`crate::bindings::ControlHold`), and scripts are not told a menu opened (their
@@ -279,8 +279,8 @@ impl Plugin for MenuPlugin {
             crate::settings::Setting {
                 key: LIVE_SETTING_KEY,
                 group: crate::pause::GROUP_MENUS,
-                label: "Pip-Boy keeps co-op running",
-                note: "On: in a co-op session the full Pip-Boy (Tab) does not pause the world; the other players go on while you browse. Off: it pauses as in single player (for you; the others are not held).",
+                label: "Pip-Boy keeps online running",
+                note: "On: in an online session the full Pip-Boy (Tab) does not pause the world; the other players go on while you browse. Off: it pauses as in single player (for you; the others are not held).",
                 switches: "",
                 get: |w| w.resource::<LiveMenu>().on,
                 set: |w, on| w.resource_mut::<LiveMenu>().on = on,
@@ -543,9 +543,9 @@ pub(crate) fn open_menus(
             })
         }
         (None, Some(c)) => {
-            let guest = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest);
+            let guest = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_remote_client);
             // An online server's player: the container holds what the server says, which
-            // comes a moment after (nvforever `coop::stash`); until then it lists nothing,
+            // comes a moment after (nvforever `online::stash`); until then it lists nothing,
             // not this game's own roll, items another player took long ago among it (the
             // owner, 2026-12-01).
             if online.as_deref().is_some_and(|o| o.on) {
@@ -583,10 +583,10 @@ pub(crate) fn open_menus(
             if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                 sync_ysi_model(&mut m, &mut rt.game);
             }
-            // The inventory in a co-op session: the world runs on (`LiveMenu`).
+            // The inventory in an online session: the world runs on (`LiveMenu`).
             let live = live.filter(|l| l.allowed && l.on && !talking && matches!(m.mode, Mode::Inventory));
             if let Some(mut l) = live {
-                info!("menu: the Pip-Boy opens live (co-op: the world runs on)");
+                info!("menu: the Pip-Boy opens live (online: the world runs on)");
                 l.open = true;
                 active.0 = Some(m);
                 fresh.0 = true;
@@ -674,7 +674,7 @@ fn close_menu(
 fn menu_keys(keys: crate::pad::ActionButtons<KeyCode>, active: Res<ActiveMenu>, mut fresh: ResMut<FreshMenu>, mut out: MessageWriter<MenuInput>, script: Option<Res<crate::script::ScriptState>>) {
     let keys = keys.snapshot();
     use KeyCode::*;
-    // The merchant died behind the barter menu (in co-op another player or an NPC can
+    // The merchant died behind the barter menu (in online play another player or an NPC can
     // kill it meanwhile; solo the world stands still behind the menu): the menu closes
     // at once, as Exit does (queue item 195).
     if let Some(Mode::Barter(r)) = active.0.as_ref().map(|m| m.mode) {
@@ -987,7 +987,7 @@ fn publish_menu_picks(
             e.1 = p;
         }
     };
-    if let Some(m) = active.0.as_ref().filter(|m| !m.coop) {
+    if let Some(m) = active.0.as_ref().filter(|m| !m.player_trade) {
         let other = match m.mode {
             Mode::Container(c) | Mode::Barter(c) => Some(c),
             Mode::Inventory => None,
@@ -1072,7 +1072,7 @@ fn publish_jip_menus(mut active: ResMut<ActiveMenu>, script: Option<ResMut<crate
 }
 
 /// An online server's player: what the server makes in place of this game
-/// (online-server.md §18.3, nvforever `coop::trade`): an accepted barter and a recipe
+/// (online-server.md §18.3, nvforever `online::trade`): an accepted barter and a recipe
 /// made are asked of the server, and move here only on its answer. A refused one moves
 /// nothing and says why.
 #[derive(Resource, Default)]
@@ -1294,8 +1294,8 @@ fn apply_input(
     let mut dropping = 0;
     for &MenuInput(cmd) in input.read() {
         let Some(m) = active.0.as_mut() else { return };
-        // A co-op trade's commands are `crate::coop_social::barter`'s.
-        if m.coop {
+        // An online trade's commands are `crate::online::social::barter`'s.
+        if m.player_trade {
             return;
         }
         if let Command::Expect(guard) = cmd {
@@ -1487,8 +1487,8 @@ fn apply_input(
 
 /// The line under a container menu: the note for a container that refills.
 pub(crate) fn note(m: &MenuModel, sim: &SimState) -> Option<String> {
-    // A co-op trade: the line its module keeps (where the selected item's trade stands).
-    if m.coop {
+    // An online trade: the line its module keeps (where the selected item's trade stands).
+    if m.player_trade {
         return m.status.clone();
     }
     let refused = m.status.as_deref().filter(|s| s.ends_with("enough caps.") || s.starts_with("Cannot"));

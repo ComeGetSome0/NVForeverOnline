@@ -66,7 +66,7 @@ fn add_item_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn review_equipment(g: &mut Game, actor: FormId) {
     // An online server's stand-in for a player wears what its player put on, as the player
     // does (online-server.md §26.38).
-    if g.is_coop_actor(actor) {
+    if g.is_online_actor(actor) {
         return;
     }
     let changed = g.world.review_equipment(actor);
@@ -255,7 +255,7 @@ pub fn unequip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
 pub fn get_equipped(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let actor = ctx.subject()?;
     let wanted = items(g, a.form(0)?);
-    // A co-op guest's shot, run as the player's (item 111): the weapon it was fired with
+    // An online guest's shot, run as the player's (item 111): the weapon it was fired with
     // is what the player has equipped as far as weapons go.
     if let Some(w) = g.shot_for_player.filter(|_| actor == FormId::PLAYER_REF) {
         if wanted.contains(&w) {
@@ -564,7 +564,7 @@ pub fn add_item_to_leveled_list(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Va
     none()
 }
 
-/// Run an item call (story co-op's record of what it changed was removed, 2026-11-28).
+/// Run an item call (story online's record of what it changed was removed, 2026-11-28).
 fn story_items(g: &mut Game, _ctx: &Ctx, f: impl FnOnce(&mut Game) -> Result<Value, String>) -> Result<Value, String> {
     f(g)
 }

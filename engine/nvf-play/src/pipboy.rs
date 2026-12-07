@@ -664,7 +664,7 @@ pub fn menu_code(page: Page, repairing: bool, modding: bool) -> u16 {
 fn report_menu(pip: Res<PipBoy>, repair: Res<repair::PipRepair>, modding: Res<item_mod::PipItemMod>, script: Option<ResMut<crate::script::ScriptState>>, live: Option<Res<crate::menu::LiveMenu>>) {
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
     let code = menu_code(pip.page, repair.is_open(), modding.is_open());
-    // Opened without a pause (co-op, `crate::menu::LiveMenu`): the scripts stay in game
+    // Opened without a pause (online, `crate::menu::LiveMenu`): the scripts stay in game
     // mode, only the MenuMode function answers (`fnv_game::Game::live_menu`).
     let live_now = (pip.opening() && live.is_some_and(|l| l.open)).then_some(code);
     if rt.game.live_menu != live_now {

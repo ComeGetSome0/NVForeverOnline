@@ -728,8 +728,8 @@ impl Game<'_> {
     }
 
     /// [`Game::player_kills`], giving back the karma change the kill earns. With
-    /// `apply_karma` false (a co-op guest's kill) the host's player keeps its karma: the
-    /// change is the guest's, for its own character (`crate::coop_kills`); murder, infamy
+    /// `apply_karma` false (an online guest's kill) the host's player keeps its karma: the
+    /// change is the guest's, for its own character (`crate::online::kills`); murder, infamy
     /// and the witnesses stay the host world's, as for the player's own kill (plan §4.2,
     /// owner, 2026-11-18) [design].
     pub(crate) fn player_kills_karma(&mut self, victim: FormId, apply_karma: bool) -> f64 {

@@ -715,7 +715,7 @@ impl Game<'_> {
     ///
     /// Once `foe` fights back, the fight is an ordinary one and the allies take it up.
     ///
-    /// Another co-op player's actor counts as the player ([`Game::as_player`]): a
+    /// Another online player's actor counts as the player ([`Game::as_player`]): a
     /// StartCombat on the player sets `victim` on the other players too (they are
     /// attacked whenever the player would be), and that fight is just as forced (overnight
     /// item 73, 2026-11-07: Soren's run set the Van Graffs on a guest) [design].

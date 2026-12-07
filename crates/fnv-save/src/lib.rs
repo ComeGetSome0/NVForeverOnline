@@ -93,11 +93,11 @@ pub struct Place {
     pub pitch_deg: f32,
 }
 
-/// One of players 2–4 of a co-op save, as the load list shows it (the game's own player is
+/// One of players 2–4 of an online save, as the load list shows it (the game's own player is
 /// [`SaveHeader::player_name`] and [`SaveHeader::level`]); their state is in the body
 /// (docs/design/coop-save.md).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CoopEntry {
+pub struct OnlinePlayerEntry {
     /// The player's number, 2–4.
     pub slot: u8,
     pub name: String,
@@ -133,9 +133,11 @@ pub struct SaveHeader {
     #[serde(default)]
     pub weather: Option<String>,
     pub plugins: Vec<PluginEntry>,
-    /// Players 2–4 of a co-op save; empty (and not written) for one player.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub coop: Vec<CoopEntry>,
+    /// Players 2–4 of an online save; empty (and not written) for one player.
+    // The saved key keeps its old name until the files move to the online names
+    // (online-server.md §26.42).
+    #[serde(rename = "coop", default, skip_serializing_if = "Vec::is_empty")]
+    pub online: Vec<OnlinePlayerEntry>,
 }
 
 impl SaveHeader {
@@ -157,7 +159,7 @@ impl SaveHeader {
             place: Place::default(),
             weather: None,
             plugins: Vec::new(),
-            coop: Vec::new(),
+            online: Vec::new(),
         }
     }
 }
@@ -173,7 +175,7 @@ pub struct SaveFile {
 /// The engine's part of one of players 2–4 (docs/design/coop-save.md): the fields of
 /// [`EngineSnapshot`] that belong to one player.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct CoopEngine {
+pub struct OnlinePlayerView {
     pub slot: u8,
     #[serde(default)]
     pub third_person: bool,
@@ -211,8 +213,10 @@ pub struct EngineSnapshot {
     pub active_quest: Option<u32>,
     #[serde(default)]
     pub extra: BTreeMap<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub coop: Vec<CoopEngine>,
+    // The saved key keeps its old name until the files move to the online names
+    // (online-server.md §26.42).
+    #[serde(rename = "coop", default, skip_serializing_if = "Vec::is_empty")]
+    pub online: Vec<OnlinePlayerView>,
 }
 
 impl EngineSnapshot {
@@ -740,20 +744,20 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// Players 2–4 of a co-op save read back; a one-player header writes no `coop` and
+    /// Players 2–4 of an online save read back; a one-player header writes no `online` and
     /// one written before the field existed reads as one player.
     #[test]
-    fn coop_players_in_the_header() {
+    fn online_players_in_the_header() {
         let mut h = header();
         assert!(!serde_json::to_string(&h).unwrap().contains("coop"));
-        h.coop = vec![CoopEntry { slot: 2, name: "Boone".into(), level: 3 }, CoopEntry { slot: 4, name: "Cass".into(), level: 7 }];
+        h.online = vec![OnlinePlayerEntry { slot: 2, name: "Boone".into(), level: 3 }, OnlinePlayerEntry { slot: 4, name: "Cass".into(), level: 7 }];
         let d = dir("coop");
         let p = path_of(&d, "coop").unwrap();
         write(&p, &h, b"", b"{}", false).unwrap();
         assert_eq!(read_header(&p).unwrap().header, h);
         let mut old = serde_json::to_value(&h).unwrap();
         old.as_object_mut().unwrap().remove("coop");
-        assert!(serde_json::from_value::<SaveHeader>(old).unwrap().coop.is_empty());
+        assert!(serde_json::from_value::<SaveHeader>(old).unwrap().online.is_empty());
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -763,7 +767,7 @@ mod tests {
     #[test]
     fn other_players_keys_are_fixed() {
         let entries = r#"[{"slot":2,"name":"Boone","level":3},{"slot":4,"name":"Cass","level":7}]"#;
-        let v: Vec<CoopEntry> = serde_json::from_str(entries).unwrap();
+        let v: Vec<OnlinePlayerEntry> = serde_json::from_str(entries).unwrap();
         assert_eq!(serde_json::to_string(&v).unwrap(), entries);
         let engine = r#"{"format":"nvf.engine.state/1","third_person":false,"distance":0.0,"sneak":false,"always_run":false,"flashlight":false,"magazine":null,"active_quest":null,"extra":{},"coop":[{"slot":2,"third_person":true,"distance":150.0,"sneak":true,"always_run":false,"flashlight":true,"magazine":[5,12]}]}"#;
         let e: EngineSnapshot = serde_json::from_str(engine).unwrap();

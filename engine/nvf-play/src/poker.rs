@@ -21,10 +21,10 @@
 //! (the player's seat plays by the opponents' rules), `next`, `exit`. At exit, when the
 //! table was asked for: "poker summary: …".
 //!
-//! In co-op (`coop`): the first to open a table owns it; others near it who open poker sit
+//! In online play (`online`): the first to open a table owns it; others near it who open poker sit
 //! down at the next hand in an opponent's place, and play the owner's table.
 
-pub mod coop;
+pub mod online;
 pub mod screen;
 pub mod sound;
 
@@ -34,8 +34,8 @@ use crate::{PlaySet, PlayState};
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use crate::ui_pointer::PointerState;
-use crate::coop_tables::{game::POKER, Tables};
-use coop::{PeerView, PokerAction, TableView, GONE_SECONDS, JOIN_EVERY, NOBODY};
+use crate::online::minigames::tables::{game::POKER, Tables};
+use online::{PeerView, PokerAction, TableView, GONE_SECONDS, JOIN_EVERY, NOBODY};
 use fnv_game::poker::{self as rules, Action, Event, Legal, Seat, Street, Style, Table};
 use fnv_sim::FormId;
 use rand_chacha::ChaCha8Rng;
@@ -187,16 +187,16 @@ pub struct Session {
     /// Hands played and won by the player, for the summary.
     hands: u32,
     won: u32,
-    /// In co-op: this table's owner and the people at it, or the owner's table this player
+    /// In online play: this table's owner and the people at it, or the owner's table this player
     /// sits at.
-    pub coop: Option<Coop>,
+    pub online: Option<OnlineRole>,
     /// The poker table in the world this was opened at (`crate::poker_tables`): the engine
     /// draws the table there, the room around it.
     pub table_ref: Option<FormId>,
 }
 
-/// A co-op table's side (`coop`).
-pub enum Coop {
+/// An online table's side (`online`).
+pub enum OnlineRole {
     Owner { me: u8, humans: Vec<Human>, waiting: Vec<(u8, u32)> },
     Guest(Guest),
 }
@@ -229,10 +229,10 @@ impl Session {
     /// The people at the table this screen knows, by seat: (seat, `None` for this player,
     /// else the player's id). The owner knows every person; a guest itself and the owner.
     pub fn people(&self) -> Vec<(usize, Option<u8>)> {
-        match &self.coop {
+        match &self.online {
             None => vec![(PLAYER, None)],
-            Some(Coop::Owner { humans, .. }) => std::iter::once((PLAYER, None)).chain(humans.iter().filter(|h| !h.left).map(|h| (h.seat, Some(h.player)))).collect(),
-            Some(Coop::Guest(g)) => g.seat.map(|s| (s, None)).into_iter().chain(std::iter::once((PLAYER, Some(g.owner)))).collect(),
+            Some(OnlineRole::Owner { humans, .. }) => std::iter::once((PLAYER, None)).chain(humans.iter().filter(|h| !h.left).map(|h| (h.seat, Some(h.player)))).collect(),
+            Some(OnlineRole::Guest(g)) => g.seat.map(|s| (s, None)).into_iter().chain(std::iter::once((PLAYER, Some(g.owner)))).collect(),
         }
     }
 
@@ -264,8 +264,8 @@ impl Session {
     }
 
     pub fn players_turn(&self) -> bool {
-        let guest_ready = match &self.coop {
-            Some(Coop::Guest(g)) => g.seat.is_some() && g.sent.is_none() && g.legal.is_some(),
+        let guest_ready = match &self.online {
+            Some(OnlineRole::Guest(g)) => g.seat.is_some() && g.sent.is_none() && g.legal.is_some(),
             _ => true,
         };
         self.table.to_act == Some(PLAYER) && !self.auto && self.leaving.is_none() && self.ended.is_none() && guest_ready
@@ -273,13 +273,13 @@ impl Session {
 
     /// At another player's table.
     pub fn is_guest(&self) -> bool {
-        matches!(self.coop, Some(Coop::Guest(_)))
+        matches!(self.online, Some(OnlineRole::Guest(_)))
     }
 
     /// What the player may do now (a guest: as the owner's table says on its turn).
     pub fn legal(&self) -> Legal {
-        match &self.coop {
-            Some(Coop::Guest(g)) => g.legal.unwrap_or_else(|| {
+        match &self.online {
+            Some(OnlineRole::Guest(g)) => g.legal.unwrap_or_else(|| {
                 let p = self.player();
                 Legal { to_call: self.table.current_bet.saturating_sub(p.bet).min(p.stack), raise: None }
             }),
@@ -290,18 +290,18 @@ impl Session {
     /// What the player keeps on leaving now: the stack, less what is in the pot (a guest
     /// never seated: the buy-in).
     pub fn stack_on_leaving(&self) -> u32 {
-        match &self.coop {
-            Some(Coop::Guest(g)) if g.seat.is_none() => self.buy_in,
+        match &self.online {
+            Some(OnlineRole::Guest(g)) if g.seat.is_none() => self.buy_in,
             _ => self.player().stack,
         }
     }
 
-    /// What this player's table sends the others in co-op (table id and blob).
-    pub fn coop_view(&self, tables: &Tables) -> Option<(u32, Vec<u8>)> {
+    /// What this player's table sends the others in online play (table id and blob).
+    pub fn online_view(&self, tables: &Tables) -> Option<(u32, Vec<u8>)> {
         let id = self.casino.deck() as u32;
-        match self.coop.as_ref()? {
-            Coop::Guest(g) => Some((id, PeerView::Guest { owner: g.owner }.encode())),
-            Coop::Owner { me, humans, .. } => {
+        match self.online.as_ref()? {
+            OnlineRole::Guest(g) => Some((id, PeerView::Guest { owner: g.owner }.encode())),
+            OnlineRole::Owner { me, humans, .. } => {
                 let mut players = vec![NOBODY; self.table.seats.len()];
                 players[PLAYER] = *me;
                 for h in humans.iter().filter(|h| !h.left) {
@@ -527,7 +527,7 @@ fn open(
         return;
     }
     let buy_in = have.min(BUY_IN);
-    // In co-op, a table near is joined; otherwise this player's own is the one others join.
+    // In online play, a table near is joined; otherwise this player's own is the one others join.
     if let Some(t) = tables.as_deref().filter(|t| t.on) {
         let me = t.me.unwrap_or(0);
         let near = t.near.iter().find_map(|p| match t.view(*p) {
@@ -539,13 +539,13 @@ fn open(
         });
         if let Some(v) = near {
             let casino = Casino::from_letter(&v.casino.to_string()).unwrap_or(asked.casino);
-            let (table, _) = coop::mirror(&v, me, (SMALL_BLIND, BIG_BLIND));
+            let (table, _) = online::mirror(&v, me, (SMALL_BLIND, BIG_BLIND));
             info!("poker: joining {}'s table at {} (buy-in {buy_in} of {have} caps); a seat at the next hand", t.name(v.owner), casino.title());
             stats.opened += 1;
             let mut s = new_session(table, casino, buy_in, now);
             s.next_hand = None;
             s.status = Some(format!("Waiting for a seat at {}'s table", t.name(v.owner)));
-            s.coop = Some(Coop::Guest(Guest { owner: v.owner, me, seat: None, legal: None, heard: now, asked: f32::NEG_INFINITY, sent: None }));
+            s.online = Some(OnlineRole::Guest(Guest { owner: v.owner, me, seat: None, legal: None, heard: now, asked: f32::NEG_INFINITY, sent: None }));
             s.table_ref = asked.table;
             screen.0 = Some(s);
             next.set(PlayState::Menu);
@@ -570,7 +570,7 @@ fn open(
     let mut s = new_session(table, asked.casino, buy_in, now);
     s.table_ref = asked.table;
     if let Some(t) = tables.as_deref().filter(|t| t.on) {
-        s.coop = Some(Coop::Owner { me: t.me.unwrap_or(0), humans: Vec::new(), waiting: Vec::new() });
+        s.online = Some(OnlineRole::Owner { me: t.me.unwrap_or(0), humans: Vec::new(), waiting: Vec::new() });
     }
     screen.0 = Some(s);
     next.set(PlayState::Menu);
@@ -596,7 +596,7 @@ fn new_session(table: Table, casino: Casino, buy_in: u32, now: f32) -> Session {
         moods: Vec::new(),
         hands: 0,
         won: 0,
-        coop: None,
+        online: None,
         table_ref: None,
     }
 }
@@ -723,14 +723,14 @@ fn log_events(s: &mut Session, events: &[Event], now: f32) {
                 }
                 // A person's win is a highlight on every screen at the table (item 125):
                 // this player's seat, the owner's (`PLAYER`) and the other people's.
-                let mine = match &s.coop {
-                    Some(Coop::Guest(g)) => g.seat == Some(*seat),
+                let mine = match &s.online {
+                    Some(OnlineRole::Guest(g)) => g.seat == Some(*seat),
                     _ => *seat == PLAYER,
                 };
                 let person = mine
-                    || match &s.coop {
-                        Some(Coop::Owner { humans, .. }) => humans.iter().any(|h| h.seat == *seat && !h.left),
-                        Some(Coop::Guest(_)) => *seat == PLAYER,
+                    || match &s.online {
+                        Some(OnlineRole::Owner { humans, .. }) => humans.iter().any(|h| h.seat == *seat && !h.left),
+                        Some(OnlineRole::Guest(_)) => *seat == PLAYER,
                         None => false,
                     };
                 if person {
@@ -780,7 +780,7 @@ fn apply(mut input: MessageReader<PokerInput>, mut screen: ResMut<PokerScreen>, 
         match cmd {
             PokerInput::Exit => {
                 let why = if s.table.street != Street::Over && s.player().in_hand() { "the player left in the middle of a hand" } else { "the player left" };
-                if let (Some(Coop::Guest(g)), Some(t)) = (&s.coop, tables.as_deref_mut()) {
+                if let (Some(OnlineRole::Guest(g)), Some(t)) = (&s.online, tables.as_deref_mut()) {
                     t.send(s.casino.deck() as u32, POKER, PokerAction::Leave { owner: g.owner }.encode());
                 }
                 s.begin_leaving(now, why);
@@ -813,7 +813,7 @@ fn apply(mut input: MessageReader<PokerInput>, mut screen: ResMut<PokerScreen>, 
                     PokerInput::AllIn => Action::AllIn,
                     _ => Action::Fold,
                 };
-                if let Some(Coop::Guest(g)) = s.coop.as_mut() {
+                if let Some(OnlineRole::Guest(g)) = s.online.as_mut() {
                     // The owner's table plays it; the next view shows it.
                     if let Some(t) = tables.as_deref_mut() {
                         t.send(s.casino.deck() as u32, POKER, PokerAction::Act { owner: g.owner, hand: s.table.hand, action }.encode());
@@ -852,9 +852,9 @@ fn step(time: AidTime, mut screen: ResMut<PokerScreen>, mut next: ResMut<NextSta
         return;
     }
     if let Some(t) = tables.as_deref_mut() {
-        match s.coop {
-            Some(Coop::Guest(_)) => return guest_step(s, t, now),
-            Some(Coop::Owner { .. }) => owner_step(s, t, now),
+        match s.online {
+            Some(OnlineRole::Guest(_)) => return guest_step(s, t, now),
+            Some(OnlineRole::Owner { .. }) => owner_step(s, t, now),
             None => {}
         }
     }
@@ -890,7 +890,7 @@ fn step(time: AidTime, mut screen: ResMut<PokerScreen>, mut next: ResMut<NextSta
         s.clamp_raise();
         return;
     }
-    if let Some(Coop::Owner { humans, .. }) = &s.coop {
+    if let Some(OnlineRole::Owner { humans, .. }) = &s.online {
         if humans.iter().any(|h| h.seat == seat) {
             return;
         }
@@ -914,7 +914,7 @@ fn step(time: AidTime, mut screen: ResMut<PokerScreen>, mut next: ResMut<NextSta
 /// The owner's side each frame: the guests' asks and choices, who is still there, seats
 /// given at a hand's end.
 fn owner_step(s: &mut Session, tables: &mut Tables, now: f32) {
-    let Some(Coop::Owner { me, mut humans, mut waiting }) = s.coop.take() else { return };
+    let Some(OnlineRole::Owner { me, mut humans, mut waiting }) = s.online.take() else { return };
     for (from, _, blob) in tables.take_actions(POKER) {
         let Some(a) = PokerAction::decode(&blob) else { continue };
         if a.owner() != me {
@@ -984,14 +984,14 @@ fn owner_step(s: &mut Session, tables: &mut Tables, now: f32) {
             log_events(s, &ev, now);
         }
     }
-    s.coop = Some(Coop::Owner { me, humans, waiting });
+    s.online = Some(OnlineRole::Owner { me, humans, waiting });
 }
 
 /// A guest's frame: the owner's table copied in, its changes heard and seen.
 fn guest_step(s: &mut Session, tables: &mut Tables, now: f32) {
     let id = s.casino.deck() as u32;
     let buy_in = s.buy_in;
-    let Some(Coop::Guest(g)) = s.coop.as_mut() else { return };
+    let Some(OnlineRole::Guest(g)) = s.online.as_mut() else { return };
     let view = match tables.view(g.owner) {
         Some((_, POKER, b)) => match PeerView::decode(b) {
             Some(PeerView::Table(v)) => Some(v),
@@ -1024,7 +1024,7 @@ fn guest_step(s: &mut Session, tables: &mut Tables, now: f32) {
     }
     g.seat = seat;
     g.legal = if seat.is_some() && v.to_act.map(|a| a as usize) == seat { v.legal } else { None };
-    let (m, _) = coop::mirror(&v, g.me, (SMALL_BLIND, BIG_BLIND));
+    let (m, _) = online::mirror(&v, g.me, (SMALL_BLIND, BIG_BLIND));
     if let Some((hand, to, at)) = g.sent {
         if hand != m.hand || to != m.to_act || now - at > 2.0 {
             g.sent = None;
@@ -1147,7 +1147,7 @@ pub fn report_progress_fixture(step: usize) -> PokerScreen {
         won: 0,
         wins: vec![],
         moods: vec![],
-        coop: None,
+        online: None,
         table_ref: None,
     }))
 }

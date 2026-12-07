@@ -25,11 +25,11 @@
 //! Not yet [design]: a later character's values checked against its sheet (P6: the
 //! server holds the character), several characters an account. Log: `creation: ...`.
 
-use super::Coop;
+use super::OnlineState;
 use bevy::prelude::*;
 use fnv_game::chargen::Sheet;
 use fnv_game::game::menus;
-use nvf_coop::repl::{self, Account};
+use nvf_net::repl::{self, Account};
 
 /// The menus a new character goes through, in order.
 const STEPS: [u16; 4] = [menus::RACE, menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS];
@@ -48,7 +48,7 @@ pub struct Creation {
     serial: u32,
     stopped: bool,
     /// The server: sheets in parts, by sender.
-    parts: nvf_coop::parts::Reassembly,
+    parts: nvf_net::parts::Reassembly,
 }
 
 /// The test aid's sheet over the menus' (module notes).
@@ -77,26 +77,26 @@ fn sheet_over(mut sheet: Sheet, json: &str) -> Sheet {
 
 /// The server, each frame (module notes).
 pub fn make_characters_server(
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
 ) {
-    let coop = &mut *coop;
-    let heard = coop.accounts.take_sheets();
-    let Some(link) = coop.link.as_ref() else {
-        coop.creation = Creation::default();
+    let online_state = &mut *online_state;
+    let heard = online_state.accounts.take_sheets();
+    let Some(link) = online_state.link.as_ref() else {
+        online_state.creation = Creation::default();
         return;
     };
     let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) else { return };
-    let st = &mut coop.creation;
-    st.parts.retain(|id| coop.peers.contains_key(&id));
+    let st = &mut online_state.creation;
+    st.parts.retain(|id| online_state.peers.contains_key(&id));
     for (id, m) in heard {
         let Account::SheetPart { serial, index, total, bytes } = m else { continue };
-        let Some(account) = coop.accounts.account_of(id).map(str::to_string) else { continue };
+        let Some(account) = online_state.accounts.account_of(id).map(str::to_string) else { continue };
         let Some(whole) = st.parts.take(id, serial, index, total, bytes) else { continue };
         let answer = |why: String| link.send_reliable(Some(id), repl::pack_account(&Account::SheetAnswer { why }));
-        if !coop.characters.waits_for_sheet(id) {
+        if !online_state.characters.waits_for_sheet(id) {
             warn!("creation: {account} sent a sheet, and has a character or is making none here: not taken");
             continue;
         }
@@ -112,14 +112,14 @@ pub fn make_characters_server(
         // the player's own).
         let race_ok = sheet.look.as_ref().is_none_or(|l| actor_world.as_deref().is_some_and(|w| w.actors.races.get(&l.race).is_some_and(|r| r.playable && !r.child)));
         let checked = nvf_play::script::with_world(rt, sim, |rt| sheet.check_in(&mut rt.game, race_ok));
-        let store = coop.characters.store();
+        let store = online_state.characters.store();
         match checked {
             Ok(()) => {
                 info!("creation: {account}'s new character {:?} is taken (S.P.E.C.I.A.L. {:?}, tags {:?}, {} traits)", sheet.name, sheet.special, sheet.tags, sheet.traits.len());
                 if let Some(s) = store {
                     s.audit("character made", &account, &format!("{:?}, S.P.E.C.I.A.L. {:?}", sheet.name, sheet.special));
                 }
-                coop.characters.made_here(id);
+                online_state.characters.made_here(id);
                 answer(String::new());
             }
             Err(why) => {
@@ -135,30 +135,30 @@ pub fn make_characters_server(
 
 /// A player's game, each frame (module notes).
 pub fn make_characters_client(
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     mut special: Option<ResMut<nvf_play::special_window::SpecialWindow>>,
 ) {
-    let coop = &mut *coop;
-    let heard = coop.accounts.take_sheets();
-    let Some(link) = coop.link.as_ref() else {
-        coop.creation = Creation::default();
+    let online_state = &mut *online_state;
+    let heard = online_state.accounts.take_sheets();
+    let Some(link) = online_state.link.as_ref() else {
+        online_state.creation = Creation::default();
         return;
     };
     // Only once the server was heard (its rules and world on their way).
-    if !coop.server_heard() {
+    if !online_state.server_heard() {
         return;
     }
     let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) else { return };
-    if !coop.characters.to_make() {
-        coop.creation.step = 0;
-        coop.creation.opened = false;
-        coop.creation.sent = false;
+    if !online_state.characters.to_make() {
+        online_state.creation.step = 0;
+        online_state.creation.opened = false;
+        online_state.creation.sent = false;
         return;
     }
-    let st = &mut coop.creation;
+    let st = &mut online_state.creation;
     for (_, m) in heard {
         let Account::SheetAnswer { why } = m else { continue };
         st.sent = false;
@@ -167,7 +167,7 @@ pub fn make_characters_client(
             if let Some(c) = corner.as_deref_mut() {
                 c.push("Character made".into());
             }
-            coop.characters.made(rt.game.player_level() as i32);
+            online_state.characters.made(rt.game.player_level() as i32);
             st.step = 0;
             return;
         }
@@ -238,7 +238,7 @@ pub fn make_characters_client(
     // The sheet, in parts.
     let sheet = nvf_play::script::with_world(rt, sim, |rt| {
         let mut sheet = with_test_aid(Sheet::of_player(&mut rt.game));
-        if let Some(n) = coop.accounts.name() {
+        if let Some(n) = online_state.accounts.name() {
             sheet.name = n.to_string();
         }
         sheet.apply(&mut rt.game);
@@ -246,7 +246,7 @@ pub fn make_characters_client(
     });
     let bytes = serde_json::to_vec(&sheet).unwrap_or_default();
     st.serial = st.serial.wrapping_add(1);
-    let chunks = nvf_coop::parts::pack(&bytes);
+    let chunks = nvf_net::parts::pack(&bytes);
     let total = chunks.len() as u16;
     for (i, c) in chunks.into_iter().enumerate() {
         link.send_reliable(None, repl::pack_account(&Account::SheetPart { serial: st.serial, index: i as u16, total, bytes: c }));

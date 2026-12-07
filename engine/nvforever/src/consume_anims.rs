@@ -1,4 +1,4 @@
-//! Item animations of the B42 Inject and B42 Interact mods, played natively (the co-op
+//! Item animations of the B42 Inject and B42 Interact mods, played natively (the online
 //! fork's own [design: owner 2026-11-04]; the folders' conventions are
 //! `fnv_actor::b42`, docs/spec-notes/b42-anims.md). The mods leave the playing to script
 //! extender plugins this engine does not load; here the engine plays them.
@@ -36,8 +36,8 @@
 //!   meat and parts off a corpse, the look a weapon gets the first time it is picked up
 //!   (`once`, for this run), an instrument. A recipe made at a workbench or a campfire
 //!   with a crafting folder (`awr\edid`) plays its clip once the recipe menu closes.
-//! - **Co-op.** Each animation this player plays goes to the others
-//!   (`nvf_coop::net::AnimCue`, through `coop.rs`), and every aid item used too: their
+//! - **Online.** Each animation this player plays goes to the others
+//!   (`nvf_net::net::AnimCue`, through `online_state.rs`), and every aid item used too: their
 //!   games play it on this player's puppet, on the upper body (it walks on), with the
 //!   item's third-person clip when one is there (of the same name as the one played),
 //!   else the game's idle for its kind; its sounds where the puppet is.
@@ -78,7 +78,7 @@ use fnv_sim::FormId;
 use nvf_assets::actor::{bind_clip, ActorCtx, ActorParts};
 use nvf_assets::anim_play::Clip;
 use nvf_assets::model::ModelCtx;
-use nvf_coop::net::AnimCue;
+use nvf_net::net::AnimCue;
 use nvf_play::sfx::{PlaySound, Sfx};
 use nvf_play::PlayState;
 use std::collections::{HashMap, HashSet};
@@ -100,11 +100,11 @@ const FILE_SOUNDS: u32 = 0xFFB4_2000;
 /// [design].
 const SAME_CUE: f32 = 0.2;
 
-/// This player's animation, for the others (`coop.rs` sends it).
+/// This player's animation, for the others (`online_state.rs` sends it).
 #[derive(Message, Clone, Debug)]
 pub struct SendAnim(pub AnimCue);
 
-/// Another player's animation, for its puppet (`coop.rs` reads the net's).
+/// Another player's animation, for its puppet (`online_state.rs` reads the net's).
 #[derive(Message, Clone, Debug)]
 pub struct PeerAnim {
     /// The puppet's reference (`ActorRig::reference`).
@@ -260,7 +260,7 @@ fn register_settings(app: &mut App) {
             key: "consume-anims",
             group: nvf_play::pause::GROUP_MENUS,
             label: "Item animations",
-            note: "On: eating, drinking, chems, stimpaks and smoking play the B42 Inject animations installed, and B42 Interact's skinning, weapon and crafting ones; other co-op players see them. Off: items are used at once, as in the original.",
+            note: "On: eating, drinking, chems, stimpaks and smoking play the B42 Inject animations installed, and B42 Interact's skinning, weapon and crafting ones; other online players see them. Off: items are used at once, as in the original.",
             switches: "",
             get: |w| w.resource::<ConsumeOptions>().0.on,
             set: |w, on| w.resource_mut::<ConsumeOptions>().0.on = on,
@@ -1283,7 +1283,7 @@ fn report(mut exit: MessageReader<AppExit>, st: Res<ConsumeAnims>) {
     }
     let s = st.stats;
     info!(
-        "consume anims summary: {} aid items used, {} animations played ({} the game's idles, {} interact, {} crafting, {} before an activation), {} activations without one, {} not animated, {} refused (Hardcore), {} models held, {} sent to co-op, {} played on puppets",
+        "consume anims summary: {} aid items used, {} animations played ({} the game's idles, {} interact, {} crafting, {} before an activation), {} activations without one, {} not animated, {} refused (Hardcore), {} models held, {} sent to online, {} played on puppets",
         s.used, s.played, s.fallback, s.interact, s.crafted, s.typed, s.untyped, s.skipped, s.refused, s.attached, s.sent, s.puppets
     );
 }

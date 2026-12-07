@@ -4856,14 +4856,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nvf-coop"
-version = "0.8.1"
-dependencies = [
- "flate2",
- "snow",
-]
-
-[[package]]
 name = "nvf-dlss-files"
 version = "0.8.1"
 dependencies = [
@@ -4873,6 +4865,14 @@ dependencies = [
  "tracing",
  "ureq",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nvf-net"
+version = "0.8.1"
+dependencies = [
+ "flate2",
+ "snow",
 ]
 
 [[package]]
@@ -4984,8 +4984,8 @@ dependencies = [
  "libc",
  "libloading",
  "nvf-assets",
- "nvf-coop",
  "nvf-dlss-files",
+ "nvf-net",
  "nvf-play",
  "nvf-store",
  "png",

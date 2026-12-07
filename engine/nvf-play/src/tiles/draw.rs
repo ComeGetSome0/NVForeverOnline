@@ -1151,7 +1151,7 @@ pub(crate) struct View<'w, 's> {
 /// children go with it [hypothesis: docs/spec-notes/menu-xml.md, a false `visible` hides
 /// the whole subtree; JAM's loot menu and JVO's marks are `HUDMainMenu` children, and
 /// JAM's handlers return on `MenuMode` without hiding them], or the
-/// Pip-Boy up over a running game (co-op's live Pip-Boy, the glance), which leaves the
+/// Pip-Boy up over a running game (online's live Pip-Boy, the glance), which leaves the
 /// HUD's state alone [design: owner's playtest 2026-11-06, JAM's loot menu, its key hints
 /// and JVO's marks drew over the Pip-Boy].
 pub fn mods_hidden(ui: &Ui, menu: TileId, pipboy_up: bool) -> bool {

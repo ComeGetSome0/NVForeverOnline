@@ -11107,7 +11107,7 @@ env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:ope
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 18
 expect = [
-  { re = 'photo mode: open \(co-op: the view holds, the world goes on\), zoom \d+°', label = "the test aid opens photo mode as in co-op" },
+  { re = 'photo mode: open \(online: the view holds, the world goes on\), zoom \d+°', label = "the test aid opens photo mode as in co-op" },
   { re = 'photo mode: the view holds \(\d+ things drawn as they are now; the world goes on\)', label = "the drawn places and poses are held" },
   { re = 'view hold: the shaders. clock stands at \d+\.\d\d s', label = "the shaders' clock (water, wind, fire) stands still" },
   { re = 'photo mode: photo saved: .*\.png', label = "the PNG is written" },
@@ -36947,13 +36947,13 @@ name = "online-server-start"
 source = "online-server.md §20 (phase G, no player of its own) and §26 (commands, status line); was online-server-ghost before the ghost went"
 note = "the server alone: it hosts, has no player of its own, takes commands (the test aid NVF_SERVER_TEST_COMMANDS) and writes its status line"
 areas = ["online"]
-paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvforever/src/main.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-coop/src/**", "crates/fnv-game/src/quest_gate.rs"]
+paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvforever/src/main.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-net/src/**", "crates/fnv-game/src/quest_gate.rs"]
 args = ["--play", "--server", "--host", "27997", "--cell", "Goodsprings", "--hour", "12"]
 env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:cells;8:players" }
 run_seconds = 15
 expect = [
   { text = "server: an online server on port 27997 (--server)", label = "the run is a server" },
-  { re = 'co-op: hosting on UDP port 27997', label = "it hosts at once" },
+  { re = 'online: hosting on UDP port 27997', label = "it hosts at once" },
   { text = "online server: no player of its own", label = "phase G: no player of its own" },
   { text = "admin: the server takes commands on its console", label = "the commands are read" },
   { text = "admin: 2 commands from NVF_SERVER_TEST_COMMANDS (a test aid)", label = "the test aid's commands are taken" },
@@ -36970,17 +36970,17 @@ name = "online-netbots-join"
 source = "online-server.md P4 (netbots) and §26.1 (the roles apart): light network bots join a server, each a stand-in in its world with its area simulated round it"
 note = "the server starts three netbots itself (`bots`, netbot.exe beside nvforever.exe: build the engine workspace, not nvforever alone)"
 areas = ["online"]
-paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-coop/src/**"]
+paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-net/src/**"]
 args = ["--play", "--server", "--host", "27996", "--cell", "Goodsprings", "--hour", "12"]
 env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 3 30 2048;22:players" }
 run_seconds = 30
 expect = [
   { text = "NVF-REPLY 3 bots join for 30 s, 2048 units apart", label = "the bots start" },
-  { re = 'co-op: Player 2 joined', label = "a bot joins (its account's name comes later, §26.10)" },
-  { re = 'co-op: Player 4 joined', label = "every bot joins" },
+  { re = 'online: Player 2 joined', label = "a bot joins (its account's name comes later, §26.10)" },
+  { re = 'online: Player 4 joined', label = "every bot joins" },
   { re = 'accounts: player \d+ (registered and )?logged in as NetBot\d', label = "a bot logs in to its account (§26.2: movement only after a log-in)" },
   { re = 'gate: player \d+ has its character: the others see it now', label = "a bot makes its character and is let in (§26.2)" },
-  { re = 'co-op areas: player \d+ is away from the host, in .*: its surroundings are simulated here', label = "a bot's area is simulated" },
+  { re = 'online areas: player \d+ is away from the host, in .*: its surroundings are simulated here', label = "a bot's area is simulated" },
   { re = 'NVF-REPLY +\d+ +NetBot2 ', label = "players lists the bots" },
 ]
 forbid = [
@@ -36992,12 +36992,12 @@ name = "online-gate"
 source = "online-server.md §26.1 stage 3 and §26.2: the server's one inbound table: a player logged in to no account has its chat and movement dropped, and a flood of movement steps is cut to the rate"
 note = "two netbots say a chat line every 2 s (NVF_NETBOT_CHAT) and send 20 movement steps a round (NVF_NETBOT_FLOOD, 400 a second against the gate's 120); the first logs in to no account (NVF_NETBOT_NO_ACCOUNT), the second logs in"
 areas = ["online"]
-paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-coop/src/**"]
+paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-net/src/**"]
 args = ["--play", "--server", "--host", "27995", "--cell", "Goodsprings", "--hour", "12"]
 env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 20 2048", NVF_NETBOT_CHAT = "2", NVF_NETBOT_FLOOD = "20", NVF_NETBOT_NO_ACCOUNT = "1" }
 run_seconds = 25
 expect = [
-  { re = 'co-op: Player 2 joined', label = "a bot joins (its account's name comes later, §26.10)" },
+  { re = 'online: Player 2 joined', label = "a bot joins (its account's name comes later, §26.10)" },
   { re = 'accounts: player \d+ (registered and )?logged in as NetBot2', label = "the second bot logs in" },
   { re = 'gate: player \d+: \d+ message\(s\) dropped \(.*chat: logged in to no account', label = "chat without a log-in is dropped" },
   { re = 'gate: player \d+: \d+ message\(s\) dropped \(.*state: logged in to no account', label = "movement without a log-in is dropped (§26.2)" },
@@ -37015,13 +37015,13 @@ name = "online-flood"
 source = "online-server.md §26.2: the guard: a flood of handshakes is cut to one address's rate, one address has at most --players-per-address players, and a player logged in to no account is sent away after --login-seconds"
 note = "four netbots from this PC, counted as any address's (NVF_SERVER_TEST_GUARD_LOOPBACK); the first logs in to no account (NVF_NETBOT_NO_ACCOUNT); five more sockets start a handshake every round from the third second (NVF_NETBOT_SHAKES)"
 areas = ["online"]
-paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-coop/src/**"]
+paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-net/src/**"]
 args = ["--play", "--server", "--host", "27994", "--cell", "Goodsprings", "--hour", "12", "--players-per-address", "2", "--login-seconds", "8"]
 env = { NVFOREVER_HOME = "online-home", NVF_SERVER_TEST_COMMANDS = "6:bots 4 20 2048", NVF_SERVER_TEST_GUARD_LOOPBACK = "1", NVF_NETBOT_NO_ACCOUNT = "1", NVF_NETBOT_SHAKES = "5" }
 run_seconds = 28
 expect = [
-  { text = "co-op: the guard: 2 players an address, this PC's too (NVF_SERVER_TEST_GUARD_LOOPBACK, a test aid), 8 s to log in", label = "the guard's settings" },
-  { re = 'co-op: Player 2 joined', label = "a bot joins (its account's name comes later, §26.10)" },
+  { text = "online: the guard: 2 players an address, this PC's too (NVF_SERVER_TEST_GUARD_LOOPBACK, a test aid), 8 s to log in", label = "the guard's settings" },
+  { re = 'online: Player 2 joined', label = "a bot joins (its account's name comes later, §26.10)" },
   { re = 'guard: .*joins refused: too many players from one address', label = "one address's players are limited" },
   { re = 'guard: .*first messages answered with a cookie', label = "first messages are answered with a cookie" },
   { re = 'guard: .*handshakes refused: too many from one address', label = "a flood of handshakes is cut to one address's rate" },

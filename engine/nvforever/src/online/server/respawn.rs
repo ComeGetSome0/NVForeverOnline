@@ -32,12 +32,12 @@
 //!
 //! Log: `respawn: ...`, one line a reset.
 
-use crate::online::Coop;
+use crate::online::OnlineState;
 use bevy::prelude::*;
 use fnv_game::object_respawn::{ObjectReset, RespawnHours};
 use fnv_sim::respawn_clocks::ClockKind;
 use fnv_sim::FormId;
-use nvf_coop::net::Place;
+use nvf_net::net::Place;
 use std::sync::OnceLock;
 
 /// Seconds between the clocks' rounds.
@@ -147,8 +147,8 @@ fn litter(world: &fnv_sim::World<'_>, id: FormId, s: &fnv_sim::world::RefState) 
 }
 
 /// The players' places and feet.
-pub(in crate::online) fn players(coop: &Coop) -> Vec<(Place, [f32; 3])> {
-    coop.peers.values().filter(|p| !p.lost).filter_map(|p| p.samples.back()).map(|(_, s)| (s.place, s.feet)).collect()
+pub(in crate::online) fn players(online_state: &OnlineState) -> Vec<(Place, [f32; 3])> {
+    online_state.peers.values().filter(|p| !p.lost).filter_map(|p| p.samples.back()).map(|(_, s)| (s.place, s.feet)).collect()
 }
 
 /// Whether a player sees `pos` in `cell` (module notes). A place with no cell is taken as
@@ -162,7 +162,7 @@ pub(in crate::online) fn seen(placed: &fnv_sim::refs::RefTable, players: &[(Plac
 }
 
 /// A reset done: its log line, and its database rows forgotten.
-pub(in crate::online) fn after_reset(coop: &Coop, game: &fnv_game::Game<'_>, r: &ObjectReset, why: &str) {
+pub(in crate::online) fn after_reset(online_state: &OnlineState, game: &fnv_game::Game<'_>, r: &ObjectReset, why: &str) {
     let what = match r.kind {
         ClockKind::Died | ClockKind::Unique => "back alive at its place",
         ClockKind::Opened => "back to its contents",
@@ -180,24 +180,24 @@ pub(in crate::online) fn after_reset(coop: &Coop, game: &fnv_game::Game<'_>, r: 
         if why.is_empty() { String::new() } else { format!(" ({why})") }
     );
     if matches!(r.kind, ClockKind::Died | ClockKind::Opened | ClockKind::Corpse | ClockKind::Unique) {
-        if let Some(store) = coop.characters.store() {
+        if let Some(store) = online_state.characters.store() {
             store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.reference.0));
         }
     }
 }
 
 /// Each frame on a server (module notes).
-pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, coop: Res<Coop>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut last: Local<f32>) {
+pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut last: Local<f32>) {
     let now = time.elapsed_secs();
     if now - *last < EVERY {
         return;
     }
     *last = now;
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
-    if !coop.link.as_ref().is_some_and(|l| l.is_host()) {
+    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) {
         return;
     }
-    let players = players(&coop);
+    let players = players(&online_state);
     let distance = settings().see_distance;
     nvf_play::script::with_world(rt, sim, |rt| {
         let game = &mut rt.game;
@@ -213,7 +213,7 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, coop: Res<Coop>, m
                 continue;
             }
             match game.respawn_object(r, kind) {
-                Some(done) => after_reset(&coop, game, &done, ""),
+                Some(done) => after_reset(&online_state, game, &done, ""),
                 None => debug!("respawn: {r}'s {} clock stopped: nothing to reset", kind.word()),
             }
         }

@@ -203,11 +203,11 @@ fn done_colour(bright: Color) -> Color {
 /// arrow's triangle 25 px and the quest marker's 12 × 23 px, at 0.62 px a unit; the
 /// pictures fill part of their squares].
 pub(crate) const MARKER: f32 = 24.0;
-/// A co-op player's head on a map, and the gap between it and its name under it (queue
+/// An online player's head on a map, and the gap between it and its name under it (queue
 /// item 134) [design].
 pub(crate) const HEAD: f32 = 34.0;
 const HEAD_TAG_GAP: f32 = 2.0;
-/// The Map Icon box (`crate::coop_heads`): heads a row, rows shown, each head's square and
+/// The Map Icon box (`crate::online::heads`): heads a row, rows shown, each head's square and
 /// the picture in it [design: the question box's look, `popup`].
 const PICK_COLS: usize = 10;
 const PICK_ROWS: usize = 5;
@@ -232,9 +232,9 @@ const CLICK_SLOP: f32 = 6.0;
 ///
 /// The mouse is measured in the window, not on the Pip-Boy's screen: on the model the
 /// pointer is where the window's pointer meets the arm's posed screen
-/// (nvforever `pipboy_arm::follow_pointer`), and with the world running on (co-op's live
+/// (nvforever `pipboy_arm::follow_pointer`), and with the world running on (online's live
 /// Pip-Boy, `crate::menu::LiveMenu`) the arm and the view move under a still mouse. The
-/// owner's clicks on a co-op player's head then asked nothing; Enter in the box worked
+/// owner's clicks on an online player's head then asked nothing; Enter in the box worked
 /// (overnight queue item 144; the owner's log of 2026-11-10 01:07:28-01:07:51 has the
 /// highlight leave and come back to the head every quarter second with the mouse on it).
 ///
@@ -422,9 +422,9 @@ pub(crate) enum ButtonKind {
     ShowLocation,
     NotesFilter,
     Challenges,
-    /// The Misc tab's co-op players (item 172).
+    /// The Misc tab's online players (item 172).
     Friends,
-    /// The Map Icon box: the head the others see this player as (`crate::coop_heads`).
+    /// The Map Icon box: the head the others see this player as (`crate::online::heads`).
     MapIcon,
     /// X while the challenges show (`sNextChallenge`): not built.
     NextChallenge,
@@ -500,14 +500,14 @@ pub struct DataState {
     /// When each quest was first seen listed (a running count).
     seen: HashMap<u32, u64>,
     seen_count: u64,
-    /// A co-op guest's quest list as last logged (`track`).
+    /// An online guest's quest list as last logged (`track`).
     /// The notes' filter is on: only the active quest's notes (`sShowActiveNotes`).
     notes_of_active: bool,
     /// The note whose page was last shown, so it is marked read once (GetNoteRead).
     note_shown: Option<u32>,
     /// The Notes tab shows the challenges instead ("Challenges", R; `crate::challenges`).
     challenges: bool,
-    /// The Misc tab lists the other co-op players instead ("Friends", F; item 172).
+    /// The Misc tab lists the other online players instead ("Friends", F; item 172).
     friends: bool,
     /// A Friends row used: the trip to that player asked of `travel` once the input is
     /// taken (its reference).
@@ -610,7 +610,7 @@ pub struct DataState {
     press: Option<Press>,
     /// A click on map tab `.0` this frame ([`travel_ask`], #3324), resolved once the map is laid
     /// out for good against the highlight box as drawn then ([`take_click`]): companions
-    /// summoned, a fast-travel question for the World Map's marker under it (or a co-op
+    /// summoned, a fast-travel question for the World Map's marker under it (or an online
     /// player's head on either map, item 134), else Place Marker's question of the place under it.
     map_click: Option<usize>,
     /// The marker under the highlight box when that click's button went down, for a screen
@@ -672,7 +672,7 @@ pub struct DataState {
 /// first row shown.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HeadPicker {
-    choices: Vec<crate::coop_heads::Choice>,
+    choices: Vec<crate::online::heads::Choice>,
     over: usize,
     first: usize,
     /// The head chosen now (its picture), framed.
@@ -752,7 +752,7 @@ pub(crate) struct MapMark {
     /// puts it on this marker.
     pub(crate) name: String,
     pub(crate) detail: Option<String>,
-    /// A co-op player's head (its picture, `crate::coop_heads`) in place of the icon, and
+    /// An online player's head (its picture, `crate::online::heads`) in place of the icon, and
     /// the name always shown under it.
     pub(crate) head: Option<String>,
     pub(crate) tag: Option<String>,
@@ -930,10 +930,10 @@ pub struct Game<'w> {
     places: Option<Res<'w, RadioPlaces>>,
     phys: Option<ResMut<'w, crate::phys::PhysState>>,
     holotape: Option<ResMut<'w, crate::holotape::Holotape>>,
-    /// The other co-op players (nvforever `coop.rs`): their heads on the maps, travelled to.
-    mates: Option<Res<'w, super::glance::CoopMates>>,
-    /// The head the others see this player as (`crate::coop_heads`), chosen here.
-    head: Option<ResMut<'w, crate::coop_heads::MapHead>>,
+    /// The other online players (nvforever `online.rs`): their heads on the maps, travelled to.
+    mates: Option<Res<'w, super::glance::OnlineMates>>,
+    /// The head the others see this player as (`crate::online::heads`), chosen here.
+    head: Option<ResMut<'w, crate::online::heads::MapHead>>,
 }
 
 /// What the player presses.
@@ -1278,7 +1278,7 @@ fn take_travel(st: &mut DataState) -> Option<u32> {
 fn row_keys(tab: usize, l: &Lists) -> Vec<u32> {
     match tab {
         QUESTS => l.quests.iter().map(|q| q.form).collect(),
-        // Co-op's Friends list: each player's reference.
+        // Online's Friends list: each player's reference.
         NOTES if l.friends.is_some() => l.friends.iter().flatten().map(|f| f.reference).collect(),
         NOTES if l.challenges.is_some() => l.challenges.iter().flatten().map(|c| c.challenge.0).collect(),
         NOTES => l.notes.iter().map(|n| n.form).collect(),
@@ -1659,8 +1659,8 @@ fn player_quests(st: Option<&DataState>, g: &fnv_game::game::Game) -> Vec<QuestK
 }
 
 /// The quest the player has active, as the DATA page has it whether open or not: the
-/// player's pick, else a script's ForceActiveQuest, else the newest running quest. A co-op
-/// host sends it to its guests (nvforever `coop`).
+/// player's pick, else a script's ForceActiveQuest, else the newest running quest. An online
+/// host sends it to its guests (nvforever `online`).
 pub fn active_quest(st: Option<&DataState>, g: &fnv_game::game::Game) -> Option<FormId> {
     let running: Vec<u32> = player_quests(st, g).into_iter().filter(|q| !q.done).map(|q| q.form).collect();
     let pick = st.and_then(|st| st.active_quest).filter(|a| running.contains(a));
@@ -1672,7 +1672,7 @@ pub fn active_quest(st: Option<&DataState>, g: &fnv_game::game::Game) -> Option<
 }
 
 /// When the quest list first showed `quest` (a running count, larger is newer; 0: not
-/// yet): a co-op host sends it with its story, for its guests' order (item 205).
+/// yet): an online host sends it with its story, for its guests' order (item 205).
 pub fn quest_seen(st: &DataState, quest: u32) -> u64 {
     st.seen.get(&quest).copied().unwrap_or(0)
 }
@@ -1715,11 +1715,11 @@ struct Lists {
     playing: Option<u32>,
     /// The Notes tab lists these instead of the notes.
     challenges: Option<Vec<crate::challenges::Row>>,
-    /// The Misc tab lists these instead: the other co-op players.
+    /// The Misc tab lists these instead: the other online players.
     friends: Option<Vec<Friend>>,
 }
 
-/// A row of the Friends list (item 172): another co-op player and where it is.
+/// A row of the Friends list (item 172): another online player and where it is.
 #[derive(Debug, Clone, PartialEq)]
 struct Friend {
     name: String,
@@ -1739,14 +1739,14 @@ fn lists(st: &mut DataState, game: &Game) -> Lists {
     out.quests = player_quests(Some(st), g);
     // A script's ForceActiveQuest makes its quest the active one [documented: GECK wiki
     // ForceActiveQuest]; the player's pick afterwards wins again.
-    if !g.coop_guest && g.ui.active_quest_count != st.forced_seen {
+    if !g.is_remote_client && g.ui.active_quest_count != st.forced_seen {
         st.forced_seen = g.ui.active_quest_count;
         if let Some(q) = g.ui.active_quest {
             st.active_quest = Some(q.0);
             info!("pipboy data: active quest {q} (ForceActiveQuest)");
         }
     }
-    if !g.coop_guest && !st.active_quest.is_some_and(|a| out.quests.iter().any(|q| q.form == a && !q.done)) {
+    if !g.is_remote_client && !st.active_quest.is_some_and(|a| out.quests.iter().any(|q| q.form == a && !q.done)) {
         // The player's tweaks: no quest is made the active one by itself, neither when
         // the active one is done nor when objectives come with none active [design: docs/design/tweaks.md].
         let by_hand_only = g.tweaks.no_quest_set_on_objective || g.tweaks.no_quest_set_on_complete;
@@ -1780,7 +1780,7 @@ fn lists(st: &mut DataState, game: &Game) -> Lists {
     if st.challenges {
         out.challenges = Some(crate::challenges::rows(g));
     }
-    // The Friends list is for a co-op game only; it goes when the last other player does.
+    // The Friends list is for an online game only; it goes when the last other player does.
     let mates = game.mates.as_deref().map(|m| m.0.as_slice()).unwrap_or_default();
     if st.friends && mates.is_empty() {
         st.friends = false;
@@ -1895,8 +1895,8 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
     if tab == NOTES && input.keys.just_pressed(KeyR) && l.friends.is_none() {
         st.acts.push(Act::Button(ButtonKind::Challenges));
     }
-    let coop = game.mates.as_ref().is_some_and(|m| !m.0.is_empty());
-    if tab == NOTES && input.keys.just_pressed(KeyF) && (coop || st.friends) {
+    let online = game.mates.as_ref().is_some_and(|m| !m.0.is_empty());
+    if tab == NOTES && input.keys.just_pressed(KeyF) && (online || st.friends) {
         st.acts.push(Act::Button(ButtonKind::Friends));
     }
     // The player's tweak: a right click marks the selected note unread [design: docs/design/tweaks.md].
@@ -1918,7 +1918,7 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
         match tab {
             LOCAL | WORLD => st.acts.push(Act::Button(ButtonKind::PlaceMarker)),
             QUESTS if !l.quests.is_empty() && show_location => st.acts.push(Act::Button(ButtonKind::ShowLocation)),
-            // The Friends list (co-op) has no X button.
+            // The Friends list (online) has no X button.
             NOTES if l.friends.is_some() => {}
             NOTES if l.challenges.is_none() => st.acts.push(Act::Button(ButtonKind::NotesFilter)),
             NOTES => st.acts.push(Act::Button(ButtonKind::NextChallenge)),
@@ -2046,7 +2046,7 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
     scroll_pane(st, tab, shows, pane);
     // A click on the World Map (the left button let go where it went down) on a marker
     // asks to travel there (`travel`); so does the controller's A (the confirm button) on a
-    // highlighted marker [observed: the original; docs/design/controller.md §3]. A co-op
+    // highlighted marker [observed: the original; docs/design/controller.md §3]. An online
     // player's head on the Local Map too (item 134); the click is judged by the mouse in
     // the window ([`Press`], item 144).
     let mouse = (input.buttons.just_pressed(MouseButton::Left), input.buttons.just_released(MouseButton::Left));
@@ -2096,7 +2096,7 @@ fn pane_key(st: &DataState, tab: usize, l: &Lists) -> Option<PaneKey> {
     let sel = st.sel[tab];
     let id = match tab {
         QUESTS => l.quests.get(sel).map(|q| q.form),
-        // Co-op's Friends list: the player's reference.
+        // Online's Friends list: the player's reference.
         NOTES if l.friends.is_some() => l.friends.as_ref().and_then(|f| f.get(sel)).map(|f| f.reference),
         NOTES if st.challenges => Some(sel as u32),
         NOTES => l.notes.get(sel).map(|n| n.form),
@@ -2218,9 +2218,9 @@ fn drag_bar(st: &mut DataState, held: bool, pointer: Option<Vec2>, pane: &mut Pa
 /// turned off on the one playing [hypothesis: "Tune"].
 fn use_row(st: &mut DataState, tab: usize, i: usize, l: &Lists, game: &mut Game) {
     match tab {
-        // A co-op guest's list is the host's log, read only: the host's active quest
+        // An online guest's list is the host's log, read only: the host's active quest
         // stays the marked one (split screen's player 2 too, plan §8 "Quests") [design].
-        QUESTS if game.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest) => {
+        QUESTS if game.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_remote_client) => {
             info!("pipboy data: the host's quest log is read only here; the host's active quest stays marked");
         }
         QUESTS => {
@@ -2474,9 +2474,9 @@ fn heads_input(st: &mut DataState, game: &mut Game, input: &mut Input) {
     }
     if let Some(i) = pick {
         let c = &h.choices[i];
-        info!("co-op map head: {} ({})", c.name, c.path);
+        info!("online map head: {} ({})", c.name, c.path);
         if let Some(head) = game.head.as_mut() {
-            let kept = crate::coop_heads::kept(&c.path);
+            let kept = crate::online::heads::kept(&c.path);
             if head.0 != kept {
                 head.0 = kept;
             }
@@ -2543,7 +2543,7 @@ fn take_click(st: &mut DataState, game: &mut Game, shift: bool) -> Option<Summon
         return None;
     }
     let name = if tab == WORLD { "world" } else { "local" };
-    // On the Local Map the marker under the box is only ever a co-op player's head
+    // On the Local Map the marker under the box is only ever an online player's head
     // (`local_map`, item 134), which a click asks to travel to as on the World Map; the
     // marker at the press when the screen moved it off (item 144).
     let under = st.cursor_marker.or(st.click_marker.take());
@@ -2599,12 +2599,12 @@ fn answer_marker(st: &mut DataState, game: &mut Game, a: marker::MarkerAnswer) {
 fn button(st: &mut DataState, k: ButtonKind, input: &mut Input, game: &Game) {
     match k {
         ButtonKind::MapIcon => {
-            let perks = game.script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| crate::coop_heads::perk_heads(&rt.game)).unwrap_or_default();
-            let choices = crate::coop_heads::choices(perks);
-            let chosen = game.head.as_ref().map_or(crate::coop_heads::PLAIN.to_string(), |h| h.picture().to_string());
+            let perks = game.script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| crate::online::heads::perk_heads(&rt.game)).unwrap_or_default();
+            let choices = crate::online::heads::choices(perks);
+            let chosen = game.head.as_ref().map_or(crate::online::heads::PLAIN.to_string(), |h| h.picture().to_string());
             let over = choices.iter().position(|c| c.path.eq_ignore_ascii_case(&chosen)).unwrap_or(0);
             let first = (over / PICK_COLS).saturating_sub(PICK_ROWS - 1);
-            info!("co-op map head: the Map Icon box offers {} heads", choices.len());
+            info!("online map head: the Map Icon box offers {} heads", choices.len());
             st.heads = Some(HeadPicker { choices, over, first, chosen });
         }
         ButtonKind::NotesFilter => {
@@ -2627,7 +2627,7 @@ fn button(st: &mut DataState, k: ButtonKind, input: &mut Input, game: &Game) {
             st.sel[NOTES] = 0;
             st.first[NOTES] = 0;
             st.text_first = 0.0;
-            info!("pipboy data: {} shown", if st.friends { "friends (the co-op players)" } else { "notes" });
+            info!("pipboy data: {} shown", if st.friends { "friends (the online players)" } else { "notes" });
         }
         // With the game, in the acts' loop ([`place_marker`]).
         ButtonKind::PlaceMarker => {}
@@ -2672,7 +2672,7 @@ fn build(st: &mut DataState, tab: usize, l: &Lists, game: &Game, pointer: Option
             Body::List { rows, first: st.first[QUESTS], boxed: st.boxed.then_some(st.sel[QUESTS]), right }
         }
         NOTES if l.friends.is_some() => {
-            // The other co-op players in place of the notes; F goes back [design: item 172,
+            // The other online players in place of the notes; F goes back [design: item 172,
             // the owner: "a friends tab in the pip boy ... that just lists players and
             // gives you the option to fast travel"]; its hint is `tab_buttons`'.
             let list = l.friends.as_deref().unwrap_or_default();
@@ -2719,13 +2719,13 @@ fn build(st: &mut DataState, tab: usize, l: &Lists, game: &Game, pointer: Option
         quests: !l.quests.is_empty(),
         no_show_location: game.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_show_quest_location),
         quest_done: l.quests.get(st.sel[QUESTS]).map(|q| q.done),
-        quests_read_only: game.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest),
+        quests_read_only: game.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_remote_client),
         notes: l.has_notes,
         notes_of_active: st.notes_of_active,
         audio,
         challenges: l.challenges.is_some(),
         stations: !l.stations.is_empty(),
-        coop: game.mates.as_ref().is_some_and(|m| !m.0.is_empty()),
+        online: game.mates.as_ref().is_some_and(|m| !m.0.is_empty()),
         friends: l.friends.is_some(),
     };
     let buttons = tab_buttons(tab, &facts);
@@ -2780,7 +2780,7 @@ struct HintFacts {
     /// Quests are listed, and whether the selected one is done.
     quests: bool,
     quest_done: Option<bool>,
-    /// The list is the host's log, read only (a co-op guest; split screen's player 2): the
+    /// The list is the host's log, read only (an online guest; split screen's player 2): the
     /// make-active hint is dim, as on a quest done [design].
     quests_read_only: bool,
     /// The player's tweak drops Show Location [design: docs/design/tweaks.md].
@@ -2793,9 +2793,9 @@ struct HintFacts {
     challenges: bool,
     /// The Pip-Boy receives a station here.
     stations: bool,
-    /// Co-op (private fork): other players are in the session (the maps' Map Icon hint,
+    /// Online (private fork): other players are in the session (the maps' Map Icon hint,
     /// Misc's Friends hint), and Misc lists them instead of the notes (item 172).
-    coop: bool,
+    online: bool,
     friends: bool,
 }
 
@@ -2858,18 +2858,18 @@ fn tab_buttons(tab: usize, f: &HintFacts) -> Vec<Button> {
         }
         _ => None,
     };
-    // Co-op: the Friends list shows only its way back to the notes.
+    // Online: the Friends list shows only its way back to the notes.
     if tab == NOTES && f.friends {
         return vec![b("Notes", "F)".into(), false, ButtonKind::Friends)];
     }
     let y = (tab == NOTES).then(|| b(label("sChallengeToggle", CHALLENGES), challenges_hint(), false, ButtonKind::Challenges));
-    // Co-op (item 134, 172): the maps' Map Icon box (a word to click) and Misc's Friends list.
-    let coop = match tab {
-        LOCAL | WORLD if f.coop => Some(b("Map Icon", String::new(), false, ButtonKind::MapIcon)),
-        NOTES if f.coop => Some(b("Friends", "F)".into(), false, ButtonKind::Friends)),
+    // Online (item 134, 172): the maps' Map Icon box (a word to click) and Misc's Friends list.
+    let online = match tab {
+        LOCAL | WORLD if f.online => Some(b("Map Icon", String::new(), false, ButtonKind::MapIcon)),
+        NOTES if f.online => Some(b("Friends", "F)".into(), false, ButtonKind::Friends)),
         _ => None,
     };
-    a.filter(|_| f.pad).into_iter().chain(x).chain(y).chain(coop).collect()
+    a.filter(|_| f.pad).into_iter().chain(x).chain(y).chain(online).collect()
 }
 
 /// The challenges toggle's word (`MM_ButtonY`'s `sChallengeToggle`, which the masters do not
@@ -2881,7 +2881,7 @@ fn quest_name(game: &Game, q: u32) -> String {
     game.script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.data.quests.get(&FormId(q))).and_then(|d| d.name.clone()).unwrap_or_default()
 }
 
-/// The quest's objectives shown or done, with text: on a co-op guest, the host's.
+/// The quest's objectives shown or done, with text: on an online guest, the host's.
 fn objectives(game: &Game, q: u32) -> Vec<Row> {
     let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()) else { return Vec::new() };
     let g = &rt.game;
@@ -3287,7 +3287,7 @@ fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: boo
         st.world_logged = Some(logged);
         info!("pipboy data: world map shows {} of {total} markers of this map family, {drawn_found} as discovered; map family {}, {drawn_other} shown from other worldspaces", marks.len(), FormId(m.root));
     }
-    // The other co-op players: outdoors in this worldspace where they stand, indoors at a
+    // The other online players: outdoors in this worldspace where they stand, indoors at a
     // door outdoors into their interior, named "<name>, in <cell>" (item 134). After the
     // markers' count above, which is of the map's markers.
     // Each head carries its texture coordinates and, for the page drawn from the file, its name
@@ -3296,7 +3296,7 @@ fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: boo
     for (mate, at, inside) in mates_on_world_map(st, game, world) {
         let uv = m.uv(at[0], at[1]);
         let (name, tile_detail) = if st.tile_rows { (mate.name.clone(), inside.clone()) } else { (String::new(), None) };
-        marks.push(MapMark { icon: None, custom_icon: None, highlighted: false, at: on_map(uv), head: Some(crate::coop_heads::picture(&mate.head).to_string()), tag: Some(mate.name.clone()), form: mate.reference, uv: Some(uv), name, detail: tile_detail, recent: false, outside: None });
+        marks.push(MapMark { icon: None, custom_icon: None, highlighted: false, at: on_map(uv), head: Some(crate::online::heads::picture(&mate.head).to_string()), tag: Some(mate.name.clone()), form: mate.reference, uv: Some(uv), name, detail: tile_detail, recent: false, outside: None });
         names.push(mate.name.clone());
         forms.push(mate.reference);
         details.push(inside);
@@ -3713,13 +3713,13 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
     let targets: Vec<Target> = quest_targets(st, game).into_iter().filter(|t| t.interior == loc.interior && (t.interior.is_some() || t.world == loc.world)).collect();
     let quests = targets.iter().map(|t| local_quest_corner(on_map(t.pos[0], t.pos[1]))).collect();
     let target_uvs = targets.iter().map(|t| (t.form, view.local_uv(t.pos[0], t.pos[1]))).collect();
-    // The other co-op players in this interior, or outdoors in this worldspace (item 134).
+    // The other online players in this interior, or outdoors in this worldspace (item 134).
     let doors_and_markers = marks.len();
     let mut mate_refs = Vec::new();
     for m in game.mates.iter().flat_map(|m| m.0.iter()).filter(|m| m.on_map && m.interior == loc.interior && (m.interior.is_some() || m.world == loc.world)) {
         let at = on_map(m.feet[0], m.feet[1]);
         if inside(at) {
-            let head = MapMark { icon: None, custom_icon: None, highlighted: false, at, head: Some(crate::coop_heads::picture(&m.head).to_string()), tag: Some(m.name.clone()), form: m.reference, uv: Some(view.local_uv(m.feet[0], m.feet[1])), name: String::new(), detail: None, recent: false, outside: None };
+            let head = MapMark { icon: None, custom_icon: None, highlighted: false, at, head: Some(crate::online::heads::picture(&m.head).to_string()), tag: Some(m.name.clone()), form: m.reference, uv: Some(view.local_uv(m.feet[0], m.feet[1])), name: String::new(), detail: None, recent: false, outside: None };
             // The page drawn from the file draws its rows, not the marks: the head is a row too.
             if st.tile_rows {
                 rows.push(MapMark { name: m.name.clone(), ..head.clone() });
@@ -3767,7 +3767,7 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
     MapShown { picture: None, outline, reset_cells: Arc::new(reset_cells), marks, player: Some((on_map(feet[0], feet[1]), heading)), quests, custom, nodes: Arc::default(), lines: Arc::default(), cursor, label, detail: None, world: Some(world) , companions: Vec::new(), companion_font: COMPANION_FONT }
 }
 
-/// The other co-op players on the World Map of `world`: each one, where its head stands
+/// The other online players on the World Map of `world`: each one, where its head stands
 /// (game x, y) and the line under its name. Outdoors in `world`: where it stands. Indoors:
 /// at a door outdoors in `world` into its interior (`Game::doors_into`, as a quest target
 /// indoors, `targets_of`), with "In <the cell's name>" [design]; one whose interior has no
@@ -4115,7 +4115,7 @@ fn show(p: &mut ChildSpawnerCommands, c: &mut Ctx, st: &mut DataState, v: &View)
     if let Some(q) = &v.popup {
         popup(p, c, q, MAIN.min + MAP.min + MAP_MID);
     }
-    // The Map Icon box (co-op), over the map as the question box is; kept in the page's
+    // The Map Icon box (online), over the map as the question box is; kept in the page's
     // state, not the [`View`] ([`DataState::heads_shown`]).
     if let Some(h) = st.heads.clone() {
         heads_box(p, c, &h);
@@ -4728,7 +4728,7 @@ fn map(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MapShown) {
                     c.image(p, DOOR_ICON, node, colour);
                 }
             }
-            // A co-op player's name under its head, always (the highlight box names the rest).
+            // An online player's name under its head, always (the highlight box names the rest).
             if let Some(tag) = mk.tag.as_deref().filter(|_| !mk.highlighted) {
                 c.text(p, 2, tag, mk.at.x, mk.at.y + size / 2.0 + HEAD_TAG_GAP, Align::Centre, amber(TEXT));
             }
@@ -4871,7 +4871,7 @@ mod tests {
     use super::*;
 
     /// A click on a map is judged by the mouse in the window: the screen moving under a
-    /// still mouse (co-op's live Pip-Boy) neither spoils it nor loses the marker pressed
+    /// still mouse (online's live Pip-Boy) neither spoils it nor loses the marker pressed
     /// on; a drag asks nothing (overnight queue item 144).
     #[test]
     fn a_map_click_follows_the_mouse_not_the_moving_screen() {

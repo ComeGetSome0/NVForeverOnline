@@ -99,7 +99,7 @@ pub struct ScanCounts {
 #[component(storage = "SparseSet")]
 pub struct ActorBoundsCandidate;
 
-/// The references the other co-op players' bodies are drawn with on a guest (and on the
+/// The references the other online players' bodies are drawn with on a guest (and on the
 /// host before a guest's actor exists): `0xFE00_C000` + the player's id. They are neither
 /// placed nor created references, so [`SimState::is_actor`] never accepts them, yet a shot
 /// must meet them like any body for friendly fire (owner's playtest 119, item 158: a
@@ -404,7 +404,7 @@ fn sync_volumes(
     mut phys: ResMut<PhysState>,
     mut vols: ResMut<HitVolumes>,
     mut blocks: ResMut<ActorBlocks>,
-    mates: Option<Res<crate::coop_social::SocialMates>>,
+    mates: Option<Res<crate::online::social::SocialMates>>,
 ) {
     // No way out of here when nothing is found: no bounds is what clears the volumes,
     // blocks, living actors and heights below.

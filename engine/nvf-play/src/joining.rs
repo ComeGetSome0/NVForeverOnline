@@ -1,12 +1,12 @@
 //! Joining an online server as one flow (the fork; the owner, 2026-12-01). nvforever's
-//! `coop::syncing::join_flow` sets the phase; this module holds the controls and draws
+//! `online::syncing::join_flow` sets the phase; this module holds the controls and draws
 //! the backdrop.
 //!
 //! - **Backdrop**: logging in and making the character. The world is not seen (a black
 //!   backdrop under the log-in form and the character's menus; not while the character
 //!   creator draws in its studio, which is a picture of its own) and nobody walks.
 //! - **Covered**: the character is ready, the server is putting it in its place: the
-//!   syncing screen (`crate::coop_downed`) is over everything, the trip there behind it;
+//!   syncing screen (`crate::online::downed`) is over everything, the trip there behind it;
 //!   nobody walks.
 //! - **Playing**: in its place.
 //!

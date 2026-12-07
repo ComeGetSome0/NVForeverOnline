@@ -9,14 +9,14 @@
 //! - **A player's hit on another** is dropped when either stands in a zone
 //!   ([`Zones::zone_of_hit`], logged once a second).
 //! - **A player entering or leaving** one is told on its screen (a notice,
-//!   `nvf_coop::repl::pack_notice`), as the server sees its actor move.
+//!   `nvf_net::repl::pack_notice`), as the server sees its actor move.
 //!
 //! Not yet [design]: a trigger box's own volume (a sphere stands for it). Log: `zones: ...`.
 
-use super::Coop;
+use super::OnlineState;
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_coop::repl;
+use nvf_net::repl;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -108,14 +108,14 @@ impl Zones {
 }
 
 /// A player's game, each frame: the server's notices on this player's screen.
-pub fn safe_zones_client(mut coop: ResMut<Coop>, mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>) {
-    let coop = &mut *coop;
-    let heard = std::mem::take(&mut coop.repl.notice_in);
-    if coop.link.is_none() {
-        coop.zones = Zones::default();
+pub fn safe_zones_client(mut online_state: ResMut<OnlineState>, mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>) {
+    let online_state = &mut *online_state;
+    let heard = std::mem::take(&mut online_state.repl.notice_in);
+    if online_state.link.is_none() {
+        online_state.zones = Zones::default();
         return;
     }
-    for n in heard.into_iter().chain(std::mem::take(&mut coop.zones.notices)) {
+    for n in heard.into_iter().chain(std::mem::take(&mut online_state.zones.notices)) {
         info!("zones: the server says: {n}");
         if let Some(c) = corner.as_deref_mut() {
             c.push(n.into());
@@ -124,15 +124,15 @@ pub fn safe_zones_client(mut coop: ResMut<Coop>, mut corner: Option<ResMut<nvf_p
 }
 
 /// The server, each frame (module notes).
-pub fn safe_zones_server(mut coop: ResMut<Coop>, script: Option<Res<nvf_play::script::ScriptState>>, sim: Option<Res<nvf_play::sim::SimState>>) {
-    let coop = &mut *coop;
-    coop.repl.notice_in.clear();
-    let Some(link) = coop.link.as_ref() else {
-        coop.zones = Zones::default();
+pub fn safe_zones_server(mut online_state: ResMut<OnlineState>, script: Option<Res<nvf_play::script::ScriptState>>, sim: Option<Res<nvf_play::sim::SimState>>) {
+    let online_state = &mut *online_state;
+    online_state.repl.notice_in.clear();
+    let Some(link) = online_state.link.as_ref() else {
+        online_state.zones = Zones::default();
         return;
     };
     let (Some(rt), Some(sim)) = (script.as_deref().and_then(|s| s.rt.as_ref()), sim.as_deref()) else { return };
-    let st = &mut coop.zones;
+    let st = &mut online_state.zones;
     if st.zones.is_none() {
         let lines = LINES.get().cloned().unwrap_or_default();
         let mut zones = Vec::new();
@@ -155,8 +155,8 @@ pub fn safe_zones_server(mut coop: ResMut<Coop>, script: Option<Res<nvf_play::sc
         st.zones = Some(zones);
     }
     // Who entered or left one.
-    st.told.retain(|id, _| coop.peers.contains_key(id));
-    for (&id, p) in &coop.peers {
+    st.told.retain(|id, _| online_state.peers.contains_key(id));
+    for (&id, p) in &online_state.peers {
         let Some(actor) = p.actor else { continue };
         let now_in = st.zone_at(&sim.world, actor).map(str::to_string);
         let was = st.told.get(&id).cloned().flatten();

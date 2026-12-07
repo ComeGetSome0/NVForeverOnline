@@ -76,14 +76,8 @@ mod faction_modifier_tests;
 mod extender_ctda_tests;
 #[cfg(test)]
 mod base_functions_tests;
-#[cfg(test)]
-mod coop_actor_tests;
 pub mod companion_wheel;
-pub mod coop;
-pub mod coop_rules;
-pub mod coop_perks;
-pub mod coop_kills;
-pub mod coop_services;
+pub mod online;
 pub mod player_voice;
 pub mod cond;
 pub mod coverage;

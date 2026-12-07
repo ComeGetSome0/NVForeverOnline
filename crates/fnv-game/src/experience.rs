@@ -95,7 +95,7 @@ pub fn award(g: &mut Game, source: Source, amount: f64) -> f64 {
     // An online server holds its players' experience: what it does not give (a place
     // found, a lock picked in this game...) would be shown here and not count there, and
     // the level it reached here would be refused (online-server.md §26.3).
-    if g.coop_guest && !matches!(source, Source::Kill | Source::Server) {
+    if g.is_remote_client && !matches!(source, Source::Kill | Source::Server) {
         tracing::info!("xp: {amount} from {} not counted: the server gives this player's experience", source.name());
         return 0.0;
     }

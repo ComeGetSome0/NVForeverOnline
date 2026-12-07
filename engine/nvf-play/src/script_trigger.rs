@@ -87,9 +87,9 @@ pub struct Triggers {
     /// shots, blasts and guns fired inside set off (`crate::gas_traps`, #2687). Built
     /// and dropped with [`Triggers::shapes`].
     gas: HashMap<FormId, Vec<TriggerShape>>,
-    /// A co-op guest's game: its story triggers are held ([`Triggers::held_for_guest`]).
+    /// An online guest's game: its story triggers are held ([`Triggers::held_for_guest`]).
     guest: bool,
-    /// This game has been a co-op guest's (`Game::coop_guest` set) since it joined.
+    /// This game has been an online guest's (`Game::is_remote_client` set) since it joined.
     was_guest: bool,
     /// Candidates whose volumes come from their model's trigger shapes (traps: bear
     /// traps, tripwires, pressure plates), not from a placed primitive.
@@ -97,8 +97,8 @@ pub struct Triggers {
 }
 
 impl Triggers {
-    /// Whether this frame's story triggers are held because this game is a co-op guest's
-    /// (`fnv_game::Game::coop_guest`). The host's world runs the world's scripts: its
+    /// Whether this frame's story triggers are held because this game is an online guest's
+    /// (`fnv_game::Game::is_remote_client`). The host's world runs the world's scripts: its
     /// stand-in for the guest enters the host's triggers there. Held are the placed
     /// volumes (XPRM primitives, the level designers' story triggers); a trap's trigger
     /// from its model still fires here for the guest's own player only, so a guest who
@@ -125,9 +125,9 @@ impl Triggers {
         if guest != self.guest {
             self.guest = guest;
             if guest {
-                bevy::log::info!("script: triggers held: a co-op guest's world is the host's, whose game runs them ({} inside forgotten)", self.inside.len());
+                bevy::log::info!("script: triggers held: an online guest's world is the host's, whose game runs them ({} inside forgotten)", self.inside.len());
             } else {
-                bevy::log::info!("script: triggers run again: no longer a co-op guest");
+                bevy::log::info!("script: triggers run again: no longer an online guest");
             }
             self.inside.clear();
         }
@@ -263,8 +263,8 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
         let k = (fnv_game::functions::scale_of(g, r) as f32).max(0.0);
         out.push((r, Capsule { feet, radius: npc.radius * k, height: npc.height * k }));
     }
-    // The other players' actors, which set off the co-op random encounters (item 131).
-    for &r in g.coop_actors.keys() {
+    // The other players' actors, which set off the online random encounters (item 131).
+    for &r in g.online_actors.keys() {
         if let Some(s) = g.world.peek(r).filter(|s| s.cell.is_some_and(|c| g.loaded_cells.contains(&c))) {
             out.push((r, Capsule { feet: s.pos, radius: npc.radius, height: npc.height }));
         }
@@ -276,7 +276,7 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
 /// is the player's capsule; `None` when the player has no position yet: the volumes are
 /// looked up (and their scripts held while they wait) but nobody enters or leaves.
 pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Option<Capsule>, joining: bool) {
-    let guest = rt.triggers.held_for_guest(rt.game.coop_guest, joining);
+    let guest = rt.triggers.held_for_guest(rt.game.is_remote_client, joining);
     let data = rt.game.data;
     let mut candidates: Vec<FormId> = Vec::new();
     for c in &rt.game.loaded_cells {
@@ -388,17 +388,17 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
     // the server's start place (`crate::no_own_player`, online-server.md §20).
     let nobody = crate::no_own_player();
     let fire = |g: &mut fnv_game::Game, t: FormId, a: FormId, ev: u16| {
-        if nobody && g.is_coop_actor(a) {
+        if nobody && g.is_online_actor(a) {
             g.with_subject(a, |g| g.ref_event(t, ev, Some(Value::Ref(FormId::PLAYER_REF.0)), Some(FormId::PLAYER_REF)));
         } else {
             g.ref_event(t, ev, Some(Value::Ref(a.0)), Some(a));
         }
     };
     for &(t, a) in &ch.entered {
-        // Another player entering a co-op random encounter's trigger is the player there
-        // (`fnv_game::coop::COOP_ENCOUNTERS`, item 131).
-        let a = if !nobody && g.is_coop_actor(a) && g.coop_encounter(t) {
-            bevy::log::info!("script: co-op player {} sets off the encounter trigger {} as the player", who(g, a), g.data.name(t));
+        // Another player entering an online random encounter's trigger is the player there
+        // (`fnv_game::online::character::ONLINE_ENCOUNTERS`, item 131).
+        let a = if !nobody && g.is_online_actor(a) && g.online_encounter(t) {
+            bevy::log::info!("script: online player {} sets off the encounter trigger {} as the player", who(g, a), g.data.name(t));
             FormId::PLAYER_REF
         } else {
             a
@@ -448,7 +448,7 @@ fn leave_reported(actor: FormId, present: bool, loaded: bool) -> bool {
 mod tests {
     use super::*;
 
-    /// A co-op guest's game runs no trigger blocks (item 83): held while a guest, with
+    /// An online guest's game runs no trigger blocks (item 83): held while a guest, with
     /// what was inside forgotten, and run again once it is not.
     #[test]
     fn a_guests_triggers_are_held() {

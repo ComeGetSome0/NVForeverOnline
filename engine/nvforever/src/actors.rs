@@ -89,8 +89,8 @@ pub struct ActorWorld {
     /// The race and sex scripts gave a reference (AgeRace, SexChange;
     /// `fnv_game::appearance`, told by `appearance.rs`): drawn in place of the record's.
     pub changes: Mutex<HashMap<u32, fnv_actor::Change>>,
-    /// A chosen look a reference is drawn with when none is passed: a co-op player's
-    /// (`coop.rs`, keyed by its puppet's reference).
+    /// A chosen look a reference is drawn with when none is passed: an online player's
+    /// (`online_state.rs`, keyed by its puppet's reference).
     pub looks: Mutex<HashMap<u32, fnv_actor::Look>>,
     /// The face morphs scripts gave a reference (MatchFaceGeometry; `fnv_game::
     /// appearance`, told by `appearance.rs`): applied to its face as it is drawn.

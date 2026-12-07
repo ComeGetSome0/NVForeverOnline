@@ -23,7 +23,7 @@
 //! - [`Game::campfire_fires`] before the plugin's own activation (Craft) and
 //!   [`Game::keep_first_fires`] after it: when the campfire burned before, the fires that
 //!   activation placed are removed with their lights and the burning ones start again.
-//! - Co-op (`nvforever::coop::campfires`): a guest keeps the fires of a campfire burning in
+//! - Online (`nvforever::online::campfires`): a guest keeps the fires of a campfire burning in
 //!   the host's game ([`Game::hold_campfire`]) and puts them out with the host's
 //!   ([`Game::put_out_campfire`]; [`Game::campfire_full`] says whether the silent ones
 //!   still burn).
@@ -161,7 +161,7 @@ impl Game<'_> {
         self.campfire_fires(r).iter().any(|&fire| self.world.peek(fire).is_some_and(|s| s.base == f.quiet))
     }
 
-    /// Co-op: campfire `r` burns in the host's game, so its fires here keep burning (their
+    /// Online: campfire `r` burns in the host's game, so its fires here keep burning (their
     /// timers start again) until the host's go out. Returns the fires held.
     pub fn hold_campfire(&mut self, r: FormId) -> usize {
         let fires = self.campfire_fires(r);
@@ -169,7 +169,7 @@ impl Game<'_> {
         fires.len()
     }
 
-    /// Co-op: the fires at campfire `r` go out here, with the lights they placed, as their
+    /// Online: the fires at campfire `r` go out here, with the lights they placed, as their
     /// own script ends them: all of them, or (`quiet_only`) the silent ones. Returns how
     /// many went out.
     pub fn put_out_campfire(&mut self, r: FormId, quiet_only: bool) -> usize {

@@ -12,10 +12,10 @@
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
 
-use super::Coop;
+use super::OnlineState;
 use bevy::prelude::*;
-use nvf_coop::net::Place;
-use nvf_coop::repl::{self, chat_channel, Chat};
+use nvf_net::net::Place;
+use nvf_net::repl::{self, chat_channel, Chat};
 
 /// The Nearby channel's reach, game units [design: about a shout's].
 pub const NEAR: f32 = 3000.0;
@@ -52,26 +52,26 @@ fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]
 }
 
 /// The server, each frame (module notes).
-pub fn chat_server(time: Res<Time<Real>>, mut coop: ResMut<Coop>) {
-    let coop = &mut *coop;
-    let heard = std::mem::take(&mut coop.repl.chat_in);
-    let Some(link) = coop.link.as_ref() else { return };
+pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>) {
+    let online_state = &mut *online_state;
+    let heard = std::mem::take(&mut online_state.repl.chat_in);
+    let Some(link) = online_state.link.as_ref() else { return };
     let now = time.elapsed_secs();
-    let players: Vec<(u8, Place, [f32; 3])> = coop.peers.iter().filter_map(|(&id, p)| p.samples.back().map(|&(_, s)| (id, s.place, s.feet))).collect();
-    coop.chats.last.retain(|id, _| coop.peers.contains_key(id));
+    let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.iter().filter_map(|(&id, p)| p.samples.back().map(|&(_, s)| (id, s.place, s.feet))).collect();
+    online_state.chats.last.retain(|id, _| online_state.peers.contains_key(id));
     for (id, m) in heard {
         let Chat::Say { channel, text } = m else { continue };
-        let Some(p) = coop.peers.get(&id) else { continue };
-        let text = match take_line(&text, coop.chats.last.get(&id).copied(), now) {
+        let Some(p) = online_state.peers.get(&id) else { continue };
+        let text = match take_line(&text, online_state.chats.last.get(&id).copied(), now) {
             Ok(t) => t,
             Err(why) => {
                 info!("chat: {}'s line dropped: {why}", p.name);
                 continue;
             }
         };
-        coop.chats.last.insert(id, now);
+        online_state.chats.last.insert(id, now);
         if let Some(words) = text.strip_prefix('/') {
-            let answer = admin_line(coop, id, words);
+            let answer = admin_line(online_state, id, words);
             info!("chat: {}: /{words}: {answer}", p.name);
             link.send_reliable(Some(id), repl::pack_notice(&answer));
             continue;
@@ -79,7 +79,7 @@ pub fn chat_server(time: Res<Time<Real>>, mut coop: ResMut<Coop>) {
         let from = p.name.clone();
         let line = repl::pack_chat(&Chat::Line { channel, from: from.clone(), text: text.clone() });
         let to = if channel == chat_channel::GLOBAL {
-            coop.peers.keys().copied().collect()
+            online_state.peers.keys().copied().collect()
         } else {
             let Some(&(_, me)) = p.samples.back() else { continue };
             hearers(channel, (me.place, me.feet), &players)
@@ -92,8 +92,8 @@ pub fn chat_server(time: Res<Time<Real>>, mut coop: ResMut<Coop>) {
 }
 
 /// An admin's command from the chat (module notes): the answer for its screen.
-fn admin_line(coop: &Coop, id: u8, words: &str) -> String {
-    let Some(account) = coop.accounts.account_of(id) else { return "Not logged in".into() };
+fn admin_line(online_state: &OnlineState, id: u8, words: &str) -> String {
+    let Some(account) = online_state.accounts.account_of(id) else { return "Not logged in".into() };
     if !super::roles::is_admin_name(account) {
         return "Only an admin can use commands".into();
     }
@@ -116,13 +116,13 @@ fn admin_line(coop: &Coop, id: u8, words: &str) -> String {
 
 /// A player's game, each frame (module notes): the chat box is on while it plays on a
 /// server.
-pub fn chat_client(time: Res<Time<Real>>, mut coop: ResMut<Coop>, mut chat: Option<ResMut<nvf_play::chat::ChatBox>>) {
-    let coop = &mut *coop;
-    let heard = std::mem::take(&mut coop.repl.chat_in);
-    let on = coop.server_heard();
+pub fn chat_client(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, mut chat: Option<ResMut<nvf_play::chat::ChatBox>>) {
+    let online_state = &mut *online_state;
+    let heard = std::mem::take(&mut online_state.repl.chat_in);
+    let on = online_state.server_heard();
     let Some(c) = chat.as_deref_mut() else { return };
     c.on = on;
-    let Some(link) = coop.link.as_ref().filter(|_| on) else { return };
+    let Some(link) = online_state.link.as_ref().filter(|_| on) else { return };
     for (channel, text) in std::mem::take(&mut c.said) {
         link.send_reliable(None, repl::pack_chat(&Chat::Say { channel, text }));
     }

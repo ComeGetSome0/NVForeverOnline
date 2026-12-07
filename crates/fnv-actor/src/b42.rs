@@ -1,5 +1,5 @@
 //! The animation folders of the B42 Inject and B42 Interact mods, played natively (the
-//! co-op fork's own; docs/spec-notes/b42-anims.md). The mods ship KF clips in folders
+//! online fork's own; docs/spec-notes/b42-anims.md). The mods ship KF clips in folders
 //! named for the items they go with and leave the playing to a script extender; this
 //! module reads those folders' conventions, and the engine (`consume_anims.rs`) plays them.
 //!

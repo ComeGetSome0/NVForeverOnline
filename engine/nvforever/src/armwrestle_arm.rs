@@ -27,7 +27,7 @@
 //!   let go ([`EASE`]) when the bout's screen closes, the match view goes, or a wrestler
 //!   gets up.
 //! - **Everyone sees the same arms**: the pose is driven by the bout every game already
-//!   has: this player's own (`ArmScreen`, in co-op filled from the deciding game), or the
+//!   has: this player's own (`ArmScreen`, in online play filled from the deciding game), or the
 //!   match a watcher sees (`ArmWatch`, the host's table view). Each side's body is
 //!   whoever sits on that side's stool here: this player's own body, another player's
 //!   body, or the NPC opponent.
@@ -41,7 +41,7 @@ use crate::limbs::ActorRig;
 use bevy::prelude::*;
 use fnv_sim::FormId;
 use nvf_play::armwrestle::{board_after, ArmScreen, ArmTable, Page, RESULT_HOLD};
-use nvf_play::armwrestle_coop::{ArmPhase, ArmWatch};
+use nvf_play::online::minigames::armwrestle::{ArmPhase, ArmWatch};
 use nvf_play::furniture::PlayerSeat;
 use nvf_play::sim::SimState;
 use nvf_play::space::to_bevy;
@@ -612,7 +612,7 @@ const PALM_MID: f32 = 0.6;
 /// node names]; each joint's curl from its bind turn towards the palm about the finger's
 /// own hinge, radians [design: closed round the edge and onto the back of the other hand,
 /// about 140 degrees a finger; owner 2026-11-11: the fingers must close fully, not float
-/// half open; 186 degrees closed them into a ring through the other hand, co-op run
+/// half open; 186 degrees closed them into a ring through the other hand, online run
 /// 2026-11-12 00:33].
 const GRIP: [[&str; 3]; 4] = [
     ["Bip01 R Finger1", "Bip01 R Finger11", "Bip01 R Finger12"],

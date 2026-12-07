@@ -189,7 +189,7 @@ const PLAYER_BASE: FormId = FormId(0x0000_0007);
 
 /// Make an INFO for every line of `sets` that carries its sound ([`SetLine::file`]), in
 /// set id order then line order, so every game with the same sets numbers them alike
-/// (co-op). Each has one response with the line's text and the topic of its event when
+/// (online). Each has one response with the line's text and the topic of its event when
 /// one has that Editor ID. Returns how many were made.
 pub fn add_packed_lines(data: &mut GameData, sets: &[VoiceSet]) -> usize {
     let mut order: Vec<&VoiceSet> = sets.iter().collect();
@@ -344,14 +344,14 @@ impl PlayerVoice {
 pub struct QuipSettings {
     /// First Person Quips: the player's own character says its voice's lines.
     pub first_person: bool,
-    /// Other players hear this one (a co-op session with others in it): quips are picked
+    /// Other players hear this one (an online session with others in it): quips are picked
     /// among every line of the voice, the party-only ones too, and sent ([`QuipState::out`]).
-    pub coop: bool,
+    pub online: bool,
 }
 
 impl Default for QuipSettings {
     fn default() -> Self {
-        QuipSettings { first_person: true, coop: false }
+        QuipSettings { first_person: true, online: false }
     }
 }
 
@@ -433,7 +433,7 @@ impl Deed {
 #[derive(Debug, Clone, Default)]
 pub struct QuipState {
     /// Lines the player's voice said or picked, for the other players: the engine sends
-    /// them ([`QuipSettings::coop`]).
+    /// them ([`QuipSettings::online`]).
     pub out: Vec<FormId>,
     /// Game seconds until which no quip of this player starts: another player's quip is
     /// playing in hearing (the group cooldown, set by the engine).
@@ -452,7 +452,7 @@ pub struct QuipState {
     /// Comments and reactions said, for the log: (event, line).
     pub said: Vec<(String, FormId)>,
     /// The player's own lines (not its voice set's: the GenericPlayer grunts) said here in
-    /// co-op, for the other players: the engine sends them, with the voice type they are
+    /// online, for the other players: the engine sends them, with the voice type they are
     /// said in (`Game::line_voice_type`), so the others hear them from this player's
     /// character (item 106).
     pub own_out: Vec<(FormId, Option<FormId>)>,
@@ -469,43 +469,43 @@ impl Game<'_> {
     /// A line of the player's voice for the Combat-tab topic `topic`, marked said; `None`
     /// without a voice, a line for it, or First Person Quips (module notes).
     ///
-    /// In co-op ([`QuipSettings::coop`]) the line is picked among all the voice's lines and
+    /// In online play ([`QuipSettings::online`]) the line is picked among all the voice's lines and
     /// sent to the others ([`QuipState::out`]); this player hears it only when it is a
     /// first-person line and First Person Quips is on (else `None`, and the player says
     /// its own line as without a voice). While another player's quip plays nearby none is
     /// picked (the group cooldown).
     pub fn player_quip(&mut self, topic: &str) -> Option<FormId> {
         self.player_voice.as_ref()?;
-        let coop = self.quips.coop;
-        if !coop && !self.quips.first_person {
-            return self.quip_skipped(topic, "First Person Quips is off and no co-op");
+        let online = self.quips.online;
+        if !online && !self.quips.first_person {
+            return self.quip_skipped(topic, "First Person Quips is off and not online");
         }
         if let Some(why) = self.quip_held(topic) {
             return self.quip_skipped(topic, why);
         }
         let roll = self.rng.next_u32();
         let v = self.player_voice.as_mut()?;
-        let Some(info) = v.pick(topic, !coop, roll) else {
-            let why = if v.by_event.contains_key(topic) { "the set's lines for it are not first-person (heard only by others in co-op)" } else { "the set has no line for it" };
+        let Some(info) = v.pick(topic, !online, roll) else {
+            let why = if v.by_event.contains_key(topic) { "the set's lines for it are not first-person (heard only by the other players online)" } else { "the set has no line for it" };
             return self.quip_skipped(topic, why);
         };
         v.said(info);
         let local = self.quips.first_person && v.first_person.contains(&info);
-        if coop {
+        if online {
             self.quip.out.push(info);
         }
         self.quip.last_line = Some(self.time);
         local.then_some(info)
     }
 
-    /// The player said `info`, a combat line, in co-op: when no line of its voice set went
+    /// The player said `info`, a combat line, in online play: when no line of its voice set went
     /// to the others for it since `sent` (the length of [`QuipState::out`] before), it is
     /// the player's own line (a grunt), sent so the others hear the same as here (item
     /// 106). One line per event goes out: a set line sent for the event is what the others
     /// hear, even when the player hears its own grunt (a line not for its own ears).
     pub fn share_own_line(&mut self, info: FormId, sent: usize) {
         let set_line = self.player_voice.as_ref().is_some_and(|v| v.lines.contains(&info));
-        if self.quips.coop && self.quip.out.len() == sent && !set_line {
+        if self.quips.online && self.quip.out.len() == sent && !set_line {
             let vt = self.line_voice_type(FormId::PLAYER_REF, info);
             self.quip.own_out.push((info, vt));
         }
@@ -533,7 +533,7 @@ impl Game<'_> {
     /// The player's word as a fight with it begins or ends (item 64): called every frame
     /// with whether anyone fights the player ([`Game::player_fought`]). The first fight
     /// frame says a line of [`FIGHT_START`]; [`FIGHT_OVER_SECONDS`] without one says a
-    /// line of [`FIGHT_END`]. Heard here when first-person, sent in co-op. Returns the
+    /// line of [`FIGHT_END`]. Heard here when first-person, sent in online play. Returns the
     /// line said.
     pub fn player_fight_lines(&mut self, fought: bool) -> Option<FormId> {
         self.player_voice.as_ref()?;
@@ -564,16 +564,16 @@ impl Game<'_> {
             }
             (false, false) => return None,
         };
-        let coop = self.quips.coop;
-        if !coop && !self.quips.first_person {
-            return self.quip_skipped(name, "First Person Quips is off and no co-op");
+        let online = self.quips.online;
+        if !online && !self.quips.first_person {
+            return self.quip_skipped(name, "First Person Quips is off and not online");
         }
         if let Some(why) = self.quip_held(name) {
             return self.quip_skipped(name, why);
         }
         let roll = self.rng.next_u32();
         let v = self.player_voice.as_mut()?;
-        let Some(info) = topics.iter().find_map(|t| v.pick(t, !coop, roll)) else {
+        let Some(info) = topics.iter().find_map(|t| v.pick(t, !online, roll)) else {
             return self.quip_skipped(name, "the set has no first-person line for it");
         };
         v.said(info);
@@ -641,11 +641,11 @@ impl Game<'_> {
         Some(info)
     }
 
-    /// `info`, a line of the player's voice, is said: sent to the others in co-op, and
+    /// `info`, a line of the player's voice, is said: sent to the others in online play, and
     /// heard here when it is a first-person line and First Person Quips is on.
     fn speak_quip(&mut self, info: FormId) {
         self.quip.last_line = Some(self.time);
-        if self.quips.coop {
+        if self.quips.online {
             self.quip.out.push(info);
         }
         let local = self.quips.first_person && self.player_voice.as_ref().is_some_and(|v| v.first_person.contains(&info));
@@ -729,9 +729,9 @@ impl Game<'_> {
         let mut candidates: Vec<(&'static str, FormId)> = new_places.into_iter().map(|i| ("place", i)).chain(quest_lines.into_iter().map(|i| ("quest", i))).collect();
         candidates.retain(|(_, i)| self.quip.said_at.get(i).is_none_or(|t| self.time - t >= COMMENT_AGAIN));
         // Alone, a comment for the others' ears has nobody to hear it.
-        let (coop, own) = (self.quips.coop, self.quips.first_person);
+        let (online, own) = (self.quips.online, self.quips.first_person);
         if let Some(v) = self.player_voice.as_ref() {
-            candidates.retain(|(_, i)| coop || (own && v.first_person.contains(i)));
+            candidates.retain(|(_, i)| online || (own && v.first_person.contains(i)));
         }
         candidates.sort_by_key(|(_, i)| *i);
         let mut passing = Vec::new();

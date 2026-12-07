@@ -634,7 +634,7 @@ pub(crate) fn update_grade(
         Option<Res<crate::death_cam::DeathCam>>,
         Option<Res<nvf_play::vats_mode::VatsMode>>,
     ),
-    (sim, aim, wheel, duel, real, talk, creator, photo): (Option<Res<nvf_play::sim::SimState>>, Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::weapon_wheel::WeaponWheel>>, Option<Res<nvf_play::coop_social::Social>>, Res<Time<Real>>, Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>, Option<Res<nvf_play::creator::CreatorMenu>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
+    (sim, aim, wheel, duel, real, talk, creator, photo): (Option<Res<nvf_play::sim::SimState>>, Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::weapon_wheel::WeaponWheel>>, Option<Res<nvf_play::online::social::Social>>, Res<Time<Real>>, Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>, Option<Res<nvf_play::creator::CreatorMenu>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     mut mods: ResMut<ScreenModifiers>,
     mut grades: Query<(&mut ImageSpaceGrade, Has<LensGrade>)>,
     sounds: Option<ResMut<Messages<nvf_play::sfx::PlaySound>>>,
@@ -747,7 +747,7 @@ pub(crate) fn update_grade(
         blur: effect.blur_radius.max(if wait.is_some_and(|w| w.is_open()) { WAIT_MENU_BLUR } else { 0.0 }).max(pip_blur).max(death.map_or(0.0, |d| d.blur())).max(wheel.map_or(0.0, |w| w.blur())),
         time: now,
         sharp,
-        // A co-op duel's signal to draw is VATS mode's swipe (`nvf_play::coop_social`).
+        // An online duel's signal to draw is VATS mode's swipe (`nvf_play::online::social`).
         vats: Vec4::from_array(if vats_look[3] > 0.0 { vats_look } else { duel.as_deref().map_or([0.0; 4], |d| d.sweep_look(real.elapsed_secs())) }),
         // The mode's own amber, whatever the HUD's colour [design: the fork owner
         // 2026-11-10, after trying it with a white HUD: "revert ... back to the previous

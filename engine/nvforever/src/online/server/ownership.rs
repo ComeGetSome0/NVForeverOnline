@@ -7,9 +7,9 @@
 //! `online::authority`), stage 1 the inventory; the stages after it move a part at a time by
 //! changing [`OWNERS`].
 
-use fnv_game::coop::CoopPlayer;
+use fnv_game::online::character::OnlineCharacter;
 
-/// A part of a character ([`fnv_game::coop::CoopPlayer`]).
+/// A part of a character ([`fnv_game::online::character::OnlineCharacter`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     /// The items, worn ones and their condition, and the scripts' equip locks
@@ -77,7 +77,7 @@ pub fn owner(part: Part) -> Owner {
 }
 
 /// `part` of `from` put in `into`.
-fn take(into: &mut CoopPlayer, from: &CoopPlayer, part: Part) {
+fn take(into: &mut OnlineCharacter, from: &OnlineCharacter, part: Part) {
     match part {
         Part::Inventory => {
             into.actor.inventory.clone_from(&from.actor.inventory);
@@ -129,10 +129,10 @@ fn take(into: &mut CoopPlayer, from: &CoopPlayer, part: Part) {
 }
 
 /// The character as kept: each part from its owner, `server` the server's copy (its
-/// stand-in's, `CoopPlayer::copy_of_actor`, with the character it keeps beside it),
+/// stand-in's, `OnlineCharacter::copy_of_actor`, with the character it keeps beside it),
 /// `client` what the player's game sent. The stand-in is given the same (its client's
 /// parts brought up to date).
-pub fn compose(server: &CoopPlayer, client: &CoopPlayer) -> CoopPlayer {
+pub fn compose(server: &OnlineCharacter, client: &OnlineCharacter) -> OnlineCharacter {
     let mut out = client.clone();
     for part in OWNERS.iter().map(|(p, _)| *p).filter(|p| owner(*p) == Owner::Server) {
         take(&mut out, server, part);
@@ -145,8 +145,8 @@ mod tests {
     use super::*;
     use fnv_sim::FormId;
 
-    fn player(pos: f32, caps: i32, health_damage: f64, xp: f64) -> CoopPlayer {
-        let mut p: CoopPlayer = serde_json::from_value(serde_json::json!({
+    fn player(pos: f32, caps: i32, health_damage: f64, xp: f64) -> OnlineCharacter {
+        let mut p: OnlineCharacter = serde_json::from_value(serde_json::json!({
             "slot": 2,
             "actor": { "base": "0x00000007", "cell": "0x0000DEAD", "pos": [pos, pos, pos], "rot": [0.0, 0.0, pos], "enabled": true, "deleted": false, "count": 1, "open": false },
             "character": {},

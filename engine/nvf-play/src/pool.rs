@@ -21,7 +21,7 @@
 //!   to put it down. Practice: R racks again, Space takes the white in hand.
 //! - **The balls** are the mod's models (nvforever `pool_world.rs`), and the cue behind
 //!   the white while aiming.
-//! - **Co-op.** A table shows the others its game ([`PoolView`]): the balls at rest, the
+//! - **Online.** A table shows the others its game ([`PoolView`]): the balls at rest, the
 //!   shot under way (its strike and how long ago), whose turn, the groups, the aim. The
 //!   others replay a shot from its strike with the same fixed-step physics
 //!   ([`PoolWatch`]), so the balls roll the same on every screen without being sent each
@@ -31,7 +31,7 @@
 //!
 //! The words on the screen are NVForever's own (the mod's are not transcribed).
 
-use crate::coop_tables::{game, Tables, R, W};
+use crate::online::minigames::tables::{game, Tables, R, W};
 use crate::minigames::{caps, give_caps, seed, PlayFile};
 use crate::pause::AidTime;
 use crate::script::ScriptState;
@@ -188,9 +188,9 @@ impl TableStake {
     }
 
     /// The owner's view of it: every seat's caps and offer, its own first.
-    pub fn view(&self, me: u8) -> Option<crate::coop_tables::StakeView> {
+    pub fn view(&self, me: u8) -> Option<crate::online::minigames::tables::StakeView> {
         let st = self.bets.as_ref()?;
-        Some(crate::coop_tables::StakeView {
+        Some(crate::online::minigames::tables::StakeView {
             seats: std::iter::once((me, st.funds, st.sent)).filter(|_| self.funds_in).chain(st.others.iter().filter_map(|(x, s)| Some((*x, s.funds?, s.offer)))).collect(),
             agreed: st.agreed,
             gone: self.gone.clone(),
@@ -589,7 +589,7 @@ fn stake_left(p: &mut Pool, gone: usize, rt: Option<&mut crate::script::Runtime>
 
 /// A guest's stake, from the owner's view `b` (as darts' `guest_bets`).
 #[allow(clippy::too_many_arguments)]
-fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
+fn guest_stake(p: &mut Pool, b: &crate::online::minigames::tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
     if p.stakes.bets.is_none() || (p.stakes.done && b.agreed.is_none()) {
         if !in_it || b.agreed.is_some() {
             return;
@@ -795,7 +795,7 @@ fn keys(
                 return;
             }
             if keys.just_pressed(Control::GameChoice1) {
-                // In co-op the Challenge page (the house's player, or a players' game).
+                // In online play the Challenge page (the house's player, or a players' game).
                 p.page = if tables.as_deref().is_some_and(|t| t.on) { Page::Challenge } else { Page::Bet };
             } else if keys.just_pressed(Control::GameChoice2) {
                 p.stake = 0;
@@ -1444,7 +1444,7 @@ fn close(mut screen: ResMut<PoolScreen>) {
     }
 }
 
-// ---- co-op ---------------------------------------------------------------------------
+// ---- online ---------------------------------------------------------------------------
 
 /// The second side as a table's view names it: the opponent, practice, or a player.
 pub const POOL_AI: u8 = 255;
@@ -1489,7 +1489,7 @@ pub struct PoolView {
     pub multi: Option<MultiGame>,
     pub lobby: Option<LobbyView>,
     /// A players' game's stake ([`TableStake::view`]).
-    pub bets: Option<crate::coop_tables::StakeView>,
+    pub bets: Option<crate::online::minigames::tables::StakeView>,
 }
 
 impl PoolView {
@@ -1571,7 +1571,7 @@ impl PoolView {
                 lobby = Some(LobbyView::read(&mut r)?);
             }
         }
-        let bets = if r.done() { None } else { Some(crate::coop_tables::StakeView::read(&mut r)?) };
+        let bets = if r.done() { None } else { Some(crate::online::minigames::tables::StakeView::read(&mut r)?) };
         r.done().then_some(PoolView {
             owner,
             foe,
@@ -2104,9 +2104,9 @@ mod tests {
         };
         assert_eq!(PoolView::decode(&v.encode()), Some(v.clone()));
         // A players' game being staked, then agreed at 0.
-        let staking = PoolView { players: vec![1, 2], bets: Some(crate::coop_tables::StakeView { seats: vec![(1, 500, Some(50)), (2, 300, None)], agreed: None, gone: Vec::new() }), ..v.clone() };
+        let staking = PoolView { players: vec![1, 2], bets: Some(crate::online::minigames::tables::StakeView { seats: vec![(1, 500, Some(50)), (2, 300, None)], agreed: None, gone: Vec::new() }), ..v.clone() };
         assert_eq!(PoolView::decode(&staking.encode()), Some(staking.clone()));
-        let agreed = PoolView { bets: Some(crate::coop_tables::StakeView { agreed: Some(0), ..staking.bets.clone().unwrap() }), ..staking.clone() };
+        let agreed = PoolView { bets: Some(crate::online::minigames::tables::StakeView { agreed: Some(0), ..staking.bets.clone().unwrap() }), ..staking.clone() };
         assert_eq!(PoolView::decode(&agreed.encode()), Some(agreed));
         for a in [PoolAction::Bet { funds: 300, offer: None }, PoolAction::Bet { funds: 300, offer: Some(50) }] {
             assert_eq!(PoolAction::decode(&a.encode()), Some(a));

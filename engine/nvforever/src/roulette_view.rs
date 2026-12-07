@@ -24,7 +24,7 @@
 //!   `nv_roulette-bet.nif` at the point under it (`Bet_Selector`, or `Bet_Invalid` where the
 //!   current bet cannot go [hypothesis: by the names]); each bet a stack of
 //!   `nv_roulette-chip.nif`, as tall as the chips it takes in 100s, 25s, 10s, 5s and 1s, a
-//!   tenth of the model's height a chip, at most the whole model [design]. In co-op the
+//!   tenth of the model's height a chip, at most the whole model [design]. In online play the
 //!   others' bets at the same wheel (`nvf_play::roulette::OtherBets`) stand beside this
 //!   player's at their points, tinted one colour a player [design].
 //! - Lights: a key light from above the player's side and ambient light, on the render
@@ -70,7 +70,7 @@ const REACH_GRID: f32 = 1.3;
 const REACH_OUTSIDE: f32 = 4.5;
 /// The chip model's height in chips [design].
 const CHIPS_PER_MODEL: f32 = 10.0;
-/// In co-op, the other players' chips at the same wheel: tinted (multiplying the chip's
+/// In online play, the other players' chips at the same wheel: tinted (multiplying the chip's
 /// picture) one colour a player, so each player's stacks can be told apart [design].
 const OTHER_TINTS: [[f32; 3]; 3] = [[0.45, 0.75, 1.0], [1.0, 0.6, 0.35], [0.75, 1.0, 0.5]];
 
@@ -128,9 +128,9 @@ fn world_camera(want: Res<TableCamera>, mut cams: Query<(&mut Transform, &mut Pr
 const PUPPET_REACH: f32 = 250.0;
 
 /// While the game's camera is at a table, the other players' figures near it hidden; shown
-/// again after. Hidden again every frame: co-op's scene check sets every puppet's
+/// again after. Hidden again every frame: online's scene check sets every puppet's
 /// visibility each frame, which drew the figure again from the second frame on (owner's
-/// co-op playtest 2026-11-14, The Black Chip's blackjack: the other player's arms over the
+/// online playtest 2026-11-14, The Black Chip's blackjack: the other player's arms over the
 /// table in the seated view, "some npc interrupted our game").
 fn hide_players(
     want: Res<TableCamera>,

@@ -130,7 +130,7 @@ pub const GIVE_UP_MARGIN_SECS: f64 = 15.0;
 const EXIT_AID: &str = "NVF_PLAY_TEST_HANDOFF_EXIT";
 
 /// Test aid `NVF_PLAY_TEST_HANDOFF_KEEP=<aid>[,<aid>…]`: the `NVF_PLAY_TEST_*` aids the
-/// new run keeps too (a co-op host that waits after its load, item 200). Their times count
+/// new run keeps too (an online host that waits after its load, item 200). Their times count
 /// from the new run's start; an aid that loads must not be among them.
 const KEEP_AID: &str = "NVF_PLAY_TEST_HANDOFF_KEEP";
 
@@ -855,7 +855,7 @@ pub fn reveal(
             let up = loading.active() || main_menu.is_some_and(|m| m.open);
             let Some(late) = settle(&mut h, up, Instant::now()) else { return };
             info!("handoff: window shown after {:.2} s{}", h.started.elapsed().as_secs_f64(), if late { ", before its screen was up" } else { "" });
-            // An online server's window stays hidden (coop.rs `server`).
+            // An online server's window stays hidden (online_state.rs `server`).
             window.visible = !crate::online::server();
             if h.maximize {
                 window.set_maximized(true);

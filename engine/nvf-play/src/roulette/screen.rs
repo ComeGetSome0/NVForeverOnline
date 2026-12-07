@@ -144,7 +144,7 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view: Option<&Roulet
                 c.text_in(b, FontKind::Menu, l, 0.0, i as f32 * STATUS_STEP, false, bright);
             }
         });
-        // In co-op: whose wheel it is and the others' bets, under the status [design].
+        // In online play: whose wheel it is and the others' bets, under the status [design].
         if let Some(line) = s.table_line() {
             let node = Node { position_type: PositionType::Absolute, left: u(STATUS.x), top: u(STATUS.y + 2.0 * STATUS_STEP), width: u(1200.0), height: u(STATUS_STEP), ..default() };
             r.spawn(node).with_children(|b| {

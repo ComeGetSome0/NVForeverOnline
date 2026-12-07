@@ -98,7 +98,7 @@ fn follow(
     mut found: Local<Found>,
 ) {
     let mut ids: BTreeSet<u32> = phys.moved_now.iter().copied().collect();
-    // A reference put somewhere new from outside the physics (co-op: another player's
+    // A reference put somewhere new from outside the physics (online: another player's
     // carry) is drawn where it now is too, not only collides there.
     ids.extend(repose.read().map(|m| m.form_id));
     ids.extend(script.rt.iter().flat_map(|rt| rt.game.turned.iter().map(|r| r.0)));

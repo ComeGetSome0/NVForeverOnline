@@ -239,7 +239,7 @@ pub struct ScriptState {
     /// What a new game starts with (`crate::game_start`, the INI's `[General]`).
     start: GameStart,
     /// Campfires of Burning Campfire Redone this player lit or kept burning (the second
-    /// action, or Craft), not yet taken by co-op (`crate::campfire`).
+    /// action, or Craft), not yet taken by online (`crate::campfire`).
     pub campfires_lit: Vec<u32>,
     /// Aid items the player used that the runtime has not taken yet (used before the
     /// scripts were ready, or under a loading screen or the pause menu).
@@ -566,8 +566,8 @@ fn start_loading(d: PlayData, refs: &'static RefTable, voice_sets: Vec<fnv_game:
             // Voice sets' lines carried with their sound become lines of their own
             // (fnv_game::player_voice, docs/design/player-voices.md).
             let carried = fnv_game::player_voice::add_packed_lines(&mut data, &voice_sets);
-            // The co-op perks (fnv_game::coop_perks): NVForever's own records.
-            fnv_game::coop_perks::add(&mut data);
+            // The online perks (fnv_game::online::perks): NVForever's own records.
+            fnv_game::online::perks::add(&mut data);
             if carried > 0 {
                 info!("player voices: {carried} lines carried by voice sets");
             }
@@ -1075,7 +1075,7 @@ impl Runtime {
         // An actor whose default action ran (no OnActivate block, or its block called
         // `Activate`) is talked to, if it has a greeting.
         // The target's own OnActivate passing the activation on (`Activate`) is still the
-        // player's hand: held by the co-op story gate like any talk.
+        // player's hand: held by the online story gate like any talk.
         let talker = self.game.talker(target).0;
         self.game.script_talks.retain(|t| *t != target && *t != talker);
         let r = match r {
@@ -1157,7 +1157,7 @@ impl Runtime {
                 continue;
             }
             // A script's `Activate Player` on it: the script's scene, not held by the
-            // co-op story gate (`Game::script_talks`).
+            // online story gate (`Game::script_talks`).
             let scripted = g.script_talks.iter().position(|t| *t == actor).map(|k| g.script_talks.remove(k)).is_some();
             let started = if scripted { g.start_script_dialogue(actor, None) } else { g.start_dialogue(actor, None) };
             match started {
@@ -2033,7 +2033,7 @@ fn time_multiplier(
     }
     // A VATS camera shot's Player time multiplier: the player against the world it slows
     // (`kill_cam::KillCam::player_scale`).
-    // In a co-op session no camera shot slows the clock, which is every player's
+    // In an online session no camera shot slows the clock, which is every player's
     // (`vats_mode::VatsMode::shared_clock`).
     let shared = vats.as_deref().is_some_and(|v| v.shared_clock);
     let kill_cam = kill_cam.filter(|_| !shared);
@@ -2149,7 +2149,7 @@ pub(crate) fn start_world_aids(
 }
 
 /// The run's furniture, terminal and door messages, a refused load, the save's engine part
-/// still to put back (`crate::save::PendingEngine`), a co-op guest's join in progress
+/// still to put back (`crate::save::PendingEngine`), an online guest's join in progress
 /// (`crate::save::JoinAsked`: the triggers are not fired by a joining guest), and the
 /// application settings to bind before startup and restore scripts.
 type UsesAndLoads<'w> = (
@@ -2622,7 +2622,7 @@ pub(crate) fn run_scripts(
             .filter(|(_, t)| *t > 0.0)
             .collect();
         // An online server never pauses for a menu or a conversation (online-server.md 26.21).
-        rt.game.no_pause = crate::coop_tables::keeps_world() || rt.game.online_server;
+        rt.game.no_pause = crate::online::minigames::tables::keeps_world() || rt.game.online_server;
         // The span profile (`NVF_PLAY_TEST_PROFILE`) also times the scripts and functions
         // (`fnv_game::game::CostTally`): every 10 s two `script cost:` lines.
         static PROFILED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2743,9 +2743,9 @@ pub(crate) fn run_scripts(
     }
     let mut sent = BTreeSet::new();
     let feet = phys.player.as_ref().map(|c| c.feet);
-    // A co-op guest's quests are the host's: the guest's game shows those messages
-    // (nvforever `coop`), not its own.
-    let guest = rt.game.coop_guest;
+    // An online guest's quests are the host's: the guest's game shows those messages
+    // (nvforever `online`), not its own.
+    let guest = rt.game.is_remote_client;
     for e in effects {
         // The player's own trip through a door, not a script's MoveTo (`Loading::arriving`).
         let door = matches!(e, ScriptEffect::DoorTravel(_));
@@ -2805,7 +2805,7 @@ pub(crate) fn run_scripts(
                 corner.push(note);
             }
             ScriptEffect::Quest(n) if guest && !matches!(n, crate::script_events::QuestNotice::Discovered(_)) => {
-                debug!("quest message (this game's own, not shown to a co-op guest): {}", crate::quest_messages::describe(&n));
+                debug!("quest message (this game's own, not shown to an online guest): {}", crate::quest_messages::describe(&n));
             }
             // ShowOff's ToggleQuestMessages 0: no quest line is shown (`UiRequests::quest_messages_off`).
             ScriptEffect::Quest(n) if rt.game.ui.quest_messages_off => info!("quest message dropped (ToggleQuestMessages 0): {}", crate::quest_messages::describe(&n)),

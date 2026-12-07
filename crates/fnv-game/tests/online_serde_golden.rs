@@ -2,9 +2,9 @@
 //! level-up choice it is sent, fixed: they read and write back as the same bytes. A change
 //! of names in the code must not change the keys; a change of the format is a migration.
 
-use fnv_game::coop::CoopPlayer;
-use fnv_game::coop_kills::{HitCredit, KillCredit};
-use fnv_game::coop_rules::LevelUpChoice;
+use fnv_game::online::character::OnlineCharacter;
+use fnv_game::online::kills::{HitCredit, KillCredit};
+use fnv_game::online::rules::LevelUpChoice;
 
 fn same<T: serde::Serialize + serde::de::DeserializeOwned>(json: &str) {
     let value: T = serde_json::from_str(json).unwrap();
@@ -13,7 +13,7 @@ fn same<T: serde::Serialize + serde::de::DeserializeOwned>(json: &str) {
 
 #[test]
 fn a_character_row_writes_back_the_same() {
-    same::<CoopPlayer>(PLAYER);
+    same::<OnlineCharacter>(PLAYER);
 }
 
 #[test]

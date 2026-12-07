@@ -745,7 +745,7 @@ impl Game<'_> {
     /// The named `SetEventHandler` key events (`OnKeyDown` / `OnKeyUp`, plain or `:code`).
     /// JIP's own key-down and key-up go out from `jam_key_events` alone, with its own record
     /// of the keys held: a second JIP sender gave each press two key-downs, so a toggle
-    /// handler undid itself (JAM bullet time on V, ship13 co-op).
+    /// handler undid itself (JAM bullet time on V, ship13 online).
     fn named_key_edges(&mut self) {
         if self.jip.keys_held == self.input.held {
             return;

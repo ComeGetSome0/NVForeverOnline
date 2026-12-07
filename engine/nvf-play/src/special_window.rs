@@ -1,6 +1,6 @@
 //! A plain S.P.E.C.I.A.L. window (the fork; the owner, 2026-12-01: an online server's new
 //! character sets its attributes in "an ordinary window with the stats", not the Vigor
-//! Tester). nvforever's `coop::creation` opens it in place of the S.P.E.C.I.A.L. menu and
+//! Tester). nvforever's `online::creation` opens it in place of the S.P.E.C.I.A.L. menu and
 //! applies what it gives (`fnv_game::chargen::SpecialSheet`: the menu's own rules, 1 to 10
 //! each, the creation's total).
 //!
@@ -44,7 +44,7 @@ pub struct SpecialWindow {
     sheet: Option<SpecialSheet>,
     /// The line chosen: 0-6 the attributes, 7 Done.
     selected: usize,
-    /// The sheet taken with Done, for `coop::creation`.
+    /// The sheet taken with Done, for `online::creation`.
     done: Option<SpecialSheet>,
 }
 

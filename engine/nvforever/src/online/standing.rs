@@ -10,7 +10,7 @@
 //!   give a player is multiplied before its perks (`characters::Kept::earned`); the player's
 //!   game takes the server's total as before.
 //! - **Godmode** (`online::roles`): an admin's stand-in in godmode takes no damage on the
-//!   server (`fnv_game::Game::coop_gods`), and its game is told so it takes none either
+//!   server (`fnv_game::Game::online_gods`), and its game is told so it takes none either
 //!   (the game's own god mode, `tgm`'s: `nvf_play::combat::set_god_mode`).
 //!
 //! - **Name tags** (`--nametag-range`, `nametag-range`, §26.38): how far away the other
@@ -20,10 +20,10 @@
 //!
 //! Log: `standing: ...`.
 
-use super::{roles, Coop};
+use super::{roles, OnlineState};
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_coop::repl::{self, Effect};
+use nvf_net::repl::{self, Effect};
 use std::collections::BTreeSet;
 
 /// What the server last told each player: (Hardcore, godmode).
@@ -31,8 +31,8 @@ pub type Sent = std::collections::BTreeMap<u8, (bool, bool)>;
 
 /// The server, each frame (module notes): its world's Hardcore mode, the stand-ins in
 /// godmode, and each player told what changed.
-pub fn standing_server(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
-    let coop = &mut *coop;
+pub fn standing_server(mut online_state: ResMut<OnlineState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+    let online_state = &mut *online_state;
     let hardcore = super::server_hardcore();
     if let Some(sim) = sim.as_deref_mut() {
         if sim.world.config().hardcore != hardcore {
@@ -40,26 +40,26 @@ pub fn standing_server(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
             info!("standing: the server's world plays in Hardcore mode {}", if hardcore { "on" } else { "off" });
         }
     }
-    let gods: BTreeSet<FormId> = coop.peers.iter().filter(|(id, _)| roles::is_god(coop, **id)).filter_map(|(_, p)| p.actor).collect();
+    let gods: BTreeSet<FormId> = online_state.peers.iter().filter(|(id, _)| roles::is_god(online_state, **id)).filter_map(|(_, p)| p.actor).collect();
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-        if rt.game.coop_gods != gods {
+        if rt.game.online_gods != gods {
             info!("standing: stand-ins in godmode: {gods:?}");
-            rt.game.coop_gods = gods;
+            rt.game.online_gods = gods;
         }
     }
-    coop.standing_sent.retain(|id, _| coop.peers.contains_key(id));
-    let Some(link) = coop.link.as_ref().filter(|l| l.is_host()) else { return };
-    for &id in coop.peers.keys() {
+    online_state.standing_sent.retain(|id, _| online_state.peers.contains_key(id));
+    let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
+    for &id in online_state.peers.keys() {
         // Only a player logged in: before, its stream waits (online-server.md §26.2).
-        if coop.accounts.account_of(id).is_none() {
+        if online_state.accounts.account_of(id).is_none() {
             continue;
         }
-        let now = (hardcore, roles::is_god(coop, id));
-        if coop.standing_sent.get(&id) == Some(&now) {
+        let now = (hardcore, roles::is_god(online_state, id));
+        if online_state.standing_sent.get(&id) == Some(&now) {
             continue;
         }
-        coop.standing_sent.insert(id, now);
-        info!("standing: {} is told: Hardcore mode {}, godmode {}", coop.peers[&id].name, if now.0 { "on" } else { "off" }, if now.1 { "on" } else { "off" });
+        online_state.standing_sent.insert(id, now);
+        info!("standing: {} is told: Hardcore mode {}, godmode {}", online_state.peers[&id].name, if now.0 { "on" } else { "off" }, if now.1 { "on" } else { "off" });
         for item in repl::pack_effects(&[Effect::Standing { hardcore: now.0, god: now.1 }], super::replication::ITEM) {
             link.send_reliable(Some(id), item);
         }
@@ -72,9 +72,9 @@ pub fn standing_server(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_pla
 
 /// A player's game, each frame (module notes): the server's Hardcore mode and this
 /// player's godmode taken while it plays on a server, and let go when it leaves.
-pub fn standing_client(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut applied: Local<Option<(bool, bool)>>, tag_range: Option<ResMut<nvf_play::world_marks::ServerTagRange>>) {
+pub fn standing_client(online_state: Res<OnlineState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut applied: Local<Option<(bool, bool)>>, tag_range: Option<ResMut<nvf_play::world_marks::ServerTagRange>>) {
     // The server's name-tag range (§26.38), off the server this game's setting alone.
-    let range = coop.tag_range.filter(|_| coop.server_heard()).map(f32::from);
+    let range = online_state.tag_range.filter(|_| online_state.server_heard()).map(f32::from);
     if let Some(mut t) = tag_range.filter(|t| t.0 != range) {
         match range {
             Some(r) => info!("standing: the other players' name tags are seen out to {r:.0} units at most (the server's word)"),
@@ -82,7 +82,7 @@ pub fn standing_client(coop: Res<Coop>, mut script: Option<ResMut<nvf_play::scri
         }
         t.0 = range;
     }
-    let now = coop.standing.filter(|_| coop.server_heard());
+    let now = online_state.standing.filter(|_| online_state.server_heard());
     if now == *applied {
         return;
     }

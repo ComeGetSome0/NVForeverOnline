@@ -1,5 +1,5 @@
 //! An online server's chat (the fork; the owner, 2026-12-01: "a chat, to write to
-//! everyone, and in a radius round yourself"). The network side is nvforever's `coop::chat`
+//! everyone, and in a radius round yourself"). The network side is nvforever's `online::chat`
 //! (the server sends each line to whom it is for, with the sayer's name).
 //!
 //! - **Lines**: the newest at the bottom left, over the HUD, each shown [`SHOWN_SECS`]
@@ -37,7 +37,7 @@ const BOTTOM: f32 = 190.0;
 const LINE_H: f32 = 22.0;
 const WIDTH: f32 = 640.0;
 
-/// The channels (nvf-coop `repl::chat_channel`).
+/// The channels (nvf-net `repl::chat_channel`).
 pub const GLOBAL: u8 = 0;
 pub const NEAR: u8 = 1;
 
@@ -66,7 +66,7 @@ impl ChatBox {
         self.open
     }
 
-    /// A line heard (nvforever `coop::chat`); `now` this run's seconds.
+    /// A line heard (nvforever `online::chat`); `now` this run's seconds.
     pub fn hear(&mut self, now: f32, channel: u8, from: String, text: String) {
         info!("chat: [{}] {}: {text}", channel_name(channel), if from.is_empty() { "Server" } else { from.as_str() });
         self.lines.push_back((now, channel, from, text));

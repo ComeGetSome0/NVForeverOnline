@@ -1,7 +1,7 @@
-//! Photo mode's held view in co-op (docs/design/photo-mode.md, "Solo and co-op"): the
+//! Photo mode's held view in online play (docs/design/photo-mode.md, "Solo and online"): the
 //! shaders' clock stands still for this player while the world's clock goes on.
 //!
-//! In co-op nothing pauses (the virtual clock drives the simulation and the network), so
+//! In online play nothing pauses (the virtual clock drives the simulation and the network), so
 //! the drawn picture is held instead: `nvf_play::photo_mode` holds the drawn places and
 //! poses, the systems that only move the picture wait (`nvf_play::photo_mode::view_live`),
 //! and here the time the shaders read (`globals.time`: water, grass and tree wind, fire)

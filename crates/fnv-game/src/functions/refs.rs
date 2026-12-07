@@ -293,11 +293,11 @@ pub fn get_is_reference(_g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Str
 
 /// 1 when the caller's cell's Editor ID begins with the given cell's [documented:
 /// catalogue summary].
-/// A co-op random encounter's `player.GetInCell`: whether any player is there (item 131).
+/// An online random encounter's `player.GetInCell`: whether any player is there (item 131).
 pub fn get_in_cell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let want = a.form(0)?;
-    if r == FormId::PLAYER_REF && ctx.self_ref.is_some_and(|s| g.coop_encounter(s)) {
+    if r == FormId::PLAYER_REF && ctx.self_ref.is_some_and(|s| g.online_encounter(s)) {
         return yes(g.any_player(|g, p| in_cell(g, p, want)));
     }
     yes(in_cell(g, r, want))
@@ -349,9 +349,9 @@ pub fn is_in_interior(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Strin
 pub fn get_distance(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let t = a.form(0)?;
-    // A co-op random encounter's `player.GetDistance X` and `GetDistance player`: the
+    // An online random encounter's `player.GetDistance X` and `GetDistance player`: the
     // nearest player's (item 131).
-    if (r == FormId::PLAYER_REF || t == FormId::PLAYER_REF) && ctx.self_ref.is_some_and(|s| g.coop_encounter(s)) {
+    if (r == FormId::PLAYER_REF || t == FormId::PLAYER_REF) && ctx.self_ref.is_some_and(|s| g.online_encounter(s)) {
         let from = if r == FormId::PLAYER_REF { t } else { r };
         if let Some(d) = g.nearest_player_distance(from) {
             return Ok(Value::Num(d as f64));

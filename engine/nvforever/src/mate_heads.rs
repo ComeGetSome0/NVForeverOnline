@@ -10,7 +10,7 @@
 //! tag stands over its feet as before (`world_marks::HEAD_HEIGHT`).
 
 use bevy::prelude::*;
-use nvf_play::coop_social::SocialMates;
+use nvf_play::online::social::SocialMates;
 use nvf_play::emotes::MateHeads;
 use std::collections::HashMap;
 
@@ -82,7 +82,7 @@ fn track(mates: Option<Res<SocialMates>>, rigs: Query<&ActorRig>, globals: Query
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nvf_play::coop_social::Mate;
+    use nvf_play::online::social::Mate;
 
     fn mate(reference: u32, here: bool, lost: bool) -> Mate {
         Mate { id: 1, name: "Host".into(), reference, here, feet: [100.0, 200.0, 0.0], yaw: 0.0, down: false, body: None, lost, weapon: 0, attacks: 0, sights: false, pitch: 0.0, health: 100, cloaked: false, sneaking: false }

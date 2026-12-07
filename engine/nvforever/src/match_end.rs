@@ -27,11 +27,11 @@
 //! - **Who reacts** ([`sides`]): side 0 is the board's or table's owner, side 1 the other
 //!   side; this player is side 1 when at another player's board (`joined`). The bodies:
 //!   this player's own third-person body (`PlayerIdles::third`, as an idle a script asked
-//!   for), the co-op puppet of the other player (its `ActorRig`, found by the reference
-//!   `online::Coop::puppet_reference` gives), and the darts opponent NPC
+//!   for), the online puppet of the other player (its `ActorRig`, found by the reference
+//!   `online::OnlineState::puppet_reference` gives), and the darts opponent NPC
 //!   (`DartsOpponent`, once it has stopped walking). Each screen finds the winner in the
 //!   match state it already shows (the owner's and the joined player's views carry the
-//!   same `winner`), so no new co-op message is needed [design].
+//!   same `winner`), so no new online message is needed [design].
 //! - **The clips** [observed: FalloutNV.esm IDLE records, `fnvtool esm decode`; the files
 //!   and lengths, `fnvtool nif anim` over `Fallout - Meshes.bsa`]:
 //!   - cheer: `LooseCheeringBothArmsUp` (0x00033CDC) → [`CHEER`], 4.67 s, its record
@@ -196,7 +196,7 @@ pub fn arm_end(e: &nvf_play::armwrestle::ArmEnded) -> Ended {
 pub enum Who {
     /// This player.
     Me,
-    /// Another player (its co-op id): its puppet on this screen.
+    /// Another player (its online id): its puppet on this screen.
     Peer(u8),
     /// An NPC (its reference).
     Npc(u32),
@@ -1143,8 +1143,8 @@ fn ends(
 /// A watched arm-wrestling match's end on a watcher's screen: the pair as the bodies there
 /// (another player's puppet, the NPC), side 0 and 1, and the winning side; `None` when
 /// this player (`me`) wrestled in it.
-pub fn watched_end(table: u32, who: [nvf_play::armwrestle_coop::Wrestler; 2], winner: u8, me: Option<u8>) -> Option<Ended> {
-    use nvf_play::armwrestle_coop::Wrestler;
+pub fn watched_end(table: u32, who: [nvf_play::online::minigames::armwrestle::Wrestler; 2], winner: u8, me: Option<u8>) -> Option<Ended> {
+    use nvf_play::online::minigames::armwrestle::Wrestler;
     let as_who = |w: Wrestler| match w {
         Wrestler::Player(p) if Some(p) == me => None,
         Wrestler::Player(p) => Some(Who::Peer(p)),
@@ -1156,9 +1156,9 @@ pub fn watched_end(table: u32, who: [nvf_play::armwrestle_coop::Wrestler; 2], wi
 
 /// The arm-wrestling screens [`arm_watch`] reads: the watched match, this player's own
 /// table screen, the table.
-type ArmScreens<'w> = (Option<Res<'w, nvf_play::armwrestle_coop::ArmWatch>>, Option<Res<'w, nvf_play::armwrestle::ArmScreen>>, Option<Res<'w, nvf_play::armwrestle::ArmTable>>);
+type ArmScreens<'w> = (Option<Res<'w, nvf_play::online::minigames::armwrestle::ArmWatch>>, Option<Res<'w, nvf_play::armwrestle::ArmScreen>>, Option<Res<'w, nvf_play::armwrestle::ArmTable>>);
 /// A watched match seen won: its table key, round, winning side, pair and when.
-type WonSeen = (u32, u32, u8, [nvf_play::armwrestle_coop::Wrestler; 2], f32);
+type WonSeen = (u32, u32, u8, [nvf_play::online::minigames::armwrestle::Wrestler; 2], f32);
 
 /// A player near the arm-wrestling table who did not wrestle (item 199, the laptop's ship15
 /// watch runs): when the pair it watched get up, it gets the end view too, so they do not
@@ -1172,12 +1172,12 @@ fn arm_watch(
     real: Res<Time<Real>>,
     mut st: ResMut<MatchEnd>,
     (watch, screen, table): ArmScreens,
-    (tables, coop): (Option<Res<nvf_play::coop_tables::Tables>>, Option<Res<crate::online::Coop>>),
+    (tables, online_state): (Option<Res<nvf_play::online::minigames::tables::Tables>>, Option<Res<crate::online::OnlineState>>),
     player: Option<Res<Player>>,
     menu: Option<Res<nvf_play::menu::ActiveMenu>>,
     mut seen: Local<Option<WonSeen>>,
 ) {
-    use nvf_play::armwrestle_coop::ArmPhase;
+    use nvf_play::online::minigames::armwrestle::ArmPhase;
     let now = real.elapsed_secs();
     let shown = watch.as_deref().and_then(|w| w.0);
     if let Some((key, v)) = shown {
@@ -1209,7 +1209,7 @@ fn arm_watch(
     let table = table.as_deref().and_then(|t| t.table).map_or(key, |t| t.0);
     let Some(ended) = watched_end(table, who, winner, me) else { return };
     let refs = [0, 1].map(|k| match ended.sides[k].0 {
-        Who::Peer(p) => coop.as_deref().map_or(0, |c| c.puppet_reference(p)),
+        Who::Peer(p) => online_state.as_deref().map_or(0, |c| c.puppet_reference(p)),
         Who::Npc(r) => r,
         Who::Me => 0,
     });
@@ -1220,13 +1220,13 @@ fn arm_watch(
 /// The arm-wrestling end view starts once no body of its pair is on its chair any more
 /// (or [`ARM_HOLD`] s on) [design: the lead, ship15: hold the lineup until both of the
 /// pair are standing].
-fn arm_hold(real: Res<Time<Real>>, mut st: ResMut<MatchEnd>, coop: Option<Res<crate::online::Coop>>, rigs: Query<(&ActorRig, Has<crate::furniture::OnFurniture>)>) {
+fn arm_hold(real: Res<Time<Real>>, mut st: ResMut<MatchEnd>, online_state: Option<Res<crate::online::OnlineState>>, rigs: Query<(&ActorRig, Has<crate::furniture::OnFurniture>)>) {
     let now = real.elapsed_secs();
     let Some(h) = st.hold.as_ref() else { return };
     let seated = h.ended.sides.iter().find_map(|&(who, _)| {
         let r = match who {
             Who::Me => return None,
-            Who::Peer(p) => coop.as_deref()?.puppet_reference(p),
+            Who::Peer(p) => online_state.as_deref()?.puppet_reference(p),
             Who::Npc(r) => r,
         };
         rigs.iter().any(|(g, on)| g.reference == r && on).then_some(r)
@@ -1246,7 +1246,7 @@ fn arm_hold(real: Res<Time<Real>>, mut st: ResMut<MatchEnd>, coop: Option<Res<cr
     } else {
         h.ended.sides.iter().find_map(|&(who, _)| match who {
             Who::Me => None,
-            Who::Peer(p) => coop.as_deref().map(|c| c.puppet_reference(p)),
+            Who::Peer(p) => online_state.as_deref().map(|c| c.puppet_reference(p)),
             Who::Npc(r) => Some(r),
         })
     };
@@ -1296,7 +1296,7 @@ fn react(
     real: Res<Time<Real>>,
     mut st: ResMut<MatchEnd>,
     mut pi: Option<ResMut<PlayerIdles>>,
-    coop: Option<Res<crate::online::Coop>>,
+    online_state: Option<Res<crate::online::OnlineState>>,
     opponent: Option<Res<DartsOpponent>>,
     (mut parts, mut models): (ResMut<ActorParts>, ModelCtx),
     mut rigs: Query<(Entity, &ActorRig, Option<&mut ActorIdle>, Has<crate::furniture::OnFurniture>)>,
@@ -1329,7 +1329,7 @@ fn react(
                 continue;
             }
             Who::Peer(id) => {
-                let Some(r) = coop.as_deref().map(|c| c.puppet_reference(id)) else { continue };
+                let Some(r) = online_state.as_deref().map(|c| c.puppet_reference(id)) else { continue };
                 // Not while its puppet gets up from a chair (as the NPC below).
                 if rigs.iter().any(|(_, g, _, on)| g.reference == r && on) && now - p.since < BODY_WAIT {
                     waiting.push(p);
@@ -1586,7 +1586,7 @@ fn hide_blockers(st: Res<MatchEnd>, mut vis: Query<(&mut Visibility, Option<&Act
                     t.0.push(r.reference);
                 }
             }
-            // Set every frame: the co-op scene's hiding sets other players' bodies too.
+            // Set every frame: the online scene's hiding sets other players' bodies too.
             v.set_if_neq(Visibility::Hidden);
         }
     } else {
@@ -1938,7 +1938,7 @@ mod tests {
 
     #[test]
     fn a_watcher_sees_the_pair_it_watched_react() {
-        use nvf_play::armwrestle_coop::Wrestler;
+        use nvf_play::online::minigames::armwrestle::Wrestler;
         // P1 (side 0) beat the Settler: on a watcher's screen P1's puppet cheers, he is
         // beaten.
         let e = watched_end(7, [Wrestler::Player(0), Wrestler::Npc(0x104F08)], 0, Some(1)).unwrap();

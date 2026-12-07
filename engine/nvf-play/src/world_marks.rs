@@ -26,7 +26,7 @@
 //!   Sunny Smiles"); a ping on an actor follows the actor. A player's new ping takes the
 //!   place of its last; pinging again within [`PING_UNDO_SECONDS`] near the last takes it
 //!   away. A ping off screen stays at the screen's nearest edge (JVO's off-screen
-//!   handling 1). In co-op the pings ride the table actions ([`crate::coop_tables::game::PING`],
+//!   handling 1). In online play the pings ride the table actions ([`crate::online::minigames::tables::game::PING`],
 //!   table [`EVERYONE`]: no protocol change); alone they are this game's only.
 //!
 //! Log lines: `world marks: ping at (x, y, z)[ on <name>]` and `world marks: <player>
@@ -38,8 +38,8 @@ use bevy::window::PrimaryWindow;
 use nvf_assets::GameData;
 
 use crate::bindings::{Control, ControlInput};
-use crate::coop_social::SocialMates;
-use crate::coop_tables::{game, Tables, R, W};
+use crate::online::social::SocialMates;
+use crate::online::minigames::tables::{game, Tables, R, W};
 use crate::interface::{amber, at, face, plain_font, set_line, u, Face, FONT_FILES};
 use crate::settings::{add_setting, Setting};
 use crate::sim::SimState;
@@ -264,7 +264,7 @@ struct Shown {
     bar: BarPx,
 }
 
-/// The health bars over the NPCs near this player in a co-op or online game (the owner's
+/// The health bars over the NPCs near this player in an online or online game (the owner's
 /// online test, 2026-11-28): each drawn actor's reference, the top of its head (its feet
 /// and [`HEAD_HEIGHT`], game space) and its health in percent, nearest first, at most
 /// [`BARS_MAX`], out to the name tags' far distance; the dead and the other players'
@@ -315,8 +315,8 @@ pub const BAR_AFTER_HIT: f32 = 20.0;
 /// collision and the bar's height over it), game units [design].
 const BAR_WALL_SLACK: f32 = 24.0;
 
-/// A co-op guest's NPCs' health as the host's world has it, in percent, by reference
-/// (nvforever `coop::replication`, from the host's actor stream): a guest's own copy of
+/// An online guest's NPCs' health as the host's world has it, in percent, by reference
+/// (nvforever `online::replication`, from the host's actor stream): a guest's own copy of
 /// an NPC takes no damage, so its bar is read here first.
 #[derive(Resource, Default, Debug)]
 pub struct NpcHealthHeard(pub std::collections::HashMap<u32, u8>);
@@ -458,7 +458,7 @@ impl Plugin for WorldMarksPlugin {
             app,
             Setting {
                 key: "name-tags",
-                group: "Co-op",
+                group: "Online",
                 label: "Player name tags",
                 note: "On: the other players' names are shown over their heads while nothing solid stands between. Off: not shown.",
                 switches: "",
@@ -474,7 +474,7 @@ impl Plugin for WorldMarksPlugin {
             app,
             Setting::slider(
                 "name-tag-near",
-                "Co-op",
+                "Online",
                 "Name tags fade from",
                 "A player's name tag is in full up to this distance, then fades and shrinks.",
                 crate::settings::Slider::choice(
@@ -493,7 +493,7 @@ impl Plugin for WorldMarksPlugin {
             app,
             Setting::slider(
                 "name-tag-far",
-                "Co-op",
+                "Online",
                 "Name tags gone at",
                 "A player's name tag is gone at this distance (at least 500 units past where it starts to fade).",
                 crate::settings::Slider::choice(
@@ -677,7 +677,7 @@ fn draw(
     mut last: Local<Vec<(Shown, Entity)>>,
 ) {
     // Not over a menu: the paused ones leave `Playing`; the Pip-Boy up over a running game
-    // (co-op's live Pip-Boy, the glance) hides them too, as JVO hides its own on
+    // (online's live Pip-Boy, the glance) hides them too, as JVO hides its own on
     // `MenuMode` [design: owner's playtest 2026-11-06, marks drew over the Pip-Boy].
     let playing = matches!(*state.get(), PlayState::Playing) && !crate::reticle::pipboy_hides_crosshair(pipboy.as_deref(), glance.as_deref());
     let (Some(loc), Ok((cam, ct)), Ok(window)) = (loc.as_deref(), cameras.single(), windows.single()) else {
@@ -840,7 +840,7 @@ fn draw(
     }
 }
 
-/// [`OverheadHealth`] read again (module notes): in a co-op or online game, with the name
+/// [`OverheadHealth`] read again (module notes): in an online or online game, with the name
 /// tags on.
 #[allow(clippy::too_many_arguments)]
 fn overhead_health(
@@ -899,7 +899,7 @@ fn overhead_health(
     bars.mates_seen = in_sight;
     let (Some(mut sim), Some(rt), true, true) = (sim, script.as_deref_mut().and_then(|s| s.rt.as_mut()), tags.on, mates.me.is_some()) else {
         if !bars.actors.is_empty() {
-            info!("world marks: no health bars (name tags {}, in a co-op game {})", tags.on, mates.me.is_some());
+            info!("world marks: no health bars (name tags {}, in an online game {})", tags.on, mates.me.is_some());
         }
         bars.actors.clear();
         return;
@@ -918,7 +918,7 @@ fn overhead_health(
             .filter(|&&r| bars.attacked.contains_key(&r))
             .filter_map(|&r| {
                 let id = fnv_sim::FormId(r);
-                if g.is_dead(id) || g.is_coop_actor(id) {
+                if g.is_dead(id) || g.is_online_actor(id) {
                     return None;
                 }
                 let feet = g.world.peek(id)?.pos;
@@ -927,7 +927,7 @@ fn overhead_health(
                     return None;
                 }
                 let top = [feet[0], feet[1], feet[2] + HEAD_HEIGHT];
-                // As the host's world has it, when it told (a co-op guest).
+                // As the host's world has it, when it told (an online guest).
                 if let Some(&h) = heard.0.get(&r).filter(|h| **h <= 100) {
                     return Some((r, top, h, d, g.actor_level(id)));
                 }

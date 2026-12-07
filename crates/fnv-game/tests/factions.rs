@@ -1361,7 +1361,7 @@ fn allies_stay_out_of_a_fight_a_script_forced_until_the_target_fights_back() {
 
 #[test]
 fn a_forced_fight_with_another_co_op_player_brings_no_allies() {
-    // Overnight item 73 (2026-11-07 co-op playtest): at the end of the Silver Rush scene
+    // Overnight item 73 (2026-11-07 online playtest): at the end of the Silver Rush scene
     // the Van Graffs attacked the guest. Soren's StartCombat on the player sets him on
     // the guest's actor too (another player is attacked whenever the player would be),
     // and that fight is as forced as the player's: no alarm, no help.
@@ -1370,7 +1370,7 @@ fn a_forced_fight_with_another_co_op_player_brings_no_allies() {
     let mut g = game(&f);
     let (own, helper, guest, player) = (FormId(OWN_REF), FormId(HELPER_REF), FormId(COWARD_REF), FormId::PLAYER_REF);
     only_near(&mut g, &[OWN_REF, HELPER_REF, COWARD_REF]);
-    g.coop_actors.insert(guest, "Guest".into());
+    g.online_actors.insert(guest, "Guest".into());
     g.start_combat(own, player);
     assert!(g.would_attack(own, guest), "the guest is attacked as the player is");
     assert!(g.fight_only_forced(own, guest));
@@ -1451,7 +1451,7 @@ fn an_actor_warns_then_attacks_a_player_inside_its_aggro_radius() {
 }
 
 /// The player layer (`fnv_game::players`, online-server.md §5.4): an actor warns any
-/// player inside its aggro radius, the nearest it has detected: here another co-op
+/// player inside its aggro radius, the nearest it has detected: here another online
 /// player's actor beside it while the player is far off. Its attack is on the players'
 /// side, so it would attack both.
 #[test]
@@ -1459,7 +1459,7 @@ fn an_actor_warns_another_player_inside_its_aggro_radius() {
     let f = fixture();
     let mut g = game(&f);
     let (lurker, player, guest) = (FormId(LURKER_REF), FormId::PLAYER_REF, FormId(COWARD_REF));
-    g.coop_actors.insert(guest, "Guest".into());
+    g.online_actors.insert(guest, "Guest".into());
     g.world.get(player).unwrap().pos = [5000.0, 0.0, 0.0];
     g.world.get(guest).unwrap().pos = [0.0; 3];
     g.world.get(lurker).unwrap().pos = [600.0, 0.0, 0.0];
@@ -1481,7 +1481,7 @@ fn an_actor_warns_another_player_inside_its_aggro_radius() {
     assert!(g.would_attack(lurker, guest) && g.would_attack(lurker, player), "the players are one side");
 }
 
-/// The player layer (`fnv_game::players`): another co-op player's actor is a player, not
+/// The player layer (`fnv_game::players`): another online player's actor is a player, not
 /// an NPC. An NPC's hit on it gives it no grudge of its own (its player fights, not
 /// its AI), as a hit on the player gives none.
 #[test]
@@ -1489,7 +1489,7 @@ fn another_players_actor_takes_no_grudge_of_its_own() {
     let f = fixture();
     let mut g = game(&f);
     let (own, guest) = (FormId(OWN_REF), FormId(COWARD_REF));
-    g.coop_actors.insert(guest, "Guest".into());
+    g.online_actors.insert(guest, "Guest".into());
     assert!(!g.attacked_by(guest, own));
     assert!(!g.provocations.attacked.contains(&guest));
     assert!(!g.attacked_by(FormId::PLAYER_REF, own));
@@ -1503,7 +1503,7 @@ fn another_players_actor_is_a_player_in_combat_groups_and_crime() {
     let f = fixture();
     let mut g = game(&f);
     let guest = FormId(COWARD_REF);
-    g.coop_actors.insert(guest, "Guest".into());
+    g.online_actors.insert(guest, "Guest".into());
     assert!(!g.never_fights(guest));
     assert_eq!(g.side_name(guest), "the player");
     g.crimes.take_notes();

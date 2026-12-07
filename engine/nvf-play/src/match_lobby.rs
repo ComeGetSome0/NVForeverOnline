@@ -1,4 +1,4 @@
-//! Gathering a co-op match at a table (items 126, 128) [owner 2026-11-08]:
+//! Gathering an online match at a table (items 126, 128) [owner 2026-11-08]:
 //!
 //! - **The modes.** A table's Challenge page lists its game's modes. Each is greyed until
 //!   enough players are near the table (this player counted): darts 1v1, 1v1v1, 2v2,
@@ -9,7 +9,7 @@
 //!   invitation does: "Peter would like to play darts (1v1v1)", Y or N ([`prompt`]).
 //!   The first who say yes fill the seats; the others are told no. The ask travels in the
 //!   owner's table view ([`LobbyView`], a trailing part of the game's view), and the
-//!   answer as the game's own action, so no new co-op message kind is needed [design].
+//!   answer as the game's own action, so no new online message kind is needed [design].
 //! - **Coming over.** Those who said yes walk to the table and use it. Everyone already
 //!   there sees "Waiting for all players..." in the style of the revive screen: a
 //!   picture and two lines ([`WaitingScreen`]).
@@ -19,7 +19,7 @@
 //!
 //! The words are NVForever's own (LEGAL.md).
 
-use crate::coop_tables::{game, Tables, R, W};
+use crate::online::minigames::tables::{game, Tables, R, W};
 use crate::interface::{amber, at, face, plain_font, Face, Pictures};
 use crate::{PlaySet, PlayState};
 use bevy::image::CompressedImageFormatSupport;
@@ -238,7 +238,7 @@ impl Gather {
 /// The lobby in a near player's view of their table, by game.
 pub fn lobby_of(g: u8, blob: &[u8]) -> Option<LobbyView> {
     match g {
-        game::DARTS => crate::coop_tables::DartsView::decode(blob).and_then(|v| v.lobby),
+        game::DARTS => crate::online::minigames::tables::DartsView::decode(blob).and_then(|v| v.lobby),
         game::POOL => crate::pool::PoolView::decode(blob).and_then(|v| v.lobby),
         _ => None,
     }
@@ -247,7 +247,7 @@ pub fn lobby_of(g: u8, blob: &[u8]) -> Option<LobbyView> {
 /// The answer to an invitation, as the game's action.
 pub fn answer_blob(g: u8, yes: bool) -> Option<Vec<u8>> {
     match g {
-        game::DARTS => Some(crate::coop_tables::DartsAction::Answer(yes).encode()),
+        game::DARTS => Some(crate::online::minigames::tables::DartsAction::Answer(yes).encode()),
         game::POOL => Some(crate::pool::PoolAction::Answer(yes).encode()),
         _ => None,
     }

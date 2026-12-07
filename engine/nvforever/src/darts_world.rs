@@ -19,8 +19,8 @@
 //!   back ([`PULL`]); letting go throws it.
 //! - **The flight**: [`fnv_game::darts::FLIGHT`] seconds from the hand of whoever is at
 //!   the line to the landing point on an arc [`ARC`] high, the dart turned along its way.
-//! - **Watchers**: a co-op player near a board another player is throwing at sees that
-//!   board's darts too (its view's darts this turn, `nvf_play::coop_tables::DartsView`).
+//! - **Watchers**: an online player near a board another player is throwing at sees that
+//!   board's darts too (its view's darts this turn, `nvf_play::online::minigames::tables::DartsView`).
 
 use crate::darts_arm::Hands;
 use crate::world::WorldRoot;
@@ -30,7 +30,7 @@ use fnv_game::darts;
 use fnv_sim::FormId;
 use nvf_assets::model::{ModelCtx, PreparedModel};
 use nvf_play::control::{PlayerControl, Pov};
-use nvf_play::coop_tables::{game, DartsView, Tables};
+use nvf_play::online::minigames::tables::{game, DartsView, Tables};
 use nvf_play::minigames::{first_person, BoardFrame, DartsScreen, Page, FACE_Y, OWN_EYE};
 use nvf_play::sim::SimState;
 use std::sync::Arc;

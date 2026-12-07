@@ -48,7 +48,7 @@
 //!   [observed: the record and its file; hypothesis: that the death plays it, by its
 //!   name]. No music plays while the player is dead; alive again, the place's music
 //!   comes back [design].
-//! - **Co-op** (`crate::coop_audio`): a marker's set is the one the session's seed picks
+//! - **Online** (`crate::online::audio`): a marker's set is the one the session's seed picks
 //!   for it, and the place's music starts at the shared clock's point in its files, so
 //!   the players in one place hear the same music at the same point [design]. Battle,
 //!   script, death and incidental music stay each game's own.
@@ -160,7 +160,7 @@ pub struct LayeredMusic {
     /// Where the first playing starts, as a part of the first file's length (a SOUN's
     /// Start at Random Position, audio.md §15.2); later rounds start at the start.
     start: f32,
-    /// In co-op, the shared clock when it was made (`crate::coop_audio`): the first
+    /// In online play, the shared clock when it was made (`crate::online::audio`): the first
     /// playing starts at the clock's point in the first file, the clock modulo its length.
     shared: Option<(f64, std::time::Instant)>,
 }
@@ -245,7 +245,7 @@ impl Decodable for LayeredMusic {
         let shared = match (self.shared, length) {
             (Some((t, made)), Some(l)) if l.as_secs_f64() > 0.0 => Some(Duration::from_secs_f64((t + made.elapsed().as_secs_f64()).rem_euclid(l.as_secs_f64()))),
             (Some(_), None) => {
-                warn!("music: a file of unknown length starts at its start, not at the co-op clock");
+                warn!("music: a file of unknown length starts at its start, not at the online clock");
                 None
             }
             _ => None,
@@ -475,9 +475,9 @@ struct Track {
     /// When each layer last came in (real seconds).
     on_since: [f32; 3],
     layer_names: [&'static str; 3],
-    /// Started at the co-op clock's point, at this clock epoch (`crate::coop_audio`).
+    /// Started at the online clock's point, at this clock epoch (`crate::online::audio`).
     synced: Option<u32>,
-    /// In co-op, the shared clock when the track was asked for, for its sound once its
+    /// In online play, the shared clock when the track was asked for, for its sound once its
     /// files are in ([`Music::finish`]).
     shared_at: Option<(f64, std::time::Instant)>,
     /// The place's music (a set or the cell's or worldspace's type), which the Pip-Boy
@@ -524,8 +524,8 @@ pub struct Music {
     regions: HashMap<u32, Option<u32>>,
     current: Option<Track>,
     leaving: Vec<Track>,
-    /// The co-op clock (and its epoch) the next track [`Music::start`]s at
-    /// (`crate::coop_audio`).
+    /// The online clock (and its epoch) the next track [`Music::start`]s at
+    /// (`crate::online::audio`).
     next_shared: Option<(f64, u32)>,
     /// The music a script asked for.
     script: Option<Track>,
@@ -973,7 +973,7 @@ fn play(
     mut sounds: MessageWriter<PlaySound>,
     state: Res<State<PlayState>>,
     mut assets: ResMut<Assets<LayeredMusic>>,
-    (main_menu, intro, shared): (Option<Res<crate::main_menu::MainMenu>>, Option<Res<crate::intro::Intro>>, Option<Res<crate::coop_audio::SharedAudio>>),
+    (main_menu, intro, shared): (Option<Res<crate::main_menu::MainMenu>>, Option<Res<crate::intro::Intro>>, Option<Res<crate::online::audio::SharedAudio>>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     sfx: Option<Res<crate::sfx::Sfx>>,
     poker: Option<Res<crate::poker::PokerScreen>>,
@@ -1065,7 +1065,7 @@ fn play(
         let same_marker = music.marker.map(|m| m.0) == at.map(|(m, _)| m.ref_id);
         music.marker = at.map(|(m, _)| {
             let sets = controller.map_or(&[][..], |c| c.sets_for(relation));
-            // In co-op every game picks the same set for the marker (`crate::coop_audio`).
+            // In online play every game picks the same set for the marker (`crate::online::audio`).
             let shared_pick = shared.as_deref().and_then(|s| s.pick(m.ref_id, relation, sets.len())).map(|i| sets[i]);
             (m.ref_id, relation, shared_pick.or_else(|| music.pick(sets)))
         });
@@ -1235,13 +1235,13 @@ fn play(
         place(music)
     };
 
-    // In co-op, the place's music started before the shared clock was known starts again
-    // at the clock's point (`crate::coop_audio`).
+    // In online play, the place's music started before the shared clock was known starts again
+    // at the clock's point (`crate::online::audio`).
     let shared_now = shared.as_deref().and_then(|s| s.now(time.elapsed_secs_f64()).map(|t| (t, s.epoch)));
     if let Some((_, epoch)) = shared_now.filter(|_| music.current.as_ref().is_some_and(|t| !matches!(t.key, Key::Battle(_)))) {
         if music.current.as_ref().is_some_and(|t| t.synced != Some(epoch)) {
             if let Some(mut old) = music.current.take() {
-                info!("music: {} starts again at the co-op clock", old.name);
+                info!("music: {} starts again at the online clock", old.name);
                 old.target = [0.0; 3];
                 music.leaving.push(old);
             }
@@ -1262,8 +1262,8 @@ fn play(
             if matches!(w.key, Key::Battle(_)) {
                 music.battle_sets += 1;
             } else if let Some((t, epoch)) = shared_now {
-                // The place's music at the co-op clock's point (`crate::coop_audio`).
-                info!("music: {} at the co-op clock ({t:.1} s)", w.name);
+                // The place's music at the online clock's point (`crate::online::audio`).
+                info!("music: {} at the online clock ({t:.1} s)", w.name);
                 music.next_shared = Some((t, epoch));
             }
             let t = music.start(&mut commands, &data.vfs, &mut assets, w, now, Slot::Place);

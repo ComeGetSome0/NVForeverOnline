@@ -3,7 +3,7 @@
 //! (`server::holdings`): a win its game alone knows of would be taken back at the next sync.
 //!
 //! - **A client** sends what each game moves (`nvf_play::wager`) as it moves it
-//!   (`nvf_coop::repl::Wager`).
+//!   (`nvf_net::repl::Wager`).
 //! - **The server** takes a **stake** off the player's stand-in when it is there, and keeps
 //!   it in the [`Ledger`]; gives a **win** only against a stake, and only so much:
 //!   - *a casino* pays its chip: at the slots exactly what the server's own roll paid
@@ -27,11 +27,11 @@
 //! the server's): a forged client may win each time, within the limits above.
 //! Log: `wagers: ...`.
 
-use super::Coop;
+use super::OnlineState;
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_coop::repl;
-use nvf_play::coop_tables::game;
+use nvf_net::repl;
+use nvf_play::online::minigames::tables::game;
 use nvf_play::wager::{Payer, TRADE};
 use std::collections::BTreeMap;
 
@@ -144,13 +144,13 @@ impl Ledger {
 }
 
 /// A player's game, each frame (module notes).
-pub fn wagers_client(mut coop: ResMut<Coop>) {
-    let on = coop.server_heard();
+pub fn wagers_client(mut online_state: ResMut<OnlineState>) {
+    let on = online_state.server_heard();
     nvf_play::wager::set_online(on);
-    let coop = &mut *coop;
-    let Some(link) = coop.link.as_ref().filter(|_| on) else { return };
+    let online_state = &mut *online_state;
+    let Some(link) = online_state.link.as_ref().filter(|_| on) else { return };
     for w in nvf_play::wager::take() {
-        coop.characters.excuse(w.item, w.falls);
+        online_state.characters.excuse(w.item, w.falls);
         info!("wagers: told the server: {} of {:#010X} ({}, {:?})", w.change, w.item, word(w.game), w.payer);
         link.send_reliable(None, repl::pack_wager(&repl::Wager { game: w.game, payer: w.payer as u8, place: w.place, item: w.item, change: w.change, with: w.with }));
     }
@@ -168,20 +168,20 @@ fn word(g: u8) -> &'static str {
 /// The server, each frame (module notes).
 pub fn wagers_server(
     time: Res<Time>,
-    mut coop: ResMut<Coop>,
+    mut online_state: ResMut<OnlineState>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
-    tables: Option<ResMut<nvf_play::coop_tables::Tables>>,
+    tables: Option<ResMut<nvf_play::online::minigames::tables::Tables>>,
 ) {
-    let coop = &mut *coop;
+    let online_state = &mut *online_state;
     let now = time.elapsed_secs();
-    let heard = std::mem::take(&mut coop.repl.wager_in);
-    if coop.link.is_none() {
-        coop.ledger = Ledger::default();
+    let heard = std::mem::take(&mut online_state.repl.wager_in);
+    if online_state.link.is_none() {
+        online_state.ledger = Ledger::default();
         return;
     }
-    let here: Vec<u8> = coop.peers.keys().copied().collect();
-    let l = &mut coop.ledger;
+    let here: Vec<u8> = online_state.peers.keys().copied().collect();
+    let l = &mut online_state.ledger;
     if let Some(mut t) = tables {
         l.rolls.extend(t.rolls.drain(..).map(|p| (p.player, i64::from(p.bet), i64::from(p.bet) * i64::from(p.multiple))));
     }
@@ -199,22 +199,22 @@ pub fn wagers_server(
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     for (id, w, since) in due {
-        let who = coop.accounts.account_of(id).unwrap_or("?").to_string();
-        match one(coop, sim, rt, id, &who, &w, now) {
+        let who = online_state.accounts.account_of(id).unwrap_or("?").to_string();
+        match one(online_state, sim, rt, id, &who, &w, now) {
             Ok(Some(line)) => {
                 info!("wagers: {who} {line}");
-                if let Some(store) = coop.characters.store() {
+                if let Some(store) = online_state.characters.store() {
                     store.audit("wager", &who, &line);
                 }
             }
             Ok(None) => {}
-            Err(why) if why == LATE && now - since < WAIT => coop.ledger.waiting.push((id, w, since)),
+            Err(why) if why == LATE && now - since < WAIT => online_state.ledger.waiting.push((id, w, since)),
             Err(why) => {
                 warn!("wagers: {who}: {} of {:#010X} ({}) refused: {why}", w.change, w.item, word(w.game));
-                if let Some(store) = coop.characters.store() {
+                if let Some(store) = online_state.characters.store() {
                     store.audit("wager refused", &who, &format!("{} of {:#010X} ({}): {why}", w.change, w.item, word(w.game)));
                 }
-                coop.characters.recount(id, w.item);
+                online_state.characters.recount(id, w.item);
             }
         }
     }
@@ -225,7 +225,7 @@ const LATE: &str = "no such stakes against it";
 
 /// One move of player `id` (module notes): what was done in words (`None`: nothing), or why
 /// not.
-fn one(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: u8, who: &str, w: &repl::Wager, now: f32) -> Result<Option<String>, String> {
+fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: u8, who: &str, w: &repl::Wager, now: f32) -> Result<Option<String>, String> {
     let caps = nvf_play::menu::model::CAPS;
     let payer = match w.payer {
         0 => Payer::Casino,
@@ -254,9 +254,9 @@ fn one(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::sc
     };
     let npc = FormId(place);
     if payer == Payer::Npc {
-        let actor = coop.peers.get(&id).and_then(|p| p.actor).ok_or("no body here yet")?;
+        let actor = online_state.peers.get(&id).and_then(|p| p.actor).ok_or("no body here yet")?;
         nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(actor, npc))?;
-        if rt.game.is_dead(npc) || rt.game.is_coop_actor(npc) {
+        if rt.game.is_dead(npc) || rt.game.is_online_actor(npc) {
             return Err("it plays no game".into());
         }
     }
@@ -265,7 +265,7 @@ fn one(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::sc
     if n < 0 {
         let k = -n;
         if let Some(max) = limit {
-            let won = coop.characters.casino_net(id, FormId(place));
+            let won = online_state.characters.casino_net(id, FormId(place));
             if bans && fnv_game::casino::winnings_level(won, max) >= 4 {
                 return Err(format!("banned there ({won} won)"));
             }
@@ -276,28 +276,28 @@ fn one(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::sc
         if payer == Payer::Players && w.with.is_empty() {
             return Err("against nobody".into());
         }
-        let has = super::characters::held(coop, &sim.world, id, w.item).ok_or("no character known")?;
+        let has = super::characters::held(online_state, &sim.world, id, w.item).ok_or("no character known")?;
         if i64::from(has) < k {
             return Err(format!("{has} held"));
         }
         // One stake up at a time, but what is added at a blackjack hand, the several kinds
         // of money of one ante, and what is put up for other players.
         if matches!(payer, Payer::Casino | Payer::House) && w.game != game::BLACKJACK {
-            lost(coop, id, w.game, payer, place, limit);
+            lost(online_state, id, w.game, payer, place, limit);
         }
-        coop.characters.moved(id, w.item, w.change);
+        online_state.characters.moved(id, w.item, w.change);
         let amount = if payer == Payer::Npc { worth(sim, item, k) } else { k };
-        coop.ledger.open.push(Stake { id, game: w.game, payer, place, item: w.item, amount, with: w.with.clone(), at: now });
+        online_state.ledger.open.push(Stake { id, game: w.game, payer, place, item: w.item, amount, with: w.with.clone(), at: now });
         return Ok(Some(format!("stakes {k} {name} ({}, {payer:?})", word(w.game))));
     }
     if n == 0 {
-        let gone = lost(coop, id, w.game, payer, place, limit);
+        let gone = lost(online_state, id, w.game, payer, place, limit);
         if payer == Payer::Npc && gone > 0 {
             let _ = sim.world.add_item(holders[0], caps, gone.min(i64::from(i32::MAX)) as i32);
         }
         return Ok((gone > 0).then(|| format!("loses its stake of {gone} ({})", word(w.game))));
     }
-    let l = &mut coop.ledger;
+    let l = &mut online_state.ledger;
     let staked = l.up(id, w.game, payer, place);
     match payer {
         Payer::Casino => {
@@ -314,13 +314,13 @@ fn one(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::sc
             if staked == 0 || n > allowed {
                 return Err(format!("{n} for a stake of {staked}, at most {allowed}"));
             }
-            let won = coop.characters.casino_net(id, FormId(place)) + n - staked;
+            let won = online_state.characters.casino_net(id, FormId(place)) + n - staked;
             if bans && won > 2 * i64::from(max) + 1000 {
                 return Err(format!("{won} won there, far over its limit of {max}"));
             }
-            coop.ledger.own(id, w.game, payer, place);
-            coop.characters.casino_won(id, FormId(place), n - staked, max);
-            coop.characters.moved(id, w.item, w.change);
+            online_state.ledger.own(id, w.game, payer, place);
+            online_state.characters.casino_won(id, FormId(place), n - staked, max);
+            online_state.characters.moved(id, w.item, w.change);
             Ok(Some(format!("is paid {n} {name} for {staked} ({}; {won} won there, limit {max})", word(w.game))))
         }
         Payer::House => {
@@ -334,7 +334,7 @@ fn one(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::sc
             }
             l.own(id, w.game, payer, place);
             l.house_paid(who, n - staked);
-            coop.characters.moved(id, w.item, w.change);
+            online_state.characters.moved(id, w.item, w.change);
             Ok(Some(format!("is paid {n} {name} for {staked} ({})", word(w.game))))
         }
         Payer::Npc => {
@@ -351,7 +351,7 @@ fn one(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::sc
                     left -= k;
                 }
                 l.open.retain(|s| s.amount > 0);
-                coop.characters.moved(id, w.item, w.change);
+                online_state.characters.moved(id, w.item, w.change);
                 return Ok(Some(format!("takes {n} {name} of its stake back ({})", word(w.game))));
             }
             let owed = u32::try_from(v - staked).unwrap_or(u32::MAX);
@@ -359,9 +359,9 @@ fn one(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::sc
             let paid = nvf_play::caravan::pay(&mut sim.world, sim.forms, &holders, owed);
             // What it could not pay is not won.
             let got = (n - i64::from(paid.short)).max(0);
-            coop.characters.moved(id, w.item, got as i32);
+            online_state.characters.moved(id, w.item, got as i32);
             if got < n {
-                coop.characters.recount(id, w.item);
+                online_state.characters.recount(id, w.item);
             }
             Ok(Some(format!("is paid {got} {name} for {staked} ({})", word(w.game))))
         }
@@ -376,7 +376,7 @@ fn one(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::sc
                 l.pot(id, w.game, w.item, pot);
                 l.house_paid(who, n - pot);
             }
-            coop.characters.moved(id, w.item, w.change);
+            online_state.characters.moved(id, w.item, w.change);
             Ok(Some(format!("gets {n} {name} ({})", word(w.game))))
         }
     }
@@ -392,13 +392,13 @@ fn worth(sim: &nvf_play::sim::SimState, item: FormId, k: i64) -> i64 {
 }
 
 /// Player `id`'s stakes of `g` there are lost: how much. A casino's keeps count.
-fn lost(coop: &mut Coop, id: u8, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
-    let gone = coop.ledger.own(id, g, payer, place);
+fn lost(online_state: &mut OnlineState, id: u8, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
+    let gone = online_state.ledger.own(id, g, payer, place);
     if let (Some(max), true) = (limit, gone > 0) {
-        coop.characters.casino_won(id, FormId(place), -gone, max);
+        online_state.characters.casino_won(id, FormId(place), -gone, max);
         // Its roll (one that paid nothing) is done with.
-        if let Some(i) = coop.ledger.rolls.iter().position(|r| g == game::SLOTS && r.0 == id && r.1 == gone) {
-            coop.ledger.rolls.remove(i);
+        if let Some(i) = online_state.ledger.rolls.iter().position(|r| g == game::SLOTS && r.0 == id && r.1 == gone) {
+            online_state.ledger.rolls.remove(i);
         }
     }
     gone

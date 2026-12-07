@@ -90,7 +90,7 @@ pub struct ObjectAnims {
     /// object shows when it is drawn or given collision again, a group played once at its
     /// end (`nvforever` object_anims.rs, `nvf_play::phys`). Saved [design].
     asked: BTreeMap<FormId, (u16, String)>,
-    /// References whose last group asked was set from outside the game's scripts (a co-op
+    /// References whose last group asked was set from outside the game's scripts (an online
     /// guest told by its host what the host's scripts asked before it joined): the engine
     /// shows it again as on a fresh draw ([`ObjectAnims::show_asked`]).
     pub reshow: Vec<FormId>,
@@ -159,7 +159,7 @@ impl ObjectAnims {
         &self.asked
     }
 
-    /// `on`'s last group asked is `group` (`name`), as a co-op host's scripts asked it
+    /// `on`'s last group asked is `group` (`name`), as an online host's scripts asked it
     /// before this game joined: kept as if asked here, and shown as a draw shows it (a
     /// group played once at its end, a loop from its start), not played from its start.
     pub fn show_asked(&mut self, on: FormId, group: u16, name: String) {
@@ -200,9 +200,9 @@ impl Game<'_> {
                 self.anims.replaced.insert(r.on, before);
             }
         }
-        // A co-op host's: its guests' copies play it too.
-        if let Some(out) = self.coop_effects.as_mut().filter(|o| o.len() < crate::sound::MAX_PENDING) {
-            out.push(crate::sound::CoopEffect::Anim { on: r.on, group: r.group, flag: r.start.flag() });
+        // An online host's: its guests' copies play it too.
+        if let Some(out) = self.online_effects.as_mut().filter(|o| o.len() < crate::sound::MAX_PENDING) {
+            out.push(crate::sound::OnlineEffect::Anim { on: r.on, group: r.group, flag: r.start.flag() });
         }
         let q = &mut self.anims.requests;
         if q.len() >= crate::sound::MAX_PENDING {

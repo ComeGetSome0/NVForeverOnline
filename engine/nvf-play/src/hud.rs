@@ -313,8 +313,8 @@ pub fn slideshow_room(edid: &str) -> bool {
 
 /// Whether the interior cell `interior` is a slideshow's room ([`slideshow_room`]), its
 /// Editor ID looked up in the load order's cells (`RefTable::cell_edids`, lower case). A
-/// co-op guest and split screen's player 2 stand in the host's slide room too (the host's
-/// MoveTo takes them along, nvforever `coop::scene`), so each one's own cell says it.
+/// online guest and split screen's player 2 stand in the host's slide room too (the host's
+/// MoveTo takes them along, nvforever `online::scene`), so each one's own cell says it.
 pub fn in_slideshow(interior: Option<u32>, cell_edids: &std::collections::HashMap<String, FormId>) -> bool {
     interior.is_some_and(|c| cell_edids.iter().any(|(e, id)| id.0 == c && slideshow_room(e)))
 }
@@ -327,12 +327,12 @@ impl Default for HudView {
 
 /// Whether the full Pip-Boy keeps the HUD off the screen: from coming up to gone down,
 /// not while it only warms up unseen. Paused, the Pip-Boy leaves `PlayState::Playing` and
-/// the HUD goes with it; in co-op it opens live (`crate::menu::LiveMenu`) and the state
+/// the HUD goes with it; in online play it opens live (`crate::menu::LiveMenu`) and the state
 /// stays `Playing`, so it is asked here, as the crosshair asks it
 /// (`crate::reticle::pipboy_hides_crosshair`). [hypothesis: the original hides its HUD
 /// meters and quest messages while the Pip-Boy menu is open, as NVForever's paused
 /// Pip-Boy does; observer-checks.md "HUD under the Pip-Boy"; parity item 203b 2026-11-14:
-/// HP, AP, the compass and a quest objective drew over a co-op guest's open Pip-Boy.]
+/// HP, AP, the compass and a quest objective drew over an online guest's open Pip-Boy.]
 /// The glance (G) is NVForever's own and keeps the HUD [design].
 pub fn pipboy_hides_hud(full: Option<&crate::pipboy::PipBoy>) -> bool {
     full.is_some_and(|p| p.phase != crate::pipboy::Phase::Down)
@@ -600,7 +600,7 @@ fn gather(
     (vats, wheel, pipboy): MenusUp,
     driven: Option<Res<crate::player::ViewDriven>>,
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
-    arm: Option<Res<crate::armwrestle_coop::ArmSeat>>,
+    arm: Option<Res<crate::online::minigames::armwrestle::ArmSeat>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     location: Option<Res<crate::Location>>,
     // The last interior looked up for a slideshow's room, and whether it is one.
@@ -635,7 +635,7 @@ fn gather(
     if end_view != view.end_view {
         info!("hud: {}", if end_view { "hidden: the match's end view has the view" } else { "back after the match's end view" });
     }
-    // Nor under the full Pip-Boy, also where it opens live (co-op) [item 203b].
+    // Nor under the full Pip-Boy, also where it opens live (online) [item 203b].
     let pipboy_up = pipboy_hides_hud(pipboy.as_deref());
     if pipboy_up != view.pipboy_up {
         info!("hud: {}", if pipboy_up { "hidden under the Pip-Boy" } else { "back from under the Pip-Boy" });
@@ -1636,7 +1636,7 @@ mod tests {
             full.phase = phase;
             assert!(pipboy_hides_hud(Some(&full)), "{phase:?}");
         }
-        // The co-op Pip-Boy opens live: the state stays Playing, and the HUD still goes.
+        // The online Pip-Boy opens live: the state stays Playing, and the HUD still goes.
         let mut app = App::new();
         app.add_plugins(bevy::state::app::StatesPlugin).insert_state(PlayState::Playing).insert_resource(SimState::over_placed([])).init_resource::<HudView>();
         app.update();

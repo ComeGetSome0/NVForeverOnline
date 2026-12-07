@@ -113,7 +113,7 @@ impl Equipment {
     }
 }
 
-/// On a co-op puppet (coop.rs): what its player wears and holds, in place of the
+/// On an online puppet (online_state.rs): what its player wears and holds, in place of the
 /// simulation's (it has no reference there).
 #[derive(Component, Debug, Clone, PartialEq, Eq)]
 pub struct PuppetEquipment(pub Equipment);

@@ -38,10 +38,10 @@ pub struct SoundRequest {
     pub point: Option<[f32; 3]>,
 }
 
-/// A script effect a co-op host's guests play too (`Game::coop_effects`,
+/// A script effect an online host's guests play too (`Game::online_effects`,
 /// docs/design/coop-replication.md §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoopEffect {
+pub enum OnlineEffect {
     /// A sound at a reference other than the host's player (PlaySound3D).
     Sound { sound: FormId, at: FormId },
     /// A music type (PlayMusic).
@@ -59,9 +59,9 @@ impl Game<'_> {
         self.emit(EventKind::SoundAsked { sound: r.sound, at: r.at, system: r.system });
         // A world sound goes to a host's guests too; the host's own 2D and player
         // sounds do not (they are its player's).
-        if let (Some(out), Some(at)) = (self.coop_effects.as_mut(), r.at.filter(|&a| a != FormId::PLAYER_REF)) {
+        if let (Some(out), Some(at)) = (self.online_effects.as_mut(), r.at.filter(|&a| a != FormId::PLAYER_REF)) {
             if out.len() < MAX_PENDING {
-                out.push(CoopEffect::Sound { sound: r.sound, at });
+                out.push(OnlineEffect::Sound { sound: r.sound, at });
             }
         }
         r.id = self.gaps.sounds.ask(r.sound, r.at, self.frame);
@@ -85,8 +85,8 @@ impl Game<'_> {
     /// Queue a music type for the engine and trace it.
     pub fn ask_music(&mut self, music: FormId) {
         self.emit(EventKind::MusicAsked { music });
-        if let Some(out) = self.coop_effects.as_mut().filter(|o| o.len() < MAX_PENDING) {
-            out.push(CoopEffect::Music(music));
+        if let Some(out) = self.online_effects.as_mut().filter(|o| o.len() < MAX_PENDING) {
+            out.push(OnlineEffect::Music(music));
         }
         self.gaps.music_type = Some(music);
         if self.music_requests.len() >= MAX_PENDING {

@@ -164,7 +164,7 @@ pub fn draw(
     st.basis = None;
     let Ok((root, root_at)) = root.single() else { return };
     let st = &mut *st;
-    // Photo mode holding the view (co-op): no time passes for the particles drawn.
+    // Photo mode holding the view (online): no time passes for the particles drawn.
     let held = photo.is_some_and(|p| p.holds_view());
     let (now, dt) = (time.elapsed_secs(), if held { 0.0 } else { time.delta_secs() });
     let to_game = root_at.affine().inverse();

@@ -1,7 +1,7 @@
 //! The drinking contest in the world (NVForever's own mini-game [design: owner
 //! 2026-11-11]): the bottle on the bar counter, where the drinkers stand, their drinks and
 //! their passing out. The prop is `fnv_game::drink_table`; the contest and its screen are
-//! `crate::drink_contest` (drink-a); the stake page and co-op are `crate::drink_coop`
+//! `crate::drink_contest` (drink-a); the stake page and online are `crate::online::minigames::drink`
 //! (drink-b).
 //!
 //! - **Activation**: E on the bottle ("Drink Whiskey", `crate::activate`, never picked
@@ -23,13 +23,13 @@
 //!   whiskey used from the inventory ([`ContestDrink`], nvforever `consume_anims`: the
 //!   standing drinking idle `DrinkingStandingA.kf`, IDLE `BeerDrinkingStanding`, with
 //!   its bottle in the hand), on the body only, nothing used up and no effect. The
-//!   others see it on this player's puppet the same way (the consume animations' co-op
+//!   others see it on this player's puppet the same way (the consume animations' online
 //!   cue) [observed: FalloutNV.esm IDLE 0x00003BEA and ANIO `aoDrinkingStandingA`].
 //! - **Passing out**: this player's `PassedOut` lays the body down where it stands as a
 //!   knockdown does (`fnv_game::Game::knock_down`, nvforever `player_knockdown`: the
 //!   ragdoll, the controls held), tipped backwards away from the counter, and holds it down
 //!   (`RefExtra::unconscious`, as SetUnconscious holds a lying actor) until the contest
-//!   is over. The others see the puppet fall by co-op's own rule for a player lying in
+//!   is over. The others see the puppet fall by online's own rule for a player lying in
 //!   its own game.
 //! - **The winner dances** ([`WIN_DANCE`], the tap dance) from its `Winner` until the
 //!   contest's end, then stands as before. A drink still playing ends first
@@ -41,7 +41,7 @@
 //!   passed out) sees the dance through the stage's one camera, on the room's side of the
 //!   winner with the counter behind it, above the head and looking down at it, with a soft fill light by the
 //!   camera faded up on the winner's front ([`DrinkWorld::stage`], drawn by nvforever
-//!   `drink_stage`), until the contest's end [design: drink-b's co-op frames, 2026-11-12:
+//!   `drink_stage`), until the contest's end [design: drink-b's online frames, 2026-11-12:
 //!   from behind, the dance read as a lean on the table; from the front against the bright
 //!   windows the winner was a silhouette, and on the loser's screen its puppet was a dark
 //!   shape behind the bottle. One fixed shot shows the same lit frame on every screen].
@@ -110,7 +110,7 @@ pub const TIP_RISE: f32 = 0.0;
 /// [design: owner 2026-11-11, "it should be tap dance or something silly", not the
 /// cheer; observed: FalloutNV.esm IDLE 0x0012CF9D `SpecialIdleNVTapDance`,
 /// `SpecialIdle_NVTapDance.kf`, danced in place]. Played as the emote, so the others
-/// see it on this player's puppet through the emotes' co-op channel.
+/// see it on this player's puppet through the emotes' online channel.
 pub const WIN_DANCE: &str = "tap-dance";
 
 /// This player at a contest's table.
@@ -237,7 +237,7 @@ fn pulled_in(camera: [f32; 3], look_at: [f32; 3], phys: Option<&mut PhysState>) 
 }
 
 /// E on a bottle: drink-b's stake page.
-fn activated(mut used: MessageReader<BottleUsed>, mut out: MessageWriter<crate::drink_coop::DrinkActivate>, world: Res<DrinkWorld>) {
+fn activated(mut used: MessageReader<BottleUsed>, mut out: MessageWriter<crate::online::minigames::drink::DrinkActivate>, world: Res<DrinkWorld>) {
     for u in used.read() {
         if world.at.is_some() {
             info!("drink world: bottle {:08X}: already at a contest", u.bottle);
@@ -245,7 +245,7 @@ fn activated(mut used: MessageReader<BottleUsed>, mut out: MessageWriter<crate::
         }
         let key = dt::bar_of_bottle(FormId(u.bottle)).map_or("?", |b| b.key);
         info!("drink world: bottle {:08X} ({key}) activated: the stake page", u.bottle);
-        out.write(crate::drink_coop::DrinkActivate { bottle: u.bottle, npcs: Vec::new() });
+        out.write(crate::online::minigames::drink::DrinkActivate { bottle: u.bottle, npcs: Vec::new() });
     }
 }
 
@@ -260,7 +260,7 @@ fn started(
 ) {
     for s in starts.read() {
         let Some(bar) = dt::bar_of_bottle(FormId(s.bottle)) else { continue };
-        // This player's slot: the co-op link's, else (alone) the first player's.
+        // This player's slot: the online link's, else (alone) the first player's.
         let slot = if link.on { link.local } else { s.drinkers.iter().position(|d| matches!(d.who, Who::Player(_))) };
         let Some(slot) = slot else {
             info!("drink world: a contest starts at bottle {:08X} ({}): this player watches", s.bottle, bar.key);

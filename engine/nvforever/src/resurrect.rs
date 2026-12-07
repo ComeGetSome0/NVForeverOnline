@@ -177,7 +177,7 @@ const BODY_REACH: f32 = 4096.0;
 
 /// Where a resurrected actor stands: where its body lies (`body`, the ragdoll's pelvis)
 /// when that is within [`BODY_REACH`] of its reference (`own`), else `None`, and it stands
-/// where its reference is. A co-op guest's ganger revived as in the host's world (item 201,
+/// where its reference is. An online guest's ganger revived as in the host's world (item 201,
 /// 2026-11-14: 0x00104C72/73 "standing at (0, 0, 0)", their ragdolls just drawn from the
 /// guest's own save) must not come to the origin for a frame.
 fn body_place(own: Option<[f32; 3]>, body: Option<[f32; 3]>) -> Option<[f32; 3]> {

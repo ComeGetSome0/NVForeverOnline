@@ -74,7 +74,7 @@
 //!   item 27).
 //! - The Esc pause menu and a loading screen hold the radios and the programmes, as for
 //!   the placed loops (`crate::ambient`).
-//! - **Co-op** (`crate::coop_audio`): the host's game says the programmes, a guest's
+//! - **Online** (`crate::online::audio`): the host's game says the programmes, a guest's
 //!   stations say the lines the host sends, joined where they have got to, and run no
 //!   line scripts of their own; a guest's script conversations are left to the host's
 //!   game, and its stations play no static loop between lines [design]. A guest whose
@@ -138,7 +138,7 @@ pub const MUSIC_HOLD: f64 = 8.0;
 const PIPBOY: u32 = u32::MAX;
 const PIPBOY_STATIC: u32 = u32::MAX - 1;
 const TABLE: u32 = u32::MAX - 2;
-/// Another co-op player's Pip-Boy: this less the player's id (`crate::coop_audio`).
+/// Another online player's Pip-Boy: this less the player's id (`crate::online::audio`).
 const MATE_PIPBOY: u32 = u32::MAX - 16;
 
 /// A station heard at the listener, flat, wherever the player is: the casino's music at
@@ -356,7 +356,7 @@ struct OnAir {
     part: usize,
     /// Radio clock at which the current part started.
     started: f64,
-    /// Times a guest moved `started` to the host's point (co-op): the sound playing
+    /// Times a guest moved `started` to the host's point (online): the sound playing
     /// starts again there.
     rejoined: u32,
 }
@@ -447,11 +447,11 @@ pub struct Radio {
     /// Seconds the programmes have run (stands still while held).
     clock: f64,
     programmes: HashMap<u32, Programme>,
-    /// The topic of the line each station says last put on the air (co-op).
+    /// The topic of the line each station says last put on the air (online).
     topics: HashMap<u32, u32>,
-    /// The host's line each station last took (co-op guests).
-    adopted: HashMap<u32, crate::coop_audio::HostLine>,
-    /// Times a guest's station joined the host's line again (co-op).
+    /// The host's line each station last took (online guests).
+    adopted: HashMap<u32, crate::online::audio::HostLine>,
+    /// Times a guest's station joined the host's line again (online).
     rejoins: u32,
     playing: HashMap<u32, Playing>,
     pub files: crate::file_bytes::FileBytes,
@@ -661,13 +661,13 @@ fn parts(radio: &mut Radio, g: &fnv_game::Game, sfx: &Sfx, bank: &fnv_voice::Voi
     out
 }
 
-/// A guest's copy of the host's line (co-op): where its part should have started on this
+/// A guest's copy of the host's line (online): where its part should have started on this
 /// game's radio clock (`now`), from where the host's clock (`host_now`) says the host's
 /// started (`host_started`); `None` while the copy (`started`) is within
-/// [`crate::coop_audio::RESYNC`] of it.
+/// [`crate::online::audio::RESYNC`] of it.
 fn rejoin_at(started: f64, now: f64, host_now: f64, host_started: f64) -> Option<f64> {
     let want = now - (host_now - host_started);
-    ((started - want).abs() > crate::coop_audio::RESYNC).then_some(want)
+    ((started - want).abs() > crate::online::audio::RESYNC).then_some(want)
 }
 
 /// Put `info` on the air on station `st` from radio clock `start`, with its log line.
@@ -855,7 +855,7 @@ fn play(
     (mut assets, mut panned): (ResMut<Assets<RadioSound>>, ResMut<Assets<Panned<RadioSound>>>),
     // The sinks held with the radios: not those fading out after a stop (audio_out).
     (sinks, mut placed): (Query<&AudioSink, (With<RadioEntity>, Without<Retiring>)>, Query<&mut SoundAt, With<RadioEntity>>),
-    (mut shared, mates): (Option<ResMut<crate::coop_audio::SharedAudio>>, Option<Res<crate::coop_social::SocialMates>>),
+    (mut shared, mates): (Option<ResMut<crate::online::audio::SharedAudio>>, Option<Res<crate::online::social::SocialMates>>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
     // The player's tweak turns the radio down in a conversation [design: docs/design/tweaks.md].
@@ -906,7 +906,7 @@ fn play(
     let follows = shared.as_deref().is_some_and(|s| s.follows_host());
     for (station_ref, topic) in rt.game.take_radio_conversations() {
         if follows {
-            info!("radio: StartRadioConversation on {station_ref} left to the host's game (co-op)");
+            info!("radio: StartRadioConversation on {station_ref} left to the host's game (online)");
             continue;
         }
         let Some(base) = places.base_of(station_ref.0) else {
@@ -1012,7 +1012,7 @@ fn play(
         if let (Some((_, base)), Some(share)) = (pip_station, pip_share) {
             heard.push((PIPBOY, base, 1.0 - share, true, None));
         }
-        // The other co-op players' Pip-Boys, from their bodies (`crate::coop_audio`); not
+        // The other online players' Pip-Boys, from their bodies (`crate::online::audio`); not
         // one tuned to the station this Pip-Boy plays.
         let own = pip_station.filter(|_| pip_share.is_some()).map(|(_, b)| b);
         if let (Some(sh), Some(m)) = (shared.as_deref(), mates.as_deref()) {
@@ -1021,8 +1021,8 @@ fn play(
                 if Some(base) == own || !places.station_ref.contains_key(&base) {
                     continue;
                 }
-                let at = [mate.feet[0], mate.feet[1], mate.feet[2] + crate::coop_audio::PIPBOY_HEIGHT];
-                let gain = crate::coop_audio::pipboy_gain(heard_distance(eye, at));
+                let at = [mate.feet[0], mate.feet[1], mate.feet[2] + crate::online::audio::PIPBOY_HEIGHT];
+                let gain = crate::online::audio::pipboy_gain(heard_distance(eye, at));
                 if gain > 0.0 {
                     heard.push((MATE_PIPBOY - u32::from(mate.id), base, gain, false, Some(at)));
                 }
@@ -1064,7 +1064,7 @@ fn play(
     if let Some(sh) = shared.as_deref().filter(|s| s.on && s.host) {
         stations.extend(sh.asked.keys().copied().filter(|b| places.station_ref.contains_key(b)));
     }
-    // A guest's stations say the host's lines (`crate::coop_audio`).
+    // A guest's stations say the host's lines (`crate::online::audio`).
     let host_now = shared.as_deref().and_then(|s| s.now(time.elapsed_secs_f64()));
     if let (true, Some(sh), Some(host_now)) = (follows, shared.as_deref(), host_now) {
         if !held {
@@ -1091,11 +1091,11 @@ fn play(
                         continue;
                     }
                 }
-                info!("co-op radio: {} from the host: {} part {} at {into:.1} s", name(&places, st), FormId(line.info), line.part);
+                info!("online radio: {} from the host: {} part {} at {into:.1} s", name(&places, st), FormId(line.info), line.part);
             }
             // The host's line where the host has got to: a guest whose copy fell behind or
             // ran ahead (its own loading screen or pause held it, or the host's moved the
-            // host's) joins it again there (queue item, owner 2026-11-11: "co-op radio
+            // host's) joins it again there (queue item, owner 2026-11-11: "online radio
             // sync") [design: a station is one broadcast for every player].
             // Test aid `NVF_COOP_RADIO_NO_REJOIN=1`: no rejoining (the old behaviour, to
             // measure).
@@ -1107,7 +1107,7 @@ fn play(
                     continue;
                 }
                 if let Some(start) = rejoin_at(on.started, now, host_now, line.started) {
-                    info!("co-op radio: {} joins the host's {} part {} again: {:+.2} s off", name(&places, st), on.info, on.part, on.started - start);
+                    info!("online radio: {} joins the host's {} part {} again: {:+.2} s off", name(&places, st), on.info, on.part, on.started - start);
                     on.started = start;
                     on.rejoined += 1;
                     radio.rejoins += 1;
@@ -1217,12 +1217,12 @@ fn play(
             let p = radio.programmes.entry(st).or_default();
             p.quiet = !broadcasting && !p.conversation && p.on_air.is_none();
         }
-        // The host's lines, for the guests (`crate::coop_audio`).
+        // The host's lines, for the guests (`crate::online::audio`).
         if let (Some(sh), Some(host_now)) = (shared.as_deref_mut().filter(|s| s.on && s.host), host_now) {
             for (&st, p) in &radio.programmes {
                 if let Some(on) = p.on_air.as_ref().filter(|_| !p.quiet) {
                     let topic = radio.topics.get(&st).copied().unwrap_or(0);
-                    let line = crate::coop_audio::HostLine { topic, info: on.info.0, part: on.part as u8, started: host_now - (now - on.started) };
+                    let line = crate::online::audio::HostLine { topic, info: on.info.0, part: on.part as u8, started: host_now - (now - on.started) };
                     sh.lines_out.push((st, line));
                 }
             }
@@ -1302,7 +1302,7 @@ fn play(
         // A part is joined where it has got to as the sound starts, not where it was at the
         // frame's start: in a long frame (loading a place, a hitch) the two are apart by the
         // frame's length, and a guest started its line that much late (queue item 69,
-        // observed 0.47 s) [observed 2026-11-08, `co-op radio sync` log].
+        // observed 0.47 s) [observed 2026-11-08, `online radio sync` log].
         let into = if looping { w.into } else { w.into + time.last_update().map_or(0.0, |t| t.elapsed().as_secs_f64()) };
         let from = if into > JOIN { into } else { 0.0 };
         let Some((sound, level)) = RadioSound::new(bytes, from, looping) else {
@@ -1339,11 +1339,11 @@ fn play(
             w.path,
             if from > 0.0 { format!(" from {from:.1} s") } else { String::new() },
         );
-        // In co-op, where this part's beginning falls on the computer's clock: two games on
+        // In online play, where this part's beginning falls on the computer's clock: two games on
         // one computer that play the same part in step log the same time (queue item 69).
         if !looping && shared.as_deref().is_some_and(|s| s.on) {
             let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-            info!("co-op radio sync: {who} {} begins at {:.3} on the computer's clock (from {from:.2} s, host clock {:.2})", w.path, wall - from, host_now.map_or(-1.0, |h| h - from));
+            info!("online radio sync: {who} {} begins at {:.3} on the computer's clock (from {from:.2} s, host clock {:.2})", w.path, wall - from, host_now.map_or(-1.0, |h| h - from));
         }
         match w.key {
             PIPBOY => radio.pipboy_parts += 1,
@@ -1465,7 +1465,7 @@ fn report(mut exit: MessageReader<AppExit>, radio: Res<Radio>, script: Res<Scrip
             radio.silent_lines,
             radio.missing
         );
-        info!("co-op radio summary: stations joined the host's line again {} times", radio.rejoins);
+        info!("online radio summary: stations joined the host's line again {} times", radio.rejoins);
         info!(
             "pipboy radio summary: {pipboy} at exit, {} stations received; tuned {} times by next/previous, {} by tune requests of scripts or the test aid ({} refused), {script_calls} script calls; {} responses played; {} conversations started by scripts ({} not taken); {} actors played as radios ({npc_radios} at exit); {} loops started; {forced} ForceRadioStationUpdate calls",
             radio.pipboy_list.len(),

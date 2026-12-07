@@ -912,7 +912,7 @@ pub struct NpcWeaponWear {
     pub last: f32,
 }
 
-/// A co-op guest's hit on an actor, for the host, whose world it is, to apply
+/// An online guest's hit on an actor, for the host, whose world it is, to apply
 /// ([`CombatStats::relay`], [`RemoteHit`]).
 #[derive(Debug, Clone, Copy)]
 pub struct RelayedHit {
@@ -940,7 +940,7 @@ pub struct RelayedHit {
 /// location is -1 or a body part's index): its hit blocks run on the host.
 pub const OBJECT_LOCATION: i32 = -1000;
 
-/// A hit from another game (a co-op guest's, [`RelayedHit`]) to apply here as `by`'s.
+/// A hit from another game (an online guest's, [`RelayedHit`]) to apply here as `by`'s.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct RemoteHit {
     pub by: FormId,
@@ -955,13 +955,13 @@ pub struct RemoteHit {
 /// Counts for the exit report.
 #[derive(Resource, Default, Debug, Clone)]
 pub struct CombatStats {
-    /// A co-op guest's: the host runs the world, so hits on actors other than the player
+    /// An online guest's: the host runs the world, so hits on actors other than the player
     /// are not applied here. The player's own are kept here for the host; others (none
     /// should land, the guest's NPCs not fighting) are dropped. `None` in any other game.
     pub relay: Option<Vec<RelayedHit>>,
-    /// A co-op host's: hits on the other players' actors (`fnv_game::Game::coop_actors`),
+    /// An online host's: hits on the other players' actors (`fnv_game::Game::online_actors`),
     /// each with who dealt it, for their own games to take; they do nothing here.
-    pub coop_hits: Vec<(Option<FormId>, RelayedHit)>,
+    pub online_hits: Vec<(Option<FormId>, RelayedHit)>,
     /// The armour step's attacker side of the hit about to be applied
     /// ([`RelayedHit::armour`]), taken by the next hit applied (`hit_actor`).
     pub relay_armour: Option<damage::ArmourIn>,
@@ -993,7 +993,7 @@ pub struct CombatStats {
     pub player_object_hits: std::collections::BTreeMap<u32, u32>,
     pub objects_pushed: u32,
     pub explosions: u32,
-    /// Other players' explosions drawn here (co-op).
+    /// Other players' explosions drawn here (online).
     pub remote_explosions: u32,
     pub damage: f32,
     pub reloads: u32,
@@ -1326,15 +1326,15 @@ pub struct Combat {
     /// Explosions to set off this frame (impacts, detonations, destruction stages), with
     /// who set each off and an optional impact normal for blast visibility.
     boom: Vec<(FormId, V3, Option<Cause>, Option<V3>)>,
-    /// The explosions this game set off, for the other co-op players' games
-    /// (`coop_social` sends them; at most [`SENT_BOOMS_MAX`] wait).
+    /// The explosions this game set off, for the other online players' games
+    /// (`online_social` sends them; at most [`SENT_BOOMS_MAX`] wait).
     pub sent_booms: Vec<(FormId, V3)>,
     /// The explosions another player's game set off: drawn, heard and pushing loose
     /// objects here, their damage that game's [playtest 119 item 162: the other players
     /// saw and heard none of them].
     pub remote_booms: Vec<(FormId, V3)>,
-    /// The shots this game fired (the player's; on a co-op host, its NPCs' too, when
-    /// [`Combat::share_npc_shots`]), for the other players' games to draw (`coop_social`
+    /// The shots this game fired (the player's; on an online host, its NPCs' too, when
+    /// [`Combat::share_npc_shots`]), for the other players' games to draw (`online_social`
     /// sends them; at most [`SENT_SHOTS_MAX`] wait): the projectile, from the muzzle to where
     /// it ended (the owner's online test of 2026-11-28: no one saw the others' shots).
     pub sent_shots: Vec<ShotCopy>,
@@ -1353,7 +1353,7 @@ pub struct Combat {
     pub sent_blows: Vec<ShotCopy>,
     /// Another game's blows.
     pub remote_blows: Vec<ShotCopy>,
-    /// A co-op host's: its NPCs' shots go to the guests too (nvforever `coop` sets it).
+    /// An online host's: its NPCs' shots go to the guests too (nvforever `online` sets it).
     pub share_npc_shots: bool,
     remote_shot_serial: u64,
     remote_impacts: u32,
@@ -2032,7 +2032,7 @@ impl Plugin for CombatPlugin {
             .add_systems(Startup, init_combat)
             .add_systems(
                 Update,
-                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, (crate::bash::tick, melee).chain(), (actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().in_set(PlaySet::Activation).run_if(crate::coop_tables::world_goes_on).run_if(resource_exists::<Combat>),
+                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, (crate::bash::tick, melee).chain(), (actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().in_set(PlaySet::Activation).run_if(crate::online::minigames::tables::world_goes_on).run_if(resource_exists::<Combat>),
             )
             // Another player's hits land while this player talks, too: the world stands
             // still behind a conversation, and a guest's hit that came then was dropped,
@@ -2550,7 +2550,7 @@ struct DeathDrops {
 /// picks the one reference up (`RefState::dropped_by`; #1032) [hypothesis: the
 /// original's corpses list the weapon lying beside them; owner's report]. Only deaths seen in play count: an actor dead when it
 /// is drawn was never seen holding a weapon, so a corpse laid out by the game keeps its
-/// own (`Game::starts_dead`). Another co-op player's actor drops nothing: its weapon is
+/// own (`Game::starts_dead`). Another online player's actor drops nothing: its weapon is
 /// that player's, in its own game, and it lies only while it is down or has lost a duel
 /// (a dropped copy could be picked up here) [design].
 ///
@@ -2570,7 +2570,7 @@ fn death_drops(
 ) {
     let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
     for (&id, p) in &parts.by_ref {
-        if id == FormId::PLAYER_REF.0 || rt.game.is_dead(FormId(id)) || rt.game.coop_actors.contains_key(&FormId(id)) || crate::hitvol::is_player_puppet(id) {
+        if id == FormId::PLAYER_REF.0 || rt.game.is_dead(FormId(id)) || rt.game.online_actors.contains_key(&FormId(id)) || crate::hitvol::is_player_puppet(id) {
             continue;
         }
         // The player's tweak: a weapon put away is dropped too [design: docs/design/tweaks.md].
@@ -2594,7 +2594,7 @@ fn death_drops(
     // A player's game on an online server: the server's world drops the weapon and sends
     // it (nvforever `online::replication`). Here it only leaves the hand, and the body's
     // copy of its things, with nothing laid on the ground (online-server.md §26.3).
-    if rt.game.coop_guest {
+    if rt.game.is_remote_client {
         for (actor, item) in died {
             if sim.forms.item(item).is_some_and(|it| it.cant_drop) {
                 continue;
@@ -4393,7 +4393,7 @@ pub(crate) fn target_armor(c: &Combat, mut script: Option<&mut ScriptState>, sim
     // The player's tweaks: an NPC's armour keeps its whole DR or DT however worn [design: docs/design/tweaks.md].
     let (whole_dr, whole_dt) = script.as_deref().and_then(|s| s.rt.as_ref()).map_or((false, false), |rt| (rt.game.tweaks.npc_dr_ignores_condition, rt.game.tweaks.npc_dt_ignores_condition));
     // An online server's stand-in for a player is a player, not an NPC (stage 3).
-    let player = target == FormId::PLAYER_REF || script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_coop_actor(target));
+    let player = target == FormId::PLAYER_REF || script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_online_actor(target));
     let (dt, dr) = if !player && (whole_dr || whole_dt) {
         let (dt_whole, dr_whole) = c.forms.armor_values_worn_with(&worn, 0.0);
         (if whole_dt { dt_whole } else { dt }, if whole_dr { dr_whole } else { dr })
@@ -4404,8 +4404,8 @@ pub(crate) fn target_armor(c: &Combat, mut script: Option<&mut ScriptState>, sim
     // nothing until a script changes them (abilities are not applied yet).
     let own_dt = actor_av(script.as_deref_mut(), sim, target, 76).unwrap_or(0.0);
     let own_dr = actor_av(script.as_deref_mut(), sim, target, 18).unwrap_or(0.0);
-    // In co-op, another player's Ferocious Loyalty (`fnv_game::coop_perks`).
-    let loyalty = if target == FormId::PLAYER_REF { script.and_then(|s| s.rt.as_ref()).map_or(0.0, |rt| rt.game.coop_from_others.dr as f32) } else { 0.0 };
+    // In online play, another player's Ferocious Loyalty (`fnv_game::online::perks`).
+    let loyalty = if target == FormId::PLAYER_REF { script.and_then(|s| s.rt.as_ref()).map_or(0.0, |rt| rt.game.online_from_others.dr as f32) } else { 0.0 };
     (dt + own_dt, dr + own_dr + loyalty)
 }
 
@@ -4640,7 +4640,7 @@ pub fn wear_weapon(
     }
     // On an online server the others' weapons wear and break in the server's world: one
     // broken here would leave a copy only this player sees (online-server.md §26.3).
-    if actor != FormId::PLAYER_REF && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest) {
+    if actor != FormId::PLAYER_REF && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_remote_client) {
         return None;
     }
     // The player's tweak: the companions' weapons do not wear [design: docs/design/tweaks.md].
@@ -4817,11 +4817,11 @@ pub(crate) fn crit_effect(c: &Combat, weapon: Option<FormId>) -> Option<(FormId,
 
 /// When [`remote_hits`] runs: while the world goes on, and behind this player's own
 /// conversation.
-fn remote_hits_land(state: Res<State<crate::PlayState>>, keep: Option<Res<crate::coop_tables::KeepWorld>>) -> bool {
-    *state.get() == crate::PlayState::Dialogue || crate::coop_tables::world_runs(state.get(), &keep.map_or(crate::coop_tables::KeepWorld(false), |k| *k))
+fn remote_hits_land(state: Res<State<crate::PlayState>>, keep: Option<Res<crate::online::minigames::tables::KeepWorld>>) -> bool {
+    *state.get() == crate::PlayState::Dialogue || crate::online::minigames::tables::world_runs(state.get(), &keep.map_or(crate::online::minigames::tables::KeepWorld(false), |k| *k))
 }
 
-/// Hits from another game ([`RemoteHit`]: a co-op guest's on this host's actors), applied
+/// Hits from another game ([`RemoteHit`]: an online guest's on this host's actors), applied
 /// as this game's own are.
 fn remote_hits(
     mut remote: MessageReader<RemoteHit>,
@@ -4868,8 +4868,8 @@ fn remote_hits(
             wear_armor(c, &mut sim, &mut stats, FormId::PLAYER_REF, zone_at(hit.location), a.raw);
         } else if let (true, Some(c), Some(_)) = (by_rules && !hit.taken, combat.as_deref(), hit.armour) {
             // Judged by the server's rules: the armour step here, on its actor.
-            let is_coop = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_coop_actor(hit.target));
-            if !is_coop {
+            let is_online = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_online_actor(hit.target));
+            if !is_online {
                 dealt = armoured_damage(c, script.as_deref_mut(), &mut sim, by, hit.target, &hit);
             }
         }
@@ -4901,7 +4901,7 @@ pub fn armoured_damage(c: &Combat, mut script: Option<&mut ScriptState>, sim: &m
     }
     let (dt, dr) = target_armor(c, script.as_deref_mut(), sim, target);
     // The other players' Companion Nerve raises them as a companion's
-    // (`fnv_game::coop_perks`, damage.rs: DT and DR × (1 + nerve)).
+    // (`fnv_game::online::perks`, damage.rs: DT and DR × (1 + nerve)).
     let nerve = companion_nerve(script, sim, target);
     let (dt, dr) = (dt * (1.0 + nerve), dr * (1.0 + nerve));
     (hit.dealt - dt).max(hit.dealt * c.tuning.dt_floor) * (1.0 - dr.clamp(0.0, c.rules.max_armor_rating) / 100.0)
@@ -5008,8 +5008,8 @@ fn hit_actor(
         return hit_player(rt, sim, dealt, info, stats, hud, effects, feedback, blast).map(|r| (r, None));
     }
     // Another player's: their game takes it, with their own armour (`remote_hits`).
-    if rt.game.is_coop_actor(target) {
-        stats.coop_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour, taken: false, blast_at }));
+    if rt.game.is_online_actor(target) {
+        stats.online_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour, taken: false, blast_at }));
         return Some((HitResult { dealt: dealt as f64, immune: true, ..HitResult::default() }, None));
     }
     // The hit's effects go on before its damage (`hit_effects`).
@@ -5570,7 +5570,7 @@ const VATS_BLOW_PAST: f32 = 32.0;
 /// Explosions set off per frame at most (chains of destructibles) [design].
 const MAX_EXPLOSIONS_PER_FRAME: u32 = 64;
 /// A shot for another game to draw ([`Combat::sent_shots`]): its projectile, the weapon,
-/// who fired it (the player: the sender's own; `coop_social` names its body there), from
+/// who fired it (the player: the sender's own; `online_social` names its body there), from
 /// the muzzle, to where it ended.
 pub type ShotCopy = (FormId, FormId, FormId, V3, V3);
 
@@ -5585,7 +5585,7 @@ const REMOTE_SHOT_IDS: u64 = 1 << 63;
 const REMOTE_FLIGHT_OFF: f32 = 1500.0;
 /// How far past another game's shot's end this game looks for what it struck (units).
 const REMOTE_IMPACT_PAST: f32 = 24.0;
-/// This game's explosions kept for the other co-op players at most (out of co-op nobody
+/// This game's explosions kept for the other online players at most (out of online nobody
 /// takes them: the oldest are kept, the rest dropped).
 pub const SENT_BOOMS_MAX: usize = 32;
 /// How far above and below an explosion the ground is looked for to show the impact of
@@ -6989,7 +6989,7 @@ fn fly(
             debug!("combat: shot lands at ({:.0}, {:.0}, {:.0}) on {}", p.point[0], p.point[1], p.point[2], p.object.map_or("no object".to_string(), |o| format!("{:08X}", o as u32)));
             if let Some(obj) = p.object {
                 let r = FormId(obj as u32);
-                // A co-op guest's shot on a placed object goes to the host, whose world
+                // An online guest's shot on a placed object goes to the host, whose world
                 // runs the object's hit blocks and takes its damage as this player's
                 // ([`remote_hits`]; Sunny's bottles count for the host's quest, queue
                 // 2026-11-07 item 22); what that changes comes back as the host's world

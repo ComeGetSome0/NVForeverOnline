@@ -31,7 +31,7 @@
 //!   the wrestlers too far apart to reach across, and the stool's sitting pose leans
 //!   into the table's edge (owner's run 5, 2026-11-11). They are made when the saloon
 //!   loads and they are not there; a save keeps them like any created reference. They
-//!   are made under fixed numbers ([`REFS`]), the same in every game, so that in co-op
+//!   are made under fixed numbers ([`REFS`]), the same in every game, so that in online play
 //!   the host's and each guest's table are one reference: the furniture a player or the
 //!   opponent sits on is named alike on every screen (`fnv_sim` numbers a guest's own
 //!   created references apart from the host's) [design: armwrestle-b]. The first
@@ -137,7 +137,7 @@ const FIRST_LAYOUT: [(&str, [f32; 3]); 9] = [
     ("Chair01TableL", [390.0, 300.0, 3482.0]),
 ];
 /// The numbers the table and its two seats are made under, in every game [design: in
-/// the dynamic range, below a co-op guest's own (from 0xFF800000) and far above any count
+/// the dynamic range, below an online guest's own (from 0xFF800000) and far above any count
 /// the host's game reaches; armwrestle-b]. One already taken (never seen) falls back to
 /// the next free number.
 pub const REFS: [FormId; 3] = [FormId(0xFF7F_A000), FormId(0xFF7F_A001), FormId(0xFF7F_A002)];
@@ -227,7 +227,7 @@ pub fn seat_of(g: &Game, stool: FormId) -> Option<u8> {
 }
 
 /// Make the table and stools when the saloon is loaded and they are not there (any one
-/// missing is made again), under [`REFS`]: a co-op guest makes its own under the same
+/// missing is made again), under [`REFS`]: an online guest makes its own under the same
 /// numbers as the host's. Nothing with a load order lacking the cell or the bases.
 /// Returns what was made.
 pub fn ensure(g: &mut Game) -> Vec<FormId> {
@@ -334,12 +334,12 @@ pub fn opponent_seated(g: &Game, actor: FormId) -> bool {
 }
 
 /// The seat of the table a player sits on (getting on or on it), when one does: the local
-/// player, or another the game made (a co-op player's body).
+/// player, or another the game made (an online player's body).
 fn player_seat(g: &Game, t: &ArmTable) -> Option<(FormId, u8)> {
     g.extra.iter().find_map(|(who, e)| {
         let u = e.furniture?;
         let seat = t.stools.iter().position(|&s| s == u.reference)? as u8;
-        // A co-op player's body is a created reference [design: armwrestle-b's].
+        // An online player's body is a created reference [design: armwrestle-b's].
         let player = *who == FormId::PLAYER_REF || (who.is_dynamic() && *who != OPPONENT);
         (player && matches!(u.state, 2 | 3)).then_some((*who, seat))
     })
@@ -349,8 +349,8 @@ fn player_seat(g: &Game, t: &ArmTable) -> Option<(FormId, u8)> {
 /// opponent called to it, when he is about; when no player sits there any more, he is let
 /// go [design].
 pub fn tick(g: &mut Game) {
-    // A co-op guest's NPCs follow the host's game, which calls him.
-    if g.coop_guest {
+    // An online guest's NPCs follow the host's game, which calls him.
+    if g.is_remote_client {
         return;
     }
     let called = called_to(g, OPPONENT);

@@ -42,7 +42,7 @@ mod death_items;
 mod destruction_stage_blocks;
 mod dialogue_data;
 mod dialogue;
-mod coop_kills;
+mod online_kills;
 mod online_serde_golden;
 mod difficulty;
 mod effect_updates;
@@ -199,12 +199,12 @@ mod stewie_945_960_970_qualification;
 mod worldspace_climate_imagespace;
 
 // ship23 (the fork) test files.
-mod coop_guest_dialogue;
+mod online_guest_dialogue;
 mod online_events;
 mod player_ref_guard;
 mod personal_quests;
-mod coop_guest_doctor_data;
-mod coop_guest_mod_cashier;
+mod online_guest_doctor_data;
+mod online_guest_mod_cashier;
 mod fort_kin_data;
 mod jam_functions;
 mod leveled_add;

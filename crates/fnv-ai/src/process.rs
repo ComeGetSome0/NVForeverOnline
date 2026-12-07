@@ -164,7 +164,7 @@ pub struct LoadedArea {
     pub space: Space,
     /// The loaded cells (grid X, Y) of an exterior; empty for an interior.
     pub cells: std::collections::BTreeSet<(i32, i32)>,
-    /// Further areas simulated as loaded though not drawn here: a co-op host's guests'
+    /// Further areas simulated as loaded though not drawn here: an online host's guests'
     /// surroundings, where the guests are away from the host.
     pub also: Vec<LoadedArea>,
 }

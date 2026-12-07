@@ -1,6 +1,6 @@
 //! Slot machines in 3D (queue item 170, part B): the reels turn on the placed machine in
 //! the world, not on a flat screen nor on a second model in a view. Every machine in use
-//! (`nvf_play::slots::machines::SlotMachines`: this player's, and in co-op the others')
+//! (`nvf_play::slots::machines::SlotMachines`: this player's, and in online play the others')
 //! is drawn so, so a passer-by sees the same spin and result from any angle.
 //!
 //! - **The machine's own reels.** The placed models `clutter\casino\Slot_Machine01*.nif`

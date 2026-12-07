@@ -443,9 +443,9 @@ fn freeze_picture(
 ) {
     let held_by_photo = photo.is_some_and(|p| p.holds_world());
     let held_by_cam = free_cam.is_some_and(|f| f.holds_world()) || held_by_photo;
-    // In a co-op session only a loading screen holds the picture (`crate::coop_tables`).
-    let coop = crate::coop_tables::keeps_world() && *state.get() != PlayState::Loading;
-    let stop = (picture_held(*mode, paused.0, *state.get()) && !coop) || held_by_cam;
+    // In an online session only a loading screen holds the picture (`crate::online::minigames::tables`).
+    let online = crate::online::minigames::tables::keeps_world() && *state.get() != PlayState::Loading;
+    let stop = (picture_held(*mode, paused.0, *state.get()) && !online) || held_by_cam;
     if clock.is_paused() != stop {
         let why = if paused.0 {
             "the pause menu"
@@ -859,7 +859,7 @@ fn entries(mods: bool, console: bool) -> Vec<Entry> {
 /// [`entries`]: the column's entries.
 fn entries_with(mods: bool, console: bool) -> Vec<Entry> {
     let mut v = vec![Entry::Continue, Entry::Save, Entry::Load, Entry::Lobby];
-    // Photo Mode (Entry::Photo) is left out of the 0.8.1 co-op ship: its own PR after it.
+    // Photo Mode (Entry::Photo) is left out of the 0.8.1 online ship: its own PR after it.
     v.push(Entry::Settings);
     if console {
         v.push(Entry::Console);
@@ -3031,7 +3031,7 @@ fn open(
     mut status: ResMut<PauseStatus>,
     mut next: ResMut<NextState<PlayState>>,
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
-    social: Option<Res<crate::coop_social::Social>>,
+    social: Option<Res<crate::online::social::Social>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
     photo: Option<Res<crate::photo_mode::PhotoMode>>,
 ) {
@@ -3058,8 +3058,8 @@ fn open(
             _ => None,
         };
     }
-    // Esc closes the weapon wheel (`crate::weapon_wheel`), not the game; the co-op
-    // interaction wheel and trade panel too (`crate::coop_social`), also on the frame the
+    // Esc closes the weapon wheel (`crate::weapon_wheel`), not the game; the online
+    // interaction wheel and trade panel too (`crate::online::social`), also on the frame the
     // wheel shut on that Esc (its input runs first), and photo mode (`crate::photo_mode`).
     if (wheel.is_some_and(|w| w.holds_input()) || social.is_some_and(|s| s.holds_input() || s.closed_now()) || photo.is_some_and(|p| p.on)) && !by_aid && by_script.is_none() {
         return;
@@ -4667,7 +4667,7 @@ fn choose(
                 }
                 Some(Entry::Lobby) => match lobby.as_mut() {
                     Some(l) => l.open(crate::lobby::Mode::Host),
-                    None => warn!("pause menu: co-op is not in this build"),
+                    None => warn!("pause menu: online is not in this build"),
                 },
                 Some(Entry::Console) => {
                     info!("pause menu: console (tweak)");

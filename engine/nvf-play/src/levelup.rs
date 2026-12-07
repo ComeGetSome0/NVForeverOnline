@@ -66,8 +66,8 @@ pub struct LevelUpMenu {
     answered: bool,
     kit: Option<chargen::draw::Kit>,
     /// The level-ups this player took, for an online server to check (nvforever
-    /// `coop::characters`, online-server.md §25 stage 3); taken by whoever reads them.
-    pub taken: Vec<fnv_game::coop_rules::LevelUpChoice>,
+    /// `online::characters`, online-server.md §25 stage 3); taken by whoever reads them.
+    pub taken: Vec<fnv_game::online::rules::LevelUpChoice>,
 }
 
 impl LevelUpMenu {
@@ -524,7 +524,7 @@ fn press(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, how
         return UiEvent::Refused;
     }
     info!("levelup: done, level {level}: skills {}; perk {}", or_none(&gains), or_none(&perk_names));
-    st.taken.push(fnv_game::coop_rules::LevelUpChoice { level, skills: skills.gains(), perks: perks.iter().flat_map(|p| p.chosen.iter().copied()).collect() });
+    st.taken.push(fnv_game::online::rules::LevelUpChoice { level, skills: skills.gains(), perks: perks.iter().flat_map(|p| p.chosen.iter().copied()).collect() });
     st.answered = true;
     UiEvent::Accepted
 }

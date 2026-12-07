@@ -181,7 +181,7 @@ pub struct Loading {
     /// specific to the current location"].
     pub generic_next: bool,
     /// An online server's player: the server's state of the place it is going to (who is
-    /// dead, disabled, moved, taken) has not come yet. Set by nvforever (`coop::syncing`,
+    /// dead, disabled, moved, taken) has not come yet. Set by nvforever (`online::syncing`,
     /// [`ARRIVING_SERVER`]); the screen waits for it, so the place is never seen as this
     /// game's own data has it.
     pub server_busy: bool,

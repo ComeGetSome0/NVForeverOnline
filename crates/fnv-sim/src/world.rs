@@ -223,8 +223,8 @@ pub struct RefState {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub dropped_by: Option<FormId>,
     /// A created item reference the player dropped (by hand, a script's drop, a weapon
-    /// lost from the player's hand): in co-op every player sees it and any one can take
-    /// it (nvforever `coop/replication.rs`, queue item 135). Saved with the reference.
+    /// lost from the player's hand): in online play every player sees it and any one can take
+    /// it (nvforever `online/replication.rs`, queue item 135). Saved with the reference.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub player_drop: bool,
     /// A reference created at run time ([`World::place`]): the cell and position it was
@@ -666,7 +666,7 @@ pub struct World<'a> {
     own_enable: std::collections::BTreeSet<FormId>,
     next_dynamic: u32,
     rng: ChaCha8Rng,
-    /// Co-op replication (docs/design/coop-replication.md §6.1): the references whose
+    /// Online replication (docs/design/coop-replication.md §6.1): the references whose
     /// state was reached for writing ([`World::get`], a reference made or taken away)
     /// since the host last took them ([`World::take_touched`]). `None`, the default and
     /// always in solo: nothing is kept (R1). Not saved.
@@ -723,7 +723,7 @@ impl<'a> World<'a> {
     }
 
     /// Keep (or stop keeping) the references whose state is reached for writing, for a
-    /// co-op host's change log ([`World::take_touched`]). Off in solo.
+    /// online host's change log ([`World::take_touched`]). Off in solo.
     pub fn set_tracking(&mut self, on: bool) {
         match (on, self.touched.is_some()) {
             (true, false) => self.touched = Some(Default::default()),
@@ -749,7 +749,7 @@ impl<'a> World<'a> {
         }
     }
 
-    /// Dress actor `id` in exactly `items` (a co-op guest drawing an NPC as the host's
+    /// Dress actor `id` in exactly `items` (an online guest drawing an NPC as the host's
     /// game has it dressed, docs/design/coop-replication.md §6.1 `Look`): each item it
     /// lacks is added once, each is equipped, and every other equipped item is taken off
     /// (kept in the inventory). The actor counts as outfitted, so its own outfitting does
@@ -1167,7 +1167,7 @@ impl<'a> World<'a> {
     }
 
     /// Dress actor `id` in `items`, the armour and weapon another game has it wear and
-    /// hold (a co-op guest's copy of the host's NPC: each game rolls carried items from
+    /// hold (an online guest's copy of the host's NPC: each game rolls carried items from
     /// its own random numbers, so the same NPC came out dressed apart, queue 2026-11-07
     /// item 71). Its armour and weapon not in `items` come off, each of `items` it lacks
     /// is given (one) and each is put on; nothing else it carries changes. Afterwards
@@ -2175,7 +2175,7 @@ impl<'a> World<'a> {
         self.restock_merchants(before.days_passed as f64, c.days_passed as f64)
     }
 
-    /// Set the clock to `c` as it stands, backwards too (a co-op guest takes the host's
+    /// Set the clock to `c` as it stands, backwards too (an online guest takes the host's
     /// clock). Nothing restocks: the time between is not lived through here.
     pub fn set_calendar(&mut self, c: Calendar) -> Result<(), SimError> {
         for (edid, v) in [
@@ -2492,8 +2492,8 @@ impl<'a> World<'a> {
     }
 
     /// [`World::place`] under a dynamic FormID the caller chooses, which no reference
-    /// has: a co-op guest's copy of a reference the host's game created, under the host's
-    /// number, so the two games name it alike (nvforever `coop.rs`). The dynamic counter
+    /// has: an online guest's copy of a reference the host's game created, under the host's
+    /// number, so the two games name it alike (nvforever `online.rs`). The dynamic counter
     /// is left as it is.
     pub fn place_as(&mut self, id: FormId, base: FormId, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3]) -> Result<FormId, SimError> {
         if self.forms.sig(base).is_none() {
@@ -2506,7 +2506,7 @@ impl<'a> World<'a> {
     }
 
     /// Move the dynamic counter to at least `next`: references created from now on are
-    /// numbered from there (a co-op guest keeps its own above the host's, `place_as`).
+    /// numbered from there (an online guest keeps its own above the host's, `place_as`).
     pub fn number_created_from(&mut self, next: u32) {
         self.next_dynamic = self.next_dynamic.max(next);
     }

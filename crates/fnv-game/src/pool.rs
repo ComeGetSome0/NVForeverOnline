@@ -5,7 +5,7 @@
 //! Everything is in the mod's 2D frame ("sim units", §3): the cloth is [`W`] by [`H`], x
 //! along the table. The physics steps at a fixed [`STEP`] and is plain `f32` arithmetic in a
 //! fixed order, so the same shot from the same layout ends the same on every machine
-//! running this build (co-op watchers replay a shot instead of being sent every frame).
+//! running this build (online watchers replay a shot instead of being sent every frame).
 
 /// The cloth, sim units [observed: Rack.txt, Physics.txt].
 pub const W: f32 = 1000.0;

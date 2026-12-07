@@ -17,7 +17,7 @@
 use fnv_game::data::GameData;
 use fnv_sim::refs::RefTable;
 use fnv_sim::FormId;
-use nvf_coop::net::Place;
+use nvf_net::net::Place;
 
 /// How far from a door a player may have last been heard (its last state before the
 /// loading screen, with a little lag) [design].

@@ -380,7 +380,7 @@ struct Said {
 
 /// Every response being said: the SayTo and Say lines, and the conversation's line.
 ///
-/// A co-op guest's speaker saying a line of the host's (`Speech::remote`) is heard saying
+/// An online guest's speaker saying a line of the host's (`Speech::remote`) is heard saying
 /// that one only: a line of the guest's own by the same speaker (a hello at this player)
 /// would take turns with it, each starting the sound over.
 fn said_now(g: &Game, sim: &SimState) -> Vec<Said> {

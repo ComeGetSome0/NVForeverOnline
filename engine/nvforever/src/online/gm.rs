@@ -16,10 +16,10 @@
 //! Log: `gm: ...` (every spawn, with the account's name, so the server window shows it).
 
 use super::server::{admin, roles};
-use super::Coop;
+use super::OnlineState;
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_coop::repl::{self, Gm};
+use nvf_net::repl::{self, Gm};
 use nvf_play::gm_window::COUNT_MAX;
 use std::collections::BTreeMap;
 
@@ -41,32 +41,32 @@ fn checked_count(admin: bool, is_item: bool, count: i32) -> Result<i32, &'static
 }
 
 /// The server, each frame (module notes).
-pub fn gm_server(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
-    let coop = &mut *coop;
-    let heard = std::mem::take(&mut coop.repl.gm_in);
-    let Some(link) = coop.link.as_ref().filter(|l| l.is_host()) else { return };
-    let ids: Vec<u8> = coop.peers.keys().copied().collect();
-    coop.gm.told.retain(|id, _| ids.contains(id));
+pub fn gm_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    let online_state = &mut *online_state;
+    let heard = std::mem::take(&mut online_state.repl.gm_in);
+    let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
+    let ids: Vec<u8> = online_state.peers.keys().copied().collect();
+    online_state.gm.told.retain(|id, _| ids.contains(id));
     for id in ids {
-        if coop.accounts.account_of(id).is_none() {
+        if online_state.accounts.account_of(id).is_none() {
             continue;
         }
-        let now = roles::is_admin(coop, id);
-        if coop.gm.told.get(&id) != Some(&now) {
+        let now = roles::is_admin(online_state, id);
+        if online_state.gm.told.get(&id) != Some(&now) {
             link.send_reliable(Some(id), repl::pack_gm(&Gm::Role { admin: now }));
-            if now || coop.gm.told.contains_key(&id) {
-                info!("gm: {} is told it is {}a game master", coop.peers[&id].name, if now { "" } else { "no longer " });
+            if now || online_state.gm.told.contains_key(&id) {
+                info!("gm: {} is told it is {}a game master", online_state.peers[&id].name, if now { "" } else { "no longer " });
             }
-            coop.gm.told.insert(id, now);
+            online_state.gm.told.insert(id, now);
         }
     }
     for (id, m) in heard {
         let Gm::Spawn { form, count } = m else { continue };
-        let Some(p) = coop.peers.get(&id) else { continue };
-        let who = coop.accounts.account_of(id).unwrap_or(p.name.as_str()).to_string();
+        let Some(p) = online_state.peers.get(&id) else { continue };
+        let who = online_state.accounts.account_of(id).unwrap_or(p.name.as_str()).to_string();
         let item = FormId(form);
         let is_item = sim.as_deref().is_some_and(|s| s.forms.item(item).is_some());
-        let count = match checked_count(roles::is_admin(coop, id), is_item, count) {
+        let count = match checked_count(roles::is_admin(online_state, id), is_item, count) {
             Ok(c) => c,
             Err(why) => {
                 warn!("gm: {who} asked for {count} x {form:08X}, refused: {why}");
@@ -94,10 +94,10 @@ pub fn gm_server(mut coop: ResMut<Coop>, mut sim: Option<ResMut<nvf_play::sim::S
 }
 
 /// A player's game, each frame (module notes).
-pub fn gm_client(mut coop: ResMut<Coop>, mut window: Option<ResMut<nvf_play::gm_window::GmWindow>>) {
-    let coop = &mut *coop;
-    let heard = std::mem::take(&mut coop.repl.gm_in);
-    let on = coop.server_heard();
+pub fn gm_client(mut online_state: ResMut<OnlineState>, mut window: Option<ResMut<nvf_play::gm_window::GmWindow>>) {
+    let online_state = &mut *online_state;
+    let heard = std::mem::take(&mut online_state.repl.gm_in);
+    let on = online_state.server_heard();
     let Some(w) = window.as_deref_mut() else { return };
     w.on = on;
     if !on {
@@ -113,7 +113,7 @@ pub fn gm_client(mut coop: ResMut<Coop>, mut window: Option<ResMut<nvf_play::gm_
             w.admin = admin;
         }
     }
-    let Some(link) = coop.link.as_ref() else { return };
+    let Some(link) = online_state.link.as_ref() else { return };
     for (form, count) in std::mem::take(&mut w.asked) {
         link.send_reliable(None, repl::pack_gm(&Gm::Spawn { form, count }));
     }

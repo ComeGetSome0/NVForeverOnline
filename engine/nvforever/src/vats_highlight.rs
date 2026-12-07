@@ -18,7 +18,7 @@
 //!   world (a hand before a head), and over them the selected part in white. Every other
 //!   actor's shapes are in it in black too, so a body standing between the target and the
 //!   player hides the part as it hides the target in the picture (one behind the target
-//!   is behind its black and changes nothing) [design: a co-op run of 2026-11-12, the lit
+//!   is behind its black and changes nothing) [design: an online run of 2026-11-12, the lit
 //!   head drawn over the other player standing in front; the original lights the part on
 //!   the model in the world, where what stands nearer covers it]. The rest of the world
 //!   is not in it: walls and cover do not hide the part (vats-classic.md §9b, a hidden
@@ -455,7 +455,7 @@ fn glow(
     // (the first-person view's body) is not drawn here either, its copy hanging from it.
     let mut hiding = 0;
     // Test aid `NVF_PLAY_TEST_VATS_OCCLUDERS`: `off` copies no other actor, `noplayers`
-    // none of the player and the other players' puppets (a diagnosis of the co-op
+    // none of the player and the other players' puppets (a diagnosis of the online
     // highlight that drew nothing, ship17).
     let occluders = std::env::var("NVF_PLAY_TEST_VATS_OCCLUDERS").unwrap_or_default();
     let skip = |r: u32| match occluders.as_str() {

@@ -105,7 +105,7 @@ impl Targeted {
 #[derive(Resource, Default, Debug)]
 pub struct ActivateNext(pub Option<u32>);
 
-/// The player picked an item up from the world (E on it): the co-op fork's B42 Loot
+/// The player picked an item up from the world (E on it): the online fork's B42 Loot
 /// clip plays for it (nvforever `consume_anims.rs`).
 #[derive(Message, Clone, Copy, Debug)]
 pub struct PickedUp {
@@ -114,7 +114,7 @@ pub struct PickedUp {
     pub count: i32,
 }
 
-/// An activation that waits for an animation (the co-op fork's B42 Interact; nvforever
+/// An activation that waits for an animation (the online fork's B42 Interact; nvforever
 /// `consume_anims.rs`). E on a reference whose base record is one of `sigs` is held here
 /// instead of activating. The engine plays the object's clip and gives the activation back
 /// through [`ActivateNext`] (`release`) when the clip says so or ends, or at once when it
@@ -320,7 +320,7 @@ pub(crate) fn find_target(
     control: Option<Res<crate::control::PlayerControl>>,
     mut talkers: Local<HashMap<u32, (bool, f64)>>,
     mut logged: Local<Option<TargetLogged>>,
-    talk: Option<Res<crate::coop_talk::TalkGuard>>,
+    talk: Option<Res<crate::online::dialogue::talk::TalkGuard>>,
     parts: Option<Res<crate::hitvol::ActorParts>>,
     combat: Option<Res<crate::combat::Combat>>,
 ) {
@@ -469,7 +469,7 @@ pub(crate) fn find_target(
                         let name = if unknown { String::new() } else { name };
                         let action = match actor_action(rt.as_deref_mut(), &mut sim, id, &mut talkers) {
                             // Another player talks to it: wait for that one, by name
-                            // (`crate::coop_talk`; a guest waits for a guest as for the host).
+                            // (`crate::online::dialogue::talk`; a guest waits for a guest as for the host).
                             Action::HostOnly { host } => Action::HostOnly { host: talk.as_deref().and_then(|t| t.talkers.get(&id).cloned()).unwrap_or(host) },
                             a => a,
                         };
@@ -538,7 +538,7 @@ pub(crate) fn find_target(
         rt.game.senses.crosshair_ref = Some(FormId(t.form_id));
     }
     // Logged when what this pick finds changes (the reference, its action, owned, empty,
-    // seen through), not whenever the target differs: co-op's social targeting takes back a stand-in
+    // seen through), not whenever the target differs: online's social targeting takes back a stand-in
     // this pick finds again every frame, which logged it every frame (queue item 95:
     // 7,786 lines in 2 minutes).
     let key = new.as_ref().map(|t| (t.form_id, t.action.clone(), t.crime, t.empty, t.through));
@@ -614,8 +614,8 @@ fn shift_talks(keys: Res<ButtonInput<KeyCode>>, tweaks: Option<Res<crate::tweaks
 
 fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mut HashMap<u32, (bool, f64)>) -> Action {
     let r = FormId(id);
-    // Another player of a co-op game: only its name (there is no one to talk to).
-    if g.is_coop_actor(r) {
+    // Another player of an online game: only its name (there is no one to talk to).
+    if g.is_online_actor(r) {
         return Action::Name;
     }
     // The player's tweak: a knocked-out companion is revived [design: docs/design/tweaks.md].
@@ -627,17 +627,17 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
         return Action::Search;
     }
     let fighting_player = g.awareness.get(r).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF));
-    // On a guest, the host's word too (`Game::coop_hostile`, as the compass and VATS read
+    // On a guest, the host's word too (`Game::online_hostile`, as the compass and VATS read
     // it): the host's quest stages turn people hostile (VMS16 stage 70's SetEnemy) in its
     // world, which the guest's own factions don't know (run 2026-11-14: the Powder
     // Gangers fighting in Goodsprings showed "E) Wait for Host" on guest B).
-    if fighting_player || g.coop_hostile.contains(&r) || g.would_attack(r, FormId::PLAYER_REF) {
+    if fighting_player || g.online_hostile.contains(&r) || g.would_attack(r, FormId::PLAYER_REF) {
         return Action::Hostile;
     }
     // In a conversation with another player: no second one ("Wait for <host>"; on the
     // host, for the guest talking to it) (`fnv_game::Game::in_another_players_talk`).
     if g.in_another_players_talk(r) {
-        let who = if g.coop_guest { g.coop_host_name.clone().unwrap_or_else(|| "the host".into()) } else { "the other player".into() };
+        let who = if g.is_remote_client { g.online_host_name.clone().unwrap_or_else(|| "the host".into()) } else { "the other player".into() };
         return Action::HostOnly { host: who };
     }
     // Sneaking, the player picks pockets instead (`crate::pickpocket`); one that caught
@@ -647,9 +647,9 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
     if !shift && g.is_sneaking(FormId::PLAYER_REF) && g.pickpocket_refusal(r) != Some(fnv_game::pickpocket::Refusal::NotAllowed) {
         return Action::Steal;
     }
-    // A co-op guest talks only to trade, to play and to change chips at a cashier
+    // An online guest talks only to trade, to play and to change chips at a cashier
     // (`fnv_game::Game::guest_lines`).
-    if g.coop_guest {
+    if g.is_remote_client {
         let now = g.time;
         let talks = match talkers.get(&id) {
             Some(&(t, at)) if (now - at).abs() < TALKER_SECONDS => t,
@@ -1028,8 +1028,8 @@ pub(crate) fn activate(
     }
     // An actor shown by name only (hostile, or a creature with nothing to say): E does
     // nothing (playtest list 4, item 19).
-    // Another player (co-op): the interaction wheel takes E (`crate::coop_social`).
-    // A downed player: the revive takes E (`nvforever`'s `coop.rs`).
+    // Another player (online): the interaction wheel takes E (`crate::online::social`).
+    // A downed player: the revive takes E (`nvforever`'s `online.rs`).
     if matches!(t.action, Action::Player | Action::Revive { .. }) {
         return;
     }
@@ -1038,10 +1038,10 @@ pub(crate) fn activate(
         hud.show(format!("Wait for {host}"));
         return;
     }
-    // A co-op guest leaves quest items to the host, who carries the quest (owner, item
+    // An online guest leaves quest items to the host, who carries the quest (owner, item
     // 130): taking one says to wait for them.
     if matches!(t.action, Action::Take { .. }) {
-        let host = script.as_deref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.coop_guest).map(|rt| rt.game.coop_host_name.clone().unwrap_or_else(|| "the host".into()));
+        let host = script.as_deref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.is_remote_client).map(|rt| rt.game.online_host_name.clone().unwrap_or_else(|| "the host".into()));
         if let Some(host) = host.filter(|_| sim.base_of(t.form_id).is_some_and(|b| sim.world.is_quest_item(b))) {
             info!("activate 0x{:08X} {}: a quest item, left to the host: wait for {host}", t.form_id, t.name);
             hud.show(format!("Wait for {host}"));

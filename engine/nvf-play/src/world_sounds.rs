@@ -698,7 +698,7 @@ fn objects(
     let sfx = sfx.as_deref();
     // A server's player behind a loading screen: what the server sends of the new place
     // changed before this player came, and what was asked for is not heard from there.
-    let follows = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest);
+    let follows = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_remote_client);
     let arriving = follows && *state.get() == PlayState::Loading;
     // Take All plays one sound of its own instead of every item's (`crate::ui_sounds`).
     let take_all = ui.read().any(|u| u.event == crate::ui_sounds::UiEvent::TakeAll);

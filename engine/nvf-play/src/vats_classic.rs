@@ -17,9 +17,9 @@
 use bevy::prelude::*;
 
 /// What V starts: the settings page's "V.A.T.S. style" (`vats-style` in NVForever.ini).
-/// Classic is the default on the co-op fork [design: the fork owner 2026-11-09, "the
+/// Classic is the default on the online fork [design: the fork owner 2026-11-09, "the
 /// original's flow replaces Dead Eye as what V starts", and 2026-11-12, the classic
-/// style's limb selection for solo and co-op alike]; upstream keeps Dead Eye until
+/// style's limb selection for solo and online alike]; upstream keeps Dead Eye until
 /// docs/owner-review.md item 31a is answered.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VatsStyle {
@@ -31,7 +31,7 @@ pub enum VatsStyle {
     DeadEye,
     /// Real time: V is the lock-on of the RealtimeVatsNV mod (`crate::rt_vats`,
     /// docs/spec-notes/realtime-vats.md), its limb lit with VATS's hatched highlight; the
-    /// world runs on and the player moves. A co-op session is always this, whatever the page
+    /// world runs on and the player moves. An online session is always this, whatever the page
     /// says [design: the fork owner 2026-11-12, "it should be based on the real time vats
     /// mod but just using the new limb darwing technique instaead of the diamond", and "only
     /// if solo vats mode is selected as real time vats"].
@@ -311,7 +311,7 @@ pub fn register(app: &mut App) {
             // (0000017D) and `HelpVATS2`, whose names are "V.A.T.S." and "V.A.T.S. --
             // Advanced" (`fnvtool esm inventory`); #1740, LEGAL.md]; "style" is ours.
             label: "V.A.T.S. style",
-            note: "What the V.A.T.S. key starts. Classic: the world stops, you pick a target and its body parts from their chances to hit, then the queued attacks play. Mark and Fire: time runs very slowly while you mark targets under the crosshair. Real time: V locks on to a target while the world runs on; you keep moving, the aim stays on it and its limb is lit, Aim switches to the next target, Z the limb, V lets go. Co-op is always real time.",
+            note: "What the V.A.T.S. key starts. Classic: the world stops, you pick a target and its body parts from their chances to hit, then the queued attacks play. Mark and Fire: time runs very slowly while you mark targets under the crosshair. Real time: V locks on to a target while the world runs on; you keep moving, the aim stays on it and its limb is lit, Aim switches to the next target, Z the limb, V lets go. Online is always real time.",
             switches: "",
             get: |_| false,
             set: |_, _| {},
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn styles_go_by_name() {
-        assert_eq!(VatsStyle::default(), VatsStyle::Classic, "the co-op fork's owner, 2026-11-09 and 2026-11-12");
+        assert_eq!(VatsStyle::default(), VatsStyle::Classic, "the online fork's owner, 2026-11-09 and 2026-11-12");
         for s in VatsStyle::ALL {
             assert_eq!(VatsStyle::by_name(s.name()), Some(s));
         }

@@ -289,7 +289,7 @@ impl<C> IdleSlot<C> {
         self.serial
     }
 
-    /// Play a clip that is no IDLE record (the co-op fork's consume animations,
+    /// Play a clip that is no IDLE record (the online fork's consume animations,
     /// `consume_anims.rs`) as an idle `source` asked for; returns its serial.
     pub fn start_clip(&mut self, source: IdleSource, clip: C, play: IdlePlay) -> u32 {
         self.start(0, source, None, clip, play);
@@ -1821,7 +1821,7 @@ fn on_furniture(game: &Game, actor: u32) -> bool {
 /// Whether `actor` sits on (or is getting onto) one of the arm-wrestling table's stools: no
 /// fidget there, the match poses the arms (`armwrestle_arm`, `armwrestle_free_arm`) and a
 /// fidget's body (the chair's lean back, hands behind the head) would pull them off the
-/// table [observed: laptop co-op run ship10, 2026-11-11: the player's lean-back fidget
+/// table [observed: laptop online run ship10, 2026-11-11: the player's lean-back fidget
 /// started 3 s into the bout; design: no fidgets at the arm-wrestling table].
 fn at_arm_table(game: &Game, stools: &[Option<FormId>; 2], actor: u32) -> bool {
     game.furniture_use(FormId(actor)).is_some_and(|u| stools.contains(&Some(u.reference)))

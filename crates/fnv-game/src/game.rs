@@ -1279,7 +1279,7 @@ pub struct Speech {
     /// `Game::wheel_command`): it does not run again when the line ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub end_ran: bool,
-    /// Said in a co-op host's world, heard here ([`Game::set_remote_speech`]): the host
+    /// Said in an online host's world, heard here ([`Game::set_remote_speech`]): the host
     /// times it and runs its scripts; this game only says it. Never saved.
     #[serde(skip)]
     pub remote: bool,
@@ -1584,7 +1584,7 @@ pub struct Game<'a> {
     pub ui_files: Option<Box<dyn fnv_ui::Source + Send + Sync>>,
     /// The menu an engine page stands for while [`Game::page_tick`] runs its blocks.
     pub(crate) page_menu: Option<u16>,
-    /// A menu open over a running game: co-op's live Pip-Boy (nvf-play `menu::LiveMenu`),
+    /// A menu open over a running game: online's live Pip-Boy (nvf-play `menu::LiveMenu`),
     /// by its page's code. The `MenuMode` function and GetActiveMenuMode read it, but the
     /// game is not paused for it and no MenuMode block runs: GameMode blocks go on
     /// [design: owner 2026-11-03, the real-time Pip-Boy; the function answers so mods
@@ -1800,37 +1800,37 @@ pub struct Game<'a> {
     pub instances: BTreeMap<InstKey, Instance>,
     pub extra: BTreeMap<FormId, RefExtra>,
     pub player: PlayerState,
-    /// Players 2–4 of a co-op game, in slot order (`crate::coop`; docs/design/coop-save.md).
+    /// Players 2–4 of an online game, in slot order (`crate::online::character`; docs/design/coop-save.md).
     /// Kept and saved; nothing plays them yet.
-    pub coop: Vec<crate::coop::CoopPlayer>,
-    /// The other players of a co-op game being played, as the host's world has them: a
+    pub online: Vec<crate::online::character::OnlineCharacter>,
+    /// The other players of an online game being played, as the host's world has them: a
     /// created actor each, drawn and moved by the network, that the world's actors
-    /// treat as they treat the player (`crate::coop`, [`Game::as_player`]), with the
+    /// treat as they treat the player (`crate::online::character`, [`Game::as_player`]), with the
     /// player's name. Not part of the saved state: a save leaves them out.
-    pub coop_actors: BTreeMap<FormId, String>,
+    pub online_actors: BTreeMap<FormId, String>,
     /// Talkers a script activated with the player as the activator (`X.Activate
     /// Player`, not by the player's hand) since the runtime last looked: their
-    /// conversation is the script's scene, which the co-op story gate does not hold, as
+    /// conversation is the script's scene, which the online story gate does not hold, as
     /// it does not hold a script's StartConversation ([`Game::story_gate`];
     /// [observed: DeadMoney.esm NVDLC01FountainStartSequenceSCRIPT activates
     /// NVDLC01ElijahTalkingActivatorREF with the player]). Not saved.
     pub script_talks: Vec<FormId>,
-    /// This game is a co-op guest's (`crate::coop`): the host runs the world and its
+    /// This game is an online guest's (`crate::online::character`): the host runs the world and its
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and
     /// no script starts a conversation with it.
-    pub coop_guest: bool,
-    /// A co-op replication guest's: the host's actors hostile to the players in the
+    pub is_remote_client: bool,
+    /// An online replication guest's: the host's actors hostile to the players in the
     /// host's world (`fighting one or ready to attack one`), which this game's compass marks
     /// hostile as its own would be; this game runs none of the scripts that turned them.
-    pub coop_hostile: BTreeSet<FormId>,
-    /// A co-op guest's: deaths of each base this game counts (`PlayerState::dead_count`)
-    /// that the host's world doesn't have, taken back by [`Game::coop_revive`] while in
+    pub online_hostile: BTreeSet<FormId>,
+    /// An online guest's: deaths of each base this game counts (`PlayerState::dead_count`)
+    /// that the host's world doesn't have, taken back by [`Game::online_revive`] while in
     /// the host's world, so GetDeadCount reads as there. Never saved: the count itself is
     /// left as it is, and it is what goes back to the guest's own game (its character,
-    /// `coop::Character`), whose world still has them dead.
-    pub coop_deaths_taken_back: BTreeMap<FormId, u32>,
-    /// Quests whose GameMode waits for this player's conversation to end, in a co-op
+    /// `online::Character`), whose world still has them dead.
+    pub online_deaths_taken_back: BTreeMap<FormId, u32>,
+    /// Quests whose GameMode waits for this player's conversation to end, in an online
     /// session where the world goes on behind it ([`Game::no_pause`]): the quests a
     /// result script of one of its lines names. The original runs no GameMode while the
     /// conversation is open, so such a quest reads what both of the line's scripts set
@@ -1841,10 +1841,10 @@ pub struct Game<'a> {
     /// Emptied when the conversation ends. Not saved.
     pub talk_held_quests: BTreeSet<FormId>,
     /// The image space modifiers a script put on the screen (ApplyImageSpaceModifier),
-    /// not the engine's own (hits, chems, the kill camera): a co-op host's go on the
+    /// not the engine's own (hits, chems, the kill camera): an online host's go on the
     /// screens of the guests in its place (queue item 180, the REPCONN launch's flashes).
     pub script_image_modifiers: BTreeSet<FormId>,
-    /// Co-op replication (docs/design/coop-replication.md §11 phase 4): this game is a
+    /// Online replication (docs/design/coop-replication.md §11 phase 4): this game is a
     /// guest's that draws the host's world and runs none of its logic (R3). Its own
     /// player's carried-item scripts and menus go on; the story's quests (those of the
     /// plugins in [`Game::story_plugins`]), world references' scripts and OnLoad blocks,
@@ -1858,28 +1858,28 @@ pub struct Game<'a> {
     /// the guest could not leave (owner's LAN playtest, 2026-11-14) [observed:
     /// FalloutNV.esm VUltraLuxeInteriorDoorSCRIPT, VGenericTimerSCRIPT nEvent 10].
     pub guest_own_quests: BTreeSet<FormId>,
-    /// A co-op guest's: the references whose object script its own dialogue line set
-    /// going (a doctor's, `crate::coop_services`), with the seconds left that it runs
+    /// An online guest's: the references whose object script its own dialogue line set
+    /// going (a doctor's, `crate::online::services`), with the seconds left that it runs
     /// here, as a world reference's script otherwise does not on a guest.
     pub guest_own_refs: BTreeMap<FormId, f32>,
-    /// A co-op guest's: inside a script of its own dialogue line or of a reference in
+    /// An online guest's: inside a script of its own dialogue line or of a reference in
     /// [`Game::guest_own_refs`], whose changes to the player are the guest's own.
     pub guest_service: u32,
-    /// The doctors of the load order, found once (`crate::coop_services`).
-    pub(crate) coop_services: std::sync::OnceLock<crate::coop_services::Services>,
-    /// A co-op session: nothing this player opens holds the world (owner, 2026-11-10:
-    /// "it's co-op! There's no pausing!"). The engine sets it each frame
-    /// (nvf-play `coop_tables::keeps_world`); [`Game::tick`] then runs the world as in
+    /// The doctors of the load order, found once (`crate::online::services`).
+    pub(crate) doctor_services: std::sync::OnceLock<crate::online::services::Services>,
+    /// An online session: nothing this player opens holds the world (owner, 2026-11-10:
+    /// "it's online! There's no pausing!"). The engine sets it each frame
+    /// (nvf-play `online::minigames::tables::keeps_world`); [`Game::tick`] then runs the world as in
     /// game mode behind a menu or a conversation.
     pub no_pause: bool,
-    /// Co-op: the actors in a conversation with any player now (the engine sets it each
-    /// frame, nvf-play `coop_talk`; empty outside a session). Only the players' hits
-    /// hurt them meanwhile, or nobody's ([`Game::coop_talk_kill`]; `combat::talk_guard`).
-    pub coop_talking: BTreeSet<FormId>,
+    /// Online: the actors in a conversation with any player now (the engine sets it each
+    /// frame, nvf-play `online_talk`; empty outside a session). Only the players' hits
+    /// hurt them meanwhile, or nobody's ([`Game::online_talk_kill`]; `combat::talk_guard`).
+    pub online_talking: BTreeSet<FormId>,
     /// An online server: the players' stand-ins in godmode (an admin's, the engine sets it
     /// each frame, online-server.md §26.25): no hit, blast or effect takes their health,
     /// as the player's own god mode keeps its health ([`Game::is_immune`]).
-    pub coop_gods: BTreeSet<FormId>,
+    pub online_gods: BTreeSet<FormId>,
     /// An online server's `npc-health` (online-server.md §26.36): every actor that is not
     /// a player's (nor a teammate) has its full Health times this ([`Game::max_health`]).
     /// Changed only by [`Game::set_npc_health_mult`], which keeps each actor's share of
@@ -1889,8 +1889,8 @@ pub struct Game<'a> {
     /// blast or effect does to a player's stand-in is times this
     /// ([`Game::npc_damage_to`]). 1 everywhere else.
     pub npc_damage_mult: f64,
-    /// Co-op, the host's setting "Players can kill NPCs in conversation" (on by default).
-    pub coop_talk_kill: bool,
+    /// Online, the host's setting "Players can kill NPCs in conversation" (on by default).
+    pub online_talk_kill: bool,
     /// The load-order indices whose quests are the host's story ([`Game::world_logic_off`]):
     /// the official masters. A mod's quest scripts keep running on a guest (its menus,
     /// LListAddForm edits a guest's looks read).
@@ -1898,7 +1898,7 @@ pub struct Game<'a> {
     /// An online server's `quests = own` (`crate::quest_gate`): the official masters'
     /// quests that neither start nor take stages. `None` everywhere else.
     pub quest_gate: Option<crate::quest_gate::QuestGate>,
-    /// A player of an online server (its host's player is a ghost, nvforever `coop.rs`):
+    /// A player of an online server (its host's player is a ghost, nvforever `online.rs`):
     /// service lines are offered though their quest does not run (`crate::dialogue`,
     /// `line_verdict`). False everywhere else.
     pub online_services: bool,
@@ -1940,52 +1940,52 @@ pub struct Game<'a> {
     /// A client of an online server left its server conversation: views still on the way
     /// are not shown, until the server's end or a new talk (`crate::remote_talk`).
     pub remote_talk_left: bool,
-    /// Story co-op is on (docs/design/online-server.md §19): the original game's story
-    /// shared by 2-4 players (joint progression, story holds, story gear). True in co-op
+    /// Story online is on (docs/design/online-server.md §19): the original game's story
+    /// shared by 2-4 players (joint progression, story holds, story gear). True in online play
     /// and alone; nvforever turns it off on an online server and its clients.
 
-    /// Co-op replication, the host's: the located script sounds and music its scripts
+    /// Online replication, the host's: the located script sounds and music its scripts
     /// asked for since the replication layer last took them (`None`: not hosting).
-    pub coop_effects: Option<Vec<crate::sound::CoopEffect>>,
-    /// Co-op replication, the host's: the cell each guest stands in, where the guests are
-    /// away from the host ([`Game::set_coop_cells`]). The cells around each load for
+    pub online_effects: Option<Vec<crate::sound::OnlineEffect>>,
+    /// Online replication, the host's: the cell each guest stands in, where the guests are
+    /// away from the host ([`Game::set_online_cells`]). The cells around each load for
     /// scripts, packages and OnLoad as the player's do, so a guest's surroundings live
     /// while the host is elsewhere.
-    pub coop_cells: BTreeSet<FormId>,
+    pub online_cells: BTreeSet<FormId>,
     /// The cells loaded around the player itself (the rest of [`Game::loaded_cells`]
-    /// comes from [`Game::coop_cells`]).
+    /// comes from [`Game::online_cells`]).
     pub own_cells: BTreeSet<FormId>,
-    /// A co-op guest's: the control groups the host's scripts hold on the host's player
-    /// (a scene), held on this player too ([`Game::controls_locked`]; nvforever `coop`).
+    /// An online guest's: the control groups the host's scripts hold on the host's player
+    /// (a scene), held on this player too ([`Game::controls_locked`]; nvforever `online`).
     /// Not saved.
-    pub coop_host_locks: [bool; 7],
+    pub online_host_locks: [bool; 7],
     /// The control groups whose lock a story script set (a quest's script or stage, a
-    /// dialogue result, a trigger volume's script): what a co-op host's scene holds its
+    /// dialogue result, a trigger volume's script): what an online host's scene holds its
     /// guests with ([`Game::story_locks`]). Not saved.
     pub story_locked: [bool; 7],
     /// What scripts put on the player (EquipItem on the player, until UnequipItem), with
-    /// whether locked on (NoUnequipFlag): a co-op host sends those still worn to the
-    /// guests, who wear them too (a DLC's collar, jumpsuit or gown; nvforever `coop`).
+    /// whether locked on (NoUnequipFlag): an online host sends those still worn to the
+    /// guests, who wear them too (a DLC's collar, jumpsuit or gown; nvforever `online`).
     /// Saved ([`GameSnapshot::script_worn`]).
     pub script_worn: BTreeMap<FormId, bool>,
-    /// A co-op session is on (host or guest), with another player in it: the co-op
-    /// perks can be taken (`crate::coop_perks`).
-    pub coop_session: bool,
-    /// What the other co-op players' companion perks give the player
-    /// (`crate::coop_perks::FromOthers`).
-    pub coop_from_others: crate::coop_perks::FromOthers,
+    /// An online session is on (host or guest), with another player in it: the online
+    /// perks can be taken (`crate::online::perks`).
+    pub online_session: bool,
+    /// What the other online players' companion perks give the player
+    /// (`crate::online::perks::FromOthers`).
+    pub online_from_others: crate::online::perks::FromOthers,
     /// On a guest: the objectives the host's quest view last showed for each quest
-    /// ([`Game::coop_set_host_quest`]), for an ended quest's page. Not saved.
-    pub coop_host_objectives: BTreeMap<FormId, BTreeMap<i32, bool>>,
+    /// ([`Game::online_set_host_quest`]), for an ended quest's page. Not saved.
+    pub online_host_objectives: BTreeMap<FormId, BTreeMap<i32, bool>>,
     /// On a guest: the host's character name, for "Wait for <host>" (item 130).
-    pub coop_host_name: Option<String>,
-    /// On a co-op host, while a guest's shot on a placed object runs its hit blocks as
+    pub online_host_name: Option<String>,
+    /// On an online host, while a guest's shot on a placed object runs its hit blocks as
     /// the player's ([`Game::hit_object`], item 111): the weapon it was fired with.
     /// IsWeaponOut, GetWeaponAnimType and GetEquipped on the player answer for that shot.
     pub(crate) shot_for_player: Option<FormId>,
-    /// Co-op kill credit: each player's hits on each target, and the guests' shares of
-    /// kills waiting for the engine (`crate::coop_kills`). Not saved.
-    pub coop_kills: crate::coop_kills::CoopKills,
+    /// Online kill credit: each player's hits on each target, and the guests' shares of
+    /// kills waiting for the engine (`crate::online::kills`). Not saved.
+    pub online_kills: crate::online::kills::OnlineKills,
     /// The lines a guest may choose, found once ([`Game::guest_lines`]).
     pub(crate) guest_lines: std::sync::OnceLock<BTreeSet<FormId>>,
     /// The actors with a line of a quest that is not a master's (`crate::remote_talk`).
@@ -2440,9 +2440,11 @@ pub struct GameSnapshot {
     /// (`functions::misc::ScriptLooks::fading_out`): disabled on load.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub fading_out: BTreeSet<FormId>,
-    /// Players 2–4 of a co-op game (`crate::coop`); absent in a one-player save.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub coop: Vec<crate::coop::CoopPlayer>,
+    /// Players 2–4 of an online game (`crate::online::character`); absent in a one-player save.
+    // The saved key keeps its old name until the files move to the online names
+    // (online-server.md §26.42).
+    #[serde(rename = "coop", default, skip_serializing_if = "Vec::is_empty")]
+    pub online: Vec<crate::online::character::OnlineCharacter>,
     /// Activate children waiting for their delay (`crate::traps`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub due_children: Vec<crate::traps::DueChild>,
@@ -2495,7 +2497,7 @@ pub struct GameSnapshot {
     /// AddScriptVariable, SetRefExtraData, "saved with the game"] (`crate::nvse_jip10`).
     #[serde(default, skip_serializing_if = "crate::nvse_jip10::Jip10Saved::is_empty")]
     pub jip10: crate::nvse_jip10::Jip10Saved,
-    /// What scripts put on the player ([`Game::script_worn`]): a co-op host's story gear,
+    /// What scripts put on the player ([`Game::script_worn`]): an online host's story gear,
     /// so a host that loads (or restarts and loads) sends its guests the same as before
     /// and they keep it on (item 203 follow-up, 2026-11-14). Absent in older saves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2513,7 +2515,7 @@ impl GameSnapshot {
         }
         self.check_retired_scene_bases()?;
         self.sim.check()?;
-        crate::coop::checked(self.coop.clone()).map_err(|e| e.to_string())?;
+        crate::online::character::checked(self.online.clone()).map_err(|e| e.to_string())?;
         self.rng_word_pos.parse::<u128>().map_err(|_| format!("bad rng_word_pos {:?}", self.rng_word_pos))?;
         Ok(())
     }
@@ -2523,7 +2525,7 @@ impl GameSnapshot {
     /// loaded (`gone`), where a field and not a key names them. References whose base form
     /// or cell is gone (created ones: a plugin's creature placed with PlaceAtMe, its item
     /// dropped), script instances whose key or script is gone, magic effects whose effect,
-    /// source, target or script is gone (and their effect scripts; a co-op player's
+    /// source, target or script is gone (and their effect scripts; an online player's
     /// likewise), NX form variables naming a gone form, and the radio station
     /// or weather shown. Live plants lose missing victims, items and object effects;
     /// their witness lists lose missing or dropped references. A dropped reference's
@@ -2552,9 +2554,9 @@ impl GameSnapshot {
         let before = self.effects.len();
         self.effects.retain(|e| !gone(e.effect) && !gone(e.source) && !gone(e.target) && !e.script.is_some_and(&gone));
         n += before - self.effects.len();
-        // A co-op player's effects go as the game's own player's do; its inventory and
+        // An online player's effects go as the game's own player's do; its inventory and
         // values are keyed by form, which the remap already dropped.
-        for p in &mut self.coop {
+        for p in &mut self.online {
             let before = p.effects.len();
             p.effects.retain(|e| !gone(e.effect) && !gone(e.source) && !e.script.is_some_and(&gone));
             n += before - p.effects.len();
@@ -3045,25 +3047,25 @@ impl<'a> Game<'a> {
             instances: BTreeMap::new(),
             extra: BTreeMap::new(),
             player: PlayerState::default(),
-            coop: Vec::new(),
-            coop_actors: BTreeMap::new(),
+            online: Vec::new(),
+            online_actors: BTreeMap::new(),
             script_talks: Vec::new(),
-            coop_guest: false,
-            coop_hostile: BTreeSet::new(),
-            coop_deaths_taken_back: BTreeMap::new(),
+            is_remote_client: false,
+            online_hostile: BTreeSet::new(),
+            online_deaths_taken_back: BTreeMap::new(),
             talk_held_quests: BTreeSet::new(),
             script_image_modifiers: BTreeSet::new(),
             world_logic_off: false,
             guest_own_quests: BTreeSet::new(),
             guest_own_refs: BTreeMap::new(),
             guest_service: 0,
-            coop_services: std::sync::OnceLock::new(),
+            doctor_services: std::sync::OnceLock::new(),
             no_pause: false,
-            coop_talking: BTreeSet::new(),
-            coop_gods: BTreeSet::new(),
+            online_talking: BTreeSet::new(),
+            online_gods: BTreeSet::new(),
             npc_health_mult: 1.0,
             npc_damage_mult: 1.0,
-            coop_talk_kill: true,
+            online_talk_kill: true,
             story_plugins: Vec::new(),
             quest_gate: None,
             online_services: false,
@@ -3083,18 +3085,18 @@ impl<'a> Game<'a> {
             remote_talk_out: Vec::new(),
             remote_talk_all: false,
             remote_talk_left: false,
-            coop_effects: None,
-            coop_cells: BTreeSet::new(),
+            online_effects: None,
+            online_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
-            coop_host_locks: [false; 7],
+            online_host_locks: [false; 7],
             story_locked: [false; 7],
             script_worn: BTreeMap::new(),
-            coop_session: false,
-            coop_from_others: Default::default(),
-            coop_host_objectives: BTreeMap::new(),
-            coop_host_name: None,
+            online_session: false,
+            online_from_others: Default::default(),
+            online_host_objectives: BTreeMap::new(),
+            online_host_name: None,
             shot_for_player: None,
-            coop_kills: crate::coop_kills::CoopKills::default(),
+            online_kills: crate::online::kills::OnlineKills::default(),
             guest_lines: std::sync::OnceLock::new(),
             server_talkers: std::sync::OnceLock::new(),
             form_lists: BTreeMap::new(),
@@ -3320,7 +3322,7 @@ impl<'a> Game<'a> {
         let has_subject = self.subject.is_some();
         let personal = self.personal_quests.clone();
         let story = if self.world_logic_off { self.story_plugins.clone() } else { Vec::new() };
-        // A co-op conversation's quests wait for it to end (`Game::talk_held_quests`).
+        // An online conversation's quests wait for it to end (`Game::talk_held_quests`).
         // Not while any player of a server talks (`crate::personal`): the shared pass and
         // a player with no conversation of its own would clear another's holds.
         if self.subject.is_none() && self.dialogue.is_none() && self.personal_talkers().is_empty() {
@@ -4936,16 +4938,16 @@ impl<'a> Game<'a> {
     /// [`Game::ref_event`] without the NVSE event handlers: the reference's own blocks
     /// only, for an event whose blocks take a `subject` its handlers are not given.
     pub(crate) fn ref_blocks(&mut self, r: FormId, event: u16, mut subject: Option<Value>, mut action_ref: Option<FormId>) -> bool {
-        // Another player's hit, kill or step into a co-op random encounter is the
-        // player's (`crate::coop::COOP_ENCOUNTERS`, item 131): `OnHit player`,
+        // Another player's hit, kill or step into an online random encounter is the
+        // player's (`crate::online::character::ONLINE_ENCOUNTERS`, item 131): `OnHit player`,
         // `OnDeath player` and `OnTriggerEnter player` take it.
-        if self.coop_encounter(r) {
+        if self.online_encounter(r) {
             if let Some(Value::Ref(a)) = subject {
-                if self.is_coop_actor(FormId(a)) {
+                if self.is_online_actor(FormId(a)) {
                     subject = Some(Value::Ref(FormId::PLAYER_REF.0));
                 }
             }
-            if action_ref.is_some_and(|a| self.is_coop_actor(a)) {
+            if action_ref.is_some_and(|a| self.is_online_actor(a)) {
                 action_ref = Some(FormId::PLAYER_REF);
             }
         }
@@ -5151,7 +5153,7 @@ impl<'a> Game<'a> {
         }
         let dt = self.cfg.frame_seconds;
         // A conversation with the player is menu mode too (`Game::in_menu`). Not in a
-        // co-op session ([`Game::no_pause`]): the world goes on behind this player's
+        // online session ([`Game::no_pause`]): the world goes on behind this player's
         // menus and conversations, its GameMode blocks with it; the open menu's own
         // `Begin MenuMode <code>` blocks run beside them (below).
         let in_menu = self.in_menu() && !self.no_pause;
@@ -5243,7 +5245,7 @@ impl<'a> Game<'a> {
         }
         let held = |g: &Game| !in_menu && !g.no_pause && g.in_menu();
         let mut active = if scripts && world_logic { self.active_refs() } else { Vec::new() };
-        // A guest's doctor runs here while it sees to the guest (`crate::coop_services`).
+        // A guest's doctor runs here while it sees to the guest (`crate::online::services`).
         let own = if scripts { self.guest_own_refs_due(dt) } else { Vec::new() };
         for r in &own {
             if !active.contains(r) {
@@ -5335,7 +5337,7 @@ impl<'a> Game<'a> {
         // The conversation's own lines go on in real time while it pauses the game;
         // another menu on top of it (a message box) holds it.
         // Its actor dead ends it even behind a menu (the barter menu over a merchant's
-        // conversation): in co-op another player or an NPC can kill it meanwhile (queue
+        // conversation): in online play another player or an NPC can kill it meanwhile (queue
         // item 195); solo nothing dies behind a menu.
         if self.menu.is_some() && self.dialogue.as_ref().is_some_and(|c| self.extra.get(&c.actor).is_some_and(|e| e.dead)) {
             self.update_dialogue(0.0);
@@ -5346,7 +5348,7 @@ impl<'a> Game<'a> {
         // Each player's own conversation on a server (`crate::personal`).
         // A player that left takes its conversation with it.
         if self.online_server {
-            let here = &self.coop_actors;
+            let here = &self.online_actors;
             self.personal_talk.retain(|a, _| here.contains_key(a));
         }
         for p in self.personal_talkers() {
@@ -5358,7 +5360,7 @@ impl<'a> Game<'a> {
             }
             self.update_image_modifiers(dt);
         }
-        // Co-op: the open menu's own blocks, beside the GameMode ones above.
+        // Online: the open menu's own blocks, beside the GameMode ones above.
         if self.no_pause {
             if let Some(code) = self.open_menu_code() {
                 self.side_blocks(code);
@@ -6168,7 +6170,7 @@ impl<'a> Game<'a> {
         self.jip_dialog_topic(speaker, topic, info);
     }
 
-    /// A co-op guest: the lines the host's world is saying now ([`Speech::remote`]), in
+    /// An online guest: the lines the host's world is saying now ([`Speech::remote`]), in
     /// place of those it said before. A line of this game's own whose speaker says one of
     /// them, or for which `hosts` holds (an actor the host's world runs), stops without
     /// its end script: the host's world is the one heard. A Goodbye greeting or a hello
@@ -6294,7 +6296,7 @@ impl<'a> Game<'a> {
     /// combat state (Alert, Combat, Lost): the line then ends as if said to the end
     /// (`Game::update_speech_of`) and it fights.
     pub fn greets_player(&self, actor: FormId) -> bool {
-        !self.awareness.state(actor).in_combat() && self.speech.iter().any(|s| s.speaker == actor && s.greeting && s.target.is_some_and(|t| t == FormId::PLAYER_REF || self.is_coop_actor(t)))
+        !self.awareness.state(actor).in_combat() && self.speech.iter().any(|s| s.speaker == actor && s.greeting && s.target.is_some_and(|t| t == FormId::PLAYER_REF || self.is_online_actor(t)))
     }
 
     /// One frame of dialogue (game time only, like script time [hypothesis: a line does
@@ -6318,7 +6320,7 @@ impl<'a> Game<'a> {
         self.speech_responses();
         // A Death line goes on after its speaker died (`crate::combat_lines`).
         let death = self.data.by_edid("Death");
-        // The host's lines (co-op) end when the host says so (`Game::set_remote_speech`).
+        // The host's lines (online) end when the host says so (`Game::set_remote_speech`).
         for s in self.speech.iter_mut().filter(|s| !s.remote && only.is_none_or(|o| o == s.speaker)) {
             s.remaining -= dt;
             // Through a talking activator the activator must be there, the actor need not
@@ -6761,37 +6763,37 @@ impl<'a> Game<'a> {
             // An online server with no player of its own loads the cells round its
             // players only ([`Game::set_no_player`]).
             self.own_cells = if self.no_player { BTreeSet::new() } else { self.cells_around(c) };
-            self.load_with_coop();
+            self.load_with_online();
         }
     }
 
     /// An online server has no player of its own (nvforever `--server`, phase G):
     /// `player` with no subject names nobody ([`Game::no_player`]), and the cells loaded
-    /// for the scripts are its players' only ([`Game::coop_cells`]), not those round 0x14.
+    /// for the scripts are its players' only ([`Game::online_cells`]), not those round 0x14.
     pub fn set_no_player(&mut self) {
         if !self.no_player {
             self.no_player = true;
             self.own_cells.clear();
-            self.load_with_coop();
+            self.load_with_online();
         }
     }
 
-    /// Co-op replication, the host's: the cells the guests stand in. The cells around
-    /// each are loaded with the player's ([`Game::coop_cells`]); a guest in the host's own
+    /// Online replication, the host's: the cells the guests stand in. The cells around
+    /// each are loaded with the player's ([`Game::online_cells`]); a guest in the host's own
     /// area adds nothing.
-    pub fn set_coop_cells(&mut self, cells: BTreeSet<FormId>) {
-        if cells != self.coop_cells {
-            self.coop_cells = cells;
+    pub fn set_online_cells(&mut self, cells: BTreeSet<FormId>) {
+        if cells != self.online_cells {
+            self.online_cells = cells;
             if !self.own_cells.is_empty() || self.no_player {
-                self.load_with_coop();
+                self.load_with_online();
             }
         }
     }
 
-    /// [`Game::own_cells`] and the cells around each of [`Game::coop_cells`], loaded.
-    fn load_with_coop(&mut self) {
+    /// [`Game::own_cells`] and the cells around each of [`Game::online_cells`], loaded.
+    fn load_with_online(&mut self) {
         let mut cells = self.own_cells.clone();
-        for &c in &self.coop_cells.clone() {
+        for &c in &self.online_cells.clone() {
             cells.extend(self.cells_around(c));
         }
         self.set_loaded(cells);
@@ -7181,8 +7183,8 @@ impl<'a> Game<'a> {
         }
         for u in [def.begin, def.end].into_iter().flatten() {
             self.emit(EventKind::ResultScript { unit: data.unit(u).key(), on: speaker });
-            // Said by its speaker, as a conversation runs it (a co-op guest's doctor,
-            // `crate::coop_services`).
+            // Said by its speaker, as a conversation runs it (an online guest's doctor,
+            // `crate::online::services`).
             match speaker {
                 Some(sp) => self.run_info_result(sp, u, def.quest),
                 None => self.run_result(u, RunCtx { self_ref: speaker, action_ref: None, quest: def.quest }),
@@ -7959,8 +7961,8 @@ script cost: functions (ms a second, calls): {}", top.join(", "), topf.join(", "
 
     pub fn snapshot(&self) -> GameSnapshot {
         let mut sim = self.world.snapshot();
-        // The other players' actors belong to the game being played (`coop_actors`).
-        for r in self.coop_actors.keys() {
+        // The other players' actors belong to the game being played (`online_actors`).
+        for r in self.online_actors.keys() {
             if let Some(s) = sim.refs.remove(r) {
                 sim.deleted_created.insert(*r, s.base);
             }
@@ -8036,7 +8038,7 @@ script cost: functions (ms a second, calls): {}", top.join(", "), topf.join(", "
             securitron_faces: self.texture_swaps.securitron.clone(),
             fade_moves: self.script_looks.fade_moves.clone(),
             fading_out: self.script_looks.fading_out.keys().copied().collect(),
-            coop: self.coop.clone(),
+            online: self.online.clone(),
             due_children: self.due_children.clone(),
             menu_under: self.menu_under,
             tutorial: self.tutorial.clone(),
@@ -8167,7 +8169,7 @@ script cost: functions (ms a second, calls): {}", top.join(", "), topf.join(", "
         // in Combat or Lost counts as started, Alert (no fight yet) does not [design:
         // docs/design/save-load.md §3.2]. A start still due in such a save does not run.
         g.fighting = s.fighting.clone().unwrap_or_else(|| s.awareness.iter().filter(|(_, a)| matches!(a.state, crate::awareness::State::Combat | crate::awareness::State::Lost)).map(|(&r, _)| r).collect());
-        g.coop =crate::coop::checked(s.coop.clone()).map_err(|e| e.to_string())?;
+        g.online =crate::online::character::checked(s.online.clone()).map_err(|e| e.to_string())?;
         for (&on, texture) in &s.securitron_faces {
             g.texture_swaps.set_securitron(on, texture.clone());
         }
@@ -8206,7 +8208,7 @@ script cost: functions (ms a second, calls): {}", top.join(", "), topf.join(", "
 /// layer5-captures.md §10.2–10.3; the fit gives 2.9, 15.4 and 10.3 s].
 pub const LINE_BASE_SECONDS: f64 = 1.1;
 
-/// A co-op guest: how much more time left (seconds) a host's line must have than it had
+/// An online guest: how much more time left (seconds) a host's line must have than it had
 /// here to be taken as said again rather than as an update come late
 /// ([`Game::set_remote_speech`]) [design: well above the spread of a network delay, below
 /// the shortest voiced lines, about half a second].

@@ -49,7 +49,7 @@ struct SneakStats {
     no_clips: std::collections::BTreeSet<u32>,
 }
 
-// Co-op puppets (coop.rs) crouch as their player does.
+// Online puppets (online_state.rs) crouch as their player does.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn crouch(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut Locomotion), (Without<crate::online::Puppet>, Without<crate::online::Remote>)>, mut stats: ResMut<SneakStats>) {
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };

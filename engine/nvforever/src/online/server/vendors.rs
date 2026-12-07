@@ -29,7 +29,7 @@
 //! Commands: `vendors` (each rule, the merchants it found, the next restock), `restock
 //! <name>|all` (now). Random source: the server's own. Log: `vendor: ...`.
 
-use crate::online::Coop;
+use crate::online::OnlineState;
 use bevy::prelude::*;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
@@ -198,22 +198,22 @@ pub struct Vendors {
 
 /// The server, each second (module notes): merchants found once the world is there, then
 /// restocked on their clocks.
-pub(in crate::online) fn vendors_server(time: Res<Time>, mut coop: ResMut<Coop>, mut st: ResMut<Vendors>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub(in crate::online) fn vendors_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut st: ResMut<Vendors>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let now = time.elapsed_secs();
     if now - st.last < EVERY {
         return;
     }
     st.last = now;
     let Some(rules) = RULES.get().filter(|r| !r.is_empty()) else { return };
-    if !coop.link.as_ref().is_some_and(|l| l.is_host()) {
+    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) {
         return;
     }
     // After the containers the database keeps are on the world: a restock is not undone.
-    if !coop.stash.kept_put() {
+    if !online_state.stash.kept_put() {
         return;
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
-    let coop = &mut *coop;
+    let online_state = &mut *online_state;
     let st = &mut *st;
     let clock = f64::from(now);
     if st.kept.is_none() {
@@ -234,8 +234,8 @@ pub(in crate::online) fn vendors_server(time: Res<Time>, mut coop: ResMut<Coop>,
         }
         let line = nvf_play::script::with_world(rt, sim, |rt| restock(&mut rt.game, k, rule, rng));
         info!("vendor: {} restocked ({}): {line}", sim.ref_name(None, k.merchant.0).unwrap_or("?"), rule.name);
-        coop.stash.restocked(k.stock.0);
-        if let Some(store) = coop.characters.store() {
+        online_state.stash.restocked(k.stock.0);
+        if let Some(store) = online_state.characters.store() {
             store.audit("restock", "server", &format!("{:#010X} ({}): {line}", k.merchant.0, rule.name));
         }
         if rule.restock > 0.0 {

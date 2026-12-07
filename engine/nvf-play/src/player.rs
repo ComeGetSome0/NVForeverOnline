@@ -618,7 +618,7 @@ fn grab_cursor(
     // are clicked, and the view does not turn behind it (the owner's online test of
     // 2026-11-28).
     let creating = creator.is_some_and(|c| c.is_open()) || account.is_some_and(|a| a.is_open()) || special.is_some_and(|s| s.is_open());
-    // The Pip-Boy open live in co-op (`crate::menu::LiveMenu`) shows the pointer as a menu does.
+    // The Pip-Boy open live in online play (`crate::menu::LiveMenu`) shows the pointer as a menu does.
     let live_menu = live.is_some_and(|l| l.open);
     // Photo mode turns its camera with the mouse, also while it holds the world.
     let playing = !creating && !live_menu && (matches!(*state.get(), PlayState::Playing | PlayState::Loading) || look.is_some_and(|l| l.0) || free_cam.is_some_and(|f| f.active) || photo.is_some_and(|p| p.active));
@@ -1043,7 +1043,7 @@ pub(crate) fn mouse_look(
     // The console's free camera takes the mouse (`crate::free_cam`), and so do photo mode
     // (`crate::photo_mode`) and the weapon wheel while it is open (`crate::weapon_wheel`);
     // a playing kill camera holds it (`crate::kill_cam`), and so does the Pip-Boy open
-    // live in co-op (`crate::menu::LiveMenu`).
+    // live in online play (`crate::menu::LiveMenu`).
     // A script's HUD cursor has the mouse too (ToggleHUDCursor, `crate::script_switches`).
     if driven.is_some_and(|d| d.0) || free_cam.is_some_and(|f| f.on) || photo.is_some_and(|p| p.on) || control.wheel || kill_cam.is_some_and(|k| k.active()) || hold.is_some_and(|h| h.all) || switches.as_deref().is_some_and(|s| s.hud_cursor) {
         return;
@@ -1435,11 +1435,11 @@ fn step(
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
-    // In a co-op session the world's physics goes on behind this player's menus and
-    // conversations (`crate::coop_tables`; the player itself stands: `read_input` asks
+    // In an online session the world's physics goes on behind this player's menus and
+    // conversations (`crate::online::minigames::tables`; the player itself stands: `read_input` asks
     // for no movement there). Held, the NPCs' AI walked on with bodies that stood, and
     // they were moved along their paths in jumps (desktop run for item 195).
-    if !crate::coop_tables::world_runs(state.get(), &crate::coop_tables::KeepWorld(crate::coop_tables::keeps_world())) {
+    if !crate::online::minigames::tables::world_runs(state.get(), &crate::online::minigames::tables::KeepWorld(crate::online::minigames::tables::keeps_world())) {
         // No time reaches the stepper while not playing, so nothing steps; its remainder is
         // kept, and with it the share of a step everything is drawn at (`draw_alpha`), so
         // nothing drawn between steps shifts when a menu opens or closes. (Zeroed, it drew

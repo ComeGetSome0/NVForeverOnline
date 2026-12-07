@@ -43,7 +43,7 @@
 //! animations listen too. While the reels turn on the machine itself ([`SlotsReels3d`])
 //! the flat reels are not drawn (`screen`).
 
-pub mod coop;
+pub mod online;
 pub mod machines;
 pub mod screen;
 pub mod seat;
@@ -206,7 +206,7 @@ pub struct Session {
     pub celebrating: Option<f32>,
     /// No spin starts before then (aid seconds): a win's whole sequence ([`win_hold`]).
     pub win_hold: Option<f32>,
-    /// Spins made at this machine since the menu opened (co-op: the others see a new one).
+    /// Spins made at this machine since the menu opened (online: the others see a new one).
     pub spins: u32,
     pub casino_name: String,
     pub chip: FormId,
@@ -232,8 +232,8 @@ pub struct Session {
     pub banned: bool,
     /// The test aid's line for the next spin (symbols 0 to 6).
     forced: Option<[u8; REELS]>,
-    /// Co-op guest: a spin asked of the host, waiting for its roll (`coop`).
-    pub asked: Option<coop::Asked>,
+    /// Online guest: a spin asked of the host, waiting for its roll (`online`).
+    pub asked: Option<online::Asked>,
     increases: usize,
     rng: ChaCha8Rng,
 }
@@ -397,7 +397,7 @@ impl Plugin for SlotsPlugin {
             )
             .add_systems(
                 Update,
-                (open, coop::exchange, step.run_if(in_state(PlayState::Menu)), machines::track, screen::draw)
+                (open, online::exchange, step.run_if(in_state(PlayState::Menu)), machines::track, screen::draw)
                     .chain()
                     .after(crate::menu::open_menus)
                     .in_set(PlaySet::Ui),
@@ -749,7 +749,7 @@ fn apply(
     mut stats: ResMut<SlotsStats>,
     mut next: ResMut<NextState<PlayState>>,
     (mut sounds, mut spin_out): (MessageWriter<PlaySound>, MessageWriter<SlotsSpin>),
-    mut tables: Option<ResMut<crate::coop_tables::Tables>>,
+    mut tables: Option<ResMut<crate::online::minigames::tables::Tables>>,
 ) {
     let now = time.elapsed_secs();
     let mut play = |sound| {
@@ -811,12 +811,12 @@ fn apply(
                     continue;
                 }
                 s.chips = s.chips.saturating_sub(bet);
-                crate::wager::casino(crate::coop_tables::game::SLOTS, s.casino, s.chip, -i64::from(bet));
+                crate::wager::casino(crate::online::minigames::tables::game::SLOTS, s.casino, s.chip, -i64::from(bet));
                 let forced = s.forced.take();
-                // Co-op guest at a machine: the host rolls the reels (`coop`); they turn
+                // Online guest at a machine: the host rolls the reels (`online`); they turn
                 // when its answer comes.
-                if let Some(t) = tables.as_deref_mut().filter(|t| coop::asks_host(t, s)) {
-                    coop::ask(t, s, forced, now);
+                if let Some(t) = tables.as_deref_mut().filter(|t| online::asks_host(t, s)) {
+                    online::ask(t, s, forced, now);
                     continue;
                 }
                 let n = s.reel.len().max(1);
@@ -881,7 +881,7 @@ fn step(
                 }
                 stats.wins += 1;
             }
-            crate::wager::casino(crate::coop_tables::game::SLOTS, s.casino, s.chip, i64::from(back));
+            crate::wager::casino(crate::online::minigames::tables::game::SLOTS, s.casino, s.chip, i64::from(back));
             sounds.write(PlaySound { sound: win_sound(multiple), at: None });
             s.chips = carried(&sim, s.chip);
             if net >= 0 {

@@ -57,12 +57,12 @@ impl Game<'_> {
     /// The key a player's copies are kept by: its name, so a player that leaves and comes
     /// back with a new actor finds its copies (the review of 2026-11-27); else its actor.
     pub fn personal_key(&self, player: FormId) -> String {
-        self.coop_actors.get(&player).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("{player}"))
+        self.online_actors.get(&player).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("{player}"))
     }
 
     /// The players here with a personal quest running, in order.
     pub fn personal_owners(&self) -> Vec<FormId> {
-        self.coop_actors.keys().copied().filter(|&p| self.personal_state.get(&self.personal_key(p)).is_some_and(|m| m.values().any(|c| c.state.running))).collect()
+        self.online_actors.keys().copied().filter(|&p| self.personal_state.get(&self.personal_key(p)).is_some_and(|m| m.values().any(|c| c.state.running))).collect()
     }
 
     /// The players with a conversation of their own open, in order.

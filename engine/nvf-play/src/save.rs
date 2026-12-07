@@ -181,18 +181,20 @@ pub struct EngineSnapshot {
     /// Parts kept by other crates ([`SaveHook`]).
     #[serde(default)]
     pub extra: BTreeMap<String, serde_json::Value>,
-    /// The same part of players 2–4 of a co-op game (docs/design/coop-save.md); absent
+    /// The same part of players 2–4 of an online game (docs/design/coop-save.md); absent
     /// for one player.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub coop: Vec<CoopEngine>,
+    // The saved key keeps its old name until the files move to the online names
+    // (online-server.md §26.42).
+    #[serde(rename = "coop", default, skip_serializing_if = "Vec::is_empty")]
+    pub online: Vec<OnlinePlayerView>,
 }
 
 /// The engine's part of one of players 2–4 (docs/design/coop-save.md): the fields of
 /// [`EngineSnapshot`] that belong to one player. The Pip-Boy's active quest and the other
 /// crates' parts stay shared.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct CoopEngine {
-    /// The player's number, 2–4 (`fnv_game::coop::CoopPlayer::slot`).
+pub struct OnlinePlayerView {
+    /// The player's number, 2–4 (`fnv_game::online::character::OnlineCharacter::slot`).
     pub slot: u8,
     #[serde(default)]
     pub third_person: bool,
@@ -209,9 +211,9 @@ pub struct CoopEngine {
 }
 
 /// Players 2–4's engine part: kept from the save loaded and written into the next one
-/// (nothing plays them yet; the game layer keeps the rest, `fnv_game::Game::coop`).
+/// (nothing plays them yet; the game layer keeps the rest, `fnv_game::Game::online`).
 #[derive(Resource, Debug, Clone, Default)]
-pub struct CoopEngineState(pub Vec<CoopEngine>);
+pub struct OnlinePlayerViewState(pub Vec<OnlinePlayerView>);
 
 /// A save's body.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,12 +261,12 @@ pub struct OrderChange {
 }
 
 /// Online (private fork): mark this game a server's guest ([`mark_joined`]) once it runs;
-/// coop.rs asks for it as it joins a server.
+/// online.rs asks for it as it joins a server.
 #[derive(Resource, Default)]
 pub struct JoinAsked;
 
 /// This game is a server's guest from now on (module notes): what holds a joining game's
-/// own world logic until it is (nvforever `coop`) waits for this.
+/// own world logic until it is (nvforever `online`) waits for this.
 #[derive(Resource)]
 pub struct JoinedServer;
 
@@ -374,7 +376,7 @@ impl Plugin for SavePlugin {
             .init_resource::<SaveQueue>()
             .init_resource::<SaveLog>()
             .init_resource::<SaveWrites>()
-            .init_resource::<CoopEngineState>()
+            .init_resource::<OnlinePlayerViewState>()
             .init_resource::<FastTravelLanding>()
             .init_resource::<death_recovery::RecoveryPolicy>()
             .init_resource::<death_recovery::DeathRecovery>()
@@ -882,17 +884,17 @@ fn engine_snapshot(world: &World) -> EngineSnapshot {
     e.magazine = world.get_resource::<crate::combat::Combat>().and_then(|c| c.magazine_for_save());
     // The quest active as the DATA page has it whether it was ever opened or not: the page's
     // own pick is set only once it lists the quests, and without one a load made the newest
-    // form the active quest (a co-op host then told its guests of the wrong quest). A co-op
+    // form the active quest (an online host then told its guests of the wrong quest). An online
     // guest's (and a game with no running quest) falls back to the page's own, the game's
     // copy standing in while the page has none (#1610).
     let game = world.get_resource::<ScriptState>().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let data = world.get_resource::<crate::pipboy::data::DataState>();
-    let running = game.filter(|g| !g.coop_guest);
+    let running = game.filter(|g| !g.is_remote_client);
     e.active_quest = running.and_then(|g| crate::pipboy::data::active_quest(data, g)).map(|q| q.0).or_else(|| match data {
         Some(d) => d.active_quest(game),
         None => game.and_then(|g| g.ui.active_quest).map(|q| q.0),
     });
-    e.coop = world.get_resource::<CoopEngineState>().map(|c| c.0.clone()).unwrap_or_default();
+    e.online = world.get_resource::<OnlinePlayerViewState>().map(|c| c.0.clone()).unwrap_or_default();
     let hooks = world.resource::<SaveHooks>().0.clone();
     for h in hooks {
         if let Some(v) = (h.save)(world) {
@@ -928,10 +930,10 @@ fn header(world: &World, kind: SaveKind, game: &fnv_game::game::GameSnapshot, en
     };
     let cell = loc.and_then(|l| l.interior).or_else(|| sim.world.peek(fnv_sim::FormId::PLAYER_REF).and_then(|s| s.cell).map(|c| c.0));
     h.location = cell.map(|c| crate::console::place_name(d, c)).unwrap_or_default();
-    h.coop = game
-        .coop
+    h.online = game
+        .online
         .iter()
-        .map(|p| fnv_save::CoopEntry { slot: p.slot, name: p.character.name.clone().unwrap_or_else(|| format!("Player {}", p.slot)), level: p.character.level.unwrap_or(game.sim.config.player_level as i32).max(1) as u32 })
+        .map(|p| fnv_save::OnlinePlayerEntry { slot: p.slot, name: p.character.name.clone().unwrap_or_else(|| format!("Player {}", p.slot)), level: p.character.level.unwrap_or(game.sim.config.player_level as i32).max(1) as u32 })
         .collect();
     h.weather = engine.extra.get("sky").and_then(|v| v.get("weather")).and_then(|w| w.as_str()).map(str::to_string);
     h
@@ -975,7 +977,7 @@ fn apply_engine(world: &mut World) {
         rt.game.set_load_order_changed(order.is_some());
         rt.game.senses.first_person = !e.third_person;
     }
-    world.insert_resource(CoopEngineState(e.coop.clone()));
+    world.insert_resource(OnlinePlayerViewState(e.online.clone()));
     if let Some(mut c) = world.get_resource_mut::<crate::control::PlayerControl>() {
         c.pov = if e.third_person { crate::control::Pov::Third } else { crate::control::Pov::First };
         if e.distance > 0.0 {
@@ -1079,7 +1081,7 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
     e.magazine_ammo = e.magazine_ammo.and_then(|a| remap.map(a));
     e.chosen_ammo = std::mem::take(&mut e.chosen_ammo).into_iter().filter_map(|(w, a)| Some((remap.map(w)?, remap.map(a)?))).collect();
     e.active_quest = e.active_quest.and_then(|q| remap.map(q));
-    for c in &mut e.coop {
+    for c in &mut e.online {
         c.magazine = c.magazine.and_then(|(w, n)| remap.map(w).map(|w| (w, n)));
     }
     eprintln!(
@@ -1285,11 +1287,11 @@ mod tests {
             chosen_ammo: [(0x1234, 0x2345), (0x1235, 0x2346)].into(),
             active_quest: Some(0x104C1C),
             extra: [("sky".to_string(), serde_json::json!({"weather": "NVWastelandClear"}))].into(),
-            coop: vec![CoopEngine { slot: 3, third_person: true, distance: 90.0, sneak: true, always_run: false, flashlight: true, magazine: Some((0x1235, 2)) }],
+            online: vec![OnlinePlayerView { slot: 3, third_person: true, distance: 90.0, sneak: true, always_run: false, flashlight: true, magazine: Some((0x1235, 2)) }],
         };
         let back: EngineSnapshot = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
         assert_eq!(back, full);
-        // One player writes no `coop`, and empty `chosen_ammo` is omitted.
+        // One player writes no `online`, and empty `chosen_ammo` is omitted.
         let minimal = serde_json::to_string(&EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() }).unwrap();
         assert!(!minimal.contains("coop"));
         assert!(!minimal.contains("chosen_ammo"));

@@ -13,9 +13,9 @@
 //!   ([`OUT`]), follows through ([`FOLLOW`]) and comes back to the aim ([`throw_path`]).
 //! - **Easing.** The pose eases in as the thrower comes to the line and out as it leaves
 //!   ([`EASE`]).
-//! - **Watchers** (co-op): at a board near that another player plays at, whoever stands
+//! - **Watchers** (online): at a board near that another player plays at, whoever stands
 //!   at the line (that player's body, or the opponent it plays) is posed the same way,
-//!   from the draw and the throws its table's view sends (`coop_tables::DartsView`).
+//!   from the draw and the throws its table's view sends (`online::minigames::tables::DartsView`).
 //! - **The darts.** Where each thrower's hand is (board-local) is kept in [`Hands`]: the
 //!   held dart is drawn there, and each dart flies from where the hand was as it left.
 //!
@@ -26,7 +26,7 @@
 use crate::limbs::ActorRig;
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_play::coop_tables::{game, DartsView, Tables};
+use nvf_play::online::minigames::tables::{game, DartsView, Tables};
 use nvf_play::darts_foes::DartsOpponent;
 use nvf_play::minigames::{arm_draw, BoardFrame, DartsScreen, Page, UP};
 use nvf_play::sim::SimState;
@@ -104,7 +104,7 @@ pub struct Hands {
     noted: [bool; 2],
 }
 
-/// The hand of whoever throws at a board near that another player plays at (co-op
+/// The hand of whoever throws at a board near that another player plays at (online
 /// watchers), board-local, by board: where it is now (while posed at the line) and where
 /// each dart left it (by this game's clock, `Time::elapsed_secs`), so watchers draw the
 /// held dart and the flights as the thrower's game does.
@@ -427,7 +427,7 @@ fn show(node: Option<Entity>, shown: &mut Query<&mut Visibility>) {
     }
 }
 
-/// The co-op puppets (other players' bodies).
+/// The online puppets (other players' bodies).
 type Puppets<'w, 's> = Query<'w, 's, (), With<crate::online::Puppet>>;
 
 /// How far from the throw line the other player's body is still taken for the one at this
@@ -451,7 +451,7 @@ fn own_board(
     let Some(f) = d.frame else { return };
     let now = d.now;
     let opponent = opp.0.as_ref().filter(|o| o.board == d.board && !o.gone);
-    // Two players at this board: the other one's body, the co-op puppet nearest the line.
+    // Two players at this board: the other one's body, the online puppet nearest the line.
     let two = d.joined.is_some() || matches!(d.foe, nvf_play::minigames::Foe::Player(_));
     let line = to_bevy(f.to_world(UP));
     let local = body.and_then(|b| b.third_rig()).map(|r| r.0);
