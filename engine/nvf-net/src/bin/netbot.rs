@@ -26,9 +26,13 @@
 //! sends them away after its `--login-seconds`); `NVF_NETBOT_SHAKES=<n>`: `n` more sockets
 //! each start a new handshake every round from the third second and leave it there (a
 //! flood of handshakes, for the server's guard, `nvf_net::secure`).
+//! `NVF_NETBOT_STASH=<file>`: the first bot stands at its spot, and once logged in and the
+//! file names a container reference (hex), works that container as a player's menu would,
+//! a step every 2 seconds ([`STASH_STEPS`]), printing each view and refusal it hears (the
+//! server's operations, online-server.md §26.44).
 
 use nvf_net::net::{new_token, Event, InputFrame, Place, PlayerState, Progress, Session, DEFAULT_PORT, VERSION};
-use nvf_net::repl::{self, chat_channel, Account, Chat};
+use nvf_net::repl::{self, chat_channel, Account, Chat, Stash};
 use nvf_net::secure::{Identity, Links, Opened};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
@@ -53,6 +57,19 @@ fn spot(i: usize, n: usize, spacing: f32) -> [f32; 3] {
 /// number): the attributes add up to 40, three taggable skills (Medicine, Guns, Speech:
 /// actor values 37, 41, 43), no traits, the default look.
 const SHEET: &str = r#"{"look":null,"name":"NetBot {}","special":[6,6,6,6,6,5,5],"tags":[37,41,43],"traits":[]}"#;
+
+/// The first bot's steps with a container (`NVF_NETBOT_STASH`): caps (`0x0000000F`) put
+/// and taken, a take of more than is there, a put of Stimpaks (`0x00015169`) it does not
+/// hold, the same take sent twice at once; `None` asks the contents again.
+const STASH_STEPS: [Option<(bool, u32, i32, u8)>; 7] = [
+    None,
+    Some((true, 0x0000_000F, 10, 1)),
+    Some((false, 0x0000_000F, 4, 1)),
+    Some((false, 0x0000_000F, 1000, 1)),
+    Some((true, 0x0001_5169, 5, 1)),
+    Some((false, 0x0000_000F, 4, 2)),
+    None,
+];
 
 /// A bot's account: none asked yet, its registration or log-in asked, logged in, or none
 /// (`NVF_NETBOT_NO_ACCOUNT`).
@@ -108,6 +125,9 @@ fn main() {
     let mut first_step = 0u32;
     let start = Instant::now();
     let (mut joined, mut refused) = (0, 0);
+    let stash_file = std::env::var("NVF_NETBOT_STASH").ok();
+    // The container, once the file names it, the next step and when it is due.
+    let (mut stash, mut step, mut step_at): (Option<u32>, usize, f32) = (None, 0, 0.0);
     while start.elapsed().as_secs_f32() < secs {
         let now = Instant::now();
         let t = start.elapsed().as_secs_f32();
@@ -130,7 +150,8 @@ fn main() {
         }
         for (i, (s, home, events, login)) in bots.iter_mut().enumerate() {
             let a = std::f32::consts::TAU * (t / LAP_SECS + i as f32 / n.max(1) as f32);
-            let feet = [home[0] + LAP_RADIUS * a.cos(), home[1] + LAP_RADIUS * a.sin(), home[2]];
+            let r = if i == 0 && stash_file.is_some() { 0.0 } else { LAP_RADIUS };
+            let feet = [home[0] + r * a.cos(), home[1] + r * a.sin(), home[2]];
             s.set_state(PlayerState::at(Place::Exterior(MOJAVE), feet, a + std::f32::consts::FRAC_PI_2));
             if chat_every.is_some_and(|e| t - said >= e) && s.id().is_some() {
                 s.send_reliable(None, repl::pack_chat(&Chat::Say { channel: chat_channel::GLOBAL, text: format!("NetBot{} says hello", i + 1) }));
@@ -142,6 +163,24 @@ fn main() {
             if *login == Login::Ask && s.id().is_some() {
                 *login = Login::Registering;
                 s.send_reliable(None, repl::pack_account(&Account::Register { name: format!("NetBot{}", i + 1), password: password.clone() }));
+            }
+            if i == 0 && *login == Login::In {
+                if let (None, Some(f)) = (stash, stash_file.as_deref()) {
+                    stash = std::fs::read_to_string(f).ok().and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok());
+                    step_at = t;
+                }
+                if let Some(c) = stash.filter(|_| step < STASH_STEPS.len() && t >= step_at) {
+                    let (m, times) = match STASH_STEPS[step] {
+                        None => (Stash::Open { container: c }, 1),
+                        Some((true, item, count, k)) => (Stash::Put { container: c, item, count }, k),
+                        Some((false, item, count, k)) => (Stash::Take { container: c, item, count }, k),
+                    };
+                    for _ in 0..times {
+                        s.send_reliable(None, repl::pack_stash(&m));
+                    }
+                    println!("netbot 1: stash step {step}: {m:?} x{times}");
+                    (step, step_at) = (step + 1, t + 2.0);
+                }
             }
             s.tick(now);
             for e in s.take_events() {
@@ -170,6 +209,8 @@ fn main() {
                                 }
                                 (_, true) => println!("netbot {}: not logged in: {why}", i + 1),
                             }
+                        } else if let Some(m @ (Stash::View { .. } | Stash::Refused { .. })) = repl::unpack_stash(&item).filter(|_| stash.is_some()) {
+                            println!("netbot {}: stash heard {m:?}", i + 1);
                         } else if let Some(Account::SheetAnswer { why }) = repl::unpack_account(&item) {
                             println!("netbot {}: its character's sheet was refused: {why}", i + 1);
                         }
