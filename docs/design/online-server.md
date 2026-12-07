@@ -4271,3 +4271,139 @@ because every session's share is released at its end before the next event. Keyi
 `SessionId` would be a stage of its own. The netbot prints "sheet was refused:" for a sheet
 taken (its `why` empty); the gate's lines number players from 1, the others from the slot
 (both before this stage).
+
+### 26.44 Stage 4: a player's items change by the server's operations (2026-12-07)
+
+The owner's stage 4 of the move to the Online architecture: the network handlers make
+commands, and one path makes them: the authorized session, the current state checked, both
+sides changed together, a result, then replication and the database.
+
+**What was found** (the inventory, before the change). Every handler that changed who holds
+what did it in independent steps: the world's side at once (`World::add_item`/`remove_item`
+on a container, a merchant's goods, a pocket, a body), the player's side queued
+(`characters::Kept::moved`, applied to the stand-in by `keep_characters` on a later frame,
+or dropped), and the database apart (`Store::move_items` for a container, the character's
+own rows only at its next save, a minute later, or nothing).
+
+| handler | what it changed, in which steps | dupe / loss found |
+| --- | --- | --- |
+| `stash` Take/Put (shared containers, bodies) | container now; player queued; `move_items` | **a Put was not checked against what the player holds**: a client could put in a container what it never had (the stand-in's take found less and only warned): a dupe |
+| `stash` Steal/Plant (pockets) | victim now (`remove_item`, any part of it); player queued | a partial take left the victim short and the player nothing; no serial check (a steal heard twice rolled and moved twice) |
+| `trade` Barter (merchants, §26.35) | each line on its own: merchant's container line by line, player queued, `move_items` | **a form named twice was checked line by line**: two lines of 5 of an item held 5 times passed, the merchant got 10 and paid for 10: a dupe of items and caps; an error half way (`add_item`) left half of it made |
+| `trade` Craft | player queued; audit | ingredients checked line by line (the data's recipe cannot repeat a form, so no dupe found) |
+| `wagers` stakes and wins (players' trades are stakes into a pot, §26.6) | player queued; the book (`Ledger`) | a win took the stake out of the book before the player's side, which could then be dropped (no character known): the stake gone, nothing won |
+| `replication` drops and pickups (§26.20, 26.41) | the reference placed/deleted now; player queued | a pickup by a player with no character known deleted the item for everyone and gave it to nobody: a loss |
+| `life`: death (to the body), the starting kit, a respawn's kit | body now, player queued; kit queued | the body's items `remove_item` + `add_item` lost condition and mods; a failed add lost the item |
+| `progress`: an event's reward | player queued | none beyond the queue's |
+| `hits`: ammunition the server spends (§26.22) | player queued | none beyond the queue's |
+| all of the above | the queue (`Kept::moves`) was let go with the session | **a move queued in the frame its player left was dropped**: a take's item gone from the container and never on the character (loss); a put's item in the container and still on the character it saved as it left (dupe) |
+
+Not item moves, left as they were: an item used (`holdings`, a use intent: checked against the
+stand-in and spent there, one side), GM give/spawn (`gm`, admins only, on the world), restocks
+and loot presets (`vendors`, `loot`: the world's side only, kept as a container's rows).
+
+**What was done.**
+
+- `fnv_game::online::ops` (the pure rules, 6 unit tests): `normalize` (a command's lines as
+  one total per form; a line of no form or a count at or below 0 refuses it all), `Plan`
+  (each holder's items out and in, checked as a whole: every form an item, every holder
+  there, a holder's whole outflow of a form against what it holds), `Journal` (results by
+  command key, bounded).
+- `online::server::ops`: `Command` (kind, who, the plan, the units, the key, the answer),
+  `Holder` (`Player(slot)`: its character, `Kept::inventory_mut`; `Container(ref)`),
+  `Ops::execute` (seen before → `Repeat`; checked → `Refused`; applied whole → `Done` with
+  the groups taken; then the write), `Ops::poll` (each frame, `ops_server`: writes kept,
+  answers sent, failed writes tried again). Units move with their condition and mods (a
+  take's groups are what the give gets). The queue `Kept::moves` is gone: nothing changes
+  a player's items later than its other side.
+- Every handler of the table makes a command: stash Take/Put/Steal, barter, craft, stakes
+  and wins (the player's side first, then the book), drops (placed, then the operation; a
+  refusal takes the reference away again), pickups (the operation, then the reference
+  deleted; refused, it stays), death to the body, kits, rewards. Hits' ammunition is taken
+  off the stand-in at once (one side, kept with the character's save).
+
+**Applied and saved** (`server::ops` module notes):
+
+- *Applied*: the server's world holds it; later commands are checked against it; every
+  player sees it. Container moves, drops, pickups, stakes and wins are applied when the
+  player's game is answered (or not refused): its game made them already.
+- *Saved*: the database committed the operation (`nvf_store::Store::commit`: the rows of
+  every container and character it changed, as they are after it, and its line in
+  `operations`, in one savepoint). A barter, a recipe and a steal that came off are
+  answered (`Trade::Done`, `Stash::Stolen`) only once saved; the frame never waits (the
+  store's thread, the answer polled).
+- A failed write is tried again (1 s doubled up to 30 s) with the rows as the world holds
+  them then, under the same key, until it is kept; a player whose session ended
+  meanwhile is no longer written by it (its whole character was saved as it left), and its
+  answer goes to nobody (not to a new player in its slot).
+
+**Repeats**: a barter, a recipe and a steal carry the client's serial: the key is session,
+kind and serial (a session back by its token keeps its id, stage 3), so the same command
+heard again is answered with its first answer and never applied again; the database's key
+is unique too. Container moves, drops and pickups carry no number, and need none: each is
+checked against the state its first making changed (a take finds the item gone, a put
+finds it no longer held, a pickup finds the reference taken); a win is paid only against a
+stake still in the book.
+
+**The protocol** is unchanged (178): no packet changed, the recorded bytes stand. **The
+database** has schema 6: the table `operations` (`op` unique, `at`, `kind`, `who`,
+`detail`), added at start by the usual migration with the file copied beside first
+(`server.sqlite3.bak-<date>`). The world's save format is unchanged.
+
+**Gifts wait for the character.** A new player's starting kit comes at its first spawn,
+before its game sends the character it made (or the database's copy is read); the queue
+used to wait for it. `give_player` now keeps such a gift (`Ops::waiting`) while the
+player's character is not there and gives it, as one operation, in the frame it comes; a
+session that ends first drops it (`Ops::forget`). Found in the live check below (the kit
+was refused, "Player(1) is not here"); fixed in its own commit.
+
+**Checked** (2026-12-08):
+
+- The owner's six checks as tests in `server::ops` (a test world of inventories and a real
+  `StoreThread` on a file; the world and the database's rows compared, not log lines):
+  items that do not exist (a form that is no item, a holder not there, more than held)
+  refused with nothing changed; repeated lines one total (2 lines of 2 Stimpaks from 2
+  held refused whole, 2 lines of 1 taken as 2); two players take the last pistol (one has
+  it, its condition kept; the other refused; one pistol in world and database); a command
+  heard again (answered as the first, applied once); a player gone before its answer (the
+  operation stands in world and database, its answer goes to nobody, not to a new player in
+  its slot); a failed write (a trigger refuses it: the world has it, it is not told saved;
+  the trigger gone, it is kept once, as the world is then). Also nvf-store's operation
+  tests (both sides and the key once; a schema 5 file gains `operations` and keeps its
+  characters; a failed operation keeps nothing and is kept when sent again).
+- nvforever `online::` tests (140), nvf-store (16), nvf-net (75, with
+  `packets_are_the_recorded_bytes` and the sessions'), fnv-game `online_serde_golden`,
+  fnv-save `other_players_keys_are_fixed`; clippy `-D warnings` on the changed crates.
+- Smoke: `online-server-start`, `online-netbots-join`, `online-gate`, `online-flood` PASS
+  (as on stage 3's code); `tools/smoke verify` fine.
+- Live, on a copy of the owner's database (schema 5, from the baseline folder; port 47971):
+  the server migrated it to 6 with `server.sqlite3.bak-2026-12-07` beside it, its three
+  characters kept. A netbot with a kept character (a copy of one, as `NetBot1`) worked a
+  container placed beside it (`NVF_NETBOT_STASH`): put 10 caps, took 4, asked 1000 and got
+  the 6 there (994 refused), put 5 Stimpaks, sent one take of 4 twice (both refused: the box
+  had none). The database then held 4 `operations` rows, the character's caps 25 + 100 -
+  10 + 4 + 6 = 125 and Stimpaks 93 - 5 = 88, the box 5 Stimpaks: as the world. Restarted,
+  the server read the same rows (items and operations unchanged, the box among the
+  containers "as the database keeps them"), and the character came back with them.
+
+**Not checked**: a barter, a recipe, a steal, a stake, a drop, a pickup and a death with a
+real client or a netbot (the netbot does not do them; the tests make their plans the same
+way); a full disk on the owner's machine (a trigger stands in for it).
+
+**Left** (stage 5 and later, the owner's call):
+
+- A loose item's world side (a drop's reference, a pickup's deletion) is kept by the world's
+  snapshot (every 5 minutes), its character side at once: a crash in between can leave an
+  item both on the ground and on the character, or on neither.
+- Wagers' book (`Ledger`: stakes in a pot) lives in memory: a server stopped with a pot
+  open gives its stakes back to nobody.
+- An item used (`holdings` intents), a respawn's other parts, GM give/spawn, restocks and
+  loot change one side directly, as before; hits' ammunition is taken off the stand-in at
+  once, kept with the character's save.
+- Stash Take/Put, drops and pickups carry no command number (the protocol stands): a
+  repeat is safe by the state it finds, but not answered from the journal.
+- Placed references' ids (`0xFF…`) can be given again after a world snapshot older than
+  the database: the copy held rows of an earlier box under the id the new one got (the
+  first write of an operation on it replaces them). Seen in the live check; was so before.
+- `fnv-game`'s `a_character_goes_on_a_stand_in_and_comes_back` fails (`outfitted`), on
+  stage 3's code as well; not touched here.
