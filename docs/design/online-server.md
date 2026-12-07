@@ -4076,3 +4076,85 @@ logged). Run 2 (armour): Bravo's 9mm on Alpha in Leather Armor "DT 6.0 ... 7.0 d
 "DT 0.0 ... 13.0 dealt"; Alpha dropped it ("keeps its condition Some(0.938)"), Bravo picked
 it up and the server's row for Bravo's Leather Armor has condition 0.938. NVF-STATUS each
 second, no panic.
+
+### 26.42 Toward the Online architecture: the branches merged, a baseline, the coop names gone from the code (2026-12-07)
+
+The owner's step-by-step move to the Online architecture: step 0 and stages 1 and 2 (stage 3
+waits for the owner).
+
+**Step 0, the branches.** `git branch --no-merged online/p1-server` named two `online/*`
+branches. Merged: `online/test-levelup` (22df039a4; the players' test branch of world
+respawn with the level-up notice, both already in p1-server, its note 26.30 patch-equal: the
+merge changes no file). Not merged: `online/server-lean-0` (5c4a26c87, "wip"): the first
+try of 26.21, replaced by `online/server-lean-1` (8fea42ee1), which p1-server holds; merged
+it conflicts in `script.rs` and `npc_combat.rs` with what 26.21 kept.
+
+**Stage 1, the baseline**: p1-server 22df039a4 (code = b61579334), protocol 178.
+
+- The server as the test build runs it: `nvforever --play --server --no-messages
+  --server-config server.ini` (or `nvf-server.exe server.ini`), the owner's server.ini: the
+  10 masters, NewVegasAdditions.esm, OnlineDailySample.esp, Raiderbase.esp, abbunker.esp;
+  port 47960, 150 players, 4 an address, 180 s to log in. The clients: `join.cmd` (`--data`
+  the game's Data, `--play --join <server> --cell Goodsprings --plugins` the 10 masters
+  and their `_lang` plugins), or the launcher.
+- Private copies, outside the repository (never committed): the test folder's server
+  database (copied with the server stopped, the database, its `-wal` and `-shm`, and a
+  SQLite backup of it, `server-backup.sqlite3`: 3 accounts, 3 characters, 2109 items, 6564
+  audit rows), the world save and its restore point, the host key, the players' tokens and
+  known hosts, the settings files and start scripts: `Desktop\NVForever-online-baseline-22df039a4`.
+- Smoke on the baseline (release-quick): online-server-start, online-netbots-join,
+  online-gate, online-flood all PASS. Known failures before any change, not this work's:
+  fnv-game's `player_ref_guard` (game.rs 37 against 36 in the list, the online actor tests
+  7 against 4, the character 11 against 10) and two of tools/smoke's
+  `test_death_recovery_isolation` (a launch through a `.cmd` recorder); the root clippy's
+  `collapsible_if` in `object_respawn.rs` (26.40) is fixed (7be729925).
+- Fixed bytes, a commit of their own before the rename (8fdd28eea): every sample message's
+  packet (`net::fuzz::samples`, 54) against `nvf-net/src/net/golden-packets.txt`; a
+  character as the database keeps it (`characters.state` JSON), a level-up choice, kill and
+  hit credits read and written back the same (fnv-game `tests/online_serde_golden.rs`); the
+  saves' other-players keys (fnv-save `other_players_keys_are_fixed`).
+- What stage 2 must keep (the acceptance list): one account, one session at a time; items
+  kept through moves (drops, pickups, trades, stashes); a player's messages for another
+  refused; a game alone still plays.
+
+**Stage 2, the rename** (f5b786f2b, one commit, no behaviour changed). The code's own coop
+names became online/net names: the crate `nvf-net` (`nvf_net`, fuzz `nvf-net-fuzz`),
+fnv-game `online::{character, rules, services, perks, kills}` (`OnlineCharacter`),
+fnv-save `OnlinePlayerEntry` and `OnlinePlayerView`, nvf-play `online::{audio, companions,
+downed, heads, progress, social, dialogue::{talk, subtitles}, minigames::{tables,
+armwrestle, drink}}` and `poker::online`, `slots::online`, nvforever's resource
+`OnlineState`; fields by what they mean (`Game::is_remote_client`, the menu's
+`player_trade`, the doctors' `doctor_services`); the logs' `co-op:` is `online:` (the smoke
+expectations renamed with them, none loosened), the screens' words "online".
+
+Kept as they are until the step that moves the files and the wire (stage 9), because a
+file, a save, the database, the network or the owner's scripts hold them:
+
+- the saves' JSON key `coop` (game snapshot, save header, the engine's part: a serde rename
+  on the renamed fields), `coop_map_head` (a character's kept map head);
+- the packets' magic `NVCO`, every message's bytes (protocol 178);
+- the files `coop-token.txt`, `coop-assets/`, the schema `fnv.coop.online-quests/1`;
+- the test aids and switches `NVF_COOP_*`, `NVF_PLAY_TEST_DRINK_COOP`,
+  `NVF_PLAY_TEST_ARMWRESTLE_COOP`, the photo aid's `open-coop`; the flag `--coop-base`;
+  the command `fnvtool coop`; the ini key `PipBoyLiveInCoop`; the perks' IDs
+  `NVFCoopHealingHands`, `NVFCoopQuackSurgeon`;
+- the launcher's `nvforever-coop.exe`, its firewall rule "NVForever Co-Op", its home folders
+  ("<name> Co-op", `coop`) and its page name `coop` in its settings;
+- the documents `coop-replication.md`, `coop-save.md`, history (26.1-26.41, the archive) and
+  scenario names (`photo-mode-coop-hold`, `slots-coop-*` in notes).
+
+A `git grep -i coop` of the code (not vendor) now finds only those, the tests that check
+the saved key, and `Cooper`/`cooperative` (the data's names, wgpu).
+
+**Checked** [observed 2026-12-07, release-quick of f5b786f2b]: clippy (`-D warnings`) of
+both workspaces clean; the fixed bytes unchanged (nvf-net `packets_are_the_recorded_bytes`,
+fnv-game `online_serde_golden`, fnv-save `other_players_keys_are_fixed`, run by name; the
+engine's other tests not run, the owner's wish); `python tools/smoke verify`. Smoke:
+online-server-start, online-netbots-join, online-gate, online-flood PASS as on the
+baseline. A run of photo-mode-coop-hold (single player, not run on the baseline) failed:
+the test aid never opened photo mode; left unexamined, the owner wants no single-player
+runs here. Live: a server on a copy of the test folder's database and world snapshot (the
+owner's server.ini, port moved): "3 characters kept", the snapshot restored (3230 changed
+references), "113 of 167 containers players changed are as the database keeps them"; three
+netbots joined, registered, made characters and were let in; `save` wrote the world into
+the database twice; NVF-STATUS every second, no panic.
