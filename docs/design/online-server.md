@@ -5246,3 +5246,50 @@ together (each player gets 4 reliable packets a tick, each lane at least one); l
 a lossy link (the netbots stand in for it: their link layer is the game's). The
 1.2 MB first state is a test case; a real area's first state was not measured on a
 lossy link.
+
+### 26.53 Items gone after a restart: a client that never asked for its character again (2026-12-09)
+
+Branch `online/reconnect-items-0` (from `online/p1-server` at §26.52). No protocol, database
+or save change (protocol 182, schema 8).
+
+**What the owner saw** (builds `765c9574b` and `d0c77a9f1`, a real client): after the
+server's Restart, the items the player then clicked in the Pip-Boy (put on, took off,
+used) were gone from the inventory; after leaving and joining again they were back.
+
+**Reproduced** [observed] with the old build, a real headless client and a copy of a
+database (a character with 19 item rows): the client logged in, the server restarted
+(`restart`), the client came back by itself; it then took off two worn items, put one on
+again, used one ammo item and took off a third. The four forms read 0 on the client
+(`getitemcount`) from then on; the server logged `holdings: player 2's intent … not
+taken: no character known` for each, and its gate dropped the client's state as `no
+character yet` for the rest of the run. The database kept all 19 rows and their counts:
+**nothing was lost on the server**, only the client's view (and the player was never seen
+by the others after the restart, the same cause).
+
+**Cause** [observed in the code]. A guest's character state (`characters::Kept` on the
+client: `ready`, `sent`, `asked`, the holdings tracker) was made once per run. After a
+restart (or the server killed and started) the client is welcomed again and logs in
+again (§26.51), but `ready` was still set, so it never asked the new server process for
+its character; the server, with no character for that player, refused every holdings
+intent and answered each with a `CharDelta` of count 0 for that form (its "the truth is
+0" reply), which the client applied. A full rejoin starts a new run of the client state,
+asks, and gets the kept character with its items. In the code since the server holds
+the players' holdings (the 0 answer) and visible since a client could come back to a
+restarted server by itself (§26.50/§26.51, `e54bde47a`, `d0c77a9f1`).
+
+**Fix** (`da7d96744`). On `Welcomed` a guest calls `Characters::server_anew`: the
+tracker (its intent serial kept, so the new server's answers cannot match an old
+intent), `ready`/`sent`/`asked`, the level and parts state and trade takes start again,
+so the character is asked for as on a first join. The server sends a refusal's
+`CharDelta` only when it knows the character's count; with no character it sends
+nothing (an intent the server cannot judge no longer zeroes the client). A lost link
+that comes back to the same server process (no restart) is unchanged: the same session,
+its character still there.
+
+**Checked**: the test `a_server_started_again_is_asked_for_the_character_again`; live,
+the new build, the same database copy and clicks, in three ways: `restart`; the
+server's process tree killed and started again; the client process frozen 15 s (the
+server marked it lost and then back). In all three the four forms kept their counts on
+the client (1, 1, 1 and the ammo 93 → 92 by the use), the server logged no refused
+intent, and the database had the same 19 rows with the clicks applied (worn flags, the
+ammo 92).
