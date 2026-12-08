@@ -75,7 +75,7 @@ incremental = true
 opt-level = 1
 [profile.release-quick.package.nvf-play]
 opt-level = 1
-[profile.release-quick.package.nvf-coop]
+[profile.release-quick.package.nvf-net]
 opt-level = 1
 [profile.release-quick.package.nvf-store]
 opt-level = 1
