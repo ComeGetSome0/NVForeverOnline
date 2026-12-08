@@ -446,6 +446,10 @@ impl Runner {
         let outcome = if heard.refused {
             self.refused += 1;
             format!("REFUSED: {}", heard.notes.join("; "))
+        } else if heard.notes.is_empty() && matches!(step.cmd, Cmd::Sync) {
+            // A sum the server took as its own is not answered.
+            let list: Vec<String> = self.items.iter().filter(|(_, n)| **n > 0).take(16).map(|(f, n)| format!("{f:#010X}x{n}")).collect();
+            format!("its items are the server's: {}", list.join(" "))
         } else if heard.notes.is_empty() {
             "no refusal heard".to_string()
         } else {
@@ -813,8 +817,8 @@ impl Runner {
                         Some(items) => {
                             let n = items.len();
                             self.items = items;
-                            let caps = self.items.get(&0x0000_000F).copied().unwrap_or(0);
-                            self.note(format!("the server's items: {n} stacks, caps {caps}"), false);
+                            let list: Vec<String> = self.items.iter().take(16).map(|(f, c)| format!("{f:#010X}x{c}")).collect();
+                            self.note(format!("the server's items: {n} stacks: {}{}", list.join(" "), if n > 16 { " ..." } else { "" }), false);
                         }
                         None => self.note("the server's items do not read".into(), false),
                     }

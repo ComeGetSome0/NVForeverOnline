@@ -158,6 +158,12 @@ fn main() {
     let scripted = runners.iter().any(Option::is_some);
     let mut all_done: Option<f32> = None;
     let mut last = 0.0f32;
+    // A bot that is not one of the server's own NetBots logs in as a player's game does: once
+    // it has told the server its plugins (the server's own list, as a game that loads the
+    // same plugins says it; nvforever `online::plugins`).
+    let own_bots = prefix == "NetBot";
+    let mut manifests: Vec<nvf_net::parts::Reassembly> = (0..bots.len()).map(|_| Default::default()).collect();
+    let mut told: Vec<bool> = vec![own_bots; bots.len()];
     while start.elapsed().as_secs_f32() < secs {
         let now = Instant::now();
         let t = start.elapsed().as_secs_f32();
@@ -203,7 +209,7 @@ fn main() {
                 first_step = first_step.wrapping_add(1);
                 s.send_inputs(first_step, &[InputFrame::default()]);
             }
-            if *login == Login::Ask && s.id().is_some() {
+            if *login == Login::Ask && s.id().is_some() && told[i] {
                 *login = Login::Registering;
                 s.send_reliable(None, repl::pack_account(&Account::Register { name: format!("{prefix}{}", i + 1), password: password.clone() }));
             }
@@ -222,7 +228,17 @@ fn main() {
                         }
                     }
                     Event::Reliable { item, .. } => {
-                        if let Some(Account::Answer { name, why }) = repl::unpack_account(&item) {
+                        if let Some(Account::ManifestPart { serial, index, total, bytes }) = repl::unpack_account(&item).filter(|_| !told[i]) {
+                            if let Some(list) = manifests[i].take(0, serial, index, total, bytes).as_deref().and_then(game_report) {
+                                let parts = nvf_net::parts::pack(list.as_bytes());
+                                let total = parts.len() as u16;
+                                for (k, bytes) in parts.into_iter().enumerate() {
+                                    s.send_reliable(None, repl::pack_account(&Account::PluginsPart { serial: 1, index: k as u16, total, bytes }));
+                                }
+                                told[i] = true;
+                                println!("netbot {}: told the server its plugins (the server's own list)", i + 1);
+                            }
+                        } else if let Some(Account::Answer { name, why }) = repl::unpack_account(&item) {
                             match (*login, name.is_empty()) {
                                 (_, false) => {
                                     *login = Login::In;
@@ -238,7 +254,11 @@ fn main() {
                                 (_, true) => println!("netbot {}: not logged in: {why}", i + 1),
                             }
                         } else if let Some(Account::SheetAnswer { why }) = repl::unpack_account(&item) {
-                            println!("netbot {}: its character's sheet was refused: {why}", i + 1);
+                            if why.is_empty() {
+                                println!("netbot {}: its character's sheet was taken", i + 1);
+                            } else {
+                                println!("netbot {}: its character's sheet was refused: {why}", i + 1);
+                            }
                         }
                     }
                     // None kept: one made from the sheet.
@@ -278,5 +298,48 @@ fn main() {
     println!("netbot: {joined} of {n} joined, {refused} refused; per bot over {secs:.0} s: {} KB sent, {} KB heard, {events} events", sent / k / 1024, heard / k / 1024);
     if !shakers.is_empty() {
         println!("netbot: {} sockets started {shakes} handshakes, {answered} answered", shakers.len());
+    }
+}
+
+/// What a game loading the server's own plugins and archives reports of them (nvforever
+/// `online::resources::Report`: `{"plugins":[...],"archives":[...]}`), from the server's
+/// manifest's own lists.
+fn game_report(manifest: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(manifest).ok()?;
+    let plugins = json_array(s, "plugins")?;
+    let archives = json_array(s, "archives").unwrap_or("[]");
+    Some(format!("{{\"plugins\":{plugins},\"archives\":{archives}}}"))
+}
+
+/// The JSON array under `key` in `s` (the first one), as it is written.
+fn json_array<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    let at = s.find(&format!("\"{key}\""))? + key.len() + 2;
+    let open = at + s[at..].find('[')?;
+    let (mut depth, mut quoted, mut escaped) = (0i32, false, false);
+    for (k, c) in s[open..].char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '[' | '{' if !quoted => depth += 1,
+            ']' | '}' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&s[open..=open + k]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_manifests_lists_are_the_games_report() {
+        let m = br#"{"plugins":[{"name":"A [x].esm","size":3,"sha256":"ab"}],"share_max":0,"archives":[{"a":"b]"}]}"#;
+        assert_eq!(super::game_report(m).unwrap(), r#"{"plugins":[{"name":"A [x].esm","size":3,"sha256":"ab"}],"archives":[{"a":"b]"}]}"#);
+        assert_eq!(super::game_report(br#"{"plugins":[],"share_max":0}"#).unwrap(), r#"{"plugins":[],"archives":[]}"#);
     }
 }
