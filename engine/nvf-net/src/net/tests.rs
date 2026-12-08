@@ -1569,3 +1569,39 @@ fn the_world_s_state_rides_one_lane_in_order() {
     assert_eq!(of(kind::CHAT, None), (0..100).collect::<Vec<u8>>());
     assert_eq!(of(kind::ACCOUNT, Some(8)), (0..60).collect::<Vec<u8>>());
 }
+
+/// On a link that reorders, a guest hears nothing of the host's stream before its Welcome
+/// (online-server.md §26.52, the live check: a server's plugin list came first, the Welcome
+/// after it was taken as a new server's, and the game waited for a list that never came
+/// again).
+#[test]
+fn a_guest_hears_its_welcome_before_the_stream() {
+    for seed in 1..40u64 {
+        let net = SimNet::new();
+        net.set_noise(None, Noise { delay: Duration::from_millis(20), jitter: Duration::from_millis(120), seed, ..Noise::default() });
+        let hp = net.port();
+        let mut host = Session::host_sim(hp.clone());
+        let mut g = Session::join_sim(net.port(), hp.addr(), "G", new_token());
+        let mut heard = Vec::new();
+        for _ in 0..300 {
+            let now = net.advance(Duration::from_millis(10));
+            host.tick(now);
+            for e in host.take_events() {
+                if let Event::Joined { id, .. } = e {
+                    for i in 0..20u8 {
+                        host.send_reliable(Some(id), vec![kind::ACCOUNT, 6, i]);
+                        host.send_reliable(Some(id), vec![kind::CHAT, i]);
+                    }
+                }
+            }
+            g.tick(now);
+            heard.extend(g.take_events());
+        }
+        let welcomed = heard.iter().position(|e| matches!(e, Event::Welcomed(_))).expect("never welcomed");
+        let first = heard.iter().position(|e| matches!(e, Event::Reliable { .. })).expect("nothing came");
+        assert!(welcomed < first, "seed {seed}: an item came before the Welcome");
+        assert_eq!(heard.iter().filter(|e| matches!(e, Event::Welcomed(_))).count(), 1, "seed {seed}");
+        assert_eq!(heard.iter().filter(|e| matches!(e, Event::Reliable { .. })).count(), 40, "seed {seed}");
+    }
+}
+

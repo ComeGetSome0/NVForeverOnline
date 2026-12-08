@@ -242,6 +242,12 @@ pub struct Traffic {
     pub resent: u64,
 }
 
+/// Whether two numbers of the host's stream are the same or a few apart (a stream the
+/// host named next, or one late on the way); far apart is a new host's.
+fn near_epoch(a: u16, b: u16) -> bool {
+    a == b || (1..=EPOCHS_LATE).contains(&a.wrapping_sub(b)) || (1..=EPOCHS_LATE).contains(&b.wrapping_sub(a))
+}
+
 /// A peer as one side sees it.
 struct Peer {
     id: u8,
@@ -1710,8 +1716,7 @@ impl Session {
                 // this guest go. That is a new welcome even in the same slot (online-server.md
                 // §26.50: a server started again gave the netbots their slots back, nothing
                 // said "welcomed", and none logged in again).
-                let near = |a: u16, b: u16| a == b || (1..=EPOCHS_LATE).contains(&a.wrapping_sub(b)) || (1..=EPOCHS_LATE).contains(&b.wrapping_sub(a));
-                let anew = self.host_epoch.is_some_and(|e| !near(e, epoch));
+                let anew = self.host_epoch.is_some_and(|e| !near_epoch(e, epoch));
                 if *id != Some(given) || anew {
                     // First welcome, or the host restarted and gave a new id: everyone it
                     // knew is announced again by their states.
@@ -1816,6 +1821,16 @@ impl Session {
             }
             Msg::Rel { epoch, lane, frame } => {
                 let Some(lane) = Lane::from_u8(lane) else { return };
+                // A frame before this guest is welcomed, or of a stream far from the one it
+                // follows (a host started again whose Welcome is still on the way), waits
+                // for the Welcome, its sender sends it again: so `Event::Welcomed` comes
+                // before anything of the stream (online-server.md §26.52: on a link that
+                // reorders, a server's plugin list came before the Welcome, the game took
+                // the Welcome as a new server's and waited for a list that never came again;
+                // four netbots of five never logged in).
+                if id.is_none() || self.host_epoch.is_some_and(|e| !near_epoch(e, epoch)) {
+                    return;
+                }
                 // A new stream (the host heard this guest's Hello): what was on the old
                 // one is gone; a frame of one of the last few streams, late on the way, is
                 // dropped. Any other number is a new stream (a host game started again
