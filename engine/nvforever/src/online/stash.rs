@@ -537,6 +537,17 @@ pub fn share_containers_server(
     }
     views_for.sort_unstable();
     views_for.dedup();
+    // A container an operation changed and the database does not have yet: its view waits
+    // for that operation's answer (§26.55), so a player is never shown a change a crash
+    // would take back, and the answer always comes before the view.
+    let unsaved = persist.ops.unsaved_containers();
+    views_for.retain(|&(c, id)| {
+        let wait = unsaved.contains(&c);
+        if wait {
+            st.owed.push((c, id));
+        }
+        !wait
+    });
     for (c, id) in views_for {
         st.serial = st.serial.wrapping_add(1);
         let items: Vec<(u32, i32)> = shown(sim, script.as_deref().and_then(|s| s.rt.as_ref()), c).into_iter().collect();

@@ -419,6 +419,15 @@ impl Ops {
         self.pending.iter().map(|p| p.op.op.clone()).collect()
     }
 
+    /// The containers written by operations not yet kept (§26.55: their views wait for the
+    /// operation's answer).
+    pub fn unsaved_containers(&self) -> BTreeSet<u32> {
+        self.pending.iter().flat_map(|p| p.holders.iter()).filter_map(|(h, _)| match h {
+            Holder::Container(c) => Some(c.0),
+            Holder::Player(_) => None,
+        }).collect()
+    }
+
     /// Gifts waiting for their players' characters.
     pub fn waiting(&self) -> usize {
         self.waiting.len()
@@ -1039,6 +1048,21 @@ mod tests {
         assert!(matches!(ops.seen(&key), Some(Entry { state: State::Saved, .. })));
         assert_eq!((kept(&path, B, PISTOL), kept(&path, B, CAPS), kept(&path, BOX, CAPS), kept(&path, BOX, PISTOL)), (1, 0, 55, 0), "kept as the world is now");
         assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 1);
+    }
+
+    /// A container's view waits while an operation that wrote it is unsaved (§26.55).
+    #[test]
+    fn a_containers_view_waits_while_its_operation_is_unsaved() {
+        let path = temp("view-waits");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        assert!(ops.keep(&mut w, Command::new("seed", "Arcade", String::new(), Plan::new()).rows_of(A)).done());
+        settle(&mut ops, &mut w, |_| true);
+        assert!(ops.unsaved_containers().is_empty());
+        assert!(ops.execute(&mut w, Command::new("put", "Arcade", String::new(), take(A, BOX, &[(STIMPAK, 1)]).unwrap())).done());
+        assert!(ops.unsaved_containers().contains(&0x0010_4C40), "the box's view waits for the put");
+        settle(&mut ops, &mut w, |_| true);
+        assert!(ops.unsaved_containers().is_empty(), "kept: its view goes");
     }
 
     /// A snapshot made while an operation's write failed (§26.54): it waits for the write
