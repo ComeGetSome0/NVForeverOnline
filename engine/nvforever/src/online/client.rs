@@ -14,6 +14,9 @@ pub(super) fn add(app: &mut App) {
         // The server's world followed: its NPCs' looks and places, the syncing screen
         // and the joining flow.
         .add_systems(Update, (follow_looks, follow_npcs, (syncing::syncing, syncing::join_flow).chain()).chain().in_set(OnlineSet::Follow))
+        // This player's own character (`characters`): after the stream and the progress
+        // (the server's answers of this frame).
+        .add_systems(Update, characters::keep_characters.after(progress))
         // This player's movement predicted and the server's answers taken (`predict`,
         // §18.2).
         .add_systems(Update, predict_client.after(take_events).before(stand_ins))

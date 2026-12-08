@@ -80,9 +80,12 @@ pub(super) fn add(app: &mut App) {
         // §26.32: a dungeon's door on a schedule, after the respawn's round so a dungeon
         // made anew is not undone by it).
         .add_systems(Update, (share_npcs, areas::online_areas, (far_combat::far_fights, (respawn::world_respawn, events::events_server).chain())).chain().in_set(Simulate))
-        // Commit: the containers it made at run time and the numbers reserved (`placed`,
-        // §26.46), its world kept in its database (`snapshot`).
-        .add_systems(Update, (placed::placed_server, snapshot::take_snapshots).in_set(Commit))
+        // Commit: its players' characters kept (`characters`: their messages taken, the
+        // database's reads, the stand-ins dressed, the server's own moves and saves), then
+        // the containers it made at run time and the numbers reserved (`placed`, §26.46),
+        // its world kept in its database (`snapshot`). The progress phase's rewards and XP
+        // (`progress`, after this) are kept by the next frame's commit.
+        .add_systems(Update, (characters::keep_characters, (placed::placed_server, snapshot::take_snapshots)).chain().in_set(Commit))
         // Replicate: what the stream carries of this frame, before it is written.
         .add_systems(Update, (replication::dismember_out, replication::grass_fire_out, replication::corpses_out).before(replication::replicate).in_set(Replicate))
         .add_systems(Last, leave::host_ends);

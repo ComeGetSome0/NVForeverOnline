@@ -252,8 +252,6 @@ pub(crate) fn add_shared(app: &mut App) {
         .add_systems(Update, replication::replicate.in_set(OnlineSet::Replicate))
         .add_systems(Update, (downed, revive::bodies, progress, duel_falls, replication::hud).chain().in_set(OnlineSet::Progress))
         .add_systems(Update, peer_emotes.after(social_mates))
-        // An online server's characters (`characters`), after the link's progress.
-        .add_systems(Update, characters::keep_characters.after(progress))
         .add_systems(Last, characters::send_on_leaving.before(leave::host_ends))
         .add_message::<PuppetShot>()
         .add_systems(Update, (stand_ins, draw, peer_lights, pipboy_share, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test));
@@ -2408,6 +2406,9 @@ fn take_events(
                 anims_in.write(crate::consume_anims::PeerAnim { reference, cue });
             }
             // For `progress` (crate::online::progress).
+            // A character's messages go straight to `characters`' queue (stage 5): the
+            // server keeps them in this frame's commit phase, before `progress` runs.
+            Event::Progress { id, what } if for_characters(&what) => chars.characters.heard.push((id, what)),
             Event::Progress { id, what } => online_state.progress_in.push((id, what)),
             // For `predict` (§18.2).
             Event::Inputs { id, first, frames } => online_state.predict.heard(id, first, frames),
@@ -3692,7 +3693,7 @@ fn progress(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::onli
     for (id, what) in online_state.progress_in.drain(..) {
         // An online server's characters ([`characters`]; the server's copy and its
         // changes, stage 1 of the server's authority, are not sent yet).
-        if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } | net::Progress::LevelUp { .. } | net::Progress::Special { .. }) {
+        if for_characters(&what) {
             chars.characters.heard.push((id, what));
             continue;
         }
@@ -3762,6 +3763,13 @@ fn progress(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::onli
         }
         link.send_progress(net_of(what));
     }
+}
+
+/// A [`net::Progress`] that is a character's (its parts, syncs, intents, checks, gains,
+/// level-ups): `characters`' to take ([`characters::keep_characters`]), not the shared
+/// progression's.
+fn for_characters(what: &net::Progress) -> bool {
+    matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } | net::Progress::LevelUp { .. } | net::Progress::Special { .. })
 }
 
 /// A heard [`net::Progress`] as `nvf_play::online::progress` takes it.
