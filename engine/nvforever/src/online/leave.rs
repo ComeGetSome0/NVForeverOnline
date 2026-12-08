@@ -42,7 +42,8 @@ pub(super) fn host_ends(
 
 /// A guest leaves (module notes): to the main menu, told why when its server ended the
 /// game.
-pub(super) fn guest_leaves(mut commands: Commands, mut online_state: ResMut<OnlineState>, mut fighters: ResMut<Fighters>, mut to_menu: MessageReader<nvf_play::pause::MainMenuRequest>) {
+pub(super) fn guest_leaves(mut commands: Commands, mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>, mut fighters: ResMut<Fighters>, mut to_menu: MessageReader<nvf_play::pause::MainMenuRequest>) {
+    let crepl = &mut *crepl;
     let quit = to_menu.read().last().is_some();
     if std::mem::take(&mut online_state.ended) {
         // Why, when the server's plugins are not this game's (`plugin_sync`).
@@ -53,14 +54,14 @@ pub(super) fn guest_leaves(mut commands: Commands, mut online_state: ResMut<Onli
         online_state.parting = true;
         std::env::set_var(ENDED_ENV, text);
         std::env::set_var(NO_LOBBY_ENV, "1");
-        online_state.stop_joining(&mut commands, &mut fighters);
+        online_state.stop_joining(crepl, &mut commands, &mut fighters);
         // Through the commands: this system reads the same messages (one borrow).
         commands.write_message(nvf_play::pause::MainMenuRequest);
     } else if quit && online_state.is_guest() {
         info!("online: leaving the server for the main menu");
         online_state.parting = true;
         std::env::set_var(NO_LOBBY_ENV, "1");
-        online_state.stop_joining(&mut commands, &mut fighters);
+        online_state.stop_joining(crepl, &mut commands, &mut fighters);
     }
 }
 

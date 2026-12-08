@@ -77,7 +77,7 @@ fn ready(now: f32, answered: Option<f32>, presence: bool, host_here_since: Optio
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn syncing(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>,
     loading: Option<Res<Loading>>,
     loc: Option<Res<Location>>,
     player: Option<Res<nvf_play::player::Player>>,
@@ -85,6 +85,7 @@ pub(in crate::online) fn syncing(
     mut screen: ResMut<SyncingScreen>,
     mut st: Local<Sync>,
 ) {
+    let crepl = &mut *crepl;
     let now = time.elapsed_secs();
     let online_state = &mut *online_state;
     let welcomed = online_state.is_guest() && online_state.link.as_ref().and_then(|l| l.id()).is_some();
@@ -106,7 +107,7 @@ pub(in crate::online) fn syncing(
         st.up = false;
         screen.0 = false;
     };
-    if !welcomed || online_state.host_lost || at_main_menu(main_menu.as_deref()) {
+    if !welcomed || crepl.host_lost || at_main_menu(main_menu.as_deref()) {
         down(&mut st, &mut screen, "the host is gone or the lobby ended");
         return;
     }
@@ -118,7 +119,7 @@ pub(in crate::online) fn syncing(
         return;
     }
     if now - st.since >= GIVE_UP {
-        let what = match (st.answered, online_state.presence.complete) {
+        let what = match (st.answered, crepl.presence.complete) {
             (None, _) => "no answer from the host",
             (Some(_), false) => "the host's presence list not whole",
             _ => "the host's NPCs not settled",
@@ -161,8 +162,8 @@ pub(in crate::online) fn syncing(
         }
     }
     let here = loc.as_deref().map(place_of);
-    let host_here_since = online_state.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
-    if ready(now, st.answered, online_state.presence.complete, host_here_since) {
+    let host_here_since = crepl.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
+    if ready(now, st.answered, crepl.presence.complete, host_here_since) {
         down(&mut st, &mut screen, &format!("synced ({})", if host_here_since.is_some() { "the host's NPCs placed here" } else { "the host elsewhere" }));
     }
 }
@@ -281,15 +282,17 @@ const ARRIVE_SERIALS: u32 = 1 << 20;
 /// trip too (a fast travel, a script's move).
 const ARRIVE_JUMP: f32 = 4000.0;
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn arrive(
     time: Res<Time<Real>>,
     game_time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>,
     loading: Option<ResMut<Loading>>,
     loc: Option<Res<Location>>,
     player: Option<Res<nvf_play::player::Player>>,
     mut st: Local<Arrive>,
 ) {
+    let crepl = &mut *crepl;
     let Some(mut loading) = loading else { return };
     let online_state = &mut *online_state;
     let online = online_state.server_heard() && online_state.link.as_ref().and_then(|l| l.id()).is_some();
@@ -299,7 +302,7 @@ pub(in crate::online) fn arrive(
         st.going = None;
         st.place = here;
         st.feet = feet;
-        online_state.arrival = Arrival::default();
+        crepl.arrival = Arrival::default();
         if loading.server_busy {
             loading.server_busy = false;
         }
@@ -307,7 +310,7 @@ pub(in crate::online) fn arrive(
     };
     let now = time.elapsed_secs();
     if !loading.active() {
-        online_state.arrival.at = None;
+        crepl.arrival.at = None;
     }
     let jumped = matches!(here, Place::Exterior(_)) && st.feet.is_some_and(|f| (f[0] - feet[0]).hypot(f[1] - feet[1]) > ARRIVE_JUMP);
     st.feet = Some(feet);
@@ -317,9 +320,9 @@ pub(in crate::online) fn arrive(
     if loading.active() && ((new && st.going.is_none_or(|g| g.place != here)) || (jumped && st.going.is_none())) {
         st.going = Some(Going { place: here, since: now, digest: false, asked: None, answered: None });
         loading.server_busy = true;
-        online_state.npcs.clear();
-        online_state.unheard.clear();
-        online_state.arrival = Arrival { at: Some(here), synced: None };
+        crepl.npcs.clear();
+        crepl.unheard.clear();
+        crepl.arrival = Arrival { at: Some(here), synced: None };
         info!("online: arriving in {here:?}: the loading screen waits for the server's state of it");
     }
     st.place = Some(here);
@@ -334,10 +337,10 @@ pub(in crate::online) fn arrive(
         if g.answered.is_none() && online_state.repl.sync_done == Some(serial) {
             g.answered = Some(now);
             let npcs = if online_state.repl.here_in.0 == serial { std::mem::take(&mut online_state.repl.here_in.1) } else { HashSet::new() };
-            online_state.arrival.synced = Some((here, game_time.elapsed_secs(), npcs));
+            crepl.arrival.synced = Some((here, game_time.elapsed_secs(), npcs));
         }
-        if let (Some(at), Some((_, npcs))) = (g.answered, online_state.arrival.synced_in(Some(here))) {
-            let missing = npcs.iter().filter(|r| !online_state.npcs.contains_key(r)).count();
+        if let (Some(at), Some((_, npcs))) = (g.answered, crepl.arrival.synced_in(Some(here))) {
+            let missing = npcs.iter().filter(|r| !crepl.npcs.contains_key(r)).count();
             if missing == 0 || now - at >= ARRIVE_NPCS {
                 done = Some(format!("the server's state came ({} NPCs, {missing} not heard)", npcs.len()));
             }

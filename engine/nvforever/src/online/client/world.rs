@@ -19,33 +19,34 @@ use crate::online::*;
 #[allow(clippy::type_complexity)]
 pub(in crate::online) fn follow_looks(
     mut commands: Commands,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>,
     (mut script, mut sim, actor_world, mut residents): (Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::sim::SimState>>, Option<Res<ActorWorld>>, Option<ResMut<Residents>>),
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
     solo: Option<Res<nvf_play::save::JoinedServer>>,
 ) {
+    let crepl = &mut *crepl;
     let online_state = &mut *online_state;
     let guest = online_state.link.as_ref().is_some_and(|l| !l.is_host() && l.id().is_some()) && !at_main_menu(main_menu.as_deref()) && solo.is_some();
     if !guest {
-        online_state.looks_taken.clear();
-        online_state.numbered = false;
-        online_state.wear_heard.clear();
-        online_state.wear_taken.clear();
+        crepl.looks_taken.clear();
+        crepl.numbered = false;
+        crepl.wear_heard.clear();
+        crepl.wear_taken.clear();
         return;
     }
     let (Some(script), Some(sim), Some(aw)) = (script.as_deref_mut(), sim.as_deref_mut(), actor_world.as_deref()) else { return };
     let Some(rt) = script.rt.as_mut() else { return };
-    if !online_state.numbered {
+    if !crepl.numbered {
         sim.world.number_created_from(GUEST_CREATED);
-        online_state.numbered = true;
+        crepl.numbered = true;
         info!("online: this game's own created references are numbered from {GUEST_CREATED:#010X}, the host's keep theirs");
     }
-    let newest: Vec<NpcState> = online_state.npcs.values().filter_map(|t| t.samples.back().map(|&(_, s)| s)).collect();
+    let newest: Vec<NpcState> = crepl.npcs.values().filter_map(|t| t.samples.back().map(|&(_, s)| s)).collect();
     let cell = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
     for s in newest {
         let r = FormId(s.reference);
         let key = (s.level, s.all_levels, s.rolls);
-        if s.base == 0 || online_state.looks_taken.get(&r.0) == Some(&key) {
+        if s.base == 0 || crepl.looks_taken.get(&r.0) == Some(&key) {
             continue;
         }
         let name = rt.game.data.name(FormId(s.base));
@@ -67,7 +68,7 @@ pub(in crate::online) fn follow_looks(
         }
         // Taken only once it is known here, so one heard before is taken again.
         let Some(base) = sim.base_of(r.0) else { continue };
-        online_state.looks_taken.insert(r.0, key);
+        crepl.looks_taken.insert(r.0, key);
         let drawn = |aw: &ActorWorld| aw.resolve(base.0, r.0).ok().map(|a| (a.npc, a.female, a.race, a.worn));
         let before = drawn(aw);
         let mut changed = false;
@@ -100,7 +101,7 @@ pub(in crate::online) fn follow_looks(
     }
     // Dressed as the host's game draws it (item 71): the outfits follow the inventory,
     // so it is drawn again in it (`outfits::follow_inventory`).
-    let heard: Vec<(u32, Vec<u32>)> = online_state.wear_heard.iter().filter(|(r, w)| online_state.wear_taken.get(*r) != Some(*w)).map(|(r, w)| (*r, w.clone())).collect();
+    let heard: Vec<(u32, Vec<u32>)> = crepl.wear_heard.iter().filter(|(r, w)| crepl.wear_taken.get(*r) != Some(*w)).map(|(r, w)| (*r, w.clone())).collect();
     for (r, items) in heard {
         let id = FormId(r);
         // An actor the host's game made, not made here yet: later.
@@ -116,7 +117,7 @@ pub(in crate::online) fn follow_looks(
             Ok(false) => {}
             Err(e) => warn!("online: {id} cannot be dressed as the host's game has it: {e}"),
         }
-        online_state.wear_taken.insert(r, items);
+        crepl.wear_taken.insert(r, items);
     }
 }
 
@@ -134,20 +135,21 @@ pub(in crate::online) fn holds_joining_world(joining: bool, seen_guest: bool, li
 /// NVDLC01MQ00 moved the joining guest out of the Sierra Madre bunker to the Mojave there
 /// (its own bTeleportOut was still 0), so the host's later move to the bunker's trigger
 /// left it "too far". Its triggers are held the same way (`script_trigger::held_for_guest`).
-pub(in crate::online) fn hold_joining_world(mut online_state: ResMut<OnlineState>, joining: Option<Res<nvf_play::save::JoinAsked>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut seen_guest: Local<bool>) {
+pub(in crate::online) fn hold_joining_world(online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>, joining: Option<Res<nvf_play::save::JoinAsked>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut seen_guest: Local<bool>) {
+    let crepl = &mut *crepl;
     let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
     *seen_guest |= g.is_remote_client;
     let hold = holds_joining_world(joining.is_some(), *seen_guest, online_state.is_guest());
     if hold {
-        if !online_state.joining_held {
+        if !crepl.joining_held {
             info!("replication: joining: this game's own world logic is held until the host's world reaches it");
         }
-        online_state.joining_held = true;
+        crepl.joining_held = true;
         g.world_logic_off = true;
         g.story_plugins = STORY_PLUGINS.get().cloned().unwrap_or_else(|| vec![0]);
-    } else if online_state.joining_held && !g.is_remote_client {
+    } else if crepl.joining_held && !g.is_remote_client {
         info!("replication: joining ended before the host's world reached this game: its own world logic runs again");
-        online_state.joining_held = false;
+        crepl.joining_held = false;
         g.world_logic_off = false;
     }
 }
@@ -161,7 +163,7 @@ const HIDE_AT_ONCE: f32 = 1.0;
 pub(in crate::online) fn follow_npcs(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>,
     (mut residents, mut stats, mut script): (Option<ResMut<Residents>>, ResMut<CombatStats>, Option<ResMut<nvf_play::script::ScriptState>>),
     mut actors: Query<(Entity, &RefVisual, Option<&mut WeaponHold>, Option<&mut Locomotion>, Has<Remote>, Has<Dying>, &Transform), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
     mut fighters: ResMut<Fighters>,
@@ -175,6 +177,7 @@ pub(in crate::online) fn follow_npcs(
     mut streamed_since: Local<Option<f32>>,
     arm: Option<Res<nvf_play::online::minigames::armwrestle::ArmBodies>>,
 ) {
+    let crepl = &mut *crepl;
     let now = time.elapsed_secs();
     let online_state = &mut *online_state;
     // The host's NPCs reach this game once it is kept as the guest's own (module notes).
@@ -186,13 +189,13 @@ pub(in crate::online) fn follow_npcs(
     // ambushers standing in a trigger volume ran the trigger's quest script there (Tops
     // ambush: VMQTops objective 20 set on the guest's game, two-window check 2026-11-09).
     let parting = (online_state.ended || online_state.parting) && !at_main_menu(main_menu.as_deref());
-    if !guest && parting && online_state.ai_was_off.is_some() {
+    if !guest && parting && crepl.ai_was_off.is_some() {
         return;
     }
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     if !guest {
         // Left the lobby: this game's world is its own again.
-        if let Some(was) = online_state.ai_was_off.take() {
+        if let Some(was) = crepl.ai_was_off.take() {
             online_state.parting = false;
             stats.relay = None;
             if let Some(r) = residents.as_deref_mut() {
@@ -207,16 +210,16 @@ pub(in crate::online) fn follow_npcs(
             }
             // What the host's world hid of this one's is back.
             if let Some(sim) = sim.as_deref_mut() {
-                for r in online_state.hidden.drain() {
+                for r in crepl.hidden.drain() {
                     let _ = sim.world.set_enabled(r, true);
                 }
-                for (r, was) in online_state.presence_was.drain() {
+                for (r, was) in crepl.presence_was.drain() {
                     let _ = sim.world.set_enabled(r, was);
                 }
             }
-            online_state.presence_was.clear();
-            online_state.presence = HostPresence::default();
-            online_state.unheard.clear();
+            crepl.presence_was.clear();
+            crepl.presence = HostPresence::default();
+            crepl.unheard.clear();
             online_state.host_lines = None;
             for (e, v, _, _, marked, _, _) in &mut actors {
                 if marked {
@@ -224,7 +227,7 @@ pub(in crate::online) fn follow_npcs(
                     fighters.set_puppet(v.0, None);
                 }
             }
-            online_state.npcs.clear();
+            crepl.npcs.clear();
             info!("online: this game runs its own NPCs again");
         }
         return;
@@ -234,42 +237,42 @@ pub(in crate::online) fn follow_npcs(
     let here = loc.as_deref().map(place_of);
     // A server has no place of its own (its state's is only the start's): a place it has
     // answered about is settled at once, its NPCs there heard afresh.
-    let synced = online_state.arrival.synced_in(here).map(|(at, _)| at);
-    let settled = synced.map(|at| at - HOST_SETTLE).or(online_state.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since));
+    let synced = crepl.arrival.synced_in(here).map(|(at, _)| at);
+    let settled = synced.map(|at| at - HOST_SETTLE).or(crepl.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since));
     // The host's disables come before its NPC samples (item 186: the Strip crowd the
     // host's scene disabled was enabled here again from the samples sent just before, and
     // 6 of 7 stayed standing): an NPC the host disabled is forgotten here, so the disable
     // below reaches it, and no older sample shows it again until the host enables it.
-    for &(r, on) in &online_state.presence.fresh {
+    for &(r, on) in &crepl.presence.fresh {
         if on {
-            online_state.host_disabled.remove(&r);
+            crepl.host_disabled.remove(&r);
         } else {
-            online_state.host_disabled.insert(r);
-            if online_state.npcs.remove(&r).is_some() {
+            crepl.host_disabled.insert(r);
+            if crepl.npcs.remove(&r).is_some() {
                 info!("online: the host disabled {}: not followed here any more", g.data.name(FormId(r)));
             }
         }
     }
     if let (Some(sim), Some(since)) = (sim.as_deref_mut(), settled) {
-        for r in place_like_host(&mut sim.world, g, &online_state.npcs, &online_state.host_disabled, since + HOST_SETTLE, now) {
-            online_state.hidden.remove(&r);
-            online_state.unheard.remove(&r.0);
+        for r in place_like_host(&mut sim.world, g, &crepl.npcs, &crepl.host_disabled, since + HOST_SETTLE, now) {
+            crepl.hidden.remove(&r);
+            crepl.unheard.remove(&r.0);
         }
     }
     // What the host's scripts enabled or disabled, all over its world (module notes); the
     // NPCs the host draws and the actors hidden here are left to the rest.
     if let Some(sim) = sim.as_deref_mut() {
-        let (npcs, hidden) = (&online_state.npcs, &online_state.hidden);
+        let (npcs, hidden) = (&crepl.npcs, &crepl.hidden);
         online_state.repl.enabled_heard.retain(|_, at| now - *at < STREAM_WINS);
         let streamed = &online_state.repl.enabled_heard;
         let skip = |r: FormId| npcs.contains_key(&r.0) || hidden.contains(&r) || streamed.contains_key(&r.0);
-        let fresh = std::mem::take(&mut online_state.presence.fresh);
-        let mut flipped = follow_presence(&mut sim.world, Flag::Enabled, &fresh, &skip, &mut online_state.presence_was);
+        let fresh = std::mem::take(&mut crepl.presence.fresh);
+        let mut flipped = follow_presence(&mut sim.world, Flag::Enabled, &fresh, &skip, &mut crepl.presence_was);
         if !flipped.is_empty() {
             info!("online: {} references enabled or disabled as in the host's world", flipped.len());
         }
-        if let Some(host) = online_state.presence.whole.take() {
-            let own = undo_own_presence(&mut sim.world, Flag::Enabled, &host, &skip, &mut online_state.presence_was);
+        if let Some(host) = crepl.presence.whole.take() {
+            let own = undo_own_presence(&mut sim.world, Flag::Enabled, &host, &skip, &mut crepl.presence_was);
             if !own.is_empty() {
                 info!("online: {} references this game alone enabled or disabled take the plugins' flags again", own.len());
             }
@@ -296,7 +299,7 @@ pub(in crate::online) fn follow_npcs(
         Place::Interior(c) | Place::Exterior(c) => c,
     });
     let streamed_here = mine.is_some_and(|me| {
-        my_space != 0 && online_state.npcs.values().filter_map(|t| t.samples.back()).any(|(_, n)| n.space == my_space && (n.feet[0] - me[0]).hypot(n.feet[1] - me[1]) <= HIDE_REACH)
+        my_space != 0 && crepl.npcs.values().filter_map(|t| t.samples.back()).any(|(_, n)| n.space == my_space && (n.feet[0] - me[0]).hypot(n.feet[1] - me[1]) <= HIDE_REACH)
     });
     let away = settled.is_none() && streamed_here;
     if away {
@@ -304,7 +307,7 @@ pub(in crate::online) fn follow_npcs(
     } else {
         *streamed_since = None;
     }
-    let centre = match (settled.filter(|s| now - s >= HIDE_AFTER), online_state.host, *streamed_since, mine) {
+    let centre = match (settled.filter(|s| now - s >= HIDE_AFTER), crepl.host, *streamed_since, mine) {
         (Some(_), _, _, Some(me)) if synced.is_some() => Some(me),
         (Some(_), Some(host), _, _) => Some(host.feet),
         (None, _, Some(since), Some(me)) if now - since >= HIDE_AFTER => Some(me),
@@ -312,11 +315,11 @@ pub(in crate::online) fn follow_npcs(
     };
     // Behind an interior's loading screen and just after: this game's own actors there the
     // server did not list are hidden at once, not after [`HIDE_AFTER`].
-    if let (Some(sim), Some(Place::Interior(c)), Some((at, listed))) = (sim.as_deref_mut(), here, online_state.arrival.synced_in(here)) {
+    if let (Some(sim), Some(Place::Interior(c)), Some((at, listed))) = (sim.as_deref_mut(), here, crepl.arrival.synced_in(here)) {
         if now - at <= HIDE_AT_ONCE {
             for (_, v, ..) in &actors {
                 let id = FormId(v.0);
-                if is_puppet(v.0) || listed.contains(&v.0) || online_state.npcs.contains_key(&v.0) || space_of_ref(&sim.world, id) != c || !online_state.hidden.insert(id) {
+                if is_puppet(v.0) || listed.contains(&v.0) || crepl.npcs.contains_key(&v.0) || space_of_ref(&sim.world, id) != c || !crepl.hidden.insert(id) {
                     continue;
                 }
                 info!("online: {} is not in the server's world here: hidden before it is seen", g.data.name(id));
@@ -325,29 +328,29 @@ pub(in crate::online) fn follow_npcs(
         }
     }
     match (sim.as_deref_mut(), centre) {
-        (Some(sim), Some(centre)) if synced.is_some() || !online_state.npcs.is_empty() => {
+        (Some(sim), Some(centre)) if synced.is_some() || !crepl.npcs.is_empty() => {
             let drawn: Vec<(u32, [f32; 3])> = actors.iter().map(|(_, v, _, _, _, _, t)| (v.0, t.translation.to_array())).collect();
-            let heard: HashSet<u32> = online_state.npcs.keys().copied().collect();
+            let heard: HashSet<u32> = crepl.npcs.keys().copied().collect();
             let missing = not_in_hosts_world(&drawn, &heard, centre, HIDE_REACH);
-            online_state.unheard.retain(|r, _| missing.contains(r));
+            crepl.unheard.retain(|r, _| missing.contains(r));
             for r in missing {
-                let since = *online_state.unheard.entry(r).or_insert(now);
-                if now - since < HIDE_AFTER || !online_state.hidden.insert(FormId(r)) {
+                let since = *crepl.unheard.entry(r).or_insert(now);
+                if now - since < HIDE_AFTER || !crepl.hidden.insert(FormId(r)) {
                     continue;
                 }
                 info!("online: {} is not in the host's world here: hidden{}", g.data.name(FormId(r)), if away { " (away from the host)" } else { "" });
                 let _ = sim.world.set_enabled(FormId(r), false);
             }
         }
-        _ => online_state.unheard.clear(),
+        _ => crepl.unheard.clear(),
     }
     // The lines the host's NPCs are saying, as long as each lasts.
     let me = online_state.link.as_ref().and_then(|l| l.id());
     let lines = online_state.host_lines.as_ref().map_or_else(Vec::new, |(at, lines)| lines_in(lines, now - at, me));
-    let npcs = &online_state.npcs;
+    let npcs = &crepl.npcs;
     g.set_remote_speech(lines, |r| npcs.contains_key(&r.0));
-    if online_state.ai_was_off.is_none() {
-        online_state.ai_was_off = Some(g.toggles.actors_ai_off);
+    if crepl.ai_was_off.is_none() {
+        crepl.ai_was_off = Some(g.toggles.actors_ai_off);
         stats.relay = Some(Vec::new());
         info!("online: the host runs the world: this game's NPCs follow the host's");
     }
@@ -356,7 +359,7 @@ pub(in crate::online) fn follow_npcs(
     g.is_remote_client = true;
     // Replication (phase 4): the host runs the world's logic, this game draws it (held
     // already while joining, [`hold_joining_world`]).
-    if !g.world_logic_off || std::mem::take(&mut online_state.joining_held) {
+    if !g.world_logic_off || std::mem::take(&mut crepl.joining_held) {
         g.world_logic_off = true;
         g.story_plugins = STORY_PLUGINS.get().cloned().unwrap_or_else(|| vec![0]);
         info!("replication: this guest runs no world logic (story plugins {:?}); the host's world is drawn", g.story_plugins);
@@ -376,9 +379,9 @@ pub(in crate::online) fn follow_npcs(
             link.send_hit(encode_hit(&h));
         }
     }
-    online_state.npcs.retain(|_, t| t.samples.back().is_some_and(|(at, _)| now - at < NPC_FORGET));
+    crepl.npcs.retain(|_, t| t.samples.back().is_some_and(|(at, _)| now - at < NPC_FORGET));
     let dt = time.delta_secs();
-    let poses: HashMap<u32, RemotePose> = online_state
+    let poses: HashMap<u32, RemotePose> = crepl
         .npcs
         .iter_mut()
         .filter_map(|(&r, t)| {
@@ -416,7 +419,7 @@ pub(in crate::online) fn follow_npcs(
     let mut bodies = HashSet::new();
     for (e, v, hold, lo, marked, dying, _) in &mut actors {
         let r = v.0;
-        let Some(t) = online_state.npcs.get_mut(&r) else {
+        let Some(t) = crepl.npcs.get_mut(&r) else {
             if marked {
                 commands.entity(e).remove::<Remote>();
                 fighters.set_puppet(r, None);
@@ -482,7 +485,7 @@ pub(in crate::online) fn follow_npcs(
         }
     }
     // Deaths: dead here too; a body drawn now falls as the host's did (`deaths`).
-    for (&r, t) in &online_state.npcs {
+    for (&r, t) in &crepl.npcs {
         let Some(&(_, s)) = t.samples.back() else { continue };
         if !s.has(npc_flag::DEAD) || g.is_dead(FormId(r)) {
             continue;
@@ -495,8 +498,8 @@ pub(in crate::online) fn follow_npcs(
     // Knockdowns (queue item 104): lying here while the host's lies, held down (this
     // game's own clock would get it up after its time), and getting up when the host's
     // does; `knockouts.rs` draws the fall and the get-up from the game's knockout.
-    knocked.retain(|r| online_state.npcs.contains_key(r));
-    for (&r, t) in &online_state.npcs {
+    knocked.retain(|r| crepl.npcs.contains_key(r));
+    for (&r, t) in &crepl.npcs {
         let Some(&(_, s)) = t.samples.back() else { continue };
         let id = FormId(r);
         if g.is_dead(id) {

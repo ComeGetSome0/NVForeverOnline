@@ -482,7 +482,7 @@ pub(super) fn loose_server(time: Res<Time>, mut online_state: ResMut<OnlineState
 pub(super) fn replicate(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>,
+    mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>,
     (mut sim, mut script, actor_world, mut residents): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<ActorWorld>>, Option<ResMut<Residents>>),
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
@@ -490,6 +490,7 @@ pub(super) fn replicate(
     solo: Option<Res<nvf_play::save::JoinedServer>>,
     mut picked: MessageReader<nvf_play::activate::PickedUp>,
 ) {
+    let crepl = &mut *crepl;
     let srepl = &mut *srepl;
     let chars = &mut *chars;
     let started = Instant::now();
@@ -541,7 +542,7 @@ pub(super) fn replicate(
         if std::mem::take(&mut online_state.repl.held_for_solo) {
             info!("replication: this game is kept as the guest's own; the host's stream ({} messages waiting) is applied", online_state.repl.inbox.len());
         }
-        let moved = guest_side(&mut commands, online_state, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
+        let moved = guest_side(&mut commands, online_state, crepl, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
         forge(online_state, chars, sim, now);
         for (form, n) in std::mem::take(&mut online_state.repl.excuses) {
             chars.characters.excuse(form, n);
@@ -1017,7 +1018,7 @@ fn snapshot_lag(floor: &mut Option<i64>, here_ms: u32, host_ms: u32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
+fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, crepl: &mut crate::online::ClientReplication, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
     sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
     // The references whose place changed here (their collision follows).
@@ -1051,8 +1052,8 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, sim: &mut
                         if let Value::Enabled { enabled, deleted } = c.value {
                             r.enabled_heard.insert(c.reference, now);
                             if enabled && !deleted {
-                                online_state.host_disabled.remove(&c.reference);
-                            } else if online_state.host_disabled.insert(c.reference) && online_state.npcs.remove(&c.reference).is_some() {
+                                crepl.host_disabled.remove(&c.reference);
+                            } else if crepl.host_disabled.insert(c.reference) && crepl.npcs.remove(&c.reference).is_some() {
                                 info!("replication: the host disabled {:#010X}: not followed here any more", c.reference);
                             }
                         }
@@ -1211,7 +1212,7 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, sim: &mut
                     if super::traced(p.reference) {
                         info!("online trace: {:08X} pose heard at {now:.3}: ({:.0}, {:.0}, {:.0})", p.reference, n.feet[0], n.feet[1], n.feet[2]);
                     }
-                    let t = online_state.npcs.entry(p.reference).or_default();
+                    let t = crepl.npcs.entry(p.reference).or_default();
                     t.samples.push_back((now, n));
                     while t.samples.len() > 8 {
                         t.samples.pop_front();
@@ -1230,7 +1231,7 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, sim: &mut
         let feet = player.feet;
         // Not this game's own created references, nor its actors hidden as not in the
         // host's world here (`not_in_hosts_world`).
-        let hidden = &online_state.hidden;
+        let hidden = &crepl.hidden;
         let refs: Vec<FormId> = sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && k.0 < GUEST_CREATED && !hidden.contains(&k)).collect();
         let mut d = Digest { refs: Vec::new() };
         for rf in refs {

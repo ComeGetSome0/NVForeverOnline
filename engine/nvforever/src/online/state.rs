@@ -6,6 +6,8 @@
 //!   part that holds anything of the log-in.
 //! - [`PersistenceQueue`]: what goes to the database and comes back from its thread (the
 //!   operations' journal and writes, the containers the server made, the world's snapshots).
+//! - [`ServerCharacters`], [`ServerReplication`], [`ServerChecks`]: the server's own parts.
+//! - [`ClientReplication`]: a player's game's copy of its server's world.
 //!
 //! What is still in `OnlineState` and why: the note's list (§26.47).
 
@@ -127,4 +129,50 @@ pub(crate) struct ServerChecks {
     pub(in crate::online) checks: super::checks::Checks,
     /// Its players' hits judged by its own rules (`server::hits`).
     pub(in crate::online) hits: super::hits::Hits,
+}
+
+/// A player's game's copy of its server's world (stage 5): the server's own state as
+/// heard, its NPCs' samples, its places, its world's presence and doors, its NPCs' looks,
+/// and how this game's own world logic is held while it follows. What this game shows of
+/// it is drawn from here; nothing here drives the server's characters. Inserted for both
+/// roles; a server leaves it empty.
+#[derive(Resource, Default)]
+pub(crate) struct ClientReplication {
+    /// The host's newest state (guests only).
+    pub(in crate::online) host: Option<nvf_net::net::PlayerState>,
+    pub(in crate::online) host_lost: bool,
+    /// A guest's: the host's NPCs as heard, by reference.
+    pub(in crate::online) npcs: std::collections::HashMap<u32, super::NpcTrack>,
+    /// A guest's: the host's place, and since when it has been there (seconds of `Time`).
+    pub(in crate::online) host_place: Option<(nvf_net::net::Place, f32)>,
+    /// A player's: the place it is arriving in, and the one the server answered about.
+    pub(in crate::online) arrival: super::client::syncing::Arrival,
+    /// A guest's: its own actors near the host that the host's world does not have, since
+    /// when each has not been heard of, and those it disabled ((`not_in_hosts_world`)).
+    pub(in crate::online) unheard: std::collections::HashMap<u32, f32>,
+    pub(in crate::online) hidden: std::collections::HashSet<fnv_sim::FormId>,
+    /// A guest's: references the host's scripts disabled (and have not enabled since):
+    /// an NPC sample of the host's from before the disable does not show it here again
+    /// ((`place_like_host`); item 186).
+    pub(in crate::online) host_disabled: std::collections::HashSet<u32>,
+    /// A guest's: the host's world's presence as heard ((`follow_presence`)), and the
+    /// enabled flags it changed in this world, as they were (put back on leaving).
+    pub(in crate::online) presence: super::HostPresence,
+    pub(in crate::online) presence_was: std::collections::HashMap<fnv_sim::FormId, bool>,
+    pub(in crate::online) doors_heard: super::HostPresence,
+    pub(in crate::online) doors_was: std::collections::HashMap<fnv_sim::FormId, bool>,
+    /// A guest's: the host's level, all-levels flag and rolls taken for each NPC
+    /// ((`follow_looks`)), and whether its own created references are numbered from
+    /// `GUEST_CREATED` yet.
+    pub(in crate::online) looks_taken: std::collections::HashMap<u32, (u16, bool, u8)>,
+    pub(in crate::online) numbered: bool,
+    /// A guest: what the host's game draws each of its NPCs wearing and holding
+    /// (`net::Msg::Wear`), and what this game last dressed each in ((`follow_looks`)).
+    pub(in crate::online) wear_heard: std::collections::HashMap<u32, Vec<u32>>,
+    pub(in crate::online) wear_taken: std::collections::HashMap<u32, Vec<u32>>,
+    /// A guest following the host's world: whether this game's actors' AI was off before.
+    pub(in crate::online) ai_was_off: Option<bool>,
+    /// A joining guest: its own world logic is held until it is flagged a guest
+    /// ((`hold_joining_world`)).
+    pub(in crate::online) joining_held: bool,
 }

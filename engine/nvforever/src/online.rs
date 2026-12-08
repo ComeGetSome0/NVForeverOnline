@@ -165,7 +165,7 @@ mod client;
 mod wire;
 mod state;
 pub(crate) use state::Sessions;
-use state::{PersistenceQueue, ServerCharacters, ServerChecks, ServerReplication};
+use state::{ClientReplication, PersistenceQueue, ServerCharacters, ServerChecks, ServerReplication};
 pub use wire::{decode_look, encode_look};
 pub use server::admin::note_load_order;
 use wire::*;
@@ -518,6 +518,7 @@ impl Plugin for OnlinePlugin {
             .init_resource::<ServerCharacters>()
             .init_resource::<ServerReplication>()
             .init_resource::<ServerChecks>()
+            .init_resource::<ClientReplication>()
             .insert_resource(role());
         // The frame's online work in its phases ([`OnlineSet`]) and the systems both roles run.
         configure_phases(app);
@@ -708,9 +709,6 @@ pub(crate) struct OnlineState {
     base: u32,
     name: String,
     peers: BTreeMap<u8, Peer>,
-    /// The host's newest state (guests only).
-    host: Option<PlayerState>,
-    host_lost: bool,
     /// This game was a guest and is no longer: it left the lobby, the host ended it, or
     /// the host refused or never answered it. Not for a load's restart: the old run keeps
     /// its link until it ends, the new run joins again.
@@ -722,17 +720,6 @@ pub(crate) struct OnlineState {
     join_code: Option<String>,
     joining: Joining,
     finding_since: Option<f32>,
-    /// A guest's: the host's NPCs as heard, by reference.
-    npcs: HashMap<u32, NpcTrack>,
-    /// A guest following the host's world: whether this game's actors' AI was off before.
-    ai_was_off: Option<bool>,
-    /// A joining guest: its own world logic is held until it is flagged a guest
-    /// ([`hold_joining_world`]).
-    joining_held: bool,
-    /// A guest's: the host's place, and since when it has been there (seconds of `Time`).
-    host_place: Option<(Place, f32)>,
-    /// A player's: the place it is arriving in, and the one the server answered about.
-    arrival: client::syncing::Arrival,
     /// This player is down: since when (seconds of `Time`), and whether it was told it
     /// can respawn.
     downed_at: Option<f32>,
@@ -758,18 +745,6 @@ pub(crate) struct OnlineState {
     /// players who left), and when the bodies were last checked for strays.
     strays: Vec<u32>,
     swept_at: f32,
-    /// A guest's: its own actors near the host that the host's world does not have, since
-    /// when each has not been heard of, and those it disabled ([`not_in_hosts_world`]).
-    unheard: HashMap<u32, f32>,
-    hidden: HashSet<FormId>,
-    /// A guest's: references the host's scripts disabled (and have not enabled since):
-    /// an NPC sample of the host's from before the disable does not show it here again
-    /// ([`place_like_host`]; item 186).
-    host_disabled: HashSet<u32>,
-    /// A guest's: the host's world's presence as heard ([`follow_presence`]), and the
-    /// enabled flags it changed in this world, as they were (put back on leaving).
-    presence: HostPresence,
-    presence_was: HashMap<FormId, bool>,
     /// Doors ([`share_doors`]): each door's open flag as last seen here, the doors this
     /// player used lately (and when), the doors others opened or closed (who, the door,
     /// open) not yet applied; a guest's: the host's doors' list as heard and the flags it
@@ -777,17 +752,6 @@ pub(crate) struct OnlineState {
     doors_seen: HashMap<u32, bool>,
     door_used: HashMap<u32, f32>,
     doors_in: Vec<(u8, u32, bool)>,
-    doors_heard: HostPresence,
-    doors_was: HashMap<FormId, bool>,
-    /// A guest's: the host's level, all-levels flag and rolls taken for each NPC
-    /// ([`follow_looks`]), and whether its own created references are numbered from
-    /// [`GUEST_CREATED`] yet.
-    looks_taken: HashMap<u32, (u16, bool, u8)>,
-    numbered: bool,
-    /// A guest: what the host's game draws each of its NPCs wearing and holding
-    /// (`net::Msg::Wear`), and what this game last dressed each in ([`follow_looks`]).
-    wear_heard: HashMap<u32, Vec<u32>>,
-    wear_taken: HashMap<u32, Vec<u32>>,
     /// A guest's: the lines the host's NPCs are saying, and when they came.
     host_lines: Option<(f32, Vec<net::LineView>)>,
     /// Shared progression heard, for [`progress`].
@@ -941,18 +905,11 @@ impl OnlineState {
             base,
             name,
             peers: BTreeMap::new(),
-            host: None,
-            host_lost: false,
             left_lobby: false,
             port: DEFAULT_PORT,
             join_code: None,
             joining: Joining::Idle,
             finding_since: None,
-            npcs: HashMap::new(),
-            ai_was_off: None,
-            joining_held: false,
-            host_place: None,
-            arrival: Default::default(),
             downed_at: None,
             told_respawn: false,
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
@@ -963,20 +920,9 @@ impl OnlineState {
             revived_by: None,
             strays: Vec::new(),
             swept_at: 0.0,
-            unheard: HashMap::new(),
-            hidden: HashSet::new(),
-            host_disabled: HashSet::new(),
-            presence: HostPresence::default(),
-            presence_was: HashMap::new(),
             doors_seen: HashMap::new(),
             door_used: HashMap::new(),
             doors_in: Vec::new(),
-            doors_heard: HostPresence::default(),
-            doors_was: HashMap::new(),
-            looks_taken: HashMap::new(),
-            numbered: false,
-            wear_heard: HashMap::new(),
-            wear_taken: HashMap::new(),
             host_lines: None,
             progress_in: Vec::new(),
             stash: Default::default(),
@@ -1037,13 +983,13 @@ impl OnlineState {
         }
     }
 
-    fn stop_joining(&mut self, commands: &mut Commands, fighters: &mut Fighters) {
+    fn stop_joining(&mut self, crepl: &mut ClientReplication, commands: &mut Commands, fighters: &mut Fighters) {
         self.left_lobby |= self.is_guest();
         self.link = None;
         self.join_code = None;
         self.joining = Joining::Idle;
-        self.host = None;
-        self.host_lost = false;
+        crepl.host = None;
+        crepl.host_lost = false;
         self.forget_peers(commands, fighters);
     }
 
@@ -1085,7 +1031,7 @@ type LobbyReads<'w> = (Option<Res<'w, Tables>>, Option<Res<'w, nvf_play::script:
 fn lobby(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>,
     mut asks: MessageReader<LobbyRequest>,
     mut state: ResMut<LobbyState>,
     mut fighters: ResMut<Fighters>,
@@ -1097,6 +1043,7 @@ fn lobby(
     mut told_failure: Local<Option<String>>,
     (mut runs, mut join_run): (MessageWriter<nvf_play::lobby::JoinRun>, Local<bool>),
 ) {
+    let crepl = &mut *crepl;
     let now = time.elapsed_secs();
     let online_state = &mut *online_state;
     let mut say = |n: String| {
@@ -1110,7 +1057,7 @@ fn lobby(
             // A guest leaves its server (dropping the link says goodbye) and plays on alone
             // in its own world.
             LobbyRequest::Leave if online_state.is_guest() => {
-                online_state.stop_joining(&mut commands, &mut fighters);
+                online_state.stop_joining(crepl, &mut commands, &mut fighters);
                 say("You left the server".into());
             }
             LobbyRequest::Leave => {}
@@ -1118,12 +1065,12 @@ fn lobby(
                 if online_state.is_host() {
                     continue;
                 }
-                online_state.stop_joining(&mut commands, &mut fighters);
+                online_state.stop_joining(crepl, &mut commands, &mut fighters);
                 online_state.start_joining(at);
             }
             LobbyRequest::Cancel => {
                 if online_state.is_guest() && at_main_menu(main_menu.as_deref()) {
-                    online_state.stop_joining(&mut commands, &mut fighters);
+                    online_state.stop_joining(crepl, &mut commands, &mut fighters);
                 }
                 if matches!(online_state.joining, Joining::Failed(_)) {
                     online_state.joining = Joining::Idle;
@@ -1703,7 +1650,9 @@ fn pipboy_share(
 }
 
 /// Hand the link this game's newest state (it sends it on its own thread).
-fn send(online_state: Res<OnlineState>, player: Option<Res<Player>>, loc: Option<Res<Location>>, state: Option<Res<State<PlayState>>>, main_menu: Option<Res<nvf_play::main_menu::MainMenu>>, doing: Doing, mut was_lying: Local<bool>) {
+#[allow(clippy::too_many_arguments)]
+fn send(online_state: Res<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>, player: Option<Res<Player>>, loc: Option<Res<Location>>, state: Option<Res<State<PlayState>>>, main_menu: Option<Res<nvf_play::main_menu::MainMenu>>, doing: Doing, mut was_lying: Local<bool>) {
+    let crepl = &mut *crepl;
     let (Some(link), Some(player), Some(loc)) = (online_state.link.as_ref(), player, loc) else { return };
     // At the main menu there is no player yet (the link says it is there all the same).
     if at_main_menu(main_menu.as_deref()) {
@@ -1711,7 +1660,7 @@ fn send(online_state: Res<OnlineState>, player: Option<Res<Player>>, loc: Option
     }
     // Behind a loading screen the place is the one being left (keep the last state sent)
     // until the trip is made: then the server is told at once (`client::syncing::arrive`).
-    if state.as_ref().is_some_and(|s| *s.get() == PlayState::Loading) && online_state.arrival.at != Some(place_of(&loc)) {
+    if state.as_ref().is_some_and(|s| *s.get() == PlayState::Loading) && crepl.arrival.at != Some(place_of(&loc)) {
         return;
     }
     let mut s = PlayerState::at(place_of(&loc), player.feet, player.heading);
@@ -1877,7 +1826,7 @@ fn is_melee(world: Option<&ActorWorld>, weapon: Option<FormId>) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn leave_world(
     commands: &mut Commands,
-    online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters,
+    online_state: &mut OnlineState, crepl: &mut crate::online::ClientReplication, chars: &mut crate::online::ServerCharacters,
     fighters: &mut Fighters,
     actor_world: Option<&ActorWorld>,
     tables: Option<&mut Tables>,
@@ -1917,7 +1866,7 @@ fn leave_world(
         }
     }
     if id == 0 {
-        online_state.host = None;
+        crepl.host = None;
     }
 }
 
@@ -1926,7 +1875,7 @@ fn take_events(
     mut commands: Commands,
     time: Res<Time>,
     mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
-    mut fighters: ResMut<Fighters>,
+    (mut crepl, mut fighters): (ResMut<crate::online::ClientReplication>, ResMut<Fighters>),
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     actor_world: Option<Res<ActorWorld>>,
     mut remote_hits: MessageWriter<RemoteHit>,
@@ -1935,6 +1884,7 @@ fn take_events(
     (joined, mut knock, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
     (mut phys, parts, loc): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>),
 ) {
+    let crepl = &mut *crepl;
     let vet = &mut *vet;
     let srepl = &mut *srepl;
     let chars = &mut *chars;
@@ -1991,7 +1941,7 @@ fn take_events(
                     if let Some((entry, why)) = replaced {
                         warn!("online: {} is in {}'s slot before its end was heard", session, entry.id);
                         let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
-                        leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, entry.id.slot(), true);
+                        leave_world(&mut commands, online_state, crepl, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, entry.id.slot(), true);
                         sessions::release(online_state, vet, srepl, chars, &mut sessions, &mut persist, &entry, &why);
                     }
                 }
@@ -2035,9 +1985,9 @@ fn take_events(
             }
             Event::State { id, state } => {
                 if id == 0 {
-                    online_state.host = Some(state);
-                    if online_state.host_place.is_none_or(|(p, _)| p != state.place) {
-                        online_state.host_place = Some((state.place, now));
+                    crepl.host = Some(state);
+                    if crepl.host_place.is_none_or(|(p, _)| p != state.place) {
+                        crepl.host_place = Some((state.place, now));
                     }
                 }
                 // A change of place is taken only by a way there (`authority`, §26.6).
@@ -2128,18 +2078,18 @@ fn take_events(
             }
             Event::Left(id) => {
                 let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
-                leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, id, is_host);
+                leave_world(&mut commands, online_state, crepl, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, id, is_host);
                 // The one way a session's share is let go (`sessions`).
                 if let Some((entry, why)) = closed.take() {
                     sessions::release(online_state, vet, srepl, chars, &mut sessions, &mut persist, &entry, &why);
                 }
             }
             Event::HostLost => {
-                online_state.host_lost = true;
+                crepl.host_lost = true;
                 notes.push("Lost the server: reconnecting".into());
             }
             Event::HostBack => {
-                online_state.host_lost = false;
+                crepl.host_lost = false;
                 notes.push("Reconnected to the server".into());
             }
             Event::HostKey { addr, key } => {
@@ -2157,13 +2107,13 @@ fn take_events(
             }
             Event::HostKeyChanged { .. } => {}
             Event::HostGone => {
-                online_state.host = None;
+                crepl.host = None;
                 online_state.ended = true;
                 notes.push("The server has stopped".into());
             }
             Event::Npcs(list) => {
                 for n in list {
-                    let track = online_state.npcs.entry(n.reference).or_default();
+                    let track = crepl.npcs.entry(n.reference).or_default();
                     // A state after a pause in the host's (more than three rounds) that
                     // puts it far on: where a guest's copy is then put at once
                     // ([`NpcTrack::pose`]), to tell what the host did meanwhile.
@@ -2310,11 +2260,11 @@ fn take_events(
                 }
             }
             Event::Lines(lines) => online_state.host_lines = Some((now, lines)),
-            Event::Presence { list: net::LIST_ENABLED, serial, page, pages, refs } => online_state.presence.hear(serial, page, pages, refs),
-            Event::Presence { list: net::LIST_OPEN, serial, page, pages, refs } => online_state.doors_heard.hear(serial, page, pages, refs),
+            Event::Presence { list: net::LIST_ENABLED, serial, page, pages, refs } => crepl.presence.hear(serial, page, pages, refs),
+            Event::Presence { list: net::LIST_OPEN, serial, page, pages, refs } => crepl.doors_heard.hear(serial, page, pages, refs),
             Event::Presence { list: net::LIST_CAMPFIRE, pages, refs, .. } => online_state.campfires.hear(pages, refs),
             Event::Presence { .. } => {}
-            Event::Wear(npcs) => online_state.wear_heard.extend(npcs),
+            Event::Wear(npcs) => crepl.wear_heard.extend(npcs),
             Event::Campfire { id, reference } => online_state.campfires.asked.push((id, reference)),
             Event::Door { id, reference, open } => online_state.doors_in.push((id, reference, open)),
             Event::Clock(c) => {
@@ -3078,12 +3028,13 @@ fn door_open(world: &fnv_sim::World, r: FormId) -> Option<bool> {
 /// host makes its list, a guest follows it.
 #[allow(clippy::too_many_arguments)]
 fn share_doors(
-    mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, chars: Res<crate::online::ServerCharacters>,
+    mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, chars: Res<crate::online::ServerCharacters>,
     time: Res<Time>,
     doors: Option<Res<nvf_play::doors::Doors>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut used: MessageReader<nvf_play::world_sounds::Activated>,
 ) {
+    let crepl = &mut *crepl;
     let vet = &mut *vet;
     let srepl = &mut *srepl;
     let chars = &*chars;
@@ -3095,8 +3046,8 @@ fn share_doors(
             online_state.doors_seen.clear();
             online_state.door_used.clear();
             online_state.doors_in.clear();
-            online_state.doors_heard = HostPresence::default();
-            online_state.doors_was.clear();
+            crepl.doors_heard = HostPresence::default();
+            crepl.doors_was.clear();
             srepl.doors_made = None;
         }
         return;
@@ -3134,7 +3085,7 @@ fn share_doors(
         }
         if door_open(&sim.world, r).is_some_and(|was| was != open) {
             if !is_host {
-                online_state.doors_was.entry(r).or_insert(!open);
+                crepl.doors_was.entry(r).or_insert(!open);
             }
             Flag::Open.set(&mut sim.world, r, open);
             info!("online: {} {} door {:#010X}", if id == 0 { "the host".to_string() } else { label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone())) }, if open { "opened" } else { "closed" }, r.0);
@@ -3149,10 +3100,10 @@ fn share_doors(
     } else {
         let used = &online_state.door_used;
         let skip = |r: FormId| used.contains_key(&r.0);
-        let fresh = std::mem::take(&mut online_state.doors_heard.fresh);
-        let mut n = follow_presence(&mut sim.world, Flag::Open, &fresh, &skip, &mut online_state.doors_was).len();
-        if let Some(host) = online_state.doors_heard.whole.take() {
-            n += undo_own_presence(&mut sim.world, Flag::Open, &host, &skip, &mut online_state.doors_was).len();
+        let fresh = std::mem::take(&mut crepl.doors_heard.fresh);
+        let mut n = follow_presence(&mut sim.world, Flag::Open, &fresh, &skip, &mut crepl.doors_was).len();
+        if let Some(host) = crepl.doors_heard.whole.take() {
+            n += undo_own_presence(&mut sim.world, Flag::Open, &host, &skip, &mut crepl.doors_was).len();
         }
         if n > 0 {
             info!("online: {n} doors opened or closed as in the host's world");
