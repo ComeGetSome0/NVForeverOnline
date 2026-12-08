@@ -4838,3 +4838,98 @@ them); a world loading on the server while a command comes (the test covers it).
 **Left**: the 31 fields above (the module states as resources of their own is the next
 mechanical step); the per-message tables by slot (above); the pickpocket's and the
 theft's world lendings.
+
+### 26.49 Netbots play an action script: every player action on the wire, judged by the server (2026-12-08)
+
+Branch `online/netbot-actions-0` (from `online/p1-server` after §26.48). No message,
+packet, database or save format changes: protocol 179, schema 8.
+
+**What.** `netbot` takes an action script (`--script <file>` or `NVF_NETBOT_SCRIPT`; the
+steps are listed in `engine/nvf-net/src/bin/netbot/script.rs`). Each bot named in it
+(`@2 ...` for the second) plays its steps once logged in, with a player's game's own
+messages only, and prints one line a step: the server's answer (`answered`, `REFUSED:
+<why>`, or `no refusal heard`) and its state after (where it stands, its health when the
+server said it, its stacks, the counts of the step's items). The older aids
+(`NVF_NETBOT_STASH`, `NVF_NETBOT_DROP`, `NVF_NETBOT_PICKUP`) are short scripts now
+(`script::shortcuts`). `NVF_NETBOT_NAME=<name>` names the bots `<name>1`, `<name>2`...:
+a bot not named `NetBot<n>` is judged as a player (the server lets its own netbots skip
+the hit rules and the place checks, `accounts::is_netbot`), so it also tells the server
+its plugins (`PluginsPart`, the server's own manifest as its game's report) and, after
+its sheet, sends its first character (`CharacterPart`) as a player's game does.
+
+| Step | Messages | Seen live |
+| --- | --- | --- |
+| `wear`, `takeoff`, `wield`, `unwield` | intents EQUIP/UNEQUIP, the state's weapon and worn list | yes; one not held is refused ("put on, none held") |
+| `use`, `spend`, `mods` | intents USE/SPENT/MODS | yes (Stimpak, water, ammo) |
+| `drop <item> <n> [mods] [condition]`, `pickup` | `Loose::Dropped`, `Loose::Took` (with `xN` sent N times under one number) | yes, both answered once |
+| `open`, `close`, `put`, `take` | `Stash` | yes (a body's loot) |
+| `steal <npc> <item> <n>`, `sneak on/off` | `Stash::Steal`, the sneaking flag | yes: unnoticed or caught by the server's roll |
+| `hit <target> ...` (an NPC or `player <name>`) | the hit, as a game sends it | yes: Chet hit back; a PvP hit (8 dealt, 2 after the armour) |
+| `hurt`, `fell`, `respawn`, `revive` | `Progress::Hurt`, `Life` | yes: hurt 450 killed, the server's body and points, respawn with the kit |
+| `barter-open`, `barter`, `craft` | `Trade` | yes: under the price refused, at it done; a craft without ingredients refused |
+| `wager` (house, or `with=` players) | `Wager` | yes: a win within 3x, one over refused; a pistol for 20 caps between the bots |
+| `say`, `near` (and `/commands`) | `Chat` | yes (`/god` on and off) |
+| `goto <x y z>/npc/player/body/home` | the state, walking at a run | yes |
+| `enter interior/world <cell> <x y z>` | the state's place: the door's other side | yes: Chet's store and back, "a door" |
+| `waitchat`, `wait`, `pace`, `let`, `sync` | (a cue between bots; the items' sum) | yes |
+| `talk`, `choose`, `leave`, `door`, `unlock`, `gm` | `Progress::Talk*`, the door and unlock messages, `Gm::Spawn` | `gm` yes; the others are sent, not checked |
+
+**What a bot cannot do** (no client menus, no world of its own): it knows no prices (a
+barter names the caps; the server's refusal says the price it allows), no merchant's
+stock beyond the server's view, no door's other side (the script gives it, from the
+data: `fnvtool esm decode` of the door's XTEL), no NPC it was not sent (the server sends
+the NPCs of the bot's area; inside Chet's store none came, so `goto npc chet` fails
+there, though barter, steal and hit pass the server's reach). A minigame is only its stake
+and its result (`wager`); the server cannot know the game was played. Its health shows
+only when the server sends it (`CharDelta`).
+
+**The server's `bots`** puts scripted bots' lines (`NVF_NETBOT_SCRIPT` set) in its own
+log. A scripted bot sends no state before the server puts it somewhere (or 5 s after its
+log-in, when the server has no first-join point): no "change of place refused" at the
+start.
+
+**Smoke** `online-netbot-actions`: the server starts Tester1 and Tester2 (game masters by
+`--admins`, so each spawns what it needs and the run holds for new and returning
+accounts) with `tools/smoke/fixtures/netbot-actions.txt`; the first-join point, spawn
+points and kit are the test folder's (`tools/smoke/fixtures/online-*.txt`). 30 lines
+expected (the server's own for each action, the bots' for theirs), 6 forbidden (a panic,
+an unsent step, a missed cue, a lost character, a refused move).
+
+**Found in the live checks and fixed** (netbot, its own commits): the bot never sent its
+first character, so the server knew none and refused every item move ("no character
+known"); a cue heard before its `waitchat` began was missed; a bot that gave its weapon
+away still wielded it; a dead bot still wore what was in its body. No server bug found:
+every refusal seen was the rule's ("not the merchant's price", "the merchant no longer
+has that", "no such stakes against it", "500 for a stake of 10, at most 30", "Player(n)
+gives 1 of ..., holds 0").
+
+**Tests**: netbot's own (the script's parsing, the shortcuts, the sync's items), not run
+beyond clippy (the owner's word, 2026-12-04). Clippy -D warnings (nvf-net, nvforever; all
+targets). `tools/smoke verify`; smoke `online-server-start`, `online-netbots-join`,
+`online-gate`, `online-flood`, `online-netbot-actions`: 5 PASS (the new one on a new
+database and again on its accounts coming back).
+
+**Live** (release-quick, a copy of the baseline database, two bots as Tester1 and Tester2
+against a server with the test folder's settings), the items §26.44-26.48 left "not
+checked live":
+
+| Item | Result |
+| --- | --- |
+| barter (§26.44) | under the price refused ("allow -110"), at it done; a sale done |
+| recipe (§26.44) | a Stimpak made; again without the ingredients refused |
+| steal (§26.44) | unnoticed once, caught once (the server's roll) |
+| stake (§26.44, §26.45) | darts against the house: 10 staked, 25 paid, 500 refused; a trade between players: a pistol for 20 caps, each side's claim paid once and a claim with no stake refused |
+| drop, pickup (§26.44) | each sent twice under one number: made and taken once |
+| death (§26.44) | hurt 450: "died (the server's word)", a body with its 4 stacks, 2 points offered |
+| item used (§26.45) | Stimpak and water: taken (99 left) |
+| hit with a client (§26.45) | an NPC hit (Chet, 5) and hit back; a PvP hit |
+| respawn (§26.45) | back at the mailbox with the kit; the body looted (10 rounds) |
+| character saved at a kick (§26.42) | `kick`: "saves Tester1's character (left: 691 bytes, 5 item rows)"; logged in again with the same items (22 caps, 99 Stimpaks) |
+| loot of a body | open, take 10 of 24 rounds, close |
+
+**Not checked live**: a restock and an event's loot (time-driven: a netbot run is short);
+a player moved out of an event's dungeon (bots can go through doors now, not tried); the
+plugins' refusal and the log-in timeout kick; a real game's client (netbots only).
+
+**Left**: a `goto` to the nearest NPC heard; the prices from the server's view (the barter
+names its caps); `talk`, `door`, `unlock` checked against the server's answers.
