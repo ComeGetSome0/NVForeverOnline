@@ -47,9 +47,11 @@ craft 0x00165AEA 1 uses=0x000250A8*1,0x0013B2BA*1,0x0013B2B9*1 makes=stimpak*1
 goto -69318 3528 8381
 enter interior 0x001057F1 -13.8 598.8 544.5
 barter-open chet
+# a Stimpak sold first (the merchant's stock is random), then bought back: under its
+# price, then at it
+barter chet $stock sell=stimpak*1 paid=1
 barter chet $stock buy=stimpak*1 paid=-80
 barter chet $stock buy=stimpak*1 paid=-120
-barter chet $stock sell=stimpak*1 paid=1
 sneak on
 steal chet caps 1
 sneak off
