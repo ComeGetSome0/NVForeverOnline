@@ -260,7 +260,11 @@ pub fn wagers_server(
         }
         return;
     }
-    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    // A world or its scripts loading: the stakes wait with those waiting already.
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else {
+        online_state.ledger.waiting.extend(due);
+        return;
+    };
     for (id, w, since) in due {
         let who = sessions.account_in(id).unwrap_or("?").to_string();
         match one(online_state, &mut persist, sim, rt, id, &who, &w, now) {

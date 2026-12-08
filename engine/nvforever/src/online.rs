@@ -3924,6 +3924,34 @@ fn act(
 mod tests {
     use super::*;
 
+    /// Stage 5 (§26.47): a player's command heard while the server's world (or its scripts)
+    /// is loading waits in its queue for it, rather than being taken and dropped: a take
+    /// from a container, a barter, a respawn's ask and a drop. Before, the stash's, the
+    /// trades' and the lives' systems took their queue first and then found no world.
+    #[test]
+    fn a_command_heard_while_the_world_loads_waits_for_it() {
+        use bevy::ecs::system::RunSystemOnce;
+        use nvf_net::repl;
+        let mut st = OnlineState::new(0, "server".into());
+        st.link = Some(Link::new(Session::host(0).expect("a UDP port of this PC")));
+        st.repl.stash_in.push((1, repl::Stash::Take { serial: 1, container: 0xFF00_0100, item: 0x0F, count: 3 }));
+        st.repl.trade_in.push((1, repl::Trade::Craft { serial: 2, recipe: 0x0001_0000, times: 1, uses: vec![(0x0F, 1)], makes: vec![(0x0001_5169, 1)] }));
+        st.repl.life_in.push((1, repl::Life::Respawn { choice: 0 }));
+        st.repl.loose_in.push((1, repl::Loose::Took { serial: 3, reference: 0xFF00_0200 }));
+        let mut world = World::new();
+        world.insert_resource(st);
+        world.insert_resource(Sessions::default());
+        world.insert_resource(PersistenceQueue::default());
+        world.insert_resource(Time::<()>::default());
+        // No `SimState` and no scripts: the world is loading.
+        world.run_system_once(stash::share_containers_server).expect("the stash's system runs");
+        world.run_system_once(trade::trades_server).expect("the trades' system runs");
+        world.run_system_once(life::lives_server).expect("the lives' system runs");
+        world.run_system_once(replication::loose_server).expect("the drops' system runs");
+        let r = &world.resource::<OnlineState>().repl;
+        assert_eq!((r.stash_in.len(), r.trade_in.len(), r.life_in.len(), r.loose_in.len()), (1, 1, 1, 1), "every command still waits");
+    }
+
     /// Stage 5 (§26.47): the server's systems and a player's game's, each with the phases and
     /// the systems both run, build as a schedule of their own: no cycle in the phases' order,
     /// no system in two phases, no order said against a phase that contradicts it.

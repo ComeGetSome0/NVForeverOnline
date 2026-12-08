@@ -139,14 +139,16 @@ pub fn trades_client(mut online_state: ResMut<OnlineState>, mut online: Option<R
 /// The server, each frame (module notes): the barter and crafting its players ask for.
 pub fn trades_server(mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, progress: Option<Res<nvf_play::online::progress::OnlineProgress>>) {
     let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.trade_in);
     if online_state.link.is_none() {
+        online_state.repl.trade_in.clear();
         return;
     }
+    // A world loading: the trades wait in their queue.
+    let Some(sim) = sim.as_deref_mut() else { return };
+    let heard = std::mem::take(&mut online_state.repl.trade_in);
     if heard.is_empty() {
         return;
     }
-    let Some(sim) = sim.as_deref_mut() else { return };
     for (id, m) in heard {
         let who = online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
         // A barter's or a recipe's own number (its serial, `server::ops`): heard again, it

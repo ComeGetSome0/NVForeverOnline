@@ -188,12 +188,14 @@ pub fn share_containers_server(
     progress: Option<Res<nvf_play::online::progress::OnlineProgress>>,
 ) {
     let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.stash_in);
     let Some(link) = online_state.link.as_ref() else {
         online_state.stash = Stashes::default();
         return;
     };
+    // A world loading: the players' moves wait in their queue (taken only once there is a
+    // world to make them on).
     let Some(sim) = sim.as_deref_mut() else { return };
+    let heard = std::mem::take(&mut online_state.repl.stash_in);
     // The containers the database keeps, once, on the world the server plays.
     if !online_state.stash.kept_put && script.as_deref().is_some_and(|s| s.rt.is_some()) {
         if online_state.characters.store().is_none() {

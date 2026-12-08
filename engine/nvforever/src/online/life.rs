@@ -231,12 +231,14 @@ pub(in crate::online) fn lives_server(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
     let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.life_in);
     let Some(link) = online_state.link.as_ref() else {
         online_state.life = Lives::default();
+        online_state.repl.life_in.clear();
         return;
     };
+    // A world or its scripts loading: the asks wait in their queue.
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    let heard = std::mem::take(&mut online_state.repl.life_in);
     let now = time.elapsed_secs();
     let set = settings();
     let st = &mut online_state.life;
