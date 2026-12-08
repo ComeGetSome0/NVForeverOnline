@@ -805,9 +805,12 @@ fn server_holdings(
                         let a = actor.expect("current");
                         let r = truth(&mut k.last, &mut sim.world, id, actor).map_or(Err("no character known".to_string()), |inv| super::holdings::apply(inv, kind, form, value));
                         if r.is_ok() {
-                            for _ in 0..value {
-                                nvf_play::script::with_world(rt, sim, |rt| rt.game.read_book(a, f));
-                            }
+                            // The world lent to the scripts once for every book (stage 5).
+                            nvf_play::script::with_world(rt, sim, |rt| {
+                                for _ in 0..value {
+                                    rt.game.read_book(a, f);
+                                }
+                            });
                         }
                         r
                     } else if kind == intent::USE && sig == Some(*b"ALCH") && current {
@@ -816,7 +819,8 @@ fn server_holdings(
                         if has < value || value <= 0 {
                             Err(format!("{value} of {form:#010X} used, {has} held"))
                         } else {
-                            (0..value).try_for_each(|_| nvf_play::script::with_world(rt, sim, |rt| rt.game.consume(a, f).map(|_| ())))
+                            // The world lent to the scripts once for every unit (stage 5).
+                            nvf_play::script::with_world(rt, sim, |rt| (0..value).try_for_each(|_| rt.game.consume(a, f).map(|_| ())))
                         }
                     } else if kind == intent::MODS {
                         // The weapon in hand's mods (§26.37): on the stand-in's unit, each

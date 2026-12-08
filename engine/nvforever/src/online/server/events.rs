@@ -450,7 +450,12 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                     // Nobody stands inside while it is made anew.
                     move_out(online_state, &f, &words(&rule.say_moved, &f.title, 0.0), now);
                     if rule.reset {
-                        let done = nvf_play::script::with_world(rt, sim, |rt| rt.game.reset_dungeon(f.cell));
+                        // The dungeon made anew and its loot given in one lending of the
+                        // world to the scripts (stage 5); the database told after.
+                        let (done, filled) = nvf_play::script::with_world(rt, sim, |rt| {
+                            let done = rt.game.reset_dungeon(f.cell);
+                            (done, fill_loot(&mut rt.game, &f, &mut ev_rng()))
+                        });
                         if let Some(store) = online_state.characters.store() {
                             for r in done.kept() {
                                 store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.0));
@@ -461,7 +466,6 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                                 store.set_loose(Vec::new(), gone, false);
                             }
                         }
-                        let filled = nvf_play::script::with_world(rt, sim, |rt| fill_loot(&mut rt.game, &f, &mut ev_rng()));
                         // Given by the loot presets: kept as one operation, each container's
                         // rows as they are now (§26.45).
                         if !filled.is_empty() {
