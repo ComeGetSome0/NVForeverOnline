@@ -1046,15 +1046,18 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
 /// §26.50: a reference is made before its components). At most [`EARLY_MAX`] wait for one
 /// reference, none longer than [`EARLY_KEEP`].
 fn hold_early(early: &mut HashMap<u32, (f32, Vec<Change>)>, mut changes: Vec<Change>, unmade: impl Fn(u32) -> bool, now: f32) -> Vec<Change> {
+    // Made earlier in this item: not in the world yet (applied after), not held.
+    let mut made = HashSet::new();
     let mut i = 0;
     while i < changes.len() {
         let c = &changes[i];
         if matches!(c.value, Value::Exists { .. } | Value::Item { .. }) {
+            made.insert(c.reference);
             if let Some((_, waited)) = early.remove(&c.reference) {
                 let at = i + 1;
                 changes.splice(at..at, waited);
             }
-        } else if matches!(c.value.comp(), comp::ENABLED | comp::PLACE | comp::OPEN | comp::LOCK) && unmade(c.reference) {
+        } else if matches!(c.value.comp(), comp::ENABLED | comp::PLACE | comp::OPEN | comp::LOCK) && !made.contains(&c.reference) && unmade(c.reference) {
             let e = early.entry(c.reference).or_insert_with(|| (now, Vec::new()));
             let c = changes.remove(i);
             if e.1.len() < EARLY_MAX {
