@@ -113,3 +113,18 @@ pub(crate) struct ServerReplication {
     /// The ways between places, read once the world is (`server::passages`).
     pub(in crate::online) passages: Option<super::passages::Passages>,
 }
+
+/// The server's checks of what its players' games say they did (stage 5): their hits and
+/// moves held to the world (`server::authority`), their drops, pickups, unlocks, doors and
+/// carried objects (`server::checks`, §26.20), their hits judged by the server's own rules
+/// (`server::hits`); each keeps its refusals and suspects. Inserted for both roles; a
+/// player's game leaves it empty.
+#[derive(Resource, Default)]
+pub(crate) struct ServerChecks {
+    /// Its players' hits and moves checked (`server::authority`).
+    pub(in crate::online) authority: super::authority::Authority,
+    /// Its players' drops, pickups, unlocks and doors checked (`server::checks`).
+    pub(in crate::online) checks: super::checks::Checks,
+    /// Its players' hits judged by its own rules (`server::hits`).
+    pub(in crate::online) hits: super::hits::Hits,
+}

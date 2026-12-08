@@ -357,13 +357,13 @@ fn announce(online_state: &OnlineState, text: &str) {
 }
 
 /// The players inside moved out by the door, each told `text`.
-fn move_out(online_state: &mut OnlineState, f: &Found, text: &str, now: f32) -> usize {
+fn move_out(online_state: &mut OnlineState, vet: &mut crate::online::ServerChecks, f: &Found, text: &str, now: f32) -> usize {
     let ids = inside(online_state, f.cell);
     let (world, interior, pos, yaw) = f.out;
     let place = if interior != 0 { Place::Interior(interior) } else { Place::Exterior(world) };
     for &id in &ids {
         let Some(link) = online_state.link.as_ref() else { break };
-        online_state.authority.expect(id, place, pos, now);
+        vet.authority.expect(id, place, pos, now);
         link.send_reliable(Some(id), repl::pack_life(&repl::Life::SpawnAt { world, interior, pos, yaw, kit: Vec::new() }));
         link.send_reliable(Some(id), repl::pack_notice(text));
         info!("event: player {} ({}) moved out of {} to ({:.0}, {:.0}, {:.0})", id + 1, online_state.peers.get(&id).map_or("?", |p| p.name.as_str()), f.title, pos[0], pos[1], pos[2]);
@@ -377,7 +377,9 @@ fn left(at: f32, now: f32) -> f32 {
 }
 
 /// Each frame on a server (module notes).
-pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut ev: ResMut<Events>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+#[allow(clippy::too_many_arguments)]
+pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut ev: ResMut<Events>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    let vet = &mut *vet;
     let chars = &mut *chars;
     let now = time.elapsed_secs();
     if now - ev.last < EVERY {
@@ -449,7 +451,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                 }
                 if now >= opens {
                     // Nobody stands inside while it is made anew.
-                    move_out(online_state, &f, &words(&rule.say_moved, &f.title, 0.0), now);
+                    move_out(online_state, vet, &f, &words(&rule.say_moved, &f.title, 0.0), now);
                     if rule.reset {
                         // The dungeon made anew and its loot given in one lending of the
                         // world to the scripts (stage 5); the database told after.
@@ -504,7 +506,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                 }
                 if now >= shuts {
                     set_door(&mut sim.world, &f, false);
-                    let moved = if rule.on_close == OnClose::Out { move_out(online_state, &f, &words(&rule.say_moved, &f.title, 0.0), now) } else { 0 };
+                    let moved = if rule.on_close == OnClose::Out { move_out(online_state, vet, &f, &words(&rule.say_moved, &f.title, 0.0), now) } else { 0 };
                     run.phase = Phase::Shut { opens: next.max(now + 1.0) };
                     run.said.clear();
                     announce(online_state, &words(&rule.say_close, &f.title, 0.0));

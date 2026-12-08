@@ -447,10 +447,11 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
 #[allow(clippy::type_complexity)]
 pub(super) fn receive(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>,
+    mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>,
     (mut sim, mut script, phys): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<nvf_play::phys::PhysState>>),
     mut repose: MessageWriter<nvf_play::RefRepose>,
 ) {
+    let vet = &mut *vet;
     let srepl = &mut *srepl;
     let chars = &mut *chars;
     let online_state = &mut *online_state;
@@ -460,18 +461,20 @@ pub(super) fn receive(
     }
     // A world loading: the messages wait in the inbox (as before the split).
     let Some(sim) = sim.as_deref_mut() else { return };
-    for id in host_inbox(online_state, srepl, chars, sim, script.as_deref_mut(), phys.as_deref(), time.elapsed_secs()) {
+    for id in host_inbox(online_state, vet, srepl, chars, sim, script.as_deref_mut(), phys.as_deref(), time.elapsed_secs()) {
         repose.write(nvf_play::RefRepose { form_id: id });
     }
 }
 
 /// The server's players' drops and pickups (the commands phase, stage 5): [`host_loose`].
-pub(super) fn loose_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<super::PersistenceQueue>, sessions: Res<super::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn loose_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<super::PersistenceQueue>, sessions: Res<super::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+    let vet = &mut *vet;
     let srepl = &mut *srepl;
     let chars = &mut *chars;
     // A world loading: the drops and pickups wait in their queue.
     let Some(sim) = sim.as_deref_mut() else { return };
-    host_loose(&mut online_state, srepl, chars, &sessions, &mut persist, sim, time.elapsed_secs());
+    host_loose(&mut online_state, vet, srepl, chars, &sessions, &mut persist, sim, time.elapsed_secs());
 }
 
 /// The host's side and the guest's, each frame (module notes).
@@ -637,7 +640,8 @@ pub(super) fn tell_rules(link: &Link, id: u8, friendly_fire: bool, unlocked: u8)
 /// references a carry moved (their collision follows). Before, the stream's writing did
 /// this in the middle of its frame ([`replicate`]), and the systems that take the queues
 /// ran after the stream; now they run after this, in the commands phase.
-fn host_inbox(online_state: &mut OnlineState, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
+#[allow(clippy::too_many_arguments)]
+fn host_inbox(online_state: &mut OnlineState, vet: &mut crate::online::ServerChecks, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
     let mut moved = Vec::new();
     let r = &mut online_state.repl;
     let h = &mut srepl.stream;
@@ -688,7 +692,7 @@ fn host_inbox(online_state: &mut OnlineState, srepl: &mut crate::online::ServerR
                         let kind = checks::Carried { sig: base.and_then(|b| sim.forms.sig(b)), item: base.is_some_and(|b| sim.world.forms.item(b).is_some()), living, dynamic };
                         if let Err(why) = checks::judge_carry(kind, at, checks::spot_of(&sim.world, rf), c.pos) {
                             let who = online_state.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
-                            online_state.checks.refuse(chars.characters.store(), &who, id, "carry", &format!("{} {rf}: {why}", sim.ref_name(None, rf.0).unwrap_or("?")), now);
+                            vet.checks.refuse(chars.characters.store(), &who, id, "carry", &format!("{} {rf}: {why}", sim.ref_name(None, rf.0).unwrap_or("?")), now);
                             h.resend(id, c.reference);
                             continue;
                         }
@@ -737,12 +741,12 @@ fn host_inbox(online_state: &mut OnlineState, srepl: &mut crate::online::ServerR
                                 let actor = online_state.peers.get(&id).and_then(|p| p.actor);
                                 let at = actor.and_then(|a| checks::spot_of(&sim.world, a));
                                 let in_hand = online_state.peers.get(&id).and_then(|p| p.samples.back()).map_or(0, |(_, s)| s.weapon);
-                                let had = super::characters::held_by(&chars.characters, actor, &sim.world, id, item).is_some_and(|n| n > 0) || online_state.hits.has_spent(id, &[(item, 0)], now, super::server::hits::THROWN_WINDOW);
+                                let had = super::characters::held_by(&chars.characters, actor, &sim.world, id, item).is_some_and(|n| n > 0) || vet.hits.has_spent(id, &[(item, 0)], now, super::server::hits::THROWN_WINDOW);
                                 let blast = matches!(sim.forms.sig(FormId(item)).as_ref().map(|s| &s[..]), Some(b"EXPL" | b"ENCH" | b"PROJ"));
                                 let space = at.and_then(|a| a.0);
                                 if let Err(why) = checks::judge_grass(at, (space, pos), item == in_hand || had, blast && in_hand != 0) {
                                     let who = online_state.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
-                                    online_state.checks.refuse(chars.characters.store(), &who, id, "grass fire", &format!("{item:#010X} at ({:.0}, {:.0}, {:.0}): {why}", pos[0], pos[1], pos[2]), now);
+                                    vet.checks.refuse(chars.characters.store(), &who, id, "grass fire", &format!("{item:#010X} at ({:.0}, {:.0}, {:.0}): {why}", pos[0], pos[1], pos[2]), now);
                                     continue;
                                 }
                             }
@@ -1377,7 +1381,8 @@ const DROP_STILL: f32 = 1.0;
 /// The server: its players' dropped items and pickups (queue item 135, module notes),
 /// each checked first (`online::server::checks`, §26.20): a drop only of what the
 /// player's stand-in holds and near it, a pickup only within its reach.
-fn host_loose(online_state: &mut OnlineState, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &super::Sessions, persist: &mut super::PersistenceQueue, sim: &mut nvf_play::sim::SimState, now: f32) {
+#[allow(clippy::too_many_arguments)]
+fn host_loose(online_state: &mut OnlineState, vet: &mut crate::online::ServerChecks, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &super::Sessions, persist: &mut super::PersistenceQueue, sim: &mut nvf_play::sim::SimState, now: f32) {
     use super::server::checks::{self, Spot};
     let Some(link) = online_state.link.as_ref() else { return };
     let heard = std::mem::take(&mut srepl.stream.loose_in);
@@ -1410,7 +1415,7 @@ fn host_loose(online_state: &mut OnlineState, srepl: &mut crate::online::ServerR
                     Ok(n) => n,
                     Err(why) => {
                         let what = format!("{} x{count} ({base:#010X}): {why}", sim.name(FormId(base)).unwrap_or("?"));
-                        online_state.checks.refuse(chars.characters.store(), &who, id, "drop", &what, now);
+                        vet.checks.refuse(chars.characters.store(), &who, id, "drop", &what, now);
                         // Its game takes its own copy away, and is told what it holds.
                         answer(link, &mut persist.ops, id, key, &why, Loose::Refused { reference: local, base, count: 0 });
                         chars.characters.recount(id, base);
@@ -1435,7 +1440,7 @@ fn host_loose(online_state: &mut OnlineState, srepl: &mut crate::online::ServerR
                             other => {
                                 let _ = sim.world.set_deleted(made, true);
                                 let what = format!("{} x{count} ({base:#010X}): {other:?}", sim.name(FormId(base)).unwrap_or("?"));
-                                online_state.checks.refuse(chars.characters.store(), &who, id, "drop", &what, now);
+                                vet.checks.refuse(chars.characters.store(), &who, id, "drop", &what, now);
                                 answer(link, &mut persist.ops, id, key, &what, Loose::Refused { reference: local, base, count: 0 });
                                 chars.characters.recount(id, base);
                                 continue;
@@ -1453,7 +1458,7 @@ fn host_loose(online_state: &mut OnlineState, srepl: &mut crate::online::ServerR
                         }
                         r.loose += 1;
                         if n < count {
-                            online_state.checks.refuse(chars.characters.store(), &who, id, "drop", &format!("{} x{count} ({base:#010X}): its stand-in held {n}, which alone is placed", sim.name(FormId(base)).unwrap_or("?")), now);
+                            vet.checks.refuse(chars.characters.store(), &who, id, "drop", &format!("{} x{count} ({base:#010X}): its stand-in held {n}, which alone is placed", sim.name(FormId(base)).unwrap_or("?")), now);
                             chars.characters.recount(id, base);
                         }
                         info!("replication: player {} dropped {} x{n}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"));
@@ -1488,7 +1493,7 @@ fn host_loose(online_state: &mut OnlineState, srepl: &mut crate::online::ServerR
                     Some((base, count, true, dropped)) => {
                         if let Err(why) = checks::within(at, checks::spot_of(&sim.world, rf), checks::PICK_REACH) {
                             let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
-                            online_state.checks.refuse(chars.characters.store(), &who, id, "pickup", &what, now);
+                            vet.checks.refuse(chars.characters.store(), &who, id, "pickup", &what, now);
                             answer(link, &mut persist.ops, id, key, &what, Loose::Refused { reference, base, count });
                             h.resend(id, reference);
                             continue;
@@ -1514,7 +1519,7 @@ fn host_loose(online_state: &mut OnlineState, srepl: &mut crate::online::ServerR
                         let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
                         if let Outcome::Refused(why) = persist.ops.execute(&mut live, cmd) {
                             let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
-                            online_state.checks.refuse(chars.characters.store(), &who, id, "pickup", &what, now);
+                            vet.checks.refuse(chars.characters.store(), &who, id, "pickup", &what, now);
                             answer(link, &mut persist.ops, id, key, &what, Loose::Refused { reference, base, count });
                             h.resend(id, reference);
                             continue;

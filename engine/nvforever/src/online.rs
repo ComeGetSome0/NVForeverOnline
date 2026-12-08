@@ -165,7 +165,7 @@ mod client;
 mod wire;
 mod state;
 pub(crate) use state::Sessions;
-use state::{PersistenceQueue, ServerCharacters, ServerReplication};
+use state::{PersistenceQueue, ServerCharacters, ServerChecks, ServerReplication};
 pub use wire::{decode_look, encode_look};
 pub use server::admin::note_load_order;
 use wire::*;
@@ -517,6 +517,7 @@ impl Plugin for OnlinePlugin {
             .init_resource::<PersistenceQueue>()
             .init_resource::<ServerCharacters>()
             .init_resource::<ServerReplication>()
+            .init_resource::<ServerChecks>()
             .insert_resource(role());
         // The frame's online work in its phases ([`OnlineSet`]) and the systems both roles run.
         configure_phases(app);
@@ -797,13 +798,6 @@ pub(crate) struct OnlineState {
     key_refused: std::collections::BTreeSet<std::net::SocketAddr>,
     /// The server's plugins checked and fetched before the log-in ([`plugin_sync`]).
     plugin_sync: plugin_sync::PluginSync,
-    /// An online server's checks of its players' hits and moves ([`authority`]).
-    authority: authority::Authority,
-    /// An online server's checks of its players' drops, pickups, unlocks and doors
-    /// ([`checks`], §26.20).
-    checks: checks::Checks,
-    /// The server: its players' hits judged by its own rules (`hits`).
-    hits: hits::Hits,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
     /// The chat (`chat`).
@@ -988,9 +982,6 @@ impl OnlineState {
             stash: Default::default(),
             key_refused: Default::default(),
             plugin_sync: Default::default(),
-            authority: Default::default(),
-            checks: Default::default(),
-            hits: Default::default(),
             predict: Default::default(),
             chats: Default::default(),
             gm: Default::default(),
@@ -1934,7 +1925,7 @@ fn leave_world(
 fn take_events(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
     mut fighters: ResMut<Fighters>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     actor_world: Option<Res<ActorWorld>>,
@@ -1944,6 +1935,7 @@ fn take_events(
     (joined, mut knock, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
     (mut phys, parts, loc): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>),
 ) {
+    let vet = &mut *vet;
     let srepl = &mut *srepl;
     let chars = &mut *chars;
     let now = time.elapsed_secs();
@@ -1978,7 +1970,7 @@ fn take_events(
         // What each system keeps of a player is released when its session closes
         // (`sessions::release`), not by who is here now.
         let spent = std::mem::take(&mut chars.characters.spent_in);
-        online_state.hits.spent(spent, now);
+        vet.hits.spent(spent, now);
         sessions.gate.log_guard(link.guard_counts(), wall);
         gate::let_in(link, &mut sessions);
         if let (None, Some(rt), Some(sim)) = (srepl.passages.as_ref(), rt.as_deref(), sim.as_deref()) {
@@ -2000,7 +1992,7 @@ fn take_events(
                         warn!("online: {} is in {}'s slot before its end was heard", session, entry.id);
                         let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
                         leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, entry.id.slot(), true);
-                        sessions::release(online_state, srepl, chars, &mut sessions, &mut persist, &entry, &why);
+                        sessions::release(online_state, vet, srepl, chars, &mut sessions, &mut persist, &entry, &why);
                     }
                 }
                 Heard::Closed(entry, why) => closed = Some((entry, why)),
@@ -2059,7 +2051,7 @@ fn take_events(
                     let actor = online_state.peers.get(&id).and_then(|p| p.actor);
                     let (k, world) = (&chars.characters, sim.as_deref().map(|s| &s.world));
                     let passable = |d: FormId| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, id, key.0).unwrap_or(0) > 0));
-                    if !free && !online_state.authority.judge_place(srepl.passages.as_ref(), &passable, id, state.place, state.feet, now) {
+                    if !free && !vet.authority.judge_place(srepl.passages.as_ref(), &passable, id, state.place, state.feet, now) {
                         continue;
                     }
                 }
@@ -2071,7 +2063,7 @@ fn take_events(
                 }
                 // The server's watch over its sneaking, attacks and reloads (`hits`, §26.37).
                 if server() && id != 0 {
-                    online_state.hits.observe(id, &state, now);
+                    vet.hits.observe(id, &state, now);
                 }
                 let p = online_state.peers.entry(id).or_default();
                 p.samples.push_back((now, state));
@@ -2139,7 +2131,7 @@ fn take_events(
                 leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, id, is_host);
                 // The one way a session's share is let go (`sessions`).
                 if let Some((entry, why)) = closed.take() {
-                    sessions::release(online_state, srepl, chars, &mut sessions, &mut persist, &entry, &why);
+                    sessions::release(online_state, vet, srepl, chars, &mut sessions, &mut persist, &entry, &why);
                 }
             }
             Event::HostLost => {
@@ -2239,10 +2231,10 @@ fn take_events(
                         // a player's from its states, an NPC's as the server noted it.
                         let past: Vec<[f32; 3]> = match online_state.peers.values().find(|p| p.actor == Some(h.target)) {
                             Some(p) => p.samples.iter().filter(|(t, _)| now - t <= authority::LAG_BACK).map(|(_, s)| s.feet).collect(),
-                            None => online_state.authority.past(h.target.0, now),
+                            None => vet.authority.past(h.target.0, now),
                         };
                         if let (Some(c), Some(sim)) = (combat.as_deref(), sim.as_deref()) {
-                            if !online_state.authority.check_hit(c, &sim.world, id, by, shown, &h, &past, now) {
+                            if !vet.authority.check_hit(c, &sim.world, id, by, shown, &h, &past, now) {
                                 refuse(&mut persist.ops);
                                 continue;
                             }
@@ -2259,15 +2251,15 @@ fn take_events(
                                     target_player: online_state.peers.values().find(|p| p.actor == Some(h.target)).and_then(|p| p.samples.back()).map(|&(_, s)| s),
                                     shooter_cloaked: chars.cloaked.contains(&id),
                                 };
-                                let space = match (phys.as_deref(), loc.as_deref(), online_state.authority.last(id)) {
+                                let space = match (phys.as_deref(), loc.as_deref(), vet.authority.last(id)) {
                                     (Some(phys), Some(loc), Some((place, _))) => space_for(phys, place_of(loc), place),
                                     _ => None,
                                 };
-                                match hits::judge(&mut online_state.hits, &mut chars.characters, c, sim, rt, phys.as_deref_mut(), parts.as_deref(), space, (id, by, &history), seen, &mut h, &past, now) {
+                                match hits::judge(&mut vet.hits, &mut chars.characters, c, sim, rt, phys.as_deref_mut(), parts.as_deref(), space, (id, by, &history), seen, &mut h, &past, now) {
                                     Ok(()) => by_rules = true,
                                     Err((kind, why)) => {
                                         let who = chars.characters.name_of(id);
-                                        online_state.hits.refuse(chars.characters.store(), id, &who, kind, &why, now);
+                                        vet.hits.refuse(chars.characters.store(), id, &who, kind, &why, now);
                                         refuse(&mut persist.ops);
                                         continue;
                                     }
@@ -2349,7 +2341,7 @@ fn take_events(
                         match checks::unlock(&chars.characters, actor, sim, rt, id, FormId(reference), terminal) {
                             Err(why) => {
                                 let what = format!("{} {reference:#010X}{}: {why}", sim.ref_name(None, reference).unwrap_or("?"), if terminal { " (a terminal)" } else { "" });
-                                online_state.checks.refuse(chars.characters.store(), &who, id, "unlock", &what, now);
+                                vet.checks.refuse(chars.characters.store(), &who, id, "unlock", &what, now);
                                 srepl.stream.resend(id, reference);
                                 continue;
                             }
@@ -2587,7 +2579,7 @@ fn draw(
 #[allow(clippy::too_many_arguments)]
 fn stand_ins(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>,
     loc: Option<Res<Location>>,
     actor_world: Option<Res<ActorWorld>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
@@ -2597,6 +2589,7 @@ fn stand_ins(
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     combat: Option<Res<nvf_play::combat::Combat>>,
 ) {
+    let vet = &mut *vet;
     let srepl = &mut *srepl;
     let chars = &mut *chars;
     // An online server takes the armour step of a hit on a player's stand-in itself, by
@@ -2734,7 +2727,7 @@ fn stand_ins(
     let now = time.elapsed_secs();
     let cell = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
     let present: Vec<u8> = online_state.peers.keys().copied().collect();
-    online_state.authority.keep(|id| present.contains(&id));
+    vet.authority.keep(|id| present.contains(&id));
     for (&id, p) in online_state.peers.iter_mut() {
         let (Some((place, feet, yaw, _)), Some(&(_, newest))) = (p.pose(now - DELAY), p.samples.back()) else { continue };
         let r = match p.actor {
@@ -2792,7 +2785,7 @@ fn stand_ins(
             && held.is_none()
             && phys.as_deref_mut().is_some_and(|phys| {
                 let space = space_for(phys, here, place);
-                match (space, online_state.authority.last(id)) {
+                match (space, vet.authority.last(id)) {
                     (Some(space), Some((was, from))) if was == place => authority::through_wall(phys, space, from, feet),
                     _ => false,
                 }
@@ -2803,7 +2796,7 @@ fn stand_ins(
         } else {
             None
         };
-        let taken = !server() || nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some() || online_state.authority.check_move(id, place, feet, now, walled, floor);
+        let taken = !server() || nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some() || vet.authority.check_move(id, place, feet, now, walled, floor);
         if let Ok(s) = sim.world.get(r).map_err(|_| ()).and_then(|s| if taken { Ok(s) } else { Err(()) }) {
             s.pos = feet;
             s.rot = [0.0, 0.0, yaw];
@@ -2821,7 +2814,7 @@ fn stand_ins(
     // The falls the server saw end (`authority`, §26.31): their damage by the game's
     // rules on the player's stand-in, whether its game tells a hurt or not.
     if server() {
-        for (id, height) in online_state.authority.falls() {
+        for (id, height) in vet.authority.falls() {
             let Some(a) = online_state.peers.get(&id).and_then(|p| p.actor) else { continue };
             let rules = nvf_play::falls::FallRules::from_world(&sim.world);
             let dmg = rules.damage(height) * rt.game.fall_damage_mult(a) as f32;
@@ -2852,13 +2845,13 @@ fn stand_ins(
     if server() {
         // Nor is what a player says of where it is passed on while that is refused.
         if let Some(link) = online_state.link.as_ref() {
-            link.hold(online_state.peers.keys().copied().filter(|id| online_state.authority.is_astray(*id)).collect());
+            link.hold(online_state.peers.keys().copied().filter(|id| vet.authority.is_astray(*id)).collect());
         }
-        let back: Vec<_> = online_state.authority.pull_backs(now).into_iter().map(|b| (b, "that move was too fast, through a wall or up in the air")).collect();
-        let home: Vec<_> = online_state.authority.returns(now).into_iter().map(|b| (b, "there is no way there")).collect();
+        let back: Vec<_> = vet.authority.pull_backs(now).into_iter().map(|b| (b, "that move was too fast, through a wall or up in the air")).collect();
+        let home: Vec<_> = vet.authority.returns(now).into_iter().map(|b| (b, "there is no way there")).collect();
         for ((id, place, feet), why) in back.into_iter().chain(home) {
             let Some(link) = online_state.link.as_ref() else { break };
-            online_state.authority.expect(id, place, feet, now);
+            vet.authority.expect(id, place, feet, now);
             let yaw = online_state.peers.get(&id).and_then(|p| p.samples.back()).map_or(0.0, |&(_, s)| s.yaw);
             let (world, interior) = match place {
                 Place::Exterior(w) => (w, 0),
@@ -3081,13 +3074,15 @@ fn door_open(world: &fnv_sim::World, r: FormId) -> Option<bool> {
 /// Doors in online play (module notes): what others opened or closed is done here; a door
 /// loaded here that moved goes to everyone (a guest: only one its player used lately); the
 /// host makes its list, a guest follows it.
+#[allow(clippy::too_many_arguments)]
 fn share_doors(
-    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, chars: Res<crate::online::ServerCharacters>,
+    mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, chars: Res<crate::online::ServerCharacters>,
     time: Res<Time>,
     doors: Option<Res<nvf_play::doors::Doors>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut used: MessageReader<nvf_play::world_sounds::Activated>,
 ) {
+    let vet = &mut *vet;
     let srepl = &mut *srepl;
     let chars = &*chars;
     let now = time.elapsed_secs();
@@ -3122,7 +3117,7 @@ fn share_doors(
                 Err(why) => {
                     let who = label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone()));
                     let what = format!("{} door {r}: {why}", if open { "opened" } else { "closed" });
-                    online_state.checks.refuse(chars.characters.store(), &who, id, "door", &what, now);
+                    vet.checks.refuse(chars.characters.store(), &who, id, "door", &what, now);
                     srepl.stream.resend(id, r.0);
                     continue;
                 }
@@ -3918,6 +3913,7 @@ mod tests {
         world.insert_resource(Sessions::default());
         world.insert_resource(PersistenceQueue::default());
         world.insert_resource(ServerCharacters::default());
+        world.insert_resource(ServerChecks::default());
         let mut srepl = ServerReplication::default();
         srepl.stream.loose_in.push((1, repl::Loose::Took { serial: 3, reference: 0xFF00_0200 }));
         world.insert_resource(srepl);

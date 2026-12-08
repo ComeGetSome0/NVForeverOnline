@@ -226,10 +226,11 @@ fn expect(authority: &mut super::authority::Authority, id: u8, m: &Life, now: f3
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn lives_server(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
+    let vet = &mut *vet;
     let chars = &mut *chars;
     let online_state = &mut *online_state;
     let Some(link) = online_state.link.as_ref() else {
@@ -278,7 +279,7 @@ pub(in crate::online) fn lives_server(
             let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
             let session = sessions.current(id);
             super::server::ops::give_player(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
-            expect(&mut online_state.authority, id, &m, now);
+            expect(&mut vet.authority, id, &m, now);
             link.send_reliable(Some(id), repl::pack_life(&m));
         }
     }
@@ -290,7 +291,7 @@ pub(in crate::online) fn lives_server(
         };
         info!("life: {} comes back where it was: {cell} at ({:.0}, {:.0}, {:.0})", name(id), pos[0], pos[1], pos[2]);
         let m = Life::SpawnAt { world: w, interior, pos, yaw, kit: Vec::new() };
-        expect(&mut online_state.authority, id, &m, now);
+        expect(&mut vet.authority, id, &m, now);
         link.send_reliable(Some(id), repl::pack_life(&m));
     }
     // Deaths are the server's word (module notes): a stand-in out of health.
@@ -398,7 +399,7 @@ pub(in crate::online) fn lives_server(
                 if let Some(store) = chars.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                 }
-                expect(&mut online_state.authority, id, &m, now);
+                expect(&mut vet.authority, id, &m, now);
                 link.send_reliable(Some(id), repl::pack_life(&m));
                 persist.ops.done(act);
             }

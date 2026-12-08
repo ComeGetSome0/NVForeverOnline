@@ -115,7 +115,7 @@ pub(in crate::online) const HEALTH_EVERY: f32 = 0.25;
 /// A host's NPCs as it draws them, for the guests (module notes).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(in crate::online) fn share_npcs(
-    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>,
+    mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>,
     actors: Query<(&RefVisual, &Transform, Option<&Locomotion>, Option<&WeaponHold>, Has<Dying>, &InheritedVisibility, Option<&crate::furniture::OnFurniture>, Option<&crate::outfits::Dressed>), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
     fighters: Res<Fighters>,
     mut attacks: MessageReader<PlayAttack>,
@@ -123,6 +123,7 @@ pub(in crate::online) fn share_npcs(
     (mut sim, actor_world, time): (Option<ResMut<nvf_play::sim::SimState>>, Option<Res<ActorWorld>>, Res<Time>),
     (residents, streamer, world, mut script): (Option<Res<Residents>>, Res<Streamer>, Option<Res<WorldData>>, Option<ResMut<nvf_play::script::ScriptState>>),
 ) {
+    let vet = &mut *vet;
     let srepl = &mut *srepl;
     let online_state = &mut *online_state;
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else {
@@ -395,7 +396,7 @@ pub(in crate::online) fn share_npcs(
     }
     // Their places, for lag compensation (`authority`).
     if server() {
-        online_state.authority.note_npcs(&npcs, now_secs);
+        vet.authority.note_npcs(&npcs, now_secs);
     }
     // The replication build sends them on its compact stream (`replication`).
     srepl.stream.host_npcs = npcs;

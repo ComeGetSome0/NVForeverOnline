@@ -49,17 +49,18 @@ pub(in crate::online) fn kick(online_state: &mut OnlineState, sessions: &mut Ses
 /// Release every system's share of the closed session `entry` (module notes). The
 /// player's stand-in and its body went before (`take_events`, which also hands its
 /// character to `characters` to save).
-pub(in crate::online) fn release(online_state: &mut OnlineState, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &mut Sessions, persist: &mut crate::online::PersistenceQueue, entry: &Entry, why: &Closed) {
+#[allow(clippy::too_many_arguments)]
+pub(in crate::online) fn release(online_state: &mut OnlineState, vet: &mut crate::online::ServerChecks, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &mut Sessions, persist: &mut crate::online::PersistenceQueue, entry: &Entry, why: &Closed) {
     let slot = entry.id.slot();
     let other = |id: u8| id != slot;
     sessions.accounts.forget(slot);
     sessions.gate.forget(entry.id);
     chars.characters.forget(slot);
     chars.creation.forget(slot);
-    online_state.checks.keep(other);
-    online_state.hits.keep(other);
+    vet.checks.keep(other);
+    vet.hits.keep(other);
     chars.needs.keep(other);
-    online_state.authority.keep(other);
+    vet.authority.keep(other);
     online_state.predict.keep(other);
     online_state.chats.forget(slot);
     online_state.gm.forget(slot);
