@@ -2583,7 +2583,7 @@ fn main() -> AppExit {
     app.add_plugins(plugins)
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
-    .add_plugins((ArchivePlugin(game), lights::LightsPlugin, presentation::drawn(drawn, fog::FogPlugin), presentation::drawn(drawn, haze::HazePlugin), presentation::drawn(drawn, aerial::AerialPlugin), presentation::drawn(drawn, eye_adapt::EyeAdaptPlugin), emittance::EmittancePlugin, water::WaterPlugin, presentation::drawn(drawn, underwater_caustics::UnderwaterCausticsPlugin), tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, presentation::drawn(drawn, ripples::RipplesPlugin)))
+    .add_plugins((ArchivePlugin(game), lights::LightsPlugin, presentation::drawn(drawn, fog::FogPlugin), presentation::drawn(drawn, haze::HazePlugin), presentation::drawn(drawn, aerial::AerialPlugin), eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, presentation::drawn(drawn, underwater_caustics::UnderwaterCausticsPlugin), tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, presentation::drawn(drawn, ripples::RipplesPlugin)))
     .add_plugins(presentation::drawn(drawn, night_sky::NightSkyPlugin))
     .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, cloud_shadows::CloudShadowsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), presentation::drawn(drawn, minimap_render::MinimapRenderPlugin)))
     // The sun visibility factor: cloud and terrain shadows on the sun (off until a producer sets it).

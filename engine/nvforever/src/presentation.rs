@@ -6,14 +6,20 @@
 //!
 //! A plugin is wrapped in [`drawn`] only when nothing the simulation runs reads what it
 //! makes: its types are its own, or read by other plugins wrapped here, or read as `Option`
-//! [observed in the code, 2026-12-09]: fog, haze, aerial perspective, eye adaptation,
-//! underwater caustics, water ripples, the night sky, the map's render, ambient occlusion's
-//! lighting, light shadow detail, distant lights, the pipelines' warm-up and disk cache, the
-//! sun cascades' anchors, decals, the VATS highlight, refraction counts, and the particles
-//! (their emitters' components are still put on by the world, never simulated). The world (cells,
+//! [observed in the code, 2026-12-09]: fog, haze, aerial perspective, underwater caustics,
+//! water ripples, the night sky, the map's render, ambient occlusion's lighting, light
+//! shadow detail, distant lights, the pipelines' warm-up and disk cache, the sun cascades'
+//! anchors, decals, the VATS highlight, refraction counts, and the particles (their
+//! emitters' components are still put on by the world, never simulated). The world (cells,
 //! references, actors, physics, AI, scripts, combat), the sky's weather and clock, the
 //! lights (detection reads the light at an actor), water (swimming), terrain and trees
-//! (collision) stay in every game.
+//! (collision) stay in every game. Eye adaptation stays: the graphics settings' system
+//! reads its curve (without it that system would not run on a headless game).
+//!
+//! The pipelines' warm-up drew every start mesh unculled under the loading screen; on a
+//! headless server that kept their bounds from being known, so `headless_draw` left about
+//! 3,700 start shapes their meshes and materials [observed: the server's log before and
+//! after, 2026-12-09]: without the warm-up they are taken off as every later shape is.
 //!
 //! A game that draws adds each where it always was, in the same order: nothing changes for
 //! single player or a client.
@@ -39,7 +45,7 @@ impl<P: Plugin> Plugin for Drawn<P> {
 
 /// A headless game says once what it leaves out.
 pub fn tell() {
-    info!("presentation: a headless game adds none of fog, haze, aerial perspective, eye adaptation, caustics, ripples, the night sky, the map's render, ambient occlusion's lighting, light shadow detail, distant lights, pipeline warm-up and disk cache, cascade anchors, decals, the VATS highlight, refraction counts, particles (§26.55)");
+    eprintln!("presentation: a headless game adds none of fog, haze, aerial perspective, caustics, ripples, the night sky, the map's render, ambient occlusion's lighting, light shadow detail, distant lights, pipeline warm-up and disk cache, cascade anchors, decals, the VATS highlight, refraction counts, particles (§26.55)");
 }
 
 #[cfg(test)]
