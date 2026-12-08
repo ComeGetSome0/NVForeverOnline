@@ -31,7 +31,7 @@ pub type Sent = std::collections::BTreeMap<u8, (bool, bool)>;
 
 /// The server, each frame (module notes): its world's Hardcore mode, the stand-ins in
 /// godmode, and each player told what changed.
-pub fn standing_server(mut online_state: ResMut<OnlineState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+pub fn standing_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
     let online_state = &mut *online_state;
     let hardcore = super::server_hardcore();
     if let Some(sim) = sim.as_deref_mut() {
@@ -40,7 +40,7 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut script: Option
             info!("standing: the server's world plays in Hardcore mode {}", if hardcore { "on" } else { "off" });
         }
     }
-    let gods: BTreeSet<FormId> = online_state.peers.iter().filter(|(id, _)| online_state.session(**id).is_some_and(|s| roles::is_god(online_state, s))).filter_map(|(_, p)| p.actor).collect();
+    let gods: BTreeSet<FormId> = online_state.peers.iter().filter(|(id, _)| sessions.session(**id).is_some_and(|s| roles::is_god(&sessions, s))).filter_map(|(_, p)| p.actor).collect();
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         if rt.game.online_gods != gods {
             info!("standing: stand-ins in godmode: {gods:?}");
@@ -50,8 +50,8 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut script: Option
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
     for &id in online_state.peers.keys() {
         // Only a player logged in: before, its stream waits (online-server.md §26.2).
-        let Some(s) = online_state.session(id).filter(|s| online_state.sessions.account(*s).is_some()) else { continue };
-        let now = (hardcore, roles::is_god(online_state, s));
+        let Some(s) = sessions.session(id).filter(|s| sessions.account(*s).is_some()) else { continue };
+        let now = (hardcore, roles::is_god(&sessions, s));
         if online_state.standing_sent.get(&id) == Some(&now) {
             continue;
         }

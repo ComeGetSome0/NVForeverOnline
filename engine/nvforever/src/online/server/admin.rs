@@ -179,7 +179,7 @@ type Running<'w> = (
 #[allow(clippy::too_many_arguments)]
 pub fn admin(
     time: Res<Time<Real>>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>,
     mut admin: ResMut<Admin>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
@@ -231,7 +231,7 @@ pub fn admin(
             }
             continue;
         }
-        match command(line, online_state, admin, sim.as_deref_mut(), script.as_deref_mut()) {
+        match command(line, online_state, &mut sessions, admin, sim.as_deref_mut(), script.as_deref_mut()) {
             Ok(Some(Stop)) => {
                 reply("the server stops");
                 stop_bots(&mut admin.bots);
@@ -246,7 +246,7 @@ pub fn admin(
     if now - admin.last_status >= STATUS_EVERY {
         let secs = (now - admin.last_status).max(1e-3);
         admin.last_status = now;
-        let status = status(online_state, admin, sim.as_deref(), script.as_deref(), now, secs, &active);
+        let status = status(online_state, &sessions, admin, sim.as_deref(), script.as_deref(), now, secs, &active);
         println!("{STATUS} {status}");
         admin.frames = 0;
         admin.frame_secs = 0.0;
@@ -257,7 +257,7 @@ pub fn admin(
 struct Stop;
 
 /// Run one command line (module notes).
-fn command(line: &str, online_state: &mut OnlineState, admin: &mut Admin, sim: Option<&mut nvf_play::sim::SimState>, script: Option<&mut nvf_play::script::ScriptState>) -> Result<Option<Stop>, String> {
+fn command(line: &str, online_state: &mut OnlineState, sessions: &mut crate::online::Sessions, admin: &mut Admin, sim: Option<&mut nvf_play::sim::SimState>, script: Option<&mut nvf_play::script::ScriptState>) -> Result<Option<Stop>, String> {
     let (word, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(w, r)| (w, r.trim()));
     let args: Vec<&str> = rest.split_whitespace().collect();
     let link = || online_state.link.as_ref().filter(|l| l.is_host()).ok_or("the server is not hosting yet");
@@ -305,13 +305,13 @@ fn command(line: &str, online_state: &mut OnlineState, admin: &mut Admin, sim: O
                 _ => return Err("admin <player> on|off".into()),
             };
             let id = player_named(online_state, args[0])?;
-            let account = online_state.account_in(id).ok_or("the player is not logged in")?.to_string();
+            let account = sessions.account_in(id).ok_or("the player is not logged in")?.to_string();
             crate::online::roles::set_admin(&account, on);
             reply(format!("{account} is {} an admin (this run)", if on { "now" } else { "no longer" }));
         }
         "god" if (1..=2).contains(&args.len()) => {
             let id = player_named(online_state, args[0])?;
-            let account = online_state.account_in(id).ok_or("the player is not logged in")?.to_string();
+            let account = sessions.account_in(id).ok_or("the player is not logged in")?.to_string();
             let on = match args.get(1).map(|a| a.to_ascii_lowercase()) {
                 None => !crate::online::roles::is_god_name(&account),
                 Some(a) if a == "on" => true,
@@ -356,8 +356,8 @@ fn command(line: &str, online_state: &mut OnlineState, admin: &mut Admin, sim: O
             link()?;
             // Its session ends (`sessions::kick`): from now nothing of it is taken, nobody
             // is its admin, and a new player in its slot is another session.
-            let session = online_state.session(id).ok_or_else(|| format!("{name} is leaving already"))?;
-            if crate::online::server::sessions::kick(online_state, session, "by the server's operator") {
+            let session = sessions.session(id).ok_or_else(|| format!("{name} is leaving already"))?;
+            if crate::online::server::sessions::kick(online_state, sessions, session, "by the server's operator") {
                 reply(format!("{name} (player {id}) was sent away"));
             } else {
                 return Err(format!("{name} is not connected"));
@@ -747,7 +747,8 @@ fn tenth(x: f64) -> f64 {
 }
 
 /// The status line's JSON (module notes).
-fn status(online_state: &OnlineState, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32, active: &Active) -> String {
+#[allow(clippy::too_many_arguments)]
+fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32, active: &Active) -> String {
     let traffic: BTreeMap<u8, (u64, u64)> = online_state.link.as_ref().map(|l| l.traffic().into_iter().map(|t| (t.id, (t.sent, t.heard))).collect()).unwrap_or_default();
     let mut players = Vec::new();
     let (mut up, mut down) = (0u64, 0u64);
@@ -765,9 +766,9 @@ fn status(online_state: &OnlineState, admin: &mut Admin, sim: Option<&nvf_play::
             "feet": state.map(|s| [s.feet[0].round(), s.feet[1].round(), s.feet[2].round()]),
             "actor": p.actor.map(|a| format!("{:08X}", a.0)),
             "lost": p.lost,
-            "admin": online_state.session(*id).is_some_and(|s| crate::online::roles::is_admin(online_state, s)),
-            "god": online_state.session(*id).is_some_and(|s| crate::online::roles::is_god(online_state, s)),
-            "session": online_state.session(*id).and_then(|s| online_state.sessions.phase(s)).map(|p| p.word()),
+            "admin": sessions.session(*id).is_some_and(|s| crate::online::roles::is_admin(sessions, s)),
+            "god": sessions.session(*id).is_some_and(|s| crate::online::roles::is_god(sessions, s)),
+            "session": sessions.session(*id).and_then(|s| sessions.phase(s)).map(|p| p.word()),
             "kbs_out": tenth(out as f64 / 1024.0 / f64::from(secs)),
             "kbs_in": tenth(inb as f64 / 1024.0 / f64::from(secs)),
         }));

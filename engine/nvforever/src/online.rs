@@ -163,6 +163,8 @@ mod server;
 pub use server::roles;
 mod client;
 mod wire;
+mod state;
+pub(crate) use state::Sessions;
 pub use wire::{decode_look, encode_look};
 pub use server::admin::note_load_order;
 use wire::*;
@@ -491,10 +493,7 @@ impl Plugin for OnlinePlugin {
             characters: Default::default(),
             stash: Default::default(),
             key_refused: Default::default(),
-            sessions: Default::default(),
-            accounts: Default::default(),
             plugin_sync: Default::default(),
-            gate: Default::default(),
             creation: Default::default(),
             authority: Default::default(),
             checks: Default::default(),
@@ -527,6 +526,8 @@ impl Plugin for OnlinePlugin {
         // the command line it was started with says (`leave`).
         let ended = env(leave::NO_LOBBY_ENV).is_some();
         std::env::remove_var(leave::NO_LOBBY_ENV);
+        // Who each player is and its log-in (`state::Sessions`), a resource of its own.
+        let mut sessions = Sessions::default();
         if ended {
             info!("online: the server was left in the run before: not joining again");
         } else if let Some(port) = c.host.filter(|_| server()) {
@@ -542,7 +543,7 @@ impl Plugin for OnlinePlugin {
                 link.set_per_address(c.per_address);
                 let loopback = nvf_play::online_aid("NVF_SERVER_TEST_GUARD_LOOPBACK").is_some();
                 link.set_guard(nvf_net::secure::Guard { loopback, ..Default::default() });
-                online_state.accounts.set_login_within(c.login_seconds);
+                sessions.accounts.set_login_within(c.login_seconds);
                 info!(
                     "online: the guard: {} players an address{}, {}",
                     c.per_address.clamp(1, nvf_net::net::MAX_GUESTS),
@@ -555,6 +556,7 @@ impl Plugin for OnlinePlugin {
         }
         app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::online::progress::OnlineProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin, nvf_play::chat::ChatPlugin, nvf_play::gm_window::GmWindowPlugin))
             .insert_resource(online_state)
+            .insert_resource(sessions)
             .insert_resource(role())
             // The frame's online work in order: what came in, the server's world round
             // its players, the replication stream, a player's game following the
@@ -852,15 +854,8 @@ pub(crate) struct OnlineState {
     stash: stash::Stashes,
     /// Hosts whose key changed, told once each (`keys`).
     key_refused: std::collections::BTreeSet<std::net::SocketAddr>,
-    /// An online server's players' sessions: who each is and where it is in its life
-    /// (`nvf_net::sessions`, [`sessions`]).
-    sessions: nvf_net::sessions::Sessions,
-    /// An online server's accounts ([`accounts`]).
-    accounts: accounts::Accounts,
     /// The server's plugins checked and fetched before the log-in ([`plugin_sync`]).
     plugin_sync: plugin_sync::PluginSync,
-    /// An online server's log-in gate ([`gate`]).
-    gate: gate::Gate,
     /// An online server's new characters ([`creation`]).
     creation: creation::Creation,
     /// An online server's checks of its players' hits and moves ([`authority`]).
@@ -1028,18 +1023,6 @@ impl NpcTrack {
 }
 
 impl OnlineState {
-    /// The server: the session live in slot `slot` now (`sessions`): the player whose
-    /// messages of this frame are taken. A closing or closed one is none.
-    pub(crate) fn session(&self, slot: u8) -> Option<nvf_net::sessions::SessionId> {
-        self.sessions.current(slot)
-    }
-
-    /// The server: the account (its name as given at its log-in) of the session live in
-    /// slot `slot` now; none before its log-in, nor once it is closing.
-    pub(crate) fn account_in(&self, slot: u8) -> Option<&str> {
-        self.sessions.current(slot).and_then(|s| self.sessions.name(s))
-    }
-
     /// The reference player `id`'s puppet is drawn with on this screen (its actor's on
     /// the host, else [`PUPPET_REF`] + its id), for `match_end.rs`.
     pub(crate) fn puppet_reference(&self, id: u8) -> u32 {
@@ -1968,7 +1951,7 @@ fn leave_world(
 fn take_events(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>,
     mut fighters: ResMut<Fighters>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     actor_world: Option<Res<ActorWorld>>,
@@ -2011,8 +1994,8 @@ fn take_events(
         // (`sessions::release`), not by who is here now.
         let spent = std::mem::take(&mut online_state.characters.spent_in);
         online_state.hits.spent(spent, now);
-        online_state.gate.log_guard(link.guard_counts(), wall);
-        gate::let_in(link, &mut online_state.sessions);
+        sessions.gate.log_guard(link.guard_counts(), wall);
+        gate::let_in(link, &mut sessions);
         if let (None, Some(rt), Some(sim)) = (online_state.passages.as_ref(), rt.as_deref(), sim.as_deref()) {
             online_state.passages = Some(passages::Passages::read(sim.refs, rt.game.data));
         }
@@ -2024,7 +2007,7 @@ fn take_events(
         // message is its slot's live session's, held to that session's phase by the gate.
         let mut closed = None;
         if gated {
-            match online_state.sessions.hear(&e, wall) {
+            match sessions.hear(&e, wall) {
                 Heard::NotAPlayers => {}
                 Heard::Opened { session, replaced } => {
                     info!("sessions: {session} opened: connected");
@@ -2032,17 +2015,18 @@ fn take_events(
                         warn!("online: {} is in {}'s slot before its end was heard", session, entry.id);
                         let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
                         leave_world(&mut commands, online_state, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, entry.id.slot(), true);
-                        sessions::release(online_state, &entry, &why);
+                        sessions::release(online_state, &mut sessions, &entry, &why);
                     }
                 }
                 Heard::Closed(entry, why) => closed = Some((entry, why)),
                 Heard::Lost(s) | Heard::Back(s) | Heard::From(s) => {
-                    if !online_state.gate.admit(&e, s, &online_state.sessions, wall) {
+                    let all = &mut *sessions;
+                    if !all.gate.admit(&e, s, &all.table, wall) {
                         continue;
                     }
                 }
                 Heard::Stale(_) => {
-                    online_state.gate.stale(&e, wall);
+                    sessions.gate.stale(&e, wall);
                     continue;
                 }
             }
@@ -2050,7 +2034,7 @@ fn take_events(
         match e {
             Event::Welcomed(id) => {
                 // A server that started again knows this player no more: it logs in again.
-                online_state.accounts.welcomed_again();
+                sessions.accounts.welcomed_again();
                 online_state.plugin_sync.welcomed();
                 // Marked a server's player once its game runs (`nvf_play::save::JoinAsked`).
                 if !is_host {
@@ -2084,7 +2068,7 @@ fn take_events(
                     if online_state.characters.place_pending(id) {
                         continue;
                     }
-                    let free = any_move || accounts::is_netbot(online_state, id, link.peer_addr(id));
+                    let free = any_move || accounts::is_netbot(&sessions, id, link.peer_addr(id));
                     // A door that leads elsewhere is a way only unlocked here, or with its key
                     // held (`checks`, §26.20).
                     let actor = online_state.peers.get(&id).and_then(|p| p.actor);
@@ -2095,8 +2079,8 @@ fn take_events(
                     }
                 }
                 // Its first state where it was sent, once let in: it plays (`sessions`).
-                if let Some(s) = online_state.session(id).filter(|_| gated && id != 0) {
-                    if online_state.sessions.playing(s) {
+                if let Some(s) = sessions.session(id).filter(|_| gated && id != 0) {
+                    if sessions.playing(s) {
                         info!("sessions: {s} is in the world: playing");
                     }
                 }
@@ -2170,7 +2154,7 @@ fn take_events(
                 leave_world(&mut commands, online_state, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, id, is_host);
                 // The one way a session's share is let go (`sessions`).
                 if let Some((entry, why)) = closed.take() {
-                    sessions::release(online_state, &entry, &why);
+                    sessions::release(online_state, &mut sessions, &entry, &why);
                 }
             }
             Event::HostLost => {
@@ -2249,7 +2233,7 @@ fn take_events(
                     // On an online server, the operations' path (`server::ops::Act`, §26.45):
                     // its session, the checks below, then applied; the numbers are the rules'.
                     let act = if server() {
-                        match online_state.ops.begin(online_state.sessions.current(id), "hit") {
+                        match online_state.ops.begin(sessions.current(id), "hit") {
                             Ok(a) => Some(a),
                             Err(why) => {
                                 info!("online: player {}'s hit dropped: {why}", id + 1);
@@ -2281,7 +2265,7 @@ fn take_events(
                         // Then by its own rules (`hits`, §26.21): the target in sight, the
                         // ammunition paid, the damage the game's rules give its character.
                         // The server's own netbots are let be.
-                        if !accounts::is_netbot(online_state, id, link.peer_addr(id)) {
+                        if !accounts::is_netbot(&sessions, id, link.peer_addr(id)) {
                             if let (Some(c), Some(sim), Some(rt)) = (combat.as_deref(), sim.as_deref_mut(), rt.as_deref_mut()) {
                                 let history: Vec<(f32, PlayerState)> = online_state.peers.get(&id).map(|p| p.samples.iter().copied().collect()).unwrap_or_default();
                                 // A sneak attack's target (§26.37): another player's newest
@@ -2450,7 +2434,7 @@ fn take_events(
     // The link sends what is meant for one player only to the session the server knows
     // (`nvf_net::net::Session::set_sessions`).
     if gated {
-        link.set_sessions(online_state.sessions.view());
+        link.set_sessions(sessions.view());
     }
     online_state.link = Some(held_link);
     for n in notes {
@@ -2615,7 +2599,7 @@ fn draw(
 #[allow(clippy::too_many_arguments)]
 fn stand_ins(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
     loc: Option<Res<Location>>,
     actor_world: Option<Res<ActorWorld>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
@@ -2707,7 +2691,7 @@ fn stand_ins(
             if h.taken {
                 holdings::hurt_stand_in(&mut rt.game, h.target, h.dealt);
                 // Godmode keeps the armour's condition too, as the player's own game does.
-                if let Some(a) = h.armour.filter(|_| server() && !online_state.session(id).is_some_and(|s| roles::is_god(online_state, s))) {
+                if let Some(a) = h.armour.filter(|_| server() && !sessions.session(id).is_some_and(|s| roles::is_god(&sessions, s))) {
                     wears.push((h.target, h.location, a.raw));
                 }
             }
@@ -2856,7 +2840,7 @@ fn stand_ins(
                 debug!("falls: player {} ({who}) landed from {height:.0} units: no damage", id + 1);
                 continue;
             }
-            if online_state.session(id).is_some_and(|s| roles::is_god(online_state, s)) {
+            if sessions.session(id).is_some_and(|s| roles::is_god(&sessions, s)) {
                 info!("falls: player {} ({who}) landed from {height:.0} units: {dmg:.1} fall damage, none taken (godmode)", id + 1);
                 continue;
             }
@@ -3687,7 +3671,7 @@ fn downed_body(
 /// save by anyone saving everyone, everyone down loading the last shared save): this
 /// game's role, whether every player is down (the host's view), what was heard and what
 /// to send.
-fn progress(mut online_state: ResMut<OnlineState>, mut p: ResMut<nvf_play::online::progress::OnlineProgress>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+fn progress(mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>, mut p: ResMut<nvf_play::online::progress::OnlineProgress>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
     use nvf_play::online::progress::Role;
     let online_state = &mut *online_state;
     let role = match online_state.link.as_ref() {
@@ -3764,7 +3748,7 @@ fn progress(mut online_state: ResMut<OnlineState>, mut p: ResMut<nvf_play::onlin
         // (`server::ops`), kept at once.
         if let (true, nvf_play::online::progress::Shared::OnlineReward { to, caps, item, count, .. }, Some(sim)) = (server(), &what, sim.as_deref_mut()) {
             let items = [(nvf_play::menu::model::CAPS.0, (*caps).min(i32::MAX as u32) as i32), (*item, (*count).min(i32::MAX as u32) as i32)];
-            let session = online_state.session(*to);
+            let session = sessions.session(*to);
             server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (*to, session), "reward", &items);
         }
         link.send_progress(net_of(what));

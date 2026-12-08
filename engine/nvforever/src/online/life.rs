@@ -226,7 +226,7 @@ fn expect(authority: &mut super::authority::Authority, id: u8, m: &Life, now: f3
 #[allow(clippy::too_many_arguments)]
 pub fn lives_server(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
@@ -273,7 +273,7 @@ pub fn lives_server(
             // The kit is the server's gift: on the player's character, one operation
             // (`server::ops`), kept at once.
             let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
-            let session = online_state.sessions.current(id);
+            let session = sessions.current(id);
             super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
             expect(&mut online_state.authority, id, &m, now);
             link.send_reliable(Some(id), repl::pack_life(&m));
@@ -363,7 +363,7 @@ pub fn lives_server(
             // checks (held dead, somewhere to go), then applied (whole again, the kit as an
             // operation of its own), then its answer.
             Life::Respawn { choice } => {
-                let act = match online_state.ops.begin(online_state.sessions.current(id), "respawn") {
+                let act = match online_state.ops.begin(sessions.current(id), "respawn") {
                     Ok(a) => a,
                     Err(why) => {
                         warn!("life: {} asks to come back: {why}", name(id));
@@ -390,7 +390,7 @@ pub fn lives_server(
                     super::holdings::heal_whole(&mut rt.game, a);
                 }
                 let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
-                let session = online_state.sessions.current(id);
+                let session = sessions.current(id);
                 super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
                 if let Some(store) = online_state.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));

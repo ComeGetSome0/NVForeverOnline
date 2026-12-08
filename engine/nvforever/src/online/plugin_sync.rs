@@ -146,7 +146,7 @@ impl PluginSync {
 }
 
 /// The server, each frame (module notes).
-pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>) {
+pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>) {
     let online_state = &mut *online_state;
     let Some(link) = online_state.link.as_ref() else { return };
     let st = &mut online_state.plugin_sync;
@@ -234,7 +234,7 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>) {
     let now = Instant::now();
     for (id, file, offset) in asks {
         // Only before its log-in (`sessions`).
-        if online_state.sessions.current(id).is_none_or(|s| online_state.sessions.account(s).is_some()) {
+        if sessions.current(id).is_none_or(|s| sessions.account(s).is_some()) {
             continue;
         }
         let Some((name, size, _)) = plugins::item(m, file).filter(|(_, size, _)| plugins::item_shared(m, file) && offset < *size) else {
@@ -247,14 +247,14 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>) {
         if *served > budget {
             warn!("plugins: player {id} asked for {} of plugins, more than there is to fetch: sent away", plugins::megabytes(*served));
             // Sent away: its session is closing at once (`server::sessions::kick`).
-            if let Some(s) = online_state.sessions.current(id) {
-                online_state.sessions.closing(s, nvf_net::sessions::Closed::Kicked("asked for more plugins than there are".into()));
+            if let Some(s) = sessions.current(id) {
+                sessions.closing(s, nvf_net::sessions::Closed::Kicked("asked for more plugins than there are".into()));
                 link.kick_session(s);
-                link.set_sessions(online_state.sessions.view());
+                link.set_sessions(sessions.view());
             }
             continue;
         }
-        online_state.accounts.busy(id, now);
+        sessions.accounts.busy(id, now);
         let path = if file < m.plugins.len() { plugins::path_of(file) } else { st.files.get(file - m.plugins.len()).map(PathBuf::as_path) };
         let read = path.ok_or_else(|| "no file".to_string()).and_then(|p| read_window(p, offset, n).map_err(|e| format!("{}: {e}", p.display())));
         match read {

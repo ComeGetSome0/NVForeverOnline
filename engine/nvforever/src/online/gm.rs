@@ -41,15 +41,15 @@ fn checked_count(admin: bool, is_item: bool, count: i32) -> Result<i32, &'static
 }
 
 /// The server, each frame (module notes).
-pub fn gm_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+pub fn gm_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.gm_in);
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
     let ids: Vec<u8> = online_state.peers.keys().copied().collect();
     for id in ids {
         // Only a session logged in (`sessions`).
-        let Some(s) = online_state.session(id).filter(|s| online_state.sessions.account(*s).is_some()) else { continue };
-        let now = roles::is_admin(online_state, s);
+        let Some(s) = sessions.session(id).filter(|s| sessions.account(*s).is_some()) else { continue };
+        let now = roles::is_admin(&sessions, s);
         if online_state.gm.told.get(&id) != Some(&now) {
             link.send_reliable(Some(id), repl::pack_gm(&Gm::Role { admin: now }));
             if now || online_state.gm.told.contains_key(&id) {
@@ -63,10 +63,10 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<n
     for (id, m) in heard {
         let Gm::Spawn { form, count } = m else { continue };
         let Some(p) = online_state.peers.get(&id) else { continue };
-        let who = online_state.account_in(id).unwrap_or(p.name.as_str()).to_string();
+        let who = sessions.account_in(id).unwrap_or(p.name.as_str()).to_string();
         let item = FormId(form);
         let is_item = sim.as_deref().is_some_and(|s| s.forms.item(item).is_some());
-        let count = match checked_count(online_state.session(id).is_some_and(|s| roles::is_admin(online_state, s)), is_item, count) {
+        let count = match checked_count(sessions.session(id).is_some_and(|s| roles::is_admin(&sessions, s)), is_item, count) {
             Ok(c) => c,
             Err(why) => {
                 warn!("gm: {who} asked for {count} x {form:08X}, refused: {why}");

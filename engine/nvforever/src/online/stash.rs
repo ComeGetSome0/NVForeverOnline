@@ -182,7 +182,7 @@ fn inventory_of(rows: &[nvf_store::ItemRow]) -> fnv_sim::Inventory {
 
 /// The server, each frame (module notes).
 pub fn share_containers_server(
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     progress: Option<Res<nvf_play::online::progress::OnlineProgress>>,
@@ -326,7 +326,7 @@ pub fn share_containers_server(
                 let put = matches!(m, Stash::Put { .. });
                 // The command's own number (§26.46): heard again, answered as the first
                 // (its refusal again, or nothing) and not checked or made again.
-                let key = online_state.sessions.current(id).map(|session| Key { session, kind: "stash", serial });
+                let key = sessions.current(id).map(|session| Key { session, kind: "stash", serial });
                 if let Some(again) = online_state.ops.replay(key) {
                     if let Some(r) = again {
                         link.send_reliable(Some(id), r);
@@ -378,11 +378,11 @@ pub fn share_containers_server(
             Stash::Steal { serial, victim, item, count, put } => {
                 let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
                 let sneaks = online_state.peers.get(&id).and_then(|p| p.samples.back()).is_some_and(|(_, s)| s.has(nvf_net::net::flag::SNEAKING));
-                let who = online_state.sessions.current(id).and_then(|s| online_state.sessions.name(s)).map_or_else(|| name(id), str::to_string);
+                let who = sessions.current(id).and_then(|s| sessions.name(s)).map_or_else(|| name(id), str::to_string);
                 let (v, i) = (FormId(victim), FormId(item));
                 // The steal's own number (its serial): heard again, answered as the first,
                 // never rolled or made again.
-                let key = online_state.sessions.current(id).map(|session| Key { session, kind: "steal", serial });
+                let key = sessions.current(id).map(|session| Key { session, kind: "steal", serial });
                 if let Some(e) = key.and_then(|k| online_state.ops.seen(&k)) {
                     info!("stash: {}'s steal #{serial} heard again: {:?}", name(id), e.state);
                     if let (State::Saved | State::Refused(_), Some(r)) = (&e.state, &e.reply) {

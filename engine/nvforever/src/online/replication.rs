@@ -420,7 +420,7 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
 pub(super) fn replicate(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
     (mut sim, mut script, actor_world, mut residents): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<ActorWorld>>, Option<ResMut<Residents>>),
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
@@ -458,7 +458,7 @@ pub(super) fn replicate(
     send_carry(online_state, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
         let moved = host_side(online_state, sim, script.as_deref_mut(), actor_world.as_deref(), phys.as_deref(), now);
-        host_loose(online_state, sim, now);
+        host_loose(online_state, &sessions, sim, now);
         moved
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::JoinedServer`,
@@ -1297,7 +1297,7 @@ const DROP_STILL: f32 = 1.0;
 /// The server: its players' dropped items and pickups (queue item 135, module notes),
 /// each checked first (`online::server::checks`, §26.20): a drop only of what the
 /// player's stand-in holds and near it, a pickup only within its reach.
-fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, now: f32) {
+fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &mut nvf_play::sim::SimState, now: f32) {
     use super::server::checks::{self, Spot};
     let Some(link) = online_state.link.as_ref() else { return };
     let heard = std::mem::take(&mut online_state.repl.loose_in);
@@ -1310,7 +1310,7 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
             Loose::Dropped { serial, local, base, count, cell, pos, rot, mods, condition } => {
                 // The command's own number (§26.46): heard again, answered as the first
                 // (its reference's number, or its refusal) and not made again.
-                let key = online_state.sessions.current(id).map(|session| Key { session, kind: "drop", serial });
+                let key = sessions.current(id).map(|session| Key { session, kind: "drop", serial });
                 if let Some(again) = online_state.ops.replay(key) {
                     if let Some(r) = again {
                         link.send_reliable(Some(id), r);
@@ -1387,7 +1387,7 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
             }
             Loose::Took { serial, reference } => {
                 // Its own number, as a drop's.
-                let key = online_state.sessions.current(id).map(|session| Key { session, kind: "pickup", serial });
+                let key = sessions.current(id).map(|session| Key { session, kind: "pickup", serial });
                 if let Some(again) = online_state.ops.replay(key) {
                     if let Some(r) = again {
                         link.send_reliable(Some(id), r);

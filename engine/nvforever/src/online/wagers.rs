@@ -227,7 +227,7 @@ fn word(g: u8) -> &'static str {
 /// The server, each frame (module notes).
 pub fn wagers_server(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     tables: Option<ResMut<nvf_play::online::minigames::tables::Tables>>,
@@ -262,7 +262,7 @@ pub fn wagers_server(
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     for (id, w, since) in due {
-        let who = online_state.account_in(id).unwrap_or("?").to_string();
+        let who = sessions.account_in(id).unwrap_or("?").to_string();
         match one(online_state, sim, rt, id, &who, &w, now) {
             Ok(Some(line)) => {
                 info!("wagers: {who} {line}");

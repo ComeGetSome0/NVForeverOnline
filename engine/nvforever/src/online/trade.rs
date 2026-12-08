@@ -137,7 +137,7 @@ pub fn trades_client(mut online_state: ResMut<OnlineState>, mut online: Option<R
 }
 
 /// The server, each frame (module notes): the barter and crafting its players ask for.
-pub fn trades_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, progress: Option<Res<nvf_play::online::progress::OnlineProgress>>) {
+pub fn trades_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, progress: Option<Res<nvf_play::online::progress::OnlineProgress>>) {
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.trade_in);
     if online_state.link.is_none() {
@@ -151,7 +151,7 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut sim: Option<ResM
         let who = online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
         // A barter's or a recipe's own number (its serial, `server::ops`): heard again, it
         // is answered as the first and never made again.
-        let key = |kind: &'static str, serial: u32| online_state.sessions.current(id).map(|session| Key { session, kind, serial });
+        let key = |kind: &'static str, serial: u32| sessions.current(id).map(|session| Key { session, kind, serial });
         let keyed = match &m {
             Trade::Barter { serial, .. } => key("barter", *serial),
             Trade::Craft { serial, .. } => key("craft", *serial),

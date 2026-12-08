@@ -177,7 +177,7 @@ pub(in crate::online) fn syncing(
 /// place from the server: it stays where its game started).
 pub(in crate::online) fn join_flow(
     time: Res<Time<Real>>,
-    online_state: Res<OnlineState>,
+    online_state: Res<OnlineState>, sessions: Res<crate::online::Sessions>,
     loading: Option<Res<Loading>>,
     mut joining: ResMut<nvf_play::joining::Joining>,
     mut screen: ResMut<SyncingScreen>,
@@ -192,7 +192,7 @@ pub(in crate::online) fn join_flow(
         }
         return;
     }
-    let logged = matches!(online_state.accounts.answered, Some(Ok(_)));
+    let logged = matches!(sessions.accounts.answered, Some(Ok(_)));
     let ready = logged && !online_state.characters.to_make() && online_state.characters.made_or_kept();
     if !ready {
         joining.set(nvf_play::joining::Phase::Backdrop);

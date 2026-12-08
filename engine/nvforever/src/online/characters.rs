@@ -1404,7 +1404,7 @@ fn forge_of(v: &str) -> Option<(u32, i32)> {
 
 /// Each frame (module notes).
 pub fn keep_characters(
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut activated: MessageReader<nvf_play::world_sounds::Activated>,
@@ -1438,9 +1438,9 @@ pub fn keep_characters(
         let (heard, intents): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         for (id, what) in heard {
             let net::Progress::CharacterPart { serial, index, total, bytes, .. } = what else { continue };
-            let session = online_state.sessions.current(id);
-            let Some(name) = session.and_then(|s| online_state.sessions.name(s)).map(str::to_string) else {
-                if online_state.accounts.tell_needs_account(id) {
+            let session = sessions.current(id);
+            let Some(name) = session.and_then(|s| sessions.name(s)).map(str::to_string) else {
+                if sessions.accounts.tell_needs_account(id) {
                     info!("characters: player {id} is logged in to no account: nothing is kept for it until it is");
                 }
                 continue;
@@ -1561,7 +1561,7 @@ pub fn keep_characters(
             done.push(i);
             // The read was for that session only: one closed meanwhile (a new player in its
             // slot is another) is sent nothing (`nvf_net::sessions`).
-            if !online_state.sessions.live(l.session) {
+            if !sessions.live(l.session) {
                 info!("characters: {}'s character was read after {} ended: not sent", l.name, l.session);
                 continue;
             }
@@ -1569,7 +1569,7 @@ pub fn keep_characters(
             match row.map(|r| join_items(&r).map(|p| (p, r.items.len(), r.rev))) {
                 Some(Ok((mut player, rows, rev))) => {
                     k.keeps.insert(id);
-                    online_state.sessions.character_loaded(l.session, nvf_net::sessions::CharacterId::new(&l.name));
+                    sessions.character_loaded(l.session, nvf_net::sessions::CharacterId::new(&l.name));
                     // One made when a name was asked for goes by its account's now (§26.10).
                     player.character.name = Some(l.name.clone());
                     // Kept before the server checked progressions: checked now (stage 3).
@@ -1627,7 +1627,7 @@ pub fn keep_characters(
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             let actors: std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)> = online_state.peers.iter().map(|(id, p)| (*id, (p.actor, p.samples.back().map(|s| s.1)))).collect();
             let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
-            out.extend(server_holdings(k, (&mut online_state.ops, &online_state.sessions), &actors, rt, sim, intents));
+            out.extend(server_holdings(k, (&mut online_state.ops, &sessions), &actors, rt, sim, intents));
             out.extend(server_progress(k, &actors, rt, sim, progress));
             // The needs (§26.31): the Hardcore needs rise on the stand-ins, and each player is
             // told the server's now and then.

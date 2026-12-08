@@ -145,8 +145,8 @@ fn netbot(name: &str, from: Option<IpAddr>) -> bool {
 
 /// The server: whether the session live in slot `id` is one of its own netbots
 /// (`authority` does not judge where they stand: they are put round the world to load it).
-pub(super) fn is_netbot(online_state: &OnlineState, id: u8, from: Option<std::net::SocketAddr>) -> bool {
-    online_state.account_in(id).is_some_and(|n| netbot(n, from.map(|a| a.ip())))
+pub(super) fn is_netbot(sessions: &super::Sessions, id: u8, from: Option<std::net::SocketAddr>) -> bool {
+    sessions.account_in(id).is_some_and(|n| netbot(n, from.map(|a| a.ip())))
 }
 
 impl Accounts {
@@ -212,20 +212,20 @@ fn fail(map: &mut BTreeMap<String, (u32, Instant)>, key: &str, now: Instant) {
 }
 
 /// The server, each frame (module notes).
-pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
+pub fn accounts_server(mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>) {
     let online_state = &mut *online_state;
     let (sheets, heard): (Vec<_>, Vec<_>) = std::mem::take(&mut online_state.repl.account_in).into_iter().partition(|(_, m)| matches!(m, Account::SheetPart { .. } | Account::SheetAnswer { .. }));
-    online_state.accounts.sheets.extend(sheets);
+    sessions.accounts.sheets.extend(sheets);
     if online_state.link.is_none() {
-        online_state.accounts = Accounts::default();
+        sessions.accounts = Accounts::default();
         return;
     }
     let now = Instant::now();
     // Sessions to send away, once the accounts are let go (`sessions::kick`).
     let mut kicks: Vec<(nvf_net::sessions::SessionId, String)> = Vec::new();
     {
-        let st = &mut online_state.accounts;
-        let sessions = &online_state.sessions;
+        let all = &mut *sessions;
+        let (st, sessions) = (&mut all.accounts, &all.table);
         // Games whose plugins were refused, once their refusal had time to reach them.
         let due: Vec<u8> = st.kick_at.iter().filter(|(_, at)| now >= **at).map(|(id, _)| *id).collect();
         for id in due {
@@ -248,11 +248,11 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
         }
     }
     for (s, why) in kicks {
-        super::sessions::kick(online_state, s, &why);
+        super::sessions::kick(online_state, &mut sessions, s, &why);
     }
     let Some(link) = online_state.link.as_ref() else { return };
-    let st = &mut online_state.accounts;
-    let sessions = &mut online_state.sessions;
+    let all = &mut *sessions;
+    let (st, sessions) = (&mut all.accounts, &mut all.table);
     let Some(store) = online_state.characters.store() else { return };
     // The address of a session's player, as the link has it now (that session's only).
     let ip = |s: nvf_net::sessions::SessionId| link.for_session(s, |l| l.peer_addr(s.slot())).flatten().map(|a| a.ip());
@@ -403,7 +403,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>) {
 
 /// A player's game, each frame (module notes).
 pub fn accounts_client(
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     mut screen: Option<ResMut<nvf_play::account_screen::AccountScreen>>,
     mut submits: MessageReader<nvf_play::account_screen::AccountSubmit>,
@@ -412,9 +412,9 @@ pub fn accounts_client(
     let submitted: Vec<nvf_play::account_screen::AccountSubmit> = submits.read().cloned().collect();
     let online_state = &mut *online_state;
     let (sheets, heard): (Vec<_>, Vec<_>) = std::mem::take(&mut online_state.repl.account_in).into_iter().partition(|(_, m)| matches!(m, Account::SheetPart { .. } | Account::SheetAnswer { .. }));
-    online_state.accounts.sheets.extend(sheets);
+    sessions.accounts.sheets.extend(sheets);
     let Some(link) = online_state.link.as_ref() else {
-        online_state.accounts = Accounts::default();
+        sessions.accounts = Accounts::default();
         return;
     };
     // Only once the server was heard (its rules and world on their way).
@@ -423,7 +423,7 @@ pub fn accounts_client(
     }
     // Not before its plugins are the server's (`plugin_sync`).
     let plugins_ready = online_state.plugin_sync.ready();
-    let st = &mut online_state.accounts;
+    let st = &mut sessions.accounts;
     if !st.creds_read {
         st.creds_read = true;
         st.creds = CLIENT.get().cloned().flatten();

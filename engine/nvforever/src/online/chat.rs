@@ -52,7 +52,7 @@ fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]
 }
 
 /// The server, each frame (module notes).
-pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>) {
+pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>) {
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.chat_in);
     let Some(link) = online_state.link.as_ref() else { return };
@@ -71,7 +71,7 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>)
         };
         online_state.chats.last.insert(id, now);
         if let Some(words) = text.strip_prefix('/') {
-            let answer = admin_line(online_state, id, words);
+            let answer = admin_line(&sessions, id, words);
             info!("chat: {}: /{words}: {answer}", p.name);
             link.send_reliable(Some(id), repl::pack_notice(&answer));
             continue;
@@ -92,8 +92,8 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>)
 }
 
 /// An admin's command from the chat (module notes): the answer for its screen.
-fn admin_line(online_state: &OnlineState, id: u8, words: &str) -> String {
-    let Some(account) = online_state.account_in(id) else { return "Not logged in".into() };
+fn admin_line(sessions: &super::Sessions, id: u8, words: &str) -> String {
+    let Some(account) = sessions.account_in(id) else { return "Not logged in".into() };
     if !super::roles::is_admin_name(account) {
         return "Only an admin can use commands".into();
     }

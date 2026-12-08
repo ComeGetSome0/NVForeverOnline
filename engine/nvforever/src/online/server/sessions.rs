@@ -27,19 +27,19 @@
 //!
 //! Log: `sessions: ...`.
 
-use crate::online::OnlineState;
+use crate::online::{OnlineState, Sessions};
 use bevy::prelude::*;
 use nvf_net::sessions::{Closed, Entry, SessionId};
 
 /// The server ends session `s` (module notes): closing now, the link drops it, and its
 /// share is released when its end is heard. Whether it was live.
-pub(in crate::online) fn kick(online_state: &mut OnlineState, s: SessionId, why: &str) -> bool {
-    if !online_state.sessions.closing(s, Closed::Kicked(why.to_string())) {
+pub(in crate::online) fn kick(online_state: &mut OnlineState, sessions: &mut Sessions, s: SessionId, why: &str) -> bool {
+    if !sessions.closing(s, Closed::Kicked(why.to_string())) {
         return false;
     }
     let dropped = online_state.link.as_ref().is_some_and(|l| {
         // Nothing more meant for it goes, from this frame on.
-        l.set_sessions(online_state.sessions.view());
+        l.set_sessions(sessions.view());
         l.kick_session(s)
     });
     info!("sessions: {s} is sent away ({why}){}", if dropped { "" } else { ": its link had already ended" });
@@ -49,11 +49,11 @@ pub(in crate::online) fn kick(online_state: &mut OnlineState, s: SessionId, why:
 /// Release every system's share of the closed session `entry` (module notes). The
 /// player's stand-in and its body went before (`take_events`, which also hands its
 /// character to `characters` to save).
-pub(in crate::online) fn release(online_state: &mut OnlineState, entry: &Entry, why: &Closed) {
+pub(in crate::online) fn release(online_state: &mut OnlineState, sessions: &mut Sessions, entry: &Entry, why: &Closed) {
     let slot = entry.id.slot();
     let other = |id: u8| id != slot;
-    online_state.accounts.forget(slot);
-    online_state.gate.forget(entry.id);
+    sessions.accounts.forget(slot);
+    sessions.gate.forget(entry.id);
     online_state.characters.forget(slot);
     online_state.creation.forget(slot);
     online_state.checks.keep(other);
