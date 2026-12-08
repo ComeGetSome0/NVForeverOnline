@@ -679,6 +679,11 @@ pub enum Event {
     /// a new stream from the host on a guest, id 0): what was sent on it before may be
     /// lost, so the layer above sends its whole state again.
     RelReset { id: u8 },
+    /// The reliable stream with player `id` (a guest's: 0, the host) was seen stopped: items
+    /// waited [`crate::rel::STALL`] for an acknowledgement while the other side was heard
+    /// (online-server.md §26.50). The host starts a new one ([`Event::RelReset`] follows);
+    /// a guest asks for one with its next Hello.
+    Stalled { id: u8 },
     /// Some of the host's moving actors (guests only), with the host's clock when they
     /// went (milliseconds) and this game's when they came.
     Actors { ms: u32, here_ms: u32, poses: Vec<ActorPose> },
@@ -689,7 +694,7 @@ impl Event {
     /// dropout, return and leaving; `None` for what only a guest hears from the host.
     pub fn sender(&self) -> Option<u8> {
         match self {
-            Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } => Some(*id),
+            Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } | Event::Stalled { id } => Some(*id),
             Event::State { id, .. }
             | Event::Named { id, .. }
             | Event::Look { id, .. }

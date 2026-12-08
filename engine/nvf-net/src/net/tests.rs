@@ -684,7 +684,7 @@ fn a_guest_back_with_a_host_started_again_hears_its_streams() {
     clock += LOST_AFTER + Duration::from_secs(1);
     a.tick(clock);
     assert!(a.take_events().contains(&Event::HostLost));
-    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].contains(&Event::HostBack) && seen[0].iter().any(|e| matches!(e, Event::Joined { .. })));
+    let back = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].contains(&Event::HostBack) && seen[0].iter().any(|e| matches!(e, Event::Joined { .. })));
     assert_eq!(a.id(), Some(id), "the same player again");
 
     for i in 0..5u8 {
@@ -699,7 +699,8 @@ fn a_guest_back_with_a_host_started_again_hears_its_streams() {
     });
     let items: Vec<Vec<u8>> = seen[1].iter().filter_map(|e| if let Event::Reliable { item, .. } = e { Some(item.clone()) } else { None }).collect();
     assert_eq!(items, (0..5u8).map(|i| vec![2, i]).collect::<Vec<_>>(), "the new host's items, once and in order");
-    assert!(seen[1].iter().any(|e| matches!(e, Event::RelReset { id: 0 })), "the guest starts the host's stream again");
+    // At the new host's Welcome, which names its stream (§26.50), or its first frame.
+    assert!(back[1].iter().chain(&seen[1]).any(|e| matches!(e, Event::RelReset { id: 0 })), "the guest starts the host's stream again");
 }
 
 /// A guest that stops hearing the host reports it lost, keeps saying Hello, and
@@ -743,8 +744,167 @@ fn the_hosts_name_for_a_guest_stands() {
     run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[2].contains(&Event::Named { id: ida, name: "Cass".into() }));
     let p = host.peers.iter().find(|p| p.id == ida).unwrap();
     let (token, addr) = (p.token, p.addr.unwrap());
-    host.host_handle(Msg::Hello { token, name: "Other".into() }, addr, clock);
+    host.host_handle(Msg::Hello { token, epoch: 0, name: "Other".into() }, addr, clock);
     assert_eq!(host.peers.iter().find(|p| p.id == ida).unwrap().name, "Cass");
+}
+
+// The replication contract (online-server.md §26.50): the stream a Welcome names is the
+// one followed; a Welcome or Hello again keeps it; a stream heard but stopped starts again.
+
+/// A frame of the host's stream carrying `items`, as its first run (sequence 0 on).
+fn frames_of(items: &[&[u8]], now: Instant) -> Vec<crate::rel::Frame> {
+    let mut r = crate::rel::Reliable::new();
+    for i in items {
+        r.push(i.to_vec());
+    }
+    r.frames(now, 8)
+}
+
+fn reliable_items(events: &[Event]) -> Vec<Vec<u8>> {
+    events.iter().filter_map(|e| if let Event::Reliable { item, .. } = e { Some(item.clone()) } else { None }).collect()
+}
+
+fn resets(events: &[Event]) -> usize {
+    events.iter().filter(|e| matches!(e, Event::RelReset { id: 0 })).count()
+}
+
+/// Data before the Welcome: the host's stream heard first (its Welcome late or lost) is
+/// followed, and the Welcome naming it after does not start it again: every item once, in
+/// order, one reset (before, the Welcome threw away what the frames had brought).
+#[test]
+fn data_before_the_welcome_is_kept() {
+    let host: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let mut g = Session::join(&[host], "G", new_token()).unwrap();
+    let now = Instant::now();
+    let frames = frames_of(&[&[1], &[2]], now);
+    for f in frames.clone() {
+        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+    }
+    g.guest_handle(Msg::Welcome { id: 1, epoch: 7 }, host, now);
+    // The same frames again (sent again, doubled on the way) and the next item.
+    for f in frames {
+        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+    }
+    for f in frames_of(&[&[1], &[2], &[3]], now) {
+        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+    }
+    let events = g.take_events();
+    assert_eq!(reliable_items(&events), vec![vec![1], vec![2], vec![3]]);
+    assert_eq!(resets(&events), 1, "{events:?}");
+    assert!(events.contains(&Event::Welcomed(1)));
+}
+
+/// A repeated handshake answer: a Welcome doubled, or one of an older stream late on the
+/// way, changes nothing; frames of an older stream are dropped; a Welcome of a new stream
+/// is followed at once.
+#[test]
+fn a_welcome_again_keeps_the_stream() {
+    let host: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let mut g = Session::join(&[host], "G", new_token()).unwrap();
+    let now = Instant::now();
+    g.guest_handle(Msg::Welcome { id: 1, epoch: 7 }, host, now);
+    for f in frames_of(&[&[1]], now) {
+        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+    }
+    g.guest_handle(Msg::Welcome { id: 1, epoch: 7 }, host, now);
+    g.guest_handle(Msg::Welcome { id: 1, epoch: 6 }, host, now);
+    for f in frames_of(&[&[9]], now) {
+        g.guest_handle(Msg::Rel { epoch: 6, frame: f }, host, now);
+    }
+    for f in frames_of(&[&[1], &[2]], now) {
+        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+    }
+    let events = g.take_events();
+    assert_eq!(reliable_items(&events), vec![vec![1], vec![2]], "the stream went on: {events:?}");
+    assert_eq!(resets(&events), 1);
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::Welcomed(_))).count(), 1);
+    // A new stream (the host started it again): followed, from its start.
+    g.guest_handle(Msg::Welcome { id: 1, epoch: 8 }, host, now);
+    for f in frames_of(&[&[5]], now) {
+        g.guest_handle(Msg::Rel { epoch: 8, frame: f }, host, now);
+    }
+    let events = g.take_events();
+    assert_eq!(resets(&events), 1);
+    assert_eq!(reliable_items(&events), vec![vec![5]]);
+}
+
+/// A guest's Hello again naming the stream the host has for it (a Hello doubled, the
+/// answer lost) keeps the stream: no reset, the same Welcome; a Hello asking for a new
+/// one (epoch 0) starts one with another number.
+#[test]
+fn a_hello_again_on_the_same_stream_keeps_it() {
+    let (mut host, mut g, _) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let id = a.id().unwrap();
+    let p = host.peers.iter().find(|p| p.id == id).unwrap();
+    let (token, addr, epoch) = (p.token, p.addr.unwrap(), p.epoch);
+    host.take_events();
+    host.host_handle(Msg::Hello { token, epoch, name: "G0".into() }, addr, clock);
+    assert!(!host.take_events().iter().any(|e| matches!(e, Event::RelReset { .. })));
+    assert_eq!(host.peers.iter().find(|p| p.id == id).unwrap().epoch, epoch);
+    host.host_handle(Msg::Hello { token, epoch: 0, name: "G0".into() }, addr, clock);
+    assert!(host.take_events().contains(&Event::RelReset { id }));
+    assert_ne!(host.peers.iter().find(|p| p.id == id).unwrap().epoch, epoch);
+}
+
+/// A stream heard but stopped (live pings, no acknowledgement): after STALL the host
+/// starts a new one and names it in a Welcome, the guest follows it, and what the host
+/// sends on it arrives, once and in order. Before, such a guest sat with live pings and
+/// no changes until it left.
+#[test]
+fn a_stalled_stream_starts_again_and_the_guest_converges() {
+    let (mut host, mut g, _) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let id = a.id().unwrap();
+    let addr = host.peers.iter().find(|p| p.id == id).unwrap().addr.unwrap();
+    // Items the guest never acknowledges: its states come, its acknowledgements do not.
+    for i in 0..5u8 {
+        host.send_reliable(Some(id), vec![1, i]);
+    }
+    host.take_events();
+    let mut stalled = false;
+    for seq in 1001..1041 {
+        clock += Duration::from_millis(250);
+        host.host_handle(Msg::State { id, seq, state: state(1.0) }, addr, clock);
+        host.tick(clock);
+        stalled |= host.take_events().contains(&Event::Stalled { id });
+    }
+    assert!(stalled, "the host saw the stream stop");
+    for i in 0..5u8 {
+        host.send_reliable(Some(id), vec![2, i]);
+    }
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().filter(|e| matches!(e, Event::Reliable { item, .. } if item[0] == 2)).count() == 5);
+    let after: Vec<Vec<u8>> = reliable_items(&seen[1]).into_iter().filter(|i| i[0] == 2).collect();
+    assert_eq!(after, (0..5u8).map(|i| vec![2, i]).collect::<Vec<_>>());
+    assert!(seen[1].iter().any(|e| matches!(e, Event::RelReset { id: 0 })), "the guest follows the new stream");
+}
+
+/// The guest's side of a stopped stream: its items unacknowledged while the host is heard
+/// ask, after STALL, for a new stream (a Hello with no stream named).
+#[test]
+fn a_guest_whose_stream_stopped_asks_for_a_new_one() {
+    let host: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let mut g = Session::join(&[host], "G", new_token()).unwrap();
+    let mut now = Instant::now();
+    g.guest_handle(Msg::Welcome { id: 1, epoch: 7 }, host, now);
+    g.send_reliable(None, vec![4]);
+    let mut stalled = false;
+    for i in 0..40 {
+        now += Duration::from_millis(250);
+        g.guest_handle(Msg::State { id: 0, seq: i, state: state(1.0) }, host, now);
+        g.tick(now);
+        stalled |= g.take_events().contains(&Event::Stalled { id: 0 });
+    }
+    assert!(stalled && g.restream, "asks for a new stream");
+    // The host's new stream ends the ask.
+    g.guest_handle(Msg::Welcome { id: 1, epoch: 8 }, host, now);
+    assert!(!g.restream);
 }
 
 /// The bytes on the wire, fixed: every sample message encodes to the bytes recorded in

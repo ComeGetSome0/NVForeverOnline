@@ -168,7 +168,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 179 (26.46): a container's take and put (`repl::Stash::Take`, `Stash::Put`), a drop and a
 /// pickup (`repl::Loose::Dropped`, `Loose::Took`) carry the command's own number, so a
 /// copy heard again is answered as the first and not made again.
-pub const VERSION: u16 = 179;
+/// 180 (26.50, stage 6): Hello and Welcome carry the reliable stream's generation
+/// (`Msg::Hello::epoch`, `Msg::Welcome::epoch`): a repeated handshake changes nothing; a
+/// snapshot has a start and an end that counts its changes (`repl::Effect::SyncStart`,
+/// `repl::Effect::Sync::count`).
+pub const VERSION: u16 = 180;
 
 mod codec;
 #[doc(hidden)]
@@ -348,6 +352,9 @@ pub struct Session {
     /// A guest's reliable stream with the host, and the host's number for it once heard.
     rel: Reliable,
     host_epoch: Option<u16>,
+    /// A guest's: its stream with the host was seen stopped ([`rel::STALL`]): its next
+    /// Hello asks for a new one.
+    restream: bool,
     /// The host's actor rounds sent, a guest's newest heard.
     actor_seq: u32,
     heard_actors: Option<u32>,
@@ -431,7 +438,7 @@ impl Session {
     }
 
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
-        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None })
+        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None })
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -974,9 +981,21 @@ impl Session {
             }
             // Hello until welcomed, and again while the host is lost or asks who this is:
             // the host may have dropped this address, or restarted and forgotten everyone.
+            // A stream with the host that stopped while the host is heard (online-server.md
+            // §26.50): a Hello asks for a new one.
+            if *host_lost {
+                self.rel.fresh();
+            } else if id.is_some() && !self.restream && self.rel.stalled_for(now).is_some_and(|w| w >= crate::rel::STALL) {
+                self.restream = true;
+                *asked = true;
+                self.events.push(Event::Stalled { id: 0 });
+            }
             if (id.is_none() || *host_lost || *asked) && last_hello.is_none_or(|t| now - t >= HELLO_EVERY) {
                 *asked = false;
-                let hello = Msg::Hello { token: *token, name: name.clone() };
+                // The stream it follows, so a Hello again (the host lost a while, the
+                // answer lost on the way) keeps it; none when it wants a new one.
+                let epoch = if self.restream { 0 } else { self.host_epoch.unwrap_or(0) };
+                let hello = Msg::Hello { token: *token, epoch, name: name.clone() };
                 // Until one answers, every address the name gave; then that one. Sealed once
                 // the link with it is ready; until then the handshake is asked (again).
                 let to: Vec<SocketAddr> = host.iter().chain(candidates.iter().filter(|_| host.is_none())).copied().collect();
@@ -1090,6 +1109,20 @@ impl Session {
         if self.is_host() {
             let mut out = Vec::new();
             for p in self.peers.iter_mut() {
+                // A stream to a player who is heard but takes nothing of it (online-server.md
+                // §26.50: live pings, no changes): a new generation, told at once, and the
+                // layer above sends its whole state again. Away, the wait does not count.
+                if p.lost {
+                    p.rel.fresh();
+                } else if p.rel.stalled_for(now).is_some_and(|w| w >= crate::rel::STALL) {
+                    p.epoch = next_epoch(p.epoch);
+                    p.rel = Reliable::new();
+                    self.events.push(Event::Stalled { id: p.id });
+                    self.events.push(Event::RelReset { id: p.id });
+                    if let Some(addr) = p.addr {
+                        out.push((Msg::Welcome { id: p.id, epoch: p.epoch }, addr));
+                    }
+                }
                 if let Some(addr) = p.addr.filter(|_| !p.lost) {
                     for frame in p.rel.frames(now, REL_PACKETS) {
                         out.push((Msg::Rel { epoch: p.epoch, frame }, addr));
@@ -1185,11 +1218,26 @@ impl Session {
 
     fn host_handle(&mut self, msg: Msg, from: SocketAddr, now: Instant) {
         match msg {
-            Msg::Hello { token, name } => {
+            Msg::Hello { token, epoch: theirs, name } => {
                 // A known token is a guest coming back, from wherever it now is.
                 if let Some(p) = self.peers.iter_mut().find(|p| p.token == token) {
                     p.addr = Some(from);
                     p.last_heard = now;
+                    // It still follows the stream this side has for it (a Hello doubled, an
+                    // answer lost, a dropout both sides rode out): the same Welcome again,
+                    // nothing started again (online-server.md §26.50).
+                    if theirs != 0 && theirs == p.epoch {
+                        if !p.named {
+                            p.name = truncate(&name);
+                        }
+                        let id = p.id;
+                        let epoch = p.epoch;
+                        if std::mem::take(&mut p.lost) {
+                            self.events.push(Event::Back(id));
+                        }
+                        self.sock_send(&Msg::Welcome { id, epoch }, from);
+                        return;
+                    }
                     // A game started again counts its states from the start.
                     p.last_seq = None;
                     if !p.named {
@@ -1199,15 +1247,16 @@ impl Session {
                     let id = p.id;
                     // A Hello starts the reliable stream again (the guest may have started
                     // again, or lost what was on the way).
-                    p.epoch = p.epoch.wrapping_add(1);
+                    p.epoch = next_epoch(p.epoch);
                     p.rel = Reliable::new();
+                    let epoch = p.epoch;
                     self.events.push(Event::RelReset { id });
                     if std::mem::take(&mut p.lost) {
                         self.events.push(Event::Back(id));
                     }
                     self.progress.forget(id);
                     self.anims.forget(id);
-                    self.sock_send(&Msg::Welcome { id }, from);
+                    self.sock_send(&Msg::Welcome { id, epoch }, from);
                     return;
                 }
                 let free = (1..=MAX_GUESTS as u8).find(|i| self.peers.iter().all(|p| p.id != *i));
@@ -1237,7 +1286,7 @@ impl Session {
                 let generation = self.generations;
                 self.peers.push(Peer { addr: Some(from), token, name: truncate(&name), epoch, generation, ..Peer::new(id, now) });
                 self.last_names = None;
-                self.sock_send(&Msg::Welcome { id }, from);
+                self.sock_send(&Msg::Welcome { id, epoch }, from);
                 self.events.push(Event::Joined { id, name, generation });
                 self.events.push(Event::RelReset { id });
             }
@@ -1396,17 +1445,29 @@ impl Session {
         }
     }
 
-    /// A guest welcomed (again): what it heard from the host so far counts from the start
-    /// again. The reliable stream both ways (the host's end is new too), the host's epoch,
+    /// A guest on a new stream of the host's: what it heard from the host so far counts
+    /// from the start again. The reliable stream both ways (the host's end is new too), the host's epoch,
     /// the newest rounds of actors, NPCs and lines, and the copies of hits, animations,
     /// progression and table actions taken (the copies go out at once, so none of an
     /// older stream is still on the way after the silence a Hello follows).
-    fn hear_anew(&mut self) {
-        // Before any stream was heard (the first Welcome), what is queued keeps (as the
-        // first stream keeps it, `Msg::Rel`).
-        if self.host_epoch.take().is_some() {
+    ///
+    /// `epoch` is the host's stream named by a Welcome or a frame: `Some(true)` when it is
+    /// new here (followed from now), `Some(false)` when it is the one followed, `None` when
+    /// it is one of the last few, late on the way (dropped).
+    fn follow(&mut self, epoch: u16) -> Option<bool> {
+        match self.host_epoch {
+            Some(e) if e == epoch => return Some(false),
+            Some(e) if (1..=EPOCHS_LATE).contains(&e.wrapping_sub(epoch)) => return None,
+            _ => {}
+        }
+        // The first stream keeps what was queued before it was heard (nothing of it went
+        // yet).
+        if self.host_epoch.is_some() {
             self.rel = Reliable::new();
         }
+        self.host_epoch = Some(epoch);
+        self.restream = false;
+        self.events.push(Event::RelReset { id: 0 });
         self.heard_actors = None;
         self.heard_npcs = None;
         self.heard_lines = None;
@@ -1414,6 +1475,7 @@ impl Session {
         self.anims.heard.clear();
         self.progress.heard.clear();
         self.table_heard.clear();
+        Some(true)
     }
 
     fn guest_handle(&mut self, msg: Msg, from: SocketAddr, now: Instant) {
@@ -1434,7 +1496,7 @@ impl Session {
             self.events.push(Event::HostBack);
         }
         match msg {
-            Msg::Welcome { id: given } => {
+            Msg::Welcome { id: given, epoch } => {
                 if *id != Some(given) {
                     // First welcome, or the host restarted and gave a new id: everyone it
                     // knew is announced again by their states.
@@ -1444,13 +1506,17 @@ impl Session {
                     }
                     self.events.push(Event::Welcomed(given));
                 }
-                // A Welcome answers a Hello, and the host starts this guest's streams
-                // again for each one (a known token), or never had them (a host started
-                // again): so does this game (queue item 201: after the owner's host game
-                // was closed and started again, the guest kept its old reliable stream and
-                // its newest actor round, took nothing from the new host for 33 minutes,
-                // and drew its own game's NPCs).
-                self.hear_anew();
+                // A Welcome names the host's stream for this guest: a new one (a Hello that
+                // asked for one, a host started again, a stream the host saw stopped) is
+                // followed at once, and what was heard on the old one counts from the start
+                // again (queue item 201: after the owner's host game was closed and started
+                // again, the guest kept its old reliable stream and its newest actor round,
+                // took nothing from the new host for 33 minutes, and drew its own game's
+                // NPCs). The one it follows already, or one older than it (a doubled or late
+                // answer), changes nothing (online-server.md §26.50: before, every Welcome
+                // started the stream again here while the host's went on, and nothing more
+                // of it was taken).
+                self.follow(epoch);
             }
             Msg::Full => self.events.push(Event::Refused),
             Msg::Who => {
@@ -1535,18 +1601,8 @@ impl Session {
                 // dropped. Any other number is a new stream (a host game started again
                 // numbers its own, `host_handle`), so a Welcome lost on the way does not
                 // leave this guest on the old one.
-                match self.host_epoch {
-                    Some(e) if e == epoch => {}
-                    Some(e) if (1..=EPOCHS_LATE).contains(&e.wrapping_sub(epoch)) => return,
-                    was => {
-                        // The first stream keeps what was queued before it was heard
-                        // (nothing of it went yet).
-                        if was.is_some() {
-                            self.rel = Reliable::new();
-                        }
-                        self.host_epoch = Some(epoch);
-                        self.events.push(Event::RelReset { id: 0 });
-                    }
+                if self.follow(epoch).is_none() {
+                    return;
                 }
                 for item in self.rel.receive(frame) {
                     self.events.push(Event::Reliable { id: 0, item });
@@ -1672,6 +1728,11 @@ impl Session {
             }
         }
     }
+}
+
+/// The host's next number for a guest's stream (never 0: a Hello's "none").
+fn next_epoch(e: u16) -> u16 {
+    e.wrapping_add(1).max(1)
 }
 
 /// A [`Session`] on its own thread, so the link keeps beating while the game's frame

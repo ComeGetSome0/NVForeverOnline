@@ -6,8 +6,14 @@ use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Msg {
-    Hello { token: u64, name: String },
-    Welcome { id: u8 },
+    /// `epoch`: the host's stream this guest still follows (0: none, or it wants a new one:
+    /// a game started again, or a stream seen stopped). A Hello naming the stream the host
+    /// has for it is answered with that stream's Welcome again and changes nothing
+    /// (online-server.md §26.50).
+    Hello { token: u64, epoch: u16, name: String },
+    /// `epoch`: the host's number for this guest's reliable stream (its generation): a
+    /// guest follows a new one at once, and a Welcome for the one it follows changes nothing.
+    Welcome { id: u8, epoch: u16 },
     Full,
     /// The host does not know the sender: say Hello again.
     Who,
@@ -76,13 +82,17 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
     b.extend_from_slice(&MAGIC);
     b.extend_from_slice(&VERSION.to_le_bytes());
     match msg {
-        Msg::Hello { token, name } => {
+        Msg::Hello { token, epoch, name } => {
             b.push(1);
             b.extend_from_slice(&token.to_le_bytes());
+            b.extend_from_slice(&epoch.to_le_bytes());
             b.push(name.len() as u8);
             b.extend_from_slice(name.as_bytes());
         }
-        Msg::Welcome { id } => b.extend_from_slice(&[2, *id]),
+        Msg::Welcome { id, epoch } => {
+            b.extend_from_slice(&[2, *id]);
+            b.extend_from_slice(&epoch.to_le_bytes());
+        }
         Msg::Full => b.push(3),
         Msg::Who => b.push(6),
         Msg::Ping => b.push(7),
@@ -526,13 +536,14 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
     let msg = match kind {
         1 => {
             let token = r.u64()?;
+            let epoch = r.u16()?;
             let len = r.u8()? as usize;
             if len > NAME_MAX {
                 return None;
             }
-            Msg::Hello { token, name: String::from_utf8_lossy(r.take(len)?).into_owned() }
+            Msg::Hello { token, epoch, name: String::from_utf8_lossy(r.take(len)?).into_owned() }
         }
-        2 => Msg::Welcome { id: r.u8()? },
+        2 => Msg::Welcome { id: r.u8()?, epoch: r.u16()? },
         30 => {
             let epoch = r.u16()?;
             let ack = r.u32()?;

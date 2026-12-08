@@ -111,7 +111,7 @@ const PROGRESS: Rule = row("progress", Class::Action, 200.0, 400.0, 4096);
 /// player sends (the server's own, on a player's game).
 pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
     Some(match e {
-        Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } => (*id, PRESENCE, 0),
+        Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } | Event::Stalled { id } => (*id, PRESENCE, 0),
         Event::State { id, .. } => (*id, STATE, 0),
         Event::Named { id, name } => (*id, NAME, name.len()),
         Event::Look { id, look } => (*id, LOOK, look.len()),

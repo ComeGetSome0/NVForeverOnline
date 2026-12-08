@@ -2314,6 +2314,9 @@ fn take_events(
             // For `predict` (§18.2).
             Event::Inputs { id, first, frames } => online_state.predict.heard(id, first, frames),
             Event::MoveAck(ack) => online_state.predict.acks.push(ack),
+            // A stream that stopped while its peer was still heard (online-server.md §26.50):
+            // the link starts it again (its RelReset follows), here only told.
+            Event::Stalled { id } => warn!("online: the reliable stream with {} stopped while it was still heard: started again", if id == 0 { "the server".to_string() } else { label(id, &online_state.peers.get(&id).map(|p| p.name.clone()).unwrap_or_default()) }),
             // For `replication::replicate`.
             e @ (Event::Reliable { .. } | Event::RelReset { .. } | Event::Actors { .. }) => {
                 // A player's stream started anew is told the rules at once (§26.2).

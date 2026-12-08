@@ -12,10 +12,10 @@ use super::*;
 pub(super) fn samples() -> Vec<Msg> {
     let state = |x: f32| PlayerState::at(Place::Exterior(0xDA726), [x, 2.0, 3.0], 0.5);
     vec![
-    Msg::Hello { token: 0xDEAD_BEEF_0123, name: "Courier".into() },
+    Msg::Hello { token: 0xDEAD_BEEF_0123, epoch: 0x1235, name: "Courier".into() },
     Msg::Inputs { first: 77, frames: vec![InputFrame { velocity: [120.0, -240.0], vertical: 0.0, jump: true, view: Some([1.0, 0.0]) }, InputFrame::default()] },
     Msg::MoveAck(MoveAck { seq: 78, place: Place::Interior(0x104C1C), feet: [1.5, -2.25, 300.0], vertical_speed: -9.5, grounded: true, swimming: false }),
-    Msg::Welcome { id: 2 },
+    Msg::Welcome { id: 2, epoch: 0x1235 },
     Msg::Names { names: vec![(0, "Alpha".into()), (2, "Bravo".into()), (3, String::new())] },
     Msg::Full,
     Msg::Who,

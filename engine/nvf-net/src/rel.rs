@@ -22,6 +22,10 @@ pub const ITEM_MAX: usize = 1100;
 pub const PACKET_BUDGET: usize = 1150;
 /// An acknowledgement alone goes at most this often when there is nothing to send.
 pub const ACK_EVERY: Duration = Duration::from_millis(30);
+/// A stream whose items have waited this long for an acknowledgement while the other side
+/// is heard has stopped (online-server.md §26.50: live pings, no changes): `net` starts it
+/// again as a new generation. Far past [`RESEND`]: forty resends and more.
+pub const STALL: Duration = Duration::from_secs(6);
 
 #[derive(Default)]
 pub struct Reliable {
@@ -34,6 +38,9 @@ pub struct Reliable {
     /// Something came since the last acknowledgement went.
     ack_due: bool,
     last_ack: Option<Instant>,
+    /// Since when the items waiting have waited without the acknowledgement moving on
+    /// (None: nothing waits, or the wait counts from the next frames).
+    waiting_since: Option<Instant>,
     /// Items sent again, for the perf line.
     pub resent: u64,
 }
@@ -72,7 +79,20 @@ impl Reliable {
         }
         while self.unacked.front().is_some_and(|u| u.0.wrapping_sub(ack) > u32::MAX / 2) {
             self.unacked.pop_front();
+            // The other side moved on: what is left waits from now.
+            self.waiting_since = None;
         }
+    }
+
+    /// How long items have waited with no acknowledgement moving on (None: nothing waits).
+    /// The wait counts only while frames go ([`Reliable::frames`]), and from [`Reliable::fresh`].
+    pub fn stalled_for(&self, now: Instant) -> Option<Duration> {
+        self.waiting_since.filter(|_| !self.unacked.is_empty()).map(|t| now.saturating_duration_since(t))
+    }
+
+    /// The wait counts from now (the other side was away, and is back).
+    pub fn fresh(&mut self) {
+        self.waiting_since = None;
     }
 
     /// A frame came: its acknowledgement, and the items new to this side, in order.
@@ -97,6 +117,11 @@ impl Reliable {
     /// as runs of at most [`PACKET_BUDGET`] bytes (at most `max_packets`); or an
     /// acknowledgement alone when one is due.
     pub fn frames(&mut self, now: Instant, max_packets: usize) -> Vec<Frame> {
+        if self.unacked.is_empty() {
+            self.waiting_since = None;
+        } else if self.waiting_since.is_none() {
+            self.waiting_since = Some(now);
+        }
         let mut out = Vec::new();
         let due = |sent: Option<Instant>| sent.is_none_or(|t| now.duration_since(t) >= RESEND);
         let mut i = match self.unacked.iter().position(|u| due(u.2)) {
@@ -200,6 +225,78 @@ mod tests {
         let ack = b.frames(now, 8);
         a.receive(ack[0].clone());
         assert_eq!(a.pending(), 0);
+    }
+
+    /// Packets doubled and out of order (the owner's check of stage 6): every item still
+    /// arrives once and in order, and nothing is left waiting.
+    #[test]
+    fn items_arrive_once_and_in_order_through_reorder_and_doubles() {
+        let (mut a, mut b) = (Reliable::new(), Reliable::new());
+        for i in 0..200u32 {
+            a.push(i.to_le_bytes().repeat(30));
+        }
+        let mut got = Vec::new();
+        let mut now = Instant::now();
+        let mut late: Vec<Frame> = Vec::new();
+        for round in 0..300usize {
+            let mut frames = a.frames(now, 4);
+            // Each round: its frames reversed, each sent twice, and last round's late ones
+            // after them.
+            frames.reverse();
+            let mut wire: Vec<Frame> = frames.iter().flat_map(|f| [f.clone(), f.clone()]).collect();
+            wire.append(&mut late);
+            late = frames.into_iter().filter(|_| round % 2 == 0).collect();
+            for f in wire {
+                got.extend(b.receive(f));
+            }
+            for f in b.frames(now, 4) {
+                a.receive(f.clone());
+                a.receive(f);
+            }
+            now += RESEND;
+            if got.len() == 200 && a.pending() == 0 {
+                break;
+            }
+        }
+        assert_eq!(got.len(), 200);
+        for (i, item) in got.iter().enumerate() {
+            assert_eq!(&item[..4], &(i as u32).to_le_bytes(), "item {i}");
+        }
+        assert_eq!(a.pending(), 0);
+        assert_eq!(a.stalled_for(now), None);
+    }
+
+    /// A stream whose other side takes nothing (its expected number is another stream's)
+    /// is seen stopped after STALL; one that moves on is not.
+    #[test]
+    fn a_stream_nobody_acknowledges_is_seen_stalled() {
+        let mut a = Reliable::new();
+        let mut b = Reliable::new();
+        b.expected = 500; // another generation's number: every run is dropped
+        a.push(vec![1]);
+        let start = Instant::now();
+        let mut now = start;
+        while now - start < STALL + RESEND {
+            for f in a.frames(now, 8) {
+                assert!(b.receive(f).is_empty());
+            }
+            for f in b.frames(now, 8) {
+                a.receive(f);
+            }
+            now += RESEND;
+        }
+        assert!(a.stalled_for(now).is_some_and(|d| d >= STALL));
+        a.fresh();
+        assert_eq!(a.stalled_for(now), None, "back: the wait counts again");
+        // A healthy stream never is.
+        let (mut c, mut d) = (Reliable::new(), Reliable::new());
+        let mut now = start;
+        for i in 0..100u8 {
+            c.push(vec![i]);
+            exchange(&mut c, &mut d, now, |_, f| Some(f));
+            now += RESEND;
+            assert!(c.stalled_for(now).is_none_or(|w| w < STALL));
+        }
     }
 
     #[test]
