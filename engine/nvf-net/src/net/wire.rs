@@ -312,6 +312,11 @@ impl SimPort {
     pub fn net_now(&self) -> Instant {
         self.net.now()
     }
+
+    /// Put raw bytes on the network from this port (a test's junk).
+    pub fn send_raw(&self, bytes: &[u8], to: SocketAddr) {
+        self.net.send(bytes, self.addr, to);
+    }
 }
 
 /// What carries a transport's packets (module notes).

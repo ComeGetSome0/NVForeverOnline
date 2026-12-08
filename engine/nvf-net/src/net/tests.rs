@@ -1300,3 +1300,272 @@ fn a_guest_joins_on_a_simulated_network() {
     assert!(heard[1].contains(&Event::Welcomed(1)), "{:?}", heard[1]);
     assert!(heard[0].iter().any(|e| matches!(e, Event::Joined { id: 1, .. })));
 }
+
+// Stage 7 (online-server.md §26.52): load on a simulated network.
+
+use crate::rel::{Lane, Limit, Limits};
+use crate::repl::kind;
+
+/// A state item (`kind::CHANGES`) numbered `i`, `size` bytes long.
+fn state_item(i: u32, size: usize) -> Vec<u8> {
+    let mut v = vec![kind::CHANGES];
+    v.extend(i.to_le_bytes());
+    v.resize(size.max(5), 0xAB);
+    v
+}
+
+/// The numbers of the state items in `events` from player `from`, in the order heard.
+fn state_numbers(events: &[Event], from: u8) -> Vec<u32> {
+    events.iter().filter_map(|e| match e {
+        Event::Reliable { id, item } if *id == from && item.first() == Some(&kind::CHANGES) => Some(u32::from_le_bytes(item[1..5].try_into().unwrap())),
+        _ => None,
+    }).collect()
+}
+
+/// A host and `n` guests on `net`, joined; `slow` guests' packets go through `noise`.
+fn sim_world(net: &SimNet, n: usize, slow: &[usize], noise: Noise) -> (Session, Vec<Session>) {
+    let hp = net.port();
+    let mut host = Session::host_sim(hp.clone());
+    let mut guests: Vec<Session> = (0..n)
+        .map(|i| {
+            let port = net.port();
+            if slow.contains(&i) {
+                net.set_noise(Some(port.addr()), noise);
+            }
+            Session::join_sim(port, hp.addr(), &format!("G{i}"), new_token())
+        })
+        .collect();
+    let mut all: Vec<&mut Session> = std::iter::once(&mut host).chain(guests.iter_mut()).collect();
+    let heard = run_sim(net, &mut all, 200, 10);
+    for (i, h) in heard.iter().enumerate().skip(1) {
+        assert!(h.iter().any(|e| matches!(e, Event::Welcomed(_))), "guest {} never welcomed: {h:?}", i - 1);
+    }
+    (host, guests)
+}
+
+/// One step of `ms` for everyone; what each heard.
+fn step_all(net: &SimNet, host: &mut Session, guests: &mut [Session], steps: usize) -> Vec<Vec<Event>> {
+    let mut all: Vec<&mut Session> = std::iter::once(host).chain(guests.iter_mut()).collect();
+    run_sim(net, &mut all, steps, 10)
+}
+
+/// A slow player (16 KB/s) beside fast ones: the fast ones get a large state at once, the
+/// slow one's chat is not held behind its state backlog, its queue keeps to its limit,
+/// and its state comes in order.
+#[test]
+fn a_slow_guest_holds_back_no_one_and_its_answers_pass_its_backlog() {
+    let net = SimNet::new();
+    let noise = Noise { rate: Some(16 * 1024), delay: Duration::from_millis(40), seed: 3, ..Noise::default() };
+    let (mut host, mut guests) = sim_world(&net, 4, &[3], noise);
+    let slow_id = guests[3].id().unwrap();
+    for i in 0..1500u32 {
+        host.send_reliable(None, state_item(i, 200));
+    }
+    // Half a second on, the slow one's pipe is full of state; then a chat line to all.
+    let mut heard = step_all(&net, &mut host, &mut guests, 50);
+    host.send_reliable(None, vec![kind::CHAT, 1, 2, 3]);
+    let mut chat_at = None;
+    for step in 0..300 {
+        let h = step_all(&net, &mut host, &mut guests, 1);
+        if chat_at.is_none() && h[4].iter().any(|e| matches!(e, Event::Reliable { item, .. } if item.first() == Some(&kind::CHAT))) {
+            chat_at = Some(step);
+        }
+        for (a, b) in heard.iter_mut().zip(h) {
+            a.extend(b);
+        }
+        let q = host.queues(net.now());
+        let s = q.iter().find(|q| q.id == slow_id).unwrap();
+        assert!(s.lanes[Lane::State as usize].items <= Limits::default().state.items);
+    }
+    let chat_at = chat_at.expect("the slow guest never heard the chat line");
+    assert!(chat_at < 60, "the chat line waited {} ms behind the state", chat_at * 10);
+    for (g, h) in heard.iter().enumerate().take(4).skip(1) {
+        assert_eq!(state_numbers(h, 0), (0..1500).collect::<Vec<_>>(), "fast guest {g}");
+    }
+    let slow = state_numbers(&heard[4], 0);
+    assert!(slow.len() < 1500, "the slow guest had everything already");
+    assert_eq!(slow, (0..slow.len() as u32).collect::<Vec<_>>(), "in order, once each");
+    assert!(!heard[0].iter().any(|e| matches!(e, Event::Overflow { .. } | Event::Left(_))));
+}
+
+/// A state lane that runs over is sent afresh (a new generation, `RelReset`) the first
+/// time; again within a minute, the player is sent away after `DOOMED_FOR`, and nobody
+/// else is touched.
+#[test]
+fn a_state_lane_that_runs_over_is_sent_afresh_then_its_player_is_sent_away() {
+    let net = SimNet::new();
+    let noise = Noise { rate: Some(2 * 1024), seed: 5, ..Noise::default() };
+    let (mut host, mut guests) = sim_world(&net, 2, &[1], noise);
+    host.set_limits(Limits { state: Limit { items: 100, bytes: 1 << 20 }, ..Limits::default() });
+    let (fast_id, slow_id) = (guests[0].id().unwrap(), guests[1].id().unwrap());
+    let mut heard: Vec<Vec<Event>> = vec![Vec::new(); 3];
+    let mut n = 0;
+    for _ in 0..800 {
+        for _ in 0..10 {
+            host.send_reliable(None, state_item(n, 50));
+            n += 1;
+        }
+        for (a, b) in heard.iter_mut().zip(step_all(&net, &mut host, &mut guests, 1)) {
+            a.extend(b);
+        }
+    }
+    let overflows: Vec<(u8, Overflow)> = heard[0].iter().filter_map(|e| if let Event::Overflow { id, action, .. } = e { Some((*id, *action)) } else { None }).collect();
+    assert_eq!(overflows.first(), Some(&(slow_id, Overflow::Restarted)), "{overflows:?}");
+    assert!(overflows.contains(&(slow_id, Overflow::Closing)), "{overflows:?}");
+    assert!(overflows.iter().all(|(id, _)| *id == slow_id), "{overflows:?}");
+    assert!(heard[0].contains(&Event::RelReset { id: slow_id }));
+    assert!(heard[0].iter().any(|e| matches!(e, Event::QueueHigh { id, lane: Lane::State, .. } if *id == slow_id)));
+    // Sent away by the link (nobody kicked it), the fast one still here with all of it.
+    assert!(heard[0].contains(&Event::Left(slow_id)));
+    assert!(!heard[0].contains(&Event::Left(fast_id)));
+    assert!(host.peers.iter().all(|p| p.id != slow_id));
+    assert_eq!(state_numbers(&heard[1], 0), (0..n).collect::<Vec<_>>());
+    // A new generation was started for it before it went.
+    assert!(heard[2].contains(&Event::RelReset { id: 0 }) || heard[2].contains(&Event::HostGone) || heard[2].contains(&Event::HostLost), "{:?}", heard[2].iter().filter(|e| !matches!(e, Event::Reliable { .. })).collect::<Vec<_>>());
+}
+
+/// The operations' lane running over sends its player away at once (no fresh state
+/// mends it); a guest's own lane drops what does not fit.
+#[test]
+fn an_operations_lane_that_runs_over_sends_its_player_away() {
+    let net = SimNet::new();
+    let noise = Noise { rate: Some(1024), seed: 9, ..Noise::default() };
+    let (mut host, mut guests) = sim_world(&net, 1, &[0], noise);
+    host.set_limits(Limits { ops: Limit { items: 20, bytes: 64 << 10 }, ..Limits::default() });
+    let id = guests[0].id().unwrap();
+    for i in 0..40u8 {
+        host.send_reliable(Some(id), vec![kind::TRADE, i]);
+    }
+    let heard = step_all(&net, &mut host, &mut guests, 700);
+    assert!(heard[0].iter().any(|e| matches!(e, Event::Overflow { lane: Lane::Ops, action: Overflow::Closing, .. })));
+    assert!(heard[0].contains(&Event::Left(id)));
+    // A guest's own: dropped, told.
+    guests[0].set_limits(Limits { ops: Limit { items: 2, bytes: 64 << 10 }, ..Limits::default() });
+    for i in 0..5u8 {
+        guests[0].send_reliable(None, vec![kind::CHAT, i]);
+    }
+    let dropped = guests[0].take_events().iter().filter(|e| matches!(e, Event::Overflow { action: Overflow::Dropped, .. })).count();
+    assert_eq!(dropped, 3);
+}
+
+/// Loss, copies and reordering both ways: every item comes once and in order.
+#[test]
+fn items_come_once_and_in_order_through_loss_copies_and_reordering() {
+    let net = SimNet::new();
+    let (mut host, mut guests) = sim_world(&net, 1, &[], Noise::default());
+    net.set_noise(None, Noise { loss: 0.2, dup: 0.1, delay: Duration::from_millis(30), jitter: Duration::from_millis(60), seed: 11, ..Noise::default() });
+    let id = guests[0].id().unwrap();
+    for i in 0..500 {
+        host.send_reliable(Some(id), state_item(i, 120));
+        guests[0].send_reliable(None, state_item(10_000 + i, 60));
+    }
+    let heard = step_all(&net, &mut host, &mut guests, 3000);
+    assert_eq!(state_numbers(&heard[1], 0), (0..500).collect::<Vec<_>>());
+    assert_eq!(state_numbers(&heard[0], id), (10_000..10_500).collect::<Vec<_>>());
+    assert!(!heard[0].iter().any(|e| matches!(e, Event::Left(_) | Event::Overflow { .. })));
+}
+
+/// A large first state (1.2 MB, 12,000 items) to a player that just joined, while
+/// twenty more join at once on a lossy network: it all comes, the queue empties.
+#[test]
+fn a_large_first_state_and_many_joins_at_once() {
+    let net = SimNet::new();
+    let (mut host, mut guests) = sim_world(&net, 1, &[], Noise::default());
+    net.set_noise(None, Noise { loss: 0.05, delay: Duration::from_millis(20), jitter: Duration::from_millis(20), seed: 13, ..Noise::default() });
+    let id = guests[0].id().unwrap();
+    for i in 0..12_000 {
+        host.send_reliable(Some(id), state_item(i, 100));
+    }
+    let hp = host.local_addr().unwrap();
+    for i in 0..20 {
+        guests.push(Session::join_sim(net.port(), hp, &format!("J{i}"), new_token()));
+    }
+    let heard = step_all(&net, &mut host, &mut guests, 1500);
+    let got = state_numbers(&heard[1], 0);
+    assert_eq!(got, (0..12_000).collect::<Vec<_>>());
+    for (i, h) in heard.iter().enumerate().skip(2) {
+        assert!(h.iter().any(|e| matches!(e, Event::Welcomed(_))), "joiner {i}");
+    }
+    let q = host.queues(net.now());
+    assert_eq!(q.len(), 21);
+    assert!(q.iter().all(|q| q.lanes.iter().all(|l| l.items == 0)), "{q:?}");
+}
+
+/// A stream of junk at the host: it is read within the tick's budget, makes no event,
+/// keeps no record, and the player's items still come.
+#[test]
+fn a_flood_of_junk_holds_the_players_back_but_little() {
+    let net = SimNet::new();
+    let (mut host, mut guests) = sim_world(&net, 1, &[], Noise::default());
+    let id = guests[0].id().unwrap();
+    let hp = host.local_addr().unwrap();
+    let junk = net.port();
+    let mut rng = crate::net::wire::Rng::new(17);
+    let mut heard: Vec<Vec<Event>> = vec![Vec::new(); 2];
+    let mut at = None;
+    for step in 0..300 {
+        for _ in 0..1000 {
+            let n = 20 + (rng.next_u64() % 1200) as usize;
+            let bytes: Vec<u8> = (0..n).map(|_| rng.next_u64() as u8).collect();
+            junk.send_raw(&bytes, hp);
+        }
+        if step == 100 {
+            host.send_reliable(Some(id), vec![kind::CHAT, 7]);
+        }
+        let h = step_all(&net, &mut host, &mut guests, 1);
+        if at.is_none() && h[1].iter().any(|e| matches!(e, Event::Reliable { item, .. } if item.first() == Some(&kind::CHAT))) {
+            at = Some(step - 100);
+        }
+        for (a, b) in heard.iter_mut().zip(h) {
+            a.extend(b);
+        }
+    }
+    let at = at.expect("the chat line never came");
+    assert!(at < 30, "the chat line came {} ms late", at * 10);
+    assert!(heard[0].iter().all(|e| e.sender() == Some(id) || e.sender().is_none()), "{:?}", &heard[0][..heard[0].len().min(5)]);
+    assert!(!heard[0].iter().any(|e| matches!(e, Event::Left(_) | Event::Lost(_))));
+    assert!(host.traffic().iter().all(|t| t.id == id));
+}
+
+/// The stage-6 contract keeps on the lanes (online-server.md §26.50, §26.52): everything
+/// of the world's state (a snapshot's start and end, creations and their components,
+/// effects, carried items, life) rides one lane, so it keeps its order; only what touches
+/// no object's state goes on the others; a plugin's parts and files only from the host.
+#[test]
+fn the_world_s_state_rides_one_lane_in_order() {
+    use crate::repl::lane_of;
+    for k in [kind::CHANGES, kind::DIGEST, kind::EFFECTS, kind::CARRY, kind::LOOSE, kind::LIFE] {
+        assert_eq!(lane_of(&[k, 0, 0], true), Lane::State, "kind {k}");
+        assert_eq!(lane_of(&[k, 0, 0], false), Lane::State, "kind {k}");
+    }
+    for k in [kind::CHAT, kind::NOTICE, kind::GM, kind::TRADE, kind::WAGER, kind::STASH, kind::ACCOUNT] {
+        assert_eq!(lane_of(&[k, 0, 0], true), Lane::Ops, "kind {k}");
+    }
+    assert_eq!(lane_of(&[kind::ACCOUNT, 6, 0], true), Lane::Bulk);
+    assert_eq!(lane_of(&[kind::ACCOUNT, 8, 0], true), Lane::Bulk);
+    assert_eq!(lane_of(&[kind::ACCOUNT, 8, 0], false), Lane::Ops);
+    // State, operations and bulk mixed: each lane's items in the order sent.
+    let net = SimNet::new();
+    let (mut host, mut guests) = sim_world(&net, 1, &[], Noise::default());
+    net.set_noise(None, Noise { loss: 0.1, jitter: Duration::from_millis(40), seed: 21, ..Noise::default() });
+    let id = guests[0].id().unwrap();
+    for i in 0..300u32 {
+        host.send_reliable(Some(id), state_item(i, 80));
+        if i % 3 == 0 {
+            host.send_reliable(Some(id), vec![kind::CHAT, (i / 3) as u8]);
+        }
+        if i % 5 == 0 {
+            host.send_reliable(Some(id), vec![kind::ACCOUNT, 8, (i / 5) as u8]);
+        }
+    }
+    let heard = step_all(&net, &mut host, &mut guests, 1000);
+    let of = |k: u8, sub: Option<u8>| -> Vec<u8> {
+        heard[1].iter().filter_map(|e| match e {
+            Event::Reliable { item, .. } if item[0] == k && sub.is_none_or(|s| item.get(1) == Some(&s)) => item.last().copied(),
+            _ => None,
+        }).collect()
+    };
+    assert_eq!(state_numbers(&heard[1], 0), (0..300).collect::<Vec<_>>());
+    assert_eq!(of(kind::CHAT, None), (0..100).collect::<Vec<u8>>());
+    assert_eq!(of(kind::ACCOUNT, Some(8)), (0..60).collect::<Vec<u8>>());
+}
