@@ -2,23 +2,32 @@
 //! encryption of every packet (`crate::secure`: a Noise handshake per address, then every
 //! packet sealed) and the bytes counted each way. It knows nothing of players or of what
 //! a packet says; `super::Session` keeps the peers, the reliable streams and the messages.
+//! The packets go on a [`Wire`]: a UDP socket, one with noise, or a simulated network
+//! (`super::wire`, online-server.md §26.52).
 
 use crate::secure::{Links, Opened};
-use std::cell::RefCell;
+use super::wire::Wire;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What a UDP packet costs on the wire beyond its payload (IPv4 and UDP headers).
 const UDP_OVERHEAD: u64 = 28;
 
-/// The socket, the encrypted links by address and the traffic.
+/// An address's counts are forgotten this long after it was last heard or sent to, once
+/// no player is on it ([`Transport::prune`]; online-server.md §26.52: they were kept for
+/// every address ever seen).
+pub(super) const TRAFFIC_KEPT: Duration = Duration::from_secs(60);
+
+/// The wire, the encrypted links by address and the traffic.
 pub(super) struct Transport {
-    sock: UdpSocket,
-    /// Bytes sent to and heard from each address (the perf lines).
-    sent: RefCell<HashMap<SocketAddr, u64>>,
-    heard: HashMap<SocketAddr, u64>,
+    wire: RefCell<Wire>,
+    /// The time of the tick under way (a simulated wire's packets go by it).
+    now: Cell<Instant>,
+    /// Bytes sent to and heard from each address (the perf lines), and when last.
+    sent: RefCell<HashMap<SocketAddr, (u64, Instant)>>,
+    heard: HashMap<SocketAddr, (u64, Instant)>,
     /// When this side began (the clock of the actor rounds).
     started: Instant,
     /// The encrypted links, by address.
@@ -29,7 +38,36 @@ impl Transport {
     /// A non-blocking socket, a new key pair (`set_identity` keeps a long-lived one).
     pub(super) fn new(sock: UdpSocket) -> std::io::Result<Self> {
         sock.set_nonblocking(true)?;
-        Ok(Self { sock, sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), secure: RefCell::new(Links::new(crate::secure::Identity::generate())) })
+        Ok(Self::on(Wire::Udp(sock)))
+    }
+
+    /// On any wire (a simulated one: the tests).
+    pub(super) fn on(wire: Wire) -> Self {
+        Self { wire: RefCell::new(wire), now: Cell::new(Instant::now()), sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), secure: RefCell::new(Links::new(crate::secure::Identity::generate())) }
+    }
+
+    /// The tick under way is at `now`.
+    pub(super) fn set_now(&self, now: Instant) {
+        self.now.set(now);
+    }
+
+    /// Put noise on this side's packets both ways (netbot's `NVF_NETBOT_NOISE`).
+    pub(super) fn set_noise(&mut self, noise: super::wire::Noise) {
+        self.wire.get_mut().make_noisy(noise);
+    }
+
+    /// A noisy wire's counts (out, in).
+    pub(super) fn noise_counts(&self) -> Option<(super::wire::PipeCounts, super::wire::PipeCounts)> {
+        self.wire.borrow().noise_counts()
+    }
+
+    /// Forget the counts of addresses `keep` does not name that were quiet for
+    /// [`TRAFFIC_KEPT`]; how many are kept.
+    pub(super) fn prune_traffic(&mut self, keep: impl Fn(SocketAddr) -> bool, now: Instant) -> usize {
+        let fresh = |a: &SocketAddr, at: &Instant| keep(*a) || now.saturating_duration_since(*at) < TRAFFIC_KEPT;
+        self.sent.get_mut().retain(|a, (_, at)| fresh(a, at));
+        self.heard.retain(|a, (_, at)| fresh(a, at));
+        self.sent.get_mut().len().max(self.heard.len())
     }
 
     pub(super) fn set_identity(&mut self, id: crate::secure::Identity) {
@@ -69,7 +107,7 @@ impl Transport {
     }
 
     pub(super) fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.sock.local_addr()
+        self.wire.borrow().local_addr()
     }
 
     /// Milliseconds since this side began.
@@ -85,7 +123,7 @@ impl Transport {
     /// Ask `to` for the handshake (again).
     pub(super) fn ask_handshake(&self, to: SocketAddr, version: u16) {
         let hello = self.secure.borrow_mut().hello(to, version);
-        let _ = self.sock.send_to(&hello, to);
+        self.wire.borrow_mut().send_to(&hello, to, self.now.get());
     }
 
     /// `plain` sealed for `to` and sent; nothing goes before the link is ready.
@@ -96,25 +134,21 @@ impl Transport {
 
     /// A packet of the encryption layer (sealed, or the handshake's) to `to`.
     pub(super) fn send_sealed(&self, bytes: Vec<u8>, to: SocketAddr) {
-        *self.sent.borrow_mut().entry(to).or_default() += bytes.len() as u64 + UDP_OVERHEAD;
-        let _ = self.sock.send_to(&bytes, to);
+        let now = self.now.get();
+        let mut sent = self.sent.borrow_mut();
+        let e = sent.entry(to).or_insert((0, now));
+        *e = (e.0 + bytes.len() as u64 + UDP_OVERHEAD, now);
+        drop(sent);
+        self.wire.borrow_mut().send_to(&bytes, to, now);
     }
 
     /// The next packet waiting, counted; `None` when none is.
     pub(super) fn receive(&mut self, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
-        loop {
-            match self.sock.recv_from(buf) {
-                Ok((n, from)) => {
-                    *self.heard.entry(from).or_default() += n as u64 + UDP_OVERHEAD;
-                    return Some((n, from));
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return None,
-                // Windows reports an ICMP "port unreachable" from an earlier send as an error
-                // on a later receive (WSAECONNRESET); it says nothing about any packet.
-                Err(e) if e.kind() == ErrorKind::ConnectionReset => continue,
-                Err(_) => return None,
-            }
-        }
+        let now = self.now.get();
+        let (n, from) = self.wire.get_mut().recv_from(buf, now)?;
+        let e = self.heard.entry(from).or_insert((0, now));
+        *e = (e.0 + n as u64 + UDP_OVERHEAD, now);
+        Some((n, from))
     }
 
     /// A packet from `from` opened (`host`: this side is the host).
@@ -124,6 +158,6 @@ impl Transport {
 
     /// Bytes sent to and heard from `addr` so far.
     pub(super) fn traffic(&self, addr: SocketAddr) -> (u64, u64) {
-        (self.sent.borrow().get(&addr).copied().unwrap_or(0), self.heard.get(&addr).copied().unwrap_or(0))
+        (self.sent.borrow().get(&addr).map_or(0, |e| e.0), self.heard.get(&addr).map_or(0, |e| e.0))
     }
 }

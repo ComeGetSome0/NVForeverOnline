@@ -38,6 +38,11 @@
 //! for `for` seconds, then goes on with the same socket and token (a dropout it rides out,
 //! online-server.md §26.50); every bot prints when its stream with the server starts again
 //! or stops while heard.
+//! `NVF_NETBOT_NOISE=loss=5,dup=2,delay=80,jitter=60,rate=20,seed=1` (percents,
+//! milliseconds, KB a second; online-server.md §26.52): every bot's packets, both ways,
+//! are lost, doubled, held back and reordered so, and what comes in is squeezed through a
+//! pipe of that rate (a slow client), each bot with a seed of its own; the end line says
+//! what the noise did.
 //! The older aids are short scripts for the first bot ([`script::shortcuts`]):
 //! `NVF_NETBOT_STASH=<file>`: once the file names a container reference (hex), it works that
 //! container as a player's menu would (open, put and take caps and Stimpaks, a take of more
@@ -49,7 +54,7 @@
 
 mod script;
 
-use nvf_net::net::{new_token, Event, InputFrame, Place, PlayerState, Progress, Session, DEFAULT_PORT, VERSION};
+use nvf_net::net::{new_token, Event, InputFrame, Noise, PipeCounts, Place, PlayerState, Progress, Session, DEFAULT_PORT, VERSION};
 use nvf_net::repl::{self, chat_channel, Account, Chat};
 use nvf_net::secure::{Identity, Links, Opened};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
@@ -118,10 +123,26 @@ fn main() {
     let no_account = aid("NVF_NETBOT_NO_ACCOUNT").map_or(0, |k| k as usize);
     let password = std::env::var("NVF_NETBOT_PASSWORD").unwrap_or_else(|_| "netbot-password".to_string());
     let prefix = std::env::var("NVF_NETBOT_NAME").ok().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| "NetBot".to_string());
+    let noise = match std::env::var("NVF_NETBOT_NOISE").ok().filter(|v| !v.trim().is_empty()).map(|v| Noise::parse(&v)) {
+        Some(Ok(n)) => {
+            println!("netbot: noise on every bot's packets: {n:?}");
+            Some(n)
+        }
+        Some(Err(e)) => {
+            eprintln!("netbot: NVF_NETBOT_NOISE: {e}");
+            std::process::exit(2);
+        }
+        None => None,
+    };
     let mut bots: Vec<(Session, [f32; 3], usize, Login)> = Vec::new();
     for i in 0..n {
         match Session::join(&server, &format!("{prefix}{}", i + 1), new_token()) {
-            Ok(s) => bots.push((s, spot(i, n, spacing), 0, if i < no_account { Login::Off } else { Login::Ask })),
+            Ok(mut s) => {
+                if let Some(z) = noise {
+                    s.set_noise(Noise { seed: z.seed.wrapping_add(i as u64 * 7919), ..z });
+                }
+                bots.push((s, spot(i, n, spacing), 0, if i < no_account { Login::Off } else { Login::Ask }))
+            }
             Err(e) => eprintln!("netbot {}: cannot open a socket: {e}", i + 1),
         }
     }
@@ -340,6 +361,11 @@ fn main() {
     println!("netbot: {joined} of {n} joined, {refused} refused; per bot over {secs:.0} s: {} KB sent, {} KB heard, {events} events", sent / k / 1024, heard / k / 1024);
     if !shakers.is_empty() {
         println!("netbot: {} sockets started {shakes} handshakes, {answered} answered", shakers.len());
+    }
+    if noise.is_some() {
+        let add = |a: PipeCounts, b: PipeCounts| PipeCounts { put: a.put + b.put, delivered: a.delivered + b.delivered, lost: a.lost + b.lost, doubled: a.doubled + b.doubled, squeezed: a.squeezed + b.squeezed };
+        let (out, inn) = bots.iter().filter_map(|(s, ..)| s.noise_counts()).fold((PipeCounts::default(), PipeCounts::default()), |(o, i), (a, b)| (add(o, a), add(i, b)));
+        println!("netbot: noise, out: {} packets, {} lost, {} doubled; in: {} packets, {} lost, {} doubled, {} dropped by the narrow pipe", out.put, out.lost, out.doubled, inn.put, inn.lost, inn.doubled, inn.squeezed);
     }
 }
 

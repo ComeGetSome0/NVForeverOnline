@@ -1271,3 +1271,31 @@ fn sessions_what_is_meant_for_a_session_reaches_only_it() {
     host.send_reliable(Some(new.slot()), vec![7]);
     run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Reliable { item, .. } if item == &vec![7])));
 }
+
+// Stage 7 (online-server.md §26.52): a host and guests on a simulated network, its clock
+// moved on by the test (`wire::SimNet`).
+
+/// Tick every session `ms` milliseconds of the network's clock, `steps` times; the events
+/// each heard, in order.
+fn run_sim(net: &SimNet, sessions: &mut [&mut Session], steps: usize, ms: u64) -> Vec<Vec<Event>> {
+    let mut heard: Vec<Vec<Event>> = sessions.iter().map(|_| Vec::new()).collect();
+    for _ in 0..steps {
+        let now = net.advance(Duration::from_millis(ms));
+        for (i, s) in sessions.iter_mut().enumerate() {
+            s.tick(now);
+            heard[i].extend(s.take_events());
+        }
+    }
+    heard
+}
+
+#[test]
+fn a_guest_joins_on_a_simulated_network() {
+    let net = SimNet::new();
+    let hp = net.port();
+    let mut host = Session::host_sim(hp.clone());
+    let mut g = Session::join_sim(net.port(), hp.addr(), "G", new_token());
+    let heard = run_sim(&net, &mut [&mut host, &mut g], 100, 10);
+    assert!(heard[1].contains(&Event::Welcomed(1)), "{:?}", heard[1]);
+    assert!(heard[0].iter().any(|e| matches!(e, Event::Joined { id: 1, .. })));
+}

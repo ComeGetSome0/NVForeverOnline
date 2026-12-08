@@ -181,12 +181,14 @@ mod codec;
 pub mod fuzz;
 mod msg;
 mod transport;
+pub mod wire;
 #[cfg(test)]
 mod tests;
 
 use codec::{decode, encode, Msg};
 pub use msg::*;
 use transport::Transport;
+pub use wire::{Noise, PipeCounts, SimNet, SimPort};
 
 /// What a game keeps of the animations it sent and heard.
 #[derive(Default)]
@@ -399,6 +401,28 @@ impl Session {
         Self::with(UdpSocket::bind(("0.0.0.0", port))?, Role::Host)
     }
 
+    /// Host on a simulated network's port (the tests: `wire::SimNet`).
+    pub fn host_sim(port: SimPort) -> Self {
+        Self::on(Transport::on(wire::Wire::Sim(port)), Role::Host)
+    }
+
+    /// Join the host at `host` from a simulated network's port (the tests).
+    pub fn join_sim(port: SimPort, host: SocketAddr, name: &str, token: u64) -> Self {
+        let now = port.net_now();
+        Self::on(Transport::on(wire::Wire::Sim(port)), Self::guest_role(&[host], name, token, now))
+    }
+
+    /// Put noise on this side's packets both ways (netbot's `NVF_NETBOT_NOISE`; module
+    /// `wire`).
+    pub fn set_noise(&mut self, noise: Noise) {
+        self.net.set_noise(noise);
+    }
+
+    /// A noisy side's counts: what went out, what came in.
+    pub fn noise_counts(&self) -> Option<(PipeCounts, PipeCounts)> {
+        self.net.noise_counts()
+    }
+
     /// This game's long-lived key pair, a host's: its guests pin its public key. A new one
     /// each run without it.
     pub fn set_identity(&mut self, id: crate::secure::Identity) {
@@ -425,25 +449,33 @@ impl Session {
     /// ([`new_token`] for a new one).
     pub fn join(candidates: &[SocketAddr], name: &str, token: u64) -> std::io::Result<Self> {
         let any = if candidates.iter().all(|c| c.is_ipv6()) && !candidates.is_empty() { "[::]:0" } else { "0.0.0.0:0" };
-        let role = Role::Guest {
-            candidates: candidates.to_vec(),
-            host: None,
-            token,
-            name: truncate(name),
-            id: None,
-            last_heard: Instant::now(),
-            last_hello: None,
-            host_lost: false,
-            asked: false,
-            gone: false,
-        };
+        let role = Self::guest_role(candidates, name, token, Instant::now());
         // A server on this PC: this PC's loopback, which asks nothing of the firewall.
         let any = if !candidates.is_empty() && candidates.iter().all(|c| c.ip().is_loopback()) { if candidates[0].is_ipv6() { "[::1]:0" } else { "127.0.0.1:0" } } else { any };
         Self::with(UdpSocket::bind(any)?, role)
     }
 
+    fn guest_role(candidates: &[SocketAddr], name: &str, token: u64, now: Instant) -> Role {
+        Role::Guest {
+            candidates: candidates.to_vec(),
+            host: None,
+            token,
+            name: truncate(name),
+            id: None,
+            last_heard: now,
+            last_hello: None,
+            host_lost: false,
+            asked: false,
+            gone: false,
+        }
+    }
+
     fn with(sock: UdpSocket, role: Role) -> std::io::Result<Self> {
-        Ok(Self { net: Transport::new(sock)?, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None })
+        Ok(Self::on(Transport::new(sock)?, role))
+    }
+
+    fn on(net: Transport, role: Role) -> Self {
+        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -962,6 +994,7 @@ impl Session {
     /// Read every waiting packet, send this game's state when it is due, say Hello while
     /// a guest has no answer, and mark quiet peers lost or gone.
     pub fn tick(&mut self, now: Instant) {
+        self.net.set_now(now);
         self.receive(now);
         self.check_peers(now);
         // The host forgets links no player is heard on (module notes), once a second.
@@ -969,6 +1002,7 @@ impl Session {
             self.last_prune = Some(now);
             let addrs: Vec<SocketAddr> = self.peers.iter().filter_map(|p| p.addr).collect();
             self.net.prune(|a| addrs.contains(&a), now);
+            self.net.prune_traffic(|a| addrs.contains(&a), now);
         }
         if let Role::Guest { candidates, host, token, name, id, last_heard, last_hello, host_lost, asked, gone } = &mut self.role {
             if *gone {
