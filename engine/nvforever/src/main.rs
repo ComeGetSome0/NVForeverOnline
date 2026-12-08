@@ -100,6 +100,7 @@ mod frame_telemetry;
 mod blit_warm;
 mod handoff;
 mod headless_draw;
+mod presentation;
 mod distant_objects;
 mod full_detail;
 mod furniture;
@@ -2475,6 +2476,11 @@ fn main() -> AppExit {
     // its actors and their combat run as before, on a loop of its own at 60 frames a
     // second (docs/design/online-server.md §25).
     let headless = (args.server && !args.server_window) || args.headless;
+    // What only a drawn frame shows is added to a game that draws (presentation.rs, §26.55).
+    let drawn = !headless;
+    if headless {
+        presentation::tell();
+    }
     if headless {
         eprintln!("{}: headless (no window, no GPU){}", if args.server { "server" } else { "game" }, if args.server { "; --server-window keeps a hidden window" } else { "" });
         stray_commands::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2577,19 +2583,19 @@ fn main() -> AppExit {
     app.add_plugins(plugins)
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
-    .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
-    .add_plugins(night_sky::NightSkyPlugin)
-    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, cloud_shadows::CloudShadowsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
+    .add_plugins((ArchivePlugin(game), lights::LightsPlugin, presentation::drawn(drawn, fog::FogPlugin), presentation::drawn(drawn, haze::HazePlugin), presentation::drawn(drawn, aerial::AerialPlugin), presentation::drawn(drawn, eye_adapt::EyeAdaptPlugin), emittance::EmittancePlugin, water::WaterPlugin, presentation::drawn(drawn, underwater_caustics::UnderwaterCausticsPlugin), tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, presentation::drawn(drawn, ripples::RipplesPlugin)))
+    .add_plugins(presentation::drawn(drawn, night_sky::NightSkyPlugin))
+    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, cloud_shadows::CloudShadowsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), presentation::drawn(drawn, minimap_render::MinimapRenderPlugin)))
     // The sun visibility factor: cloud and terrain shadows on the sun (off until a producer sets it).
     .add_plugins(sun_visibility::SunVisibilityPlugin)
     // The ambient occlusion's shader for the lighting (imported only under its def).
-    .add_plugins(ssao_lighting::SsaoLightingPlugin)
+    .add_plugins(presentation::drawn(drawn, ssao_lighting::SsaoLightingPlugin))
     // Shadows of placed lights, the ALC shadows row (off by default).
     .add_plugins(light_shadows::LightShadowsPlugin(args.light_shadows.unwrap_or(light_shadows::LightShadowMode::Off)))
-    .add_plugins(light_shadow_detail::LightShadowDetailPlugin)
+    .add_plugins(presentation::drawn(drawn, light_shadow_detail::LightShadowDetailPlugin))
     .add_plugins(mesh_terrain_blend::MeshTerrainBlendPlugin)
     // Glows of placed lights beyond the loaded cells at night (the Distant lights switch).
-    .add_plugins(distant_lights::DistantLightsPlugin)
+    .add_plugins(presentation::drawn(drawn, distant_lights::DistantLightsPlugin))
     // The switches the settings page weighs against the INI (`--play` only), for the
     // frame split's start-time decision (perf_overlay/split.rs).
     .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play.is_some().then(|| settings::given_switches(&args, &command_line()))))
@@ -2599,9 +2605,9 @@ fn main() -> AppExit {
     .add_plugins(anti_lag::AntiLagPlugin(args.latency_reduction))
     // Defaults snapshots this command-line/default choice before apply_stored reads the INI.
     .add_plugins(frame_gen::FrameGenPlugin(args.frame_generation.unwrap_or_default()))
-    .add_plugins(blit_warm::BlitWarmPlugin)
+    .add_plugins(presentation::drawn(drawn, blit_warm::BlitWarmPlugin))
     // The driver's pipeline cache kept on disk (pipeline_disk_cache.rs).
-    .add_plugins(pipeline_disk_cache::PipelineDiskCachePlugin)
+    .add_plugins(presentation::drawn(drawn, pipeline_disk_cache::PipelineDiskCachePlugin))
     // Lights clustered on the CPU, Bevy's own fallback: its GPU clustering made about six
     // new GPU buffers a frame (10,235 in 30 s at night against 4,060 on the CPU), GPU
     // memory made and freed every frame behind the night stalls (#897; wgpu trace,
@@ -2623,7 +2629,7 @@ fn main() -> AppExit {
     .add_plugins(shadow_rate::ShadowRatePlugin { performance: performance_shadows })
     // The sun's cascades snapped to a grid anchored near the camera, then reached toward the sun
     // behind the player's body (sky::SUN_REACH_BACK) and held, in that order (shadow_anchor.rs).
-    .add_plugins(shadow_anchor::ShadowAnchorPlugin)
+    .add_plugins(presentation::drawn(drawn, shadow_anchor::ShadowAnchorPlugin))
     // Interiors draw the rooms seen through portals only (rooms.rs).
     .add_plugins(rooms::RoomsPlugin { off: args.no_room_culling, planes_off: args.no_occlusion_planes, planes_outdoors: args.occlusion_planes_outdoors })
     .insert_resource(ClearColor(Color::srgb(0.62, 0.72, 0.85)))
@@ -2820,7 +2826,7 @@ fn main() -> AppExit {
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             .add_plugins(pipeline_gate::PipelineGatePlugin)
             // Meshes drawn unculled under the loading screen (pipeline_prewarm.rs).
-            .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
+            .add_plugins(presentation::drawn(drawn, pipeline_prewarm::PipelinePrewarmPlugin))
             .add_systems(Update, world::loading_gate.after(world::stream))
             .configure_sets(Update, nvf_play::PlaySet::Physics.before(world::stream));
         // Animation groups scripts play on objects (object_anims.rs).
@@ -2831,9 +2837,9 @@ fn main() -> AppExit {
         app.add_plugins(texture_swap::TextureSwapPlugin);
         // Effect shaders and actor alpha scripts and magic effects ask for (effect_shaders.rs).
         app.add_plugins(effect_shaders::EffectShadersPlugin);
-        app.add_plugins(vats_highlight::VatsHighlightPlugin);
+        app.add_plugins(presentation::drawn(drawn, vats_highlight::VatsHighlightPlugin));
         // How many refracting meshes are in view, for the log (refraction.rs).
-        app.add_plugins(refraction::RefractionPlugin);
+        app.add_plugins(presentation::drawn(drawn, refraction::RefractionPlugin));
         // The lock and the bobby pin of the lockpicking menu (lockpick_view.rs).
         app.add_plugins(lockpick_view::LockpickViewPlugin);
         // The table, wheel and chips of the roulette menu (roulette_view.rs).
@@ -2891,7 +2897,7 @@ fn main() -> AppExit {
             inertia.sprint = args.sprint;
             inertia.advanced = !args.no_advanced_movement;
             app.insert_resource(inertia);
-            app.add_plugins(decals::DecalsPlugin);
+            app.add_plugins(presentation::drawn(drawn, decals::DecalsPlugin));
             app.add_plugins(knockouts::KnockoutsPlugin);
             app.add_plugins(pose_watch::PoseWatchPlugin);
             app.add_plugins(actor_twins::ActorTwinsPlugin);
