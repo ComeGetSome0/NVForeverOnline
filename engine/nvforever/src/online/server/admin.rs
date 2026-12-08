@@ -505,7 +505,10 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         "orphans" if args.is_empty() => reply(orphans_text(&online_state.stash.orphans)),
         "orphans" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("clear")) => {
             if args.len() != 2 || args[1] != ORPHANS_WORD {
-                return Err(format!("orphans clear {ORPHANS_WORD}: the word says the rows go (nothing deleted)"));
+                // Without the word it only shows them (nothing deleted).
+                reply(format!("{}
+  nothing deleted (the word was not given)", orphans_text(&online_state.stash.orphans)));
+                return Ok(None);
             }
             reply(clear_orphans(online_state, chars, persist, sim.as_deref())?);
         }
