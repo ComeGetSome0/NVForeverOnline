@@ -4723,3 +4723,118 @@ real game's client (netbots only).
 ClientReplication and ClientPresentation resources (the map above); the per-slot tables
 keyed by `SessionId`; the reach checks' world lendings, as one lending per system with the
 operations working on the lent world; `keep_characters` moved into Commit.
+
+### 26.48 Stage 5, the rest: the server's and the client's parts, sessions for keys, orphan rows (2026-12-08)
+
+Branch `online/state-split-1` (from `online/p1-server` after §26.47). No message, packet,
+database or save format changes: protocol 179, schema 8 (the orphans' delete writes no
+new table; its audit line is a row of the existing `audit`).
+
+**1. Resources taken out** (`online::state`, each its own commit, no change of behaviour
+unless said):
+
+- `ServerCharacters`: `characters` (the kept characters; a player's game keeps its own
+  there too), `creation`, `life`, `needs`, `ledger` (stakes), `standing_sent`, `cloaked`.
+- `ServerReplication`: the server's half of the stream (`replication::HostStream`: the
+  loose takes heard, rules and animations sent, grass, syncs asked, inside readiness,
+  shadows, forced sends, dirty, ticks, the host's NPCs and poses, interest, changes sent,
+  desyncs, effects sent), `areas`, `far`, `sent_npcs`, `npc_attacks`, `presence_made`,
+  `doors_made`, `passages`. `Repl` keeps the inbox and the per-kind queues both roles fill.
+- `ServerChecks`: `authority`, `checks`, `hits`.
+- `ClientReplication`: `host`, `host_lost`, `host_place`, `arrival`, `npcs`, `presence`,
+  `presence_was`, `doors_heard`, `doors_was`, `host_disabled`, `unheard`, `hidden`,
+  `numbered`, `looks_taken`, `wear_heard`, `wear_taken`, `ai_was_off`, `joining_held`.
+- `ClientPresentation`: `downed_at`, `told_respawn`, `revive_offer`, `revived_by`,
+  `standing`, `tag_range`, `host_lines`, `repl_hud`. No server system has it in its
+  parameters; nothing in it drives a character (the server's characters are
+  `ServerCharacters`, changed only by the server's own systems).
+
+`keep_characters` runs on the server in Commit (before the placed containers and the
+snapshots). A character's messages go from the link's events straight to its queue, so
+Commit takes those of its own frame. **Changed in order:** the XP and rewards the
+Progress phase gives on the server are kept by the next frame's Commit (one frame later;
+they are on the character already). A player's game keeps it after the stream as before.
+
+**2. `OnlineState` left: 31 fields** (80 before §26.47, 74 after it), and why:
+
+| Fields | Why they stay |
+| --- | --- |
+| `link`, `peers`, `name`, `base`, `port` | The link and the slots' players: both roles, nearly every system (`peers` is the wire's slot table). |
+| `left_lobby`, `join_code`, `joining`, `finding_since`, `key_refused`, `ended`, `ended_why`, `parting` | The link's life on a player's game (`start_joining`, `stop_joining`, leaving, the plugin sync's end): changed together with `link` in its methods. |
+| `friendly_fire`, `unlocked` | The server's rules as both roles hold them (`pub(crate)`, read outside `online`). |
+| `strays`, `swept_at`, `doors_seen`, `door_used`, `doors_in` | Both roles' doors and the references a peer left, in `forget_peers` and the door systems with `peers`. |
+| `progress_in`, `talk_serial`, `talk_in` | Inboxes filled by `take_events` for both roles. |
+| `stash`, `chats`, `gm`, `zones`, `campfires`, `plugin_sync`, `predict` | Each a module's own state with its own type, used by one module's systems (and released by `sessions::release`): a resource each is a later, mechanical step. |
+| `repl` | The inbox and per-kind queues both roles fill (`replication::receive`, `guest_side`). |
+
+**3. Keys by session** (`nvf_net::sessions::SessionId`, where the wire is unchanged):
+`standing::Sent`, `gm::Gms::told`, `zones::Zones::told`, `chat::Chats::last`, and
+`life::Lives` `order`, `fell_at`, `dead` (held while the session is open, closing or not,
+as before). **Left by slot, and why:** `peers` and the stream's queues (the wire's slot is
+the key the messages carry), `cloaked` (handed to the link as slots, `set_cloaked`), the
+characters' per-message tables (`intents_seen`, `parted`, `shots`, `fall_credit`,
+`health_parted`, `xp_due`, `special_points`, `last`) and the checks' (`authority`'s hits,
+moves, places; `hits`' crits, swings, reloads): each filled from a message by the slot it
+came on, many times a frame, and cleared by `sessions::release` with the session, so a
+new player in the slot never meets them; keying them by session would only add a lookup
+per message.
+
+**4. Reach checks** read the server's world itself: `fnv_game::online_fns::in_reach_of`
+(what `Game::in_reach` does, on a world with no game round it). A take and a put
+(`stash`), a barter menu and a barter (`trade`), a stake against an NPC (`wagers`).
+**Left lent**, the rule being the game's: the steal's pickpocket rule, the theft's combat.
+
+**5. Orphan container rows** (`orphans`, `orphans clear confirm` in the server's
+console and window). `orphans` lists the containers' rows in the database whose
+container the server has neither placed, kept nor in its world (count and list).
+`orphans clear` without the word only shows them. With it, the database thread first
+writes a copy (`VACUUM INTO <db>.bak-orphans-<seconds>`; refused if that file exists),
+then deletes those rows in one transaction and writes an `audit` row ("forget-rows").
+Only references the server made (dynamic ones) are deleted. `nvf_store` test
+`owners_rows_go_only_after_a_copy`.
+
+**Bug found and fixed** (its own commit): `orphans clear` without the word answered with an
+error line naming the whole command, which read as if it had run; it now shows the list
+as `orphans` does and says nothing was deleted.
+
+**Tests** (targeted, release-quick): nvforever `online::` and the sessions' 200/200 (with
+§26.47's four: the schedules built apart, a command while the world loads, two at one box
+in one frame, 30 and 5 frames a second the same; the operations', sessions' and stash's);
+nvf-net sessions 13/13; nvf-store `owners_rows_go_only_after_a_copy`. Clippy -D warnings
+(nvforever, nvf-store, fnv-game; all targets). `tools/smoke verify`; smoke
+`online-server-start`, `online-netbots-join`, `online-gate`, `online-flood`: 4 PASS.
+
+**Live** (release-quick, a copy of the baseline database with a NetBot1 character, a
+netbot): log-in; the stash's steps as in §26.46 (put 10 caps, take 4, take 1000 → refused
+994, put 5 Stimpaks, take 2 sent twice → 3 left, take 4 caps sent twice → the same
+refusal); a drop and a pickup each sent twice (`heard again: Applied`); `kick` (the
+character saved, "left"); a new netbot logged in again (the character came back); the
+server stopped by its PID (a crash) and started again: the container the operator had
+spawned came back where it was, NetBot1 logged in again; `orphans` 54, `orphans clear`
+(the old answer, fixed above), `orphans clear confirm`: 299 rows of 54 containers deleted
+after `server.sqlite3.bak-orphans-<seconds>`; `orphans` then none; `stop` saved the
+character. No panic in any log. (The copied character comes in dead, as in §26.47's
+check; its items go to its body.)
+
+**Frame times** (NVF-STATUS `frame_ms`, release-quick; the §26.47 tip `4ce9607e7` and this
+branch side by side on this PC, each with its own copy of the database and 30 netbots,
+about 93 s with all 30 in):
+
+| tick-hz | before: mean / median / p95 ms | after: mean / median / p95 ms |
+| --- | --- | --- |
+| 60, run 1 | 33.98 / 34.20 / 40.70 | 33.61 / 33.60 / 39.60 |
+| 60, run 2 | 32.73 / 32.80 / 39.60 | 32.79 / 32.55 / 39.20 |
+| 5 | 200.30 / 200.30 / 200.40 | 200.26 / 200.30 / 200.40 |
+
+No regression; before and after differ less than two runs of one build. Bevy's own
+parallelism is not visible in these numbers: most of the server's systems still take
+`ResMut<OnlineState>` (the 31 fields), so they still run one after another; the parts
+taken out only let that change later. Not optimized.
+
+**Not checked live**: a real game's client (netbots only; `ClientReplication` and
+`ClientPresentation` are a player's game's, so only the build and the schedule test cover
+them); a world loading on the server while a command comes (the test covers it).
+
+**Left**: the 31 fields above (the module states as resources of their own is the next
+mechanical step); the per-message tables by slot (above); the pickpocket's and the
+theft's world lendings.
