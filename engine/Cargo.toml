@@ -67,6 +67,19 @@ debug = "line-tables-only"
 inherits = "release"
 incremental = true
 
+# The big crates an online edit rebuilds (nvf-play ~270k lines, nvforever ~250k) at opt-level
+# 1 in release-quick only: LLVM time is most of their rebuild (owner's choice 2026-12-09).
+# Everything else (Bevy, wgpu, the fnv-* crates the simulation runs on) stays at 3. Frame
+# rate in a quick build is lower: profile, measure and ship from `--release`.
+[profile.release-quick.package.nvforever]
+opt-level = 1
+[profile.release-quick.package.nvf-play]
+opt-level = 1
+[profile.release-quick.package.nvf-coop]
+opt-level = 1
+[profile.release-quick.package.nvf-store]
+opt-level = 1
+
 [profile.dev]
 opt-level = 1
 
