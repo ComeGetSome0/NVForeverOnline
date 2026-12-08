@@ -1347,7 +1347,7 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                         // The reference's row goes with it (§26.45): the drop is kept whole or
                         // not at all, whenever the world's next snapshot comes.
                         let row = nvf_store::LooseRow { reference: made.0, lies: true, form: base, count: n, condition: None, mods: 0, cell: cell.map_or(0, |c| c.0), pos, rot };
-                        let cmd = Command::new("drop", &who, format!("{n} of {base:#010X} as {made}"), plan).how(Holder::Player(id), base, How::Like { mods, condition }).loose(KeptLoose::Lies(row));
+                        let cmd = Command::new("drop", &who, format!("{n} of {base:#010X} as {made}"), plan).how(Holder::Player(id), base, How::Like { mods, condition }).loose(KeptLoose::Lies(row)).keyed(key);
                         let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
                         let taken = match online_state.ops.execute(&mut live, cmd) {
                             Outcome::Done(t) => t.into_values().flatten().collect::<Vec<_>>(),
@@ -1426,7 +1426,7 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                             Some(s) if !dropped => KeptLoose::Taken(super::server::loose::row_of(reference, s)),
                             _ => KeptLoose::Gone(reference),
                         };
-                        let mut cmd = Command::new("pickup", &who, format!("{} of {base:#010X} from {rf}", count.max(1)), plan).loose(gone);
+                        let mut cmd = Command::new("pickup", &who, format!("{} of {base:#010X} from {rf}", count.max(1)), plan).loose(gone).keyed(key);
                         if let Some(e) = kept {
                             cmd = cmd.how(Holder::Player(id), base, How::As(e));
                         }

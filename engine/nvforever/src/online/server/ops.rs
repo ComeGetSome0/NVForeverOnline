@@ -369,7 +369,8 @@ impl Ops {
         let Some(k) = key else { return };
         match self.journal.get_mut(&k) {
             Some(e) => e.reply = reply,
-            None => self.journal.record(k, Entry { state: State::Refused(why.to_string()), reply }),
+            // No operation was made for it: done in the world (no reason given) or refused.
+            None => self.journal.record(k, Entry { state: if why.is_empty() { State::Applied } else { State::Refused(why.to_string()) }, reply }),
         }
     }
 
