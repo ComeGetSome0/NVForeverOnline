@@ -4513,3 +4513,102 @@ with a real client (the tests and the smoke's netbots cover their paths).
   returned, not restored).
 - A drop restored when the snapshot lacks it is placed where it was dropped, not where it
   came to rest.
+
+### 26.46 Command numbers for stashes, drops and pickups; the server's placed containers kept by the database (2026-12-08)
+
+The two items §26.45 left (branch `online/operations-2`).
+
+**1. A command's own number** (protocol 179). A container's take and put
+(`repl::Stash::Take`, `Stash::Put`), a drop (`repl::Loose::Dropped`) and a pickup
+(`Loose::Took`) carry `serial`, the first word after the item's tag: the client numbers
+them from one count for its run (`replication::command_serial`), so a session back by its
+token never repeats a number. The server keys each by session, kind (`stash`, `drop`,
+`pickup`) and number, as a barter's and a steal's (§26.44): heard again, it is answered
+from the journal with the first answer (`Ops::replay`: the same `Stash::Refused`, the same
+`Loose::Made`, the same `Loose::Refused`, or nothing for one that came off whole) and
+neither checked nor made again; every answer is kept as it is sent (`Ops::answered`), a
+refusal before any operation (out of reach, locked, too far) too. What it fixes: a copy of
+a take that came off was refused against the container it had emptied, and that refusal
+made the player's game undo a move the server had made (the player lost the items in its
+own game, the server kept them on its character); a copy of a drop placed a second
+reference and took the units again. The server's side of a take or put is
+`stash::stash_move` (on any `Holdings`, so tested without a world).
+
+Changed on the wire: those four items only (`kind::STASH` tags 2 and 3, `kind::LOOSE` tags 0
+and 2: a `u32` number inserted after the tag). `golden-packets.txt` was written again for
+179: every line differs from 178 only in the header's version bytes (no sample message
+carries these items; checked line by line); a test of `repl` fixes the four items' bytes.
+
+**2. Containers the server makes, kept by the database** (`server::placed`, nvf-store
+schema 8). A run-time reference (a number from 0xFF000000) whose base is a container (a
+player's body, a box an admin placed, one a script placed) is kept as a row of `placed`
+(number, base, cell, position, rotation) from its making to its going:
+
+- Made: the frame's sweep (`placed::placed_server`, each frame the world's presence serial
+  or its next number changed) keeps the row with the contents' rows in one transaction
+  (`Store::set_placed`). An operation on its items keeps its row too, in the operation's
+  own transaction (`Holdings::placed`, `Operation::placed`), so its contents are never kept
+  without it. Gone (deleted): its row and its contents' rows go.
+- Numbers: the database reserves the run-time numbers ahead of the world's next one (meta
+  `next-ref`, moved 4096 ahead when half is used); at start the world numbers from above
+  the mark and above every run-time number the database names (`Store::refs_from`: placed,
+  loose, the containers' rows). A number is not given twice, whatever snapshot the world
+  came from; a crash skips at most 4096 of 16 million.
+- At start (`placed::restore`, before the containers' rows are put on the world): a row
+  whose reference the world has stands (undeleted if the snapshot had it deleted); one the
+  world lacks is placed again under its number, or, that number another reference's, under
+  a new one with its rows moved; a run-time container of the snapshot with no row went
+  after the snapshot and goes. The first start of a schema 7 database keeps the snapshot's
+  as rows (meta `placed-seeded`). Log: `placed: N rows kept: ...; new run-time numbers
+  from 0x...`.
+- The containers' rows of a run-time number are put on the world only for a placed
+  container kept, or (as before) for an actor of the snapshot's world; rows of a number no
+  container has now are **kept in the database, not used, not deleted**, and counted at
+  start: `stash: N containers' rows name a run-time number no container has now`.
+
+**The protocol** is 179 (the four items above; every exe that talks on the network is
+replaced). **The database** has schema 8: table `placed` (`ref` key, `form`, `cell`,
+position, rotation, `at`), meta keys `next-ref` and `placed-seeded`, added at start with the
+file copied beside first (`server.sqlite3.bak-<date>`). The world's save format is
+unchanged; `fnv_sim::World::next_created` reads the next run-time number.
+
+**Found in the live check and fixed** (a commit of its own): the pickup's operation was made
+without its number and a pickup that came off sent no answer, so its copy was taken again,
+found "taken already" and refused, and the player's game gave the item back. The drop's and
+the pickup's operations are now keyed; an answer kept with no reason is recorded as done.
+
+**Checked.** Clippy (nvf-net, nvf-store, nvforever; fnv-sim at the root). Tests: nvf-store
+19/19 (`placed_containers_and_their_numbers`), nvf-net 76/76 (golden, the four items'
+bytes), nvforever `online::` 154/154 (a take or a put, a drop or a pickup heard again
+answered as the first; a box made after the snapshot back with its items; boxes gone,
+moved and seeded; numbers reserved ahead). `tools/smoke verify`; smoke `online-server-start`,
+`online-netbots-join`, `online-gate`, `online-flood`: 4 PASS. Live, on a copy of the
+baseline database (schema 5 → 8, `.bak` written) and a netbot as NetBot1:
+
+- The first start: `placed: 0 rows kept ... 16 of the snapshot kept as rows for the first
+  time; new run-time numbers from 0xFF000D9C`; **54 orphans**: `stash: 54 containers'
+  rows name a run-time number no container has now` (of 167 containers' owners, 70
+  run-time; 0xFF000008 … 0xFF000D9B), kept in the database and left alone. Most are likely
+  bodies and boxes of runs that stopped before a snapshot, made when such containers were
+  not kept [hypothesis].
+- Stash steps (put 10 caps, take 4, take 1000 → 994 refused, put 5 Stimpaks, take 2 sent
+  twice, take 4 caps sent twice, open): the take sent twice took 2 (3 left, not 1), its copy
+  `heard again: Applied, answered as the first`; the refused take's copy got the same
+  refusal. Drop sent twice: one reference, `Made` twice with the same number; pickup sent
+  twice: taken once, its copy answered from the journal (after the fix).
+- A box spawned (`spawn VLootStashToolboxGen02 1 at NetBot1`, 0xFF000DA6) after the last
+  snapshot and filled (3 Stimpaks and its own item), then the server stopped hard
+  (`taskkill /F`). Restarted: `placed: 22 rows kept: 20 stand as the snapshot had them, 0
+  there again, 2 placed again (0 under a new number) ...; new run-time numbers from
+  0xFF001D9C`; the box opened with the same contents; the next spawned box got 0xFF001D9E
+  (no number given twice).
+
+**Not checked live**: a placed container whose number another reference took (moved under
+a new number: test only); a real game's client (netbot only); a crash in the middle of a
+write (the transaction covers it; not provoked).
+
+**Left**: the 54 orphan rows stay until an admin command clears them (none yet); a lost
+connection's session holds its account until it closes (a netbot started again under the
+same name is refused "playing already" until `kick`; as before, not changed here). A
+character kept dead (the copied one) comes back with its items in a bag at its body, so
+its stand-in holds none: as before.
