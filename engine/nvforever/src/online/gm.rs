@@ -23,10 +23,11 @@ use nvf_net::repl::{self, Gm};
 use nvf_play::gm_window::COUNT_MAX;
 use std::collections::BTreeMap;
 
-/// The server's state: what each player was last told it is.
+/// The server's state: what each player's session was last told it is (by session: a new
+/// player in a slot is told its own, stage 5).
 #[derive(Default)]
 pub struct Gms {
-    told: BTreeMap<u8, bool>,
+    told: BTreeMap<nvf_net::sessions::SessionId, bool>,
 }
 
 /// Why a spawn is refused, or the count it goes with.
@@ -51,12 +52,12 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate:
         // Only a session logged in (`sessions`).
         let Some(s) = sessions.session(id).filter(|s| sessions.account(*s).is_some()) else { continue };
         let now = roles::is_admin(&sessions, s);
-        if online_state.gm.told.get(&id) != Some(&now) {
+        if online_state.gm.told.get(&s) != Some(&now) {
             link.send_reliable(Some(id), repl::pack_gm(&Gm::Role { admin: now }));
-            if now || online_state.gm.told.contains_key(&id) {
+            if now || online_state.gm.told.contains_key(&s) {
                 info!("gm: {} is told it is {}a game master", online_state.peers[&id].name, if now { "" } else { "no longer " });
             }
-            online_state.gm.told.insert(id, now);
+            online_state.gm.told.insert(s, now);
         }
     }
     // Answers sent once every spawn is made (the link is the server's state's too).
@@ -128,8 +129,8 @@ pub fn gm_client(mut online_state: ResMut<OnlineState>, mut window: Option<ResMu
 
 impl Gms {
     /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
-        self.told.remove(&slot);
+    pub(in crate::online) fn forget(&mut self, session: nvf_net::sessions::SessionId) {
+        self.told.remove(&session);
     }
 }
 

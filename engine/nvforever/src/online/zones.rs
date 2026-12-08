@@ -71,8 +71,9 @@ fn parse(line: &str) -> (bool, &str, Option<f32>, Option<&str>) {
 #[derive(Default)]
 pub struct Zones {
     zones: Option<Vec<Zone>>,
-    /// Each player's zone as last told (by id).
-    told: BTreeMap<u8, Option<String>>,
+    /// Each player's zone as last told (by session: a new player in a slot is told its
+    /// own, stage 5).
+    told: BTreeMap<nvf_net::sessions::SessionId, Option<String>>,
     /// Hits dropped: how many, when last logged.
     dropped: (u32, f32),
     /// The client: notices heard, for the screen.
@@ -124,7 +125,7 @@ pub fn safe_zones_client(mut online_state: ResMut<OnlineState>, mut corner: Opti
 }
 
 /// The server, each frame (module notes).
-pub fn safe_zones_server(mut online_state: ResMut<OnlineState>, script: Option<Res<nvf_play::script::ScriptState>>, sim: Option<Res<nvf_play::sim::SimState>>) {
+pub fn safe_zones_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>, script: Option<Res<nvf_play::script::ScriptState>>, sim: Option<Res<nvf_play::sim::SimState>>) {
     let online_state = &mut *online_state;
     online_state.repl.notice_in.clear();
     let Some(link) = online_state.link.as_ref() else {
@@ -155,15 +156,16 @@ pub fn safe_zones_server(mut online_state: ResMut<OnlineState>, script: Option<R
         st.zones = Some(zones);
     }
     // Who entered or left one.
-    st.told.retain(|id, _| online_state.peers.contains_key(id));
+    st.told.retain(|s, _| sessions.live(*s));
     for (&id, p) in &online_state.peers {
         let Some(actor) = p.actor else { continue };
+        let Some(session) = sessions.session(id) else { continue };
         let now_in = st.zone_at(&sim.world, actor).map(str::to_string);
-        let was = st.told.get(&id).cloned().flatten();
-        if st.told.contains_key(&id) && was == now_in {
+        let was = st.told.get(&session).cloned().flatten();
+        if st.told.contains_key(&session) && was == now_in {
             continue;
         }
-        st.told.insert(id, now_in.clone());
+        st.told.insert(session, now_in.clone());
         let line = match (&now_in, &was) {
             (Some(z), _) => format!("Safe zone: {z}. No player can hurt you here."),
             (None, Some(_)) => "You left the safe zone.".to_string(),
@@ -177,8 +179,8 @@ pub fn safe_zones_server(mut online_state: ResMut<OnlineState>, script: Option<R
 
 impl Zones {
     /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
-        self.told.remove(&slot);
+    pub(in crate::online) fn forget(&mut self, session: nvf_net::sessions::SessionId) {
+        self.told.remove(&session);
     }
 }
 

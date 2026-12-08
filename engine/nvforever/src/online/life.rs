@@ -126,14 +126,15 @@ pub struct Lives {
     /// (`online::syncing`).
     pub(super) placed: bool,
     /// The server: bodies (reference, its player's name, when made), and each dead
-    /// player's spawn points, nearest where it fell first (by id).
+    /// player's spawn points, nearest where it fell first (by session: a new player in a
+    /// slot is none of the last one's, stage 5).
     bodies: Vec<(FormId, String, f32)>,
-    order: std::collections::BTreeMap<u8, Vec<FormId>>,
+    order: std::collections::BTreeMap<nvf_net::sessions::SessionId, Vec<FormId>>,
     /// The server: where each dead player fell (cell, feet, heading), its place to come
     /// back to with no spawn point.
-    fell_at: std::collections::BTreeMap<u8, (FormId, [f32; 3], f32)>,
-    /// The server: the players it holds dead (stage 2), until they come back.
-    dead: std::collections::BTreeSet<u8>,
+    fell_at: std::collections::BTreeMap<nvf_net::sessions::SessionId, (FormId, [f32; 3], f32)>,
+    /// The server: the players' sessions it holds dead (stage 2), until they come back.
+    dead: std::collections::BTreeSet<nvf_net::sessions::SessionId>,
     resolved: Option<Resolved>,
     /// The client: its death was told, its things went to its body, it asked to come
     /// back; the spawn points offered and the one chosen.
@@ -295,28 +296,30 @@ pub(in crate::online) fn lives_server(
         link.send_reliable(Some(id), repl::pack_life(&m));
     }
     // Deaths are the server's word (module notes): a stand-in out of health.
-    st.dead.retain(|id| online_state.peers.contains_key(id));
+    // Held while its session is open (closing or not), as its stand-in is.
+    st.dead.retain(|s| sessions.get(*s).is_some());
     let mut died = Vec::new();
     for (&id, q) in &online_state.peers {
-        let Some(r) = q.actor.filter(|_| !st.dead.contains(&id) && chars.characters.on_stand_in(id)) else { continue };
+        let Some(session) = sessions.in_slot(nvf_net::sessions::ConnectionId(id)) else { continue };
+        let Some(r) = q.actor.filter(|_| !st.dead.contains(&session) && chars.characters.on_stand_in(id)) else { continue };
         if sim.world.peek(r).is_none() {
             continue;
         }
         let (health, _) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(r));
         if health <= 0.0 {
-            died.push((id, r));
+            died.push((id, session, r));
         }
     }
-    for (id, r) in died {
-        st.dead.insert(id);
+    for (id, session, r) in died {
+        st.dead.insert(session);
         rt.game.extra.entry(r).or_default().dead = true;
         let Some((cell, pos, yaw)) = sim.world.peek(r).map(|s| (s.cell.map_or(0, |c| c.0), s.pos, s.rot[2])) else { continue };
         if cell != 0 {
-            st.fell_at.insert(id, (FormId(cell), pos, yaw));
+            st.fell_at.insert(session, (FormId(cell), pos, yaw));
         }
         let order = nearest_first(&sim.world, &res.spawns, Some((cell, pos)));
         let points: Vec<String> = order.iter().take(repl::POINTS_MAX).map(|r| res.names.get(r).map_or("?", String::as_str).chars().take(NAME_MAX).collect()).collect();
-        st.order.insert(id, order);
+        st.order.insert(session, order);
         let body = match sim.world.place(BODY, (cell != 0).then_some(FormId(cell)), pos, [0.0, 0.0, yaw], 1) {
             Ok(body) => body,
             Err(e) => {
@@ -355,10 +358,12 @@ pub(in crate::online) fn lives_server(
         link.send_reliable(Some(id), repl::pack_life(&Life::Body { container: body.0, points }));
     }
     for (id, m) in heard {
+        // The session it is held dead in, if any.
+        let dead = sessions.session(id).filter(|s| st.dead.contains(s));
         match m {
             // Only a hint of where (module notes): the server says when a player dies.
             Life::Fell { cell, pos, yaw } => {
-                if cell != 0 && !st.dead.contains(&id) {
+                if cell != 0 && dead.is_none() {
                     info!("life: {} says it fell in {cell:#010X} at {pos:?}; the server's character lives: the server decides", name(id));
                 }
                 let _ = yaw;
@@ -374,14 +379,14 @@ pub(in crate::online) fn lives_server(
                         continue;
                     }
                 };
-                if !st.dead.contains(&id) {
+                let Some(dead) = dead else {
                     warn!("life: {} asks to come back, and the server does not hold it dead: not taken", name(id));
                     persist.ops.refuse(act);
                     continue;
-                }
-                let order = st.order.get(&id).cloned().unwrap_or_else(|| nearest_first(&sim.world, &res.spawns, None));
+                };
+                let order = st.order.get(&dead).cloned().unwrap_or_else(|| nearest_first(&sim.world, &res.spawns, None));
                 let point = order.get(usize::from(choice)).or(order.first()).copied();
-                let Some((m, cell)) = spawn_at(&sim.world, point, st.fell_at.get(&id).copied(), &res.kit) else {
+                let Some((m, cell)) = spawn_at(&sim.world, point, st.fell_at.get(&dead).copied(), &res.kit) else {
                     warn!("life: {} asks to come back, and there is no spawn point and no place it fell: nowhere to send it", name(id));
                     persist.ops.refuse(act);
                     continue;
@@ -389,7 +394,7 @@ pub(in crate::online) fn lives_server(
                 let what = point.map_or_else(|| "where it fell (no spawn points)".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
                 info!("life: {} comes back at {what} ({cell}) with {} stacks", name(id), res.kit.len());
                 // Whole again (stage 2).
-                st.dead.remove(&id);
+                st.dead.remove(&dead);
                 if let Some(a) = online_state.peers.get(&id).and_then(|q| q.actor) {
                     super::holdings::heal_whole(&mut rt.game, a);
                 }
@@ -508,10 +513,10 @@ pub fn lives_client(
 
 impl Lives {
     /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
-        self.order.remove(&slot);
-        self.fell_at.remove(&slot);
-        self.dead.remove(&slot);
+    pub(in crate::online) fn forget(&mut self, session: nvf_net::sessions::SessionId) {
+        self.order.remove(&session);
+        self.fell_at.remove(&session);
+        self.dead.remove(&session);
     }
 }
 

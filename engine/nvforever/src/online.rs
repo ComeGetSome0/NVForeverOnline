@@ -2393,7 +2393,9 @@ fn take_events(
                 if let (true, Event::RelReset { id }) = (is_host, &e) {
                     replication::tell_rules(link, *id, online_state.friendly_fire, online_state.unlocked);
                     // And its Hardcore mode and godmode again (`standing`).
-                    chars.standing_sent.remove(id);
+                    if let Some(s) = sessions.session(*id) {
+                        chars.standing_sent.remove(&s);
+                    }
                     // And its plugins (`plugin_sync`).
                     online_state.plugin_sync.stream_reset(*id);
                 }

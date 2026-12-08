@@ -26,8 +26,9 @@ use fnv_sim::FormId;
 use nvf_net::repl::{self, Effect};
 use std::collections::BTreeSet;
 
-/// What the server last told each player: (Hardcore, godmode).
-pub type Sent = std::collections::BTreeMap<u8, (bool, bool)>;
+/// What the server last told each player's session: (Hardcore, godmode). By session, not
+/// by slot: a new player in a slot is told its own (stage 5).
+pub type Sent = std::collections::BTreeMap<nvf_net::sessions::SessionId, (bool, bool)>;
 
 /// The server, each frame (module notes): its world's Hardcore mode, the stand-ins in
 /// godmode, and each player told what changed.
@@ -53,10 +54,10 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
         // Only a player logged in: before, its stream waits (online-server.md §26.2).
         let Some(s) = sessions.session(id).filter(|s| sessions.account(*s).is_some()) else { continue };
         let now = (hardcore, roles::is_god(&sessions, s));
-        if chars.standing_sent.get(&id) == Some(&now) {
+        if chars.standing_sent.get(&s) == Some(&now) {
             continue;
         }
-        chars.standing_sent.insert(id, now);
+        chars.standing_sent.insert(s, now);
         info!("standing: {} is told: Hardcore mode {}, godmode {}", online_state.peers[&id].name, if now.0 { "on" } else { "off" }, if now.1 { "on" } else { "off" });
         for item in repl::pack_effects(&[Effect::Standing { hardcore: now.0, god: now.1 }], super::replication::ITEM) {
             link.send_reliable(Some(id), item);

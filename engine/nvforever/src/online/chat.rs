@@ -22,10 +22,11 @@ pub const NEAR: f32 = 3000.0;
 /// The least time between one player's lines, seconds [design].
 const EVERY: f32 = 0.5;
 
-/// The server's state: each player's last line's time.
+/// The server's state: each player's session's last line's time (by session: a new
+/// player in a slot has its own, stage 5).
 #[derive(Default)]
 pub struct Chats {
-    last: std::collections::BTreeMap<u8, f32>,
+    last: std::collections::BTreeMap<nvf_net::sessions::SessionId, f32>,
 }
 
 /// A player's line as the server takes it: trimmed, and only when it says something and
@@ -58,18 +59,19 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
     let Some(link) = online_state.link.as_ref() else { return };
     let now = time.elapsed_secs();
     let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.iter().filter_map(|(&id, p)| p.samples.back().map(|&(_, s)| (id, s.place, s.feet))).collect();
-    online_state.chats.last.retain(|id, _| online_state.peers.contains_key(id));
+    online_state.chats.last.retain(|s, _| sessions.live(*s));
     for (id, m) in heard {
         let Chat::Say { channel, text } = m else { continue };
         let Some(p) = online_state.peers.get(&id) else { continue };
-        let text = match take_line(&text, online_state.chats.last.get(&id).copied(), now) {
+        let Some(session) = sessions.session(id) else { continue };
+        let text = match take_line(&text, online_state.chats.last.get(&session).copied(), now) {
             Ok(t) => t,
             Err(why) => {
                 info!("chat: {}'s line dropped: {why}", p.name);
                 continue;
             }
         };
-        online_state.chats.last.insert(id, now);
+        online_state.chats.last.insert(session, now);
         if let Some(words) = text.strip_prefix('/') {
             let answer = admin_line(&sessions, id, words);
             info!("chat: {}: /{words}: {answer}", p.name);
@@ -136,8 +138,8 @@ pub fn chat_client(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
 
 impl Chats {
     /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
-        self.last.remove(&slot);
+    pub(in crate::online) fn forget(&mut self, session: nvf_net::sessions::SessionId) {
+        self.last.remove(&session);
     }
 }
 
