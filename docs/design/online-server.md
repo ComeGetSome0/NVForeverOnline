@@ -5368,3 +5368,92 @@ named every row. The migration made `server.sqlite3.bak-<date>`.
 variables, a quest stage: still only the snapshot's, up to 5 minutes old after a
 crash); a crash test of the whole server process at chosen points inside a frame
 (the tests stop a store in the middle of a batch; the live check kills at random).
+
+### 26.55 Stage 8B: a headless server adds no presentation-only plugins (2026-12-09)
+
+Branch `online/headless-split-0` (from `online/p1-server` after §26.54). No protocol,
+database or save change. Single player and a client are unchanged: a game that draws adds
+every plugin in its old place and order.
+
+**Inventory: what `--server` made only to be drawn** [observed in the code and the
+server's log, before the change]. The headless game (P8, §25) already had no window, no
+GPU, no textures (one white pixel each), no grass, no LOD, no distant terrain; every
+shape's mesh and material were made and then taken off once its bounds were known
+(`headless_draw`). Still added, each with its systems every frame:
+
+- shaders and screen effects: fog, haze, aerial perspective, eye adaptation, image space,
+  ambient occlusion's lighting hook, light shafts, heat haze, the sky's look, the cloud
+  shadows, the sun's visibility factor;
+- shadows: the sun cascades' anchors, rate and thin-caster plugins, the placed lights'
+  shadows and their detail, terrain shadows, the sun's height field;
+- water's look: reflection cameras, ripples, underwater caustics; the night sky; the map's
+  render; distant lights; decals; the VATS highlight; refraction counts;
+- the particles (emitters simulated and their geometry built every frame on the server);
+- the pipelines' warm-up, disk cache and blit warm-up. The warm-up drew every start mesh
+  unculled under the loading screen, so on the server about 3,700 start shapes never had
+  bounds and kept their meshes and materials for the whole run (`headless_draw` takes
+  them off only once bounds are known; the log said `pipeline prewarm: 3691 meshes drawn
+  unculled` and no `headless: … shapes not drawn` for them).
+
+**What changed** (`presentation.rs`): `presentation::drawn(on, plugin)` adds a plugin in
+its place only when the game draws. Wrapped, so a headless game makes none of their data
+(not made and then stripped): fog, haze, aerial perspective, underwater caustics, ripples,
+the night sky, the map's render, ambient occlusion's lighting hook, light shadow detail,
+distant lights, blit warm-up, the pipeline disk cache and warm-up, the cascades' anchors,
+decals, the VATS highlight, refraction counts, the particles. Each was checked to make
+nothing the simulation reads (its types its own, read only by another wrapped plugin, or
+read as `Option`). A first try also left out eye adaptation: the A/B run's log showed
+`graphics::apply is not run: Res<EyeCurve>` (the headless game skips a system whose
+resource is missing, `stray_commands`), so it stays. Both servers' logs name the same
+skipped systems otherwise.
+
+**Found on the way** (`71e62f5dc`): with the leaner server the smoke scenario
+`online-netbot-actions` failed: the barter's `Done` came after the merchant's new view.
+Both go on the Ops lane in the order sent; an operation's answer is sent only once the
+database has it (§26.54), the container's view as soon as it changed, so which came
+first was a race between the store's commit and the frame (the drawn server, a little
+slower a frame, still sent the answer first). The view also showed a change a crash could
+take back. Now a container written by an operation not yet kept has its view owed until
+that operation is kept (`Ops::unsaved_containers`): the answer always comes first and no
+view shows an unsaved change.
+
+**Not done, left for later** (each is read by the simulation, the settings or another
+kept plugin, so leaving it out needs its readers changed first): the per-shape meshes and
+materials themselves (made by the model spawner every game shares, then stripped); image
+space, sky look, cloud shadows, the sun's visibility, light shadows, mesh-terrain blend,
+terrain LOD, the sun's height field, terrain shadows, distant objects, frame generation,
+anti-lag, shadow rate and thin casters (the settings page or `graphics` read their
+resources); the lights (stealth reads the light at an actor), water's reflection
+(water reads it), the particles' emitter components (put on by the world, a small
+component each, never simulated now).
+
+**Measured** (release-quick, a copy of the same database, the server before = `p1-server`
+`16956667f` and after side by side, frames as fast as they go, `NVF_SERVER_HZ=0`):
+
+| | before | after |
+| --- | --- | --- |
+| start (loading screen down; side by side, warm files) | 4.52 s | 4.59 s |
+| start's cells to draw | 2.78 s | 2.74 s |
+| idle frame | 5.23 ms | 5.10 ms |
+| idle memory | 1,527 MB | 1,513 MB |
+| 30 netbots, 180 s: frame mean / median / max | 5.38 / 5.30 / 6.5 ms | 5.28 / 5.20 / 7.1 ms |
+| 30 netbots: memory | 1,552-1,592 MB | 1,534-1,550 MB |
+| start shapes left drawn | ~3,700 | 0 (3,074 taken off) |
+
+Two cold starts side by side differed by 2-3 s either way with the files read
+concurrently (the one started second waited on the disk); started together with warm
+files they are the same. The gain is small: the headless server was already lean (P8's
+stripping, the earlier lean-server work); what remains is the simulation.
+
+**Checked**: the tests `a_drawn_plugin_is_added_only_to_a_game_that_draws`,
+`a_containers_view_waits_while_its_operation_is_unsaved` and the ops and revisions tests; clippy;
+`smoke verify`; the five online scenarios; **the same results headless and drawn**: the
+netbot action script (92 steps: equip, use, drop and pick up, crafting, a door, barter, a
+steal, hits, stakes, a trade between players, a death, a respawn, a body's loot) against
+the new server headless and with `--server-window` (every plugin added), side by side:
+every step answered the same but the merchant's random stock and the steal's roll (59
+against 39 caught, 15 against 39 unnoticed: the same chance); the order of a step's
+answers within a frame differs. A real headless client with a kept character (the
+reconnect check of §26.53) on the new server: it took items off and put them on, the
+server was restarted, the client asked for its character again and kept every count
+(92, 1, 1, 1 before and after; the database has the same, worn marks as worn).
