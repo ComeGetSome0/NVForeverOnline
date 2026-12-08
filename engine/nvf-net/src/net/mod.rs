@@ -1507,7 +1507,15 @@ impl Session {
         }
         match msg {
             Msg::Welcome { id: given, epoch } => {
-                if *id != Some(given) {
+                // A host names a new stream for a guest it knows by the next numbers (a Hello
+                // that asked, a stream it saw stopped); a number far from the one followed is
+                // one it made for a player new to it: a host started again, or one that let
+                // this guest go. That is a new welcome even in the same slot (online-server.md
+                // §26.50: a server started again gave the netbots their slots back, nothing
+                // said "welcomed", and none logged in again).
+                let near = |a: u16, b: u16| a == b || (1..=EPOCHS_LATE).contains(&a.wrapping_sub(b)) || (1..=EPOCHS_LATE).contains(&b.wrapping_sub(a));
+                let anew = self.host_epoch.is_some_and(|e| !near(e, epoch));
+                if *id != Some(given) || anew {
                     // First welcome, or the host restarted and gave a new id: everyone it
                     // knew is announced again by their states.
                     *id = Some(given);

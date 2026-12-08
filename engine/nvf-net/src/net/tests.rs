@@ -686,6 +686,7 @@ fn a_guest_back_with_a_host_started_again_hears_its_streams() {
     assert!(a.take_events().contains(&Event::HostLost));
     let back = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].contains(&Event::HostBack) && seen[0].iter().any(|e| matches!(e, Event::Joined { .. })));
     assert_eq!(a.id(), Some(id), "the same player again");
+    assert!(back[1].contains(&Event::Welcomed(id)), "welcomed again in the same slot: it logs in again");
 
     for i in 0..5u8 {
         host.send_reliable(Some(id), vec![2, i]);
