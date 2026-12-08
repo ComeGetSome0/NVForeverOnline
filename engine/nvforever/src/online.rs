@@ -2897,17 +2897,17 @@ impl Flag {
         }
     }
 
+    /// Through the one write path of an object's state (`replication::apply_world`,
+    /// online-server.md §26.50); the enabled list leaves the deleted flag as it is.
     fn set(self, world: &mut fnv_sim::World, r: FormId, on: bool) {
-        match self {
+        let value = match self {
             Flag::Enabled => {
-                let _ = world.set_enabled(r, on);
+                let Some(deleted) = world.peek(r).map(|s| s.deleted()).or(world.placed.get(r).map(|_| false)) else { return };
+                nvf_net::repl::Value::Enabled { enabled: on, deleted }
             }
-            Flag::Open => {
-                if let Ok(st) = world.get(r) {
-                    st.open = on;
-                }
-            }
-        }
+            Flag::Open => nvf_net::repl::Value::Open(on),
+        };
+        replication::apply_world(world, r, &value);
     }
 }
 
@@ -3736,7 +3736,8 @@ fn unlock(sim: &mut nvf_play::sim::SimState, g: &mut fnv_game::Game, r: FormId, 
         return g.terminals.access.insert(r, Access::Hacked) != Some(Access::Hacked);
     }
     let locked = sim.world.get(r).ok().and_then(|s| s.lock.as_ref()).is_some_and(|l| l.locked);
-    let _ = sim.world.unlock(r);
+    // Through the one write path of an object's state (online-server.md §26.50).
+    replication::apply_world(&mut sim.world, r, &nvf_net::repl::Value::Lock { has: true, locked: false, level: 0 });
     locked
 }
 

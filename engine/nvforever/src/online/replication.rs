@@ -1352,6 +1352,45 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
     let rf = FormId(c.reference);
     let w = &mut sim.world;
     match &c.value {
+        Value::Life { dead } => {
+            let s = slow.entry(c.reference).or_default();
+            let changed = s.dead != *dead;
+            s.dead = *dead;
+            changed
+        }
+        Value::Anim { furniture, weapon, hostile, space } => {
+            let s = slow.entry(c.reference).or_default();
+            let changed = (s.furniture, s.weapon, s.space) != (*furniture, *weapon, *space);
+            (s.furniture, s.weapon, s.space) = (*furniture, *weapon, *space);
+            // The compass's hostile mark (`Game::online_hostile`, set by `guest_side`).
+            s.hostile = *hostile;
+            changed
+        }
+        // Laid down by [`corpses_in`].
+        Value::Pose { .. } => false,
+        Value::Look { base, level, all_levels, rolls, worn } => {
+            let s = slow.entry(c.reference).or_default();
+            (s.base, s.level, s.all_levels, s.rolls) = (*base, *level, *all_levels, *rolls);
+            let items: Vec<FormId> = worn.iter().map(|&i| FormId(i)).collect();
+            let dressed = w.wear_as(rf, &items).unwrap_or(false);
+            if dressed {
+                info!("replication: {rf} dressed as in the host's game ({} items)", items.len());
+                if let Some(res) = residents {
+                    res.redraw(commands, c.reference);
+                }
+            }
+            dressed
+        }
+        world => apply_world(w, rf, world),
+    }
+}
+
+/// The one way a guest writes an object's state in its world (online-server.md §26.50):
+/// the change log's values, and the specialized messages that carry the same state
+/// (a door's open flag, an unlock, the presence lists' enabled and open flags) through
+/// it. Whether it changed anything here.
+pub(in crate::online) fn apply_world(w: &mut fnv_sim::World, rf: FormId, value: &Value) -> bool {
+    match value {
         Value::Enabled { enabled, deleted } => {
             let item = w.peek(rf).map(|s| s.base).or_else(|| w.placed.get(rf).map(|p| p.base)).and_then(|b| w.forms.item(b)).is_some();
             let shared = w.peek(rf).is_some_and(|s| s.player_drop);
@@ -1431,35 +1470,8 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
                 }
             }
         }
-        Value::Life { dead } => {
-            let s = slow.entry(c.reference).or_default();
-            let changed = s.dead != *dead;
-            s.dead = *dead;
-            changed
-        }
-        Value::Anim { furniture, weapon, hostile, space } => {
-            let s = slow.entry(c.reference).or_default();
-            let changed = (s.furniture, s.weapon, s.space) != (*furniture, *weapon, *space);
-            (s.furniture, s.weapon, s.space) = (*furniture, *weapon, *space);
-            // The compass's hostile mark (`Game::online_hostile`, set by `guest_side`).
-            s.hostile = *hostile;
-            changed
-        }
-        // Laid down by [`corpses_in`].
-        Value::Pose { .. } => false,
-        Value::Look { base, level, all_levels, rolls, worn } => {
-            let s = slow.entry(c.reference).or_default();
-            (s.base, s.level, s.all_levels, s.rolls) = (*base, *level, *all_levels, *rolls);
-            let items: Vec<FormId> = worn.iter().map(|&i| FormId(i)).collect();
-            let dressed = w.wear_as(rf, &items).unwrap_or(false);
-            if dressed {
-                info!("replication: {rf} dressed as in the host's game ({} items)", items.len());
-                if let Some(res) = residents {
-                    res.redraw(commands, c.reference);
-                }
-            }
-            dressed
-        }
+        // An actor's slow state: not the world's ([`apply`]).
+        Value::Life { .. } | Value::Anim { .. } | Value::Pose { .. } | Value::Look { .. } => false,
     }
 }
 
