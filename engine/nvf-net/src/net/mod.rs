@@ -271,6 +271,9 @@ struct Peer {
     /// When a lane of it last ran over its limit; whether it is to be sent away for it
     /// (and since when), and the lanes now past three quarters of their limit (told once).
     over_at: Option<Instant>,
+    /// When its stream to it was last seen stopped (a second time within [`OVER_AGAIN`]
+    /// sends it away: its link carries too little to play on).
+    stalled_at: Option<Instant>,
     doomed: Option<Instant>,
     high: [bool; 3],
     epoch: u16,
@@ -284,7 +287,7 @@ struct Peer {
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0 }
+        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, stalled_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0 }
     }
 
     /// Keep `look`; whether it is new.
@@ -1302,7 +1305,17 @@ impl Session {
                 // layer above sends its whole state again. Away, the wait does not count.
                 if p.lost {
                     p.rel.fresh();
-                } else if p.rel.stalled_for(now).is_some_and(|w| w >= crate::rel::STALL) {
+                } else if p.doomed.is_none() && p.rel.stalled_for(now).is_some_and(|w| w >= crate::rel::STALL) && p.stalled_at.is_some_and(|t| now.saturating_duration_since(t) < OVER_AGAIN) {
+                    // Seen stopped again within a minute (online-server.md §26.52: a client on
+                    // a link too slow for the area's state stopped every 6 s, and each time
+                    // the whole area went to it again): sent away.
+                    p.doomed = Some(now);
+                    p.rel.fresh();
+                    let r = p.rel.get(Lane::State);
+                    self.events.push(Event::Stalled { id: p.id });
+                    self.events.push(Event::Overflow { id: p.id, lane: Lane::State, items: r.pending(), bytes: r.pending_bytes(), action: Overflow::Closing });
+                } else if p.doomed.is_none() && p.rel.stalled_for(now).is_some_and(|w| w >= crate::rel::STALL) {
+                    p.stalled_at = Some(now);
                     p.epoch = next_epoch(p.epoch);
                     p.rel = Lanes::new();
                     p.spoken = false;

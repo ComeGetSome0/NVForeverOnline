@@ -1605,3 +1605,29 @@ fn a_guest_hears_its_welcome_before_the_stream() {
     }
 }
 
+/// A player whose link carries almost nothing: its stream is seen stopped, started again
+/// once, and the second time within a minute it is sent away (not the whole state again
+/// every 6 s).
+#[test]
+fn a_stream_seen_stopped_twice_in_a_minute_sends_its_player_away() {
+    let net = SimNet::new();
+    let (mut host, mut guests) = sim_world(&net, 2, &[], Noise::default());
+    let (fast_id, slow_id) = (guests[0].id().unwrap(), guests[1].id().unwrap());
+    let slow_addr = host.peer_addr(slow_id).unwrap();
+    net.set_noise(Some(slow_addr), Noise { rate: Some(200), seed: 4, ..Noise::default() });
+    let mut heard: Vec<Vec<Event>> = vec![Vec::new(); 3];
+    for k in 0..2500u32 {
+        if k % 10 == 0 {
+            host.send_reliable(None, state_item(k, 600));
+        }
+        for (a, b) in heard.iter_mut().zip(step_all(&net, &mut host, &mut guests, 1)) {
+            a.extend(b);
+        }
+    }
+    let stalls = heard[0].iter().filter(|e| **e == Event::Stalled { id: slow_id }).count();
+    assert_eq!(stalls, 2, "{:?}", heard[0].iter().filter(|e| !matches!(e, Event::Reliable { .. } | Event::State { .. })).collect::<Vec<_>>());
+    assert!(heard[0].iter().any(|e| matches!(e, Event::Overflow { id, action: Overflow::Closing, .. } if *id == slow_id)));
+    assert!(heard[0].contains(&Event::Left(slow_id)));
+    assert!(!heard[0].contains(&Event::Left(fast_id)));
+    assert!(!heard[0].contains(&Event::Stalled { id: fast_id }));
+}

@@ -2343,7 +2343,7 @@ fn take_events(
                 let who = if id == 0 { "the server".to_string() } else { label(id, &online_state.peers.get(&id).map(|p| p.name.clone()).unwrap_or_default()) };
                 warn!("online: the {} queue to {who} ran over ({items} items, {} KB): {}", lane.name(), bytes / 1024, action.name());
                 if action == net::Overflow::Closing && is_host {
-                    overflowed.push((id, format!("its {} queue ran over", lane.name())));
+                    overflowed.push((id, format!("its connection carries too little: its {} queue did not drain", lane.name())));
                 }
             }
             Event::QueueHigh { id, lane, items, bytes } => {
