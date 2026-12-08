@@ -660,3 +660,5 @@ name = "Русский"
 "{name} ({count}) added" = "{name} ({count}): получено"
 "Map marker added" = "Метка на карте добавлена"
 "Map marker added: {name}" = "Метка на карте добавлена: {name}"
+# [design, online-server.md §26.51; engine/nvforever/src/online.rs] An online server restarting.
+"The server is restarting: waiting for it to come back" = "Сервер перезапускается: ждём, когда он вернётся"

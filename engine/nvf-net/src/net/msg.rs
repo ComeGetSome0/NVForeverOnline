@@ -632,6 +632,9 @@ pub enum Event {
     HostBack,
     /// The host left, or did not answer for [`GRACE`] (guests only).
     HostGone,
+    /// The host said it starts again (guests only): lost as [`Event::HostLost`], waited for
+    /// up to [`GRACE`] and joined again ([`Event::HostBack`], [`Event::Welcomed`]).
+    HostRestarting,
     /// The link with the host is encrypted: its long-lived key (guests only), to pin.
     HostKey { addr: SocketAddr, key: Vec<u8> },
     /// The host at `addr` answered with another key than the one pinned: nothing of it is
@@ -712,6 +715,7 @@ impl Event {
             | Event::HostLost
             | Event::HostBack
             | Event::HostGone
+            | Event::HostRestarting
             | Event::HostKey { .. }
             | Event::HostKeyChanged { .. }
             | Event::Npcs(_)

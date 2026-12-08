@@ -76,7 +76,7 @@ pub fn restore() -> Option<std::path::PathBuf> {
 #[derive(Default)]
 pub struct Snapshots {
     last: Option<f32>,
-    taken: u32,
+    pub(in crate::online) taken: u32,
     /// One is asked for now (the server's `save` command, `online::admin`).
     pub(in crate::online) now: bool,
 }

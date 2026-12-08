@@ -97,6 +97,7 @@ pub(super) fn samples() -> Vec<Msg> {
         },
     },
     Msg::Bye { id: 3 },
+    Msg::Restarting,
     ]
 }
 

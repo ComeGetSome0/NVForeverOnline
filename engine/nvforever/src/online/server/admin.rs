@@ -14,6 +14,11 @@
 //! - **Bots** (`bots <n>`): light network bots (`netbot.exe` beside the server, nvf-net's
 //!   load-test client) join this server, each its own process, stopped with `bots stop`
 //!   or when the server ends.
+//! - **Restart** (`restart`, online-server.md §26.51): the world is kept in the database
+//!   (as `save`; [`RESTART_SAVE_WAIT`] at most), then the server quits with
+//!   [`RESTART_EXIT`] and tells its players it starts again, so they wait for it and join
+//!   it again with no "ended" box. The server window starts it again on that exit code; a
+//!   script around a console server may do the same.
 //! - **Test aid** `NVF_SERVER_TEST_COMMANDS="<seconds>:<command>;..."`: commands run as if
 //!   typed, each that many seconds after the server started taking them (the smoke
 //!   scenarios with netbots, `tools/smoke/scenarios.toml` `online-*`).
@@ -33,6 +38,11 @@ pub const REPLY: &str = "NVF-REPLY";
 pub const STATUS: &str = "NVF-STATUS";
 /// Seconds between status lines.
 const STATUS_EVERY: f32 = 1.0;
+/// The exit code of a server that quits to start again (`restart`; `nvf-server` has the
+/// same number) [design].
+pub const RESTART_EXIT: u8 = 75;
+/// The most seconds a `restart` waits for the world's save before it quits anyway.
+const RESTART_SAVE_WAIT: f32 = 30.0;
 
 /// The server's port and the most players it takes, for the status line (set as it
 /// starts hosting).
@@ -78,6 +88,9 @@ pub struct Admin {
     traffic: BTreeMap<u8, (u64, u64)>,
     /// The bots started (`bots`).
     bots: Vec<std::process::Child>,
+    /// A `restart` asked: when, and the world's snapshots taken before it (it quits once
+    /// one more is taken).
+    restart: Option<(f32, u32)>,
 }
 
 impl Drop for Admin {
@@ -143,6 +156,7 @@ const HELP: &str = "commands:
   god <player> [on|off]             godmode for an admin: no damage (without on/off: switch it)
   npc                               the NPCs' strength: health and damage multipliers
   npc health|damage <x>             change one now (0.1 to 10; 1: the game's own)
+  restart                           keep the world, then start the server again (the players wait for it)
   stop                              end the server";
 
 /// The player `who` names: its number, or the start of its name (one only).
@@ -235,13 +249,33 @@ pub(in crate::online) fn admin(
             continue;
         }
         match command(line, online_state, chars, &mut sessions, &mut persist, admin, sim.as_deref_mut(), script.as_deref_mut()) {
-            Ok(Some(Stop)) => {
+            Ok(Some(Stop { restart: false })) => {
                 reply("the server stops");
                 stop_bots(&mut admin.bots);
                 exit.write(AppExit::Success);
             }
+            Ok(Some(Stop { restart: true })) if admin.restart.is_none() => {
+                persist.snapshot.now = true;
+                admin.restart = Some((now, persist.snapshot.taken));
+                reply("the server restarts: the world is kept first, then the players are told to wait for it");
+            }
+            Ok(Some(Stop { restart: true })) => reply("the server is restarting already"),
             Ok(None) => {}
             Err(e) => reply(format!("error: {e}")),
+        }
+    }
+    // A restart quits once the world is kept (module notes).
+    if let Some((asked, before)) = admin.restart {
+        let kept = persist.snapshot.taken > before;
+        if kept || now - asked >= RESTART_SAVE_WAIT {
+            if !kept {
+                warn!("admin: the world's save did not come in {RESTART_SAVE_WAIT} s: the server restarts without it");
+            }
+            info!("admin: the server restarts (exit code {RESTART_EXIT})");
+            admin.restart = None;
+            online_state.restarting = true;
+            stop_bots(&mut admin.bots);
+            exit.write(AppExit::from_code(RESTART_EXIT));
         }
     }
     // The bots that ended by themselves.
@@ -256,8 +290,10 @@ pub(in crate::online) fn admin(
     }
 }
 
-/// `stop` asked (the server's exit is written by [`admin`]).
-struct Stop;
+/// `stop` or `restart` asked (the server's exit is written by [`admin`]).
+struct Stop {
+    restart: bool,
+}
 
 /// Run one command line (module notes).
 #[allow(clippy::too_many_arguments)]
@@ -523,7 +559,8 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             }
             reply(clear_orphans(online_state, chars, persist, sim.as_deref())?);
         }
-        "stop" | "quit" | "exit" => return Ok(Some(Stop)),
+        "stop" | "quit" | "exit" => return Ok(Some(Stop { restart: false })),
+        "restart" => return Ok(Some(Stop { restart: true })),
         _ => return Err(format!("{line:?}: not a command, or not its arguments (help lists them)")),
     }
     Ok(None)
@@ -885,7 +922,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "orphans", "suspects", "npc", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "orphans", "suspects", "npc", "restart", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

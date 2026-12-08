@@ -634,3 +634,5 @@ name = "Français"
 "{name} ({count}) added" = "{name} ({count}) ajoutés"
 "Map marker added" = "Marqueur de carte ajouté"
 "Map marker added: {name}" = "Marqueur de carte ajouté : {name}"
+# [design, online-server.md §26.51; engine/nvforever/src/online.rs] An online server restarting.
+"The server is restarting: waiting for it to come back" = "Le serveur redémarre : en attente de son retour"

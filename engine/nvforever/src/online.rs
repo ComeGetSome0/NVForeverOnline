@@ -773,6 +773,9 @@ pub(crate) struct OnlineState {
     /// A guest's way out is done (the link stopped) and the main menu is on its
     /// way: this game still stands in the host's world until then ([`follow_npcs`]).
     parting: bool,
+    /// A server's: it quits to start again (`restart`, online-server.md §26.51): its
+    /// players are told to wait for it ([`leave::host_ends`]).
+    restarting: bool,
 }
 
 /// One of the host's NPCs as a guest has heard it.
@@ -916,6 +919,7 @@ impl OnlineState {
             ended: false,
             ended_why: None,
             parting: false,
+            restarting: false,
         }
     }
 
@@ -2064,6 +2068,13 @@ fn take_events(
             Event::HostLost => {
                 crepl.host_lost = true;
                 notes.push("Lost the server: reconnecting".into());
+            }
+            // The server starts again (§26.51): wait for it, as for one lost, with no box;
+            // only GRACE without it ends the game (`HostGone`).
+            Event::HostRestarting => {
+                crepl.host_lost = true;
+                info!("online: the server is starting again: waiting for it (up to {} s)", nvf_net::net::GRACE.as_secs());
+                notes.push(fnv_util::words::tr("The server is restarting: waiting for it to come back").into());
             }
             Event::HostBack => {
                 crepl.host_lost = false;

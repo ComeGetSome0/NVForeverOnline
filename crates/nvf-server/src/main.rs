@@ -4,7 +4,9 @@
 //! once a second (players, NPCs, frame time, traffic, the game's clock, memory), its
 //! players, its log, and the answers to the commands typed below. The commands are the
 //! server's own (`help` lists them; engine/nvforever/src/online/admin.rs); the buttons send
-//! the same commands. Closing the window stops the server.
+//! the same commands. Closing the window stops the server. `restart` (its button, or typed)
+//! keeps the world, and the server tells its players to wait and quits with
+//! [`RESTART_EXIT`]; the window then starts it again (online-server.md §26.51).
 //!
 //! Test aid: `NVF_SERVER_WINDOW_TEST="<seconds>:<what>;…"` does each thing at its time
 //! after the window opens: `shot <file.png>` saves the window's picture, `close` closes the
@@ -28,6 +30,11 @@ const LOG_KEPT: usize = 5000;
 const REPLIES_KEPT: usize = 500;
 /// How long a stopping server has to end by itself before it is ended.
 const STOP_WAIT: Duration = Duration::from_secs(15);
+/// How long a restarting one has (it keeps the world first: up to 30 s).
+const RESTART_WAIT: Duration = Duration::from_secs(60);
+/// The exit code of a server that quits to start again (engine/nvforever's
+/// `online::server::admin::RESTART_EXIT`).
+const RESTART_EXIT: i32 = 75;
 
 fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default().with_title("NVForever Server").with_inner_size([1200.0, 760.0]).with_min_inner_size([860.0, 520.0]);
@@ -50,6 +57,8 @@ struct App {
     server: Option<Server>,
     /// When a stop was asked, for [`STOP_WAIT`].
     stopping: Option<Instant>,
+    /// The stop asked is a `restart`: the server starts again once it has ended.
+    restarting: bool,
     state: String,
     status: Option<serde_json::Value>,
     log: VecDeque<(String, String)>,
@@ -96,6 +105,7 @@ impl App {
             config,
             server: None,
             stopping: None,
+            restarting: false,
             state: "stopped".into(),
             status: None,
             log: VecDeque::new(),
@@ -153,6 +163,12 @@ impl App {
         }
     }
 
+    fn restart(&mut self) {
+        if self.server.is_some() && self.stopping.is_none() {
+            self.send("restart");
+        }
+    }
+
     fn note(&mut self, text: String) {
         self.replies.push_back(format!("-- {text}"));
     }
@@ -163,6 +179,12 @@ impl App {
             return;
         }
         self.replies.push_back(format!("> {line}"));
+        // Typed or by its button: the window starts the server again once it has ended.
+        if line.eq_ignore_ascii_case("restart") && self.server.is_some() && self.stopping.is_none() {
+            self.restarting = true;
+            self.stopping = Some(Instant::now());
+            self.state = "restarting".into();
+        }
         let sent = match self.server.as_mut() {
             Some(s) => s.send(line),
             None => Err("the server is not running".into()),
@@ -199,13 +221,15 @@ impl App {
         while self.replies.len() > REPLIES_KEPT {
             self.replies.pop_front();
         }
+        let wait = if self.restarting { RESTART_WAIT } else { STOP_WAIT };
         if let Some(code) = ended {
             self.server = None;
             self.stopping = None;
             self.state = format!("stopped (exit code {})", code.map_or("none".into(), |c| c.to_string()));
             let state = self.state.clone();
             self.note(state);
-        } else if self.stopping.is_some_and(|t| t.elapsed() > STOP_WAIT) {
+            self.again(code == Some(RESTART_EXIT));
+        } else if self.stopping.is_some_and(|t| t.elapsed() > wait) {
             if let Some(s) = self.server.as_mut() {
                 s.kill();
             }
@@ -214,6 +238,17 @@ impl App {
             self.state = "stopped (ended: it did not stop by itself)".into();
             let state = self.state.clone();
             self.note(state);
+            self.again(false);
+        }
+    }
+
+    /// After the server ended: started again when a restart was asked (here or at its
+    /// console: `exit_code_says`), unless the window is closing.
+    fn again(&mut self, exit_code_says: bool) {
+        let restart = std::mem::take(&mut self.restarting) || exit_code_says;
+        if restart && !self.closing {
+            self.note("the server starts again".into());
+            self.start();
         }
     }
 
@@ -304,6 +339,9 @@ impl App {
             }
             if ui.add_enabled(running && self.stopping.is_none(), egui::Button::new("Stop")).clicked() {
                 self.stop();
+            }
+            if ui.add_enabled(running && self.stopping.is_none(), egui::Button::new("Restart")).on_hover_text("Keep the world, then start the server again: the players wait for it").clicked() {
+                self.restart();
             }
             if ui.add_enabled(running, egui::Button::new("Save world")).on_hover_text("Keep the world in the database now").clicked() {
                 self.send("save");

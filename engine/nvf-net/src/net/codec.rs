@@ -21,6 +21,9 @@ pub(super) enum Msg {
     /// "Still here", from a game with no state to send (a guest choosing its save).
     Ping,
     Bye { id: u8 },
+    /// The host is going away to start again (its `restart`, online-server.md §26.51): a
+    /// guest waits for it and joins it again rather than leaving, for [`super::GRACE`].
+    Restarting,
     /// Every player's name, from the host (the host is id 0): a guest learns the host's
     /// and the other guests' names from it.
     Names { names: Vec<(u8, String)> },
@@ -142,6 +145,7 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
             b.push(state.weapon_mods);
         }
         Msg::Bye { id } => b.extend_from_slice(&[5, *id]),
+        Msg::Restarting => b.push(28),
         Msg::Npcs { seq, npcs } => {
             b.push(9);
             b.extend_from_slice(&seq.to_le_bytes());
@@ -642,6 +646,7 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
             Msg::State { id, seq, state }
         }
         5 => Msg::Bye { id: r.u8()? },
+        28 => Msg::Restarting,
         6 => Msg::Who,
         7 => Msg::Ping,
         8 => {

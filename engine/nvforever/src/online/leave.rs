@@ -3,13 +3,17 @@
 //! - **The server ends it** when it quits ([`host_ends`]): it says goodbye to every guest
 //!   (`nvf_net::net`, the goodbye sent [`nvf_net::net::BYE_COPIES`] times, as a hit is)
 //!   and stops serving.
+//! - **The server starts again** (its `restart`, online-server.md §26.51): it says so
+//!   instead of goodbye (`nvf_net::net::Link::restarting`). A guest told so says in the
+//!   corner that it waits, says Hello until the server answers and logs in again
+//!   (`accounts`), with no box; only `nvf_net::net::GRACE` without it ends the game as below.
 //! - **A guest whose server ended the game** ([`guest_leaves`]), told so or after
 //!   `nvf_net::net::GRACE` without a word (the server stopped or the connection is
 //!   gone): it goes to the main menu, where a message box says [`ENDED_TEXT`]
 //!   ([`tell_ended`]). Nothing is saved: the server keeps the character.
 //! - **A guest that goes to the main menu itself** leaves the server on the way.
 //!
-//! Log: `online: the host ends the lobby (<why>)`, `online: the server ended the game: to
+//! Log: `online: the host ends the lobby (<why>)`, `online: the server starts again (<why>)`, `online: the server ended the game: to
 //! the main menu`, `online: the main menu says "<text>"`.
 
 use super::*;
@@ -33,7 +37,14 @@ pub(super) fn host_ends(
         (_, Some(_)) => "the game quits",
         _ => return,
     };
-    if online_state.is_host() {
+    if online_state.is_host() && std::mem::take(&mut online_state.restarting) {
+        info!("online: the server starts again ({why}): the players are told to wait for it");
+        if let Some(link) = online_state.link.take() {
+            link.restarting();
+        }
+        online_state.stop_hosting(&mut commands, &mut fighters);
+        std::env::set_var(NO_LOBBY_ENV, "1");
+    } else if online_state.is_host() {
         info!("online: the host ends the lobby ({why}): the guests are told");
         online_state.stop_hosting(&mut commands, &mut fighters);
         std::env::set_var(NO_LOBBY_ENV, "1");

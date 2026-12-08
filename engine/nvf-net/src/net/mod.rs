@@ -172,7 +172,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// (`Msg::Hello::epoch`, `Msg::Welcome::epoch`): a repeated handshake changes nothing; a
 /// snapshot has a start and an end that counts its changes (`repl::Effect::SyncStart`,
 /// `repl::Effect::Sync::count`).
-pub const VERSION: u16 = 180;
+/// 181 (26.51): a host that starts again says so (`Msg::Restarting`): its guests wait for
+/// it and join it again instead of leaving.
+pub const VERSION: u16 = 181;
 
 mod codec;
 #[doc(hidden)]
@@ -1451,7 +1453,7 @@ impl Session {
                 let Some(p) = self.peers.iter().find(|p| p.addr == Some(from)) else { return };
                 self.events.push(Event::Inputs { id: p.id, first, frames });
             }
-            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) => {}
+            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) | Msg::Restarting => {}
         }
     }
 
@@ -1502,6 +1504,15 @@ impl Session {
             *host = Some(from);
         }
         *last_heard = now;
+        // The host goes away to start again (online-server.md §26.51): lost from now, its
+        // GRACE counted from this word, Hello said until it answers (`tick`); every copy
+        // after the first finds it lost already.
+        if matches!(msg, Msg::Restarting) {
+            if !std::mem::replace(host_lost, true) {
+                self.events.push(Event::HostRestarting);
+            }
+            return;
+        }
         if std::mem::take(host_lost) {
             self.events.push(Event::HostBack);
         }
@@ -1695,7 +1706,7 @@ impl Session {
             }
             // A guest's request, for the host only.
             Msg::MoveAck(ack) => self.events.push(Event::MoveAck(ack)),
-            Msg::Hello { .. } | Msg::Ping | Msg::Campfire { .. } | Msg::Inputs { .. } => {}
+            Msg::Hello { .. } | Msg::Ping | Msg::Campfire { .. } | Msg::Inputs { .. } | Msg::Restarting => {}
         }
     }
 
@@ -1729,6 +1740,21 @@ impl Session {
             self.peers.retain(|p| p.id != id);
             self.relay_bye(id);
             self.events.push(Event::Left(id));
+        }
+    }
+
+    /// The host's word that it starts again ([`Link::restarting`]), sent as a goodbye is.
+    fn restart_notice(&self) {
+        if !self.is_host() {
+            return;
+        }
+        for i in 0..BYE_COPIES {
+            if i > 0 {
+                std::thread::sleep(BYE_GAP);
+            }
+            for addr in self.peers.iter().filter_map(|p| p.addr) {
+                self.sock_send(&Msg::Restarting, addr);
+            }
         }
     }
 
@@ -2010,6 +2036,18 @@ impl Link {
     /// with the same token before the host even marks it lost.
     pub fn abandon(mut self) {
         self.quiet = true;
+    }
+
+    /// The host goes away to start again (an online server's `restart`, online-server.md
+    /// §26.51): its guests are told so ([`Msg::Restarting`], [`BYE_COPIES`] times, as a
+    /// goodbye), and wait for it and join it again instead of leaving. No goodbye.
+    pub fn restarting(mut self) {
+        self.quiet = true;
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        self.with(|s| s.restart_notice());
     }
 }
 

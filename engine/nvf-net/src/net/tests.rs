@@ -977,6 +977,35 @@ fn a_guest_whose_stream_stopped_asks_for_a_new_one() {
     assert!(!g.restream);
 }
 
+/// A host that says it starts again (online-server.md §26.51): its guest is lost, not gone;
+/// it says Hello while it waits, takes the host back, and leaves only after [`GRACE`]
+/// without a word.
+#[test]
+fn a_guest_waits_for_a_host_that_restarts() {
+    let host: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let mut g = Session::join(&[host], "G", new_token()).unwrap();
+    let mut now = Instant::now();
+    g.guest_handle(Msg::Welcome { id: 1, epoch: 7 }, host, now);
+    g.take_events();
+    for _ in 0..BYE_COPIES {
+        g.guest_handle(Msg::Restarting, host, now);
+    }
+    let ev = g.take_events();
+    assert_eq!(ev.iter().filter(|e| **e == Event::HostRestarting).count(), 1, "{ev:?}");
+    now += GRACE - Duration::from_secs(1);
+    g.tick(now);
+    assert!(!g.take_events().contains(&Event::HostGone), "waits for GRACE");
+    // Back: the new server's Welcome (a far stream number) welcomes it anew.
+    g.guest_handle(Msg::Welcome { id: 1, epoch: 900 }, host, now);
+    let ev = g.take_events();
+    assert!(ev.contains(&Event::HostBack) && ev.contains(&Event::Welcomed(1)), "{ev:?}");
+    // Another restart, and no answer this time: gone after GRACE.
+    g.guest_handle(Msg::Restarting, host, now);
+    now += GRACE;
+    g.tick(now);
+    assert!(g.take_events().contains(&Event::HostGone));
+}
+
 /// The bytes on the wire, fixed: every sample message encodes to the bytes recorded in
 /// `golden-packets.txt` (protocol [`VERSION`]). A change of names in the code must leave
 /// them as they are; a change of the protocol rewrites the file on purpose

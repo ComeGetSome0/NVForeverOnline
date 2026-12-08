@@ -144,6 +144,7 @@ pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
         | Event::HostLost
         | Event::HostBack
         | Event::HostGone
+        | Event::HostRestarting
         | Event::HostKey { .. }
         | Event::HostKeyChanged { .. }
         | Event::Npcs(_)
