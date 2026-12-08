@@ -209,17 +209,54 @@ pub fn set_server() {
     nvf_play::NO_OWN_PLAYER.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The frame's online work, in this order (after the physics): what came in and what this
-/// game sends, the server's world round its players, the replication stream, a player's
-/// game following the server's world, then the progress and the screens. Each role's
-/// systems go in these sets ([`server::add`], [`client::add`]).
+/// The frame's online work, in this order (after the physics): the phases of stage 5
+/// (docs/design/online-server.md §26.47). Each role's systems go in these sets
+/// ([`server::add`], [`client::add`], [`add_shared`]); [`configure_phases`] chains them.
+///
+/// - `Receive`: what came in and what this game sends: the link's events taken
+///   (`take_events`: sessions opened and closed, the gate), and on the server its players'
+///   messages sorted into each system's queue (`replication::receive`).
+/// - `Persisted`: the database thread's answers taken: the operations' writes that came
+///   back and the answers waiting for them (`server::ops::ops_server`).
+/// - `Commands`: the server's players' commands, each system its own queue: log-ins,
+///   characters made, chat, the game master's asks, trades, stakes, containers, drops and
+///   pickups, deaths and respawns, the operator's commands.
+/// - `Simulate`: the server's world round its players: the NPCs each is sent, the areas run,
+///   fights far from the server's own place, the world's respawns and events.
+/// - `Commit`: what the frame changed kept: the containers the server made, the world's
+///   snapshots.
+/// - `Replicate`: the replication stream written (a player's game: the server's applied).
+/// - `Follow`: a player's game following the server's world.
+/// - `Progress`: the progress and the screens.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum OnlineSet {
-    Inbound,
-    World,
+    Receive,
+    Persisted,
+    Commands,
+    Simulate,
+    Commit,
     Replicate,
     Follow,
     Progress,
+}
+
+/// The phases in their order, after the physics ([`OnlineSet`]).
+pub(crate) fn configure_phases(app: &mut App) {
+    use OnlineSet::*;
+    app.configure_sets(Update, (Receive, Persisted, Commands, Simulate, Commit, Replicate, Follow, Progress).chain().after(nvf_play::PlaySet::Physics));
+}
+
+/// The systems both roles run, in their phases.
+pub(crate) fn add_shared(app: &mut App) {
+    app.add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates).chain().in_set(OnlineSet::Receive))
+        .add_systems(Update, replication::replicate.in_set(OnlineSet::Replicate))
+        .add_systems(Update, (downed, revive::bodies, progress, duel_falls, replication::hud).chain().in_set(OnlineSet::Progress))
+        .add_systems(Update, peer_emotes.after(social_mates))
+        // An online server's characters (`characters`), after the link's progress.
+        .add_systems(Update, characters::keep_characters.after(progress))
+        .add_systems(Last, characters::send_on_leaving.before(leave::host_ends))
+        .add_message::<PuppetShot>()
+        .add_systems(Update, (stand_ins, draw, peer_lights, pipboy_share, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test));
 }
 
 /// Whether this game's host is an online server that predicts its players' movement
@@ -556,20 +593,10 @@ impl Plugin for OnlinePlugin {
             .insert_resource(online_state)
             .insert_resource(sessions)
             .init_resource::<PersistenceQueue>()
-            .insert_resource(role())
-            // The frame's online work in order: what came in, the server's world round
-            // its players, the replication stream, a player's game following the
-            // server's world, then the progress and the screens.
-            .configure_sets(Update, (OnlineSet::Inbound, OnlineSet::World, OnlineSet::Replicate, OnlineSet::Follow, OnlineSet::Progress).chain().after(nvf_play::PlaySet::Physics))
-            .add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates).chain().in_set(OnlineSet::Inbound))
-            .add_systems(Update, replication::replicate.in_set(OnlineSet::Replicate))
-            .add_systems(Update, (downed, revive::bodies, progress, duel_falls, replication::hud).chain().in_set(OnlineSet::Progress))
-            .add_systems(Update, peer_emotes.after(social_mates))
-            // An online server's characters (`characters`), after the link's progress.
-            .add_systems(Update, characters::keep_characters.after(progress))
-            .add_systems(Last, characters::send_on_leaving.before(leave::host_ends))
-            .add_message::<PuppetShot>()
-            .add_systems(Update, (stand_ins, draw, peer_lights, pipboy_share, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test));
+            .insert_resource(role());
+        // The frame's online work in its phases ([`OnlineSet`]) and the systems both roles run.
+        configure_phases(app);
+        add_shared(app);
         // What only the server runs, or only a player's game (the role is set before the
         // app is built and never changes).
         match role() {
@@ -3891,6 +3918,22 @@ fn act(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stage 5 (§26.47): the server's systems and a player's game's, each with the phases and
+    /// the systems both run, build as a schedule of their own: no cycle in the phases' order,
+    /// no system in two phases, no order said against a phase that contradicts it.
+    #[test]
+    fn each_roles_schedule_builds_in_its_phases() {
+        for (role, add) in [("server", server::add as fn(&mut App)), ("player", client::add as fn(&mut App))] {
+            let mut app = App::new();
+            configure_phases(&mut app);
+            add_shared(&mut app);
+            add(&mut app);
+            let world = app.world_mut();
+            let built = world.resource_scope(|world, mut schedules: Mut<bevy::ecs::schedule::Schedules>| schedules.get_mut(Update).expect("the Update schedule").initialize(world).map(|_| ()));
+            assert!(built.is_ok(), "the {role}'s schedule: {built:?}");
+        }
+    }
 
     /// An online server's players hear those near them in the same place, and nobody in
     /// another place (P4).

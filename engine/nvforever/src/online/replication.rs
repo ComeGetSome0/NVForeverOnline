@@ -415,12 +415,41 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
     }
 }
 
+/// The server's receive phase ([`super::OnlineSet::Receive`], stage 5): its players'
+/// messages of this frame sorted into the systems' queues ([`host_inbox`]), before the
+/// commands phase takes them.
+#[allow(clippy::type_complexity)]
+pub(super) fn receive(
+    time: Res<Time>,
+    mut online_state: ResMut<OnlineState>,
+    (mut sim, mut script, phys): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<nvf_play::phys::PhysState>>),
+    mut repose: MessageWriter<nvf_play::RefRepose>,
+) {
+    let online_state = &mut *online_state;
+    ONLINE_LOOT.store(super::server() || online_state.server_heard(), std::sync::atomic::Ordering::Relaxed);
+    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) {
+        return;
+    }
+    // A world loading: the messages wait in the inbox (as before the split).
+    let Some(sim) = sim.as_deref_mut() else { return };
+    for id in host_inbox(online_state, sim, script.as_deref_mut(), phys.as_deref(), time.elapsed_secs()) {
+        repose.write(nvf_play::RefRepose { form_id: id });
+    }
+}
+
+/// The server's players' drops and pickups (the commands phase, stage 5): [`host_loose`].
+pub(super) fn loose_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut persist: ResMut<super::PersistenceQueue>, sessions: Res<super::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+    // A world loading: the drops and pickups wait in their queue.
+    let Some(sim) = sim.as_deref_mut() else { return };
+    host_loose(&mut online_state, &sessions, &mut persist, sim, time.elapsed_secs());
+}
+
 /// The host's side and the guest's, each frame (module notes).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn replicate(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>,
     (mut sim, mut script, actor_world, mut residents): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<ActorWorld>>, Option<ResMut<Residents>>),
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
@@ -457,9 +486,8 @@ pub(super) fn replicate(
     // the host's to every guest.
     send_carry(online_state, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
-        let moved = host_side(online_state, sim, script.as_deref_mut(), actor_world.as_deref(), phys.as_deref(), now);
-        host_loose(online_state, &sessions, &mut persist, sim, now);
-        moved
+        host_side(online_state, sim, script.as_deref_mut(), actor_world.as_deref(), now);
+        Vec::new()
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::JoinedServer`,
         // online_state.rs module notes): what the host's stream changes here (an NPC dressed as the
@@ -559,7 +587,6 @@ fn send_carry(online_state: &mut OnlineState, grab: Option<&nvf_play::grab::Grab
     }
 }
 
-/// The host's side; the references a guest's carry moved (their collision follows).
 /// The server tells player `id`, whose stream started anew, the rules at once (online-server.md
 /// §26.2): a player's game sends its reliable items (its log-in) only once it has heard
 /// the server's stream, and the rest of the stream waits for a player placed in the world,
@@ -570,11 +597,15 @@ pub(super) fn tell_rules(link: &Link, id: u8, friendly_fire: bool, unlocked: u8)
     }
 }
 
-fn host_side(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
-    // Which locks open for anyone, as the rules say (kept over a world loaded anew).
-    sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
+/// The server's: its players' messages of this frame taken (the receive phase,
+/// [`super::OnlineSet::Receive`], stage 5): their log-ins at once; with players placed, the
+/// rest sorted into each system's queue (the stash's, the trades', the chat's ...), a
+/// carry's move put on the world, a digest compared and a syncing screen's ask noted. The
+/// references a carry moved (their collision follows). Before, the stream's writing did
+/// this in the middle of its frame ([`replicate`]), and the systems that take the queues
+/// ran after the stream; now they run after this, in the commands phase.
+fn host_inbox(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
     let mut moved = Vec::new();
-    let Some(link) = online_state.link.as_ref() else { return moved };
     let r = &mut online_state.repl;
     // The account's messages go on at once, placed players or not: a player's state is
     // taken only once it is logged in (online-server.md §26.2), so its log-in must not
@@ -587,62 +618,8 @@ fn host_side(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, 
         }
     }
     let guests: Vec<(u8, Place, [f32; 3], f32)> = online_state.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
-    let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     if guests.is_empty() {
-        sim.world.set_tracking(false);
-        r.dirty.clear();
-        if let Some(g) = game {
-            g.online_effects = None;
-        }
         return moved;
-    }
-    sim.world.set_tracking(true);
-    // The script effects the host's scripts asked for go to every guest (§7, phase 4).
-    if let Some(g) = game {
-        let asked = std::mem::take(g.online_effects.get_or_insert_with(Vec::new));
-        let mut effects: Vec<Effect> = asked
-            .into_iter()
-            .map(|e| match e {
-                fnv_game::sound::OnlineEffect::Sound { sound, at } => Effect::Sound { sound: sound.0, at_ref: at.0, pos: [0.0; 3] },
-                fnv_game::sound::OnlineEffect::Music(m) => Effect::Music { music: m.0 },
-                fnv_game::sound::OnlineEffect::Anim { on, group, flag } => Effect::Anim { on: on.0, group, flag: flag.clamp(0, 2) as u8, settled: false },
-                fnv_game::sound::OnlineEffect::AnimReset(on) => Effect::AnimReset { on: on.0 },
-            })
-            .collect();
-        // The lobby's rules (item 122): when they change, and again for a stream started anew.
-        if r.rules_sent != Some((online_state.friendly_fire, online_state.unlocked)) {
-            r.rules_sent = Some((online_state.friendly_fire, online_state.unlocked));
-            info!("replication: the rules go to the guests: friendly fire {}, locks open for anyone: {}", if online_state.friendly_fire { "on" } else { "off" }, super::unlocked_name(online_state.unlocked));
-            effects.push(Effect::Rules { friendly_fire: online_state.friendly_fire, unlocked: online_state.unlocked });
-        }
-        // The body parts gone on the host (item 176).
-        effects.append(&mut r.dismembered);
-        // The grass patches the host's fires lit.
-        effects.append(&mut r.grass_lit);
-        if !effects.is_empty() {
-            r.effects_sent += effects.len() as u64;
-            for item in repl::pack_effects(&effects, ITEM) {
-                link.send_reliable(None, item);
-            }
-        }
-        // A guest whose stream started again: what the host's scripts last asked each
-        // reference to play, shown on its copy as a draw shows it.
-        let asked: Vec<Effect> = if r.anims_for.is_empty() {
-            Vec::new()
-        } else {
-            g.anims.asked_all().iter().map(|(on, (group, _))| Effect::Anim { on: on.0, group: *group, flag: 0, settled: true }).collect()
-        };
-        for id in std::mem::take(&mut r.anims_for) {
-            if asked.is_empty() {
-                info!("replication: player {} is told the 0 animation groups the host's scripts last asked (none asked yet)", id + 1);
-            } else {
-                info!("replication: player {} is told the {} animation groups the host's scripts last asked", id + 1, asked.len());
-                r.effects_sent += asked.len() as u64;
-                for item in repl::pack_effects(&asked, ITEM) {
-                    link.send_reliable(Some(id), item);
-                }
-            }
-        }
     }
     for e in std::mem::take(&mut r.inbox) {
         match e {
@@ -766,8 +743,77 @@ fn host_side(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, 
             _ => {}
         }
     }
+    moved
+}
+
+/// The host's side of the stream (its players' messages were taken in the receive phase,
+/// [`host_inbox`]): the script effects and rules sent, and each tick the changes each
+/// player's area holds.
+fn host_side(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, now: f32) {
+    // Which locks open for anyone, as the rules say (kept over a world loaded anew).
+    sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
+    let Some(link) = online_state.link.as_ref() else { return };
+    let r = &mut online_state.repl;
+    let guests: Vec<(u8, Place, [f32; 3], f32)> = online_state.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
+    let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
+    if guests.is_empty() {
+        sim.world.set_tracking(false);
+        r.dirty.clear();
+        if let Some(g) = game {
+            g.online_effects = None;
+        }
+        return;
+    }
+    sim.world.set_tracking(true);
+    // The script effects the host's scripts asked for go to every guest (§7, phase 4).
+    if let Some(g) = game {
+        let asked = std::mem::take(g.online_effects.get_or_insert_with(Vec::new));
+        let mut effects: Vec<Effect> = asked
+            .into_iter()
+            .map(|e| match e {
+                fnv_game::sound::OnlineEffect::Sound { sound, at } => Effect::Sound { sound: sound.0, at_ref: at.0, pos: [0.0; 3] },
+                fnv_game::sound::OnlineEffect::Music(m) => Effect::Music { music: m.0 },
+                fnv_game::sound::OnlineEffect::Anim { on, group, flag } => Effect::Anim { on: on.0, group, flag: flag.clamp(0, 2) as u8, settled: false },
+                fnv_game::sound::OnlineEffect::AnimReset(on) => Effect::AnimReset { on: on.0 },
+            })
+            .collect();
+        // The lobby's rules (item 122): when they change, and again for a stream started anew.
+        if r.rules_sent != Some((online_state.friendly_fire, online_state.unlocked)) {
+            r.rules_sent = Some((online_state.friendly_fire, online_state.unlocked));
+            info!("replication: the rules go to the guests: friendly fire {}, locks open for anyone: {}", if online_state.friendly_fire { "on" } else { "off" }, super::unlocked_name(online_state.unlocked));
+            effects.push(Effect::Rules { friendly_fire: online_state.friendly_fire, unlocked: online_state.unlocked });
+        }
+        // The body parts gone on the host (item 176).
+        effects.append(&mut r.dismembered);
+        // The grass patches the host's fires lit.
+        effects.append(&mut r.grass_lit);
+        if !effects.is_empty() {
+            r.effects_sent += effects.len() as u64;
+            for item in repl::pack_effects(&effects, ITEM) {
+                link.send_reliable(None, item);
+            }
+        }
+        // A guest whose stream started again: what the host's scripts last asked each
+        // reference to play, shown on its copy as a draw shows it.
+        let asked: Vec<Effect> = if r.anims_for.is_empty() {
+            Vec::new()
+        } else {
+            g.anims.asked_all().iter().map(|(on, (group, _))| Effect::Anim { on: on.0, group: *group, flag: 0, settled: true }).collect()
+        };
+        for id in std::mem::take(&mut r.anims_for) {
+            if asked.is_empty() {
+                info!("replication: player {} is told the 0 animation groups the host's scripts last asked (none asked yet)", id + 1);
+            } else {
+                info!("replication: player {} is told the {} animation groups the host's scripts last asked", id + 1, asked.len());
+                r.effects_sent += asked.len() as u64;
+                for item in repl::pack_effects(&asked, ITEM) {
+                    link.send_reliable(Some(id), item);
+                }
+            }
+        }
+    }
     if now - r.last_tick < TICK {
-        return moved;
+        return;
     }
     r.last_tick = now;
     r.dirty.extend(sim.world.take_touched());
@@ -919,7 +965,6 @@ fn host_side(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, 
         }
     }
     r.dirty.clear();
-    moved
 }
 
 /// A round's snapshot lag (ms) for the perf line: the (here - host) clock difference over
