@@ -1407,6 +1407,7 @@ fn forge_of(v: &str) -> Option<(u32, i32)> {
 }
 
 /// Each frame (module notes).
+#[allow(clippy::too_many_arguments)]
 pub fn keep_characters(
     mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,

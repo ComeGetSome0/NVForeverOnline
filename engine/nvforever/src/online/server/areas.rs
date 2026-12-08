@@ -67,11 +67,12 @@ pub(in crate::online) struct Areas {
 #[allow(clippy::type_complexity)]
 pub(in crate::online) fn online_areas(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>,
     mut streamer: ResMut<Streamer>,
     (mut script, residents, world, loc): (Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<Residents>>, Option<Res<WorldData>>, Option<Res<Location>>),
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
 ) {
+    let srepl = &mut *srepl;
     let online_state = &mut *online_state;
     let hosting = online_state.link.as_ref().is_some_and(|l| l.is_host());
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
@@ -112,22 +113,22 @@ pub(in crate::online) fn online_areas(
         }
         now_list.push((id, s.place, centre));
     }
-    if now_list != online_state.areas.last {
+    if now_list != srepl.areas.last {
         for (id, place, centre) in &now_list {
-            if !online_state.areas.last.iter().any(|(i, p, c)| i == id && p == place && c == centre) {
+            if !srepl.areas.last.iter().any(|(i, p, c)| i == id && p == place && c == centre) {
                 info!("online areas: player {} is away from the host, in {}: its surroundings are simulated here", id + 1, place_name(&world, *place, *centre));
             }
         }
-        for (id, ..) in online_state.areas.last.iter().filter(|(i, ..)| !now_list.iter().any(|(j, ..)| j == i)) {
+        for (id, ..) in srepl.areas.last.iter().filter(|(i, ..)| !now_list.iter().any(|(j, ..)| j == i)) {
             info!("online areas: player {} is back in the host's area (or gone)", id + 1);
         }
-        online_state.areas.last = now_list;
+        srepl.areas.last = now_list;
     }
     // An online server's physics holds its players' squares outdoors in its worldspace too
     // (P8): their actors get bodies and the real combat there, not `far_combat`'s.
     if let Some(p) = phys.as_deref_mut() {
         let centres: Vec<(i32, i32)> = if p.space == nvf_play::phys::cells::Space::Exterior {
-            online_state.areas.last.iter().filter_map(|(_, place, c)| matches!(place, Place::Exterior(w) if *w == p.worldspace).then_some(*c)).collect()
+            srepl.areas.last.iter().filter_map(|(_, place, c)| matches!(place, Place::Exterior(w) if *w == p.worldspace).then_some(*c)).collect()
         } else {
             Vec::new()
         };
@@ -137,7 +138,7 @@ pub(in crate::online) fn online_areas(
         }
         // Its players' interiors, each in a space of its own (P8): a tag kept while the
         // interior is held, the lowest free one for a new one.
-        let inside: Vec<u32> = online_state.areas.last.iter().filter_map(|(_, place, _)| match place { Place::Interior(c) if p.space != nvf_play::phys::cells::Space::Interior(*c) => Some(*c), _ => None }).collect();
+        let inside: Vec<u32> = srepl.areas.last.iter().filter_map(|(_, place, _)| match place { Place::Interior(c) if p.space != nvf_play::phys::cells::Space::Interior(*c) => Some(*c), _ => None }).collect();
         let before = p.extra_interiors.len();
         p.extra_interiors.retain(|c, _| inside.contains(c));
         for c in inside {
@@ -157,7 +158,7 @@ pub(in crate::online) fn online_areas(
         }
         // Its players in other worldspaces, each worldspace a space of its own (P8), with
         // their squares: tags from the same pool as the interiors'.
-        let worlds = if p.space == nvf_play::phys::cells::Space::Exterior { other_worlds(&online_state.areas.last, p.worldspace) } else { BTreeMap::new() };
+        let worlds = if p.space == nvf_play::phys::cells::Space::Exterior { other_worlds(&srepl.areas.last, p.worldspace) } else { BTreeMap::new() };
         let before = p.extra_worlds.len();
         p.extra_worlds.retain(|w, _| worlds.contains_key(w));
         for (w, centres) in worlds {
@@ -183,10 +184,10 @@ pub(in crate::online) fn online_areas(
     }
     // The interiors a player waiting for its place's state (`replication`) may be answered
     // about: loaded, and everyone present there in the actor stream.
-    online_state.repl.inside_ready.clear();
-    if online_state.repl.sync_waits() {
-        let sent: std::collections::HashSet<u32> = online_state.repl.host_npcs.iter().map(|n| n.reference).collect();
-        for (_, place, _) in &online_state.areas.last {
+    srepl.stream.inside_ready.clear();
+    if srepl.stream.sync_waits() {
+        let sent: std::collections::HashSet<u32> = srepl.stream.host_npcs.iter().map(|n| n.reference).collect();
+        for (_, place, _) in &srepl.areas.last {
             let Place::Interior(c) = *place else { continue };
             let cell = nvf_play::phys::cells::PhysCell::Interior(c);
             // With every physics space taken the interior is simulated undrawn: nothing of
@@ -194,19 +195,19 @@ pub(in crate::online) fn online_areas(
             let apart = phys.as_deref().is_none_or(|p| p.extra_interiors.contains_key(&c) || free_space(|t| p.extra_interiors.values().any(|u| *u == t) || p.extra_worlds.values().any(|e| e.0 == t)).is_some());
             let loaded = !apart || (streamer.extra_interiors.contains_key(&c) && phys.as_deref().is_none_or(|p| p.cells.contains_key(&cell)));
             if loaded && residents.as_deref().is_none_or(|r| r.present_in(c).all(|x| sent.contains(&x))) {
-                online_state.repl.inside_ready.insert(c);
+                srepl.stream.inside_ready.insert(c);
             }
         }
         // The start place's own interior (a server started indoors).
         if let Place::Interior(c) = here {
             if phys.as_deref().is_none_or(|p| p.loading_done()) {
-                online_state.repl.inside_ready.insert(c);
+                srepl.stream.inside_ready.insert(c);
             }
         }
     }
     game.set_online_cells(cells);
     // The cost: frame time, the process's memory and each area's actors, now and then.
-    let a = &mut online_state.areas;
+    let a = &mut srepl.areas;
     a.frames += 1;
     a.frame_secs += time.delta_secs();
     let now = time.elapsed_secs();

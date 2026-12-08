@@ -135,17 +135,18 @@ fn space_of(place: Place) -> Space {
 #[allow(clippy::type_complexity)]
 pub(in crate::online) fn far_fights(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>,
     streamer: Res<Streamer>,
     (mut script, residents, world, sim): (Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<Residents>>, Option<Res<WorldData>>, Option<Res<nvf_play::sim::SimState>>),
     (combat, mut stats): (Option<ResMut<Combat>>, ResMut<CombatStats>),
 ) {
+    let srepl = &mut *srepl;
     let online_state = &mut *online_state;
     let hosting = online_state.link.as_ref().is_some_and(|l| l.is_host());
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     let (Some(game), Some(residents), Some(world), Some(sim), Some(mut combat), true) = (game, residents, world, sim, combat, hosting) else {
-        if !online_state.far.fighters.is_empty() {
-            online_state.far = FarFights::default();
+        if !srepl.far.fighters.is_empty() {
+            srepl.far = FarFights::default();
         }
         return;
     };
@@ -155,12 +156,12 @@ pub(in crate::online) fn far_fights(
         combat.share_npc_shots = true;
     }
     let now = time.elapsed_secs();
-    if now - online_state.far.last_step < STEP {
+    if now - srepl.far.last_step < STEP {
         return;
     }
-    online_state.far.last_step = now;
-    if online_state.far.rng == 0 {
-        online_state.far.rng = 0x9E37_79B9_7F4A_7C15;
+    srepl.far.last_step = now;
+    if srepl.far.rng == 0 {
+        srepl.far.rng = 0x9E37_79B9_7F4A_7C15;
     }
     // The guests' actors here, where they are.
     let guests: Vec<(u8, FormId, Space, [f32; 3])> = online_state
@@ -172,7 +173,7 @@ pub(in crate::online) fn far_fights(
         .map(|(id, a, (sp, f))| (id, a, sp, f))
         .collect();
     let undrawn = if guests.is_empty() { Vec::new() } else { residents.simulated_undrawn(&world, &streamer) };
-    let far = &mut online_state.far;
+    let far = &mut srepl.far;
     let mut still = HashSet::new();
     let mut shots: Vec<nvf_play::combat::ShotCopy> = Vec::new();
     for (r, _, space, feet, _, _) in undrawn {
@@ -257,7 +258,7 @@ pub(in crate::online) fn far_fights(
                 continue;
             }
         }
-        *online_state.npc_attacks.entry(r).or_default() = online_state.npc_attacks.get(&r).copied().unwrap_or(0).wrapping_add(1);
+        *srepl.npc_attacks.entry(r).or_default() = srepl.npc_attacks.get(&r).copied().unwrap_or(0).wrapping_add(1);
         let lands = !f.gun || crate::npc_combat::next_unit(&mut far.rng) < hit_chance(d, gun_range);
         // A gun's shot, for the guests to draw (`nvf_play::combat::Combat::sent_shots`): from
         // its eyes to the player's chest, or past it when it misses.

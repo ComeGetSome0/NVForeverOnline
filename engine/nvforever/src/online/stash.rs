@@ -181,12 +181,14 @@ fn inventory_of(rows: &[nvf_store::ItemRow]) -> fnv_sim::Inventory {
 }
 
 /// The server, each frame (module notes).
+#[allow(clippy::too_many_arguments)]
 pub fn share_containers_server(
-    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     progress: Option<Res<nvf_play::online::progress::OnlineProgress>>,
 ) {
+    let srepl = &mut *srepl;
     let chars = &mut *chars;
     let online_state = &mut *online_state;
     let Some(link) = online_state.link.as_ref() else {
@@ -311,7 +313,7 @@ pub fn share_containers_server(
                 // opened here (`checks::unlock`).
                 if locked(sim, container) {
                     warn!("stash: {} opened {} {container:#010X}, locked here: not shown", name(id), sim.ref_name(None, container).unwrap_or("?"));
-                    online_state.repl.resend(id, container);
+                    srepl.stream.resend(id, container);
                     continue;
                 }
                 if let Some(s) = sim.world.peek(FormId(container)) {

@@ -49,7 +49,7 @@ pub(in crate::online) fn kick(online_state: &mut OnlineState, sessions: &mut Ses
 /// Release every system's share of the closed session `entry` (module notes). The
 /// player's stand-in and its body went before (`take_events`, which also hands its
 /// character to `characters` to save).
-pub(in crate::online) fn release(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, sessions: &mut Sessions, persist: &mut crate::online::PersistenceQueue, entry: &Entry, why: &Closed) {
+pub(in crate::online) fn release(online_state: &mut OnlineState, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &mut Sessions, persist: &mut crate::online::PersistenceQueue, entry: &Entry, why: &Closed) {
     let slot = entry.id.slot();
     let other = |id: u8| id != slot;
     sessions.accounts.forget(slot);
@@ -72,7 +72,8 @@ pub(in crate::online) fn release(online_state: &mut OnlineState, chars: &mut cra
     chars.life.forget(slot);
     online_state.campfires.forget(slot);
     online_state.repl.forget(slot);
-    online_state.areas.forget(slot);
+    srepl.stream.forget(slot);
+    srepl.areas.forget(slot);
     online_state.talk_in.retain(other);
     chars.cloaked.remove(&slot);
     online_state.doors_in.retain(|(id, _, _)| *id != slot);

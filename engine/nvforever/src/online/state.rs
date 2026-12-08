@@ -87,3 +87,29 @@ pub(crate) struct ServerCharacters {
     /// (§26.37), as last passed on.
     pub(in crate::online) cloaked: std::collections::HashSet<u8>,
 }
+
+/// The server's replication (stage 5): what it sent to whom and when (the stream's host
+/// half, `replication::HostStream`: shadows, poses, areas held, the syncing screens'
+/// asks), the areas run round its players and their fights far from its own place, the
+/// NPCs it sends, when the presence and door lists were last made, and the ways between
+/// places. Inserted for both roles (as [`Sessions`]); a player's game leaves it empty.
+#[derive(Resource, Default)]
+pub(crate) struct ServerReplication {
+    /// The stream's server half (`replication`).
+    pub(in crate::online) stream: super::replication::HostStream,
+    /// The areas round the players run (`server::areas`).
+    pub(in crate::online) areas: super::areas::Areas,
+    /// The host's fights of its undrawn actors with guests away from it (item 129).
+    pub(in crate::online) far: super::far_combat::FarFights,
+    /// The NPCs it sent last round, and since when each has not been drawn
+    /// (`share_npcs`: sent on a while from where its AI has it, item 179).
+    pub(in crate::online) sent_npcs: std::collections::HashMap<u32, Option<f32>>,
+    /// The attacks each of its NPCs began, counted (wrapping).
+    pub(in crate::online) npc_attacks: std::collections::HashMap<u32, u8>,
+    /// Its world's presence serial when the list was last made, and when.
+    pub(in crate::online) presence_made: Option<(u64, f32)>,
+    /// When its doors' list was last made (`share_doors`).
+    pub(in crate::online) doors_made: Option<f32>,
+    /// The ways between places, read once the world is (`server::passages`).
+    pub(in crate::online) passages: Option<super::passages::Passages>,
+}

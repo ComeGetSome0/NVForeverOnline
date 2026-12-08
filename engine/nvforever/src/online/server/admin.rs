@@ -258,6 +258,7 @@ pub(in crate::online) fn admin(
 struct Stop;
 
 /// Run one command line (module notes).
+#[allow(clippy::too_many_arguments)]
 fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, sessions: &mut crate::online::Sessions, persist: &mut crate::online::PersistenceQueue, admin: &mut Admin, sim: Option<&mut nvf_play::sim::SimState>, script: Option<&mut nvf_play::script::ScriptState>) -> Result<Option<Stop>, String> {
     let (word, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(w, r)| (w, r.trim()));
     let args: Vec<&str> = rest.split_whitespace().collect();
@@ -653,6 +654,7 @@ impl Active<'_> {
 /// The server gives player `id` `count` of `item` (the `give` command, a game master's
 /// spawn, `online::gm`): an item only, one operation on its character (`server::ops`),
 /// its game told the server's count.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn gm_give(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, id: u8, item: FormId, count: i32, kind: &'static str) -> Result<(), String> {
     use crate::online::server::ops::{give_player, Outcome};
     if sim.forms.item(item).is_none() {

@@ -175,6 +175,7 @@ pub(in crate::online) fn syncing(
 /// syncing screen over everything, the trip to its place behind it, until it has arrived
 /// and the server's state of that place has come (or [`JOIN_PLACE_WAIT`] passed with no
 /// place from the server: it stays where its game started).
+#[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn join_flow(
     time: Res<Time<Real>>,
     online_state: Res<OnlineState>, chars: Res<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>,

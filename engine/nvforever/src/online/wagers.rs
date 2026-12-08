@@ -226,6 +226,7 @@ fn word(g: u8) -> &'static str {
 }
 
 /// The server, each frame (module notes).
+#[allow(clippy::too_many_arguments)]
 pub fn wagers_server(
     time: Res<Time>,
     mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,

@@ -165,7 +165,7 @@ mod client;
 mod wire;
 mod state;
 pub(crate) use state::Sessions;
-use state::{PersistenceQueue, ServerCharacters};
+use state::{PersistenceQueue, ServerCharacters, ServerReplication};
 pub use wire::{decode_look, encode_look};
 pub use server::admin::note_load_order;
 use wire::*;
@@ -516,6 +516,7 @@ impl Plugin for OnlinePlugin {
             .insert_resource(sessions)
             .init_resource::<PersistenceQueue>()
             .init_resource::<ServerCharacters>()
+            .init_resource::<ServerReplication>()
             .insert_resource(role());
         // The frame's online work in its phases ([`OnlineSet`]) and the systems both roles run.
         configure_phases(app);
@@ -722,8 +723,6 @@ pub(crate) struct OnlineState {
     finding_since: Option<f32>,
     /// A guest's: the host's NPCs as heard, by reference.
     npcs: HashMap<u32, NpcTrack>,
-    /// A host's: the attacks each of its NPCs began, counted (wrapping).
-    npc_attacks: HashMap<u32, u8>,
     /// A guest following the host's world: whether this game's actors' AI was off before.
     ai_was_off: Option<bool>,
     /// A joining guest: its own world logic is held until it is flagged a guest
@@ -770,18 +769,15 @@ pub(crate) struct OnlineState {
     /// enabled flags it changed in this world, as they were (put back on leaving).
     presence: HostPresence,
     presence_was: HashMap<FormId, bool>,
-    /// A host's: its world's presence serial when the list was last made, and when.
-    presence_made: Option<(u64, f32)>,
     /// Doors ([`share_doors`]): each door's open flag as last seen here, the doors this
     /// player used lately (and when), the doors others opened or closed (who, the door,
     /// open) not yet applied; a guest's: the host's doors' list as heard and the flags it
-    /// changed here, as they were; a host's: when its list was last made.
+    /// changed here, as they were (a host's: when its list was last made, `ServerReplication`).
     doors_seen: HashMap<u32, bool>,
     door_used: HashMap<u32, f32>,
     doors_in: Vec<(u8, u32, bool)>,
     doors_heard: HostPresence,
     doors_was: HashMap<FormId, bool>,
-    doors_made: Option<f32>,
     /// A guest's: the host's level, all-levels flag and rolls taken for each NPC
     /// ([`follow_looks`]), and whether its own created references are numbered from
     /// [`GUEST_CREATED`] yet.
@@ -808,8 +804,6 @@ pub(crate) struct OnlineState {
     checks: checks::Checks,
     /// The server: its players' hits judged by its own rules (`hits`).
     hits: hits::Hits,
-    /// The server: the ways between places, read once the world is (`passages`).
-    passages: Option<passages::Passages>,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
     /// The chat (`chat`).
@@ -827,12 +821,6 @@ pub(crate) struct OnlineState {
     /// Replication (`replication`, docs/design/coop-replication.md), and its newest perf
     /// line for the corner readout.
     repl: replication::Repl,
-    areas: areas::Areas,
-    /// The host's fights of its undrawn actors with guests away from it (item 129).
-    far: far_combat::FarFights,
-    /// The host's: the NPCs it sent last round, and since when each has not been drawn
-    /// ([`share_npcs`]: sent on a while from where its AI has it, item 179).
-    sent_npcs: HashMap<u32, Option<f32>>,
     repl_hud: Option<String>,
     /// A guest's: the host ended the lobby (told, or gone too long), not yet acted on
     /// ([`leave::guest_leaves`]).
@@ -967,7 +955,6 @@ impl OnlineState {
             joining: Joining::Idle,
             finding_since: None,
             npcs: HashMap::new(),
-            npc_attacks: HashMap::new(),
             ai_was_off: None,
             joining_held: false,
             host_place: None,
@@ -987,13 +974,11 @@ impl OnlineState {
             host_disabled: HashSet::new(),
             presence: HostPresence::default(),
             presence_was: HashMap::new(),
-            presence_made: None,
             doors_seen: HashMap::new(),
             door_used: HashMap::new(),
             doors_in: Vec::new(),
             doors_heard: HostPresence::default(),
             doors_was: HashMap::new(),
-            doors_made: None,
             looks_taken: HashMap::new(),
             numbered: false,
             wear_heard: HashMap::new(),
@@ -1006,7 +991,6 @@ impl OnlineState {
             authority: Default::default(),
             checks: Default::default(),
             hits: Default::default(),
-            passages: None,
             predict: Default::default(),
             chats: Default::default(),
             gm: Default::default(),
@@ -1015,9 +999,6 @@ impl OnlineState {
             talk_in: Default::default(),
             campfires: Default::default(),
             repl: Default::default(),
-            areas: Default::default(),
-            far: Default::default(),
-            sent_npcs: HashMap::new(),
             repl_hud: None,
             ended: false,
             ended_why: None,
@@ -1953,7 +1934,7 @@ fn leave_world(
 fn take_events(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
     mut fighters: ResMut<Fighters>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     actor_world: Option<Res<ActorWorld>>,
@@ -1963,6 +1944,7 @@ fn take_events(
     (joined, mut knock, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
     (mut phys, parts, loc): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>),
 ) {
+    let srepl = &mut *srepl;
     let chars = &mut *chars;
     let now = time.elapsed_secs();
     let online_state = &mut *online_state;
@@ -1999,8 +1981,8 @@ fn take_events(
         online_state.hits.spent(spent, now);
         sessions.gate.log_guard(link.guard_counts(), wall);
         gate::let_in(link, &mut sessions);
-        if let (None, Some(rt), Some(sim)) = (online_state.passages.as_ref(), rt.as_deref(), sim.as_deref()) {
-            online_state.passages = Some(passages::Passages::read(sim.refs, rt.game.data));
+        if let (None, Some(rt), Some(sim)) = (srepl.passages.as_ref(), rt.as_deref(), sim.as_deref()) {
+            srepl.passages = Some(passages::Passages::read(sim.refs, rt.game.data));
         }
     }
     let any_move = gated && nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some();
@@ -2018,7 +2000,7 @@ fn take_events(
                         warn!("online: {} is in {}'s slot before its end was heard", session, entry.id);
                         let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
                         leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, entry.id.slot(), true);
-                        sessions::release(online_state, chars, &mut sessions, &mut persist, &entry, &why);
+                        sessions::release(online_state, srepl, chars, &mut sessions, &mut persist, &entry, &why);
                     }
                 }
                 Heard::Closed(entry, why) => closed = Some((entry, why)),
@@ -2077,7 +2059,7 @@ fn take_events(
                     let actor = online_state.peers.get(&id).and_then(|p| p.actor);
                     let (k, world) = (&chars.characters, sim.as_deref().map(|s| &s.world));
                     let passable = |d: FormId| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, id, key.0).unwrap_or(0) > 0));
-                    if !free && !online_state.authority.judge_place(online_state.passages.as_ref(), &passable, id, state.place, state.feet, now) {
+                    if !free && !online_state.authority.judge_place(srepl.passages.as_ref(), &passable, id, state.place, state.feet, now) {
                         continue;
                     }
                 }
@@ -2157,7 +2139,7 @@ fn take_events(
                 leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, id, is_host);
                 // The one way a session's share is let go (`sessions`).
                 if let Some((entry, why)) = closed.take() {
-                    sessions::release(online_state, chars, &mut sessions, &mut persist, &entry, &why);
+                    sessions::release(online_state, srepl, chars, &mut sessions, &mut persist, &entry, &why);
                 }
             }
             Event::HostLost => {
@@ -2368,7 +2350,7 @@ fn take_events(
                             Err(why) => {
                                 let what = format!("{} {reference:#010X}{}: {why}", sim.ref_name(None, reference).unwrap_or("?"), if terminal { " (a terminal)" } else { "" });
                                 online_state.checks.refuse(chars.characters.store(), &who, id, "unlock", &what, now);
-                                online_state.repl.resend(id, reference);
+                                srepl.stream.resend(id, reference);
                                 continue;
                             }
                             Ok(how) => {
@@ -2460,7 +2442,7 @@ fn take_events(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, srepl): (Res<Time>, Res<crate::online::ServerReplication>),
     mut online_state: ResMut<OnlineState>,
     loc: Option<Res<Location>>,
     actor_world: Option<Res<ActorWorld>>,
@@ -2505,7 +2487,7 @@ fn draw(
     let base = online_state.base;
     // An online server draws its players' interiors beside its own place (P8,
     // `world::Streamer::extra_interiors`): the players there have their bodies there too.
-    let held: Vec<Place> = if server() { online_state.areas.last.iter().map(|(_, pl, _)| *pl).filter(|pl| *pl != here).collect() } else { Vec::new() };
+    let held: Vec<Place> = if server() { srepl.areas.last.iter().map(|(_, pl, _)| *pl).filter(|pl| *pl != here).collect() } else { Vec::new() };
     for (&id, p) in online_state.peers.iter_mut() {
         if p.failed {
             continue;
@@ -2605,7 +2587,7 @@ fn draw(
 #[allow(clippy::too_many_arguments)]
 fn stand_ins(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>,
     loc: Option<Res<Location>>,
     actor_world: Option<Res<ActorWorld>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
@@ -2615,6 +2597,7 @@ fn stand_ins(
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     combat: Option<Res<nvf_play::combat::Combat>>,
 ) {
+    let srepl = &mut *srepl;
     let chars = &mut *chars;
     // An online server takes the armour step of a hit on a player's stand-in itself, by
     // the stand-in's worn armour (its inventory is the server's), and the stand-in's health
@@ -2741,8 +2724,8 @@ fn stand_ins(
         // load makes a new world).
         let now = time.elapsed_secs();
         let serial = sim.world.presence_serial();
-        if online_state.presence_made.is_none_or(|(s, at)| s != serial || now - at >= PRESENCE_REMAKE) {
-            online_state.presence_made = Some((serial, now));
+        if srepl.presence_made.is_none_or(|(s, at)| s != serial || now - at >= PRESENCE_REMAKE) {
+            srepl.presence_made = Some((serial, now));
             // The replication build's change log carries the enabled flags (`replication`).
             let _ = (serial, presence_of);
         }
@@ -3099,12 +3082,13 @@ fn door_open(world: &fnv_sim::World, r: FormId) -> Option<bool> {
 /// loaded here that moved goes to everyone (a guest: only one its player used lately); the
 /// host makes its list, a guest follows it.
 fn share_doors(
-    mut online_state: ResMut<OnlineState>, chars: Res<crate::online::ServerCharacters>,
+    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, chars: Res<crate::online::ServerCharacters>,
     time: Res<Time>,
     doors: Option<Res<nvf_play::doors::Doors>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut used: MessageReader<nvf_play::world_sounds::Activated>,
 ) {
+    let srepl = &mut *srepl;
     let chars = &*chars;
     let now = time.elapsed_secs();
     let online_state = &mut *online_state;
@@ -3116,7 +3100,7 @@ fn share_doors(
             online_state.doors_in.clear();
             online_state.doors_heard = HostPresence::default();
             online_state.doors_was.clear();
-            online_state.doors_made = None;
+            srepl.doors_made = None;
         }
         return;
     };
@@ -3139,7 +3123,7 @@ fn share_doors(
                     let who = label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone()));
                     let what = format!("{} door {r}: {why}", if open { "opened" } else { "closed" });
                     online_state.checks.refuse(chars.characters.store(), &who, id, "door", &what, now);
-                    online_state.repl.resend(id, r.0);
+                    srepl.stream.resend(id, r.0);
                     continue;
                 }
                 Ok(keyed) => {
@@ -3161,8 +3145,8 @@ fn share_doors(
         online_state.doors_seen.insert(r.0, open);
     }
     if is_host {
-        if online_state.doors_made.is_none_or(|at| now - at >= DOORS_REMAKE) {
-            online_state.doors_made = Some(now);
+        if srepl.doors_made.is_none_or(|at| now - at >= DOORS_REMAKE) {
+            srepl.doors_made = Some(now);
             // The replication build's change log carries the open flags (`replication`).
         }
     } else {
@@ -3929,11 +3913,14 @@ mod tests {
         st.repl.stash_in.push((1, repl::Stash::Take { serial: 1, container: 0xFF00_0100, item: 0x0F, count: 3 }));
         st.repl.trade_in.push((1, repl::Trade::Craft { serial: 2, recipe: 0x0001_0000, times: 1, uses: vec![(0x0F, 1)], makes: vec![(0x0001_5169, 1)] }));
         st.repl.life_in.push((1, repl::Life::Respawn { choice: 0 }));
-        st.repl.loose_in.push((1, repl::Loose::Took { serial: 3, reference: 0xFF00_0200 }));
         let mut world = World::new();
         world.insert_resource(st);
         world.insert_resource(Sessions::default());
         world.insert_resource(PersistenceQueue::default());
+        world.insert_resource(ServerCharacters::default());
+        let mut srepl = ServerReplication::default();
+        srepl.stream.loose_in.push((1, repl::Loose::Took { serial: 3, reference: 0xFF00_0200 }));
+        world.insert_resource(srepl);
         world.insert_resource(Time::<()>::default());
         // No `SimState` and no scripts: the world is loading.
         world.run_system_once(stash::share_containers_server).expect("the stash's system runs");
@@ -3941,7 +3928,8 @@ mod tests {
         world.run_system_once(life::lives_server).expect("the lives' system runs");
         world.run_system_once(replication::loose_server).expect("the drops' system runs");
         let r = &world.resource::<OnlineState>().repl;
-        assert_eq!((r.stash_in.len(), r.trade_in.len(), r.life_in.len(), r.loose_in.len()), (1, 1, 1, 1), "every command still waits");
+        let loose = world.resource::<ServerReplication>().stream.loose_in.len();
+        assert_eq!((r.stash_in.len(), r.trade_in.len(), r.life_in.len(), loose), (1, 1, 1, 1), "every command still waits");
     }
 
     /// Stage 5 (§26.47): the server's systems and a player's game's, each with the phases and
