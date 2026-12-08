@@ -4390,7 +4390,7 @@ was refused, "Player(1) is not here"); fixed in its own commit.
 real client or a netbot (the netbot does not do them; the tests make their plans the same
 way); a full disk on the owner's machine (a trigger stands in for it).
 
-**Left** (stage 5 and later, the owner's call):
+**Left** (stage 5 and later, the owner's call; the first three and the last done in §26.45):
 
 - A loose item's world side (a drop's reference, a pickup's deletion) is kept by the world's
   snapshot (every 5 minutes), its character side at once: a crash in between can leave an
@@ -4407,3 +4407,109 @@ way); a full disk on the owner's machine (a trigger stands in for it).
   first write of an operation on it replaces them). Seen in the live check; was so before.
 - `fnv-game`'s `a_character_goes_on_a_stand_in_and_comes_back` fails (`outfitted`), on
   stage 3's code as well; not touched here.
+
+### 26.45 Stage 4, the rest: drops, pickups and stakes kept whole; the other changes as operations (2026-12-08)
+
+The owner's three items left by §26.44 (branch `online/operations-1`).
+
+**1. Drops and pickups** (`server::loose`, nvf-store's `loose`). A drop's reference is made,
+then one operation takes the units off the character and keeps the reference's row (form,
+count, condition and mods taken from the units dropped, cell, position, rotation, `lies` 1)
+with the character's rows in one transaction. A pickup puts the units on the character and
+takes the row away in one operation (a reference the plugins placed is kept as taken,
+`lies` 0), then the reference goes from the world. A dropped item cleared after its time
+(`dropped-minutes`), a taken item the respawn puts back and a dungeon made anew (its items
+back, its drops cleared) take their rows away. At start, once, with the containers the
+database keeps, the database is the truth of these references and the world's snapshot
+only of where they lay since: a row lying is made to lie (its reference undeleted with the
+row's count, condition and mods; or placed again under its number; or, that number another
+reference's, under a new one, its row moved); a row taken is made gone; a player's drop
+lying in the snapshot with no row was picked up after the snapshot and goes. A failed write
+tried again keeps only the loose changes the world still bears out (`Holdings::lies`), so a
+retry never puts back a row a later operation took. The first start of a database of
+schema 6 keeps the snapshot's drops as rows (meta `loose-seeded`) instead of removing
+them. Log: `loose: N rows kept: ...`.
+
+**2. Stakes** (`wagers`' `Ledger`, nvf-store's `stakes`). Every stake, win and refund
+changes the book's rows (one per stake: its id, character, form, count) in the same
+operation as the character's items; a book change with no items (a house's pot settled)
+is kept at the frame's end. **After a restart the stakes still up are given back, once**
+(the owner's choice between restoring the pots and returning them: a pot's players, its
+house limits and its rolls are not kept, so a restored pot could not be paid fairly): at
+start, before any character is read, each stake's units go back on its character's rows,
+an audit line "stake returned" (or "stake dropped" for a character no longer kept), and the
+row goes, in one transaction; a crash during it leaves it all to the next start. A stake
+partly paid is returned in proportion. A failed write tried again keeps only the book
+changes that are still the latest for each stake.
+
+**3. The other one-sided changes as operations.** An item used (`intent::USE`: aid, food,
+a book) is checked against the stand-in, taken by the game's rules, then kept as an
+operation (`Ops::keep`: the character's rows and the journal at once); an intents message
+heard again (same session and number) is not taken again (`Ops::first`), so an item is not
+used up twice nor its effect had twice. GM `give` (the command and the GM tools' spawn of
+an item, `admin::gm_give`) goes through `give_player`, one operation; a merchant's restock
+and an event's loot are kept as operations of the containers filled. **ApplyHit and
+Respawn** go a thin path with no journal line (`Ops::begin`, `done`, `refuse`: a live
+session first, the checks as before, the result counted); the combat numbers are unchanged.
+The admin `spawn` (PlaceAtMe of an NPC or an item beside a player) stays a world change,
+not a player's item.
+
+**Also**: `fnv-game`'s `a_character_goes_on_a_stand_in_and_comes_back` expects the
+`outfitted` mark §26.39 gives a character read back from its stand-in (the test, not the
+code, was behind). Netbot aids `NVF_NETBOT_DROP=<n>` (5 s after the log-in) and
+`NVF_NETBOT_PICKUP=1|0x<reference>`.
+
+**The protocol** is unchanged (178): no packet changed, the recorded bytes stand. **The
+database** has schema 7: tables `loose` (`ref` key, `lies`, `form`, `count`, `condition`,
+`mods`, `cell`, position, rotation, `at`), `stakes` (`id` key, `character`, `form`, `count`,
+`detail`, `at`) and `meta` (key, value), added at start with the file copied beside first
+(`server.sqlite3.bak-<date>`). The world's save format is unchanged.
+
+**Checked** (2026-12-08):
+
+- Tests (`server::ops`, a test world and a real `StoreThread` on a file): a drop and a
+  pickup survive a crash in one place (the world after the operation lost, the database
+  read again: one item, on the ground or on the character, never both or neither); a stake
+  up at a fall is given back once; an item used twice by one message is used once; a GM's
+  give is kept at once; two players take the last item from a body (one has it); a command
+  of no items needs its session. `server::loose`: what the database says lies; a first
+  start keeps the snapshot's drops. nvf-store: loose rows go with their operation (and a
+  schema 6 file migrates), stakes up are given back once. `wagers`: the book tells what to
+  keep. nvforever `online::` (149), nvf-store (18), nvf-net (75, with
+  `packets_are_the_recorded_bytes` and the sessions'), fnv-game
+  `a_character_goes_on_a_stand_in_and_comes_back` and `online_serde_golden`, fnv-save
+  `other_players_keys_are_fixed`; clippy `-D warnings` on the changed crates.
+- Smoke: `online-server-start`, `online-netbots-join`, `online-gate`, `online-flood` PASS;
+  `tools/smoke verify` fine.
+- Live, on a copy of the owner's database (schema 5, from the baseline folder; port 47971),
+  the server killed by its PID with no save after each step (the newest world snapshot a
+  day old, so every start came from a world without the steps): migrated to 7 with
+  `.bak-2026-12-08`, the snapshot's 2 drops kept as rows; NetBot1 (a copy of a character)
+  dropped 10 caps (caps 25 to 15 and the row at once); killed, started: the drop placed
+  again under its number, 15 caps; dropped 5 more; killed, started: both placed again;
+  picked the 5 up (15 caps, the row gone at once); killed, started: the 5 nowhere in the
+  world, 15 caps. A stake of 7 caps written into the database as if a pot was open: given
+  back once at start (22 caps, "stake returned"), not again at the next start. GM `give
+  NetBot1 Stimpak 3` (an operation, 93 to 96) and the stash steps as in §26.44 (put 10,
+  take 4, take 6, 994 refused, 5 Stimpaks put, a take of 4 sent twice refused twice): the
+  database held 22 caps and 91 Stimpaks, as the world. A pickup of a drop 3210 units away
+  was refused (more than 600).
+
+**Not checked** live: a real stake through a game's menus (the netbot does none; written
+into the database instead), an item used, a restock, an event's loot, a hit and a respawn
+with a real client (the tests and the smoke's netbots cover their paths).
+
+**Left** (the owner's call):
+
+- Stash Take/Put, drops and pickups carry no command number (the protocol stands): a repeat
+  is safe by the state it finds, not answered from the journal.
+- A container spawned after the newest world snapshot is not in the world after a crash,
+  though the database keeps its rows (seen live: a toolbox spawned, "113 of 168 containers
+  ... as the database keeps them"); placed references' numbers can be given again after a
+  snapshot older than the database (§26.44). A drop's row brings its reference back; a
+  placed container's does not yet.
+- Hits' ammunition, spent/put on/taken off/worn down intents stay on the stand-in, kept with
+  the character's save; the house's limits and a pot's rolls are not kept (stakes are
+  returned, not restored).
+- A drop restored when the snapshot lacks it is placed where it was dropped, not where it
+  came to rest.
