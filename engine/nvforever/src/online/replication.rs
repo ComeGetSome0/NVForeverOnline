@@ -61,6 +61,10 @@ const KEEP_ALIVE: f32 = 1.0;
 const CARRY_EVERY: f32 = 0.05;
 /// A dropped or thrown object is followed at most this long before its last pose goes.
 const CARRY_FALL_MAX: f32 = 10.0;
+/// A guest keeps at most this many changes of one reference not made yet, this long
+/// (seconds), waiting for its making (§26.50).
+const EARLY_MAX: usize = 16;
+const EARLY_KEEP: f32 = 10.0;
 /// The most a reliable item takes (under `rel::ITEM_MAX`).
 pub(super) const ITEM: usize = 1000;
 /// Env var: the host's numbers in the window's corner.
@@ -176,8 +180,21 @@ pub(super) struct Repl {
     grass_lit: Vec<Effect>,
     /// A guest's: the NPCs the host listed for the answer of this serial (`Effect::Here`).
     pub(super) here_in: (u32, HashSet<u32>),
-    /// A guest's: the serial of the host's last answer to its `Effect::Sync`.
+    /// A guest's: the serial of the host's last answer to its `Effect::Sync`, once the
+    /// snapshot it closes came whole (online-server.md §26.50).
     pub sync_done: Option<u32>,
+    /// A guest's: the snapshot under way (`Effect::SyncStart`): its serial and the changes
+    /// heard since it started.
+    snapshot: Option<(u32, u32)>,
+    /// A guest's: the last ask whose snapshot came short or on a stream started again since
+    /// (asked again, `client::syncing`).
+    pub sync_failed: Option<u32>,
+    /// A guest's: the host's streams heard (each [`Event::RelReset`] a new generation):
+    /// an ask made on an earlier one is asked again (`client::syncing`).
+    pub generation: u32,
+    /// A guest's: changes for references not made here yet (their `Exists` or `Item` not
+    /// heard), applied once they are (§26.50: a reference is made before its components).
+    early: HashMap<u32, (f32, Vec<Change>)>,
     /// A guest's: when the stream last set each reference's enabled flag. The host's
     /// presence list, made up to two seconds before and paged, does not undo it
     /// (`online::STREAM_WINS`; item 181: Old World Blues' drive-in refs, enabled by the
@@ -376,21 +393,24 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
     if let (true, Some(s)) = (shared, st) {
         out.push(Value::Item { base: base.0, count: s.count, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot, mods: s.extra.mods, condition: s.extra.condition });
     }
+    let at = match st {
+        Some(s) => Some((s.cell, s.pos, s.rot, s.scale)),
+        None => placed.map(|p| (p.cell, p.pos, p.rot, None)),
+    };
+    // A reference the host made is made first, its components after (online-server.md
+    // §26.50: before, its Enabled and Place went first and were dropped on a guest that
+    // had no such reference yet).
+    if let (false, Some((cell, pos, rot, _))) = (actor, at) {
+        if r.is_dynamic() && !item && !matches!(data, Some(fnv_sim::forms::BaseData::Projectile { .. })) {
+            out.push(Value::Exists { base: base.0, cell: cell.map_or(0, |c| c.0), pos, rot });
+        }
+    }
     // A loose item one player took is still there for the others (per-player loot), but
     // not one a player dropped.
     out.push(Value::Enabled { enabled, deleted: deleted && (!item || shared || online) });
     if !actor {
-        let (cell, pos, rot, scale) = match st {
-            Some(s) => (s.cell, s.pos, s.rot, s.scale),
-            None => {
-                let p = placed?;
-                (p.cell, p.pos, p.rot, None)
-            }
-        };
+        let (cell, pos, rot, scale) = at?;
         out.push(Value::Place { cell: cell.map_or(0, |c| c.0), pos, rot, scale: scale.unwrap_or(0.0) });
-        if r.is_dynamic() && !item && !matches!(data, Some(fnv_sim::forms::BaseData::Projectile { .. })) {
-            out.push(Value::Exists { base: base.0, cell: cell.map_or(0, |c| c.0), pos, rot });
-        }
     }
     if placed.is_some_and(|p| p.teleport.is_none()) && matches!(data, Some(fnv_sim::forms::BaseData::Door(_))) {
         out.push(Value::Open(st.map_or(placed.is_some_and(|p| p.open_by_default), |s| s.open)));
@@ -755,7 +775,7 @@ fn host_inbox(online_state: &mut OnlineState, vet: &mut crate::online::ServerChe
                             h.grass_asked.push(nvf_play::grass_fire::Landed { point: pos, item: FormId(item), by: None });
                             continue;
                         }
-                        if let Effect::Sync { serial, done: false, place, feet } = e {
+                        if let Effect::Sync { serial, done: false, place, feet, .. } = e {
                             info!("replication: player {} asks to be synced in {place:?} ({serial})", id + 1);
                             h.sync_asked.retain(|a| a.id != id);
                             h.sync_asked.push(SyncAsk { id, serial, place, feet, at: now, there: None, told: now });
@@ -907,6 +927,11 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
         let whole = asked.is_some_and(|a| matches!(a.place, Place::Interior(_)));
         let mut consider = |rf: FormId, changes: &mut Vec<Change>, force: bool| {
             let Some(values) = world_values(&sim.world, rf) else { return };
+            // Made and taken away before this guest was ever sent it (§26.50): nothing to
+            // make there. Not a shared item: a guest's own drop has its number.
+            if gone_unseen(rf, shadow.of(rf.0).next().is_some(), &values) {
+                return;
+            }
             for v in values {
                 let new = shadow.of(rf.0).all(|s| s.comp() != v.comp());
                 if !force && !whole && new && is_authored(&sim.world, rf, &v) {
@@ -959,6 +984,13 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
                 }
             }
         }
+        // A snapshot (online-server.md §26.50): its start, its changes, then its end with
+        // their count, in that order on the one stream.
+        if let Some(a) = asked {
+            for item in repl::pack_effects(&[Effect::SyncStart { serial: a.serial }], ITEM) {
+                link.send_reliable(Some(id), item);
+            }
+        }
         if !changes.is_empty() {
             let sent_at = h.sent_at.entry(id).or_default();
             sent_at.retain(|_, t| now - *t < SETTLE);
@@ -975,7 +1007,7 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
             let near: Vec<u32> = h.host_npcs.iter().filter(|n| n.space != 0 && npc_near(n, place, feet)).map(|n| n.reference).collect();
             info!("replication: player {} is synced ({}) after {:.2} s: {} changes of its area and {} NPCs sent before the answer", id + 1, a.serial, now - a.at, changes.len(), near.len());
             let mut effects: Vec<Effect> = near.chunks(200).map(|c| Effect::Here { serial: a.serial, npcs: c.to_vec() }).collect();
-            effects.push(Effect::Sync { serial: a.serial, done: true, place: a.place, feet: a.feet });
+            effects.push(Effect::Sync { serial: a.serial, done: true, place: a.place, feet: a.feet, count: changes.len() as u32 });
             for item in repl::pack_effects(&effects, ITEM) {
                 link.send_reliable(Some(id), item);
             }
@@ -1008,6 +1040,48 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
     h.dirty.clear();
 }
 
+/// The changes of one item to apply now, in order: a world component (enabled, place,
+/// open, lock) of a reference not made here yet (`unmade`) waits in `early` for its making
+/// (an `Exists` or `Item`), which brings what waited right after it (online-server.md
+/// §26.50: a reference is made before its components). At most [`EARLY_MAX`] wait for one
+/// reference, none longer than [`EARLY_KEEP`].
+fn hold_early(early: &mut HashMap<u32, (f32, Vec<Change>)>, mut changes: Vec<Change>, unmade: impl Fn(u32) -> bool, now: f32) -> Vec<Change> {
+    let mut i = 0;
+    while i < changes.len() {
+        let c = &changes[i];
+        if matches!(c.value, Value::Exists { .. } | Value::Item { .. }) {
+            if let Some((_, waited)) = early.remove(&c.reference) {
+                let at = i + 1;
+                changes.splice(at..at, waited);
+            }
+        } else if matches!(c.value.comp(), comp::ENABLED | comp::PLACE | comp::OPEN | comp::LOCK) && unmade(c.reference) {
+            let e = early.entry(c.reference).or_insert_with(|| (now, Vec::new()));
+            let c = changes.remove(i);
+            if e.1.len() < EARLY_MAX {
+                e.1.push(c);
+            }
+            continue;
+        }
+        i += 1;
+    }
+    early.retain(|_, (since, _)| now - *since < EARLY_KEEP);
+    changes
+}
+
+/// Whether `rf`, with these `values`, was made and taken away before a guest was ever
+/// sent it (`seen`: its shadow holds any of it): a dynamic reference deleted, not a shared
+/// item (online-server.md §26.50). Nothing of it goes; a reference the guest had goes on.
+fn gone_unseen(rf: FormId, seen: bool, values: &[Value]) -> bool {
+    rf.is_dynamic() && !seen && values.iter().any(|v| matches!(v, Value::Enabled { deleted: true, .. })) && !values.iter().any(|v| matches!(v, Value::Item { .. }))
+}
+
+/// Whether the snapshot under way (`Effect::SyncStart`'s serial, the changes heard since)
+/// is the answer `serial`'s whole: started on this stream and its `count` all heard
+/// (online-server.md §26.50).
+fn snapshot_whole(under_way: Option<(u32, u32)>, serial: u32, count: u32) -> bool {
+    under_way == Some((serial, count))
+}
+
 /// A round's snapshot lag (ms) for the perf line: the (here - host) clock difference over
 /// the lowest seen (`floor`), which it lowers. A host started again resets `floor`
 /// (`Event::RelReset`).
@@ -1029,7 +1103,13 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, pres: &mu
     for e in std::mem::take(&mut r.inbox) {
         match e {
             Event::RelReset { .. } => {
-                info!("replication: the host's stream starts again");
+                r.generation = r.generation.wrapping_add(1);
+                // A snapshot under way on the old stream will not end: its ask goes again.
+                if let Some((serial, _)) = r.snapshot.take() {
+                    r.sync_failed = Some(serial);
+                }
+                r.early.clear();
+                info!("replication: the host's stream starts again (generation {})", r.generation);
                 // A host started again counts its clock from zero: the lag is measured over
                 // the new run's lowest (the ship19 run read 124204 ms after a load's
                 // handoff, 2-6 ms before). Only the perf line reads it.
@@ -1038,7 +1118,11 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, pres: &mu
             }
             Event::Reliable { item, .. } => {
                 if let Some(changes) = repl::unpack_changes(&item) {
-                    for c in changes {
+                    if let Some((_, n)) = r.snapshot.as_mut() {
+                        *n += changes.len() as u32;
+                    }
+                    let unmade = |reference: u32| FormId(reference).is_dynamic() && sim.world.peek(FormId(reference)).is_none() && sim.world.placed.get(FormId(reference)).is_none();
+                    for c in hold_early(&mut r.early, changes, unmade, now) {
                         // What this game's physics carries is its own until it is put
                         // down (the host follows it, `send_carry`).
                         if r.carrying.is_some_and(|(id, _)| id == c.reference) && c.value.comp() == comp::PLACE {
@@ -1164,10 +1248,21 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, pres: &mu
                                     }
                                     r.here_in.1.extend(npcs);
                                 }
-                                Effect::Sync { serial, done, .. } => {
+                                Effect::SyncStart { serial } => {
+                                    r.snapshot = Some((serial, 0));
+                                }
+                                Effect::Sync { serial, done, count, .. } => {
                                     if done {
-                                        info!("replication: the host's answer {serial}: this game holds the host's world here");
-                                        r.sync_done = Some(serial);
+                                        match r.snapshot.take() {
+                                            got if snapshot_whole(got, serial, count) => {
+                                                info!("replication: the host's answer {serial}: this game holds the host's world here (a snapshot of {count} changes, whole)");
+                                                r.sync_done = Some(serial);
+                                            }
+                                            got => {
+                                                warn!("replication: the host's answer {serial}: its snapshot is not whole here ({count} changes sent, {} heard since its start): asked again", got.filter(|g| g.0 == serial).map_or_else(|| "no start".to_string(), |g| g.1.to_string()));
+                                                r.sync_failed = Some(serial);
+                                            }
+                                        }
                                     }
                                 }
                                 // The server's word for this player (`standing`).
@@ -2074,6 +2169,69 @@ mod tests {
         floor = None;
         assert_eq!(snapshot_lag(&mut floor, 3_000, 5), 0.0);
         assert_eq!(snapshot_lag(&mut floor, 4_003, 1_005), 3.0);
+    }
+
+    fn change(reference: u32, value: Value) -> Change {
+        Change { reference, value }
+    }
+
+    fn exists(reference: u32) -> Change {
+        change(reference, Value::Exists { base: 0x15169, cell: 0xDA726, pos: [1.0, 2.0, 3.0], rot: [0.0; 3] })
+    }
+
+    fn enabled(reference: u32, enabled: bool) -> Change {
+        change(reference, Value::Enabled { enabled, deleted: false })
+    }
+
+    /// A reference's components heard before its making (an item split over two, or the
+    /// old order with Exists last) wait, and come right after it, in their order; those of
+    /// a reference made here already go at once (online-server.md §26.50).
+    #[test]
+    fn a_reference_is_made_before_its_components() {
+        let dynamic = FormId::FIRST_DYNAMIC.0 + 5;
+        let other = FormId::FIRST_DYNAMIC.0 + 6;
+        let mut early = HashMap::new();
+        let unmade = |r: u32| r == dynamic;
+        let first = hold_early(&mut early, vec![enabled(dynamic, true), enabled(other, false)], unmade, 1.0);
+        assert_eq!(first, vec![enabled(other, false)]);
+        let then = hold_early(&mut early, vec![exists(dynamic), change(dynamic, Value::Life { dead: false })], unmade, 2.0);
+        assert_eq!(then, vec![exists(dynamic), enabled(dynamic, true), change(dynamic, Value::Life { dead: false })]);
+        assert!(early.is_empty());
+        // Never made: dropped after a while, and no more than EARLY_MAX wait.
+        let lost = FormId::FIRST_DYNAMIC.0 + 9;
+        let many: Vec<Change> = (0..EARLY_MAX + 4).map(|i| enabled(lost, i % 2 == 0)).collect();
+        assert!(hold_early(&mut early, many, |r| r == lost, 3.0).is_empty());
+        assert_eq!(early[&lost].1.len(), EARLY_MAX);
+        hold_early(&mut early, Vec::new(), |_| false, 3.0 + EARLY_KEEP);
+        assert!(early.is_empty());
+    }
+
+    /// Made and deleted before a guest's first snapshot: nothing of it goes to that guest
+    /// (it never had it); one it had is told of the delete; a shared item is not skipped
+    /// (its number is a guest's drop), nor a reference of the data files.
+    #[test]
+    fn made_and_deleted_before_the_first_snapshot_is_not_sent() {
+        let dynamic = FormId(FormId::FIRST_DYNAMIC.0 + 1);
+        let gone = [Value::Exists { base: 1, cell: 2, pos: [0.0; 3], rot: [0.0; 3] }, Value::Enabled { enabled: false, deleted: true }];
+        assert!(gone_unseen(dynamic, false, &gone));
+        assert!(!gone_unseen(dynamic, true, &gone), "a guest that had it hears of the delete");
+        assert!(!gone_unseen(FormId(0x0010_C0DE), false, &gone), "a reference of the data files");
+        let item = [Value::Item { base: 1, count: 1, cell: 2, pos: [0.0; 3], rot: [0.0; 3], mods: 0, condition: None }, Value::Enabled { enabled: false, deleted: true }];
+        assert!(!gone_unseen(dynamic, false, &item));
+        assert!(!gone_unseen(dynamic, false, &gone[..1]), "not deleted");
+    }
+
+    /// A snapshot is done when its start was heard on this stream and its count of changes
+    /// all came; an end without its start (a stream started again between), another
+    /// serial's start (an area changed during the sync: the newer ask's start), or a count
+    /// short is not (online-server.md §26.50).
+    #[test]
+    fn a_snapshot_is_done_only_whole() {
+        assert!(snapshot_whole(Some((4, 12)), 4, 12));
+        assert!(snapshot_whole(Some((4, 0)), 4, 0));
+        assert!(!snapshot_whole(None, 4, 12), "its start on an older stream");
+        assert!(!snapshot_whole(Some((4, 11)), 4, 12), "a change short");
+        assert!(!snapshot_whole(Some((5, 12)), 4, 12), "the old area's answer after the new ask's start");
     }
 
     #[test]

@@ -54,8 +54,9 @@ pub(in crate::online) struct Sync {
     since: f32,
     /// Since when the loading screen has been down (None: up, or not yet seen).
     settled: Option<f32>,
-    /// The serial asked, and when; the place it named.
+    /// The serial asked, and when; the place it named; the host's stream it went on.
     asked: Option<(u32, f32)>,
+    asked_on: u32,
     asked_in: Option<Place>,
     /// When this game's digest was asked to go before the ask.
     digest: Option<f32>,
@@ -72,6 +73,21 @@ fn ready(now: f32, answered: Option<f32>, presence: bool, host_here_since: Optio
             Some(since) => now - since >= HOLD_WITH_HOST,
             None => now - at >= HOLD_AWAY,
         }
+}
+
+/// Whether the ask `asked` (its serial, made on the host's stream `asked_on`) will not be
+/// answered whole (pure, for the tests): that stream was started again since
+/// (`generation`), or its snapshot came short (`failed`) (online-server.md §26.50).
+fn stale_ask(asked: Option<(u32, f32)>, asked_on: u32, generation: u32, failed: Option<u32>) -> bool {
+    asked.is_some_and(|(serial, _)| generation != asked_on || failed == Some(serial))
+}
+
+/// Whether an ask goes now (pure, for the tests): none yet, the last [`ASK_AGAIN`] ago, the
+/// place changed since it was made (an area change during the sync: its answer is for
+/// the old one), or it is `stale` (not sooner than [`ASK_AFTER`] after it: a snapshot
+/// that kept coming short would otherwise be asked for every frame).
+fn ask_due(now: f32, asked: Option<(u32, f32)>, asked_in: Option<Place>, here: Option<Place>, stale: bool) -> bool {
+    asked.is_none_or(|(_, at)| now - at >= ASK_AGAIN || stale && now - at >= ASK_AFTER) || asked_in.is_some() && asked_in != here
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -98,7 +114,11 @@ pub(in crate::online) fn syncing(
         st.up = true;
         st.since = now;
     }
-    if !st.up {
+    // Down after GIVE_UP with no answer, the ask still goes on behind it: the sync is done
+    // when the host's snapshot was applied here, not when a timer ran out (online-server.md
+    // §26.50).
+    let behind = !st.up && st.answered.is_none() && st.asked.is_some();
+    if !st.up && !behind {
         screen.0 = false;
         return;
     }
@@ -108,17 +128,21 @@ pub(in crate::online) fn syncing(
         screen.0 = false;
     };
     if !welcomed || crepl.host_lost || at_main_menu(main_menu.as_deref()) {
+        if behind {
+            st.asked = None;
+            return;
+        }
         down(&mut st, &mut screen, "the host is gone or the lobby ended");
         return;
     }
-    screen.0 = true;
+    screen.0 = st.up;
     // The server's plugins checked, fetched or the game starting again with them
     // (`plugin_sync`): held, and not given up on meanwhile.
     if online_state.plugin_sync.busy() {
         st.since = now;
         return;
     }
-    if now - st.since >= GIVE_UP {
+    if st.up && now - st.since >= GIVE_UP {
         let what = match (st.answered, crepl.presence.complete) {
             (None, _) => "no answer from the host",
             (Some(_), false) => "the host's presence list not whole",
@@ -136,10 +160,18 @@ pub(in crate::online) fn syncing(
     if let (Some((serial, _)), Some(done)) = (st.asked, online_state.repl.sync_done) {
         if done == serial && st.answered.is_none() {
             st.answered = Some(now);
-            info!("online: syncing: the host's answer came {:.1} s after the ask", now - st.asked.map_or(now, |(_, at)| at));
+            info!("online: syncing: the host's answer came {:.1} s after the ask{}", now - st.asked.map_or(now, |(_, at)| at), if behind { " (the screen had given up: this game holds the host's world now)" } else { "" });
+            if behind {
+                return;
+            }
         }
     }
-    if st.answered.is_none() && now - settled >= ASK_AFTER && (st.asked.is_none_or(|(_, at)| now - at >= ASK_AGAIN) || st.asked_in.is_some() && st.asked_in != loc.as_deref().map(place_of)) {
+    let here = loc.as_deref().map(place_of);
+    let stale = stale_ask(st.asked, st.asked_on, online_state.repl.generation, online_state.repl.sync_failed);
+    if st.answered.is_none() && now - settled >= ASK_AFTER && ask_due(now, st.asked, st.asked_in, here, stale) {
+        if stale && st.digest.is_some_and(|d| st.asked.is_some_and(|(_, at)| d <= at)) {
+            info!("online: syncing: the ask goes again (the host's stream started again, or its snapshot came short)");
+        }
         // This game's digest first (the host sends back what its own save changed here),
         // then, on a later frame, the ask behind it on the same stream.
         if st.digest.is_none_or(|at| st.asked.is_some_and(|(_, asked)| asked >= at)) {
@@ -153,15 +185,18 @@ pub(in crate::online) fn syncing(
         let serial = st.asked.map_or(1, |(s, _)| s + 1);
         let (Some(place), Some(feet)) = (loc.as_deref().map(place_of), player.as_deref().map(|p| p.feet)) else { return };
         if let Some(link) = online_state.link.as_ref() {
-            for item in repl::pack_effects(&[Effect::Sync { serial, done: false, place, feet }], 1000) {
+            for item in repl::pack_effects(&[Effect::Sync { serial, done: false, place, feet, count: 0 }], 1000) {
                 link.send_reliable(None, item);
             }
             info!("online: syncing: asked the host for its world here ({serial})");
             st.asked = Some((serial, now));
+            st.asked_on = online_state.repl.generation;
             st.asked_in = Some(place);
         }
     }
-    let here = loc.as_deref().map(place_of);
+    if behind {
+        return;
+    }
     let host_here_since = crepl.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
     if ready(now, st.answered, crepl.presence.complete, host_here_since) {
         down(&mut st, &mut screen, &format!("synced ({})", if host_here_since.is_some() { "the host's NPCs placed here" } else { "the host elsewhere" }));
@@ -248,6 +283,8 @@ struct Going {
     since: f32,
     digest: bool,
     asked: Option<u32>,
+    /// The host's stream the ask went on (`Repl::generation`).
+    asked_on: u32,
     answered: Option<f32>,
 }
 
@@ -318,7 +355,7 @@ pub(in crate::online) fn arrive(
     // A new place, behind a loading screen: its state is asked for. What was heard of the
     // place left is not this one's.
     if loading.active() && ((new && st.going.is_none_or(|g| g.place != here)) || (jumped && st.going.is_none())) {
-        st.going = Some(Going { place: here, since: now, digest: false, asked: None, answered: None });
+        st.going = Some(Going { place: here, since: now, digest: false, asked: None, asked_on: 0, answered: None });
         loading.server_busy = true;
         crepl.npcs.clear();
         crepl.unheard.clear();
@@ -333,7 +370,7 @@ pub(in crate::online) fn arrive(
     let mut done = None;
     if now - g.since >= ARRIVE_GIVE_UP {
         done = Some("gave up waiting for the server's state".to_string());
-    } else if let Some(serial) = g.asked {
+    } else if let Some(serial) = g.asked.filter(|s| g.answered.is_some() || (online_state.repl.generation == g.asked_on && online_state.repl.sync_failed != Some(*s))) {
         if g.answered.is_none() && online_state.repl.sync_done == Some(serial) {
             g.answered = Some(now);
             let npcs = if online_state.repl.here_in.0 == serial { std::mem::take(&mut online_state.repl.here_in.1) } else { HashSet::new() };
@@ -345,6 +382,11 @@ pub(in crate::online) fn arrive(
                 done = Some(format!("the server's state came ({} NPCs, {missing} not heard)", npcs.len()));
             }
         }
+    } else if g.asked.is_some() {
+        // Its stream started again, or its snapshot came short (§26.50): asked again.
+        info!("online: arriving in {:?}: the ask goes again (the host's stream started again, or its snapshot came short)", g.place);
+        g.asked = None;
+        g.digest = false;
     } else if !g.digest {
         // What this game holds there from an earlier visit, for the server to set right.
         online_state.repl.digest_now();
@@ -353,11 +395,12 @@ pub(in crate::online) fn arrive(
         st.serial = st.serial.wrapping_add(1);
         let serial = ARRIVE_SERIALS + st.serial;
         if let Some(link) = online_state.link.as_ref() {
-            for item in repl::pack_effects(&[Effect::Sync { serial, done: false, place: here, feet }], 1000) {
+            for item in repl::pack_effects(&[Effect::Sync { serial, done: false, place: here, feet, count: 0 }], 1000) {
                 link.send_reliable(None, item);
             }
         }
         g.asked = Some(serial);
+        g.asked_on = online_state.repl.generation;
     }
     st.going = Some(g);
     if let Some(why) = done {
@@ -370,6 +413,27 @@ pub(in crate::online) fn arrive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The six cases' client side (online-server.md §26.50): an ask goes again at once when
+    /// the area changed during the sync, the host's stream started again, or its snapshot
+    /// came short; not otherwise before ASK_AGAIN.
+    #[test]
+    fn an_ask_goes_again_when_its_answer_cannot_come_whole() {
+        let goodsprings = Some(Place::Exterior(0xDA726));
+        let saloon = Some(Place::Interior(0x1A2B3));
+        let asked = Some((3, 10.0));
+        assert!(ask_due(10.0, None, None, goodsprings, false), "the first ask");
+        assert!(!ask_due(11.0, asked, goodsprings, goodsprings, false), "waits for its answer");
+        assert!(ask_due(10.0 + ASK_AGAIN, asked, goodsprings, goodsprings, false));
+        assert!(ask_due(11.0, asked, goodsprings, saloon, false), "the area changed during the sync");
+        assert!(!stale_ask(asked, 2, 2, None));
+        assert!(stale_ask(asked, 2, 3, None), "the stream started again since the ask");
+        assert!(stale_ask(asked, 2, 2, Some(3)), "its snapshot came short");
+        assert!(!stale_ask(asked, 2, 2, Some(2)), "an older ask's");
+        assert!(!stale_ask(None, 0, 5, Some(1)), "nothing asked");
+        assert!(ask_due(10.0 + ASK_AFTER, asked, goodsprings, goodsprings, true));
+        assert!(!ask_due(10.1, asked, goodsprings, goodsprings, true), "not every frame");
+    }
 
     #[test]
     fn the_screen_waits_for_the_answer_the_list_and_the_hold() {
