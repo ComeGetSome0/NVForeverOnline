@@ -490,6 +490,12 @@ pub fn accounts_client(
                     s.hide();
                 }
                 online_state.name.clone_from(&name);
+                // The account is made now: a server that starts again is logged in to,
+                // not asked to make it again (online-server.md §26.51: a client that had
+                // registered was refused "that name is taken" after a restart).
+                if let Some(c) = st.creds.as_mut() {
+                    c.register = false;
+                }
                 st.answered = Some(Ok(name));
             }
         }
