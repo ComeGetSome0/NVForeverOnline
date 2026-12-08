@@ -5127,3 +5127,122 @@ run once again from a fresh copy after a click in the window spoiled the first]:
   `online-netbot-actions` pass. `fnv-util`'s `shipped_language_files_match_the_words_
   nvforever_writes` fails already on `online/p1-server` (the V.A.T.S. row's note changed
   without its lang lines); not touched here.
+
+### 26.52 Stage 7: bounded queues, three lanes, and a defined answer to load (2026-12-08)
+
+Branch `online/load-limits-0` (from `online/p1-server` after §26.51). Protocol **182**:
+a reliable packet names its lane (`Msg::Rel::lane`, a byte after the stream's number);
+golden packets rewritten; no database or save change (schema 8). The fix to the
+`fnv-util` lang check that §26.51 left failing is here too (`82da1075d`: the V.A.T.S.
+row's note in the five lang files as `vats_classic.rs` writes it since the rename
+`f5b786f2b`; the check is not loosened).
+
+**Inventory (before).** [observed in the code] One reliable stream a host-guest pair
+(`rel.rs`, go-back-N) carried everything: the world's state and a snapshot, chat,
+notices, barter, stakes, accounts, a plugin list and file chunks, in one order. Its queue
+had no bound: a player who took nothing kept every item the server pushed (only the
+6 s stall of §26.50 started it again). A receiver threw away every run after a lost or
+overtaken packet. A tick read every packet waiting, however many. The transport kept a
+traffic count for every address it ever heard. Nothing showed a queue.
+
+**The wire** (`net/wire.rs`). Under the transport: a UDP socket, a UDP socket with
+noise (netbot's `NVF_NETBOT_NOISE=loss=5,dup=2,delay=80,jitter=60,rate=20,seed=1`:
+percents, ms, KB/s, both ways), or a simulated network (`SimNet`, `SimPort`;
+`Session::host_sim`, `join_sim`) with its own clock and per-address noise: loss,
+copies, delay, jitter (reordering) and a narrow pipe (a rate; past 250 ms of backlog it
+drops). The tests drive it step by step. The transport forgets the traffic counts of
+addresses unheard for 60 s.
+
+**Lanes and limits** (`rel::Lanes`, `repl::lane_of`). Each pair has three streams, each
+in order in itself:
+
+| Lane | What rides it | Limit a player (default; server.ini) | When it runs over |
+| --- | --- | --- | --- |
+| State | the world's state: changes, digests, effects (a snapshot's start and end, creations and their components), carried and loose items, life | 16,384 items / 8 MB (`state-queue-kb`) | first time: a new generation, the whole state sent afresh in place of what waited (`Overflow::Restarted`, `RelReset`); again within 60 s: the player is sent away |
+| Operations | chat, notices, GM, barter, stakes, shared containers, accounts | 2,048 / 512 KB (`ops-queue-kb`) | the player is sent away (`Overflow::Closing`) |
+| Bulk | the server's plugin list and file chunks (host to guest) | 4,096 / 4 MB (`bulk-queue-kb`) | a file window waits for room (`plugin_sync`, `Link::room`); past it, sent away |
+| (a guest's own lanes) | what a game sends its server | the same | the item is dropped, logged (`Overflow::Dropped`) |
+| (unreliable) | states, NPC and actor rounds, hits, animations | none queued: sent each tick, the newest wins | lost on the way, replaced by the next |
+
+A tick sends operations first, then state, then bulk, each at least a packet, so a
+snapshot's lost packet or a download holds no answer back. "Sent away" is the link's
+`Event::Overflow`: the server kicks the player's session with the reason ("its
+connection carries too little: its state queue did not drain"; its character is kept as
+at any leaving); if the game does not, the link sends it away 5 s later. A lane past 75 %
+is an `Event::QueueHigh` warning once, until it is under half again. A stream seen
+stopped (§26.50) a second time within 60 s sends its player away too (below).
+
+**Budgets.** A tick reads at most 2,048 packets, and none while 20,000 events wait
+untaken (a stalled frame): the rest wait on the socket, whose losses the reliable lanes
+mend (`RECEIVE_BUDGET`, `EVENTS_HELD`; `net` shows the ticks that left packets waiting).
+A receiver keeps up to 1,024 items (128 KB) that came ahead of a gap and hands them on
+when it is filled.
+
+**Seeing it.** The server's `net` command: the limits, the ticks that left packets
+waiting, and each player's lanes (items, KB, the oldest wait). NVF-STATUS: each player's
+`queue` (`state`, `ops`, `bulk` as [items, bytes], `oldest_ms`), and `queued_items`,
+`queued_kb` for all. The log: the limits at the start, `QueueHigh` and `Overflow` lines.
+The keys are only in `tools/online/server.ini` (the example); a server.ini without them
+takes the defaults.
+
+**Bugs found** (each its own commit):
+- [observed: a load test] A receiver threw away every run past a gap: a 1.2 MB first
+  state on a link with 5 % loss and 20 ms jitter came at some 13 KB/s (`ebf95e528`).
+- [observed: the live check] A guest took the host's stream before its Welcome: on a
+  reordering link the plugin list came first, the Welcome after it was taken as a new
+  server's, the list was waited for anew and never came again; four noisy netbots of five
+  never logged in. A real client's `plugin_sync` does the same. A guest now drops a
+  reliable frame until it is welcomed, and one of a stream far from its own (a restarted
+  host whose Welcome is on the way) (`a29d2690a`).
+- [observed: the live check] A client on an 8 KB/s link had its stream seen stopped
+  every 6 s, and each time the whole area went to it again, until the log-in limit sent
+  it away after 3 minutes. The second stop within a minute now sends it away with the
+  reason (`4c72f8cb8`).
+
+**Tests** (`nvf-net`, on the simulated network): a slow player (16 KB/s) beside fast
+ones (the fast get 1,500 state items, the slow one's chat passes its backlog within
+0.6 s, its queue keeps to its limit, its state in order); a state lane that runs over
+(sent afresh, then sent away, nobody else touched); an operations' lane that runs over;
+a guest's own lane; loss, copies and reordering both ways; a 1.2 MB first state while 20
+join at once on a lossy link; a flood of junk (1,000 packets a tick: no event, no record,
+a chat line late by under 0.3 s); the world's state on one lane in order (the stage-6
+contract); the Welcome before the stream over 39 seeds; a stream stopped twice; frames
+in reverse (`rel`). nvf-net 101 tests, the golden packets.
+
+**Live check, 2026-12-08** [observed: release-quick builds on copies of the owner's
+baseline database, the test folder's server.ini settings on ports of their own, the
+owner's own server running on the same PC; `NVF_REPORTS=0`]:
+- *Before and after side by side* (the build `d0c77a9f1` and this branch's first build
+  at once, so the machine's other load falls on both): 30 netbots (`bots 30`, joining at
+  once), then 5 netbots with 5 % loss, 2 % copies, 80 ms delay and 60 ms jitter, 3 on an
+  8 KB/s pipe and 2 playing the action script (§26.49) on each.
+
+  | | before (`d0c77a9f1`) | after |
+  | --- | --- | --- |
+  | 30 bots: frame (mean / p95) | 20.0 / 20.7 ms | 20.0 / 20.9 ms |
+  | 30 bots: sent / heard | 1,782 / 98 KB/s | 1,773 / 99 KB/s |
+  | all: frame (mean / p95) | 22.7 / 24.7 ms (39 players) | 21.3 / 23.3 ms (36 players: the bugs below) |
+  | memory over 8 minutes | 1,685–1,748 MB | 1,685–1,756 MB |
+  | the action script | 73 + 19 steps, 4 + 2 refused | the same |
+
+  The old netbot puts no noise on its packets, so the old server's extra bots were
+  plain. The new one's showed the two live bugs above: four noisy bots of five never
+  logged in, and the slow ones' streams started again every 6 s.
+- *After the two fixes* (this branch's last build, alone): 30 netbots, then 5 noisy
+  ones, 3 at 8 KB/s, 3 at 64 KB/s with 1 % loss and the 2 scripted ones (43 players):
+  every bot logged in and stayed its 300 s, the slow ones too (their pipe dropped 86 %
+  of what came, the unreliable rounds; their lanes stayed near empty); frame 17.5 ms
+  mean; memory 1,704–1,743 MB over 7 minutes, flat; all players' queues together at most
+  215 items and 107 KB; `net` showed every lane at 0–5 items; no tick left packets
+  waiting; no overflow. Each of the 13 joining at once had its stream seen stopped once
+  in its first 7 s (the area's first state to all of them) and none again.
+- Smoke: `smoke verify` fine; `online-server-start`, `online-netbots-join`, `online-gate`, `online-flood`, `online-netbot-actions` pass (release-quick, this branch's last build).
+
+**Not done, left for later.** Selective acknowledgements (a sender still sends again
+everything after a gap; the receiver's keeping of what came ahead makes it cheap);
+bounds on the unreliable traffic to one player (a slow pipe drops most of the rounds;
+a lost player is sent rounds until `GRACE`); a sending budget per tick for all players
+together (each player gets 4 reliable packets a tick, each lane at least one); limits by account role; a real client on
+a lossy link (the netbots stand in for it: their link layer is the game's). The
+1.2 MB first state is a test case; a real area's first state was not measured on a
+lossy link.
