@@ -1277,6 +1277,84 @@ mod tests {
         assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 3, "three operations, none twice");
     }
 
+    /// Stage 5 (§26.47): two players act on one container in one frame (no answer of the
+    /// database between them): the first takes what it asked, the second what is left and
+    /// is refused the rest; nothing is made twice and the database ends as the world.
+    #[test]
+    fn two_actions_on_one_container_in_one_frame() {
+        use crate::online::stash::stash_move;
+        let path = temp("one-frame");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let (a, b) = (session(1, 1), session(2, 1));
+        let first = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 1 }), "Arcade", (1, false), (0x0010_4C40, CAPS, 6), Ok(()));
+        let second = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 1 }), "Boone", (2, false), (0x0010_4C40, CAPS, 6), Ok(()));
+        assert_eq!((first.0, second.0), (6, 4), "the first takes 6, the second what is left");
+        assert!(first.1.is_none() && second.1.is_some(), "the second is told of the 2 it did not get");
+        assert_eq!((count(&w, A, CAPS), count(&w, B, CAPS), count(&w, BOX, CAPS)), (106, 54, 0));
+        // The pistol: one takes it, the other's take in the same frame is refused whole.
+        let p1 = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 2 }), "Boone", (2, false), (0x0010_4C40, PISTOL, 1), Ok(()));
+        let p2 = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 2 }), "Arcade", (1, false), (0x0010_4C40, PISTOL, 1), Ok(()));
+        assert_eq!((p1.0, p2.0), (1, 0));
+        assert_eq!((count(&w, A, PISTOL), count(&w, B, PISTOL), count(&w, BOX, PISTOL)), (0, 1, 0));
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((kept(&path, A, CAPS), kept(&path, B, CAPS), kept(&path, BOX, CAPS), kept(&path, B, PISTOL)), (106, 54, 0, 1), "the database as the world");
+        assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 3, "three moves made, the refused one none");
+    }
+
+    /// Stage 5 (§26.47): the same players' commands, heard at the same moments, end the same
+    /// whether the server runs 30 frames a second or 5 (`--tick-hz`): a frame takes what
+    /// came since the last in the order it came, and the database's answers are taken at
+    /// each frame's start (the persisted phase), so how many come in one frame changes
+    /// nothing but when the answers go.
+    #[test]
+    fn the_same_commands_end_the_same_at_30_and_5_frames_a_second() {
+        use crate::online::stash::stash_move;
+        // (when heard, slot, serial, put, item, count)
+        let heard: [(f32, u8, u32, bool, u32, i32); 8] = [
+            (0.010, 1, 1, false, CAPS, 4),
+            (0.020, 2, 1, false, CAPS, 4),
+            (0.050, 1, 2, true, STIMPAK, 2),
+            (0.070, 2, 2, false, CAPS, 3),
+            (0.120, 1, 3, false, PISTOL, 1),
+            (0.130, 2, 3, false, PISTOL, 1),
+            (0.250, 1, 3, false, PISTOL, 1),
+            (0.260, 2, 4, false, STIMPAK, 1),
+        ];
+        let run = |hz: f32| {
+            let path = temp(&format!("hz-{hz}"));
+            let mut w = world(&path);
+            let mut ops = Ops::default();
+            let mut answers: Vec<(u8, u32, Option<Vec<u8>>)> = Vec::new();
+            let mut next = 0;
+            let mut frame = 0u32;
+            while next < heard.len() || ops.unsaved() > 0 {
+                frame += 1;
+                let now = frame as f32 / hz;
+                ops.poll(&mut w, |_| true, |_, _| {});
+                while next < heard.len() && heard[next].0 <= now {
+                    let (_, slot, serial, put, item, n) = heard[next];
+                    let key = Key { session: session(slot, 1), kind: "stash", serial };
+                    let who = if slot == 1 { "Arcade" } else { "Boone" };
+                    let reply = match ops.replay(Some(key)) {
+                        Some(again) => again,
+                        None => stash_move(&mut ops, &mut w, Some(key), who, (slot, put), (0x0010_4C40, item, n), Ok(())).1,
+                    };
+                    answers.push((slot, serial, reply));
+                    next += 1;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                assert!(frame < 5000, "the writes never came back");
+            }
+            let held: Vec<i32> = [A, B, BOX].iter().flat_map(|h| [CAPS, STIMPAK, PISTOL].map(|f| count(&w, *h, f))).collect();
+            let base: Vec<i32> = [A, B, BOX].iter().flat_map(|h| [CAPS, STIMPAK, PISTOL].map(|f| kept(&path, *h, f))).collect();
+            (held, base, answers)
+        };
+        let (fast, slow) = (run(30.0), run(5.0));
+        assert_eq!(fast.0, fast.1, "at 30: the database as the world");
+        assert_eq!(fast, slow, "30 and 5 frames a second end the same");
+    }
+
     /// A drop and a pickup, each heard twice (§26.46): one operation each, one row; the
     /// copy of the drop gets the same reference's number, the copy of the pickup nothing.
     #[test]
