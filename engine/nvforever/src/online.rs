@@ -504,6 +504,7 @@ impl Plugin for OnlinePlugin {
             passages: None,
             ledger: Default::default(),
             ops: Default::default(),
+            placed: Default::default(),
             predict: Default::default(),
             chats: Default::default(),
             gm: Default::default(),
@@ -880,6 +881,8 @@ pub(crate) struct OnlineState {
     ledger: wagers::Ledger,
     /// The server: its operations on items (`server::ops`, stage 4).
     ops: server::ops::Ops,
+    /// The server: the containers it made at run time, kept (`server::placed`, §26.46).
+    placed: server::placed::Placed,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
     /// The chat (`chat`).

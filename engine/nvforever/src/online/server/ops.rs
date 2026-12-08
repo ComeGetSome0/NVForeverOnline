@@ -226,6 +226,8 @@ pub(in crate::online) trait Holdings {
     fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>>;
     /// Whether loose reference `r` lies in the world now (there, not deleted, enabled).
     fn lies(&self, r: u32) -> bool;
+    /// `h`'s row as a container the server made at run time (§26.46), kept with its items.
+    fn placed(&self, h: Holder) -> Option<nvf_store::PlacedRow>;
 }
 
 /// The server's world and its players' characters as [`Holdings`].
@@ -271,6 +273,13 @@ impl Holdings for Live<'_, '_> {
 
     fn lies(&self, r: u32) -> bool {
         self.world.peek(FormId(r)).is_some_and(|s| !s.deleted() && s.enabled())
+    }
+
+    fn placed(&self, h: Holder) -> Option<nvf_store::PlacedRow> {
+        match h {
+            Holder::Container(c) => crate::online::server::placed::row_of(self.world, c),
+            Holder::Player(_) => None,
+        }
     }
 }
 
@@ -591,7 +600,7 @@ impl Ops {
                         continue;
                     }
                     // Again, with the rows as they are now.
-                    let mut op = nvf_store::Operation { containers: Vec::new(), characters: Vec::new(), loose: Vec::new(), loose_gone: Vec::new(), ..p.op.clone() };
+                    let mut op = nvf_store::Operation { containers: Vec::new(), characters: Vec::new(), loose: Vec::new(), loose_gone: Vec::new(), placed: Vec::new(), ..p.op.clone() };
                     fill(h, &mut op, &p.holders, &p.loose, true);
                     let book = &self.book;
                     op.stakes.retain(|s| book.get(&s.id) == Some(&p.seq));
@@ -630,11 +639,16 @@ fn fill(h: &mut impl Holdings, op: &mut nvf_store::Operation, holders: &[(Holder
         if h.owner(*hd).as_ref() != Some(name) {
             continue;
         }
+        let placed = h.placed(*hd);
         let Some(inv) = h.inventory(*hd) else { continue };
         let rows = rows(inv);
         match hd {
             Holder::Player(_) => op.characters.push((name.clone(), rows)),
-            Holder::Container(_) => op.containers.push((name.clone(), rows)),
+            Holder::Container(_) => {
+                op.containers.push((name.clone(), rows));
+                // A container the server made: its row with its items (§26.46).
+                op.placed.extend(placed);
+            }
         }
     }
 }
@@ -793,6 +807,9 @@ mod tests {
         }
         fn lies(&self, r: u32) -> bool {
             self.ground.0.get(&r).is_some_and(|g| g.lying)
+        }
+        fn placed(&self, _: Holder) -> Option<nvf_store::PlacedRow> {
+            None
         }
     }
 

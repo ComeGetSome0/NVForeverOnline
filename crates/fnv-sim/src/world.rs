@@ -2511,6 +2511,12 @@ impl<'a> World<'a> {
         self.next_dynamic = self.next_dynamic.max(next);
     }
 
+    /// The number the next reference created at run time takes ([`World::place`], a drop):
+    /// an online server keeps its numbers reserved in its database above it.
+    pub fn next_created(&self) -> u32 {
+        self.next_dynamic
+    }
+
     fn put_new(&mut self, id: FormId, base: FormId, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3], count: i32) -> Result<FormId, SimError> {
         let mut inventory = self.roll_inventory(base, self.roll_level())?;
         // A created actor appears where the player is: it is outfitted at once.

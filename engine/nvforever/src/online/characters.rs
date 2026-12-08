@@ -144,6 +144,10 @@ pub struct Kept {
     /// The server: the loose references the database keeps and whether they were filled
     /// from a world before (§26.45), read at start, for `server::loose`.
     kept_loose: Option<(Vec<nvf_store::LooseRow>, bool)>,
+    /// The server: the placed containers the database keeps, whether they were filled from
+    /// a world before, and the first run-time number free (§26.46), read at start, for
+    /// `server::placed`.
+    kept_placed: Option<(Vec<nvf_store::PlacedRow>, bool, u32)>,
     /// The server: players with no character kept here, for `online::life`'s first join.
     new_here: Vec<u8>,
     /// The server: players whose kept character came back, with where it was last (cell,
@@ -454,6 +458,12 @@ impl Kept {
     pub(super) fn take_kept_loose(&mut self) -> Option<(Vec<nvf_store::LooseRow>, bool)> {
         self.kept_loose.take()
     }
+
+    /// The placed containers the database keeps, whether they were seeded, and the first
+    /// run-time number free (once, after it opened).
+    pub(super) fn take_kept_placed(&mut self) -> Option<(Vec<nvf_store::PlacedRow>, bool, u32)> {
+        self.kept_placed.take()
+    }
 }
 
 /// Seconds since the first call: the clock of `online::holdings`'s watch.
@@ -624,6 +634,10 @@ fn open_store(k: &mut Kept) {
             match (s.loose(), s.meta(nvf_store::META_LOOSE_SEEDED)) {
                 (Ok(rows), Ok(seeded)) => k.kept_loose = Some((rows, seeded.is_some())),
                 (Err(e), _) | (_, Err(e)) => error!("characters: the loose items kept could not be read: {e}"),
+            }
+            match (s.placed(), s.meta(nvf_store::META_PLACED_SEEDED), s.refs_from()) {
+                (Ok(rows), Ok(seeded), Ok(from)) => k.kept_placed = Some((rows, seeded.is_some(), from)),
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => error!("characters: the placed containers kept could not be read: {e}"),
             }
             k.store = Some(nvf_store::StoreThread::spawn(s));
         }

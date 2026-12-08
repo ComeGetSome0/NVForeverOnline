@@ -28,6 +28,10 @@
 //!   [`LooseRow`]) and one taken off the world, and a stake put up ([`StakeRow`]), kept in
 //!   the operation that made them, with the character's side; stakes up when a server
 //!   starts are given back once ([`Store::return_stakes`]).
+//! - **Placed containers** (schema 8, §26.46): a container the server made at run time (a
+//!   body, one an admin placed), kept from its making to its going with its contents
+//!   ([`PlacedRow`], [`Store::set_placed`]), and the run-time numbers reserved so none is
+//!   given twice across a restart ([`Store::reserve_refs`], [`Store::refs_from`]).
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
 //!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
@@ -152,11 +156,32 @@ pub const MIGRATIONS: &[&str] = &[
         value  TEXT NOT NULL
     );
 ",
+    // 8 (online, §26.46): the containers the server made at run time (a body, one an admin
+    // placed: a number at or above 0xFF000000), kept from their making to their going, so
+    // the world after a crash has them whatever its snapshot says ([`PlacedRow`]).
+    "
+    CREATE TABLE placed (
+        ref    INTEGER PRIMARY KEY,
+        form   INTEGER NOT NULL,
+        cell   INTEGER NOT NULL,
+        x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL,
+        rx REAL NOT NULL, ry REAL NOT NULL, rz REAL NOT NULL,
+        at     INTEGER NOT NULL
+    );
+",
 ];
 
 /// [`Store::meta`]'s key: the loose items' rows were first filled from the world (§26.45:
 /// a database of schema 6 has none, while its world's snapshot has the players' drops).
 pub const META_LOOSE_SEEDED: &str = "loose-seeded";
+
+/// [`Store::meta`]'s key: the placed containers' rows were first filled from the world
+/// (§26.46: a database of schema 7 has none, while its world's snapshot has them).
+pub const META_PLACED_SEEDED: &str = "placed-seeded";
+
+/// [`Store::meta`]'s key: the run-time references' numbers reserved (§26.46): the server
+/// gives no number below it to a new reference after a restart ([`Store::reserve_refs`]).
+pub const META_NEXT_REF: &str = "next-ref";
 
 /// The character version this build saves ([`CharacterRow::rev`]): 1, its progression is
 /// the server's (online-server.md §25, stage 3).
@@ -286,6 +311,25 @@ pub struct LooseRow {
     pub rot: [f32; 3],
 }
 
+/// A container the server made at run time, as kept (schema 8, §26.46): its number
+/// (`reference`, at or above 0xFF000000), its base, where it stands. Its contents are rows
+/// of `items` as any container's (owner `0x` and its number). Kept from its making to its
+/// going, both with its contents in one transaction ([`Store::set_placed`]); an operation
+/// on its items keeps its row too ([`Operation::placed`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlacedRow {
+    pub reference: u32,
+    pub form: u32,
+    pub cell: u32,
+    pub pos: [f32; 3],
+    pub rot: [f32; 3],
+}
+
+/// A placed container's owner name in `items` (as the server's containers are named).
+pub fn container_owner(reference: u32) -> String {
+    format!("0x{reference:08X}")
+}
+
 /// A stake up in the server's book (schema 7, §26.45): `count` of `form` taken off
 /// `character`, kept until the stake is won, lost or given back; a server that starts
 /// with stakes kept gives each back to its character once ([`Store::return_stakes`]).
@@ -319,6 +363,8 @@ pub struct Operation {
     /// Stakes up after it, and those no longer up (won, lost).
     pub stakes: Vec<StakeRow>,
     pub stakes_gone: Vec<String>,
+    /// The run-time containers among `containers`, kept as placed with them (§26.46).
+    pub placed: Vec<PlacedRow>,
 }
 
 /// How an operation was kept: new, or its key was kept before (its rows written again).
@@ -473,6 +519,47 @@ impl Store {
         tx.commit()
     }
 
+    /// The placed containers kept (schema 8), by reference.
+    pub fn placed(&self) -> Result<Vec<PlacedRow>, Error> {
+        let mut st = self.db.prepare("SELECT ref, form, cell, x, y, z, rx, ry, rz FROM placed ORDER BY ref")?;
+        let rows = st.query_map([], |r| Ok(PlacedRow { reference: r.get(0)?, form: r.get(1)?, cell: r.get(2)?, pos: [r.get(3)?, r.get(4)?, r.get(5)?], rot: [r.get(6)?, r.get(7)?, r.get(8)?] }))?;
+        rows.collect()
+    }
+
+    /// Placed containers kept anew (`put`: the row, and its contents when given, replacing
+    /// what was kept of that number) and gone (`gone`: the row and its contents' rows), the
+    /// gone first, in one transaction; with `seeded`, marked filled from the world
+    /// ([`META_PLACED_SEEDED`]).
+    pub fn set_placed(&mut self, put: &[(PlacedRow, Option<Vec<ItemRow>>)], gone: &[u32], seeded: bool) -> Result<(), Error> {
+        let tx = self.db.transaction()?;
+        set_placed_in(&tx, put, gone, seeded)?;
+        tx.commit()
+    }
+
+    /// Reserve the run-time references' numbers below `next` ([`META_NEXT_REF`]): the mark
+    /// only goes up.
+    pub fn reserve_refs(&mut self, next: u32) -> Result<(), Error> {
+        reserve_refs_in(&self.db, next)
+    }
+
+    /// The lowest number a new run-time reference may take after a restart (§26.46): above
+    /// the reserved mark and above every run-time number the database names (a placed
+    /// container, a loose item, a container's rows), so none is given twice.
+    pub fn refs_from(&self) -> Result<u32, Error> {
+        let mark: u32 = self.meta(META_NEXT_REF)?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        let placed: Option<u32> = self.db.query_row("SELECT MAX(ref) FROM placed", [], |r| r.get(0))?;
+        let loose: Option<u32> = self.db.query_row("SELECT MAX(ref) FROM loose WHERE ref >= ?1", params![RUN_TIME_REFS], |r| r.get(0))?;
+        let mut st = self.db.prepare("SELECT DISTINCT owner FROM items WHERE owner_kind = ?1 AND owner LIKE '0x%'")?;
+        let owners = st.query_map(params![OWNER_CONTAINER], |r| r.get::<_, String>(0))?;
+        let mut top = placed.into_iter().chain(loose).max().unwrap_or(0);
+        for o in owners {
+            if let Some(n) = o?.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
+                top = top.max(n);
+            }
+        }
+        Ok(mark.max(top.saturating_add(1)).max(RUN_TIME_REFS))
+    }
+
     /// The store's own fact `key`, if kept.
     pub fn meta(&self, key: &str) -> Result<Option<String>, Error> {
         self.db.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0)).optional()
@@ -622,6 +709,16 @@ impl Store {
                 Op::SetLoose { put, gone, seeded } => {
                     if let Err(e) = set_loose_in(&tx, &put, &gone, seeded) {
                         errors.push(format!("{} loose references could not be kept ({} gone): {e}", put.len(), gone.len()));
+                    }
+                }
+                Op::SetPlaced { put, gone, seeded } => {
+                    if let Err(e) = set_placed_in(&tx, &put, &gone, seeded) {
+                        errors.push(format!("{} placed containers could not be kept ({} gone): {e}", put.len(), gone.len()));
+                    }
+                }
+                Op::ReserveRefs(next) => {
+                    if let Err(e) = reserve_refs_in(&tx, next) {
+                        errors.push(format!("the run-time numbers below {next:#010X} could not be reserved: {e}"));
                     }
                 }
                 Op::LoadCharacter { name, reply } => answers.push((reply, load_character_in(&tx, &name).map_err(|e| e.to_string()))),
@@ -794,6 +891,7 @@ fn commit_in(db: &Connection, op: &Operation) -> Result<Committed, Error> {
         }
     }
     set_loose_in(db, &op.loose, &op.loose_gone, false)?;
+    put_placed_in(db, &op.placed)?;
     for id in &op.stakes_gone {
         db.execute("DELETE FROM stakes WHERE id = ?1", params![id])?;
     }
@@ -813,6 +911,42 @@ fn put_loose_in(db: &Connection, put: &[LooseRow]) -> Result<(), Error> {
     )?;
     for l in put {
         st.execute(params![l.reference, l.lies, l.form, l.count, l.condition, l.mods, l.cell, l.pos[0], l.pos[1], l.pos[2], l.rot[0], l.rot[1], l.rot[2], now()])?;
+    }
+    Ok(())
+}
+
+/// The first run-time reference's number (as the engine numbers them).
+pub const RUN_TIME_REFS: u32 = 0xFF00_0000;
+
+fn put_placed_in(db: &Connection, put: &[PlacedRow]) -> Result<(), Error> {
+    let mut st = db.prepare_cached("INSERT OR REPLACE INTO placed (ref, form, cell, x, y, z, rx, ry, rz, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?;
+    for p in put {
+        st.execute(params![p.reference, p.form, p.cell, p.pos[0], p.pos[1], p.pos[2], p.rot[0], p.rot[1], p.rot[2], now()])?;
+    }
+    Ok(())
+}
+
+fn set_placed_in(db: &Connection, put: &[(PlacedRow, Option<Vec<ItemRow>>)], gone: &[u32], seeded: bool) -> Result<(), Error> {
+    for r in gone {
+        db.execute("DELETE FROM placed WHERE ref = ?1", params![r])?;
+        db.execute("DELETE FROM items WHERE owner_kind = ?1 AND owner = ?2", params![OWNER_CONTAINER, container_owner(*r)])?;
+    }
+    for (p, items) in put {
+        put_placed_in(db, std::slice::from_ref(p))?;
+        if let Some(items) = items {
+            save_items_in(db, OWNER_CONTAINER, &container_owner(p.reference), items)?;
+        }
+    }
+    if seeded {
+        db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')", params![META_PLACED_SEEDED])?;
+    }
+    Ok(())
+}
+
+fn reserve_refs_in(db: &Connection, next: u32) -> Result<(), Error> {
+    let mark: u32 = db.query_row("SELECT value FROM meta WHERE key = ?1", params![META_NEXT_REF], |r| r.get::<_, String>(0)).optional()?.and_then(|v| v.parse().ok()).unwrap_or(0);
+    if next > mark {
+        db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![META_NEXT_REF, next.to_string()])?;
     }
     Ok(())
 }
@@ -857,6 +991,10 @@ pub enum Op {
     Commit { op: Operation, reply: Option<Sender<CommitAnswer>> },
     /// [`Store::set_loose`].
     SetLoose { put: Vec<LooseRow>, gone: Vec<u32>, seeded: bool },
+    /// [`Store::set_placed`].
+    SetPlaced { put: Vec<(PlacedRow, Option<Vec<ItemRow>>)>, gone: Vec<u32>, seeded: bool },
+    /// [`Store::reserve_refs`].
+    ReserveRefs(u32),
 }
 
 /// The most ops one batch takes [design: a frame's worth for 150 players, §16.1].
@@ -959,6 +1097,16 @@ impl StoreThread {
     /// [`Op::SetLoose`].
     pub fn set_loose(&self, put: Vec<LooseRow>, gone: Vec<u32>, seeded: bool) {
         self.send(Op::SetLoose { put, gone, seeded });
+    }
+
+    /// [`Op::SetPlaced`].
+    pub fn set_placed(&self, put: Vec<(PlacedRow, Option<Vec<ItemRow>>)>, gone: Vec<u32>, seeded: bool) {
+        self.send(Op::SetPlaced { put, gone, seeded });
+    }
+
+    /// [`Op::ReserveRefs`].
+    pub fn reserve_refs(&self, next: u32) {
+        self.send(Op::ReserveRefs(next));
     }
 
     /// Wait until everything queued so far is committed.
@@ -1273,7 +1421,7 @@ mod tests {
             }
         }
         let mut s = Store::open(&path).unwrap();
-        assert_eq!(s.version().unwrap(), 7);
+        assert_eq!(s.version().unwrap(), MIGRATIONS.len() as i64);
         assert_eq!(s.meta(META_LOOSE_SEEDED).unwrap(), None, "a schema 6 file's world is read once first");
         let caps = |n| ItemRow { form: 0x0F, count: n, ..Default::default() };
         s.save_character("Benny", &row(b"x", vec![caps(5)])).unwrap();
@@ -1315,6 +1463,50 @@ mod tests {
         s.commit(&Operation { op: "w".into(), stakes_gone: vec![stake.id.clone()], characters: vec![("Benny".into(), vec![caps(140)])], ..Default::default() }).unwrap();
         assert_eq!(s.return_stakes().unwrap(), Vec::new());
         assert_eq!(total(&s), 140);
+    }
+
+    /// A placed container is kept with its contents and goes with them; an operation on
+    /// it keeps its row; the numbers reserved only go up, and a restart's first number is
+    /// above every run-time number named; a schema 7 file gains the table (§26.46).
+    #[test]
+    fn placed_containers_and_their_numbers() {
+        let dir = temp("placed");
+        let path = dir.join("server.sqlite3");
+        {
+            let mut db = Connection::open(&path).unwrap();
+            for (i, step) in MIGRATIONS.iter().take(7).enumerate() {
+                let tx = db.transaction().unwrap();
+                tx.execute_batch(step).unwrap();
+                tx.pragma_update(None, "user_version", (i + 1) as i64).unwrap();
+                tx.commit().unwrap();
+            }
+            // An old box's rows, of a number no world keeps (§26.44).
+            db.execute("INSERT INTO items (owner_kind, owner, form, count) VALUES ('container', '0xFF000123', 15, 4)", []).unwrap();
+        }
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!(s.version().unwrap(), MIGRATIONS.len() as i64);
+        assert_eq!((s.placed().unwrap(), s.meta(META_PLACED_SEEDED).unwrap()), (Vec::new(), None));
+        assert_eq!(s.refs_from().unwrap(), 0xFF00_0124, "above the old box's rows");
+        let caps = |n| ItemRow { form: 0x0F, count: n, ..Default::default() };
+        let bx = PlacedRow { reference: 0xFF00_0200, form: 0x000F_E2F6, cell: 0x1234, pos: [1.0, 2.0, 3.0], rot: [0.0, 0.0, 1.5] };
+        s.set_placed(&[(bx.clone(), Some(vec![caps(3)]))], &[], true).unwrap();
+        assert_eq!(s.placed().unwrap(), vec![bx.clone()]);
+        assert_eq!(s.items_of(OWNER_CONTAINER, "0xFF000200").unwrap(), vec![caps(3)]);
+        assert_eq!(s.meta(META_PLACED_SEEDED).unwrap().as_deref(), Some("1"));
+        assert_eq!(s.refs_from().unwrap(), 0xFF00_0201);
+        // An operation on it keeps its row (were it lost) with its items.
+        s.set_placed(&[], &[bx.reference], false).unwrap();
+        s.commit(&Operation { op: "o".into(), containers: vec![(container_owner(bx.reference), vec![caps(9)])], placed: vec![bx.clone()], ..Default::default() }).unwrap();
+        assert_eq!((s.placed().unwrap(), s.items_of(OWNER_CONTAINER, "0xFF000200").unwrap()), (vec![bx.clone()], vec![caps(9)]));
+        // Gone: its row and its contents.
+        s.set_placed(&[], &[bx.reference], false).unwrap();
+        assert_eq!((s.placed().unwrap(), s.items_of(OWNER_CONTAINER, "0xFF000200").unwrap()), (Vec::new(), Vec::new()));
+        // The mark only goes up.
+        s.reserve_refs(0xFF00_1000).unwrap();
+        s.reserve_refs(0xFF00_0800).unwrap();
+        assert_eq!(s.refs_from().unwrap(), 0xFF00_1000);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

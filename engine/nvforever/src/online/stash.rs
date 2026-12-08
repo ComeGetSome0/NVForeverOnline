@@ -199,24 +199,66 @@ pub fn share_containers_server(
         if online_state.characters.store().is_none() {
             online_state.stash.kept_put = true;
         }
-        if let Some(kept) = online_state.characters.take_kept_containers() {
+        if let Some(mut kept) = online_state.characters.take_kept_containers() {
             online_state.stash.kept_put = true;
             let mut put = 0;
-            // A run-time reference's rows hold only on the world they were kept in: the
-            // snapshot (`online::snapshot`); a new world's references of those numbers are
-            // others.
+            // The containers the server made at run time first (§26.46): there, under their
+            // numbers (or new ones, their rows moved with them), and the numbers given from
+            // now on above every one the database names.
+            if let Some((rows, seeded, from)) = online_state.characters.take_kept_placed() {
+                use super::server::placed;
+                let names: BTreeSet<String> = kept.iter().map(|(n, _)| n.clone()).collect();
+                let out = placed::restore(&mut online_state.placed, &mut placed::Live { world: &mut sim.world }, &rows, seeded, from, |r| names.contains(&owner(r)));
+                let mut keep = out.put;
+                for (old, new) in &out.moved {
+                    if let Some(e) = kept.iter_mut().find(|(n, _)| *n == owner(*old)) {
+                        e.0 = owner(*new);
+                        if let Some(k) = keep.iter_mut().find(|(r, _)| r.reference == *new) {
+                            k.1 = Some(e.1.clone());
+                        }
+                    }
+                }
+                info!(
+                    "placed: {} rows kept: {} stand as the snapshot had them, {} there again, {} placed again ({} under a new number), {} gone after the snapshot gone{}; new run-time numbers from {:#010X}",
+                    rows.len(),
+                    out.kept,
+                    out.undeleted,
+                    out.placed,
+                    out.moved.len(),
+                    out.removed,
+                    if seeded { String::new() } else { format!(", {} of the snapshot kept as rows for the first time", out.seeded) },
+                    sim.world.next_created()
+                );
+                if let Some(store) = online_state.characters.store() {
+                    store.set_placed(keep, out.gone, true);
+                }
+            }
+            // A run-time reference's rows hold only on the world they were kept in: a
+            // placed container's (above) always; another's (an actor's) only on the
+            // snapshot (`online::snapshot`): a new world's references of those numbers are
+            // others. Rows of a number no container has now (an older box's, its number
+            // given again before §26.46) are kept in the database, not put anywhere.
             let snapshot = super::snapshot::restored();
+            let mut orphans: Vec<&str> = Vec::new();
             for (name, rows) in &kept {
                 let Some(c) = name.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) else { continue };
-                if c >= 0xFF00_0000 && !snapshot {
+                let run_time = FormId(c).is_dynamic();
+                let holds = !run_time || online_state.placed.is_kept(c) || (snapshot && sim.world.peek(FormId(c)).is_some_and(|s| sim.world.forms.sig(s.base) != Some(*b"CONT")));
+                if !holds {
+                    orphans.push(name);
                     continue;
                 }
                 if let Ok(inv) = sim.world.inventory_mut(FormId(c)) {
                     *inv = inventory_of(rows);
                     put += 1;
+                } else if run_time {
+                    orphans.push(name);
                 }
             }
             info!("stash: {put} of {} containers players changed are as the database keeps them", kept.len());
+            if !orphans.is_empty() {
+                warn!("stash: {} containers' rows name a run-time number no container has now (kept in the database, not used): {}", orphans.len(), orphans.join(" "));
+            }
             // And the loose references the players' hands changed (§26.45).
             if let Some((rows, seeded)) = online_state.characters.take_kept_loose() {
                 let out = super::server::loose::restore(&mut super::server::loose::Live { world: &mut sim.world }, &rows, seeded);

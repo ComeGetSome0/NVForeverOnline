@@ -19,6 +19,7 @@ pub(super) mod ops;
 pub(super) mod holdings;
 pub(super) mod ownership;
 pub(super) mod passages;
+pub(super) mod placed;
 pub mod respawn;
 pub mod roles;
 pub(super) mod sessions;
@@ -81,5 +82,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, life::lives_server.after(replication::replicate).before(stash::share_containers_server))
         // The operations' writes kept and their answers sent (`ops`, stage 4), after every system
         // that makes them.
-        .add_systems(Update, ops::ops_server.after(trade::trades_server).after(stash::share_containers_server).after(wagers::wagers_server).after(life::lives_server).after(progress).after(replication::replicate));
+        .add_systems(Update, ops::ops_server.after(trade::trades_server).after(stash::share_containers_server).after(wagers::wagers_server).after(life::lives_server).after(progress).after(replication::replicate))
+        // The containers it made at run time and the numbers reserved (`placed`, §26.46),
+        // after the systems that make or take them away.
+        .add_systems(Update, placed::placed_server.after(ops::ops_server).after(admin::admin).after(events::events_server).after(respawn::world_respawn));
 }
