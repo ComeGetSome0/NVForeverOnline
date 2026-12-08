@@ -343,6 +343,27 @@ impl Ops {
         self.journal.get(key)
     }
 
+    /// A numbered command heard before (§26.46: a container's take or put, a drop, a
+    /// pickup): the answer to send again (`Some(None)`: none, it came off whole); nothing is
+    /// checked or made again. `None`: heard for the first time (or no number).
+    pub fn replay(&self, key: Option<Key>) -> Option<Option<Vec<u8>>> {
+        let k = key?;
+        let e = self.journal.get(&k)?;
+        info!("ops: {} #{} of {} heard again: {:?}, answered as the first", k.kind, k.serial, k.session, e.state);
+        Some(e.reply.clone())
+    }
+
+    /// The answer sent to numbered command `key` (`None`: none, it came off whole), kept so
+    /// a copy heard again gets the same ([`Ops::replay`]). One refused before any
+    /// operation (out of reach, locked) is kept as refused (`why`).
+    pub fn answered(&mut self, key: Option<Key>, why: &str, reply: Option<Vec<u8>>) {
+        let Some(k) = key else { return };
+        match self.journal.get_mut(&k) {
+            Some(e) => e.reply = reply,
+            None => self.journal.record(k, Entry { state: State::Refused(why.to_string()), reply }),
+        }
+    }
+
     /// Keep `key`'s answer when it made no operation (a steal noticed, a refusal found
     /// before a plan): heard again, it is answered the same.
     pub fn remember(&mut self, key: Key, why: String, reply: Option<Vec<u8>>) {
@@ -1182,5 +1203,103 @@ mod tests {
     /// A second connection to the test's database file, as another program would open it.
     fn rusqlite_side(path: &std::path::Path) -> nvf_store::Connection {
         nvf_store::Connection::open(path).unwrap()
+    }
+
+    /// A player's numbered command heard again as the handlers take it (§26.46): the
+    /// number first ([`Ops::replay`]); new, `make` it and keep its answer.
+    fn heard(ops: &mut Ops, w: &mut World, key: Key, make: impl FnOnce(&mut Ops, &mut World) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+        match ops.replay(Some(key)) {
+            Some(again) => again,
+            None => make(ops, w),
+        }
+    }
+
+    /// A container's take and put, each heard twice (§26.46): made once, and the copy
+    /// answered as the first: nothing for one that came off whole, the same refusal for
+    /// one that came short (never a refusal the first did not get, which would make the
+    /// player's game undo a move the server made).
+    #[test]
+    fn a_take_or_a_put_heard_again_is_answered_as_the_first() {
+        use crate::online::stash::stash_move;
+        let path = temp("stash-again");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let s = session(1, 2);
+        let take = |serial: u32, item: u32, count: i32| {
+            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (1, false), (0x0010_4C40, item, count), Ok(())).1
+        };
+        let put = |serial: u32, item: u32, count: i32| {
+            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (1, true), (0x0010_4C40, item, count), Ok(())).1
+        };
+        let key = |serial| Key { session: s, kind: "stash", serial };
+        // The pistol taken whole: no answer, twice.
+        for _ in 0..2 {
+            assert_eq!(heard(&mut ops, &mut w, key(1), take(1, PISTOL, 1)), None);
+        }
+        assert_eq!((count(&w, A, PISTOL), count(&w, BOX, PISTOL)), (1, 0));
+        // 15 caps asked, 10 there: 10 taken, 5 refused; the copy gets the same 5.
+        let first = heard(&mut ops, &mut w, key(2), take(2, CAPS, 15));
+        let want = nvf_net::repl::pack_stash(&nvf_net::repl::Stash::Refused { container: 0x0010_4C40, item: CAPS, count: 5, put: false, gone: true });
+        assert_eq!(first.as_deref(), Some(&want[..]));
+        w.inv.get_mut(&BOX).unwrap().add(FormId(CAPS), 7);
+        assert_eq!(heard(&mut ops, &mut w, key(2), take(2, CAPS, 15)).as_deref(), Some(&want[..]), "the same refusal");
+        assert_eq!((count(&w, A, CAPS), count(&w, BOX, CAPS)), (110, 7), "taken once");
+        // 2 Stimpaks put, heard twice: put once.
+        for _ in 0..2 {
+            assert_eq!(heard(&mut ops, &mut w, key(3), put(3, STIMPAK, 2)), None);
+        }
+        assert_eq!((count(&w, A, STIMPAK), count(&w, BOX, STIMPAK)), (0, 2));
+        // Out of reach: refused, and the copy refused the same without a check.
+        let far = |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(key(4)), "Arcade", (1, false), (0x0010_4C40, STIMPAK, 1), Err("out of reach".into())).1;
+        let refused = heard(&mut ops, &mut w, key(4), far);
+        assert!(refused.is_some());
+        assert_eq!(heard(&mut ops, &mut w, key(4), |_, _| panic!("made again")), refused);
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((kept(&path, A, PISTOL), kept(&path, A, CAPS), kept(&path, A, STIMPAK), kept(&path, BOX, STIMPAK)), (1, 110, 0, 2), "the database as the world");
+        assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 3, "three operations, none twice");
+    }
+
+    /// A drop and a pickup, each heard twice (§26.46): one operation each, one row; the
+    /// copy of the drop gets the same reference's number, the copy of the pickup nothing.
+    #[test]
+    fn a_drop_or_a_pickup_heard_again_is_answered_as_the_first() {
+        use nvf_net::repl::{pack_loose, Loose as Wire};
+        let path = temp("loose-again");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        let s = session(1, 9);
+        let row = nvf_store::LooseRow { reference: 0, lies: true, form: STIMPAK, count: 1, cell: 0x0001_0D0A, pos: [1.0, 2.0, 3.0], ..Default::default() };
+        let mut made = Vec::new();
+        let drop = Key { session: s, kind: "drop", serial: 1 };
+        for _ in 0..2 {
+            let answer = heard(&mut ops, &mut w, drop, |ops, w| {
+                let r = w.ground.place(&row, false).unwrap();
+                made.push(r);
+                let mut plan = Plan::new();
+                plan.take(A, STIMPAK, 1);
+                assert!(ops.execute(w, Command::new("drop", "Arcade", String::new(), plan).keyed(Some(drop)).loose(Loose::Lies(nvf_store::LooseRow { reference: r, ..row.clone() }))).done());
+                let bytes = pack_loose(&Wire::Made { local: 0xFF80_0001, host: r });
+                ops.answered(Some(drop), "", Some(bytes.clone()));
+                Some(bytes)
+            });
+            assert_eq!(answer, Some(pack_loose(&Wire::Made { local: 0xFF80_0001, host: made[0] })));
+        }
+        assert_eq!((made.len(), count(&w, A, STIMPAK), lying(&w, STIMPAK)), (1, 1, 1), "dropped once");
+        let pickup = Key { session: s, kind: "pickup", serial: 2 };
+        for _ in 0..2 {
+            let answer = heard(&mut ops, &mut w, pickup, |ops, w| {
+                let mut plan = Plan::new();
+                plan.give(A, STIMPAK, 1);
+                assert!(ops.execute(w, Command::new("pickup", "Arcade", String::new(), plan).keyed(Some(pickup)).loose(Loose::Gone(made[0]))).done());
+                w.ground.remove(made[0]);
+                ops.answered(Some(pickup), "", None);
+                None
+            });
+            assert_eq!(answer, None);
+        }
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((count(&w, A, STIMPAK), lying(&w, STIMPAK), kept(&path, A, STIMPAK)), (2, 0, 2), "picked up once");
+        let st = nvf_store::Store::open(&path).unwrap();
+        assert_eq!((st.operations().unwrap().len(), st.loose().unwrap().len()), (2, 0));
     }
 }

@@ -718,11 +718,13 @@ pub enum Loose {
     /// Guest to host: the guest dropped `count` of `base`; its own reference `local` has
     /// come to rest there. The host makes it in its world. `mods` and `condition` are the
     /// dropped unit's, for the server to take that unit off the stand-in (§26.41).
-    Dropped { local: u32, base: u32, count: i32, cell: u32, pos: [f32; 3], rot: [f32; 3], mods: u8, condition: Option<f32> },
+    /// `serial`: the command's own number (§26.46): heard again, it is answered as the
+    /// first time and not made again.
+    Dropped { serial: u32, local: u32, base: u32, count: i32, cell: u32, pos: [f32; 3], rot: [f32; 3], mods: u8, condition: Option<f32> },
     /// Host to the dropping guest: its `local` reference is `host` in the host's world.
     Made { local: u32, host: u32 },
-    /// Guest to host: the guest took the host's `reference`.
-    Took { reference: u32 },
+    /// Guest to host: the guest took the host's `reference` (`serial` as `Dropped`'s).
+    Took { serial: u32, reference: u32 },
     /// Host to guest: someone took `reference` first: the guest gives back the `count` of
     /// `base` its own game put in its inventory.
     Refused { reference: u32, base: u32, count: i32 },
@@ -743,8 +745,9 @@ pub fn pack_loose(l: &Loose) -> Vec<u8> {
     // A tag, then whole words.
     let mut u = |v: u32| b.extend_from_slice(&v.to_le_bytes());
     match *l {
-        Loose::Dropped { local, base, count, cell, pos, rot, mods, condition } => {
+        Loose::Dropped { serial, local, base, count, cell, pos, rot, mods, condition } => {
             u(0);
+            u(serial);
             u(local);
             u(base);
             u(count as u32);
@@ -760,8 +763,9 @@ pub fn pack_loose(l: &Loose) -> Vec<u8> {
             u(local);
             u(host);
         }
-        Loose::Took { reference } => {
+        Loose::Took { serial, reference } => {
             u(2);
+            u(serial);
             u(reference);
         }
         Loose::Refused { reference, base, count } => {
@@ -782,14 +786,14 @@ pub fn unpack_loose(item: &[u8]) -> Option<Loose> {
     let mut r = Reader(rest);
     Some(match r.u32()? {
         0 => {
-            let (local, base, count, cell) = (r.u32()?, r.u32()?, r.u32()? as i32, r.u32()?);
+            let (serial, local, base, count, cell) = (r.u32()?, r.u32()?, r.u32()?, r.u32()? as i32, r.u32()?);
             let pos = [r.f32()?, r.f32()?, r.f32()?];
             let rot = [r.f32()?, r.f32()?, r.f32()?];
             let mods = (r.u32()? & 7) as u8;
-            Loose::Dropped { local, base, count, cell, pos, rot, mods, condition: condition_of(r.u32()?) }
+            Loose::Dropped { serial, local, base, count, cell, pos, rot, mods, condition: condition_of(r.u32()?) }
         }
         1 => Loose::Made { local: r.u32()?, host: r.u32()? },
-        2 => Loose::Took { reference: r.u32()? },
+        2 => Loose::Took { serial: r.u32()?, reference: r.u32()? },
         3 => Loose::Refused { reference: r.u32()?, base: r.u32()?, count: r.u32()? as i32 },
         _ => return None,
     })
@@ -807,9 +811,11 @@ pub enum Stash {
     /// Client to server: the menu closed.
     Close { container: u32 },
     /// Client to server: the player took `count` of `item` (its own game moved it).
-    Take { container: u32, item: u32, count: i32 },
-    /// Client to server: the player put `count` of `item` in.
-    Put { container: u32, item: u32, count: i32 },
+    /// `serial`: the command's own number (§26.46): heard again, it is answered as the
+    /// first time ([`Stash::Refused`] again, or nothing) and not made again.
+    Take { serial: u32, container: u32, item: u32, count: i32 },
+    /// Client to server: the player put `count` of `item` in (`serial` as `Take`'s).
+    Put { serial: u32, container: u32, item: u32, count: i32 },
     /// Server to client: page `page` of `pages` of `container`'s contents as of `serial`
     /// (form, count), at most [`STASH_PAGE`] a page.
     View { container: u32, serial: u32, page: u16, pages: u16, items: Vec<(u32, i32)> },
@@ -851,14 +857,16 @@ pub fn pack_stash(m: &Stash) -> Vec<u8> {
             u(1);
             u(*container);
         }
-        Stash::Take { container, item, count } => {
+        Stash::Take { serial, container, item, count } => {
             u(2);
+            u(*serial);
             u(*container);
             u(*item);
             u(*count as u32);
         }
-        Stash::Put { container, item, count } => {
+        Stash::Put { serial, container, item, count } => {
             u(3);
+            u(*serial);
             u(*container);
             u(*item);
             u(*count as u32);
@@ -908,8 +916,8 @@ pub fn unpack_stash(item: &[u8]) -> Option<Stash> {
     let m = match r.u32()? {
         0 => Stash::Open { container: r.u32()? },
         1 => Stash::Close { container: r.u32()? },
-        2 => Stash::Take { container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
-        3 => Stash::Put { container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
+        2 => Stash::Take { serial: r.u32()?, container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
+        3 => Stash::Put { serial: r.u32()?, container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
         4 => {
             let (container, serial, pp, n) = (r.u32()?, r.u32()?, r.u32()?, r.u32()? as usize);
             let (page, pages) = ((pp & 0xFFFF) as u16, (pp >> 16) as u16);
@@ -1656,8 +1664,8 @@ mod tests {
         let all = [
             Stash::Open { container: 0x0010_4C40 },
             Stash::Close { container: 0x0010_4C40 },
-            Stash::Take { container: 0x0010_4C40, item: 0x0F, count: 25 },
-            Stash::Put { container: 0xFF00_0042, item: 0x0001_5169, count: 1 },
+            Stash::Take { serial: 9, container: 0x0010_4C40, item: 0x0F, count: 25 },
+            Stash::Put { serial: u32::MAX, container: 0xFF00_0042, item: 0x0001_5169, count: 1 },
             Stash::View { container: 0x0010_4C40, serial: 7, page: 1, pages: 2, items: vec![(0x0F, 120), (0x0001_5169, -1)] },
             Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 25, put: true, gone: false },
             Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 1, put: false, gone: true },
@@ -1750,10 +1758,10 @@ mod tests {
     #[test]
     fn every_loose_message_round_trips() {
         let all = [
-            Loose::Dropped { local: 0xFF80_0001, base: 0x15169, count: 3, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0, 0.1, 3.0], mods: 0, condition: None },
-            Loose::Dropped { local: 0xFF80_0002, base: 0x7EA24, count: 1, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0; 3], mods: 5, condition: Some(0.84) },
+            Loose::Dropped { serial: 1, local: 0xFF80_0001, base: 0x15169, count: 3, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0, 0.1, 3.0], mods: 0, condition: None },
+            Loose::Dropped { serial: 2, local: 0xFF80_0002, base: 0x7EA24, count: 1, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0; 3], mods: 5, condition: Some(0.84) },
             Loose::Made { local: 0xFF80_0001, host: 0xFF00_0042 },
-            Loose::Took { reference: 0xFF00_0042 },
+            Loose::Took { serial: 3, reference: 0xFF00_0042 },
             Loose::Refused { reference: 0xFF00_0042, base: 0x15169, count: 3 },
         ];
         for l in all {
@@ -1762,6 +1770,20 @@ mod tests {
             assert_eq!(unpack_loose(&b[..b.len() - 1]), None);
             assert!(unpack_carry(&b).is_none() && unpack_changes(&b).is_none());
         }
+    }
+
+    /// The commands that carry their own number (protocol 179, §26.46): the number is the
+    /// first word after the message's tag, the rest as in 178.
+    #[test]
+    fn the_numbered_commands_are_these_bytes() {
+        let hex = |b: Vec<u8>| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let k = |kind: u8, words: &str| format!("{kind:02x}{words}");
+        assert_eq!(hex(pack_stash(&Stash::Take { serial: 0x0102_0304, container: 0x0010_4C40, item: 0x0F, count: 2 })), k(kind::STASH, "0200000004030201404c10000f00000002000000"));
+        assert_eq!(hex(pack_stash(&Stash::Put { serial: 5, container: 7, item: 8, count: 1 })), k(kind::STASH, "0300000005000000070000000800000001000000"));
+        assert_eq!(hex(pack_loose(&Loose::Took { serial: 6, reference: 0xFF00_0042 })), k(kind::LOOSE, "0200000006000000420000ff"));
+        let d = pack_loose(&Loose::Dropped { serial: 6, local: 0xFF80_0001, base: 0x0F, count: 3, cell: 0, pos: [0.0; 3], rot: [0.0; 3], mods: 0, condition: None });
+        assert_eq!(hex(d[..13].to_vec()), k(kind::LOOSE, "0000000006000000010080ff"));
+        assert_eq!(d.len(), 1 + 4 * 14);
     }
 
     #[test]

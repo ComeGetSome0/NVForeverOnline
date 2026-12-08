@@ -36,7 +36,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
-use super::server::ops::{Command, Holder, How, Live, Loose as KeptLoose, Outcome};
+use super::server::ops::{Command, Holder, How, Key, Live, Loose as KeptLoose, Ops, Outcome};
 use nvf_net::repl::{self, comp, ActorPose, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -1279,6 +1279,15 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
     }
 }
 
+/// The next number of this game's commands that change items on the server (a container's
+/// take or put, a drop, a pickup; §26.46): the server answers a copy heard again as it did
+/// the first and makes it once. One count for the whole run, so a session back by its
+/// token never gives an old number again.
+pub(super) fn command_serial() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// How long a guest's dropped item lies still (within [`DROP_STILL`] units) before it goes
 /// to the host as at rest: its body need not sleep (a dropped pistol lay still for 10 s
 /// without sleeping in the first two-window run, 2026-11-09).
@@ -1298,7 +1307,16 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
         let who = online_state.peers.get(&id).map_or_else(|| format!("player {}", id + 1), |p| p.name.clone());
         let at: Option<Spot> = actor.and_then(|a| checks::spot_of(&sim.world, a));
         match l {
-            Loose::Dropped { local, base, count, cell, pos, rot, mods, condition } => {
+            Loose::Dropped { serial, local, base, count, cell, pos, rot, mods, condition } => {
+                // The command's own number (§26.46): heard again, answered as the first
+                // (its reference's number, or its refusal) and not made again.
+                let key = online_state.sessions.current(id).map(|session| Key { session, kind: "drop", serial });
+                if let Some(again) = online_state.ops.replay(key) {
+                    if let Some(r) = again {
+                        link.send_reliable(Some(id), r);
+                    }
+                    continue;
+                }
                 let cell = (cell != 0).then_some(FormId(cell));
                 let held = super::characters::held_by(&online_state.characters, actor, &sim.world, id, base);
                 let judged = checks::drop_count(held, count).and_then(|n| {
@@ -1313,7 +1331,7 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                         let what = format!("{} x{count} ({base:#010X}): {why}", sim.name(FormId(base)).unwrap_or("?"));
                         online_state.checks.refuse(online_state.characters.store(), &who, id, "drop", &what, now);
                         // Its game takes its own copy away, and is told what it holds.
-                        link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference: local, base, count: 0 }));
+                        answer(link, &mut online_state.ops, id, key, &why, Loose::Refused { reference: local, base, count: 0 });
                         online_state.characters.recount(id, base);
                         continue;
                     }
@@ -1337,7 +1355,7 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                                 let _ = sim.world.set_deleted(made, true);
                                 let what = format!("{} x{count} ({base:#010X}): {other:?}", sim.name(FormId(base)).unwrap_or("?"));
                                 online_state.checks.refuse(online_state.characters.store(), &who, id, "drop", &what, now);
-                                link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference: local, base, count: 0 }));
+                                answer(link, &mut online_state.ops, id, key, &what, Loose::Refused { reference: local, base, count: 0 });
                                 online_state.characters.recount(id, base);
                                 continue;
                             }
@@ -1358,16 +1376,24 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                             online_state.characters.recount(id, base);
                         }
                         info!("replication: player {} dropped {} x{n}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"));
-                        link.send_reliable(Some(id), repl::pack_loose(&Loose::Made { local, host: made.0 }));
+                        answer(link, &mut online_state.ops, id, key, "", Loose::Made { local, host: made.0 });
                     }
                     Err(e) => {
                         warn!("replication: player {}'s dropped {base:#010X} cannot be made here: {e:?}", id + 1);
-                        link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference: local, base, count: 0 }));
+                        answer(link, &mut online_state.ops, id, key, "cannot be made", Loose::Refused { reference: local, base, count: 0 });
                         online_state.characters.recount(id, base);
                     }
                 }
             }
-            Loose::Took { reference } => {
+            Loose::Took { serial, reference } => {
+                // Its own number, as a drop's.
+                let key = online_state.sessions.current(id).map(|session| Key { session, kind: "pickup", serial });
+                if let Some(again) = online_state.ops.replay(key) {
+                    if let Some(r) = again {
+                        link.send_reliable(Some(id), r);
+                    }
+                    continue;
+                }
                 let rf = FormId(reference);
                 // Online, any loose item of the world (one the plugins placed too): it is read in
                 // (`get`: not yet changed, it has no state of its own).
@@ -1382,7 +1408,7 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                         if let Err(why) = checks::within(at, checks::spot_of(&sim.world, rf), checks::PICK_REACH) {
                             let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
                             online_state.checks.refuse(online_state.characters.store(), &who, id, "pickup", &what, now);
-                            link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
+                            answer(link, &mut online_state.ops, id, key, &what, Loose::Refused { reference, base, count });
                             r.resend(id, reference);
                             continue;
                         }
@@ -1406,8 +1432,9 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                         }
                         let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
                         if let Outcome::Refused(why) = online_state.ops.execute(&mut live, cmd) {
-                            online_state.checks.refuse(online_state.characters.store(), &who, id, "pickup", &format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?")), now);
-                            link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
+                            let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
+                            online_state.checks.refuse(online_state.characters.store(), &who, id, "pickup", &what, now);
+                            answer(link, &mut online_state.ops, id, key, &what, Loose::Refused { reference, base, count });
                             r.resend(id, reference);
                             continue;
                         }
@@ -1420,14 +1447,25 @@ fn host_loose(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
                     }
                     Some((base, count, false, _)) => {
                         info!("replication: player {} took {} {rf}, but it was already taken: it gives it back", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
-                        link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
+                        answer(link, &mut online_state.ops, id, key, "taken already", Loose::Refused { reference, base, count });
                     }
-                    None => warn!("replication: player {} took {rf}, which is no player's dropped item here", id + 1),
+                    None => {
+                        warn!("replication: player {} took {rf}, which is no player's dropped item here", id + 1);
+                        online_state.ops.answered(key, "no such item", None);
+                    }
                 }
             }
             Loose::Made { .. } | Loose::Refused { .. } => {}
         }
     }
+}
+
+/// The server's answer to a player's numbered drop or pickup (§26.46): sent, and kept under
+/// its number so a copy heard again gets it again.
+fn answer(link: &Link, ops: &mut Ops, id: u8, key: Option<Key>, why: &str, l: Loose) {
+    let bytes = repl::pack_loose(&l);
+    ops.answered(key, why, Some(bytes.clone()));
+    link.send_reliable(Some(id), bytes);
 }
 
 /// A client: the forging test aid's acts (`online::server::checks` module notes), one
@@ -1451,9 +1489,9 @@ fn forge(online_state: &mut OnlineState, sim: &nvf_play::sim::SimState, now: f32
             if far {
                 pos[0] += 5000.0;
             }
-            link.send_reliable(None, repl::pack_loose(&Loose::Dropped { local: 0xFF8F_0000 + n as u32, base: form, count, cell, pos, rot: [0.0; 3], mods: 0, condition: None }));
+            link.send_reliable(None, repl::pack_loose(&Loose::Dropped { serial: command_serial(), local: 0xFF8F_0000 + n as u32, base: form, count, cell, pos, rot: [0.0; 3], mods: 0, condition: None }));
         }
-        Act::Take(reference) => link.send_reliable(None, repl::pack_loose(&Loose::Took { reference })),
+        Act::Take(reference) => link.send_reliable(None, repl::pack_loose(&Loose::Took { serial: command_serial(), reference })),
         Act::Unlock { reference, terminal } => link.send_unlock(reference, terminal),
         Act::Door { reference, open } => link.send_door(reference, open),
         Act::Wield(form) => checks::WIELDED.store(form, std::sync::atomic::Ordering::Relaxed),
@@ -1522,7 +1560,7 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
                 None => {
                     // Taken back here before the host had it: taken there too.
                     info!("replication: this player's dropped {lf} was taken back before the host made it ({hf}): taken there too");
-                    link.send_reliable(None, repl::pack_loose(&Loose::Took { reference: host }));
+                    link.send_reliable(None, repl::pack_loose(&Loose::Took { serial: command_serial(), reference: host }));
                 }
             }
         }
@@ -1555,7 +1593,7 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
         }
         r.loose += 1;
         info!("replication: this player took {} {k:#010X} from the world: asked of the server", sim.ref_name(None, k).unwrap_or("?"));
-        link.send_reliable(None, repl::pack_loose(&Loose::Took { reference: k }));
+        link.send_reliable(None, repl::pack_loose(&Loose::Took { serial: command_serial(), reference: k }));
     }
     type Mine = (FormId, u32, i32, u32, [f32; 3], [f32; 3], fnv_sim::inventory::Extra);
     let mine: Vec<Mine> = sim
@@ -1579,7 +1617,7 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
         if !sleeping && now - still < DROP_REST && now - since < CARRY_FALL_MAX {
             continue;
         }
-        link.send_reliable(None, repl::pack_loose(&Loose::Dropped { local: k.0, base, count, cell, pos, rot, mods: unit.mods, condition: unit.condition }));
+        link.send_reliable(None, repl::pack_loose(&Loose::Dropped { serial: command_serial(), local: k.0, base, count, cell, pos, rot, mods: unit.mods, condition: unit.condition }));
         r.drops_sent.insert(k.0);
         r.drops_waiting.remove(&k.0);
         r.loose += 1;
@@ -1593,7 +1631,7 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
         }
         r.loose += 1;
         info!("replication: this player took the dropped {} {k:#010X}: asked of the host", sim.ref_name(None, k).unwrap_or("?"));
-        link.send_reliable(None, repl::pack_loose(&Loose::Took { reference: k }));
+        link.send_reliable(None, repl::pack_loose(&Loose::Took { serial: command_serial(), reference: k }));
     }
 }
 

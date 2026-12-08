@@ -34,7 +34,8 @@
 //! cell given as the Mojave's worldspace, the space the server checks), and prints the
 //! server's answer; with `NVF_NETBOT_PICKUP=1` it picks the dropped reference up again 4
 //! seconds after the server made it, or with `NVF_NETBOT_PICKUP=0x<reference>` that
-//! reference 5 seconds after the log-in (the loose items the server keeps, §26.45).
+//! reference 5 seconds after the log-in (the loose items the server keeps, §26.45). The
+//! drop and the pickup are each sent twice under one number (§26.46).
 
 use nvf_net::net::{new_token, Event, InputFrame, Place, PlayerState, Progress, Session, DEFAULT_PORT, VERSION};
 use nvf_net::repl::{self, chat_channel, Account, Chat, Loose, Stash};
@@ -64,14 +65,17 @@ fn spot(i: usize, n: usize, spacing: f32) -> [f32; 3] {
 const SHEET: &str = r#"{"look":null,"name":"NetBot {}","special":[6,6,6,6,6,5,5],"tags":[37,41,43],"traits":[]}"#;
 
 /// The first bot's steps with a container (`NVF_NETBOT_STASH`): caps (`0x0000000F`) put
-/// and taken, a take of more than is there, a put of Stimpaks (`0x00015169`) it does not
-/// hold, the same take sent twice at once; `None` asks the contents again.
-const STASH_STEPS: [Option<(bool, u32, i32, u8)>; 7] = [
+/// and taken, a take of more than is there, a put of Stimpaks (`0x00015169`), a take of 2
+/// of them sent twice under one number (taken once, §26.46), a take of caps that are not
+/// there sent twice (refused, and the copy answered the same); `None` asks the contents
+/// again.
+const STASH_STEPS: [Option<(bool, u32, i32, u8)>; 8] = [
     None,
     Some((true, 0x0000_000F, 10, 1)),
     Some((false, 0x0000_000F, 4, 1)),
     Some((false, 0x0000_000F, 1000, 1)),
     Some((true, 0x0001_5169, 5, 1)),
+    Some((false, 0x0001_5169, 2, 2)),
     Some((false, 0x0000_000F, 4, 2)),
     None,
 ];
@@ -136,6 +140,8 @@ fn main() {
     // The drop (`NVF_NETBOT_DROP`): asked once; the server's reference and when it came;
     // the pickup asked.
     let drop_caps = aid("NVF_NETBOT_DROP").map(|n| n as i32);
+    // The first bot's commands' numbers (§26.46).
+    let mut serial: u32 = 0;
     let pick_up = aid("NVF_NETBOT_PICKUP").is_some();
     // Or a reference named (hex, `0x...`): picked up 5 seconds after the log-in.
     let pick_ref = std::env::var("NVF_NETBOT_PICKUP").ok().and_then(|v| v.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()));
@@ -180,20 +186,30 @@ fn main() {
             }
             if i == 0 && *login == Login::In {
                 let since = t - *in_at.get_or_insert(t);
+                // Each sent twice under one number (§26.46): the copy is answered as the
+                // first and not made again.
                 if let Some(n) = drop_caps.filter(|_| drop_sent.is_none() && since >= 5.0) {
-                    let m = Loose::Dropped { local: 0xFF80_0001, base: 0x0000_000F, count: n, cell: MOJAVE, pos: feet, rot: [0.0; 3], mods: 0, condition: None };
+                    serial += 1;
+                    let m = Loose::Dropped { serial, local: 0xFF80_0001, base: 0x0000_000F, count: n, cell: MOJAVE, pos: feet, rot: [0.0; 3], mods: 0, condition: None };
                     s.send_reliable(None, repl::pack_loose(&m));
-                    println!("netbot 1: dropped {n} caps at ({:.0}, {:.0}, {:.0})", feet[0], feet[1], feet[2]);
+                    s.send_reliable(None, repl::pack_loose(&m));
+                    println!("netbot 1: dropped {n} caps at ({:.0}, {:.0}, {:.0}), sent twice as #{serial}", feet[0], feet[1], feet[2]);
                     drop_sent = Some(t);
                 }
                 if let Some(r) = pick_ref.filter(|_| !took && since >= 5.0) {
-                    s.send_reliable(None, repl::pack_loose(&Loose::Took { reference: r }));
-                    println!("netbot 1: picked up {r:#010X}");
+                    serial += 1;
+                    let m = repl::pack_loose(&Loose::Took { serial, reference: r });
+                    s.send_reliable(None, m.clone());
+                    s.send_reliable(None, m);
+                    println!("netbot 1: picked up {r:#010X}, sent twice as #{serial}");
                     took = true;
                 }
                 if let Some((host, at)) = made.filter(|_| pick_up && !took && t >= made.map_or(0.0, |m| m.1) + 4.0) {
-                    s.send_reliable(None, repl::pack_loose(&Loose::Took { reference: host }));
-                    println!("netbot 1: picked up {host:#010X} (made {:.1} s ago)", t - at);
+                    serial += 1;
+                    let m = repl::pack_loose(&Loose::Took { serial, reference: host });
+                    s.send_reliable(None, m.clone());
+                    s.send_reliable(None, m);
+                    println!("netbot 1: picked up {host:#010X} (made {:.1} s ago), sent twice as #{serial}", t - at);
                     took = true;
                 }
                 if let (None, Some(f)) = (stash, stash_file.as_deref()) {
@@ -201,10 +217,12 @@ fn main() {
                     step_at = t;
                 }
                 if let Some(c) = stash.filter(|_| step < STASH_STEPS.len() && t >= step_at) {
+                    serial += 1;
+                    // A step sent more than once is one command (one number) heard again.
                     let (m, times) = match STASH_STEPS[step] {
                         None => (Stash::Open { container: c }, 1),
-                        Some((true, item, count, k)) => (Stash::Put { container: c, item, count }, k),
-                        Some((false, item, count, k)) => (Stash::Take { container: c, item, count }, k),
+                        Some((true, item, count, k)) => (Stash::Put { serial, container: c, item, count }, k),
+                        Some((false, item, count, k)) => (Stash::Take { serial, container: c, item, count }, k),
                     };
                     for _ in 0..times {
                         s.send_reliable(None, repl::pack_stash(&m));

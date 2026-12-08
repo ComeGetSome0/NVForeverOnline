@@ -165,7 +165,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 178 (26.41): a player's state carries its weapon's mods (`PlayerState::weapon_mods`), a
 /// dropped item tells its unit's mods and condition (`repl::Loose::Dropped`) and a shared
 /// item its own (`repl::Value::Item`).
-pub const VERSION: u16 = 178;
+/// 179 (26.46): a container's take and put (`repl::Stash::Take`, `Stash::Put`), a drop and a
+/// pickup (`repl::Loose::Dropped`, `Loose::Took`) carry the command's own number, so a
+/// copy heard again is answered as the first and not made again.
+pub const VERSION: u16 = 179;
 
 mod codec;
 #[doc(hidden)]

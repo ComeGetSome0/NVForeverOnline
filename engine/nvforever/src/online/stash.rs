@@ -280,8 +280,17 @@ pub fn share_containers_server(
                     w.remove(&id);
                 }
             }
-            Stash::Take { container, item, count } | Stash::Put { container, item, count } if count > 0 => {
+            Stash::Take { serial, container, item, count } | Stash::Put { serial, container, item, count } if count > 0 => {
                 let put = matches!(m, Stash::Put { .. });
+                // The command's own number (§26.46): heard again, answered as the first
+                // (its refusal again, or nothing) and not checked or made again.
+                let key = online_state.sessions.current(id).map(|session| Key { session, kind: "stash", serial });
+                if let Some(again) = online_state.ops.replay(key) {
+                    if let Some(r) = again {
+                        link.send_reliable(Some(id), r);
+                    }
+                    continue;
+                }
                 let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
                 let reach = match (actor, script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
                     (Some(a), Some(rt)) => nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(a, FormId(container))),
@@ -296,35 +305,11 @@ pub fn share_containers_server(
                 };
                 // Locked here: its lock was not opened (§26.20).
                 let reach = reach.and_then(|d| if locked(sim, container) { Err("locked here".to_string()) } else { Ok(d) });
-                let reached = reach.is_ok();
-                // An operation (`server::ops`): as much as the giving side holds (the first
-                // request read wins the last of an item; a put of what the player does not
-                // hold is refused, it made no dupe), both sides at once, kept as one.
-                let (player, there) = (Holder::Player(id), Holder::Container(c));
-                let (from, to) = if put { (player, there) } else { (there, player) };
-                let done = match reach {
-                    Err(why) => {
-                        warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
-                        0
-                    }
-                    Ok(_) => {
-                        let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-                        let has = live.inventory(from).map_or(0, |inv| inv.free_count(i));
-                        let n = count.min(has);
-                        let mut plan = Plan::new();
-                        plan.moving(from, to, &std::collections::BTreeMap::from([(item, i64::from(n))]));
-                        let detail = format!("{n} of {item:#010X} {} {container:#010X}", if put { "in" } else { "from" });
-                        let cmd = Command::new(if put { "put" } else { "take" }, &name(id), detail, plan);
-                        match online_state.ops.execute(&mut live, cmd) {
-                            Outcome::Done(_) => n,
-                            Outcome::Refused(why) => {
-                                warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
-                                0
-                            }
-                            Outcome::Repeat(_) => 0,
-                        }
-                    }
-                };
+                let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+                let (done, reply, why) = stash_move(&mut online_state.ops, &mut live, key, &name(id), (id, put), (container, item, count), reach.map(|_| ()));
+                if !why.is_empty() {
+                    warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
+                }
                 if done > 0 {
                     changed.insert(container);
                     st.moves += 1;
@@ -341,13 +326,11 @@ pub fn share_containers_server(
                     }
                     info!("stash: {} {} {done} of {} {} {}", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, sim.ref_name(None, container).unwrap_or("?"));
                 }
-                if done < count {
-                    if !put && done == 0 {
-                        info!("stash: {} took {count} of {} from {c}, gone already (another player was first): given back", name(id), sim.name(i).unwrap_or("?"));
-                    }
-                    // Within reach and still short: another player took it first.
-                    let gone = !put && reached;
-                    link.send_reliable(Some(id), repl::pack_stash(&Stash::Refused { container, item, count: count - done, put, gone }));
+                if done < count && !put && done == 0 && why.is_empty() {
+                    info!("stash: {} took {count} of {} from {c}, gone already (another player was first): given back", name(id), sim.name(i).unwrap_or("?"));
+                }
+                if let Some(r) = reply {
+                    link.send_reliable(Some(id), r);
                 }
             }
             Stash::Steal { serial, victim, item, count, put } => {
@@ -486,6 +469,41 @@ pub fn share_containers_server(
     }
 }
 
+/// A player's take from or put in a shared container on the server (module notes;
+/// §26.44, §26.46), after its own number was found new ([`super::server::ops::Ops::replay`]):
+/// `reach` is the server's own check. As much as the giving side holds moves (the first
+/// request read wins the last of an item; a put of what the player does not hold is
+/// refused, it made no dupe), both sides at once, one operation kept as one. What came of
+/// it: the count moved, the refusal of the rest to send (`gone`: within reach and still
+/// short, another player took it first), and why none moved (empty: some did, or none was
+/// there to take). The answer is kept under `key`, so a copy heard again gets it again.
+pub(in crate::online) fn stash_move(ops: &mut super::server::ops::Ops, h: &mut impl Holdings, key: Option<Key>, who: &str, (id, put): (u8, bool), (container, item, count): (u32, u32, i32), reach: Result<(), String>) -> (i32, Option<Vec<u8>>, String) {
+    let reached = reach.is_ok();
+    let (player, there) = (Holder::Player(id), Holder::Container(FormId(container)));
+    let (from, to) = if put { (player, there) } else { (there, player) };
+    let (done, why) = match reach {
+        Err(why) => (0, why),
+        Ok(()) => {
+            let has = h.inventory(from).map_or(0, |inv| inv.free_count(FormId(item)));
+            let n = count.min(has);
+            let mut plan = Plan::new();
+            plan.moving(from, to, &BTreeMap::from([(item, i64::from(n))]));
+            let detail = format!("{n} of {item:#010X} {} {container:#010X}", if put { "in" } else { "from" });
+            let cmd = Command::new(if put { "put" } else { "take" }, who, detail, plan).keyed(key);
+            match ops.execute(h, cmd) {
+                Outcome::Done(_) => (n, String::new()),
+                // A take of what is no longer there: another player was first.
+                Outcome::Refused(_) if !put && has == 0 => (0, String::new()),
+                Outcome::Refused(why) => (0, why.to_string()),
+                Outcome::Repeat(_) => (0, "heard again".into()),
+            }
+        }
+    };
+    let reply = (done < count).then(|| repl::pack_stash(&Stash::Refused { container, item, count: count - done, put, gone: !put && reached }));
+    ops.answered(key, if why.is_empty() { "short" } else { &why }, reply.clone());
+    (done, reply, why)
+}
+
 /// A player's game, each frame (module notes).
 pub fn share_containers_client(
     mut online_state: ResMut<OnlineState>,
@@ -527,7 +545,8 @@ pub fn share_containers_client(
             let d = now.get(&f).copied().unwrap_or(0) - st.known.get(&f).copied().unwrap_or(0);
             if d != 0 {
                 st.moves += 1;
-                let m = if d < 0 { Stash::Take { container: c, item: f, count: -d } } else { Stash::Put { container: c, item: f, count: d } };
+                let serial = super::replication::command_serial();
+                let m = if d < 0 { Stash::Take { serial, container: c, item: f, count: -d } } else { Stash::Put { serial, container: c, item: f, count: d } };
                 // A put is the server's move of the player's item, not its own use.
                 if d > 0 {
                     online_state.characters.excuse(f, d);
