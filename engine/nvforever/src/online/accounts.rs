@@ -251,10 +251,17 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
     for (s, why) in kicks {
         super::sessions::kick(online_state, &mut sessions, s, &why);
     }
+    // The database not open yet (a server starting, its players back at once): what they
+    // sent waits for it. Before, it was thrown away here, and players welcomed by a server
+    // that had just started again stayed logged in to no account until they were sent
+    // away (online-server.md §26.50, seen live).
+    let Some(store) = chars.characters.store() else {
+        online_state.repl.account_in.splice(0..0, heard);
+        return;
+    };
     let Some(link) = online_state.link.as_ref() else { return };
     let all = &mut *sessions;
     let (st, sessions) = (&mut all.accounts, &mut all.table);
-    let Some(store) = chars.characters.store() else { return };
     // The address of a session's player, as the link has it now (that session's only).
     let ip = |s: nvf_net::sessions::SessionId| link.for_session(s, |l| l.peer_addr(s.slot())).flatten().map(|a| a.ip());
     for (id, m) in heard {
