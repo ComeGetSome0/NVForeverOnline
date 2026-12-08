@@ -4933,3 +4933,127 @@ plugins' refusal and the log-in timeout kick; a real game's client (netbots only
 
 **Left**: a `goto` to the nearest NPC heard; the prices from the server's view (the barter
 names its caps); `talk`, `door`, `unlock` checked against the server's answers.
+
+### 26.50 Stage 6: the replication contract, a stream's generations and a snapshot's revisions (2026-12-08)
+
+Branch `online/replication-contract-0` (from `online/p1-server` after §26.49). Protocol
+**180**; the packets changed: Hello (the stream followed, after the token), Welcome
+(the stream's number), the effect `Sync` (the count, after the feet), the new effect
+`SyncStart` (tag 14); golden packets rewritten; no database or save change
+(schema 8).
+
+**Inventory (before).** One reliable stream a host-guest pair (`rel.rs`, go-back-N), its
+number (`epoch`) chosen by the host. [observed in the code] Every Welcome, a doubled or
+late one too, started the guest's side again (`hear_anew`) while the host's side went
+on: the guest's `expected` went back to 0, every later frame was "a run after the one
+awaited" and dropped, and the guest took nothing more while pings, poses and NPC rounds
+(unreliable) still came. A Rel frame heard before the Welcome did the same at the
+Welcome. A Hello again (a lost answer, a dropout both sides rode out) made the host start
+a new stream every time. A sync was done when the answer `Sync{done}` came, whatever
+came before it; the syncing screen also came down after 30 s and the arrival screen after
+30 s, and a screen down was as good as synced. The host sent a reference's values in
+`world_values`' order, Exists last: a guest's `apply` dropped the Enabled and Place of a
+reference it had not made yet (`w.get` failed). A reference made and deleted before a
+guest's first snapshot went to it as its Exists and its delete.
+
+| Message | What it carries | Now |
+| --- | --- | --- |
+| `State`, `Actors`, `Inputs`/`MoveAck` | players' and NPCs' poses, prediction | unchanged: the fast pose stream, unreliable, the newest wins |
+| `Npcs`, `Wear` | the host's NPC rounds (where, worn) | unchanged: rounds the newest wins, for NPCs past the change log's area; worn goes by `wear_as` as `Value::Look` does |
+| `Rel` (changes, effects, the players' commands) | the object state, the snapshot, operations | the one apply path: `replication::apply_world` |
+| `Door` | a door's open flag at once (the change log carries it too) | kept for its speed and the server's door check; applied through `apply_world` |
+| `Unlock` | a lock opened, a terminal hacked | kept as the player's request the server checks (§26.20); the lock through `apply_world` |
+| `Presence` (enabled, open lists) | the host's whole lists, paged, for drift | kept as the repair that needs no stream; applied through `apply_world` (`Flag::set`) |
+| `Presence` (campfires), `Campfire` | the lit fires | unchanged: not an object's state |
+| `Look`, `Names`, `Lines`, `Clock`, `Anim`, `Table`, `Hit`, `Revive`, `Progress` | players' looks and names, chat lines, the clock, events, requests | unchanged: no object state |
+| `Hello`, `Welcome`, `Full`, `Who`, `Ping`, `Bye` | the session | Hello and Welcome name the stream (below) |
+
+No message was removed.
+
+**Generations.** A Welcome carries the stream's number (`Welcome { id, epoch }`) and a
+Hello the one the guest follows (`Hello { token, epoch, name }`, 0 when it wants a new
+one). The guest (`Session::follow`) starts its side again only for a number new to it;
+the one it follows, or one of the last 8 (late on the way), changes nothing. The first
+number heard (a Welcome or a frame before it) is followed and what came on it kept. The
+host answers a Hello naming the peer's current stream with the same Welcome, no reset.
+Each `RelReset` on a guest is a new generation (`Repl::generation`).
+
+**Stalled stream.** `Reliable::stalled_for`: how long items have waited without the
+acknowledgement moving on. Past `STALL` (6 s) while the peer is still heard (a peer
+lost does not count, `fresh`), the host starts a new generation for it and names it in a
+Welcome (the layer above sends the whole area again, as at any `RelReset`); a guest asks
+for one (a Hello with epoch 0). Both report `Event::Stalled`, logged as a warning.
+
+**Snapshot revisions.** The host's answer to an ask is `SyncStart{serial}`, the changes,
+`Here`, then `Sync{serial, done, count}` on the one stream, in one frame. The guest counts
+the changes after the start and is synced only when the start was its serial and the
+count matches (`snapshot_whole`); a short count, an end without its start, or a stream
+started again during it (`sync_failed`, `generation`) asks again (not sooner than 0.5 s
+after the ask). The syncing screen that gives up after 30 s keeps asking behind it until
+the answer is applied, and logs it then; the arrival screen asks again on the same cases.
+A changed area during the sync asks again for the new one (as before); the old answer's
+serial is no longer the one awaited.
+
+**Making before components.** `world_values` puts Exists first. A guest holds a dynamic
+reference's Enabled, Place, Open and Lock it has not made (16 a reference, 10 s) until
+its Exists or Item comes, which brings them right after it (`hold_early`). The host sends
+nothing of a dynamic reference deleted before the guest's shadow ever had it
+(`gone_unseen`; a shared item is not skipped).
+
+**One apply path.** `apply_world` writes enabled/deleted, place, open, lock, a reference
+made and a dropped item; `apply` keeps only an actor's slow state (life, anim, look).
+The door message, an unlock and the presence lists go through it.
+
+**Bug found by the tests**: `hold_early` held again what it had just spliced after an
+Exists (the reference is in the world only after the item is applied). Fixed in its own
+commit.
+
+**Bugs found live** (a server stopped hard and started again with bots connected), each
+fixed in its own commit:
+- The bots' Hellos sent while the server was starting reached it one after another, and
+  each after the first, naming the old server's stream, made the server start yet another
+  stream. The bot followed the first Welcome and sent its log-in on that stream, and the
+  next Welcome threw it away. The host now keeps a guest's stream on which the guest has
+  sent nothing yet (`Peer::spoken`), whatever stream its Hello names.
+- `accounts_server` took the account messages and returned while the server's character
+  store was not open yet (a server's first frames), so the log-ins sent at once were lost
+  and the players were sent away after `login-seconds` (180 s). This was there before this
+  stage. What they send now waits for the store.
+- A server started again that gave a guest its old slot back said nothing: `Welcomed`
+  came only for a new slot, so neither a bot nor a game's client logged in again. A
+  Welcome naming a stream far from the one followed (the host names a known guest's new
+  streams by the next numbers, and a random one only for a player new to it) is a new
+  welcome in the same slot too.
+
+`netbot`: `NVF_NETBOT_SILENT=<at>:<for>` (the first bot sends and reads nothing for a
+while, then goes on with the same socket and token); every bot prints when the server is
+lost and back. A bot welcomed again tells the server its plugins again.
+
+**The six checks.**
+
+| Case | Tests | Live |
+| --- | --- | --- |
+| packets reordered and doubled | `rel`: `items_arrive_once_and_in_order_through_reorder_and_doubles`; `data_before_the_welcome_is_kept` (frames again) | not provoked |
+| data before the Welcome | `data_before_the_welcome_is_kept` | not provoked |
+| the handshake's answer again | `a_welcome_again_keeps_the_stream`, `a_hello_again_on_the_same_stream_keeps_it`, `a_hello_that_crossed_the_welcome_keeps_the_stream` | a bot silent 8 s: lost and back, its stream went on with no reset, its script answered after |
+| an area changed during a sync | `snapshot_whole`, `an_ask_goes_again_when_its_answer_cannot_come_whole` | not provoked (a netbot has no syncing screen) |
+| made and deleted before the first snapshot | `made_and_deleted_before_the_first_snapshot_is_not_sent`, `a_reference_is_made_before_its_components` | not provoked |
+| connection lost, server started again | `a_guest_back_with_a_host_started_again_hears_its_streams` (welcomed again in its slot), `a_guest_speaking_at_the_new_hosts_welcome_is_heard`, `a_stalled_stream_starts_again_and_the_guest_converges`, `a_guest_whose_stream_stopped_asks_for_a_new_one` | 5 bots (3 NetBots, 2 scripted) through a hard stop and a start 3 s later: lost, back, welcomed again, logged in again; both scripts finished (73 and 19 steps, none not reached) |
+
+A bot joining while others played: 3 NetBots joined 70 s into the scripted bots' run,
+the whole area went to each. No "stopped while it was still heard" in any run.
+
+**Measured** (the build before, `cdd8964c3`, and this one side by side, 30 netbots,
+100 s, tick 60): frame_ms mean 28.67 / 28.18, p95 33.3 / 32.3; the server's output
+437 / 402 KB/s; per bot heard 1427 / 1288 KB. A join (one bot, its first 15 s): 163 KB
+heard either way.
+
+**Not checked live**: a real game's client (netbots only; its side is checked by the
+tests: the syncing screen's ask, the snapshot's count, the early buffer); reordered or
+doubled packets on a real network; a stalled stream (no way to make one live without a
+fault injector).
+
+**Left**: the arrival screen still comes down after 30 s without an answer (the change
+stream goes on, and its ask goes again on the same cases); `Wear` writes worn items by its
+own path (`wear_as`, as `Value::Look` does); the six cases at the level of a whole server
+and client together (a fault-injecting link for netbot).
