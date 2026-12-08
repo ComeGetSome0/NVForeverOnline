@@ -84,10 +84,11 @@ pub struct Snapshots {
 /// Each frame on a server (module notes).
 pub(in crate::online) fn take_snapshots(
     time: Res<Time<Real>>,
-    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>,
+    mut online_state: ResMut<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>,
     mut saves: MessageWriter<nvf_play::save::SaveRequest>,
     mut done: MessageReader<nvf_play::save::SaveDone>,
 ) {
+    let chars = &*chars;
     let online_state = &mut *online_state;
     let done: Vec<nvf_play::save::SaveDone> = done.read().cloned().collect();
     if !online_state.link.as_ref().is_some_and(|l| l.is_host()) {
@@ -111,7 +112,7 @@ pub(in crate::online) fn take_snapshots(
             (Ok(()), Ok(bytes)) => {
                 st.taken += 1;
                 info!("snapshot: the world kept in the database ({} KB, snapshot {})", bytes.len() / 1024, st.taken);
-                if let Some(store) = online_state.characters.store() {
+                if let Some(store) = chars.characters.store() {
                     store.save_world(bytes);
                 }
             }

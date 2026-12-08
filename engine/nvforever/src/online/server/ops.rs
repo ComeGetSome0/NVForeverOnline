@@ -746,7 +746,8 @@ fn give_waiting(ops: &mut Ops, kept: &mut Kept, peers: &BTreeMap<u8, crate::onli
 
 /// Each frame on the server, after the systems that make commands: writes kept, answers
 /// sent, failed writes tried again ([`Ops::poll`]).
-pub(in crate::online) fn ops_server(mut online_state: ResMut<crate::online::OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+pub(in crate::online) fn ops_server(mut online_state: ResMut<crate::online::OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     if persist.ops.unsaved() == 0 && persist.ops.waiting() == 0 {
         return;
@@ -754,10 +755,10 @@ pub(in crate::online) fn ops_server(mut online_state: ResMut<crate::online::Onli
     let Some(sim) = sim.as_deref_mut() else { return };
     if persist.ops.waiting() > 0 {
         let sessions = &sessions;
-        give_waiting(&mut persist.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, |s| sessions.current(s.slot()) == Some(s));
+        give_waiting(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, |s| sessions.current(s.slot()) == Some(s));
     }
     let actors = Live::actors_of(&online_state.peers);
-    let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors };
+    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors };
     let sessions = &sessions;
     let link = online_state.link.as_ref();
     persist.ops.poll(&mut live, |s| sessions.current(s.slot()) == Some(s), |s, bytes| {

@@ -179,13 +179,14 @@ type Running<'w> = (
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn admin(
     time: Res<Time<Real>>,
-    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
     mut admin: ResMut<Admin>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut exit: MessageWriter<AppExit>,
     (streamer, phys, world, loc, player): Running,
 ) {
+    let chars = &mut *chars;
     // Added by the server only (`online::server`).
     let start = start_place(sim.as_deref(), loc.as_deref(), player.as_deref());
     let active = Active { streamer: streamer.as_deref(), phys: phys.as_deref(), world: world.as_ref().map(|w| w.world), start };
@@ -231,7 +232,7 @@ pub(in crate::online) fn admin(
             }
             continue;
         }
-        match command(line, online_state, &mut sessions, &mut persist, admin, sim.as_deref_mut(), script.as_deref_mut()) {
+        match command(line, online_state, chars, &mut sessions, &mut persist, admin, sim.as_deref_mut(), script.as_deref_mut()) {
             Ok(Some(Stop)) => {
                 reply("the server stops");
                 stop_bots(&mut admin.bots);
@@ -257,7 +258,7 @@ pub(in crate::online) fn admin(
 struct Stop;
 
 /// Run one command line (module notes).
-fn command(line: &str, online_state: &mut OnlineState, sessions: &mut crate::online::Sessions, persist: &mut crate::online::PersistenceQueue, admin: &mut Admin, sim: Option<&mut nvf_play::sim::SimState>, script: Option<&mut nvf_play::script::ScriptState>) -> Result<Option<Stop>, String> {
+fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, sessions: &mut crate::online::Sessions, persist: &mut crate::online::PersistenceQueue, admin: &mut Admin, sim: Option<&mut nvf_play::sim::SimState>, script: Option<&mut nvf_play::script::ScriptState>) -> Result<Option<Stop>, String> {
     let (word, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(w, r)| (w, r.trim()));
     let args: Vec<&str> = rest.split_whitespace().collect();
     let link = || online_state.link.as_ref().filter(|l| l.is_host()).ok_or("the server is not hosting yet");
@@ -286,7 +287,7 @@ fn command(line: &str, online_state: &mut OnlineState, sessions: &mut crate::onl
             }
         }
         "suspects" => {
-            let list = &online_state.characters.suspects;
+            let list = &chars.characters.suspects;
             if list.is_empty() {
                 reply("no suspect characters found this run (each is checked at its first load)");
             }
@@ -371,7 +372,7 @@ fn command(line: &str, online_state: &mut OnlineState, sessions: &mut crate::onl
             let item = form_named(&rt.game, args[1]).ok_or_else(|| format!("no form {:?}", args[1]))?;
             // On the player's character, the server's truth, as one operation
             // (`server::ops`, §26.45: kept in the database at once); its game is told.
-            gm_give(online_state, &mut *persist, sim, id, item, count, "gm give")?;
+            gm_give(online_state, chars, &mut *persist, sim, id, item, count, "gm give")?;
             reply(format!("gave {count} x {} to {}", rt.game.data.name(item), online_state.peers[&id].name));
         }
         "spawn" if !args.is_empty() => {
@@ -436,7 +437,7 @@ fn command(line: &str, online_state: &mut OnlineState, sessions: &mut crate::onl
                 let mut n = 0;
                 for (r, kind) in due {
                     if let Some(done) = game.respawn_object(r, kind) {
-                        crate::online::respawn::after_reset(online_state, game, &done, "the operator's respawn now");
+                        crate::online::respawn::after_reset(chars, game, &done, "the operator's respawn now");
                         n += 1;
                     }
                 }
@@ -652,7 +653,7 @@ impl Active<'_> {
 /// The server gives player `id` `count` of `item` (the `give` command, a game master's
 /// spawn, `online::gm`): an item only, one operation on its character (`server::ops`),
 /// its game told the server's count.
-pub(in crate::online) fn gm_give(online_state: &mut OnlineState, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, id: u8, item: FormId, count: i32, kind: &'static str) -> Result<(), String> {
+pub(in crate::online) fn gm_give(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, id: u8, item: FormId, count: i32, kind: &'static str) -> Result<(), String> {
     use crate::online::server::ops::{give_player, Outcome};
     if sim.forms.item(item).is_none() {
         return Err(format!("{item} is not an item"));
@@ -660,9 +661,9 @@ pub(in crate::online) fn gm_give(online_state: &mut OnlineState, persist: &mut c
     if count <= 0 {
         return Err(format!("not a count: {count}"));
     }
-    match give_player(&mut persist.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, None), kind, &[(item.0, count)]) {
+    match give_player(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, (id, None), kind, &[(item.0, count)]) {
         Outcome::Done(_) | Outcome::Repeat(_) => {
-            online_state.characters.recount(id, item.0);
+            chars.characters.recount(id, item.0);
             Ok(())
         }
         Outcome::Refused(why) => Err(why.to_string()),

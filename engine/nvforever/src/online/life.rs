@@ -226,13 +226,14 @@ fn expect(authority: &mut super::authority::Authority, id: u8, m: &Life, now: f3
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn lives_server(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     let Some(link) = online_state.link.as_ref() else {
-        online_state.life = Lives::default();
+        chars.life = Lives::default();
         online_state.repl.life_in.clear();
         return;
     };
@@ -241,7 +242,7 @@ pub(in crate::online) fn lives_server(
     let heard = std::mem::take(&mut online_state.repl.life_in);
     let now = time.elapsed_secs();
     let set = settings();
-    let st = &mut online_state.life;
+    let st = &mut chars.life;
     if st.resolved.is_none() {
         let find = |name: &str| fnv_game::functions::console::form(&rt.game, name).map_err(|e| warn!("life: {name:?} is no form of this load order ({e}): left out"));
         let mut names = std::collections::BTreeMap::new();
@@ -268,7 +269,7 @@ pub(in crate::online) fn lives_server(
     let res = st.resolved.clone().unwrap_or_default();
     let name = |id: u8| online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
     // Characters new here start at the first-join list's point.
-    for id in online_state.characters.take_new_here() {
+    for id in chars.characters.take_new_here() {
         let Some(first) = res.first.first().copied() else { continue };
         if let Some((m, cell)) = spawn_at(&sim.world, Some(first), None, &res.kit) {
             info!("life: {} is new here: it starts at {} ({cell}) with {} stacks", name(id), res.names.get(&first).map_or("?", String::as_str), res.kit.len());
@@ -276,13 +277,13 @@ pub(in crate::online) fn lives_server(
             // (`server::ops`), kept at once.
             let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
             let session = sessions.current(id);
-            super::server::ops::give_player(&mut persist.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
+            super::server::ops::give_player(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
             expect(&mut online_state.authority, id, &m, now);
             link.send_reliable(Some(id), repl::pack_life(&m));
         }
     }
     // Characters that came back go back where they were.
-    for (id, cell, pos, yaw) in online_state.characters.take_returning() {
+    for (id, cell, pos, yaw) in chars.characters.take_returning() {
         let (w, interior) = match sim.world.placed.world_of(cell) {
             Some(w) => (w.0, 0),
             None => (0, cell.0),
@@ -296,7 +297,7 @@ pub(in crate::online) fn lives_server(
     st.dead.retain(|id| online_state.peers.contains_key(id));
     let mut died = Vec::new();
     for (&id, q) in &online_state.peers {
-        let Some(r) = q.actor.filter(|_| !st.dead.contains(&id) && online_state.characters.on_stand_in(id)) else { continue };
+        let Some(r) = q.actor.filter(|_| !st.dead.contains(&id) && chars.characters.on_stand_in(id)) else { continue };
         if sim.world.peek(r).is_none() {
             continue;
         }
@@ -329,7 +330,7 @@ pub(in crate::online) fn lives_server(
         // operation (`server::ops`), both sides at once, the units as they were, kept in the
         // database as one.
         let mut carried: std::collections::BTreeMap<u32, i64> = std::collections::BTreeMap::new();
-        let mut live = super::server::ops::Live { world: &mut sim.world, kept: &mut online_state.characters, actors: super::server::ops::Live::actors_of(&online_state.peers) };
+        let mut live = super::server::ops::Live { world: &mut sim.world, kept: &mut chars.characters, actors: super::server::ops::Live::actors_of(&online_state.peers) };
         use super::server::ops::Holdings;
         let held: Vec<(FormId, i32)> = live.inventory(super::server::ops::Holder::Player(id)).map(|i| i.free_iter().collect()).unwrap_or_default();
         for (item, n) in held {
@@ -347,7 +348,7 @@ pub(in crate::online) fn lives_server(
         }
         st.bodies.push((body, name(id), now));
         info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; {} spawn points offered", name(id), carried.len(), points.len());
-        if let Some(store) = online_state.characters.store() {
+        if let Some(store) = chars.characters.store() {
             store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], carried.len()));
         }
         link.send_reliable(Some(id), repl::pack_life(&Life::Body { container: body.0, points }));
@@ -393,8 +394,8 @@ pub(in crate::online) fn lives_server(
                 }
                 let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
                 let session = sessions.current(id);
-                super::server::ops::give_player(&mut persist.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
-                if let Some(store) = online_state.characters.store() {
+                super::server::ops::give_player(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
+                if let Some(store) = chars.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                 }
                 expect(&mut online_state.authority, id, &m, now);
@@ -418,16 +419,17 @@ pub(in crate::online) fn lives_server(
 /// A player's game, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
 pub fn lives_client(
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut travel: MessageWriter<TravelRequest>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
 ) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.life_in);
     let Some(link) = online_state.link.as_ref() else {
-        online_state.life = Lives::default();
+        chars.life = Lives::default();
         return;
     };
     // Only once the server was heard (its rules and world on their way).
@@ -435,7 +437,7 @@ pub fn lives_client(
         return;
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
-    let st = &mut online_state.life;
+    let st = &mut chars.life;
     let dead = rt.game.is_dead(FormId::PLAYER_REF);
     if dead && !st.fell_told {
         st.fell_told = true;
@@ -473,7 +475,7 @@ pub fn lives_client(
                     let n = sim.world.remove_item(FormId::PLAYER_REF, item, n).unwrap_or(0);
                     if n > 0 {
                         moved += 1;
-                        online_state.characters.excuse(item.0, n);
+                        chars.characters.excuse(item.0, n);
                     }
                 }
                 info!("life: this player's things ({moved} stacks) are in its body {container:#010X}; {} spawn points offered", st.points.len());

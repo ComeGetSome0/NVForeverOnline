@@ -75,7 +75,8 @@ impl Shared {
 }
 
 /// Campfires in online play (module notes).
-pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, chars: Res<crate::online::ServerCharacters>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    let chars = &*chars;
     let now = time.elapsed_secs();
     let online_state = &mut *online_state;
     let (Some(link), Some(mut sim), Some(mut script)) = (online_state.link.as_ref(), sim, script) else {
@@ -99,7 +100,7 @@ pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, time: Res<T
         // (§26.31).
         if super::server() {
             use super::server::checks;
-            let (refused, store) = (&mut online_state.checks, online_state.characters.store());
+            let (refused, store) = (&mut online_state.checks, chars.characters.store());
             asked.retain(|&(id, r)| {
                 let at = peers.get(&id).and_then(|p| p.actor).and_then(|a| checks::spot_of(&sim.world, a));
                 match checks::within(at, checks::spot_of(&sim.world, FormId(r)), checks::PICK_REACH) {

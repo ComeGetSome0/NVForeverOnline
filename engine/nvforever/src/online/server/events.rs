@@ -377,7 +377,8 @@ fn left(at: f32, now: f32) -> f32 {
 }
 
 /// Each frame on a server (module notes).
-pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, mut ev: ResMut<Events>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut ev: ResMut<Events>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    let chars = &mut *chars;
     let now = time.elapsed_secs();
     if now - ev.last < EVERY {
         return;
@@ -456,7 +457,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                             let done = rt.game.reset_dungeon(f.cell);
                             (done, fill_loot(&mut rt.game, &f, &mut ev_rng()))
                         });
-                        if let Some(store) = online_state.characters.store() {
+                        if let Some(store) = chars.characters.store() {
                             for r in done.kept() {
                                 store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.0));
                             }
@@ -470,7 +471,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                         // rows as they are now (§26.45).
                         if !filled.is_empty() {
                             use super::ops::{Command, Holder, Live};
-                            let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+                            let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
                             let mut cmd = Command::new("loot", "server", format!("{}: {} containers from presets", f.title, filled.len()), fnv_game::online::ops::Plan::new());
                             for r in &filled {
                                 cmd = cmd.rows_of(Holder::Container(*r));

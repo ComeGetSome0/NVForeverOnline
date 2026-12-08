@@ -260,15 +260,15 @@ impl PlacedWorld for Live<'_, '_> {
 
 /// Each frame on the server, after the systems that make or take away references: the
 /// placed containers made and gone kept, the numbers reserved ([`sweep`]).
-pub(in crate::online) fn placed_server(mut online_state: ResMut<crate::online::OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
-    let online_state = &mut *online_state;
+pub(in crate::online) fn placed_server(chars: Res<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+    let chars = &*chars;
     if !persist.placed.started {
         return;
     }
     let Some(sim) = sim.as_deref_mut() else { return };
     let presence = sim.world.presence_serial();
     let out = sweep(&mut persist.placed, &Live { world: &mut sim.world }, presence);
-    let Some(store) = online_state.characters.store() else { return };
+    let Some(store) = chars.characters.store() else { return };
     if let Some(next) = out.reserve {
         store.reserve_refs(next);
     }

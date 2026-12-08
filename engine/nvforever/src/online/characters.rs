@@ -475,8 +475,8 @@ fn clock() -> f32 {
 /// What the server holds of player `id`'s item `form` (module notes): its stand-in's
 /// count (its last kept character's while that is not on it yet); `None` before any
 /// character of the player is known here.
-pub(super) fn held(online_state: &OnlineState, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
-    held_by(&online_state.characters, online_state.peers.get(&id).and_then(|p| p.actor), world, id, form)
+pub(super) fn held(online_state: &OnlineState, chars: &crate::online::ServerCharacters, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
+    held_by(&chars.characters, online_state.peers.get(&id).and_then(|p| p.actor), world, id, form)
 }
 
 /// [`held`], with the player's stand-in `actor`.
@@ -719,9 +719,9 @@ fn save_by_server(store: &nvf_store::StoreThread, last: &mut Last, server: Optio
 }
 
 /// The server saves every player it keeps a character for, from their stand-ins.
-fn save_all_by_server(online_state: &mut OnlineState, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
+fn save_all_by_server(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
     let actors: Vec<(u8, Option<FormId>)> = online_state.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
-    save_these_by_server(&mut online_state.characters, &actors, rt, sim, why);
+    save_these_by_server(&mut chars.characters, &actors, rt, sim, why);
 }
 
 /// [`save_all_by_server`] of the players `actors` names, with their stand-ins.
@@ -1408,27 +1408,28 @@ fn forge_of(v: &str) -> Option<(u32, i32)> {
 
 /// Each frame (module notes).
 pub fn keep_characters(
-    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut activated: MessageReader<nvf_play::world_sounds::Activated>,
     levelup_menu: Option<ResMut<nvf_play::levelup::LevelUpMenu>>,
 ) {
+    let chars = &mut *chars;
     let mut levelups = levelup_menu.map(|mut m| std::mem::take(&mut m.taken)).unwrap_or_default();
     let online_state = &mut *online_state;
     let now = clock();
-    online_state.characters.activated.extend(activated.read().map(|a| (a.reference, now)));
-    online_state.characters.activated.retain(|(_, t)| now - t <= GAIN_WINDOW);
+    chars.characters.activated.extend(activated.read().map(|a| (a.reference, now)));
+    chars.characters.activated.retain(|(_, t)| now - t <= GAIN_WINDOW);
     let Some(link) = online_state.link.as_ref() else {
-        online_state.characters = Kept::default();
+        chars.characters = Kept::default();
         return;
     };
     let server = super::server();
     let host = link.is_host();
-    let heard = std::mem::take(&mut online_state.characters.heard);
+    let heard = std::mem::take(&mut chars.characters.heard);
     let mut out: Vec<net::Progress> = Vec::new();
     if server && host {
-        let k = &mut online_state.characters;
+        let k = &mut chars.characters;
         open_store(k);
         let Some(store) = k.store.as_ref() else { return };
         for e in store.errors() {
@@ -1489,14 +1490,14 @@ pub fn keep_characters(
                             // The needs (§26.31): the server's, and the player's word on them
                             // only as the world allows (`needs`).
                             let (ours, theirs) = (super::needs::of_extra(&server.extra), super::needs::of_extra(&sent.extra));
-                            let (kept, not) = super::needs::merge(ours, theirs, online_state.needs.allow(id, now));
+                            let (kept, not) = super::needs::merge(ours, theirs, chars.needs.allow(id, now));
                             super::needs::set_extra(&mut player.extra, kept);
                             for (code, why) in not {
                                 let i = super::needs::ORDER.iter().position(|c| *c == code).unwrap_or(0);
-                                online_state.needs.refuse(Some(store), id, &name, code, theirs[i], kept[i], why, now);
+                                chars.needs.refuse(Some(store), id, &name, code, theirs[i], kept[i], why, now);
                             }
                             let parted = kept.iter().zip(theirs).any(|(a, b)| (a - b).abs() > super::needs::PARTED);
-                            if online_state.needs.tell(id, parted, super::server_hardcore(), now) {
+                            if chars.needs.tell(id, parted, super::server_hardcore(), now) {
                                 k.serial = k.serial.wrapping_add(1);
                                 let body = SyncBody { items: super::holdings::counts(player.actor.inventory.as_ref()), needs: Some(kept), ..SyncBody::default() };
                                 out.extend(sync_parts(id, k.serial, &body));
@@ -1637,9 +1638,9 @@ pub fn keep_characters(
             // told the server's now and then.
             let placed: Vec<(u8, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| a.map(|a| (*id, a))).collect();
             let hardcore = super::server_hardcore();
-            super::needs::tick(&mut online_state.needs, &placed, hardcore, rt, sim, now);
+            super::needs::tick(&mut chars.needs, &placed, hardcore, rt, sim, now);
             for &(id, a) in &placed {
-                if !online_state.needs.tell(id, false, hardcore, now) {
+                if !chars.needs.tell(id, false, hardcore, now) {
                     continue;
                 }
                 let needs = nvf_play::script::with_world(rt, sim, |rt| super::needs::of(&mut rt.game, a));
@@ -1659,7 +1660,7 @@ pub fn keep_characters(
     } else if online_state.server_heard() {
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
         let me = link.id();
-        let k = &mut online_state.characters;
+        let k = &mut chars.characters;
         let (heard, syncs): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         if let (true, Some(sim)) = (k.ready.is_some(), sim.as_deref_mut()) {
             client_holdings(k, me, rt, sim, syncs, std::mem::take(&mut levelups), &mut out);
@@ -1732,24 +1733,25 @@ pub fn keep_characters(
 /// character at once, before the link is gone; the server commits what it queued (module
 /// notes).
 pub fn send_on_leaving(
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>,
     (mut to_menu, mut exit): (MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<AppExit>),
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
 ) {
+    let chars = &mut *chars;
     let why = match (to_menu.read().last(), exit.read().last()) {
         (Some(_), _) => "to the main menu",
         (_, Some(_)) => "the game quits",
         _ => return,
     };
     let online_state = &mut *online_state;
-    if super::server() && online_state.characters.store.is_some() {
+    if super::server() && chars.characters.store.is_some() {
         // Every player saved from its stand-in first (module notes).
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-            save_all_by_server(online_state, rt, sim, "the server stops");
+            save_all_by_server(online_state, chars, rt, sim, "the server stops");
         }
         info!("characters: the server stops ({why}): what is queued is committed");
-        if let Some(store) = online_state.characters.store.as_ref() {
+        if let Some(store) = chars.characters.store.as_ref() {
             store.flush();
         }
         return;
@@ -1757,7 +1759,7 @@ pub fn send_on_leaving(
     if !online_state.server_heard() {
         return;
     }
-    let k = &mut online_state.characters;
+    let k = &mut chars.characters;
     if k.ready.is_none() || k.broken || k.sent_leaving {
         return;
     }

@@ -162,7 +162,7 @@ pub(in crate::online) fn seen(placed: &fnv_sim::refs::RefTable, players: &[(Plac
 }
 
 /// A reset done: its log line, and its database rows forgotten.
-pub(in crate::online) fn after_reset(online_state: &OnlineState, game: &fnv_game::Game<'_>, r: &ObjectReset, why: &str) {
+pub(in crate::online) fn after_reset(chars: &crate::online::ServerCharacters, game: &fnv_game::Game<'_>, r: &ObjectReset, why: &str) {
     let what = match r.kind {
         ClockKind::Died | ClockKind::Unique => "back alive at its place",
         ClockKind::Opened => "back to its contents",
@@ -180,20 +180,21 @@ pub(in crate::online) fn after_reset(online_state: &OnlineState, game: &fnv_game
         if why.is_empty() { String::new() } else { format!(" ({why})") }
     );
     if matches!(r.kind, ClockKind::Died | ClockKind::Opened | ClockKind::Corpse | ClockKind::Unique) {
-        if let Some(store) = online_state.characters.store() {
+        if let Some(store) = chars.characters.store() {
             store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.reference.0));
         }
     }
     // A taken item that lies again is no longer kept as taken (§26.45).
     if r.kind == ClockKind::Taken {
-        if let Some(store) = online_state.characters.store() {
+        if let Some(store) = chars.characters.store() {
             store.set_loose(Vec::new(), vec![r.reference.0], false);
         }
     }
 }
 
 /// Each frame on a server (module notes).
-pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut last: Local<f32>) {
+pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut last: Local<f32>) {
+    let chars = &*chars;
     let now = time.elapsed_secs();
     if now - *last < EVERY {
         return;
@@ -219,7 +220,7 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<
                 continue;
             }
             match game.respawn_object(r, kind) {
-                Some(done) => after_reset(&online_state, game, &done, ""),
+                Some(done) => after_reset(chars, game, &done, ""),
                 None => debug!("respawn: {r}'s {} clock stopped: nothing to reset", kind.word()),
             }
         }
@@ -243,7 +244,7 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<
         if sim.world.set_deleted(id, true).is_ok() {
             seen_at.remove(&id);
             // Its row goes with it (§26.45): a restart does not put it back.
-            if let Some(store) = online_state.characters.store() {
+            if let Some(store) = chars.characters.store() {
                 store.set_loose(Vec::new(), vec![id.0], false);
             }
             info!("respawn: dropped {} {id} cleared, {:.0} min after it was first seen lying", sim.name(base).unwrap_or("?"), lain / 60.0);

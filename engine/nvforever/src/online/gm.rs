@@ -41,7 +41,8 @@ fn checked_count(admin: bool, is_item: bool, count: i32) -> Result<i32, &'static
 }
 
 /// The server, each frame (module notes).
-pub fn gm_server(mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+pub fn gm_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.gm_in);
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
@@ -77,7 +78,7 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut persist: ResMut<crat
         let name = sim.as_deref().and_then(|s| s.forms.get(item)).and_then(|b| b.name.clone().or_else(|| b.edid.clone())).unwrap_or_else(|| format!("{form:08X}"));
         let body = p.actor;
         let done = match (body, sim.as_deref_mut()) {
-            (Some(_), Some(sim)) => admin::gm_give(online_state, &mut persist, sim, id, item, count, "gm spawn"),
+            (Some(_), Some(sim)) => admin::gm_give(online_state, chars, &mut persist, sim, id, item, count, "gm spawn"),
             (None, _) => Err("your character has no body on the server yet".into()),
             _ => Err("the server's world is not running yet".into()),
         };

@@ -165,7 +165,7 @@ mod client;
 mod wire;
 mod state;
 pub(crate) use state::Sessions;
-use state::PersistenceQueue;
+use state::{PersistenceQueue, ServerCharacters};
 pub use wire::{decode_look, encode_look};
 pub use server::admin::note_load_order;
 use wire::*;
@@ -517,6 +517,7 @@ impl Plugin for OnlinePlugin {
             .insert_resource(online_state)
             .insert_resource(sessions)
             .init_resource::<PersistenceQueue>()
+            .init_resource::<ServerCharacters>()
             .insert_resource(role());
         // The frame's online work in its phases ([`OnlineSet`]) and the systems both roles run.
         configure_phases(app);
@@ -748,8 +749,6 @@ pub(crate) struct OnlineState {
     /// A player's: the server's Hardcore mode and this player's godmode, as it last said
     /// (`standing`).
     standing: Option<(bool, bool)>,
-    /// The server's: what it last told each player of them.
-    standing_sent: standing::Sent,
     /// A player's: how far the other players' name tags are seen at most (game units), as
     /// the server last said (`standing`, §26.38).
     tag_range: Option<u16>,
@@ -798,16 +797,12 @@ pub(crate) struct OnlineState {
     host_lines: Option<(f32, Vec<net::LineView>)>,
     /// Shared progression heard, for [`progress`].
     progress_in: Vec<(u8, net::Progress)>,
-    /// Characters kept by an online server ([`characters`]).
-    characters: characters::Kept,
     /// An online server's shared containers ([`stash`]).
     stash: stash::Stashes,
     /// Hosts whose key changed, told once each (`keys`).
     key_refused: std::collections::BTreeSet<std::net::SocketAddr>,
     /// The server's plugins checked and fetched before the log-in ([`plugin_sync`]).
     plugin_sync: plugin_sync::PluginSync,
-    /// An online server's new characters ([`creation`]).
-    creation: creation::Creation,
     /// An online server's checks of its players' hits and moves ([`authority`]).
     authority: authority::Authority,
     /// An online server's checks of its players' drops, pickups, unlocks and doors
@@ -815,15 +810,8 @@ pub(crate) struct OnlineState {
     checks: checks::Checks,
     /// The server: its players' hits judged by its own rules (`hits`).
     hits: hits::Hits,
-    /// The server: the players cloaked by a Stealth Boy's field on their stand-ins
-    /// (§26.37), as last passed on.
-    cloaked: HashSet<u8>,
-    /// The players' needs (§26.31).
-    needs: needs::Needs,
     /// The server: the ways between places, read once the world is (`passages`).
     passages: Option<passages::Passages>,
-    /// The server: stakes and trades between players (`wagers`).
-    ledger: wagers::Ledger,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
     /// The chat (`chat`).
@@ -832,8 +820,6 @@ pub(crate) struct OnlineState {
     gm: gm::Gms,
     /// An online server's safe zones ([`zones`]).
     zones: zones::Zones,
-    /// An online server's deaths and respawns ([`life`]).
-    life: life::Lives,
     /// An online server's conversation views in parts (`nvf_net::parts`): the serial of
     /// the last sent, and the parts heard.
     talk_serial: u32,
@@ -993,7 +979,6 @@ impl OnlineState {
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
             unlocked: unlocked_of_env(),
             standing: None,
-            standing_sent: Default::default(),
             tag_range: None,
             revive_offer: None,
             revived_by: None,
@@ -1017,23 +1002,17 @@ impl OnlineState {
             wear_taken: HashMap::new(),
             host_lines: None,
             progress_in: Vec::new(),
-            characters: Default::default(),
             stash: Default::default(),
             key_refused: Default::default(),
             plugin_sync: Default::default(),
-            creation: Default::default(),
             authority: Default::default(),
             checks: Default::default(),
             hits: Default::default(),
-            cloaked: HashSet::new(),
-            needs: Default::default(),
             passages: None,
-            ledger: Default::default(),
             predict: Default::default(),
             chats: Default::default(),
             gm: Default::default(),
             zones: Default::default(),
-            life: Default::default(),
             talk_serial: 0,
             talk_in: Default::default(),
             campfires: Default::default(),
@@ -1928,7 +1907,7 @@ fn is_melee(world: Option<&ActorWorld>, weapon: Option<FormId>) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn leave_world(
     commands: &mut Commands,
-    online_state: &mut OnlineState,
+    online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters,
     fighters: &mut Fighters,
     actor_world: Option<&ActorWorld>,
     tables: Option<&mut Tables>,
@@ -1957,7 +1936,7 @@ fn leave_world(
                 (Some(a), Some(rt), Some(sim)) => characters::copy_of_stand_in(rt, sim, a),
                 _ => None,
             };
-            online_state.characters.left(id, copy);
+            chars.characters.left(id, copy);
         }
         if let Some(e) = p.root {
             commands.entity(e).despawn();
@@ -1976,7 +1955,7 @@ fn leave_world(
 fn take_events(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
     mut fighters: ResMut<Fighters>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     actor_world: Option<Res<ActorWorld>>,
@@ -1986,6 +1965,7 @@ fn take_events(
     (joined, mut knock, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
     (mut phys, parts, loc): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>),
 ) {
+    let chars = &mut *chars;
     let now = time.elapsed_secs();
     let online_state = &mut *online_state;
     // Held here for the frame's events (put back below): a session's end is released in
@@ -2017,7 +1997,7 @@ fn take_events(
     if gated {
         // What each system keeps of a player is released when its session closes
         // (`sessions::release`), not by who is here now.
-        let spent = std::mem::take(&mut online_state.characters.spent_in);
+        let spent = std::mem::take(&mut chars.characters.spent_in);
         online_state.hits.spent(spent, now);
         sessions.gate.log_guard(link.guard_counts(), wall);
         gate::let_in(link, &mut sessions);
@@ -2039,8 +2019,8 @@ fn take_events(
                     if let Some((entry, why)) = replaced {
                         warn!("online: {} is in {}'s slot before its end was heard", session, entry.id);
                         let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
-                        leave_world(&mut commands, online_state, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, entry.id.slot(), true);
-                        sessions::release(online_state, &mut sessions, &mut persist, &entry, &why);
+                        leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, entry.id.slot(), true);
+                        sessions::release(online_state, chars, &mut sessions, &mut persist, &entry, &why);
                     }
                 }
                 Heard::Closed(entry, why) => closed = Some((entry, why)),
@@ -2090,14 +2070,14 @@ fn take_events(
                 }
                 // A change of place is taken only by a way there (`authority`, §26.6).
                 if gated && id != 0 {
-                    if online_state.characters.place_pending(id) {
+                    if chars.characters.place_pending(id) {
                         continue;
                     }
                     let free = any_move || accounts::is_netbot(&sessions, id, link.peer_addr(id));
                     // A door that leads elsewhere is a way only unlocked here, or with its key
                     // held (`checks`, §26.20).
                     let actor = online_state.peers.get(&id).and_then(|p| p.actor);
-                    let (k, world) = (&online_state.characters, sim.as_deref().map(|s| &s.world));
+                    let (k, world) = (&chars.characters, sim.as_deref().map(|s| &s.world));
                     let passable = |d: FormId| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, id, key.0).unwrap_or(0) > 0));
                     if !free && !online_state.authority.judge_place(online_state.passages.as_ref(), &passable, id, state.place, state.feet, now) {
                         continue;
@@ -2176,10 +2156,10 @@ fn take_events(
             }
             Event::Left(id) => {
                 let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
-                leave_world(&mut commands, online_state, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, id, is_host);
+                leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, id, is_host);
                 // The one way a session's share is let go (`sessions`).
                 if let Some((entry, why)) = closed.take() {
-                    sessions::release(online_state, &mut sessions, &mut persist, &entry, &why);
+                    sessions::release(online_state, chars, &mut sessions, &mut persist, &entry, &why);
                 }
             }
             Event::HostLost => {
@@ -2297,17 +2277,17 @@ fn take_events(
                                 // state, and whether the shooter is cloaked by the server.
                                 let seen = hits::Seen {
                                     target_player: online_state.peers.values().find(|p| p.actor == Some(h.target)).and_then(|p| p.samples.back()).map(|&(_, s)| s),
-                                    shooter_cloaked: online_state.cloaked.contains(&id),
+                                    shooter_cloaked: chars.cloaked.contains(&id),
                                 };
                                 let space = match (phys.as_deref(), loc.as_deref(), online_state.authority.last(id)) {
                                     (Some(phys), Some(loc), Some((place, _))) => space_for(phys, place_of(loc), place),
                                     _ => None,
                                 };
-                                match hits::judge(&mut online_state.hits, &mut online_state.characters, c, sim, rt, phys.as_deref_mut(), parts.as_deref(), space, (id, by, &history), seen, &mut h, &past, now) {
+                                match hits::judge(&mut online_state.hits, &mut chars.characters, c, sim, rt, phys.as_deref_mut(), parts.as_deref(), space, (id, by, &history), seen, &mut h, &past, now) {
                                     Ok(()) => by_rules = true,
                                     Err((kind, why)) => {
-                                        let who = online_state.characters.name_of(id);
-                                        online_state.hits.refuse(online_state.characters.store(), id, &who, kind, &why, now);
+                                        let who = chars.characters.name_of(id);
+                                        online_state.hits.refuse(chars.characters.store(), id, &who, kind, &why, now);
                                         refuse(&mut persist.ops);
                                         continue;
                                     }
@@ -2386,17 +2366,17 @@ fn take_events(
                     if gated {
                         let actor = online_state.peers.get(&id).and_then(|p| p.actor);
                         let who = label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone()));
-                        match checks::unlock(&online_state.characters, actor, sim, rt, id, FormId(reference), terminal) {
+                        match checks::unlock(&chars.characters, actor, sim, rt, id, FormId(reference), terminal) {
                             Err(why) => {
                                 let what = format!("{} {reference:#010X}{}: {why}", sim.ref_name(None, reference).unwrap_or("?"), if terminal { " (a terminal)" } else { "" });
-                                online_state.checks.refuse(online_state.characters.store(), &who, id, "unlock", &what, now);
+                                online_state.checks.refuse(chars.characters.store(), &who, id, "unlock", &what, now);
                                 online_state.repl.resend(id, reference);
                                 continue;
                             }
                             Ok(how) => {
                                 pass_on = Some(how);
                                 if !terminal && how == "picked" {
-                                    online_state.characters.crime(id, characters::Crime::Lock(FormId(reference)));
+                                    chars.characters.crime(id, characters::Crime::Lock(FormId(reference)));
                                 }
                             }
                         }
@@ -2438,7 +2418,7 @@ fn take_events(
                 if let (true, Event::RelReset { id }) = (is_host, &e) {
                     replication::tell_rules(link, *id, online_state.friendly_fire, online_state.unlocked);
                     // And its Hardcore mode and godmode again (`standing`).
-                    online_state.standing_sent.remove(id);
+                    chars.standing_sent.remove(id);
                     // And its plugins (`plugin_sync`).
                     online_state.plugin_sync.stream_reset(*id);
                 }
@@ -2448,7 +2428,7 @@ fn take_events(
                 Some((by, h)) => {
                     info!("online: {} hit this player for {:.1} in the host's world", by.map_or("something".to_string(), |b| b.to_string()), h.dealt);
                     if h.taken {
-                        online_state.characters.health_excuse(h.dealt);
+                        chars.characters.health_excuse(h.dealt);
                     }
                     remote_hits.write(RemoteHit { by: by.unwrap_or(FormId(0)), hit: RelayedHit { target: FormId::PLAYER_REF, ..h }, by_rules: false });
                 }
@@ -2624,7 +2604,7 @@ fn draw(
 #[allow(clippy::too_many_arguments)]
 fn stand_ins(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>,
     loc: Option<Res<Location>>,
     actor_world: Option<Res<ActorWorld>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
@@ -2634,6 +2614,7 @@ fn stand_ins(
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     combat: Option<Res<nvf_play::combat::Combat>>,
 ) {
+    let chars = &mut *chars;
     // An online server takes the armour step of a hit on a player's stand-in itself, by
     // the stand-in's worn armour (its inventory is the server's), and the stand-in's health
     // is the truth: the player's game takes the damage as it is (stage 2, `holdings`).
@@ -2745,13 +2726,13 @@ fn stand_ins(
                 .filter(|(_, p)| p.actor.is_some_and(|a| !rt.game.is_dead(a) && fnv_game::functions::actor_value_temporary(&rt.game, a, fnv_game::detection::CHAMELEON) >= 1.0))
                 .map(|(&id, _)| id)
                 .collect();
-            if cloaked != online_state.cloaked {
-                for id in cloaked.symmetric_difference(&online_state.cloaked) {
+            if cloaked != chars.cloaked {
+                for id in cloaked.symmetric_difference(&chars.cloaked) {
                     let a = online_state.peers.get(id).and_then(|p| p.actor);
                     let chameleon = a.map_or(0.0, |a| fnv_game::functions::actor_value_temporary(&rt.game, a, fnv_game::detection::CHAMELEON));
-                    info!("stealth: player {} ({}) {} (Chameleon {chameleon:.0} on its stand-in)", id + 1, online_state.characters.name_of(*id), if cloaked.contains(id) { "cloaked" } else { "seen again" });
+                    info!("stealth: player {} ({}) {} (Chameleon {chameleon:.0} on its stand-in)", id + 1, chars.characters.name_of(*id), if cloaked.contains(id) { "cloaked" } else { "seen again" });
                 }
-                online_state.cloaked = cloaked.clone();
+                chars.cloaked = cloaked.clone();
             }
             link.set_cloaked(cloaked);
         }
@@ -2860,7 +2841,7 @@ fn stand_ins(
             let Some(a) = online_state.peers.get(&id).and_then(|p| p.actor) else { continue };
             let rules = nvf_play::falls::FallRules::from_world(&sim.world);
             let dmg = rules.damage(height) * rt.game.fall_damage_mult(a) as f32;
-            let who = online_state.characters.name_of(id);
+            let who = chars.characters.name_of(id);
             if dmg <= 0.0 {
                 debug!("falls: player {} ({who}) landed from {height:.0} units: no damage", id + 1);
                 continue;
@@ -2877,7 +2858,7 @@ fn stand_ins(
                 let (health, _) = rt.game.health_now_and_full(a);
                 (health, full, cond, crippled)
             });
-            online_state.characters.fall_credit.insert(id, (dmg, std::time::Instant::now()));
+            chars.characters.fall_credit.insert(id, (dmg, std::time::Instant::now()));
             info!("falls: player {} ({who}) landed from {height:.0} units: {dmg:.1} fall damage on the server, health {health:.0}/{full:.0}, leg {leg} at {cond:.0}{}", id + 1, if crippled { ", crippled" } else { "" });
         }
     }
@@ -3117,12 +3098,13 @@ fn door_open(world: &fnv_sim::World, r: FormId) -> Option<bool> {
 /// loaded here that moved goes to everyone (a guest: only one its player used lately); the
 /// host makes its list, a guest follows it.
 fn share_doors(
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, chars: Res<crate::online::ServerCharacters>,
     time: Res<Time>,
     doors: Option<Res<nvf_play::doors::Doors>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut used: MessageReader<nvf_play::world_sounds::Activated>,
 ) {
+    let chars = &*chars;
     let now = time.elapsed_secs();
     let online_state = &mut *online_state;
     let (Some(link), Some(mut sim)) = (online_state.link.as_ref(), sim) else {
@@ -3149,13 +3131,13 @@ fn share_doors(
         // what it takes; the link passes no player's door on itself.
         if checked && id != 0 {
             let actor = online_state.peers.get(&id).and_then(|p| p.actor);
-            let k = &online_state.characters;
+            let k = &chars.characters;
             let world = &sim.world;
             match checks::door(world, actor, r, open, |key| characters::held_by(k, actor, world, id, key.0).unwrap_or(0) > 0) {
                 Err(why) => {
                     let who = label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone()));
                     let what = format!("{} door {r}: {why}", if open { "opened" } else { "closed" });
-                    online_state.checks.refuse(online_state.characters.store(), &who, id, "door", &what, now);
+                    online_state.checks.refuse(chars.characters.store(), &who, id, "door", &what, now);
                     online_state.repl.resend(id, r.0);
                     continue;
                 }
@@ -3467,7 +3449,7 @@ fn peer_lights(mut commands: Commands, time: Res<Time>, online_state: Res<Online
 #[allow(clippy::too_many_arguments)]
 fn downed(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>,
     (mut script, mut sim): (Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::sim::SimState>>),
     player: Option<Res<Player>>,
     loc: Option<Res<Location>>,
@@ -3479,6 +3461,7 @@ fn downed(
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
     (target, mut screen, kit): (Res<nvf_play::activate::Target>, ResMut<nvf_play::online::downed::DownedScreen>, Res<nvf_play::online::social::ReviveKit>),
 ) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     let is_online = online_state.link.is_some();
     if let Some(c) = cam.as_deref_mut().filter(|c| c.downed_online != is_online) {
@@ -3509,7 +3492,7 @@ fn downed(
         return;
     }
     let now = time.elapsed_secs();
-    downed_body(online_state, &mut rt.game, sim, &player, &loc, &input, (&target, &kit), &mut corner, &mut travel, &mut hits, &mut shown, now);
+    downed_body(online_state, chars, &mut rt.game, sim, &player, &loc, &input, (&target, &kit), &mut corner, &mut travel, &mut hits, &mut shown, now);
     if screen.0 != shown {
         screen.0 = shown;
     }
@@ -3518,7 +3501,7 @@ fn downed(
 /// [`downed`]'s work once the game runs in a session.
 #[allow(clippy::too_many_arguments)]
 fn downed_body(
-    online_state: &mut OnlineState,
+    online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters,
     g: &mut fnv_game::Game<'static>,
     sim: &mut nvf_play::sim::SimState,
     player: &Player,
@@ -3588,7 +3571,7 @@ fn downed_body(
             info!("online: you died: what you carried is left where you fell; in {} seconds you can respawn", life::RESPAWN_AFTER);
             now
         });
-        let (point, index, count) = online_state.life.offered();
+        let (point, index, count) = chars.life.offered();
         if now - since < life::RESPAWN_AFTER {
             let seconds = (life::RESPAWN_AFTER - (now - since)).ceil().max(1.0) as u32;
             *shown = Some(nvf_play::online::downed::Downed::Online { seconds, point, index, count });
@@ -3600,13 +3583,13 @@ fn downed_body(
         }
         // Jump: the next spawn point.
         if input.just_pressed(nvf_play::bindings::Control::Jump) && count > 1 {
-            online_state.life.next_point();
-            let (p, i, _) = online_state.life.offered();
+            chars.life.next_point();
+            let (p, i, _) = chars.life.offered();
             info!("online: respawn at {} ({}/{count})", p.unwrap_or_default(), i + 1);
         }
-        let (point, index, count) = online_state.life.offered();
+        let (point, index, count) = chars.life.offered();
         *shown = Some(nvf_play::online::downed::Downed::Online { seconds: 0, point, index, count });
-        if pressed && online_state.life.ask_respawn() {
+        if pressed && chars.life.ask_respawn() {
             say("Respawning".into());
         }
         return;
@@ -3696,7 +3679,8 @@ fn downed_body(
 /// save by anyone saving everyone, everyone down loading the last shared save): this
 /// game's role, whether every player is down (the host's view), what was heard and what
 /// to send.
-fn progress(mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut p: ResMut<nvf_play::online::progress::OnlineProgress>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+fn progress(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut p: ResMut<nvf_play::online::progress::OnlineProgress>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+    let chars = &mut *chars;
     use nvf_play::online::progress::Role;
     let online_state = &mut *online_state;
     let role = match online_state.link.as_ref() {
@@ -3709,7 +3693,7 @@ fn progress(mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::on
         // An online server's characters ([`characters`]; the server's copy and its
         // changes, stage 1 of the server's authority, are not sent yet).
         if matches!(what, net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } | net::Progress::LevelUp { .. } | net::Progress::Special { .. }) {
-            online_state.characters.heard.push((id, what));
+            chars.characters.heard.push((id, what));
             continue;
         }
         // A conversation view, in parts (`nvf_net::parts`): taken whole.
@@ -3725,7 +3709,7 @@ fn progress(mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::on
         // player's own use (`holdings`).
         if let net::Progress::PlayerChange { to, item, count, .. } = what {
             if count < 0 && item != 0 && online_state.link.as_ref().and_then(|l| l.id()) == Some(to) {
-                online_state.characters.excuse(item, -count);
+                chars.characters.excuse(item, -count);
             }
         }
         p.inbox.push((id, shared_of(what)));
@@ -3763,9 +3747,9 @@ fn progress(mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::on
         // (`characters`, stage 3).
         if server() {
             match &what {
-                nvf_play::online::progress::Shared::KillCredit { to, xp, karma, .. } => online_state.characters.earned(*to, f64::from(*xp), f64::from(*karma)),
-                nvf_play::online::progress::Shared::OnlineReward { to, xp, .. } => online_state.characters.earned(*to, f64::from(*xp), 0.0),
-                nvf_play::online::progress::Shared::PlayerChange { to, xp, karma, .. } => online_state.characters.earned(*to, f64::from(*xp), f64::from(*karma)),
+                nvf_play::online::progress::Shared::KillCredit { to, xp, karma, .. } => chars.characters.earned(*to, f64::from(*xp), f64::from(*karma)),
+                nvf_play::online::progress::Shared::OnlineReward { to, xp, .. } => chars.characters.earned(*to, f64::from(*xp), 0.0),
+                nvf_play::online::progress::Shared::PlayerChange { to, xp, karma, .. } => chars.characters.earned(*to, f64::from(*xp), f64::from(*karma)),
                 _ => {}
             }
         }
@@ -3774,7 +3758,7 @@ fn progress(mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::on
         if let (true, nvf_play::online::progress::Shared::OnlineReward { to, caps, item, count, .. }, Some(sim)) = (server(), &what, sim.as_deref_mut()) {
             let items = [(nvf_play::menu::model::CAPS.0, (*caps).min(i32::MAX as u32) as i32), (*item, (*count).min(i32::MAX as u32) as i32)];
             let session = sessions.session(*to);
-            server::ops::give_player(&mut persist.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (*to, session), "reward", &items);
+            server::ops::give_player(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, (*to, session), "reward", &items);
         }
         link.send_progress(net_of(what));
     }

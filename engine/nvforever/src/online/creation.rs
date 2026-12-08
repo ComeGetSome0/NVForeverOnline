@@ -77,19 +77,20 @@ fn sheet_over(mut sheet: Sheet, json: &str) -> Sheet {
 
 /// The server, each frame (module notes).
 pub fn make_characters_server(
-    mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut sessions: ResMut<crate::online::Sessions>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
 ) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     let heard = sessions.accounts.take_sheets();
     let Some(link) = online_state.link.as_ref() else {
-        online_state.creation = Creation::default();
+        chars.creation = Creation::default();
         return;
     };
     let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) else { return };
-    let st = &mut online_state.creation;
+    let st = &mut chars.creation;
     for (id, m) in heard {
         let Account::SheetPart { serial, index, total, bytes } = m else { continue };
         // A session logged in (`sessions`): the sheet is its account's.
@@ -97,7 +98,7 @@ pub fn make_characters_server(
         let Some(account) = sessions.name(session).map(str::to_string) else { continue };
         let Some(whole) = st.parts.take(id, serial, index, total, bytes) else { continue };
         let answer = |why: String| link.send_reliable(Some(id), repl::pack_account(&Account::SheetAnswer { why }));
-        if !online_state.characters.waits_for_sheet(id) {
+        if !chars.characters.waits_for_sheet(id) {
             warn!("creation: {account} sent a sheet, and has a character or is making none here: not taken");
             continue;
         }
@@ -113,14 +114,14 @@ pub fn make_characters_server(
         // the player's own).
         let race_ok = sheet.look.as_ref().is_none_or(|l| actor_world.as_deref().is_some_and(|w| w.actors.races.get(&l.race).is_some_and(|r| r.playable && !r.child)));
         let checked = nvf_play::script::with_world(rt, sim, |rt| sheet.check_in(&mut rt.game, race_ok));
-        let store = online_state.characters.store();
+        let store = chars.characters.store();
         match checked {
             Ok(()) => {
                 info!("creation: {account}'s new character {:?} is taken (S.P.E.C.I.A.L. {:?}, tags {:?}, {} traits)", sheet.name, sheet.special, sheet.tags, sheet.traits.len());
                 if let Some(s) = store {
                     s.audit("character made", &account, &format!("{:?}, S.P.E.C.I.A.L. {:?}", sheet.name, sheet.special));
                 }
-                online_state.characters.made_here(id);
+                chars.characters.made_here(id);
                 // Its character is loaded: its movement is taken, it is let in (`gate`).
                 sessions.character_loaded(session, nvf_net::sessions::CharacterId::new(&account));
                 answer(String::new());
@@ -138,16 +139,17 @@ pub fn make_characters_server(
 
 /// A player's game, each frame (module notes).
 pub fn make_characters_client(
-    mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut sessions: ResMut<crate::online::Sessions>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     mut special: Option<ResMut<nvf_play::special_window::SpecialWindow>>,
 ) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     let heard = sessions.accounts.take_sheets();
     let Some(link) = online_state.link.as_ref() else {
-        online_state.creation = Creation::default();
+        chars.creation = Creation::default();
         return;
     };
     // Only once the server was heard (its rules and world on their way).
@@ -155,13 +157,13 @@ pub fn make_characters_client(
         return;
     }
     let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) else { return };
-    if !online_state.characters.to_make() {
-        online_state.creation.step = 0;
-        online_state.creation.opened = false;
-        online_state.creation.sent = false;
+    if !chars.characters.to_make() {
+        chars.creation.step = 0;
+        chars.creation.opened = false;
+        chars.creation.sent = false;
         return;
     }
-    let st = &mut online_state.creation;
+    let st = &mut chars.creation;
     for (_, m) in heard {
         let Account::SheetAnswer { why } = m else { continue };
         st.sent = false;
@@ -170,7 +172,7 @@ pub fn make_characters_client(
             if let Some(c) = corner.as_deref_mut() {
                 c.push("Character made".into());
             }
-            online_state.characters.made(rt.game.player_level() as i32);
+            chars.characters.made(rt.game.player_level() as i32);
             st.step = 0;
             return;
         }

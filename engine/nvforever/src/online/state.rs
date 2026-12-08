@@ -61,3 +61,29 @@ pub(in crate::online) struct PersistenceQueue {
     pub(in crate::online) placed: super::server::placed::Placed,
     pub(in crate::online) snapshot: super::snapshot::Snapshots,
 }
+
+/// The server's characters and what changes with them (stage 5, §26.47 and its next
+/// note): the characters kept (`characters::Kept`, its database too), new characters
+/// made (`creation`), deaths and respawns (`life`), the players' needs (`needs`), the
+/// stakes and trades between players (`wagers::Ledger`), what each player was last told
+/// of its standing (`standing`), and who is cloaked by a Stealth Boy. On a player's game
+/// the same parts hold its own side (its kept character, its sheet made, its respawn
+/// menu); the server's tables stay empty there.
+#[derive(Resource, Default)]
+pub(crate) struct ServerCharacters {
+    /// Characters kept by an online server ([`super::characters`]).
+    pub(in crate::online) characters: super::characters::Kept,
+    /// An online server's new characters ([`super::creation`]).
+    pub(in crate::online) creation: super::creation::Creation,
+    /// An online server's deaths and respawns ([`super::life`]).
+    pub(in crate::online) life: super::life::Lives,
+    /// The players' needs (§26.31).
+    pub(in crate::online) needs: super::needs::Needs,
+    /// The server: stakes and trades between players (`wagers`).
+    pub(in crate::online) ledger: super::wagers::Ledger,
+    /// The server's: what it last told each player of its standing (`standing`).
+    pub(in crate::online) standing_sent: super::standing::Sent,
+    /// The server: the players cloaked by a Stealth Boy's field on their stand-ins
+    /// (§26.37), as last passed on.
+    pub(in crate::online) cloaked: std::collections::HashSet<u8>,
+}

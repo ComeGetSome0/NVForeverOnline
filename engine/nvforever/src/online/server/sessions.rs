@@ -49,32 +49,32 @@ pub(in crate::online) fn kick(online_state: &mut OnlineState, sessions: &mut Ses
 /// Release every system's share of the closed session `entry` (module notes). The
 /// player's stand-in and its body went before (`take_events`, which also hands its
 /// character to `characters` to save).
-pub(in crate::online) fn release(online_state: &mut OnlineState, sessions: &mut Sessions, persist: &mut crate::online::PersistenceQueue, entry: &Entry, why: &Closed) {
+pub(in crate::online) fn release(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, sessions: &mut Sessions, persist: &mut crate::online::PersistenceQueue, entry: &Entry, why: &Closed) {
     let slot = entry.id.slot();
     let other = |id: u8| id != slot;
     sessions.accounts.forget(slot);
     sessions.gate.forget(entry.id);
-    online_state.characters.forget(slot);
-    online_state.creation.forget(slot);
+    chars.characters.forget(slot);
+    chars.creation.forget(slot);
     online_state.checks.keep(other);
     online_state.hits.keep(other);
-    online_state.needs.keep(other);
+    chars.needs.keep(other);
     online_state.authority.keep(other);
     online_state.predict.keep(other);
     online_state.chats.forget(slot);
     online_state.gm.forget(slot);
     online_state.plugin_sync.forget(slot);
-    online_state.standing_sent.remove(&slot);
+    chars.standing_sent.remove(&slot);
     online_state.stash.forget(slot);
-    online_state.ledger.forget(slot);
+    chars.ledger.forget(slot);
     persist.ops.forget(entry.id);
     online_state.zones.forget(slot);
-    online_state.life.forget(slot);
+    chars.life.forget(slot);
     online_state.campfires.forget(slot);
     online_state.repl.forget(slot);
     online_state.areas.forget(slot);
     online_state.talk_in.retain(other);
-    online_state.cloaked.remove(&slot);
+    chars.cloaked.remove(&slot);
     online_state.doors_in.retain(|(id, _, _)| *id != slot);
     online_state.progress_in.retain(|(id, _)| *id != slot);
     let who = entry.name.as_deref().map_or(String::new(), |n| format!(" ({n})"));

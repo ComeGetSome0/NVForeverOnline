@@ -177,12 +177,13 @@ pub(in crate::online) fn syncing(
 /// place from the server: it stays where its game started).
 pub(in crate::online) fn join_flow(
     time: Res<Time<Real>>,
-    online_state: Res<OnlineState>, sessions: Res<crate::online::Sessions>,
+    online_state: Res<OnlineState>, chars: Res<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>,
     loading: Option<Res<Loading>>,
     mut joining: ResMut<nvf_play::joining::Joining>,
     mut screen: ResMut<SyncingScreen>,
     mut st: Local<JoinFlow>,
 ) {
+    let chars = &*chars;
     let now = time.elapsed_secs();
     let online = online_state.link.as_ref().and_then(|l| l.id()).is_some() && online_state.server_heard();
     if !online || st.finished {
@@ -193,7 +194,7 @@ pub(in crate::online) fn join_flow(
         return;
     }
     let logged = matches!(sessions.accounts.answered, Some(Ok(_)));
-    let ready = logged && !online_state.characters.to_make() && online_state.characters.made_or_kept();
+    let ready = logged && !chars.characters.to_make() && chars.characters.made_or_kept();
     if !ready {
         joining.set(nvf_play::joining::Phase::Backdrop);
         st.ready_at = None;
@@ -203,7 +204,7 @@ pub(in crate::online) fn join_flow(
     joining.set(nvf_play::joining::Phase::Covered);
     screen.0 = true;
     let busy = loading.as_deref().is_some_and(|l| l.active() || l.server_busy);
-    let placed = online_state.life.placed;
+    let placed = chars.life.placed;
     if (placed && !busy && now - since >= 0.5) || (!placed && now - since >= JOIN_PLACE_WAIT) {
         info!("online: joining: {} after {:.1} s: playing", if placed { "in its place, the place's state here" } else { "no place from the server: where this game started" }, now - since);
         st.finished = true;

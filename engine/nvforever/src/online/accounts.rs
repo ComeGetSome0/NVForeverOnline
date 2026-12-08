@@ -212,7 +212,8 @@ fn fail(map: &mut BTreeMap<String, (u32, Instant)>, key: &str, now: Instant) {
 }
 
 /// The server, each frame (module notes).
-pub fn accounts_server(mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>) {
+pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut sessions: ResMut<crate::online::Sessions>) {
+    let chars = &*chars;
     let online_state = &mut *online_state;
     let (sheets, heard): (Vec<_>, Vec<_>) = std::mem::take(&mut online_state.repl.account_in).into_iter().partition(|(_, m)| matches!(m, Account::SheetPart { .. } | Account::SheetAnswer { .. }));
     sessions.accounts.sheets.extend(sheets);
@@ -253,7 +254,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, mut sessions: ResM
     let Some(link) = online_state.link.as_ref() else { return };
     let all = &mut *sessions;
     let (st, sessions) = (&mut all.accounts, &mut all.table);
-    let Some(store) = online_state.characters.store() else { return };
+    let Some(store) = chars.characters.store() else { return };
     // The address of a session's player, as the link has it now (that session's only).
     let ip = |s: nvf_net::sessions::SessionId| link.for_session(s, |l| l.peer_addr(s.slot())).flatten().map(|a| a.ip());
     for (id, m) in heard {

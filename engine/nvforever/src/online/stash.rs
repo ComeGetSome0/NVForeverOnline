@@ -182,11 +182,12 @@ fn inventory_of(rows: &[nvf_store::ItemRow]) -> fnv_sim::Inventory {
 
 /// The server, each frame (module notes).
 pub fn share_containers_server(
-    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     progress: Option<Res<nvf_play::online::progress::OnlineProgress>>,
 ) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     let Some(link) = online_state.link.as_ref() else {
         online_state.stash = Stashes::default();
@@ -198,16 +199,16 @@ pub fn share_containers_server(
     let heard = std::mem::take(&mut online_state.repl.stash_in);
     // The containers the database keeps, once, on the world the server plays.
     if !online_state.stash.kept_put && script.as_deref().is_some_and(|s| s.rt.is_some()) {
-        if online_state.characters.store().is_none() {
+        if chars.characters.store().is_none() {
             online_state.stash.kept_put = true;
         }
-        if let Some(mut kept) = online_state.characters.take_kept_containers() {
+        if let Some(mut kept) = chars.characters.take_kept_containers() {
             online_state.stash.kept_put = true;
             let mut put = 0;
             // The containers the server made at run time first (§26.46): there, under their
             // numbers (or new ones, their rows moved with them), and the numbers given from
             // now on above every one the database names.
-            if let Some((rows, seeded, from)) = online_state.characters.take_kept_placed() {
+            if let Some((rows, seeded, from)) = chars.characters.take_kept_placed() {
                 use super::server::placed;
                 let names: BTreeSet<String> = kept.iter().map(|(n, _)| n.clone()).collect();
                 let out = placed::restore(&mut persist.placed, &mut placed::Live { world: &mut sim.world }, &rows, seeded, from, |r| names.contains(&owner(r)));
@@ -231,7 +232,7 @@ pub fn share_containers_server(
                     if seeded { String::new() } else { format!(", {} of the snapshot kept as rows for the first time", out.seeded) },
                     sim.world.next_created()
                 );
-                if let Some(store) = online_state.characters.store() {
+                if let Some(store) = chars.characters.store() {
                     store.set_placed(keep, out.gone, true);
                 }
             }
@@ -262,7 +263,7 @@ pub fn share_containers_server(
                 warn!("stash: {} containers' rows name a run-time number no container has now (kept in the database, not used): {}", orphans.len(), orphans.join(" "));
             }
             // And the loose references the players' hands changed (§26.45).
-            if let Some((rows, seeded)) = online_state.characters.take_kept_loose() {
+            if let Some((rows, seeded)) = chars.characters.take_kept_loose() {
                 let out = super::server::loose::restore(&mut super::server::loose::Live { world: &mut sim.world }, &rows, seeded);
                 info!(
                     "loose: {} rows kept: {} drops lie as the snapshot had them, {} lie again, {} placed again ({} under a new number), {} taken items gone, {} drops picked up after the snapshot gone{}",
@@ -275,7 +276,7 @@ pub fn share_containers_server(
                     out.picked,
                     if seeded { String::new() } else { format!(", {} drops of the snapshot kept as rows for the first time", out.seeded) }
                 );
-                if let Some(store) = online_state.characters.store() {
+                if let Some(store) = chars.characters.store() {
                     store.set_loose(out.put, out.gone, true);
                 }
             }
@@ -349,7 +350,7 @@ pub fn share_containers_server(
                 };
                 // Locked here: its lock was not opened (§26.20).
                 let reach = reach.and_then(|d| if locked(sim, container) { Err("locked here".to_string()) } else { Ok(d) });
-                let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+                let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
                 let (done, reply, why) = stash_move(&mut persist.ops, &mut live, key, &name(id), (id, put), (container, item, count), reach.map(|_| ()));
                 if !why.is_empty() {
                     warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
@@ -366,7 +367,7 @@ pub fn share_containers_server(
                     // actor's inventory (a body searched) is not owned through its cell.
                     let actor_inv = sim.world.placed.get(c).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) || container >= 0xFF00_0000;
                     if !put && !actor_inv {
-                        online_state.characters.crime(id, super::characters::Crime::TookFrom { container: c, item: i, count: done });
+                        chars.characters.crime(id, super::characters::Crime::TookFrom { container: c, item: i, count: done });
                     }
                     info!("stash: {} {} {done} of {} {} {}", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, sim.ref_name(None, container).unwrap_or("?"));
                 }
@@ -397,7 +398,7 @@ pub fn share_containers_server(
                 // Answered once saved (`server::ops`): a steal that came off.
                 let mut answered = false;
                 if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                    let held = super::characters::held_by(&online_state.characters, online_state.peers.get(&id).and_then(|p| p.actor), &sim.world, id, item).unwrap_or(0);
+                    let held = super::characters::held_by(&chars.characters, online_state.peers.get(&id).and_then(|p| p.actor), &sim.world, id, item).unwrap_or(0);
                     let there = shown(sim, Some(rt), victim).get(&item).copied().unwrap_or(0);
                     why = match actor {
                         None => "no actor for the player here".into(),
@@ -418,7 +419,7 @@ pub fn share_containers_server(
                     if let (Some(a), true) = (actor, why.is_empty()) {
                         let worth = f64::from(sim.forms.item(i).and_then(|x| x.value).unwrap_or(0).max(0)) * f64::from(count);
                         let weight = f64::from(sim.forms.item(i).and_then(|x| x.weight).unwrap_or(0.0).max(0.0)) * f64::from(count);
-                        match super::characters::pocket_chance(&online_state.characters, id, Some(a), rt, sim, v, worth, weight) {
+                        match super::characters::pocket_chance(&chars.characters, id, Some(a), rt, sim, v, worth, weight) {
                             Err(e) => why = e,
                             Ok(chance) => {
 
@@ -435,13 +436,13 @@ pub fn share_containers_server(
                                     let detail = format!("{count} of {item:#010X}, {victim:#010X}: {roll} against {chance}");
                                     let reply = repl::pack_stash(&Stash::Stolen { serial, how: repl::stolen::DONE });
                                     let cmd = Command::new(if put { "plant" } else { "steal" }, &name(id), detail, plan).keyed(key).reply(reply);
-                                    let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
+                                    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
                                     match persist.ops.execute(&mut live, cmd) {
                                         Outcome::Done(_) => {
                                             how = repl::stolen::DONE;
                                             answered = key.is_some();
                                             if !put {
-                                                online_state.characters.stole(id, victim, item, count);
+                                                chars.characters.stole(id, victim, item, count);
                                             }
                                             changed.insert(victim);
                                             st.moves += 1;
@@ -456,7 +457,7 @@ pub fn share_containers_server(
                                 }
                                 // One that came off is in the database with its operation.
                                 if how != repl::stolen::DONE {
-                                    if let Some(store) = online_state.characters.store() {
+                                    if let Some(store) = chars.characters.store() {
                                         store.audit(if put { "plant" } else { "steal" }, &name(id), &format!("{count} of {item:#010X}, {victim:#010X}: {roll} against {chance}"));
                                     }
                                 }
@@ -481,7 +482,7 @@ pub fn share_containers_server(
     // Changed elsewhere (a trade, a restock): sent again, kept when asked.
     for (c, save) in std::mem::take(&mut st.touched) {
         if save {
-            if let (Some(store), Some(inv)) = (online_state.characters.store(), sim.world.peek(FormId(c)).and_then(|s| s.inventory.as_ref())) {
+            if let (Some(store), Some(inv)) = (chars.characters.store(), sim.world.peek(FormId(c)).and_then(|s| s.inventory.as_ref())) {
                 store.move_items(nvf_store::OWNER_CONTAINER, &owner(c), rows_of(inv), Vec::new());
             }
         }
@@ -550,12 +551,13 @@ pub(in crate::online) fn stash_move(ops: &mut super::server::ops::Ops, h: &mut i
 
 /// A player's game, each frame (module notes).
 pub fn share_containers_client(
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut menu: Option<ResMut<nvf_play::menu::ActiveMenu>>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     mut trade: Option<ResMut<nvf_play::menu::OnlineTrade>>,
 ) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.stash_in);
     let Some(link) = online_state.link.as_ref() else {
@@ -593,7 +595,7 @@ pub fn share_containers_client(
                 let m = if d < 0 { Stash::Take { serial, container: c, item: f, count: -d } } else { Stash::Put { serial, container: c, item: f, count: d } };
                 // A put is the server's move of the player's item, not its own use.
                 if d > 0 {
-                    online_state.characters.excuse(f, d);
+                    chars.characters.excuse(f, d);
                 }
                 info!("stash: this player {} {} of {}: told the server", if d < 0 { "took" } else { "put in" }, d.abs(), sim.name(FormId(f)).unwrap_or("?"));
                 link.send_reliable(None, repl::pack_stash(&m));
@@ -701,7 +703,7 @@ pub fn share_containers_client(
                 };
                 // What it placed is the server's move, not its own use.
                 if let Some((_, a)) = st.asked_steals.iter().find(|(s, a)| *s == serial && a.put && answer == StealAnswer::Done) {
-                    online_state.characters.excuse(a.item.0, a.count);
+                    chars.characters.excuse(a.item.0, a.count);
                 }
                 if let Some(ot) = trade.as_deref_mut() {
                     ot.steal_answers.push((serial, answer));
@@ -712,7 +714,7 @@ pub fn share_containers_client(
                 let (p, i) = (FormId::PLAYER_REF, FormId(item));
                 let n = if put { sim.world.add_item(p, i, count).map(|_| count).unwrap_or(0) } else { sim.world.remove_item(p, i, count).unwrap_or(0) };
                 if !put {
-                    online_state.characters.excuse(item, n);
+                    chars.characters.excuse(item, n);
                 }
                 redraw = true;
                 // The player is told why [design: NVForever's own words].

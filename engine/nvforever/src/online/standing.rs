@@ -31,7 +31,8 @@ pub type Sent = std::collections::BTreeMap<u8, (bool, bool)>;
 
 /// The server, each frame (module notes): its world's Hardcore mode, the stand-ins in
 /// godmode, and each player told what changed.
-pub fn standing_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+    let chars = &mut *chars;
     let online_state = &mut *online_state;
     let hardcore = super::server_hardcore();
     if let Some(sim) = sim.as_deref_mut() {
@@ -52,10 +53,10 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, sessions: Res<crat
         // Only a player logged in: before, its stream waits (online-server.md §26.2).
         let Some(s) = sessions.session(id).filter(|s| sessions.account(*s).is_some()) else { continue };
         let now = (hardcore, roles::is_god(&sessions, s));
-        if online_state.standing_sent.get(&id) == Some(&now) {
+        if chars.standing_sent.get(&id) == Some(&now) {
             continue;
         }
-        online_state.standing_sent.insert(id, now);
+        chars.standing_sent.insert(id, now);
         info!("standing: {} is told: Hardcore mode {}, godmode {}", online_state.peers[&id].name, if now.0 { "on" } else { "off" }, if now.1 { "on" } else { "off" });
         for item in repl::pack_effects(&[Effect::Standing { hardcore: now.0, god: now.1 }], super::replication::ITEM) {
             link.send_reliable(Some(id), item);
