@@ -4612,3 +4612,114 @@ connection's session holds its account until it closes (a netbot started again u
 same name is refused "playing already" until `kick`; as before, not changed here). A
 character kept dead (the copied one) comes back with its items in a bag at its body, so
 its stand-in holds none: as before.
+
+### 26.47 Stage 5: the online state in parts, the frame in phases (2026-12-08)
+
+Branch `online/state-split-0` (from `online/p1-server` after §26.46). No message, packet,
+database or save format changes: protocol 179, schema 8, as §26.46 left them.
+
+**1. The map** (`OnlineState`, `engine/nvforever/src/online.rs`: 80 fields before, 74 after;
+the systems that use each group):
+
+| Part | Fields | Used by |
+| --- | --- | --- |
+| Sessions (auth) | `sessions`, `accounts`, `gate` | `take_events`, accounts, creation, plugin sync, characters, chat, gm, standing, stash, trade, wagers, life, admin, ops, stand-ins, progress, the joining flow |
+| PersistenceQueue | `ops`, `placed`, `snapshot` | ops, placed, snapshots, admin, events, vendors, stash, trade, wagers, life, characters, `take_events`, progress, drops |
+| ServerCharacters | `characters`, `creation`, `life`, `needs`, `ledger`, `standing_sent`, `cloaked` | characters (124 uses, both roles: its `Kept` is also a player's game's), creation, life, needs, wagers, standing |
+| ServerReplication | `repl` (the host's half), `areas`, `far`, `sent_npcs`, `npc_attacks`, `presence_made`, `doors_made`, `stash`, `checks`, `authority`, `hits`, `passages`, `zones`, `chats`, `gm`, `plugin_sync`, `campfires`, `talk_*` | the stream, areas, far fights, stash, checks, chat, gm, zones |
+| ClientReplication | `repl` (the guest's half), `host`, `host_place`, `arrival`, `npcs`, `presence`, `presence_was`, `doors_heard`, `doors_was`, `host_disabled`, `unheard`, `hidden`, `numbered`, `looks_taken`, `wear_heard`, `wear_taken`, `predict` | the stream, follow systems, syncing |
+| ClientPresentation | `host_lines`, `repl_hud`, `downed_at`, `told_respawn`, `revive_offer`, `revived_by`, `standing`, `tag_range`, `ended`, `ended_why`, `parting`, `left_lobby`, `joining`, `join_code`, `finding_since`, `key_refused`, `ai_was_off`, `joining_held` | screens, leaving, joining |
+| Both roles | `link`, `peers` (154 uses), `name`, `base`, `port`, `friendly_fire`, `unlocked`, `strays`, `swept_at`, `doors_seen`, `door_used`, `doors_in`, `progress_in` | nearly every system |
+
+**2. Resources taken out** (`online::state`, each its own commit, no change of behaviour):
+`Sessions` (the session table, the accounts, the gate: the only part holding anything of
+the log-in; inserted for both roles, a player's game uses only its `accounts`) and
+`PersistenceQueue` (the operations' journal and writes, the placed containers, the
+snapshots). Systems say in their parameters which they read (`Res`) and which they
+change (`ResMut`). **Not taken out (left):** ServerCharacters, ServerReplication and the
+two client parts. Their fields are used together with `peers` and `link` in the same
+helper functions (often both roles' helpers, such as `characters::Kept` and `repl`), so
+each would need those helpers' signatures changed first. The per-slot tables keyed by
+`u8` slot (`peers`, `characters.last`, `standing_sent`, `cloaked`, the stash's, the
+chat's, `repl`'s queues) stay keyed by slot; `sessions::release` clears every one of them
+when the slot's session closes. Moving them to `SessionId` is left.
+
+**3. The phases** (`OnlineSet`, `configure_phases`; chained after the physics):
+Receive → Persisted → Commands → Simulate → Commit → Replicate → Follow → Progress.
+
+- Receive: the link's events (`take_events`). Then, on the server, its players' messages
+  sorted into each system's queue (`replication::receive`). This is the inbox part of the
+  stream's writing, taken out of `host_side` as `host_inbox` and otherwise unchanged.
+- Persisted: the database thread's answers, and the gifts waiting for a character
+  (`ops_server`). This runs at the frame's start, before the commands, where it used to run
+  after every command system.
+- Commands: plugin sync → accounts → characters made; lives → stash → vendors; chat, gm,
+  trades, wagers, zones, standing, drops and pickups (`replication::loose_server`, which
+  the stream's writing used to call), the operator's commands.
+- Simulate: NPCs shared → areas → far fights, respawn → events.
+- Commit: the placed containers (`placed_server`), the world's snapshots.
+- Replicate: the stream (its dismemberment, grass and corpse items first).
+
+What changed in order: the server's commands now run before the world's step and the
+stream. Before, they ran after the stream. A stream started anew now gets its rules and
+animations in the frame it asked for them, not the next. **Left:** `keep_characters`
+still runs after `progress` (Progress phase), not in Commit: it keeps what the progress
+gave (rewards, XP) in the same frame. A player's game keeps its systems after the stream
+as before (its "commands" are the server's answers).
+
+**4. The world lent to the scripts** (`nvf_play::script::with_world`, a swap of the world
+each time): 50 sites in `online/`. Merged where one command lent it repeatedly: a book
+read or an ingestible used `n` times is now one lending, not `n`; a dungeon made anew and
+its loot given is now one lending, not two. **Left**, listed: the reach checks per command
+(stash 3, trade 2, wagers 1). Each is one lending per command, and the operation that
+follows writes `sim.world`, so one lending per system would need the operations to work
+on the lent world. Also left: characters' other 18 sites, admin 4, vendors 2, world 2,
+needs 1, respawn 1, life 1, creation 4, campfires 2, the client's 2.
+
+**5. An ordering bug found and fixed** (a commit of its own): the stash's, the trades' and
+the lives' systems took their queue and only then found no world (or no scripts) and
+returned, dropping the takes, puts, barters, crafts and respawn asks heard meanwhile. The
+stakes' system dropped the stakes due and those waiting. Each now takes its queue only
+once the world is there; the stakes go back to those waiting.
+
+**Tests** (`cargo test -p nvforever -- online::`): `each_roles_schedule_builds_in_its_phases`
+(the server's systems and a player's game's, each with the phases and the shared
+systems, initialized as a schedule of their own: no cycle, no scheduler panic);
+`a_command_heard_while_the_world_loads_waits_for_it` (a take, a craft, a respawn's ask
+and a pickup, with no world: all still queued); `two_actions_on_one_container_in_one_frame`
+(two players take from one box in one frame: 6 and the 4 left, the rest refused; one
+pistol, one taker; the database as the world, three operations);
+`the_same_commands_end_the_same_at_30_and_5_frames_a_second` (eight commands of two players
+heard at the same moments, a repeat among them, run at 30 and at 5 frames a second: the
+same holdings, the same database, the same answers).
+
+**Checked.** Clippy (nvforever, all targets). nvforever `online::` tests 158/158.
+`tools/smoke verify`; smoke `online-server-start`, `online-netbots-join`, `online-gate`,
+`online-flood`: 4 PASS. Live, with the release-quick build on a copy of the baseline
+database and a netbot as NetBot1: every stash step as in §26.46 (put 10 caps, take 4, take
+1000 → 994 refused, put 5 Stimpaks, take 2 sent twice → 3 left, take 4 caps sent twice →
+the same refusal), a drop and a pickup each sent twice (`heard again: Applied, answered as
+the first`); no panic in any log.
+
+**Frame times** (NVF-STATUS `frame_ms`, release-quick). The build before (the §26.46 tip)
+and the build after ran side by side on this PC, each with its own copy of the database
+and 30 netbots, over about 93 s with all 30 in:
+
+| tick-hz | before: mean / median / p95 ms | after: mean / median / p95 ms |
+| --- | --- | --- |
+| 60 (the server.ini's), run 1 | 28.61 / 29.20 / 32.30 | 29.09 / 29.60 / 32.90 |
+| 60, run 2 | 28.31 / 28.80 / 32.80 | 28.30 / 28.40 / 32.70 |
+| 5 | 200.31 / 200.30 / 200.40 | 200.26 / 200.30 / 200.40 |
+
+There is no regression. The two runs at 60 differ by as much as before and after do. Two
+servers with 30 players each hold about 35 frames a second on this PC, and at 5 both hold
+their 200 ms.
+
+**Not checked live**: a world loading on the server while a command comes (the test
+covers the systems; a live run would need the server's world reloaded under a player); a
+real game's client (netbots only).
+
+**Left** (stage 5's own list): the ServerCharacters, ServerReplication,
+ClientReplication and ClientPresentation resources (the map above); the per-slot tables
+keyed by `SessionId`; the reach checks' world lendings, as one lending per system with the
+operations working on the lent world; `keep_characters` moved into Commit.
