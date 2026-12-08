@@ -391,6 +391,29 @@ impl Kept {
         self.last.remove(&slot);
     }
 
+    /// The client: a server that started again (a restart, a crash) welcomed it anew. That
+    /// server has no character for it until it asks again: this game asks for its
+    /// character again and takes the server's copy (its items as kept), and sends no
+    /// intents meanwhile. Before, it went on as ready and never asked: the server, knowing no
+    /// character, refused each intent (an item put on, taken off, used) and answered the
+    /// item's count as 0, which took the item off this game's player until it joined again
+    /// (the owner's report, 2026-12-08, §26.53).
+    pub(super) fn server_anew(&mut self) {
+        if self.ready.is_none() && !self.to_make {
+            return;
+        }
+        info!("characters: the server started again: this player's character is asked for again, its items as the server keeps them");
+        let serial = self.tracker.serial;
+        self.tracker = super::server::holdings::Tracker::default();
+        // The intents' numbers go on (a server that kept the session would not take a
+        // number again).
+        self.tracker.serial = serial;
+        (self.ready, self.sent, self.asked, self.sent_leaving, self.to_make) = (None, None, None, false, false);
+        (self.level_known, self.level_ahead, self.level_asked) = (None, None, None);
+        self.parts = Default::default();
+        self.trade_takes.clear();
+    }
+
     /// The server: player `id`'s account's name (its number when none is known).
     pub(super) fn name_of(&self, id: u8) -> String {
         self.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone())
@@ -894,8 +917,12 @@ fn server_holdings(
                         if let Some(store) = k.store.as_ref() {
                             store.audit("refused-intent", &name(k, id), &why);
                         }
-                        let now = truth(&mut k.last, &mut sim.world, id, actor).map_or(0, |i| i.count(f));
-                        out.push(net::Progress::CharDelta { to: id, items: vec![(form, now)], health: None, xp: None });
+                        // The server's count, only of a character it knows: with none known
+                        // (not read yet) it knows no count, and 0 would take the item off the
+                        // player's game (§26.53).
+                        if let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) {
+                            out.push(net::Progress::CharDelta { to: id, items: vec![(form, inv.count(f))], health: None, xp: None });
+                        }
                     }
                 }
             }
@@ -973,8 +1000,9 @@ fn server_holdings(
                         if let Some(store) = k.store.as_ref() {
                             store.audit("refused-gain", &who, &why);
                         }
-                        let now = truth(&mut k.last, &mut sim.world, id, actor).map_or(0, |i| i.count(FormId(form)));
-                        out.push(net::Progress::CharDelta { to: id, items: vec![(form, now)], health: None, xp: None });
+                        if let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) {
+                            out.push(net::Progress::CharDelta { to: id, items: vec![(form, inv.count(FormId(form)))], health: None, xp: None });
+                        }
                     }
                 }
             }
@@ -1781,6 +1809,27 @@ mod tests {
 
     /// A drop takes the unit the player's game says it dropped (§26.41): the modded one
     /// among plain ones, the nearest in condition, else any.
+    /// A client welcomed anew by a server that started again asks for its character
+    /// again and sends no intents until the server's copy is on (§26.53); its intents'
+    /// numbers go on. A first welcome changes nothing.
+    #[test]
+    fn a_server_started_again_is_asked_for_the_character_again() {
+        let mut k = Kept::default();
+        k.server_anew();
+        assert!(k.ready.is_none() && k.asked.is_none());
+        k.ready = Some(Instant::now());
+        k.sent = Some(Instant::now());
+        k.asked = Some(Instant::now());
+        k.sent_leaving = true;
+        k.level_known = Some(7);
+        k.tracker.serial = 41;
+        k.trade_takes.insert(3, vec![(0x0F, 10)]);
+        k.server_anew();
+        assert!(k.ready.is_none(), "not ready: client_holdings sends no intents, the character is asked for");
+        assert!(k.asked.is_none() && k.sent.is_none() && !k.sent_leaving && k.level_known.is_none() && k.trade_takes.is_empty());
+        assert_eq!(k.tracker.serial, 41);
+    }
+
     #[test]
     fn a_drop_takes_the_unit_told() {
         const GUN: FormId = FormId(0x7EA24);

@@ -1952,6 +1952,10 @@ fn take_events(
             Event::Welcomed(id) => {
                 // A server that started again knows this player no more: it logs in again.
                 sessions.accounts.welcomed_again();
+                // And asks for its character again (§26.53).
+                if !is_host {
+                    chars.characters.server_anew();
+                }
                 online_state.plugin_sync.welcomed();
                 // Marked a server's player once its game runs (`nvf_play::save::JoinAsked`).
                 if !is_host {
