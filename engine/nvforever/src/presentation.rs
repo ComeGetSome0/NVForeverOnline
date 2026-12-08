@@ -9,7 +9,8 @@
 //! [observed in the code, 2026-12-09]: fog, haze, aerial perspective, eye adaptation,
 //! underwater caustics, water ripples, the night sky, the map's render, ambient occlusion's
 //! lighting, light shadow detail, distant lights, the pipelines' warm-up and disk cache, the
-//! sun cascades' anchors, decals, the VATS highlight, refraction counts. The world (cells,
+//! sun cascades' anchors, decals, the VATS highlight, refraction counts, and the particles
+//! (their emitters' components are still put on by the world, never simulated). The world (cells,
 //! references, actors, physics, AI, scripts, combat), the sky's weather and clock, the
 //! lights (detection reads the light at an actor), water (swimming), terrain and trees
 //! (collision) stay in every game.
@@ -38,7 +39,7 @@ impl<P: Plugin> Plugin for Drawn<P> {
 
 /// A headless game says once what it leaves out.
 pub fn tell() {
-    info!("presentation: a headless game adds none of fog, haze, aerial perspective, eye adaptation, caustics, ripples, the night sky, the map's render, ambient occlusion's lighting, light shadow detail, distant lights, pipeline warm-up and disk cache, cascade anchors, decals, the VATS highlight, refraction counts (§26.55)");
+    info!("presentation: a headless game adds none of fog, haze, aerial perspective, eye adaptation, caustics, ripples, the night sky, the map's render, ambient occlusion's lighting, light shadow detail, distant lights, pipeline warm-up and disk cache, cascade anchors, decals, the VATS highlight, refraction counts, particles (§26.55)");
 }
 
 #[cfg(test)]
