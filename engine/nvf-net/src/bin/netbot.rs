@@ -30,10 +30,11 @@
 //! file names a container reference (hex), works that container as a player's menu would,
 //! a step every 2 seconds ([`STASH_STEPS`]), printing each view and refusal it hears (the
 //! server's operations, online-server.md §26.44).
-//! `NVF_NETBOT_DROP=<n>`: the first bot, once logged in, drops `n` caps at its feet (its
+//! `NVF_NETBOT_DROP=<n>`: the first bot, 5 seconds after it logged in, drops `n` caps at its feet (its
 //! cell given as the Mojave's worldspace, the space the server checks), and prints the
 //! server's answer; with `NVF_NETBOT_PICKUP=1` it picks the dropped reference up again 4
-//! seconds after the server made it (the loose items the server keeps, §26.45).
+//! seconds after the server made it, or with `NVF_NETBOT_PICKUP=0x<reference>` that
+//! reference 5 seconds after the log-in (the loose items the server keeps, §26.45).
 
 use nvf_net::net::{new_token, Event, InputFrame, Place, PlayerState, Progress, Session, DEFAULT_PORT, VERSION};
 use nvf_net::repl::{self, chat_channel, Account, Chat, Loose, Stash};
@@ -136,7 +137,11 @@ fn main() {
     // the pickup asked.
     let drop_caps = aid("NVF_NETBOT_DROP").map(|n| n as i32);
     let pick_up = aid("NVF_NETBOT_PICKUP").is_some();
+    // Or a reference named (hex, `0x...`): picked up 5 seconds after the log-in.
+    let pick_ref = std::env::var("NVF_NETBOT_PICKUP").ok().and_then(|v| v.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()));
     let (mut drop_sent, mut made, mut took): (Option<f32>, Option<(u32, f32)>, bool) = (None, None, false);
+    // When the first bot logged in: the drop waits for its stand-in to be made.
+    let mut in_at: Option<f32> = None;
     while start.elapsed().as_secs_f32() < secs {
         let now = Instant::now();
         let t = start.elapsed().as_secs_f32();
@@ -174,11 +179,17 @@ fn main() {
                 s.send_reliable(None, repl::pack_account(&Account::Register { name: format!("NetBot{}", i + 1), password: password.clone() }));
             }
             if i == 0 && *login == Login::In {
-                if let Some(n) = drop_caps.filter(|_| drop_sent.is_none()) {
+                let since = t - *in_at.get_or_insert(t);
+                if let Some(n) = drop_caps.filter(|_| drop_sent.is_none() && since >= 5.0) {
                     let m = Loose::Dropped { local: 0xFF80_0001, base: 0x0000_000F, count: n, cell: MOJAVE, pos: feet, rot: [0.0; 3], mods: 0, condition: None };
                     s.send_reliable(None, repl::pack_loose(&m));
                     println!("netbot 1: dropped {n} caps at ({:.0}, {:.0}, {:.0})", feet[0], feet[1], feet[2]);
                     drop_sent = Some(t);
+                }
+                if let Some(r) = pick_ref.filter(|_| !took && since >= 5.0) {
+                    s.send_reliable(None, repl::pack_loose(&Loose::Took { reference: r }));
+                    println!("netbot 1: picked up {r:#010X}");
+                    took = true;
                 }
                 if let Some((host, at)) = made.filter(|_| pick_up && !took && t >= made.map_or(0.0, |m| m.1) + 4.0) {
                     s.send_reliable(None, repl::pack_loose(&Loose::Took { reference: host }));
