@@ -1404,7 +1404,7 @@ fn forge_of(v: &str) -> Option<(u32, i32)> {
 
 /// Each frame (module notes).
 pub fn keep_characters(
-    mut online_state: ResMut<OnlineState>, mut sessions: ResMut<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut activated: MessageReader<nvf_play::world_sounds::Activated>,
@@ -1627,7 +1627,7 @@ pub fn keep_characters(
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             let actors: std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)> = online_state.peers.iter().map(|(id, p)| (*id, (p.actor, p.samples.back().map(|s| s.1)))).collect();
             let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
-            out.extend(server_holdings(k, (&mut online_state.ops, &sessions), &actors, rt, sim, intents));
+            out.extend(server_holdings(k, (&mut persist.ops, &sessions), &actors, rt, sim, intents));
             out.extend(server_progress(k, &actors, rt, sim, progress));
             // The needs (§26.31): the Hardcore needs rise on the stand-ins, and each player is
             // told the server's now and then.

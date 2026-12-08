@@ -4,6 +4,8 @@
 //!
 //! - [`Sessions`]: who each player is (its session, its account, the log-in gate). The only
 //!   part that holds anything of the log-in.
+//! - [`PersistenceQueue`]: what goes to the database and comes back from its thread (the
+//!   operations' journal and writes, the containers the server made, the world's snapshots).
 //!
 //! What is still in `OnlineState` and why: the note's list (§26.47).
 
@@ -48,4 +50,14 @@ impl Sessions {
     pub(crate) fn account_in(&self, slot: u8) -> Option<&str> {
         self.table.current(slot).and_then(|s| self.table.name(s))
     }
+}
+
+/// What goes to the database and what comes back from its thread: the operations on items
+/// (`server::ops`), the containers the server made (`server::placed`) and the world's
+/// snapshots (`server::snapshot`).
+#[derive(Resource, Default)]
+pub(in crate::online) struct PersistenceQueue {
+    pub(in crate::online) ops: super::server::ops::Ops,
+    pub(in crate::online) placed: super::server::placed::Placed,
+    pub(in crate::online) snapshot: super::snapshot::Snapshots,
 }

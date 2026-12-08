@@ -377,7 +377,7 @@ fn left(at: f32, now: f32) -> f32 {
 }
 
 /// Each frame on a server (module notes).
-pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut ev: ResMut<Events>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, mut ev: ResMut<Events>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let now = time.elapsed_secs();
     if now - ev.last < EVERY {
         return;
@@ -471,7 +471,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                             for r in &filled {
                                 cmd = cmd.rows_of(Holder::Container(*r));
                             }
-                            online_state.ops.keep(&mut live, cmd);
+                            persist.ops.keep(&mut live, cmd);
                         }
                         let filled = filled.len();
                         info!(

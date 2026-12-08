@@ -224,9 +224,9 @@ fn expect(authority: &mut super::authority::Authority, id: u8, m: &Life, now: f3
 
 /// The server, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
-pub fn lives_server(
+pub(in crate::online) fn lives_server(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
@@ -274,7 +274,7 @@ pub fn lives_server(
             // (`server::ops`), kept at once.
             let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
             let session = sessions.current(id);
-            super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
+            super::server::ops::give_player(&mut persist.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
             expect(&mut online_state.authority, id, &m, now);
             link.send_reliable(Some(id), repl::pack_life(&m));
         }
@@ -339,7 +339,7 @@ pub fn lives_server(
         plan.moving(super::server::ops::Holder::Player(id), super::server::ops::Holder::Container(body), &carried);
         if !plan.is_empty() {
             let cmd = super::server::ops::Command::new("died", &name(id), format!("in {cell:#010X}, body {body}, {} stacks", carried.len()), plan);
-            if let super::server::ops::Outcome::Refused(why) = online_state.ops.execute(&mut live, cmd) {
+            if let super::server::ops::Outcome::Refused(why) = persist.ops.execute(&mut live, cmd) {
                 warn!("life: {}'s things did not go to its body: {why}", name(id));
             }
         }
@@ -363,7 +363,7 @@ pub fn lives_server(
             // checks (held dead, somewhere to go), then applied (whole again, the kit as an
             // operation of its own), then its answer.
             Life::Respawn { choice } => {
-                let act = match online_state.ops.begin(sessions.current(id), "respawn") {
+                let act = match persist.ops.begin(sessions.current(id), "respawn") {
                     Ok(a) => a,
                     Err(why) => {
                         warn!("life: {} asks to come back: {why}", name(id));
@@ -372,14 +372,14 @@ pub fn lives_server(
                 };
                 if !st.dead.contains(&id) {
                     warn!("life: {} asks to come back, and the server does not hold it dead: not taken", name(id));
-                    online_state.ops.refuse(act);
+                    persist.ops.refuse(act);
                     continue;
                 }
                 let order = st.order.get(&id).cloned().unwrap_or_else(|| nearest_first(&sim.world, &res.spawns, None));
                 let point = order.get(usize::from(choice)).or(order.first()).copied();
                 let Some((m, cell)) = spawn_at(&sim.world, point, st.fell_at.get(&id).copied(), &res.kit) else {
                     warn!("life: {} asks to come back, and there is no spawn point and no place it fell: nowhere to send it", name(id));
-                    online_state.ops.refuse(act);
+                    persist.ops.refuse(act);
                     continue;
                 };
                 let what = point.map_or_else(|| "where it fell (no spawn points)".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
@@ -391,13 +391,13 @@ pub fn lives_server(
                 }
                 let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
                 let session = sessions.current(id);
-                super::server::ops::give_player(&mut online_state.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
+                super::server::ops::give_player(&mut persist.ops, &mut online_state.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
                 if let Some(store) = online_state.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                 }
                 expect(&mut online_state.authority, id, &m, now);
                 link.send_reliable(Some(id), repl::pack_life(&m));
-                online_state.ops.done(act);
+                persist.ops.done(act);
             }
             _ => {}
         }

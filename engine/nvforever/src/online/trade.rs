@@ -137,7 +137,7 @@ pub fn trades_client(mut online_state: ResMut<OnlineState>, mut online: Option<R
 }
 
 /// The server, each frame (module notes): the barter and crafting its players ask for.
-pub fn trades_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, progress: Option<Res<nvf_play::online::progress::OnlineProgress>>) {
+pub fn trades_server(mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, progress: Option<Res<nvf_play::online::progress::OnlineProgress>>) {
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.trade_in);
     if online_state.link.is_none() {
@@ -157,7 +157,7 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate:
             Trade::Craft { serial, .. } => key("craft", *serial),
             _ => None,
         };
-        if let Some(e) = keyed.and_then(|k| online_state.ops.seen(&k)) {
+        if let Some(e) = keyed.and_then(|k| persist.ops.seen(&k)) {
             info!("trade: {who}'s trade #{} heard again: {:?}", keyed.map_or(0, |k| k.serial), e.state);
             if let (State::Saved | State::Refused(_), Some(r), Some(link)) = (&e.state, &e.reply, online_state.link.as_ref()) {
                 link.send_reliable(Some(id), r.clone());
@@ -167,10 +167,10 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate:
         let (serial, answer) = match m {
             Trade::Barter { serial, merchant, stock, sell, buy, paid } => {
                 let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
-                let answer = barter(online_state, sim, script.as_deref_mut(), (id, keyed, serial), &who, actor, (merchant, stock), &sell, &buy, paid);
+                let answer = barter(online_state, &mut persist, sim, script.as_deref_mut(), (id, keyed, serial), &who, actor, (merchant, stock), &sell, &buy, paid);
                 (serial, answer)
             }
-            Trade::Craft { serial, recipe, times, uses, makes } => (serial, craft(online_state, sim, script.as_deref_mut(), (id, keyed, serial), &who, recipe, times, &uses, &makes)),
+            Trade::Craft { serial, recipe, times, uses, makes } => (serial, craft(online_state, &mut persist, sim, script.as_deref_mut(), (id, keyed, serial), &who, recipe, times, &uses, &makes)),
             Trade::Open { merchant, stock } => {
                 let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
                 match open(online_state, sim, script.as_deref_mut(), id, actor, merchant) {
@@ -195,7 +195,7 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate:
         info!("trade: {who}'s trade refused: {why}");
         let reply = repl::pack_trade(&Trade::Refused { serial, why: why.clone() });
         if let Some(k) = keyed {
-            online_state.ops.remember(k, why, Some(reply.clone()));
+            persist.ops.remember(k, why, Some(reply.clone()));
         }
         if let Some(link) = online_state.link.as_ref() {
             link.send_reliable(Some(id), reply);
@@ -231,7 +231,7 @@ fn open(online_state: &OnlineState, sim: &mut nvf_play::sim::SimState, script: O
 
 /// The server's barter (module notes): `Ok` made, else why not.
 #[allow(clippy::too_many_arguments)]
-fn barter(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (u8, Option<Key>, u32), who: &str, actor: Option<FormId>, (merchant, stock): (u32, u32), sell: &[(u32, i32)], buy: &[(u32, i32)], paid: i32) -> Result<(), String> {
+fn barter(online_state: &mut OnlineState, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (u8, Option<Key>, u32), who: &str, actor: Option<FormId>, (merchant, stock): (u32, u32), sell: &[(u32, i32)], buy: &[(u32, i32)], paid: i32) -> Result<(), String> {
     let refuse = |why: &str| Err(why.to_string());
     // Each side's lines made whole first: a form named twice is one total (module notes).
     let whole = |lines: &[(u32, i32)]| if lines.is_empty() { Ok(BTreeMap::new()) } else { normalize::<Holder>(lines) };
@@ -287,7 +287,7 @@ fn barter(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, scr
     let detail = format!("{merchant:#010X}: sold {sell:?}, bought {buy:?}, {paid} caps");
     let cmd = Command::new("barter", who, detail, plan).keyed(key).reply(repl::pack_trade(&Trade::Done { serial }));
     let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-    match online_state.ops.execute(&mut live, cmd) {
+    match persist.ops.execute(&mut live, cmd) {
         Outcome::Done(_) => {}
         Outcome::Repeat(_) => return Ok(()),
         Outcome::Refused(why) => {
@@ -315,7 +315,7 @@ fn barter(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, scr
 
 /// The server's crafting (module notes): `Ok` made, else why not.
 #[allow(clippy::too_many_arguments)]
-fn craft(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (u8, Option<Key>, u32), who: &str, recipe: u32, times: i32, uses: &[(u32, i32)], makes: &[(u32, i32)]) -> Result<(), String> {
+fn craft(online_state: &mut OnlineState, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (u8, Option<Key>, u32), who: &str, recipe: u32, times: i32, uses: &[(u32, i32)], makes: &[(u32, i32)]) -> Result<(), String> {
     if !(1..=10_000).contains(&times) {
         return Err("That cannot be made".into());
     }
@@ -346,7 +346,7 @@ fn craft(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, scri
     let detail = format!("{times} x {recipe:#010X}: used {used:?}, made {made:?}");
     let cmd = Command::new("craft", who, detail, plan).keyed(key).reply(repl::pack_trade(&Trade::Done { serial }));
     let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-    match online_state.ops.execute(&mut live, cmd) {
+    match persist.ops.execute(&mut live, cmd) {
         Outcome::Done(_) | Outcome::Repeat(_) => {}
         Outcome::Refused(why) => {
             warn!("trade: {who} made {times} x {name:?}: refused ({why})");

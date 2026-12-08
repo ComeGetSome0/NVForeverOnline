@@ -420,7 +420,7 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
 pub(super) fn replicate(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     (mut sim, mut script, actor_world, mut residents): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<ActorWorld>>, Option<ResMut<Residents>>),
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
@@ -458,7 +458,7 @@ pub(super) fn replicate(
     send_carry(online_state, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
         let moved = host_side(online_state, sim, script.as_deref_mut(), actor_world.as_deref(), phys.as_deref(), now);
-        host_loose(online_state, &sessions, sim, now);
+        host_loose(online_state, &sessions, &mut persist, sim, now);
         moved
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::JoinedServer`,
@@ -1297,7 +1297,7 @@ const DROP_STILL: f32 = 1.0;
 /// The server: its players' dropped items and pickups (queue item 135, module notes),
 /// each checked first (`online::server::checks`, §26.20): a drop only of what the
 /// player's stand-in holds and near it, a pickup only within its reach.
-fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &mut nvf_play::sim::SimState, now: f32) {
+fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, persist: &mut super::PersistenceQueue, sim: &mut nvf_play::sim::SimState, now: f32) {
     use super::server::checks::{self, Spot};
     let Some(link) = online_state.link.as_ref() else { return };
     let heard = std::mem::take(&mut online_state.repl.loose_in);
@@ -1311,7 +1311,7 @@ fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &
                 // The command's own number (§26.46): heard again, answered as the first
                 // (its reference's number, or its refusal) and not made again.
                 let key = sessions.current(id).map(|session| Key { session, kind: "drop", serial });
-                if let Some(again) = online_state.ops.replay(key) {
+                if let Some(again) = persist.ops.replay(key) {
                     if let Some(r) = again {
                         link.send_reliable(Some(id), r);
                     }
@@ -1331,7 +1331,7 @@ fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &
                         let what = format!("{} x{count} ({base:#010X}): {why}", sim.name(FormId(base)).unwrap_or("?"));
                         online_state.checks.refuse(online_state.characters.store(), &who, id, "drop", &what, now);
                         // Its game takes its own copy away, and is told what it holds.
-                        answer(link, &mut online_state.ops, id, key, &why, Loose::Refused { reference: local, base, count: 0 });
+                        answer(link, &mut persist.ops, id, key, &why, Loose::Refused { reference: local, base, count: 0 });
                         online_state.characters.recount(id, base);
                         continue;
                     }
@@ -1349,13 +1349,13 @@ fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &
                         let row = nvf_store::LooseRow { reference: made.0, lies: true, form: base, count: n, condition: None, mods: 0, cell: cell.map_or(0, |c| c.0), pos, rot };
                         let cmd = Command::new("drop", &who, format!("{n} of {base:#010X} as {made}"), plan).how(Holder::Player(id), base, How::Like { mods, condition }).loose(KeptLoose::Lies(row)).keyed(key);
                         let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-                        let taken = match online_state.ops.execute(&mut live, cmd) {
+                        let taken = match persist.ops.execute(&mut live, cmd) {
                             Outcome::Done(t) => t.into_values().flatten().collect::<Vec<_>>(),
                             other => {
                                 let _ = sim.world.set_deleted(made, true);
                                 let what = format!("{} x{count} ({base:#010X}): {other:?}", sim.name(FormId(base)).unwrap_or("?"));
                                 online_state.checks.refuse(online_state.characters.store(), &who, id, "drop", &what, now);
-                                answer(link, &mut online_state.ops, id, key, &what, Loose::Refused { reference: local, base, count: 0 });
+                                answer(link, &mut persist.ops, id, key, &what, Loose::Refused { reference: local, base, count: 0 });
                                 online_state.characters.recount(id, base);
                                 continue;
                             }
@@ -1376,11 +1376,11 @@ fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &
                             online_state.characters.recount(id, base);
                         }
                         info!("replication: player {} dropped {} x{n}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"));
-                        answer(link, &mut online_state.ops, id, key, "", Loose::Made { local, host: made.0 });
+                        answer(link, &mut persist.ops, id, key, "", Loose::Made { local, host: made.0 });
                     }
                     Err(e) => {
                         warn!("replication: player {}'s dropped {base:#010X} cannot be made here: {e:?}", id + 1);
-                        answer(link, &mut online_state.ops, id, key, "cannot be made", Loose::Refused { reference: local, base, count: 0 });
+                        answer(link, &mut persist.ops, id, key, "cannot be made", Loose::Refused { reference: local, base, count: 0 });
                         online_state.characters.recount(id, base);
                     }
                 }
@@ -1388,7 +1388,7 @@ fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &
             Loose::Took { serial, reference } => {
                 // Its own number, as a drop's.
                 let key = sessions.current(id).map(|session| Key { session, kind: "pickup", serial });
-                if let Some(again) = online_state.ops.replay(key) {
+                if let Some(again) = persist.ops.replay(key) {
                     if let Some(r) = again {
                         link.send_reliable(Some(id), r);
                     }
@@ -1408,7 +1408,7 @@ fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &
                         if let Err(why) = checks::within(at, checks::spot_of(&sim.world, rf), checks::PICK_REACH) {
                             let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
                             online_state.checks.refuse(online_state.characters.store(), &who, id, "pickup", &what, now);
-                            answer(link, &mut online_state.ops, id, key, &what, Loose::Refused { reference, base, count });
+                            answer(link, &mut persist.ops, id, key, &what, Loose::Refused { reference, base, count });
                             r.resend(id, reference);
                             continue;
                         }
@@ -1431,10 +1431,10 @@ fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &
                             cmd = cmd.how(Holder::Player(id), base, How::As(e));
                         }
                         let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-                        if let Outcome::Refused(why) = online_state.ops.execute(&mut live, cmd) {
+                        if let Outcome::Refused(why) = persist.ops.execute(&mut live, cmd) {
                             let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
                             online_state.checks.refuse(online_state.characters.store(), &who, id, "pickup", &what, now);
-                            answer(link, &mut online_state.ops, id, key, &what, Loose::Refused { reference, base, count });
+                            answer(link, &mut persist.ops, id, key, &what, Loose::Refused { reference, base, count });
                             r.resend(id, reference);
                             continue;
                         }
@@ -1447,11 +1447,11 @@ fn host_loose(online_state: &mut OnlineState, sessions: &super::Sessions, sim: &
                     }
                     Some((base, count, false, _)) => {
                         info!("replication: player {} took {} {rf}, but it was already taken: it gives it back", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
-                        answer(link, &mut online_state.ops, id, key, "taken already", Loose::Refused { reference, base, count });
+                        answer(link, &mut persist.ops, id, key, "taken already", Loose::Refused { reference, base, count });
                     }
                     None => {
                         warn!("replication: player {} took {rf}, which is no player's dropped item here", id + 1);
-                        online_state.ops.answered(key, "no such item", None);
+                        persist.ops.answered(key, "no such item", None);
                     }
                 }
             }

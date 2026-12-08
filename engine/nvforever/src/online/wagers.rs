@@ -227,7 +227,7 @@ fn word(g: u8) -> &'static str {
 /// The server, each frame (module notes).
 pub fn wagers_server(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     tables: Option<ResMut<nvf_play::online::minigames::tables::Tables>>,
@@ -256,14 +256,14 @@ pub fn wagers_server(
     if due.is_empty() {
         // The book's own changes (stakes run out, players gone), kept.
         if let Some(sim) = sim.as_deref_mut() {
-            keep_book(online_state, &mut sim.world);
+            keep_book(online_state, &mut persist, &mut sim.world);
         }
         return;
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     for (id, w, since) in due {
         let who = sessions.account_in(id).unwrap_or("?").to_string();
-        match one(online_state, sim, rt, id, &who, &w, now) {
+        match one(online_state, &mut persist, sim, rt, id, &who, &w, now) {
             Ok(Some(line)) => {
                 info!("wagers: {who} {line}");
                 if let Some(store) = online_state.characters.store() {
@@ -282,7 +282,7 @@ pub fn wagers_server(
         }
     }
     // What changed the book alone this frame (a stake lost), kept.
-    keep_book(online_state, &mut sim.world);
+    keep_book(online_state, &mut persist, &mut sim.world);
 }
 
 /// [`one`]'s refusal of a win whose stakes may still come.
@@ -290,7 +290,8 @@ const LATE: &str = "no such stakes against it";
 
 /// One move of player `id` (module notes): what was done in words (`None`: nothing), or why
 /// not.
-fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: u8, who: &str, w: &repl::Wager, now: f32) -> Result<Option<String>, String> {
+#[allow(clippy::too_many_arguments)]
+fn one(online_state: &mut OnlineState, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: u8, who: &str, w: &repl::Wager, now: f32) -> Result<Option<String>, String> {
     let caps = nvf_play::menu::model::CAPS;
     let payer = match w.payer {
         0 => Payer::Casino,
@@ -351,7 +352,7 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
         let character = online_state.characters.character_of(id).unwrap_or_default().to_string();
         let key = online_state.ledger.new_key();
         online_state.ledger.open.push(Stake { id, game: w.game, payer, place, item: w.item, amount, with: w.with.clone(), at: now, key, character, count: k, first: amount });
-        if let Err(why) = own_change(online_state, sim, id, who, w, -k, "stake") {
+        if let Err(why) = own_change(online_state, &mut *persist, sim, id, who, w, -k, "stake") {
             online_state.ledger = before;
             return Err(why);
         }
@@ -390,7 +391,7 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             // leaves the stake up.
             let before = online_state.ledger.clone();
             online_state.ledger.own(id, w.game, payer, place);
-            if let Err(why) = own_change(online_state, sim, id, who, w, n, "win") {
+            if let Err(why) = own_change(online_state, &mut *persist, sim, id, who, w, n, "win") {
                 online_state.ledger = before;
                 return Err(why);
             }
@@ -410,7 +411,7 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             let l = &mut online_state.ledger;
             l.own(id, w.game, payer, place);
             l.house_paid(who, n - staked);
-            if let Err(why) = own_change(online_state, sim, id, who, w, n, "win") {
+            if let Err(why) = own_change(online_state, &mut *persist, sim, id, who, w, n, "win") {
                 online_state.ledger = before;
                 return Err(why);
             }
@@ -432,7 +433,7 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
                     left -= k;
                 }
                 l.open.retain(|s| s.amount > 0);
-                if let Err(why) = own_change(online_state, sim, id, who, w, n, "win") {
+                if let Err(why) = own_change(online_state, &mut *persist, sim, id, who, w, n, "win") {
                     online_state.ledger = before;
                     return Err(why);
                 }
@@ -448,7 +449,7 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             let paid = nvf_play::caravan::pay(&mut sim.world, sim.forms, &holders, owed);
             let got = (n - i64::from(paid.short)).max(0);
             if got > 0 {
-                own_change(online_state, sim, id, who, w, got, "win")?;
+                own_change(online_state, &mut *persist, sim, id, who, w, got, "win")?;
             }
             if got < n {
                 online_state.characters.recount(id, w.item);
@@ -475,7 +476,7 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
             if house > 0 {
                 l.house_paid(who, house);
             }
-            if let Err(why) = own_change(online_state, sim, id, who, w, n, "win") {
+            if let Err(why) = own_change(online_state, &mut *persist, sim, id, who, w, n, "win") {
                 online_state.ledger = before;
                 return Err(why);
             }
@@ -488,7 +489,8 @@ fn one(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, rt: &m
 /// stake) or on it (a win), one operation (`server::ops`: checked against what it holds,
 /// made at once, kept in the database) with the book's change made before it (module
 /// notes). Why not, if not: the caller puts the book back as it was.
-fn own_change(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState, id: u8, who: &str, w: &repl::Wager, change: i64, kind: &'static str) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn own_change(online_state: &mut OnlineState, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, id: u8, who: &str, w: &repl::Wager, change: i64, kind: &'static str) -> Result<(), String> {
     use super::server::ops::{Command, Holder, Live, Outcome};
     let mut plan = fnv_game::online::ops::Plan::new();
     if change < 0 {
@@ -499,7 +501,7 @@ fn own_change(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
     let detail = format!("{change} of {:#010X} ({}, payer {}, at {:#010X})", w.item, word(w.game), w.payer, w.place);
     let (put, gone) = online_state.ledger.diff();
     let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-    match online_state.ops.execute(&mut live, Command::new(kind, who, detail, plan).book(put, gone)) {
+    match persist.ops.execute(&mut live, Command::new(kind, who, detail, plan).book(put, gone)) {
         Outcome::Done(_) | Outcome::Repeat(_) => {
             online_state.ledger.saved();
             Ok(())
@@ -510,7 +512,7 @@ fn own_change(online_state: &mut OnlineState, sim: &mut nvf_play::sim::SimState,
 
 /// What changed the book alone this frame (a stake lost, a player gone, a stake run out),
 /// kept as one operation of its own (module notes).
-fn keep_book(online_state: &mut OnlineState, world: &mut fnv_sim::World<'_>) {
+fn keep_book(online_state: &mut OnlineState, persist: &mut crate::online::PersistenceQueue, world: &mut fnv_sim::World<'_>) {
     use super::server::ops::{Command, Live};
     let (put, gone) = online_state.ledger.diff();
     if put.is_empty() && gone.is_empty() {
@@ -518,7 +520,7 @@ fn keep_book(online_state: &mut OnlineState, world: &mut fnv_sim::World<'_>) {
     }
     let detail = format!("{} stakes up or changed, {} out", put.len(), gone.len());
     let mut live = Live { world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-    online_state.ops.keep(&mut live, Command::new("book", "server", detail, fnv_game::online::ops::Plan::new()).book(put, gone));
+    persist.ops.keep(&mut live, Command::new("book", "server", detail, fnv_game::online::ops::Plan::new()).book(put, gone));
     online_state.ledger.saved();
 }
 

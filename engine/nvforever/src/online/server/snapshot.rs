@@ -82,9 +82,9 @@ pub struct Snapshots {
 }
 
 /// Each frame on a server (module notes).
-pub fn take_snapshots(
+pub(in crate::online) fn take_snapshots(
     time: Res<Time<Real>>,
-    mut online_state: ResMut<OnlineState>,
+    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>,
     mut saves: MessageWriter<nvf_play::save::SaveRequest>,
     mut done: MessageReader<nvf_play::save::SaveDone>,
 ) {
@@ -95,7 +95,7 @@ pub fn take_snapshots(
     }
     let now = time.elapsed_secs();
     let every = MINUTES.get().copied().unwrap_or(5.0) * 60.0;
-    let st = &mut online_state.snapshot;
+    let st = &mut persist.snapshot;
     // The first a minute after the start, then every `every`.
     let last = *st.last.get_or_insert(now - every + 60.0);
     if st.now || now - last >= every {

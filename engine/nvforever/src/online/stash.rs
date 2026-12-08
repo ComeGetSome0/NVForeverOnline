@@ -182,7 +182,7 @@ fn inventory_of(rows: &[nvf_store::ItemRow]) -> fnv_sim::Inventory {
 
 /// The server, each frame (module notes).
 pub fn share_containers_server(
-    mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>,
+    mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     progress: Option<Res<nvf_play::online::progress::OnlineProgress>>,
@@ -208,7 +208,7 @@ pub fn share_containers_server(
             if let Some((rows, seeded, from)) = online_state.characters.take_kept_placed() {
                 use super::server::placed;
                 let names: BTreeSet<String> = kept.iter().map(|(n, _)| n.clone()).collect();
-                let out = placed::restore(&mut online_state.placed, &mut placed::Live { world: &mut sim.world }, &rows, seeded, from, |r| names.contains(&owner(r)));
+                let out = placed::restore(&mut persist.placed, &mut placed::Live { world: &mut sim.world }, &rows, seeded, from, |r| names.contains(&owner(r)));
                 let mut keep = out.put;
                 for (old, new) in &out.moved {
                     if let Some(e) = kept.iter_mut().find(|(n, _)| *n == owner(*old)) {
@@ -243,7 +243,7 @@ pub fn share_containers_server(
             for (name, rows) in &kept {
                 let Some(c) = name.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) else { continue };
                 let run_time = FormId(c).is_dynamic();
-                let holds = !run_time || online_state.placed.is_kept(c) || (snapshot && sim.world.peek(FormId(c)).is_some_and(|s| sim.world.forms.sig(s.base) != Some(*b"CONT")));
+                let holds = !run_time || persist.placed.is_kept(c) || (snapshot && sim.world.peek(FormId(c)).is_some_and(|s| sim.world.forms.sig(s.base) != Some(*b"CONT")));
                 if !holds {
                     orphans.push(name);
                     continue;
@@ -327,7 +327,7 @@ pub fn share_containers_server(
                 // The command's own number (§26.46): heard again, answered as the first
                 // (its refusal again, or nothing) and not checked or made again.
                 let key = sessions.current(id).map(|session| Key { session, kind: "stash", serial });
-                if let Some(again) = online_state.ops.replay(key) {
+                if let Some(again) = persist.ops.replay(key) {
                     if let Some(r) = again {
                         link.send_reliable(Some(id), r);
                     }
@@ -348,7 +348,7 @@ pub fn share_containers_server(
                 // Locked here: its lock was not opened (§26.20).
                 let reach = reach.and_then(|d| if locked(sim, container) { Err("locked here".to_string()) } else { Ok(d) });
                 let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-                let (done, reply, why) = stash_move(&mut online_state.ops, &mut live, key, &name(id), (id, put), (container, item, count), reach.map(|_| ()));
+                let (done, reply, why) = stash_move(&mut persist.ops, &mut live, key, &name(id), (id, put), (container, item, count), reach.map(|_| ()));
                 if !why.is_empty() {
                     warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
                 }
@@ -383,7 +383,7 @@ pub fn share_containers_server(
                 // The steal's own number (its serial): heard again, answered as the first,
                 // never rolled or made again.
                 let key = sessions.current(id).map(|session| Key { session, kind: "steal", serial });
-                if let Some(e) = key.and_then(|k| online_state.ops.seen(&k)) {
+                if let Some(e) = key.and_then(|k| persist.ops.seen(&k)) {
                     info!("stash: {}'s steal #{serial} heard again: {:?}", name(id), e.state);
                     if let (State::Saved | State::Refused(_), Some(r)) = (&e.state, &e.reply) {
                         link.send_reliable(Some(id), r.clone());
@@ -434,7 +434,7 @@ pub fn share_containers_server(
                                     let reply = repl::pack_stash(&Stash::Stolen { serial, how: repl::stolen::DONE });
                                     let cmd = Command::new(if put { "plant" } else { "steal" }, &name(id), detail, plan).keyed(key).reply(reply);
                                     let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
-                                    match online_state.ops.execute(&mut live, cmd) {
+                                    match persist.ops.execute(&mut live, cmd) {
                                         Outcome::Done(_) => {
                                             how = repl::stolen::DONE;
                                             answered = key.is_some();
@@ -468,7 +468,7 @@ pub fn share_containers_server(
                 if !answered {
                     let reply = repl::pack_stash(&Stash::Stolen { serial, how });
                     if let Some(k) = key {
-                        online_state.ops.remember(k, if why.is_empty() { "caught".into() } else { why.clone() }, Some(reply.clone()));
+                        persist.ops.remember(k, if why.is_empty() { "caught".into() } else { why.clone() }, Some(reply.clone()));
                     }
                     link.send_reliable(Some(id), reply);
                 }

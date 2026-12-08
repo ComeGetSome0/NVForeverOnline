@@ -198,7 +198,7 @@ pub struct Vendors {
 
 /// The server, each second (module notes): merchants found once the world is there, then
 /// restocked on their clocks.
-pub(in crate::online) fn vendors_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut st: ResMut<Vendors>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub(in crate::online) fn vendors_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut persist: ResMut<crate::online::PersistenceQueue>, mut st: ResMut<Vendors>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let now = time.elapsed_secs();
     if now - st.last < EVERY {
         return;
@@ -241,7 +241,7 @@ pub(in crate::online) fn vendors_server(time: Res<Time>, mut online_state: ResMu
             use super::ops::{Command, Holder, Live};
             let mut live = Live { world: &mut sim.world, kept: &mut online_state.characters, actors: Live::actors_of(&online_state.peers) };
             let detail = format!("{:#010X} ({}): {line}", k.merchant.0, rule.name);
-            online_state.ops.keep(&mut live, Command::new("restock", "server", detail, fnv_game::online::ops::Plan::new()).rows_of(Holder::Container(k.stock)));
+            persist.ops.keep(&mut live, Command::new("restock", "server", detail, fnv_game::online::ops::Plan::new()).rows_of(Holder::Container(k.stock)));
         }
         if rule.restock > 0.0 {
             k.next = Some(clock + f64::from(rule.restock) * 60.0);
