@@ -6,9 +6,18 @@
 //! once and in order. One stream per host-guest pair, both ways ([`crate::net`]).
 //!
 //! An item is the replication layer's own bytes (`crate::repl`) and must fit a packet
-//! ([`ITEM_MAX`]). Nothing is ever dropped from the queue; a stream is only started
+//! ([`ITEM_MAX`]). Nothing is dropped from a queue once taken; a stream is only started
 //! again (`epoch`, kept by `net`) when a guest says Hello again, and then the layer
 //! above sends its whole state again.
+//!
+//! **Lanes** (online-server.md §26.52, stage 7): a pair has three streams ([`Lanes`]), each
+//! ordered in itself and bounded ([`Limit`]): [`Lane::State`] the object state, the
+//! snapshot and what is ordered with them; [`Lane::Ops`] the answers and requests that
+//! touch no object's state (chat, notices, barter, stakes, containers' views, accounts);
+//! [`Lane::Bulk`] the large transfers (a server's plugin list and files). Each tick the
+//! operations go first, so a snapshot's lost packet or a long download holds no answer
+//! back. A push past a lane's limit is refused ([`Pushed::Over`]); what then happens is
+//! the link's choice (`net`).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -33,6 +42,8 @@ pub struct Reliable {
     next_seq: u32,
     /// Items not yet acknowledged, oldest first: number, bytes, when last sent.
     unacked: VecDeque<(u32, Vec<u8>, Option<Instant>)>,
+    /// Their bytes.
+    queued_bytes: usize,
     /// The next item number this side waits for.
     expected: u32,
     /// Something came since the last acknowledgement went.
@@ -61,6 +72,7 @@ impl Reliable {
     /// Queue an item (cut to [`ITEM_MAX`]: the layer above keeps under it).
     pub fn push(&mut self, mut item: Vec<u8>) {
         item.truncate(ITEM_MAX);
+        self.queued_bytes += item.len();
         self.unacked.push_back((self.next_seq, item, None));
         self.next_seq = self.next_seq.wrapping_add(1);
     }
@@ -68,6 +80,16 @@ impl Reliable {
     /// How many items wait for an acknowledgement.
     pub fn pending(&self) -> usize {
         self.unacked.len()
+    }
+
+    /// Their bytes.
+    pub fn pending_bytes(&self) -> usize {
+        self.queued_bytes
+    }
+
+    /// How long the oldest item has waited since it first went (None: nothing waits).
+    pub fn oldest(&self, now: Instant) -> Option<Duration> {
+        self.unacked.front().and_then(|u| u.2).map(|t| now.saturating_duration_since(t))
     }
 
     /// The other side has every item before `ack`.
@@ -78,7 +100,9 @@ impl Reliable {
             return;
         }
         while self.unacked.front().is_some_and(|u| u.0.wrapping_sub(ack) > u32::MAX / 2) {
-            self.unacked.pop_front();
+            if let Some(u) = self.unacked.pop_front() {
+                self.queued_bytes -= u.1.len();
+            }
             // The other side moved on: what is left waits from now.
             self.waiting_since = None;
         }
@@ -150,6 +174,160 @@ impl Reliable {
         if !out.is_empty() {
             self.ack_due = false;
             self.last_ack = Some(now);
+        }
+        out
+    }
+}
+
+/// The streams of one pair (module notes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Lane {
+    State = 0,
+    Ops = 1,
+    Bulk = 2,
+}
+
+/// The lanes, in the order a tick serves them.
+pub const LANES: [Lane; 3] = [Lane::Ops, Lane::State, Lane::Bulk];
+
+impl Lane {
+    pub fn from_u8(v: u8) -> Option<Lane> {
+        match v {
+            0 => Some(Lane::State),
+            1 => Some(Lane::Ops),
+            2 => Some(Lane::Bulk),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Lane::State => "state",
+            Lane::Ops => "ops",
+            Lane::Bulk => "bulk",
+        }
+    }
+}
+
+/// The most a lane holds unacknowledged, items and bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub items: usize,
+    pub bytes: usize,
+}
+
+/// Each lane's limit (module notes) [design: the state lane holds a large area's whole
+/// snapshot twice over (a Goodsprings snapshot is some 3,000 items, 1.5 MB); the
+/// operations' lane a few hundred answers; the bulk lane a few windows of a file].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub state: Limit,
+    pub ops: Limit,
+    pub bulk: Limit,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { state: Limit { items: 16_384, bytes: 8 << 20 }, ops: Limit { items: 2_048, bytes: 512 << 10 }, bulk: Limit { items: 4_096, bytes: 4 << 20 } }
+    }
+}
+
+impl Limits {
+    /// The limits with each lane's bytes in KB (a server's `state-queue-kb`,
+    /// `ops-queue-kb`, `bulk-queue-kb`; 0: the default): its items scale with them, 64 at
+    /// least.
+    pub fn with_kb(state: usize, ops: usize, bulk: usize) -> Self {
+        let d = Limits::default();
+        let one = |l: Limit, kb: usize| {
+            if kb == 0 {
+                return l;
+            }
+            let bytes = kb.saturating_mul(1024);
+            Limit { items: (l.items as u128 * bytes as u128 / l.bytes as u128).clamp(64, 1 << 20) as usize, bytes }
+        };
+        Limits { state: one(d.state, state), ops: one(d.ops, ops), bulk: one(d.bulk, bulk) }
+    }
+
+    pub fn of(&self, lane: Lane) -> Limit {
+        match lane {
+            Lane::State => self.state,
+            Lane::Ops => self.ops,
+            Lane::Bulk => self.bulk,
+        }
+    }
+}
+
+/// What became of a push.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    Queued,
+    /// Past the lane's limit: not queued.
+    Over(Lane),
+}
+
+/// The three streams of a pair (module notes).
+#[derive(Default)]
+pub struct Lanes {
+    pub lanes: [Reliable; 3],
+}
+
+impl Lanes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, lane: Lane) -> &Reliable {
+        &self.lanes[lane as usize]
+    }
+
+    pub fn get_mut(&mut self, lane: Lane) -> &mut Reliable {
+        &mut self.lanes[lane as usize]
+    }
+
+    /// Queue `item` on `lane` unless that takes the lane past its limit.
+    pub fn push(&mut self, lane: Lane, item: Vec<u8>, limits: &Limits) -> Pushed {
+        let (l, r) = (limits.of(lane), self.get(lane));
+        if r.pending() + 1 > l.items || r.pending_bytes() + item.len().min(ITEM_MAX) > l.bytes {
+            return Pushed::Over(lane);
+        }
+        self.get_mut(lane).push(item);
+        Pushed::Queued
+    }
+
+    /// Items waiting, every lane.
+    pub fn pending(&self) -> usize {
+        self.lanes.iter().map(Reliable::pending).sum()
+    }
+
+    pub fn resent(&self) -> u64 {
+        self.lanes.iter().map(|r| r.resent).sum()
+    }
+
+    /// The longest any lane has waited with no acknowledgement moving on.
+    pub fn stalled_for(&self, now: Instant) -> Option<Duration> {
+        self.lanes.iter().filter_map(|r| r.stalled_for(now)).max()
+    }
+
+    pub fn fresh(&mut self) {
+        for r in &mut self.lanes {
+            r.fresh();
+        }
+    }
+
+    /// The frames to send now, `budget` packets with items: the operations first, then
+    /// the state, then the bulk; a lane the budget left nothing gets one packet still, so
+    /// none starves. Acknowledgements alone on top.
+    pub fn frames(&mut self, now: Instant, budget: usize) -> Vec<(Lane, Frame)> {
+        let mut out = Vec::new();
+        let mut left = budget;
+        for lane in LANES {
+            let frames = self.get_mut(lane).frames(now, left.max(usize::from(left == 0)));
+            for f in frames {
+                if !f.items.is_empty() {
+                    left = left.saturating_sub(1);
+                }
+                out.push((lane, f));
+            }
         }
         out
     }

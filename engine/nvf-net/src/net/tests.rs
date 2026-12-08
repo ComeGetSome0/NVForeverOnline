@@ -103,7 +103,8 @@ fn the_reliable_stream_and_the_actor_stream_reach_their_guest() {
     for i in 0..50u8 {
         host.send_reliable(Some(ida), vec![7, i]);
     }
-    host.send_reliable(None, vec![8]);
+    // One lane keeps its order (`crate::repl::lane_of`: kind 7 rides the state lane).
+    host.send_reliable(None, vec![7, 200]);
     let pose = ActorPose { reference: 0x1234, feet: [10.0, 20.0, 30.0], heading: 1.0, pitch: 0.0, flags: 1, attacks: 0, health: 100 };
     host.send_actors(ida, &[pose]);
     a.send_reliable(None, vec![9, 9]);
@@ -112,12 +113,12 @@ fn the_reliable_stream_and_the_actor_stream_reach_their_guest() {
     });
     let at_a: Vec<Vec<u8>> = seen[1].iter().filter_map(|e| if let Event::Reliable { id: 0, item } = e { Some(item.clone()) } else { None }).collect();
     let mut want: Vec<Vec<u8>> = (0..50u8).map(|i| vec![7, i]).collect();
-    want.push(vec![8]);
+    want.push(vec![7, 200]);
     assert_eq!(at_a, want);
     assert!(seen[0].iter().any(|e| *e == Event::Reliable { id: ida, item: vec![9, 9] }));
     assert!(seen[1].iter().any(|e| matches!(e, Event::Actors { poses, .. } if poses[0].reference == 0x1234)));
     assert!(!seen[2].iter().any(|e| matches!(e, Event::Actors { .. })));
-    assert!(seen[2].iter().any(|e| *e == Event::Reliable { id: 0, item: vec![8] }));
+    assert!(seen[2].iter().any(|e| *e == Event::Reliable { id: 0, item: vec![7, 200] }));
     let t = host.traffic();
     assert!(t.iter().any(|t| t.id == ida && t.sent > 0 && t.heard > 0));
     // Everything is acknowledged in the end.
@@ -779,15 +780,15 @@ fn data_before_the_welcome_is_kept() {
     let now = Instant::now();
     let frames = frames_of(&[&[1], &[2]], now);
     for f in frames.clone() {
-        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+        g.guest_handle(Msg::Rel { epoch: 7, lane: 0, frame: f }, host, now);
     }
     g.guest_handle(Msg::Welcome { id: 1, epoch: 7 }, host, now);
     // The same frames again (sent again, doubled on the way) and the next item.
     for f in frames {
-        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+        g.guest_handle(Msg::Rel { epoch: 7, lane: 0, frame: f }, host, now);
     }
     for f in frames_of(&[&[1], &[2], &[3]], now) {
-        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+        g.guest_handle(Msg::Rel { epoch: 7, lane: 0, frame: f }, host, now);
     }
     let events = g.take_events();
     assert_eq!(reliable_items(&events), vec![vec![1], vec![2], vec![3]]);
@@ -805,15 +806,15 @@ fn a_welcome_again_keeps_the_stream() {
     let now = Instant::now();
     g.guest_handle(Msg::Welcome { id: 1, epoch: 7 }, host, now);
     for f in frames_of(&[&[1]], now) {
-        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+        g.guest_handle(Msg::Rel { epoch: 7, lane: 0, frame: f }, host, now);
     }
     g.guest_handle(Msg::Welcome { id: 1, epoch: 7 }, host, now);
     g.guest_handle(Msg::Welcome { id: 1, epoch: 6 }, host, now);
     for f in frames_of(&[&[9]], now) {
-        g.guest_handle(Msg::Rel { epoch: 6, frame: f }, host, now);
+        g.guest_handle(Msg::Rel { epoch: 6, lane: 0, frame: f }, host, now);
     }
     for f in frames_of(&[&[1], &[2]], now) {
-        g.guest_handle(Msg::Rel { epoch: 7, frame: f }, host, now);
+        g.guest_handle(Msg::Rel { epoch: 7, lane: 0, frame: f }, host, now);
     }
     let events = g.take_events();
     assert_eq!(reliable_items(&events), vec![vec![1], vec![2]], "the stream went on: {events:?}");
@@ -822,7 +823,7 @@ fn a_welcome_again_keeps_the_stream() {
     // A new stream (the host started it again): followed, from its start.
     g.guest_handle(Msg::Welcome { id: 1, epoch: 8 }, host, now);
     for f in frames_of(&[&[5]], now) {
-        g.guest_handle(Msg::Rel { epoch: 8, frame: f }, host, now);
+        g.guest_handle(Msg::Rel { epoch: 8, lane: 0, frame: f }, host, now);
     }
     let events = g.take_events();
     assert_eq!(resets(&events), 1);

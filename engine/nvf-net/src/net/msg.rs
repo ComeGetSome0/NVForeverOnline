@@ -22,6 +22,48 @@ pub struct InputFrame {
 /// packet loses none (three a send at 60 steps a second and 20 sends).
 pub const INPUTS_MAX: usize = 12;
 
+/// What a link did with a lane that ran over its limit ([`Event::Overflow`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    /// The state lane was started again as a new generation: the whole state is sent
+    /// afresh in place of what waited ([`Event::RelReset`] follows).
+    Restarted,
+    /// The player is to be sent away: the game kicks it with the reason (its character is
+    /// kept), or the link does after `DOOMED_FOR`.
+    Closing,
+    /// The item was not sent (a guest's own lanes).
+    Dropped,
+}
+
+impl Overflow {
+    pub fn name(self) -> &'static str {
+        match self {
+            Overflow::Restarted => "state sent afresh",
+            Overflow::Closing => "sent away",
+            Overflow::Dropped => "dropped",
+        }
+    }
+}
+
+/// One lane's load now ([`Queues`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaneLoad {
+    pub items: usize,
+    pub bytes: usize,
+    /// How long the oldest item not yet acknowledged has waited, in ms.
+    pub oldest_ms: u32,
+}
+
+/// One player's lanes ([`super::Session::queues`]): state, operations, bulk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Queues {
+    pub id: u8,
+    pub lanes: [LaneLoad; 3],
+    /// It is to be sent away for running over.
+    pub doomed: bool,
+}
+
+
 /// The server's answer to a player's steps (§18.2): where its run of them put the player,
 /// up to step `seq`, in `place`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -687,6 +729,13 @@ pub enum Event {
     /// (online-server.md §26.50). The host starts a new one ([`Event::RelReset`] follows);
     /// a guest asks for one with its next Hello.
     Stalled { id: u8 },
+    /// A lane to player `id` (a guest: its own to the host, id 0) ran over its limit
+    /// with `items` and `bytes` waiting; what the link did ([`Overflow`], online-server.md
+    /// §26.52).
+    Overflow { id: u8, lane: crate::rel::Lane, items: usize, bytes: usize, action: Overflow },
+    /// A lane to player `id` is past three quarters of its limit (told once until it is
+    /// under half again).
+    QueueHigh { id: u8, lane: crate::rel::Lane, items: usize, bytes: usize },
     /// Some of the host's moving actors (guests only), with the host's clock when they
     /// went (milliseconds) and this game's when they came.
     Actors { ms: u32, here_ms: u32, poses: Vec<ActorPose> },
@@ -697,7 +746,7 @@ impl Event {
     /// dropout, return and leaving; `None` for what only a guest hears from the host.
     pub fn sender(&self) -> Option<u8> {
         match self {
-            Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } | Event::Stalled { id } => Some(*id),
+            Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } | Event::Stalled { id } | Event::Overflow { id, .. } | Event::QueueHigh { id, .. } => Some(*id),
             Event::State { id, .. }
             | Event::Named { id, .. }
             | Event::Look { id, .. }

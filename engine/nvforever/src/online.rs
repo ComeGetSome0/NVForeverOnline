@@ -374,6 +374,9 @@ pub struct Config {
     /// online-server.md §26.2).
     pub per_address: usize,
     pub login_seconds: u32,
+    /// An online server's queues' limits per player (`--state-queue-kb`, `--ops-queue-kb`,
+    /// `--bulk-queue-kb`; online-server.md §26.52).
+    pub queues: nvf_net::rel::Limits,
 }
 
 pub struct OnlinePlugin(pub Config);
@@ -498,6 +501,9 @@ impl Plugin for OnlinePlugin {
                 // server's own PC's too with the test aid.
                 link.set_log_in_gate(true);
                 link.set_per_address(c.per_address);
+                link.set_limits(c.queues);
+                let q = c.queues;
+                info!("online: each player's queues: state {} KB, operations {} KB, bulk {} KB", q.state.bytes / 1024, q.ops.bytes / 1024, q.bulk.bytes / 1024);
                 let loopback = nvf_play::online_aid("NVF_SERVER_TEST_GUARD_LOOPBACK").is_some();
                 link.set_guard(nvf_net::secure::Guard { loopback, ..Default::default() });
                 sessions.accounts.set_login_within(c.login_seconds);
@@ -1894,6 +1900,9 @@ fn take_events(
     // coming back (owner, 2026-12-01); the server logs them.
     let mut notes = Vec::new();
     let mut refused = false;
+    // Players whose lanes ran over past what a fresh state mends (online-server.md
+    // §26.52): sent away once the link is back, with the reason; their characters are kept.
+    let mut overflowed: Vec<(u8, String)> = Vec::new();
     // An online server takes no action from a player not logged in (`gate`).
     let gated = server() && is_host;
     let wall = std::time::Instant::now();
@@ -2328,6 +2337,19 @@ fn take_events(
             // A stream that stopped while its peer was still heard (online-server.md §26.50):
             // the link starts it again (its RelReset follows), here only told.
             Event::Stalled { id } => warn!("online: the reliable stream with {} stopped while it was still heard: started again", if id == 0 { "the server".to_string() } else { label(id, &online_state.peers.get(&id).map(|p| p.name.clone()).unwrap_or_default()) }),
+            // A lane that ran over its limit (online-server.md §26.52): the link has sent the
+            // state afresh or dropped the item; a player to be sent away is kicked below.
+            Event::Overflow { id, lane, items, bytes, action } => {
+                let who = if id == 0 { "the server".to_string() } else { label(id, &online_state.peers.get(&id).map(|p| p.name.clone()).unwrap_or_default()) };
+                warn!("online: the {} queue to {who} ran over ({items} items, {} KB): {}", lane.name(), bytes / 1024, action.name());
+                if action == net::Overflow::Closing && is_host {
+                    overflowed.push((id, format!("its {} queue ran over", lane.name())));
+                }
+            }
+            Event::QueueHigh { id, lane, items, bytes } => {
+                let who = if id == 0 { "the server".to_string() } else { label(id, &online_state.peers.get(&id).map(|p| p.name.clone()).unwrap_or_default()) };
+                warn!("online: the {} queue to {who} is near its limit ({items} items, {} KB)", lane.name(), bytes / 1024);
+            }
             // For `replication::replicate`.
             e @ (Event::Reliable { .. } | Event::RelReset { .. } | Event::Actors { .. }) => {
                 // A player's stream started anew is told the rules at once (§26.2).
@@ -2360,6 +2382,13 @@ fn take_events(
         link.set_sessions(sessions.view());
     }
     online_state.link = Some(held_link);
+    for (id, why) in overflowed {
+        if let Some(s) = sessions.session(id) {
+            sessions::kick(online_state, &mut sessions, s, &why);
+        } else if let Some(l) = online_state.link.as_mut() {
+            l.kick(id);
+        }
+    }
     for n in notes {
         info!("online: {n}");
         if let Some(c) = corner.as_mut() {

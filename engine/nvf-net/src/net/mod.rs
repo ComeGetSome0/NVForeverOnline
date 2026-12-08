@@ -72,7 +72,7 @@ use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher};
 use std::net::{SocketAddr, UdpSocket};
 
-use crate::rel::{Frame, Reliable};
+use crate::rel::{Frame, Lane, Lanes, Limits, Pushed};
 use crate::repl::ActorPose;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -174,7 +174,20 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// `repl::Effect::Sync::count`).
 /// 181 (26.51): a host that starts again says so (`Msg::Restarting`): its guests wait for
 /// it and join it again instead of leaving.
-pub const VERSION: u16 = 181;
+/// 182 (26.52, stage 7): a reliable packet names its lane (`Msg::Rel::lane`, `crate::rel::Lane`):
+/// state, operations and bulk are three streams, so a backlog of one holds no other back.
+pub const VERSION: u16 = 182;
+
+/// A player whose state lane runs over again within this of the last time is sent away.
+const OVER_AGAIN: Duration = Duration::from_secs(60);
+/// A player to be sent away for running over that the game has not kicked is sent away
+/// by the link after this.
+const DOOMED_FOR: Duration = Duration::from_secs(5);
+/// Packets read in one tick at most (a flood of them waits on the wire, which drops what
+/// it cannot hold).
+pub const RECEIVE_BUDGET: usize = 2048;
+/// Events not yet taken past which a tick reads nothing (a game whose frames stall).
+pub const EVENTS_HELD: usize = 20_000;
 
 mod codec;
 #[doc(hidden)]
@@ -246,8 +259,14 @@ struct Peer {
     named: bool,
     /// The ids of a guest's newest hits (host only).
     hits: VecDeque<u16>,
-    /// The host's reliable stream with this guest, and its number (host only).
-    rel: Reliable,
+    /// The host's reliable streams with this guest (its lanes, `crate::rel`), and their
+    /// number (host only).
+    rel: Lanes,
+    /// When a lane of it last ran over its limit; whether it is to be sent away for it
+    /// (and since when), and the lanes now past three quarters of their limit (told once).
+    over_at: Option<Instant>,
+    doomed: Option<Instant>,
+    high: [bool; 3],
     epoch: u16,
     /// Whether a frame of the guest's came on this stream (`epoch`): until one does, a
     /// Hello naming another is one that crossed this stream's Welcome on the way.
@@ -259,7 +278,7 @@ struct Peer {
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Reliable::new(), epoch: 0, spoken: false, generation: 0 }
+        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0 }
     }
 
     /// Keep `look`; whether it is new.
@@ -356,8 +375,14 @@ pub struct Session {
     /// Shared progression sent and heard (the same bookkeeping as the animations').
     progress: AnimWire,
     events: Vec<Event>,
-    /// A guest's reliable stream with the host, and the host's number for it once heard.
-    rel: Reliable,
+    /// A guest's reliable streams with the host (its lanes), and the host's number for them
+    /// once heard.
+    rel: Lanes,
+    /// Each lane's limit (`crate::rel::Limits`; a server's from its settings).
+    limits: Limits,
+    /// Ticks whose receiving stopped short: the events not yet taken were past
+    /// [`EVENTS_HELD`], or the tick's [`RECEIVE_BUDGET`] was spent.
+    deferred_ticks: u64,
     host_epoch: Option<u16>,
     /// A guest's: its stream with the host was seen stopped ([`rel::STALL`]): its next
     /// Hello asks for a new one.
@@ -475,7 +500,7 @@ impl Session {
     }
 
     fn on(net: Transport, role: Role) -> Self {
-        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Reliable::new(), host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None }
+        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -885,16 +910,131 @@ impl Session {
 
     /// Queue `item` on the reliable stream: a host's to guest `to` (None: every guest), a
     /// guest's to the host (`to` is ignored).
+    ///
+    /// The item goes on its lane (`crate::repl::lane_of`). A lane past its limit (online-
+    /// server.md §26.52) takes nothing more: on the host, the state lane is started again
+    /// as a new generation the first time (the layer above sends the whole state again:
+    /// the fresh state in place of what waited), and a player whose lane runs over again
+    /// within [`OVER_AGAIN`], or whose operations' or bulk lane runs over, is to be sent
+    /// away ([`Overflow::Closing`]: the game kicks it with the reason, or the link does
+    /// after [`DOOMED_FOR`]). On a guest the item is dropped. Each is an
+    /// [`Event::Overflow`].
     pub fn send_reliable(&mut self, to: Option<u8>, item: Vec<u8>) {
         if to.is_some_and(|t| !self.meant(t)) {
             return;
         }
-        if self.is_host() {
-            for p in self.peers.iter_mut().filter(|p| to.is_none_or(|t| t == p.id)) {
-                p.rel.push(item.clone());
+        let host = self.is_host();
+        let lane = crate::repl::lane_of(&item, host);
+        let (limits, now) = (self.limits, self.net.now());
+        if !host {
+            if let Pushed::Over(l) = self.rel.push(lane, item, &limits) {
+                let r = self.rel.get(l);
+                self.events.push(Event::Overflow { id: 0, lane: l, items: r.pending(), bytes: r.pending_bytes(), action: Overflow::Dropped });
+            }
+            return;
+        }
+        let mut welcome = Vec::new();
+        for p in self.peers.iter_mut().filter(|p| to.is_none_or(|t| t == p.id)) {
+            if p.doomed.is_some() {
+                continue;
+            }
+            let Pushed::Over(l) = p.rel.push(lane, item.clone(), &limits) else { continue };
+            let r = p.rel.get(l);
+            let (items, bytes) = (r.pending(), r.pending_bytes());
+            let again = p.over_at.is_some_and(|t| now.saturating_duration_since(t) < OVER_AGAIN);
+            p.over_at = Some(now);
+            let action = if l == Lane::State && !again {
+                p.epoch = next_epoch(p.epoch);
+                p.rel = Lanes::new();
+                p.spoken = false;
+                p.high = [false; 3];
+                if let Some(addr) = p.addr {
+                    welcome.push((Msg::Welcome { id: p.id, epoch: p.epoch }, addr));
+                }
+                Overflow::Restarted
+            } else {
+                p.doomed = Some(now);
+                Overflow::Closing
+            };
+            self.events.push(Event::Overflow { id: p.id, lane: l, items, bytes, action });
+            if action == Overflow::Restarted {
+                self.events.push(Event::RelReset { id: p.id });
+            }
+        }
+        for (msg, addr) in welcome {
+            self.sock_send(&msg, addr);
+        }
+    }
+
+    /// Each lane's limit (`crate::rel::Limits`; a server's settings).
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// Whether `lane` to player `to` (a guest: to the host) takes `items` more now.
+    pub fn room(&self, to: u8, lane: Lane, items: usize) -> bool {
+        let l = self.limits.of(lane);
+        let r = if self.is_host() {
+            match self.peers.iter().find(|p| p.id == to) {
+                Some(p) if p.doomed.is_none() => p.rel.get(lane),
+                _ => return false,
             }
         } else {
-            self.rel.push(item);
+            self.rel.get(lane)
+        };
+        r.pending() + items <= l.items && r.pending_bytes() + items * crate::rel::ITEM_MAX <= l.bytes
+    }
+
+    /// Each player's lanes now (the host: each guest's; a guest: its own to the host).
+    pub fn queues(&self, now: Instant) -> Vec<Queues> {
+        let one = |id: u8, l: &Lanes, doomed: bool| Queues {
+            id,
+            lanes: [Lane::State, Lane::Ops, Lane::Bulk].map(|lane| {
+                let r = l.get(lane);
+                LaneLoad { items: r.pending(), bytes: r.pending_bytes(), oldest_ms: r.oldest(now).map_or(0, |d| d.as_millis().min(u128::from(u32::MAX)) as u32) }
+            }),
+            doomed,
+        };
+        match &self.role {
+            Role::Host => self.peers.iter().map(|p| one(p.id, &p.rel, p.doomed.is_some())).collect(),
+            Role::Guest { .. } => vec![one(0, &self.rel, false)],
+        }
+    }
+
+    /// Ticks whose receiving stopped short so far (module notes: [`EVENTS_HELD`],
+    /// [`RECEIVE_BUDGET`]).
+    pub fn deferred_ticks(&self) -> u64 {
+        self.deferred_ticks
+    }
+
+    /// Lanes past three quarters of their limit become [`Event::QueueHigh`] once, until
+    /// they are under half again; players to be sent away past [`DOOMED_FOR`] are.
+    fn watch_queues(&mut self, now: Instant) {
+        let limits = self.limits;
+        let mut gone = Vec::new();
+        for p in self.peers.iter_mut() {
+            if p.doomed.is_some_and(|t| now.saturating_duration_since(t) >= DOOMED_FOR) {
+                gone.push(p.id);
+                continue;
+            }
+            for lane in [Lane::State, Lane::Ops, Lane::Bulk] {
+                let (r, l) = (p.rel.get(lane), limits.of(lane));
+                let fill = (r.pending() as f32 / l.items as f32).max(r.pending_bytes() as f32 / l.bytes as f32);
+                let high = &mut p.high[lane as usize];
+                if !*high && fill >= 0.75 {
+                    *high = true;
+                    self.events.push(Event::QueueHigh { id: p.id, lane, items: r.pending(), bytes: r.pending_bytes() });
+                } else if *high && fill < 0.5 {
+                    *high = false;
+                }
+            }
+        }
+        for id in gone {
+            self.send_away(id);
         }
     }
 
@@ -977,12 +1117,12 @@ impl Session {
                 .iter()
                 .map(|p| {
                     let (out, inb) = of(p.addr);
-                    Traffic { id: p.id, sent: out, heard: inb, pending: p.rel.pending(), resent: p.rel.resent }
+                    Traffic { id: p.id, sent: out, heard: inb, pending: p.rel.pending(), resent: p.rel.resent() }
                 })
                 .collect(),
             Role::Guest { host, .. } => {
                 let (out, inb) = of(*host);
-                vec![Traffic { id: 0, sent: out, heard: inb, pending: self.rel.pending(), resent: self.rel.resent }]
+                vec![Traffic { id: 0, sent: out, heard: inb, pending: self.rel.pending(), resent: self.rel.resent() }]
             }
         }
     }
@@ -997,6 +1137,9 @@ impl Session {
         self.net.set_now(now);
         self.receive(now);
         self.check_peers(now);
+        if self.is_host() {
+            self.watch_queues(now);
+        }
         // The host forgets links no player is heard on (module notes), once a second.
         if self.is_host() && self.last_prune.is_none_or(|t| now - t >= Duration::from_secs(1)) {
             self.last_prune = Some(now);
@@ -1155,7 +1298,7 @@ impl Session {
                     p.rel.fresh();
                 } else if p.rel.stalled_for(now).is_some_and(|w| w >= crate::rel::STALL) {
                     p.epoch = next_epoch(p.epoch);
-                    p.rel = Reliable::new();
+                    p.rel = Lanes::new();
                     p.spoken = false;
                     self.events.push(Event::Stalled { id: p.id });
                     self.events.push(Event::RelReset { id: p.id });
@@ -1164,8 +1307,8 @@ impl Session {
                     }
                 }
                 if let Some(addr) = p.addr.filter(|_| !p.lost) {
-                    for frame in p.rel.frames(now, REL_PACKETS) {
-                        out.push((Msg::Rel { epoch: p.epoch, frame }, addr));
+                    for (lane, frame) in p.rel.frames(now, REL_PACKETS) {
+                        out.push((Msg::Rel { epoch: p.epoch, lane: lane as u8, frame }, addr));
                     }
                 }
             }
@@ -1174,8 +1317,8 @@ impl Session {
             }
         } else if let (Some(epoch), Role::Guest { host: Some(host), id: Some(_), .. }) = (self.host_epoch, &self.role) {
             let host = *host;
-            for frame in self.rel.frames(now, REL_PACKETS) {
-                self.sock_send(&Msg::Rel { epoch, frame }, host);
+            for (lane, frame) in self.rel.frames(now, REL_PACKETS) {
+                self.sock_send(&Msg::Rel { epoch, lane: lane as u8, frame }, host);
             }
         }
         let look_due = self.last_look.is_none_or(|t| now - t >= LOOK_EVERY);
@@ -1200,11 +1343,19 @@ impl Session {
         self.net.send(&encode(msg), to, VERSION);
     }
 
+    /// What waits on the wire, within the tick's budget (module notes, online-server.md
+    /// §26.52): at most [`RECEIVE_BUDGET`] packets, and nothing while the events not yet
+    /// taken are past [`EVENTS_HELD`] (a game whose frame stalls). What is left waits on
+    /// the wire; what the wire then drops, a reliable lane sends again.
     fn receive(&mut self, now: Instant) {
         let mut buf = [0u8; 1500];
-        while let Some((n, from)) = self.net.receive(&mut buf) {
+        let mut n_left = RECEIVE_BUDGET;
+        while n_left > 0 && self.events.len() < EVENTS_HELD {
+            let Some((n, from)) = self.net.receive(&mut buf) else { return };
             self.handle(&buf[..n], from, now);
+            n_left -= 1;
         }
+        self.deferred_ticks += 1;
     }
 
     fn handle(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) {
@@ -1292,7 +1443,7 @@ impl Session {
                     // A Hello starts the reliable stream again (the guest may have started
                     // again, or lost what was on the way).
                     p.epoch = next_epoch(p.epoch);
-                    p.rel = Reliable::new();
+                    p.rel = Lanes::new();
                     p.spoken = false;
                     let epoch = p.epoch;
                     self.events.push(Event::RelReset { id });
@@ -1470,7 +1621,8 @@ impl Session {
                 }
                 self.events.push(Event::Progress { id, what });
             }
-            Msg::Rel { epoch, frame } => {
+            Msg::Rel { epoch, lane, frame } => {
+                let Some(lane) = Lane::from_u8(lane) else { return };
                 let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else { return };
                 // A frame of an older stream.
                 if epoch != p.epoch {
@@ -1479,7 +1631,7 @@ impl Session {
                 p.spoken = true;
                 p.last_heard = now;
                 let id = p.id;
-                for item in p.rel.receive(frame) {
+                for item in p.rel.get_mut(lane).receive(frame) {
                     self.events.push(Event::Reliable { id, item });
                 }
             }
@@ -1509,7 +1661,7 @@ impl Session {
         // The first stream keeps what was queued before it was heard (nothing of it went
         // yet).
         if self.host_epoch.is_some() {
-            self.rel = Reliable::new();
+            self.rel = Lanes::new();
         }
         self.host_epoch = Some(epoch);
         self.restream = false;
@@ -1662,7 +1814,8 @@ impl Session {
                 self.heard_hits.push_back(hit_id);
                 self.events.push(Event::Hit { id: 0, hit });
             }
-            Msg::Rel { epoch, frame } => {
+            Msg::Rel { epoch, lane, frame } => {
+                let Some(lane) = Lane::from_u8(lane) else { return };
                 // A new stream (the host heard this guest's Hello): what was on the old
                 // one is gone; a frame of one of the last few streams, late on the way, is
                 // dropped. Any other number is a new stream (a host game started again
@@ -1671,7 +1824,7 @@ impl Session {
                 if self.follow(epoch).is_none() {
                     return;
                 }
-                for item in self.rel.receive(frame) {
+                for item in self.rel.get_mut(lane).receive(frame) {
                     self.events.push(Event::Reliable { id: 0, item });
                 }
             }
@@ -2009,6 +2162,31 @@ impl Link {
 
     pub fn traffic(&self) -> Vec<Traffic> {
         self.with(|s| s.traffic())
+    }
+
+    /// [`Session::queues`], now.
+    pub fn queues(&self) -> Vec<Queues> {
+        self.with(|s| s.queues(Instant::now()))
+    }
+
+    /// [`Session::set_limits`].
+    pub fn set_limits(&self, limits: Limits) {
+        self.with(|s| s.set_limits(limits))
+    }
+
+    /// [`Session::limits`].
+    pub fn limits(&self) -> Limits {
+        self.with(|s| s.limits())
+    }
+
+    /// [`Session::room`].
+    pub fn room(&self, to: u8, lane: Lane, items: usize) -> bool {
+        self.with(|s| s.room(to, lane, items))
+    }
+
+    /// [`Session::deferred_ticks`].
+    pub fn deferred_ticks(&self) -> u64 {
+        self.with(|s| s.deferred_ticks())
     }
 
     /// [`Session::kick`].

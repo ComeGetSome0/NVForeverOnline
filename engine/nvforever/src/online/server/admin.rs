@@ -143,6 +143,7 @@ const HELP: &str = "commands:
   event open|close <name>           open or shut an event's door now
   vendors                           the merchants' rules: goods, caps, prices, the next restock
   restock <rule>|all                restock those merchants now
+  net                               each player's queues (state, operations, bulk): items, KB, oldest wait; the limits
   cells                             which cells run, each player's and the start place's
   plugins                           the load order, and the plugins moved or left out
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
@@ -314,6 +315,26 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             }
             for n in notes {
                 reply(n.clone());
+            }
+        }
+        "net" => {
+            let l = link()?;
+            let limits = l.limits();
+            reply(format!(
+                "limits: state {} items / {} KB, operations {} / {} KB, bulk {} / {} KB; ticks that left packets waiting: {}",
+                limits.state.items, limits.state.bytes / 1024, limits.ops.items, limits.ops.bytes / 1024, limits.bulk.items, limits.bulk.bytes / 1024, l.deferred_ticks()
+            ));
+            let queues = l.queues();
+            if queues.is_empty() {
+                reply("nobody is on the server");
+            }
+            for q in queues {
+                let name = online_state.peers.get(&q.id).map_or("", |p| p.name.as_str());
+                let [s, o, b] = q.lanes;
+                reply(format!(
+                    "{:>3}  {}  state {} / {} KB ({} ms)  operations {} / {} KB ({} ms)  bulk {} / {} KB ({} ms){}",
+                    q.id, if name.is_empty() { "(not logged in)" } else { name }, s.items, s.bytes / 1024, s.oldest_ms, o.items, o.bytes / 1024, o.oldest_ms, b.items, b.bytes / 1024, b.oldest_ms, if q.doomed { "  (being sent away: a queue ran over)" } else { "" }
+                ));
             }
         }
         "players" => {
@@ -859,6 +880,9 @@ fn tenth(x: f64) -> f64 {
 #[allow(clippy::too_many_arguments)]
 fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32, active: &Active) -> String {
     let traffic: BTreeMap<u8, (u64, u64)> = online_state.link.as_ref().map(|l| l.traffic().into_iter().map(|t| (t.id, (t.sent, t.heard))).collect()).unwrap_or_default();
+    // Each player's queues (online-server.md §26.52): items and bytes waiting per lane.
+    let queues: BTreeMap<u8, nvf_net::net::Queues> = online_state.link.as_ref().map(|l| l.queues().into_iter().map(|q| (q.id, q)).collect()).unwrap_or_default();
+    let (mut q_items, mut q_bytes) = (0usize, 0usize);
     let mut players = Vec::new();
     let (mut up, mut down) = (0u64, 0u64);
     for (id, p) in &online_state.peers {
@@ -868,6 +892,10 @@ fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin:
         up += out;
         down += inb;
         let state = p.samples.back().map(|(_, s)| s);
+        let q = queues.get(id).copied().unwrap_or_default();
+        let [qs, qo, qb] = q.lanes;
+        q_items += qs.items + qo.items + qb.items;
+        q_bytes += qs.bytes + qo.bytes + qb.bytes;
         players.push(serde_json::json!({
             "id": id,
             "name": if p.name.is_empty() { "(not logged in)" } else { p.name.as_str() },
@@ -880,6 +908,7 @@ fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin:
             "session": sessions.session(*id).and_then(|s| sessions.phase(s)).map(|p| p.word()),
             "kbs_out": tenth(out as f64 / 1024.0 / f64::from(secs)),
             "kbs_in": tenth(inb as f64 / 1024.0 / f64::from(secs)),
+            "queue": { "state": [qs.items, qs.bytes], "ops": [qo.items, qo.bytes], "bulk": [qb.items, qb.bytes], "oldest_ms": qs.oldest_ms.max(qo.oldest_ms).max(qb.oldest_ms) },
         }));
     }
     admin.traffic = traffic;
@@ -900,6 +929,8 @@ fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin:
         "memory_mb": crate::online::areas::private_mb(),
         "kbs_out": tenth(up as f64 / 1024.0 / f64::from(secs)),
         "kbs_in": tenth(down as f64 / 1024.0 / f64::from(secs)),
+        "queued_items": q_items,
+        "queued_kb": q_bytes / 1024,
         "bots": admin.bots.len(),
         "predict": crate::online::predict::predicting(),
         "drawn_squares": active.streamer.map_or(0, |s| s.loaded.len()),
@@ -922,7 +953,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "orphans", "suspects", "npc", "restart", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "orphans", "suspects", "npc", "net", "restart", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

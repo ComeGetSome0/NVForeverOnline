@@ -68,7 +68,8 @@ pub(super) enum Msg {
     Progress { id: u8, seq: u16, what: Progress },
     /// The reliable stream between the host and one guest ([`crate::rel`]), both ways;
     /// `epoch` is the host's number for the stream, new each time the guest says Hello.
-    Rel { epoch: u16, frame: Frame },
+    /// One lane's frame (`crate::rel::Lane` as its number).
+    Rel { epoch: u16, lane: u8, frame: Frame },
     /// The host's moving actors, for one guest (the compact stream, [`ActorPose`]); all
     /// packets of one round share `seq`.
     /// `ms`: the host's clock when the round went (its session's milliseconds), so a
@@ -258,9 +259,10 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
             b.extend_from_slice(&seq.to_le_bytes());
             put_progress(&mut b, what);
         }
-        Msg::Rel { epoch, frame } => {
+        Msg::Rel { epoch, lane, frame } => {
             b.push(30);
             b.extend_from_slice(&epoch.to_le_bytes());
+            b.push(*lane);
             b.extend_from_slice(&frame.ack.to_le_bytes());
             b.extend_from_slice(&frame.first.to_le_bytes());
             b.extend_from_slice(&(frame.items.len() as u16).to_le_bytes());
@@ -550,6 +552,7 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
         2 => Msg::Welcome { id: r.u8()?, epoch: r.u16()? },
         30 => {
             let epoch = r.u16()?;
+            let lane = r.u8()?;
             let ack = r.u32()?;
             let first = r.u32()?;
             let n = r.u16()? as usize;
@@ -561,7 +564,7 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
                 let len = r.u16()? as usize;
                 items.push(r.take(len)?.to_vec());
             }
-            Msg::Rel { epoch, frame: Frame { ack, first, items } }
+            Msg::Rel { epoch, lane, frame: Frame { ack, first, items } }
         }
         31 => {
             let seq = r.u32()?;

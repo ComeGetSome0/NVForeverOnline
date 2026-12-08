@@ -698,6 +698,15 @@ struct Args {
     /// account before the server sends it away (0: no limit).
     #[arg(long, requires = "server", default_value_t = 180)]
     login_seconds: u32,
+    /// Online server (online-server.md §26.52): each player's queues' limits in KB: the
+    /// world's state (8192), operations: chat, trade, accounts (512), and files (4096); 0:
+    /// the default. A queue that runs over is mended or its player sent away.
+    #[arg(long, requires = "server", default_value_t = 0)]
+    state_queue_kb: usize,
+    #[arg(long, requires = "server", default_value_t = 0)]
+    ops_queue_kb: usize,
+    #[arg(long, requires = "server", default_value_t = 0)]
+    bulk_queue_kb: usize,
     /// Online server (online-server.md §26.14): the largest plugin, in MB, it hands out to
     /// a player that lacks it (0: none). The game's own masters are never handed out.
     #[arg(long, requires = "server", default_value_t = online::plugins::DEFAULT_SHARE_MB)]
@@ -2887,7 +2896,7 @@ fn main() -> AppExit {
             app.add_plugins(pose_watch::PoseWatchPlugin);
             app.add_plugins(actor_twins::ActorTwinsPlugin);
             // Online (private fork): idle until a lobby is opened or joined.
-            app.add_plugins(online::OnlinePlugin(online::Config { host: args.host, join: args.join.clone(), name: if args.server { "Server".into() } else { String::new() }, base: args.stand_in_base, max_players: args.max_players, per_address: args.players_per_address, login_seconds: args.login_seconds }));
+            app.add_plugins(online::OnlinePlugin(online::Config { host: args.host, join: args.join.clone(), name: if args.server { "Server".into() } else { String::new() }, base: args.stand_in_base, max_players: args.max_players, per_address: args.players_per_address, login_seconds: args.login_seconds, queues: nvf_net::rel::Limits::with_kb(args.state_queue_kb, args.ops_queue_kb, args.bulk_queue_kb) }));
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).

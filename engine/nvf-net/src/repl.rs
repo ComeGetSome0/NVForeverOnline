@@ -42,6 +42,21 @@ pub mod kind {
     pub const GM: u8 = 13;
 }
 
+/// The lane an item goes on (`crate::rel`, online-server.md §26.52): the operations that
+/// touch no object's state (chat, notices, the game master's, barter and crafting, stakes,
+/// containers' views and takes, accounts) on their own lane; from the host, a server's
+/// plugin list and files on the bulk lane; the object state, the snapshot and everything
+/// else (made and dropped items, a death, carried objects, digests) on the state lane, in
+/// one order. A client's plugin list stays with its log-in, which the server takes after it.
+pub fn lane_of(item: &[u8], from_host: bool) -> crate::rel::Lane {
+    use crate::rel::Lane;
+    match item {
+        [kind::ACCOUNT, 6 | 8, ..] if from_host => Lane::Bulk,
+        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT, ..] => Lane::Ops,
+        _ => Lane::State,
+    }
+}
+
 /// A move of a player's items in a game of chance, or between two players (online-server.md
 /// §26.6; nvf-play `wager`): `change` of `item` to it (+) or from it (-), 0 a stake lost.
 #[derive(Clone, Debug, PartialEq, Eq)]

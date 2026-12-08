@@ -232,6 +232,7 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
     let items = m.plugins.len() + m.assets.len();
     let budget = 2 * (0..items).filter(|&i| plugins::item_shared(m, i)).filter_map(|i| plugins::item(m, i)).map(|(_, size, _)| size).sum::<u64>() + 2 * WINDOW;
     let now = Instant::now();
+    let mut later = Vec::new();
     for (id, file, offset) in asks {
         // Only before its log-in (`sessions`).
         if sessions.current(id).is_none_or(|s| sessions.account(s).is_some()) {
@@ -242,6 +243,12 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
             continue;
         };
         let n = WINDOW.min(size - offset);
+        // A window its bulk queue has no room for now waits for the next frame
+        // (online-server.md §26.52): a slow player's files hold nothing else back.
+        if !link.room(id, nvf_net::rel::Lane::Bulk, (n as usize).div_ceil(repl::FILE_CHUNK)) {
+            later.push((id, Account::FileAsk { file: file as u16, offset }));
+            continue;
+        }
         let served = st.served.entry(id).or_default();
         *served += n;
         if *served > budget {
@@ -270,6 +277,7 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
             Err(why) => warn!("plugins: {name} cannot be read for player {id}: {why}"),
         }
     }
+    online_state.repl.account_in.extend(later);
 }
 
 /// `n` bytes of the file at `path` from `offset`.

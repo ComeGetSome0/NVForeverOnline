@@ -51,6 +51,11 @@ impl Transport {
         self.now.set(now);
     }
 
+    /// The time the last tick was given.
+    pub(super) fn now(&self) -> Instant {
+        self.now.get()
+    }
+
     /// Put noise on this side's packets both ways (netbot's `NVF_NETBOT_NOISE`).
     pub(super) fn set_noise(&mut self, noise: super::wire::Noise) {
         self.wire.get_mut().make_noisy(noise);
