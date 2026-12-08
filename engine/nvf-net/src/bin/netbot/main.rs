@@ -194,7 +194,10 @@ fn main() {
                         r.logged_in(s, t);
                     }
                     r.tick(s, t, dt);
-                    s.set_state(r.state());
+                    // Nowhere before the server put it somewhere (as a game loading in).
+                    if r.placed {
+                        s.set_state(r.state());
+                    }
                 }
                 None => {
                     let a = std::f32::consts::TAU * (t / LAP_SECS + i as f32 / n.max(1) as f32);
@@ -256,6 +259,19 @@ fn main() {
                         } else if let Some(Account::SheetAnswer { why }) = repl::unpack_account(&item) {
                             if why.is_empty() {
                                 println!("netbot {}: its character's sheet was taken", i + 1);
+                                // A scripted bot's game sends its new character, as a game does
+                                // once its menus made it: a character with nothing on it
+                                // (the server gives the starting kit), where the bot stands.
+                                if let (Some(r), Some(id)) = (runners[i].as_ref(), s.id()) {
+                                    let f = r.feet;
+                                    let json = format!(r#"{{"slot":{id},"actor":{{"base":"0x00000007","cell":null,"pos":[{},{},{}],"rot":[0.0,0.0,0.0],"enabled":true,"deleted":false,"count":1,"open":false}},"character":{{}}}}"#, f[0], f[1], f[2]);
+                                    let parts = nvf_net::parts::pack(json.as_bytes());
+                                    let total = parts.len() as u16;
+                                    for (k, bytes) in parts.into_iter().enumerate() {
+                                        s.send_progress(Progress::CharacterPart { to: 0, serial: 1, index: k as u16, total, bytes });
+                                    }
+                                    println!("netbot {}: sent its new character to the server", i + 1);
+                                }
                             } else {
                                 println!("netbot {}: its character's sheet was refused: {why}", i + 1);
                             }

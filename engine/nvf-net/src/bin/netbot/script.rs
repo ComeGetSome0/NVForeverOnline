@@ -30,7 +30,11 @@
 //! - `wager <game> <payer> <place> <item> <change> [with=<name>,...]` (`nvf_play::wager`:
 //!   payer 0 casino, 1 house, 2 an NPC, 3 players; game 100 a trade between players)
 //! - `goto <x> <y> [z]`, `goto npc <reference>`, `goto player <name>`, `goto home`
+//! - `goto body` (where it last fell), `waitchat <text>` (until a chat line with it is
+//!   heard: a cue between bots)
 //! - `sync` (its items' sum, twice: the server answers one that parts with its own)
+//! - `enter interior|world <cell or worldspace> <x> <y> <z>` (through a door: where the
+//!   door's other side puts it; walk to the door first)
 //! - `talk <npc>`, `choose <n>`, `leave`, `door <reference> open|close`,
 //!   `unlock <reference> [terminal]`, `gm <item> <n>` (a game master's spawn)
 
@@ -65,6 +69,8 @@ enum Target {
     Npc(Val),
     Player(String),
     Home,
+    /// Where it last fell (its body).
+    Body,
 }
 
 #[derive(Clone, Debug)]
@@ -95,11 +101,16 @@ enum Cmd {
     Craft { recipe: Val, times: i32, uses: Vec<(Val, i32)>, makes: Vec<(Val, i32)> },
     Wager { game: u8, payer: u8, place: Val, item: Val, change: i32, with: Vec<String> },
     Goto(Target),
+    /// Wait until a chat line with this text is heard (another bot's cue).
+    WaitChat(String),
     Sync,
     Talk(Val),
     Choose(u8),
     Leave,
     Door(Val, bool),
+    /// Through a door to another place: where its game puts it on the other side (the
+    /// server takes it when a door it knows leads there).
+    Enter(Place, [f32; 3]),
     Unlock(Val, bool),
     Gm(Val, i32),
 }
@@ -156,6 +167,7 @@ fn target(a: &[&str]) -> Result<(Target, usize), String> {
         Some("player") => Ok((Target::Player(a.get(1).ok_or("player: whose?")?.trim_start_matches('@').to_string()), 2)),
         Some("npc") => Ok((Target::Npc(val(a.get(1).ok_or("npc: which?")?)?), 2)),
         Some("home") => Ok((Target::Home, 1)),
+        Some("body") => Ok((Target::Body, 1)),
         Some(x) => Ok((Target::Npc(val(x)?), 1)),
         None => Err("no target".into()),
     }
@@ -207,9 +219,20 @@ fn parse_cmd(words: &[&str], rest: &str) -> Result<Cmd, String> {
             }
         }
         "sync" => Cmd::Sync,
+        "waitchat" => Cmd::WaitChat(rest.to_string()),
         "talk" => { need(1)?; Cmd::Talk(val(a[0])?) }
         "choose" => { need(1)?; Cmd::Choose(num(a[0])? as u8) }
         "leave" => Cmd::Leave,
+        "enter" => {
+            need(5)?;
+            let cell = num(a[1])?;
+            let place = match a[0] {
+                "interior" => Place::Interior(cell),
+                "world" => Place::Exterior(cell),
+                w => return Err(format!("enter: interior or world, not {w}")),
+            };
+            Cmd::Enter(place, [float(a[2])?, float(a[3])?, float(a[4])?])
+        }
         "door" => { need(1)?; Cmd::Door(val(a[0])?, a.get(1) != Some(&"close")) }
         "unlock" => { need(1)?; Cmd::Unlock(val(a[0])?, a.get(1) == Some(&"terminal")) }
         "gm" => { need(2)?; Cmd::Gm(val(a[0])?, int(a[1])?) }
@@ -300,10 +323,21 @@ pub struct Runner {
     pace: f32,
     vars: HashMap<String, u32>,
     pub feet: [f32; 3],
+    /// Whether the server has put it somewhere yet (its state is sent from then on).
+    pub placed: bool,
     home: [f32; 3],
     place: Place,
     yaw: f32,
     walking: Option<(Target, f32)>,
+    /// A chat line waited for, since when; heard. The chat lines heard, and how many of
+    /// them a `waitchat` has looked at (a cue heard before its step began still counts).
+    awaiting: Option<(String, f32)>,
+    chat: Vec<String>,
+    chat_seen: usize,
+    /// What a step heard while it was sent (its line's first notes).
+    early: Vec<String>,
+    woke: bool,
+    fell_at: [f32; 3],
     sneaking: bool,
     down: bool,
     weapon: u32,
@@ -340,10 +374,17 @@ impl Runner {
             pace: 2.0,
             vars: HashMap::new(),
             feet: home,
+            placed: false,
             home,
             place: Place::Exterior(MOJAVE),
             yaw: 0.0,
             walking: None,
+            awaiting: None,
+            chat: Vec::new(),
+            chat_seen: 0,
+            early: Vec::new(),
+            woke: false,
+            fell_at: home,
             sneaking: false,
             down: false,
             weapon: 0,
@@ -504,6 +545,18 @@ impl Runner {
             }
             self.due = t + self.pace;
         }
+        if let Some((text, since)) = self.awaiting.clone() {
+            if std::mem::take(&mut self.woke) {
+                self.awaiting = None;
+                self.due = t;
+            } else if t - since > 2.0 * GIVE_UP {
+                self.awaiting = None;
+                self.note(format!("\"{text}\" not heard"), true);
+                self.due = t;
+            } else {
+                return;
+            }
+        }
         if self.started.is_none() || t < self.due {
             return;
         }
@@ -515,7 +568,7 @@ impl Runner {
         let start = *self.vars.entry(format!("#waited{}", self.next)).or_insert((t * 1000.0) as u32) as f32 / 1000.0;
         match self.run(s, &step, t) {
             Ok(wait) => {
-                self.doing = Some((self.next, Heard::default(), t));
+                self.doing = Some((self.next, Heard { notes: std::mem::take(&mut self.early), refused: false }, t));
                 self.next += 1;
                 self.due = t + wait.unwrap_or(self.pace);
             }
@@ -585,7 +638,7 @@ impl Runner {
                 let base = self.get(item)?;
                 self.serial += 1;
                 let local = 0xFF80_0000 + self.serial;
-                reliable(s, repl::pack_loose(&Loose::Dropped { serial: self.serial, local, base, count: *n, cell: MOJAVE, pos: self.feet, rot: [0.0; 3], mods: *mods, condition: *condition }));
+                reliable(s, repl::pack_loose(&Loose::Dropped { serial: self.serial, local, base, count: *n, cell: self.cell(), pos: self.feet, rot: [0.0; 3], mods: *mods, condition: *condition }));
                 *self.items.entry(base).or_default() -= n;
             }
             Cmd::Pickup(r) => {
@@ -649,7 +702,8 @@ impl Runner {
             }
             Cmd::Fell => {
                 self.down = true;
-                reliable(s, repl::pack_life(&Life::Fell { cell: MOJAVE, pos: self.feet, yaw: self.yaw }));
+                self.fell_at = self.feet;
+                reliable(s, repl::pack_life(&Life::Fell { cell: self.cell(), pos: self.feet, yaw: self.yaw }));
             }
             Cmd::Respawn(choice) => reliable(s, repl::pack_life(&Life::Respawn { choice: *choice })),
             Cmd::Revive(name) => {
@@ -685,12 +739,26 @@ impl Runner {
                 if *change != 0 {
                     *self.items.entry(item).or_default() += change;
                 }
+                // A weapon given away is no longer in its hands.
+                if item == self.weapon && self.items.get(&item).copied().unwrap_or(0) <= 0 {
+                    self.weapon = 0;
+                }
             }
             Cmd::Goto(target) => {
                 self.walking = Some((target.clone(), t));
                 return Ok(Some(0.0));
             }
             Cmd::Sync => self.send_sync(s),
+            Cmd::WaitChat(text) => {
+                if let Some(k) = self.chat[self.chat_seen..].iter().position(|l| l.contains(text.as_str())) {
+                    self.chat_seen += k + 1;
+                    self.early.push(format!("\"{text}\" heard already"));
+                } else {
+                    self.chat_seen = self.chat.len();
+                    self.awaiting = Some((text.clone(), t));
+                }
+                return Ok(Some(0.0));
+            }
             Cmd::Talk(npc) => {
                 let npc = self.get(npc)?;
                 s.send_progress(Progress::TalkStart { npc });
@@ -700,6 +768,12 @@ impl Runner {
             Cmd::Door(r, open) => {
                 let r = self.get(r)?;
                 s.send_door(r, *open);
+            }
+            Cmd::Enter(place, feet) => {
+                self.place = *place;
+                self.feet = *feet;
+                // The NPCs heard were the last place's.
+                self.npcs.clear();
             }
             Cmd::Unlock(r, terminal) => {
                 let r = self.get(r)?;
@@ -711,6 +785,13 @@ impl Runner {
             }
         }
         Ok(None)
+    }
+
+    /// The cell a drop or a fall names: its interior, or its worldspace.
+    fn cell(&self) -> u32 {
+        match self.place {
+            Place::Interior(c) | Place::Exterior(c) => c,
+        }
     }
 
     fn intent(&mut self, s: &mut Session, kind: u8, form: u32, value: i32, times: u8) {
@@ -725,6 +806,7 @@ impl Runner {
         let to = match target {
             Target::Point(p) => [p[0], p[1], if p[2].is_nan() { self.feet[2] } else { p[2] }],
             Target::Home => self.home,
+            Target::Body => self.fell_at,
             Target::Npc(v) => {
                 let r = self.get(v)?;
                 self.npcs.get(&r).map(|n| n.0).ok_or(format!("{r:#010X} is not among the NPCs heard"))?
@@ -892,12 +974,16 @@ impl Runner {
         } else if let Some(l) = repl::unpack_life(item) {
             match l {
                 Life::Body { container, points } => {
+                    // Dead: what it held and wore is in the body now.
                     self.down = true;
+                    self.weapon = 0;
+                    self.worn.clear();
                     self.vars.insert("body".into(), container);
                     self.note(format!("its body is {container:#010X}; points: {}", points.join(", ")), false);
                 }
                 Life::SpawnAt { world, interior, pos, yaw, kit } => {
                     self.down = false;
+                    self.placed = true;
                     self.place = if interior != 0 { Place::Interior(interior) } else { Place::Exterior(world) };
                     (self.feet, self.yaw) = (pos, yaw);
                     for (f, n) in &kit {
@@ -908,6 +994,11 @@ impl Runner {
                 _ => {}
             }
         } else if let Some(Chat::Line { channel, from, text }) = repl::unpack_chat(item) {
+            self.chat.push(text.clone());
+            if self.awaiting.as_ref().is_some_and(|(w, _)| text.contains(w.as_str())) {
+                self.woke = true;
+                self.chat_seen = self.chat.len();
+            }
             self.note(format!("chat [{}] {}: {text}", if channel == chat_channel::NEAR { "near" } else { "all" }, if from.is_empty() { "server" } else { &from }), false);
         } else if let Some(text) = repl::unpack_notice(item) {
             let refused = text.contains("refused") || text.contains("failed") || text.contains("cannot") || text.contains("not ");
