@@ -4924,7 +4924,7 @@ checked live":
 | item used (§26.45) | Stimpak and water: taken (99 left) |
 | hit with a client (§26.45) | an NPC hit (Chet, 5) and hit back; a PvP hit |
 | respawn (§26.45) | back at the mailbox with the kit; the body looted (10 rounds) |
-| character saved at a kick (§26.42) | `kick`: "saves Tester1's character (left: 691 bytes, 5 item rows)"; logged in again with the same items (22 caps, 99 Stimpaks) |
+| character saved at a kick (§26.43) | `kick`: "saves Tester1's character (left: 691 bytes, 5 item rows)"; logged in again with the same items (22 caps, 99 Stimpaks) |
 | loot of a body | open, take 10 of 24 rounds, close |
 
 **Not checked live**: a restock and an event's loot (time-driven: a netbot run is short);
