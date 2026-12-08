@@ -5293,3 +5293,78 @@ server marked it lost and then back). In all three the four forms kept their cou
 the client (1, 1, 1 and the ammo 93 → 92 by the use), the server logged no refused
 intent, and the database had the same 19 rows with the clicks applied (worn flags, the
 ammo 92).
+
+### 26.54 Stage 8A: the world's revisions, one truth per kind of data, passwords off the writes (2026-12-09)
+
+Branch `online/save-revisions-0` (from `online/p1-server` after §26.53). Database
+**schema 9** (from 8, migrated by itself at the start; the old file is copied to
+`server.sqlite3.bak-<date>` first, as every migration): `world.rev`, the table `facts`
+(`id, ref, kind, rev, at, detail`, indexed by `rev`), the meta key `world-days`. No
+protocol or save change (protocol 182).
+
+**Inventory: what the server writes, where, when** [observed in the code, before the
+change]:
+
+| Data | Kept in | Written | Hole found |
+| --- | --- | --- | --- |
+| Character (sheet, level, XP, place, life) | `characters` row | every minute, on leaving, `save`/`stop` | XP, a level, a death up to a minute old lost by a crash |
+| Character's items | `items` (owner `character`) | each operation, in its transaction (§26.44) | none |
+| Container, body, merchant contents | `items` (owner `container`) | each operation; none means the snapshot's | an operation whose write failed while a snapshot was taken after it: the snapshot held its world side (a put into a container with no rows yet), the database not: a dupe at the next start |
+| Loose drops, placed containers, stakes | `loose`, `placed`, `stakes` | each operation (§26.45-26.46) | none |
+| NPCs' deaths, locks opened, respawn clocks, resets | the snapshot only (every 5 min) | the snapshot | a crash put back the world of the last snapshot: an NPC killed after it stood alive again with its inventory while the weapon it dropped, taken by a player, was in the player's rows (a dupe); a container reset after it had its old contents |
+| The world's clock | the snapshot | the snapshot | older than the characters after a crash |
+| Accounts | `accounts` | on the store's thread, in its batch's transaction | Argon2 (a few hundred ms) held every write of the batch back while it hashed |
+| Operations journal | `operations` (unique op id) | with the operation | none: an operation sent twice is applied once |
+
+**Who is the truth** (`server::revisions`, its module notes): a character: its row; a
+container's contents: its rows, else the snapshot's; loose items, placed containers,
+stakes: their rows; the rest of the world: the newest snapshot, then the facts of the
+revisions after it, in order; the world's clock: the snapshot's, moved on to
+`world-days` when that is later.
+
+**What changed**:
+
+- **Revisions.** The server counts a revision up: a snapshot asked for holds the
+  current one and the next begins; a start goes on from the highest the database
+  names. A **fact** (an actor that died, with its body where it lies and its
+  contents as rows; a lock opened; a respawn clock started; an object reset) is kept
+  within the respawn round (2 s) of its happening, under the current revision; a
+  snapshot of revision `n` takes the facts of `n` and before away in its own
+  transaction. At a start the facts newer than the restored snapshot go back on it,
+  once and in order, each safe on a world that has it already (a dead actor is not
+  killed twice, an open lock stays open, a clock keeps its start). A death put back
+  runs the actor's death as the game does (its OnDeath script runs again: the
+  world's script state of after the snapshot was lost with it).
+- **A snapshot after its operations.** A snapshot's bytes go to the database only
+  once every operation applied before it is kept (`Snapshots::made`/`release`); a
+  restart waits for that. The characters are saved when a snapshot is asked for.
+- **Characters saved soon**: 2 s after XP, a level or a death (`SAVE_SOON`), with the
+  world's days (`world-days`).
+- **Passwords off the writes**: Argon2 runs on two threads of their own
+  (`AUTH_THREADS`), each reading the file on its own connection; the account is made
+  (its name checked again) or the log-in noted on the store's thread; the answer goes
+  to the session that asked.
+- **Unfinished operations at a start**: none can be: an operation's two sides are one
+  transaction; a server that falls before it has neither, after it both. A start only
+  puts the facts back.
+
+**Checked**: nvf-store 24/24 (facts go with their snapshot; a schema 8 file migrates
+and keeps its world; a crash in the middle of a batch keeps no half of an operation;
+log-ins do not hold writes back, a name registered twice at once is made once);
+revisions and ops tests (facts read back, clocks started between two looks, facts newer
+than the snapshot put back once and in order; a snapshot waits for the operations made
+before it); clippy. **Live** (release-quick, a copy of a schema 8 database, 4 netbots
+each dropping, picking up, dying and looting its body 25 times with one tracked item,
+80 of it given at the start plus the 10 the database had): the server's process tree
+killed 3 times in the middle of it, and once Chet killed (`run 00104C79.KillActor`)
+before the first kill. The database's total of the item (characters, containers,
+loose, stakes) was 90 before and after every kill, after every start and at the end,
+while its places changed (at the first kill: 4 in characters, 78 in bodies, 8 loose);
+the start after the first kill put back the 1 fact (Chet dead, his clock) on snapshot
+revision 1, Chet's body had its 6 rows once; every start's `loose:`/`placed:` lines
+named every row. The migration made `server.sqlite3.bak-<date>`.
+
+**Not done**: a fact for every kind of world change (a door's open state, a script's
+variables, a quest stage: still only the snapshot's, up to 5 minutes old after a
+crash); a crash test of the whole server process at chosen points inside a frame
+(the tests stop a store in the middle of a batch; the live check kills at random).
