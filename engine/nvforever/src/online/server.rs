@@ -21,6 +21,7 @@ pub(super) mod ownership;
 pub(super) mod passages;
 pub(super) mod placed;
 pub mod respawn;
+pub(super) mod revisions;
 pub mod roles;
 pub(super) mod sessions;
 pub mod snapshot;

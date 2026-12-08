@@ -211,6 +211,29 @@ pub fn share_containers_server(
         if let Some(mut kept) = chars.characters.take_kept_containers() {
             online_state.stash.kept_put = true;
             let mut put = 0;
+            // The world's facts after its snapshot first (§26.54): who died, what opened, what
+            // was reset, and its clock, on the snapshot's world, before any row.
+            if let Some((facts, days)) = chars.characters.take_kept_facts() {
+                use super::server::revisions;
+                let rev = revisions::restored_rev();
+                match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                    Some(rt) if super::snapshot::restored() => {
+                        let a = nvf_play::script::with_world(rt, sim, |rt| revisions::apply(&mut revisions::Live { game: &mut rt.game }, &facts, rev, days));
+                        info!(
+                            "revisions: the world is snapshot revision {rev}; {} facts kept after it put back ({} died, {} locks opened, {} clocks, {} reset{}){}; this run's revision {}",
+                            a.newer,
+                            a.killed,
+                            a.unlocked,
+                            a.clocks,
+                            a.reset,
+                            if a.unknown > 0 { format!(", {} not known to this build", a.unknown) } else { String::new() },
+                            if a.hours > 0.0 { format!("; its clock moved on {:.2} h to the days kept with the characters", a.hours) } else { String::new() },
+                            revisions::current()
+                        );
+                    }
+                    _ => info!("revisions: a new world (no snapshot restored): the {} facts kept are not put on it; this run's revision {}", facts.len(), revisions::current()),
+                }
+            }
             // The containers the server made at run time first (§26.46): there, under their
             // numbers (or new ones, their rows moved with them), and the numbers given from
             // now on above every one the database names.

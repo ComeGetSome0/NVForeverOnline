@@ -355,6 +355,8 @@ pub(in crate::online) fn lives_server(
         if let Some(store) = chars.characters.store() {
             store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], carried.len()));
         }
+        // Its character as it died goes to the database soon (§26.54).
+        chars.characters.save_soon(id);
         link.send_reliable(Some(id), repl::pack_life(&Life::Body { container: body.0, points }));
     }
     for (id, m) in heard {

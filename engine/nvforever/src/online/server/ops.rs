@@ -413,6 +413,12 @@ impl Ops {
         self.pending.len()
     }
 
+    /// The keys of the writes not yet kept (§26.54: a snapshot waits for those applied
+    /// before it).
+    pub fn unsaved_keys(&self) -> BTreeSet<String> {
+        self.pending.iter().map(|p| p.op.op.clone()).collect()
+    }
+
     /// Gifts waiting for their players' characters.
     pub fn waiting(&self) -> usize {
         self.waiting.len()
@@ -1033,6 +1039,67 @@ mod tests {
         assert!(matches!(ops.seen(&key), Some(Entry { state: State::Saved, .. })));
         assert_eq!((kept(&path, B, PISTOL), kept(&path, B, CAPS), kept(&path, BOX, CAPS), kept(&path, BOX, PISTOL)), (1, 0, 55, 0), "kept as the world is now");
         assert_eq!(nvf_store::Store::open(&path).unwrap().operations().unwrap().len(), 1);
+    }
+
+    /// A snapshot made while an operation's write failed (§26.54): it waits for the write
+    /// and goes to the database only after it. Were it kept before, a crash would start
+    /// the world from it (the box with the 2 Stimpaks put in) with the character's rows
+    /// from before the put (the 2 Stimpaks still on it): 4 where there were 2. Held, a
+    /// crash before the write starts from the snapshot before (the box without them) and
+    /// the character with them: 2; after the write, the rows of both: 2.
+    #[test]
+    fn a_snapshot_waits_for_the_operations_made_before_it() {
+        let path = temp("hold");
+        let mut w = world(&path);
+        let mut ops = Ops::default();
+        // A's rows as its world: 100 caps, 2 Stimpaks; the box has no rows (as the plugins).
+        assert!(ops.keep(&mut w, Command::new("seed", "Arcade", String::new(), Plan::new()).rows_of(A)).done());
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!((kept(&path, A, STIMPAK), kept(&path, BOX, STIMPAK)), (2, 0));
+        let side = rusqlite_side(&path);
+        side.execute_batch("CREATE TRIGGER no_ops BEFORE INSERT ON operations BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        assert!(ops.execute(&mut w, Command::new("put", "Arcade", String::new(), take(A, BOX, &[(STIMPAK, 2)]).unwrap())).done());
+        for _ in 0..200 {
+            ops.poll(&mut w, |_| true, |_, _| {});
+            if ops.failed > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((count(&w, A, STIMPAK), count(&w, BOX, STIMPAK), ops.failed), (0, 2, 1));
+        // The snapshot is made now: the box with the 2 in it.
+        let mut snaps = crate::online::snapshot::Snapshots::default();
+        let rev = crate::online::server::revisions::snapshot_asked();
+        snaps.made(count(&w, BOX, STIMPAK).to_le_bytes().to_vec(), rev, ops.unsaved_keys());
+        let keep = |snaps: &mut crate::online::snapshot::Snapshots, ops: &Ops| {
+            if let Some((bytes, rev)) = snaps.release(&ops.unsaved_keys()) {
+                nvf_store::Store::open(&path).unwrap().save_world(&bytes, rev).unwrap();
+            }
+        };
+        keep(&mut snaps, &ops);
+        assert!(snaps.holding());
+        // A crash now: the database has no snapshot holding the put, and A's 2 rows.
+        let box_after_crash = |path: &std::path::Path| {
+            let s = nvf_store::Store::open(path).unwrap();
+            let rows = s.items_of(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(0x0010_4C40)).unwrap();
+            match (rows.is_empty(), s.newest_world().unwrap()) {
+                (false, _) => rows.iter().filter(|r| r.form == STIMPAK).map(|r| r.count).sum(),
+                (true, Some(b)) => i32::from_le_bytes(b[..4].try_into().unwrap()),
+                (true, None) => 0,
+            }
+        };
+        assert_eq!(kept(&path, A, STIMPAK) + box_after_crash(&path), 2, "no Stimpak made by a crash while the write fails");
+        // The write goes through: the snapshot after it.
+        side.execute_batch("DROP TRIGGER no_ops;").unwrap();
+        let until = Instant::now() + RETRY_MAX;
+        while snaps.holding() && Instant::now() < until {
+            ops.poll(&mut w, |_| true, |_, _| {});
+            keep(&mut snaps, &ops);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!snaps.holding());
+        assert_eq!((kept(&path, A, STIMPAK), box_after_crash(&path)), (0, 2), "a crash now: both sides kept, once");
+        assert_eq!(nvf_store::Store::open(&path).unwrap().newest_world_rev().unwrap(), Some(rev));
     }
 
     /// The server starts on `w`'s world as its snapshot left it (§26.45): the loose

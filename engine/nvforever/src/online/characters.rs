@@ -148,6 +148,12 @@ pub struct Kept {
     /// a world before, and the first run-time number free (§26.46), read at start, for
     /// `server::placed`.
     kept_placed: Option<(Vec<nvf_store::PlacedRow>, bool, u32)>,
+    /// The server: the world's facts the database keeps and the days kept with the
+    /// characters (§26.54), read at start, for `server::revisions`.
+    kept_facts: Option<(Vec<nvf_store::FactRow>, Option<f64>)>,
+    /// The server: players whose character is saved soon (XP, a level, a death came:
+    /// `server::revisions::SAVE_SOON`), since when.
+    save_due: std::collections::BTreeMap<u8, Instant>,
     /// The server: players with no character kept here, for `online::life`'s first join.
     new_here: Vec<u8>,
     /// The server: players whose kept character came back, with where it was last (cell,
@@ -382,6 +388,7 @@ impl Kept {
         self.health_parted.remove(&slot);
         self.progress_in.retain(|(id, _, _)| other(id));
         self.xp_due.remove(&slot);
+        self.save_due.remove(&slot);
         self.stolen.retain(|s| other(&s.0));
         self.crimes.retain(|c| other(&c.0));
         self.recounts.retain(|r| other(&r.0));
@@ -480,6 +487,16 @@ impl Kept {
     /// it opened).
     pub(super) fn take_kept_loose(&mut self) -> Option<(Vec<nvf_store::LooseRow>, bool)> {
         self.kept_loose.take()
+    }
+
+    /// The world's facts the database keeps and the days kept (once, after it opened).
+    pub(super) fn take_kept_facts(&mut self) -> Option<(Vec<nvf_store::FactRow>, Option<f64>)> {
+        self.kept_facts.take()
+    }
+
+    /// The server: player `id`'s character is saved soon (§26.54).
+    pub(super) fn save_soon(&mut self, id: u8) {
+        self.save_due.entry(id).or_insert_with(Instant::now);
     }
 
     /// The placed containers the database keeps, whether they were seeded, and the first
@@ -662,6 +679,15 @@ fn open_store(k: &mut Kept) {
                 (Ok(rows), Ok(seeded), Ok(from)) => k.kept_placed = Some((rows, seeded.is_some(), from)),
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => error!("characters: the placed containers kept could not be read: {e}"),
             }
+            // The world's revisions (§26.54): the facts after the newest snapshot, the days
+            // kept, and the revision this run goes on from.
+            match (s.facts(), s.meta(nvf_store::META_WORLD_DAYS), s.top_rev()) {
+                (Ok(facts), Ok(days), Ok(top)) => {
+                    super::server::revisions::go_on_from(top);
+                    k.kept_facts = Some((facts, days.and_then(|d| d.parse().ok())));
+                }
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => error!("characters: the world's facts could not be read: {e}"),
+            }
             k.store = Some(nvf_store::StoreThread::spawn(s));
         }
         Some((Err(e), p)) => error!("characters: the server's database {} could not be opened: {e}", p.display()),
@@ -742,7 +768,7 @@ fn save_by_server(store: &nvf_store::StoreThread, last: &mut Last, server: Optio
 }
 
 /// The server saves every player it keeps a character for, from their stand-ins.
-fn save_all_by_server(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
+pub(super) fn save_all_by_server(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
     let actors: Vec<(u8, Option<FormId>)> = online_state.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
     save_these_by_server(&mut chars.characters, &actors, rt, sim, why);
 }
@@ -755,6 +781,11 @@ fn save_these_by_server(k: &mut Kept, actors: &[(u8, Option<FormId>)], rt: &mut 
         // A character not yet on its stand-in is not read back from it.
         let server = actor.filter(|_| !last.to_put).and_then(|r| copy_of_stand_in(rt, sim, r));
         save_by_server(store, last, server.as_ref(), why);
+    }
+    // The world's days with them (§26.54): a world restored from an older snapshot has its
+    // clock moved on to these.
+    if let Ok(c) = sim.world.calendar() {
+        store.set_meta(nvf_store::META_WORLD_DAYS, c.days_passed.to_string());
     }
 }
 
@@ -1163,6 +1194,7 @@ fn server_progress(
             Ok((gained, total)) => {
                 // Told once the player's game took the event's own message.
                 k.xp_due.insert(id, Instant::now());
+                k.save_soon(id);
                 debug!("characters: {} earned {gained} XP ({xp} before perks, {total} now) and {karma} karma", name(k, id));
             }
             Err(e) => debug!("characters: {}'s XP and karma not kept: {e}", name(k, id)),
@@ -1220,6 +1252,7 @@ fn server_progress(
                     Ok((level, points)) => {
                         *k.special_points.entry(id).or_default() += points;
                         k.xp_due.insert(id, Instant::now());
+                        k.save_soon(id);
                         info!("characters: {} reached level {level} (the server's rules){}", name(k, id), if points > 0 { format!(", {points} attribute point(s) to give") } else { String::new() });
                         if let Some(store) = k.store.as_ref() {
                             store.audit("level", &name(k, id), &format!("level {level}"));
@@ -1676,6 +1709,17 @@ pub fn keep_characters(
                 let items = truth(&mut k.last, &mut sim.world, id, Some(a)).map(|i| super::holdings::counts(Some(i))).unwrap_or_default();
                 k.serial = k.serial.wrapping_add(1);
                 out.extend(sync_parts(id, k.serial, &SyncBody { items, needs: Some(needs), ..SyncBody::default() }));
+            }
+        }
+        // Characters whose XP, level or life changed, a little after (§26.54).
+        let soon: Vec<u8> = k.save_due.iter().filter(|(_, t)| t.elapsed() >= super::server::revisions::SAVE_SOON).map(|(id, _)| *id).collect();
+        if !soon.is_empty() {
+            for id in &soon {
+                k.save_due.remove(id);
+            }
+            if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+                let actors: Vec<(u8, Option<FormId>)> = soon.iter().map(|id| (*id, online_state.peers.get(id).and_then(|p| p.actor))).collect();
+                save_these_by_server(k, &actors, rt, sim, "its progress changed");
             }
         }
         // The server's own save, every SAVE_EVERY.

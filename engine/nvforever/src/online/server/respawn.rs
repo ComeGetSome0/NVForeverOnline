@@ -179,6 +179,10 @@ pub(in crate::online) fn after_reset(chars: &crate::online::ServerCharacters, ga
         r.kind.word(),
         if why.is_empty() { String::new() } else { format!(" ({why})") }
     );
+    // A start on an older snapshot resets it again (§26.54).
+    if let Some(store) = chars.characters.store() {
+        store.fact(super::revisions::Fact::Reset(r.kind).row(r.reference, super::revisions::current()));
+    }
     if matches!(r.kind, ClockKind::Died | ClockKind::Opened | ClockKind::Corpse | ClockKind::Unique) {
         if let Some(store) = chars.characters.store() {
             store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.reference.0));
@@ -208,7 +212,26 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<
     let distance = settings().see_distance;
     nvf_play::script::with_world(rt, sim, |rt| {
         let game = &mut rt.game;
+        let before = game.world.respawn_clocks().clone();
         game.scan_respawn_clocks(rules());
+        // The clocks started since the last round are the world's facts (§26.54): a dead
+        // actor's with its body as it lies and its contents as rows (a weapon it dropped
+        // that a player took is not in it again after a start on an older snapshot).
+        if let Some(store) = chars.characters.store() {
+            use super::revisions::{current, on_death, started, Fact};
+            for (r, kind, days) in started(&before, game.world.respawn_clocks()) {
+                let mut body = None;
+                if on_death(kind) {
+                    if let Some(s) = game.world.peek(r) {
+                        body = Some((s.cell, s.pos));
+                        if let Some(inv) = s.inventory.as_ref() {
+                            store.save_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.0), crate::online::stash::rows_of(inv));
+                        }
+                    }
+                }
+                store.fact(Fact::Started { kind, days, body }.row(r, current()));
+            }
+        }
         let hours = hours(game);
         let due: Vec<(FormId, ClockKind)> = game.respawn_pending(hours).into_iter().filter(|p| p.left <= 0.0).map(|p| (p.reference, p.kind)).collect();
         for (r, kind) in due {

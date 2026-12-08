@@ -267,7 +267,7 @@ pub(in crate::online) fn admin(
     }
     // A restart quits once the world is kept (module notes).
     if let Some((asked, before)) = admin.restart {
-        let kept = persist.snapshot.taken > before;
+        let kept = persist.snapshot.taken > before && !persist.snapshot.holding();
         if kept || now - asked >= RESTART_SAVE_WAIT {
             if !kept {
                 warn!("admin: the world's save did not come in {RESTART_SAVE_WAIT} s: the server restarts without it");

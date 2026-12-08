@@ -117,6 +117,17 @@ impl World<'_> {
         true
     }
 
+    /// Start `id`'s `kind` clock as of GameDaysPassed `days` (an online server putting a
+    /// clock kept in its database back on an older snapshot), unless it runs already.
+    pub fn start_respawn_clock_at(&mut self, id: FormId, kind: ClockKind, days: f32) -> bool {
+        let slot = self.respawn_clocks.entry(id).or_default().slot(kind);
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(days);
+        true
+    }
+
     /// Stop `id`'s `kind` clock (the object is back as authored); `true` when it ran.
     pub fn stop_respawn_clock(&mut self, id: FormId, kind: ClockKind) -> bool {
         let Some(c) = self.respawn_clocks.get_mut(&id) else { return false };
