@@ -5057,3 +5057,73 @@ fault injector).
 stream goes on, and its ask goes again on the same cases); `Wear` writes worn items by its
 own path (`wear_as`, as `Value::Look` does); the six cases at the level of a whole server
 and client together (a fault-injecting link for netbot).
+
+### 26.51 A server restart the players wait for, and a registration logged in to again (2026-12-08)
+
+Branch `online/client-return-0` (from `online/p1-server` after §26.50). Protocol **181**:
+the new message `Restarting` (tag 28, no body); golden packets rewritten; no database or
+save change (schema 8).
+
+**What happened.** The owner checked a real client across a server restart (build
+`e54bde47a`): after the server's process was taken down hard and started again, the client
+came back by itself (stage 6 holds on a real client); after the window's `stop` it showed
+the game's box "The server has ended the game." and went to the main menu. [observed in
+the code] The two cases differ on the wire:
+
+- **`stop`, or the window closed** (which sends `stop`): the server saves every player
+  (`characters::send_on_leaving`) and drops its link, which says `Bye` (id 0) to every
+  guest three times (`BYE_COPIES`). A guest's link takes it as `HostGone` at once; the
+  game sets `ended`, `leave::guest_leaves` stops joining and goes to the main menu, and
+  `leave::tell_ended` shows the box there. Nothing waits for the server.
+- **A hard stop** (the process killed, a crash): no word. The guest's link marks the host
+  lost after `LOST_AFTER` (4 s, "Lost the server: reconnecting" in the corner), says Hello
+  every `HELLO_EVERY` with its token, and drops its stream (`rel.fresh`); a server that
+  answers within `GRACE` (120 s) welcomes it again (a far stream number: `Welcomed`), the
+  game logs in again with the account it had (`accounts::welcomed_again`), its plugins are
+  checked again, and it syncs. After `GRACE` without an answer it is `HostGone`, as above.
+
+**Restart.** The server's `restart` command (console, the window's new **Restart** button,
+or typed in the window): the world is kept in the database first (as `save`; at most
+`RESTART_SAVE_WAIT`, 30 s, then without it), then the server quits with exit code
+**75** (`admin::RESTART_EXIT`) after telling every player `Restarting` (three copies, as a
+goodbye, and no goodbye: `Link::restarting`). A guest that hears it is lost at once
+(`Event::HostRestarting`; one event for the copies), writes "The server is restarting:
+waiting for it to come back" in the corner (the lang files have it in every language),
+and goes on as after a hard stop: Hello until the server answers, welcomed again, logged
+in again. No box. If no server answers within `GRACE` of the word, the box comes as
+before. The window starts the server again when it ends after a `restart` (its own, or
+exit code 75 from one typed at the server's console) and the window is not closing; it
+gives a restarting server 60 s to end before it ends it. A console server only quits with
+75: a script around it may start it again. `stop` is as before.
+
+**Found on the way** (the real client's live check, before the change): a client that
+registered its account in this run sent `Register` again after the server came back, was
+refused "that name is taken", and was not logged in (a windowed game would show the log-in
+screen again; `--account --register` stayed out). A taken answer now turns the kept
+credentials into a log-in (`accounts`, separate commit).
+
+**Tests.** `nvf-net`: `a_guest_waits_for_a_host_that_restarts` (three copies give one
+event, no `HostGone` before `GRACE`, the new server's Welcome gives `HostBack` and
+`Welcomed`, a restart with no answer ends after `GRACE`), the golden packets; the lang
+files' check that every translated text has a line.
+
+**Live check, 2026-12-08** [observed: the server window (`nvf-server`, release-quick)
+on a copy of the owner's baseline database, port 47971, a real headless client
+(`--play --headless --join --account --register`, home of its own, `NVF_REPORTS=0`) and 2
+netbots; the window's test aid typed `restart` at 150 s and closed the window at 420 s;
+run once again from a fresh copy after a click in the window spoiled the first]:
+- `restart`: the world kept (snapshot 2) 0.6 s after the command, exit code 75, the window
+  started the server again; the client logged "The server is restarting: waiting for it
+  to come back", was back 3.6 s later, welcomed again and logged in to its account
+  ("logging in to", not "registering"); both netbots back and welcomed again. No box.
+- The window closed (`stop`): the client went to the main menu with "The server has
+  ended the game." as before.
+- Before the change, with the build `e54bde47a`: a hard kill and a start 5 s later
+  brought the client back by itself, but its account, registered in that run, was refused
+  ("that name is taken") — the bug above; a `stop` gave the box.
+- Not shown by a headless client: the corner text on screen (its line is in the log), a
+  new character's menus (`creation: ... making one` never ended headless).
+- Smoke: `online-server-start`, `online-netbots-join`, `online-gate`, `online-flood`,
+  `online-netbot-actions` pass. `fnv-util`'s `shipped_language_files_match_the_words_
+  nvforever_writes` fails already on `online/p1-server` (the V.A.T.S. row's note changed
+  without its lang lines); not touched here.
