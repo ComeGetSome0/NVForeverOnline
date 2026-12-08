@@ -252,6 +252,9 @@ fn main() {
                         if *login != Login::Off {
                             *login = Login::Ask;
                         }
+                        // A server started again asks for its plugins again, as of a game.
+                        told[i] = own_bots;
+                        manifests[i] = Default::default();
                     }
                     Event::Reliable { item, .. } => {
                         if let Some(Account::ManifestPart { serial, index, total, bytes }) = repl::unpack_account(&item).filter(|_| !told[i]) {

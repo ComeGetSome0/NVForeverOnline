@@ -878,6 +878,47 @@ fn a_hello_that_crossed_the_welcome_keeps_the_stream() {
     assert!(host.take_events().contains(&Event::RelReset { id }));
 }
 
+/// A guest that sends at once when the host started again names its new stream (a log-in,
+/// as the netbots and a game do) is heard by the new host (online-server.md §26.50).
+#[test]
+fn a_guest_speaking_at_the_new_hosts_welcome_is_heard() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    a.send_reliable(None, vec![1]);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::Reliable { .. })));
+    drop(host);
+    clock += LOST_AFTER + Duration::from_secs(1);
+    a.tick(clock);
+    a.take_events();
+    // The guest says Hello a few times before the new host is there.
+    for _ in 0..4 {
+        clock += HELLO_EVERY;
+        a.tick(clock);
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    let mut host = Session::host(addr.port()).unwrap();
+    let mut heard = Vec::new();
+    for _ in 0..600 {
+        clock += step;
+        host.tick(clock);
+        heard.extend(host.take_events());
+        a.tick(clock);
+        for e in a.take_events() {
+            if matches!(e, Event::RelReset { .. }) {
+                a.send_reliable(None, vec![7, 7]);
+            }
+        }
+        if heard.iter().any(|e| matches!(e, Event::Reliable { item, .. } if *item == vec![7, 7])) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the new host never heard the guest's item: {heard:?}");
+}
+
 /// A stream heard but stopped (live pings, no acknowledgement): after STALL the host
 /// starts a new one and names it in a Welcome, the guest follows it, and what the host
 /// sends on it arrives, once and in order. Before, such a guest sat with live pings and
