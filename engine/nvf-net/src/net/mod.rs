@@ -245,6 +245,9 @@ struct Peer {
     /// The host's reliable stream with this guest, and its number (host only).
     rel: Reliable,
     epoch: u16,
+    /// Whether a frame of the guest's came on this stream (`epoch`): until one does, a
+    /// Hello naming another is one that crossed this stream's Welcome on the way.
+    spoken: bool,
     /// The host's number for this player among all it took (`crate::sessions`): kept
     /// through a dropout, never given again.
     generation: u32,
@@ -252,7 +255,7 @@ struct Peer {
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Reliable::new(), epoch: 0, generation: 0 }
+        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Reliable::new(), epoch: 0, spoken: false, generation: 0 }
     }
 
     /// Keep `look`; whether it is new.
@@ -1117,6 +1120,7 @@ impl Session {
                 } else if p.rel.stalled_for(now).is_some_and(|w| w >= crate::rel::STALL) {
                     p.epoch = next_epoch(p.epoch);
                     p.rel = Reliable::new();
+                    p.spoken = false;
                     self.events.push(Event::Stalled { id: p.id });
                     self.events.push(Event::RelReset { id: p.id });
                     if let Some(addr) = p.addr {
@@ -1226,7 +1230,11 @@ impl Session {
                     // It still follows the stream this side has for it (a Hello doubled, an
                     // answer lost, a dropout both sides rode out): the same Welcome again,
                     // nothing started again (online-server.md §26.50).
-                    if theirs != 0 && theirs == p.epoch {
+                    // So does a Hello sent before this stream's Welcome reached it (the
+                    // guest has said nothing on the stream yet): starting another then
+                    // threw away what the guest sent on the first (a log-in after the
+                    // server started again, seen live).
+                    if theirs != 0 && theirs == p.epoch || !p.spoken {
                         if !p.named {
                             p.name = truncate(&name);
                         }
@@ -1249,6 +1257,7 @@ impl Session {
                     // again, or lost what was on the way).
                     p.epoch = next_epoch(p.epoch);
                     p.rel = Reliable::new();
+                    p.spoken = false;
                     let epoch = p.epoch;
                     self.events.push(Event::RelReset { id });
                     if std::mem::take(&mut p.lost) {
@@ -1431,6 +1440,7 @@ impl Session {
                 if epoch != p.epoch {
                     return;
                 }
+                p.spoken = true;
                 p.last_heard = now;
                 let id = p.id;
                 for item in p.rel.receive(frame) {
@@ -1516,7 +1526,11 @@ impl Session {
                 // answer), changes nothing (online-server.md §26.50: before, every Welcome
                 // started the stream again here while the host's went on, and nothing more
                 // of it was taken).
-                self.follow(epoch);
+                // A new stream asked and this one named again (the host heard nothing of this
+                // side on it yet): followed as it is, its wait counted afresh.
+                if self.follow(epoch) == Some(false) && std::mem::take(&mut self.restream) {
+                    self.rel.fresh();
+                }
             }
             Msg::Full => self.events.push(Event::Refused),
             Msg::Who => {

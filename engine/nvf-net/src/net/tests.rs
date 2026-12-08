@@ -830,7 +830,7 @@ fn a_welcome_again_keeps_the_stream() {
 
 /// A guest's Hello again naming the stream the host has for it (a Hello doubled, the
 /// answer lost) keeps the stream: no reset, the same Welcome; a Hello asking for a new
-/// one (epoch 0) starts one with another number.
+/// one (epoch 0) once the guest spoke on this one starts one with another number.
 #[test]
 fn a_hello_again_on_the_same_stream_keeps_it() {
     let (mut host, mut g, _) = host_and(1);
@@ -845,9 +845,37 @@ fn a_hello_again_on_the_same_stream_keeps_it() {
     host.host_handle(Msg::Hello { token, epoch, name: "G0".into() }, addr, clock);
     assert!(!host.take_events().iter().any(|e| matches!(e, Event::RelReset { .. })));
     assert_eq!(host.peers.iter().find(|p| p.id == id).unwrap().epoch, epoch);
+    // A new one asked once the guest has said something on this one.
+    a.send_reliable(None, vec![3]);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].contains(&Event::Reliable { id, item: vec![3] }));
     host.host_handle(Msg::Hello { token, epoch: 0, name: "G0".into() }, addr, clock);
     assert!(host.take_events().contains(&Event::RelReset { id }));
     assert_ne!(host.peers.iter().find(|p| p.id == id).unwrap().epoch, epoch);
+}
+
+/// A Hello that crossed the Welcome on the way (it names the guest's stream before this
+/// one, the guest has said nothing on the new one yet) keeps the new stream: what the
+/// guest sends next on it arrives. Seen live: the server started again, the bots' Hellos
+/// sent while it was starting each started another stream, and the log-in the bots sent
+/// on the first was thrown away with it.
+#[test]
+fn a_hello_that_crossed_the_welcome_keeps_the_stream() {
+    let (mut host, mut g, _) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let id = a.id().unwrap();
+    let p = host.peers.iter().find(|p| p.id == id).unwrap();
+    let (token, addr, epoch) = (p.token, p.addr.unwrap(), p.epoch);
+    host.take_events();
+    host.host_handle(Msg::Hello { token, epoch: epoch.wrapping_add(100), name: "G0".into() }, addr, clock);
+    assert!(!host.take_events().iter().any(|e| matches!(e, Event::RelReset { .. })), "nothing said on it yet: kept");
+    a.send_reliable(None, vec![4, 2]);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].contains(&Event::Reliable { id, item: vec![4, 2] }));
+    // Once the guest spoke on it, a Hello naming another stream starts a new one.
+    host.host_handle(Msg::Hello { token, epoch: epoch.wrapping_add(100), name: "G0".into() }, addr, clock);
+    assert!(host.take_events().contains(&Event::RelReset { id }));
 }
 
 /// A stream heard but stopped (live pings, no acknowledgement): after STALL the host
