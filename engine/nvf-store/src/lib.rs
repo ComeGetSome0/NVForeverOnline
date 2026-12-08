@@ -606,6 +606,26 @@ impl Store {
         rows.collect()
     }
 
+    /// The rows of `owner_kind` held by `owners` deleted, once the whole database is
+    /// copied to `backup` (`VACUUM INTO`: a consistent copy of the open file, its
+    /// write-ahead log included). Nothing is deleted when the copy fails, nor when a file is
+    /// at `backup` already. An audit row of kind `forget-rows` names who asked (`who`) and
+    /// how many rows went. The number of rows deleted.
+    pub fn forget_owners_after_backup(&mut self, backup: &Path, owner_kind: &str, owners: &[String], who: &str) -> Result<usize, Error> {
+        if backup.exists() {
+            return Err(Error::InvalidParameterName(format!("{} is there already: no copy made, nothing deleted", backup.display())));
+        }
+        self.db.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
+        let tx = self.db.transaction()?;
+        let mut gone = 0;
+        for owner in owners {
+            gone += tx.execute("DELETE FROM items WHERE owner_kind = ?1 AND owner = ?2", params![owner_kind, owner])?;
+        }
+        audit_in(&tx, "forget-rows", who, &format!("{gone} rows of {} {owner_kind}s; copy before: {}", owners.len(), backup.display()))?;
+        tx.commit()?;
+        Ok(gone)
+    }
+
     /// Make account `name` with `password` (the rules of [`valid_name`] and
     /// [`valid_password`]; a name taken ignoring case is refused).
     pub fn register(&mut self, name: &str, password: &str) -> Result<AccountAnswer, Error> {
@@ -658,6 +678,8 @@ impl Store {
         let mut flushes: Vec<Sender<()>> = Vec::new();
         let mut accounts: Vec<(Sender<AccountAnswer>, AccountAnswer)> = Vec::new();
         let mut commits: Vec<(Sender<CommitAnswer>, CommitAnswer)> = Vec::new();
+        // `Op::ForgetOwners`, run after the commit.
+        let mut forgets: Vec<Op> = Vec::new();
         let mut tx = match self.db.transaction() {
             Ok(tx) => tx,
             Err(e) => {
@@ -668,6 +690,7 @@ impl Store {
                         Op::Flush(done) => drop(done.send(())),
                         Op::Register { reply, .. } | Op::LogIn { reply, .. } => drop(reply.send(Err(format!("the database is not answering ({e})")))),
                         Op::Commit { reply: Some(reply), .. } => drop(reply.send(Err(format!("a batch could not begin: {e}")))),
+                        Op::ForgetOwners { reply, .. } => drop(reply.send(Err(format!("a batch could not begin: {e}")))),
                         _ => {}
                     }
                 }
@@ -723,6 +746,7 @@ impl Store {
                 }
                 Op::LoadCharacter { name, reply } => answers.push((reply, load_character_in(&tx, &name).map_err(|e| e.to_string()))),
                 Op::Flush(done) => flushes.push(done),
+                forget @ Op::ForgetOwners { .. } => forgets.push(forget),
                 Op::Register { name, password, reply } => accounts.push((reply, register_in(&tx, &name, &password).unwrap_or_else(|e| Err(format!("the account could not be made ({e})"))))),
                 Op::LogIn { name, password, reply } => accounts.push((reply, log_in_in(&tx, &name, &password).unwrap_or_else(|e| Err(format!("the log-in could not be checked ({e})"))))),
                 Op::Commit { op, reply } => {
@@ -769,6 +793,15 @@ impl Store {
                 Ok(()) => answer,
                 Err(e) => Err(format!("the batch was not committed: {e}")),
             };
+            let _ = reply.send(answer);
+        }
+        // The copies and deletes asked for, each after the batch's writes are committed.
+        for forget in forgets {
+            let Op::ForgetOwners { backup, owner_kind, owners, who, reply } = forget else { continue };
+            let answer = self.forget_owners_after_backup(&backup, &owner_kind, &owners, &who).map_err(|e| e.to_string());
+            if let Err(e) = &answer {
+                errors.push(format!("the rows of {} {owner_kind}s were not deleted: {e}", owners.len()));
+            }
             let _ = reply.send(answer);
         }
         errors
@@ -995,6 +1028,9 @@ pub enum Op {
     SetPlaced { put: Vec<(PlacedRow, Option<Vec<ItemRow>>)>, gone: Vec<u32>, seeded: bool },
     /// [`Store::reserve_refs`].
     ReserveRefs(u32),
+    /// [`Store::forget_owners_after_backup`], once the ops before it are committed (the copy
+    /// is made outside any transaction); answered on `reply` with the rows deleted.
+    ForgetOwners { backup: std::path::PathBuf, owner_kind: String, owners: Vec<String>, who: String, reply: Sender<Result<usize, String>> },
 }
 
 /// The most ops one batch takes [design: a frame's worth for 150 players, §16.1].
@@ -1109,6 +1145,13 @@ impl StoreThread {
         self.send(Op::ReserveRefs(next));
     }
 
+    /// [`Op::ForgetOwners`]: answered on the receiver with the rows deleted.
+    pub fn forget_owners_after_backup(&self, backup: std::path::PathBuf, owner_kind: &str, owners: Vec<String>, who: &str) -> Receiver<Result<usize, String>> {
+        let (reply, answer) = channel();
+        self.send(Op::ForgetOwners { backup, owner_kind: owner_kind.to_string(), owners, who: who.to_string(), reply });
+        answer
+    }
+
     /// Wait until everything queued so far is committed.
     pub fn flush(&self) {
         let (done, wait) = channel();
@@ -1141,6 +1184,36 @@ mod tests {
         assert_eq!(backup_name(Path::new("home/server.sqlite3"), 0), Path::new("home/server.sqlite3.bak-1970-01-01"));
         // 2026-12-01 12:00 UTC.
         assert_eq!(backup_name(Path::new("server.sqlite3"), 1_796_126_400), Path::new("server.sqlite3.bak-2026-12-01"));
+    }
+
+    /// Rows of owners named go only after a copy of the whole database is made, and not at
+    /// all when a file is where the copy would go; other owners' rows stay.
+    #[test]
+    fn owners_rows_go_only_after_a_copy() {
+        let dir = std::env::temp_dir().join(format!("nvf-store-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sqlite3");
+        let row = |form| ItemRow { form, count: 2, ..ItemRow::default() };
+        let mut s = Store::open(&path).unwrap();
+        s.save_items(OWNER_CONTAINER, "0xFF000008", &[row(15)]).unwrap();
+        s.save_items(OWNER_CONTAINER, "0xFF000009", &[row(16), row(17)]).unwrap();
+        s.save_items(OWNER_CONTAINER, "0x0001234A", &[row(18)]).unwrap();
+        let bak = dir.join("server.sqlite3.bak-orphans");
+        let owners = vec!["0xFF000008".to_string(), "0xFF000009".to_string()];
+        assert_eq!(s.forget_owners_after_backup(&bak, OWNER_CONTAINER, &owners, "test").unwrap(), 3);
+        assert!(s.items_of(OWNER_CONTAINER, "0xFF000009").unwrap().is_empty());
+        assert_eq!(s.items_of(OWNER_CONTAINER, "0x0001234A").unwrap().len(), 1);
+        // The copy holds them still.
+        let copy = Store::open(&bak).unwrap();
+        assert_eq!(copy.items_of(OWNER_CONTAINER, "0xFF000009").unwrap().len(), 2);
+        drop(copy);
+        // A copy there already: nothing deleted.
+        s.save_items(OWNER_CONTAINER, "0xFF000008", &[row(15)]).unwrap();
+        assert!(s.forget_owners_after_backup(&bak, OWNER_CONTAINER, &owners, "test").is_err());
+        assert_eq!(s.items_of(OWNER_CONTAINER, "0xFF000008").unwrap().len(), 1);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A database of an older schema is copied beside it before it changes; a new one is not.

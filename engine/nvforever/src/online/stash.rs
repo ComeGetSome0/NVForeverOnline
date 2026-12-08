@@ -64,6 +64,10 @@ pub struct Stashes {
     serial: u32,
     /// The server: the containers kept in the database were put on its world.
     kept_put: bool,
+    /// The server: the containers' rows of the database that name a run-time number no
+    /// container had at start (their owners, `0x…`), kept and not used (§26.46); the
+    /// operator's `orphans` lists them and `orphans clear` deletes them.
+    pub(in crate::online) orphans: Vec<String>,
     /// The client: the container whose menu is open, its counts as last known, and the
     /// server's view in pages (its serial).
     open: Option<u32>,
@@ -261,6 +265,7 @@ pub fn share_containers_server(
                 }
             }
             info!("stash: {put} of {} containers players changed are as the database keeps them", kept.len());
+            online_state.stash.orphans = orphans.iter().map(|n| n.to_string()).collect();
             if !orphans.is_empty() {
                 warn!("stash: {} containers' rows name a run-time number no container has now (kept in the database, not used): {}", orphans.len(), orphans.join(" "));
             }

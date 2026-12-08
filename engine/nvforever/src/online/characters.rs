@@ -500,7 +500,7 @@ pub(super) fn held_by(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_
 }
 
 /// The database's path: `server.sqlite3` in the home this game runs with.
-fn store_path() -> Option<std::path::PathBuf> {
+pub(in crate::online) fn store_path() -> Option<std::path::PathBuf> {
     fnv_install::EngineHome::user().map(|h| h.root.join("server.sqlite3"))
 }
 

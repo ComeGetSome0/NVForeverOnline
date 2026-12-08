@@ -135,6 +135,8 @@ const HELP: &str = "commands:
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
   bots stop                         the bots leave
   save                              keep the world in the database now
+  orphans                           the containers' rows no container has now (none is deleted)
+  orphans clear confirm             delete those rows, the database copied beside it first
   suspects                          characters kept before whose progression the rules do not fit
   admins                            the admins (server.ini's admins and this run's)
   admin <player> on|off             make a player an admin, or not, for this run
@@ -500,6 +502,13 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             persist.snapshot.now = true;
             reply("the world is kept in the database now");
         }
+        "orphans" if args.is_empty() => reply(orphans_text(&online_state.stash.orphans)),
+        "orphans" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("clear")) => {
+            if args.len() != 2 || args[1] != ORPHANS_WORD {
+                return Err(format!("orphans clear {ORPHANS_WORD}: the word says the rows go (nothing deleted)"));
+            }
+            reply(clear_orphans(online_state, chars, persist, sim.as_deref())?);
+        }
         "stop" | "quit" | "exit" => return Ok(Some(Stop)),
         _ => return Err(format!("{line:?}: not a command, or not its arguments (help lists them)")),
     }
@@ -507,6 +516,52 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
 }
 
 /// The game's date and hour, in words.
+/// The word `orphans clear` must be given to delete (module notes).
+const ORPHANS_WORD: &str = "confirm";
+
+/// The containers' rows no container has now, as `orphans` shows them.
+fn orphans_text(orphans: &[String]) -> String {
+    if orphans.is_empty() {
+        return "orphans: no containers' rows name a run-time number no container has now".into();
+    }
+    format!(
+        "orphans: {} containers' rows name a run-time number no container had at start (kept, not used): {}
+  `orphans clear {ORPHANS_WORD}` deletes them, the database copied beside it first",
+        orphans.len(),
+        orphans.join(" ")
+    )
+}
+
+/// `orphans clear`: the rows of the orphans whose number still names no reference in the
+/// world (nor a placed container kept) are deleted, after the whole database is copied to
+/// `<database>.bak-orphans-<seconds>` (`nvf_store::Store::forget_owners_after_backup`);
+/// those whose number the world has now are kept. What was done, or why nothing was.
+fn clear_orphans(online_state: &mut OnlineState, chars: &crate::online::ServerCharacters, persist: &crate::online::PersistenceQueue, sim: Option<&nvf_play::sim::SimState>) -> Result<String, String> {
+    let sim = sim.ok_or("the server's world is not running yet")?;
+    let store = chars.characters.store().ok_or("the server keeps no database")?;
+    let path = crate::online::characters::store_path().ok_or("the database's file is not known")?;
+    let still = |name: &String| {
+        name.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|c| FormId(c).is_dynamic() && !persist.placed.is_kept(c) && sim.world.peek(FormId(c)).is_none())
+    };
+    let (gone, kept): (Vec<String>, Vec<String>) = online_state.stash.orphans.iter().cloned().partition(still);
+    if gone.is_empty() {
+        return Ok(format!("orphans: none to delete ({} kept: the world has their numbers now)", kept.len()));
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let name = path.file_name().map_or_else(|| "server.sqlite3".into(), |n| n.to_string_lossy().into_owned());
+    let bak = path.with_file_name(format!("{name}.bak-orphans-{secs}"));
+    let answer = store.forget_owners_after_backup(bak.clone(), nvf_store::OWNER_CONTAINER, gone.clone(), "operator").recv_timeout(std::time::Duration::from_secs(120));
+    let rows = match answer {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(e)) => return Err(format!("orphans: nothing deleted: {e}")),
+        Err(e) => return Err(format!("orphans: no answer from the database's thread ({e}); see its log")),
+    };
+    info!("orphans: {rows} rows of {} containers deleted ({}); the database before: {}", gone.len(), gone.join(" "), bak.display());
+    let left = kept.len();
+    online_state.stash.orphans = kept;
+    Ok(format!("orphans: {rows} rows of {} containers deleted; the database before them: {}{}", gone.len(), bak.display(), if left > 0 { format!("; {left} kept (the world has their numbers now)") } else { String::new() }))
+}
+
 fn clock_text(world: &fnv_sim::World<'_>) -> Result<String, String> {
     let c = world.calendar().map_err(|e| format!("{e:?}"))?;
     Ok(format!("day {} of month {} of year {}, {:02}:{:02} (GameDaysPassed {:.3})", c.day, c.month + 1.0, c.year, c.hour as u32, (c.hour.fract() * 60.0) as u32, c.days_passed))
@@ -816,7 +871,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "suspects", "npc", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "orphans", "suspects", "npc", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }
