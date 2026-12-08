@@ -35,10 +35,15 @@
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
 //!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
-//!   own salt, never the password (§17.2); hashing runs on the store's thread, off the
-//!   frame. A character belongs to the account it was made by.
+//!   own salt, never the password (§17.2); hashing runs on threads of its own
+//!   ([`AUTH_THREADS`], §26.54), off the frame and off the store's thread, so log-ins and
+//!   writes never wait for each other; the account is made, and a log-in's time noted, on
+//!   the store's thread. A character belongs to the account it was made by.
 //! - **The world** ([`Store::save_world`], [`Store::newest_world`]): snapshots of the
-//!   server's world in the engine's save format (§16.2), the newest [`WORLD_KEPT`] kept.
+//!   server's world in the engine's save format (§16.2), the newest [`WORLD_KEPT`] kept,
+//!   each with the revision it holds; what the world did after it that no row keeps is a
+//!   fact of a later revision ([`FactRow`], schema 9, §26.54), gone with the snapshot that
+//!   holds it.
 //! - **Off the frame** ([`StoreThread`], §16.1, FOnline's lesson §21.3): the server hands
 //!   its writes and reads to a thread of their own, which takes what is queued and runs it
 //!   as one transaction, in the order queued, so a read sees every write queued before it.
@@ -169,6 +174,23 @@ pub const MIGRATIONS: &[&str] = &[
         at     INTEGER NOT NULL
     );
 ",
+    // 9 (online stage 8, §26.54): the world's revisions. A snapshot names the revision it
+    // holds (`world.rev`); what the world did after it that no row of the items keeps (an
+    // actor died, a lock opened, an object reset by its respawn clock) is a fact of a later
+    // revision ([`FactRow`]), put on the snapshot at a start and dropped once a snapshot
+    // holds it.
+    "
+    ALTER TABLE world ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE facts (
+        id      INTEGER PRIMARY KEY,
+        ref     INTEGER NOT NULL,
+        kind    TEXT NOT NULL,
+        rev     INTEGER NOT NULL,
+        at      INTEGER NOT NULL,
+        detail  TEXT NOT NULL
+    );
+    CREATE INDEX facts_by_rev ON facts (rev);
+",
 ];
 
 /// [`Store::meta`]'s key: the loose items' rows were first filled from the world (§26.45:
@@ -182,6 +204,22 @@ pub const META_PLACED_SEEDED: &str = "placed-seeded";
 /// [`Store::meta`]'s key: the run-time references' numbers reserved (§26.46): the server
 /// gives no number below it to a new reference after a restart ([`Store::reserve_refs`]).
 pub const META_NEXT_REF: &str = "next-ref";
+
+/// [`Store::meta`]'s key: the world's game days passed (GameDaysPassed) as last kept with
+/// the characters (§26.54): a world restored from an older snapshot has its clock moved on
+/// to it, so its time does not go back.
+pub const META_WORLD_DAYS: &str = "world-days";
+
+/// A world fact (schema 9, §26.54): what the server's world did in revision `rev` that no
+/// item row keeps, in the order kept. `kind` and `detail` are the server's words
+/// (`online::server::revisions`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactRow {
+    pub reference: u32,
+    pub kind: String,
+    pub rev: i64,
+    pub detail: String,
+}
 
 /// The character version this build saves ([`CharacterRow::rev`]): 1, its progression is
 /// the server's (online-server.md §25, stage 3).
@@ -380,6 +418,9 @@ pub type CommitAnswer = Result<Committed, String>;
 /// An online server's database (module notes).
 pub struct Store {
     db: Connection,
+    /// The file (none in memory): the account checks open it for reading on threads of
+    /// their own ([`StoreThread`]).
+    path: Option<std::path::PathBuf>,
 }
 
 impl Store {
@@ -404,7 +445,9 @@ impl Store {
                 }
             }
         }
-        Self::with(Connection::open(path)?)
+        let mut s = Self::with(Connection::open(path)?)?;
+        s.path = Some(path.to_path_buf());
+        Ok(s)
     }
 
     /// A database in memory, for tests.
@@ -426,7 +469,7 @@ impl Store {
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
         }
-        Ok(Store { db })
+        Ok(Store { db, path: None })
     }
 
     /// The schema version of the open file.
@@ -467,12 +510,43 @@ impl Store {
         tx.commit()
     }
 
-    /// Keep a snapshot of the world (the engine's save file's bytes), dropping all but the
-    /// newest [`WORLD_KEPT`].
-    pub fn save_world(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    /// Keep a snapshot of the world (the engine's save file's bytes) holding revision `rev`
+    /// and every fact of it and before (those facts go), dropping all but the newest
+    /// [`WORLD_KEPT`] snapshots, in one transaction.
+    pub fn save_world(&mut self, bytes: &[u8], rev: i64) -> Result<(), Error> {
         let tx = self.db.transaction()?;
-        save_world_in(&tx, bytes)?;
+        save_world_in(&tx, bytes, rev)?;
         tx.commit()
+    }
+
+    /// The newest snapshot's revision (0: one kept before schema 9), if any.
+    pub fn newest_world_rev(&self) -> Result<Option<i64>, Error> {
+        self.db.query_row("SELECT rev FROM world ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional()
+    }
+
+    /// Keep world fact `f` (§26.54).
+    pub fn fact(&mut self, f: &FactRow) -> Result<(), Error> {
+        fact_in(&self.db, f)
+    }
+
+    /// The facts kept, in the order kept.
+    pub fn facts(&self) -> Result<Vec<FactRow>, Error> {
+        let mut st = self.db.prepare("SELECT ref, kind, rev, detail FROM facts ORDER BY id")?;
+        let rows = st.query_map([], |r| Ok(FactRow { reference: r.get(0)?, kind: r.get(1)?, rev: r.get(2)?, detail: r.get(3)? }))?;
+        rows.collect()
+    }
+
+    /// The highest revision the database names (a snapshot's or a fact's), 0 with none: a
+    /// server starting goes on from the next.
+    pub fn top_rev(&self) -> Result<i64, Error> {
+        let w: Option<i64> = self.db.query_row("SELECT MAX(rev) FROM world", [], |r| r.get(0))?;
+        let f: Option<i64> = self.db.query_row("SELECT MAX(rev) FROM facts", [], |r| r.get(0))?;
+        Ok(w.unwrap_or(0).max(f.unwrap_or(0)))
+    }
+
+    /// Keep the store's own fact `key` as `value`.
+    pub fn set_meta(&mut self, key: &str, value: &str) -> Result<(), Error> {
+        set_meta_in(&self.db, key, value)
     }
 
     /// Items that changed owner between a container and characters: the container's rows
@@ -719,9 +793,25 @@ impl Store {
                         errors.push(format!("the move of items with {owner_kind} {owner} could not be kept: {e}"));
                     }
                 }
-                Op::SaveWorld { bytes } => {
-                    if let Err(e) = save_world_in(&tx, &bytes) {
-                        errors.push(format!("a world snapshot of {} bytes could not be kept: {e}", bytes.len()));
+                Op::SaveWorld { bytes, rev } => {
+                    if let Err(e) = save_world_in(&tx, &bytes, rev) {
+                        errors.push(format!("a world snapshot of {} bytes (revision {rev}) could not be kept: {e}", bytes.len()));
+                    }
+                }
+                Op::Fact(f) => {
+                    if let Err(e) = fact_in(&tx, &f) {
+                        errors.push(format!("the world fact {} of {:#010X} could not be kept: {e}", f.kind, f.reference));
+                    }
+                }
+                Op::Meta { key, value } => {
+                    if let Err(e) = set_meta_in(&tx, &key, &value) {
+                        errors.push(format!("the store's {key} could not be kept: {e}"));
+                    }
+                }
+                Op::AddAccount { name, hash, reply } => accounts.push((reply, add_account_in(&tx, &name, &hash).unwrap_or_else(|e| Err(format!("the account could not be made ({e})"))))),
+                Op::Touch(name) => {
+                    if let Err(e) = tx.execute("UPDATE accounts SET last_login = ?2 WHERE name = ?1", params![name, now()]) {
+                        errors.push(format!("{name}'s log-in could not be noted: {e}"));
                     }
                 }
                 Op::Audit { kind, who, detail } => {
@@ -867,6 +957,17 @@ fn move_items_in(db: &Connection, owner_kind: &str, owner: &str, rows: &[ItemRow
     Ok(())
 }
 
+/// Make account `name` with a password hashed already (off the store's thread, §26.54),
+/// unless its name is taken.
+fn add_account_in(db: &Connection, name: &str, hash: &str) -> Result<AccountAnswer, Error> {
+    let taken: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM accounts WHERE name = ?1)", params![name], |r| r.get(0))?;
+    if taken {
+        return Ok(Err("that name is taken".to_string()));
+    }
+    db.execute("INSERT INTO accounts (name, hash, created, last_login) VALUES (?1, ?2, ?3, ?3)", params![name, hash, now()])?;
+    Ok(Ok(name.to_string()))
+}
+
 fn register_in(db: &Connection, name: &str, password: &str) -> Result<AccountAnswer, Error> {
     if let Err(why) = valid_name(name).and(valid_password(password)) {
         return Ok(Err(why.to_string()));
@@ -895,9 +996,21 @@ fn log_in_in(db: &Connection, name: &str, password: &str) -> Result<AccountAnswe
     Ok(Ok(name))
 }
 
-fn save_world_in(db: &Connection, bytes: &[u8]) -> Result<(), Error> {
-    db.execute("INSERT INTO world (at, bytes) VALUES (?1, ?2)", params![now(), bytes])?;
+fn save_world_in(db: &Connection, bytes: &[u8], rev: i64) -> Result<(), Error> {
+    db.execute("INSERT INTO world (at, bytes, rev) VALUES (?1, ?2, ?3)", params![now(), bytes, rev])?;
     db.execute("DELETE FROM world WHERE id NOT IN (SELECT id FROM world ORDER BY id DESC LIMIT ?1)", params![WORLD_KEPT])?;
+    // The snapshot holds them now.
+    db.execute("DELETE FROM facts WHERE rev <= ?1", params![rev])?;
+    Ok(())
+}
+
+fn fact_in(db: &Connection, f: &FactRow) -> Result<(), Error> {
+    db.execute("INSERT INTO facts (ref, kind, rev, at, detail) VALUES (?1, ?2, ?3, ?4, ?5)", params![f.reference, f.kind, f.rev, now(), f.detail])?;
+    Ok(())
+}
+
+fn set_meta_in(db: &Connection, key: &str, value: &str) -> Result<(), Error> {
+    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, value])?;
     Ok(())
 }
 
@@ -1009,7 +1122,16 @@ pub enum Op {
     /// container the world made anew (online-server.md §26.28).
     ForgetItems { owner_kind: String, owner: String },
     /// [`Store::save_world`].
-    SaveWorld { bytes: Vec<u8> },
+    SaveWorld { bytes: Vec<u8>, rev: i64 },
+    /// [`Store::fact`].
+    Fact(FactRow),
+    /// [`Store::set_meta`].
+    Meta { key: String, value: String },
+    /// An account whose password was hashed off this thread ([`StoreThread::register`]):
+    /// made unless its name is taken, answered once committed.
+    AddAccount { name: String, hash: String, reply: Sender<AccountAnswer> },
+    /// A log-in checked off this thread: its time noted.
+    Touch(String),
     /// [`Store::move_items`].
     MoveItems { owner_kind: String, owner: String, rows: Vec<ItemRow>, moved: Vec<(String, Vec<(u32, i32)>)> },
     Audit { kind: String, who: String, detail: String },
@@ -1042,11 +1164,89 @@ pub struct StoreThread {
     ops: Option<Sender<Op>>,
     errors: Mutex<Receiver<String>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The account checks' queue (§26.54): Argon2 runs on [`AUTH_THREADS`] threads of their
+    /// own, each reading the file on its own connection, so a log-in never holds a batch of
+    /// writes back, nor a batch a log-in. None for a store in memory (its thread checks).
+    auth: Option<Sender<Auth>>,
+    auth_threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// The threads that check passwords (§26.54) [design: two log-ins at once; Argon2's
+/// default takes some tens of milliseconds each].
+pub const AUTH_THREADS: usize = 2;
+
+/// An account check for the auth threads.
+enum Auth {
+    Register { name: String, password: String, reply: Sender<AccountAnswer> },
+    LogIn { name: String, password: String, reply: Sender<AccountAnswer> },
+}
+
+/// One auth thread: checks off the store's thread, writes through it.
+fn auth_thread(path: std::path::PathBuf, jobs: std::sync::Arc<Mutex<Receiver<Auth>>>, ops: Sender<Op>) {
+    let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok();
+    loop {
+        let job = match jobs.lock() {
+            Ok(rx) => rx.recv(),
+            Err(_) => return,
+        };
+        let Ok(job) = job else { return };
+        // No connection of its own: the store's thread checks, as before.
+        let Some(db) = db.as_ref() else {
+            let _ = ops.send(match job {
+                Auth::Register { name, password, reply } => Op::Register { name, password, reply },
+                Auth::LogIn { name, password, reply } => Op::LogIn { name, password, reply },
+            });
+            continue;
+        };
+        match job {
+            Auth::Register { name, password, reply } => {
+                if let Err(why) = valid_name(&name).and(valid_password(&password)) {
+                    let _ = reply.send(Err(why.to_string()));
+                    continue;
+                }
+                match db.query_row("SELECT EXISTS (SELECT 1 FROM accounts WHERE name = ?1)", params![name], |r| r.get::<_, bool>(0)) {
+                    Ok(true) => {
+                        let _ = reply.send(Err("that name is taken".to_string()));
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        let _ = reply.send(Err(format!("the account could not be made ({e})")));
+                        continue;
+                    }
+                }
+                match hash_password(&password) {
+                    // Made on the store's thread (the name checked again there), answered once
+                    // committed.
+                    Ok(hash) => drop(ops.send(Op::AddAccount { name, hash, reply })),
+                    Err(e) => drop(reply.send(Err(format!("the password could not be kept ({e})")))),
+                }
+            }
+            Auth::LogIn { name, password, reply } => {
+                let kept: Result<Option<(String, String)>, Error> = db.query_row("SELECT name, hash FROM accounts WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?))).optional();
+                let answer = match kept {
+                    Err(e) => Err(format!("the log-in could not be checked ({e})")),
+                    // The same words for an unknown name and a wrong password.
+                    Ok(None) => Err("wrong name or password".to_string()),
+                    Ok(Some((name, hash))) => {
+                        if password.len() <= PASSWORD_MAX && password_matches(&password, &hash) {
+                            let _ = ops.send(Op::Touch(name.clone()));
+                            Ok(name)
+                        } else {
+                            Err("wrong name or password".to_string())
+                        }
+                    }
+                };
+                let _ = reply.send(answer);
+            }
+        }
+    }
 }
 
 impl StoreThread {
     pub fn spawn(mut store: Store) -> StoreThread {
         let (ops, queue) = channel::<Op>();
+        let path = store.path.clone();
         let (report, errors) = channel::<String>();
         let thread = std::thread::Builder::new()
             .name("nvf-store".into())
@@ -1065,7 +1265,21 @@ impl StoreThread {
                 }
             })
             .ok();
-        StoreThread { ops: Some(ops), errors: Mutex::new(errors), thread }
+        let (mut auth, mut auth_threads) = (None, Vec::new());
+        if let Some(path) = path {
+            let (jobs_tx, jobs) = channel::<Auth>();
+            let jobs = std::sync::Arc::new(Mutex::new(jobs));
+            for i in 0..AUTH_THREADS {
+                let (path, jobs, ops) = (path.clone(), jobs.clone(), ops.clone());
+                if let Ok(t) = std::thread::Builder::new().name(format!("nvf-auth-{i}")).spawn(move || auth_thread(path, jobs, ops)) {
+                    auth_threads.push(t);
+                }
+            }
+            if !auth_threads.is_empty() {
+                auth = Some(jobs_tx);
+            }
+        }
+        StoreThread { ops: Some(ops), errors: Mutex::new(errors), thread, auth, auth_threads }
     }
 
     fn send(&self, op: Op) {
@@ -1091,8 +1305,19 @@ impl StoreThread {
         self.send(Op::MoveItems { owner_kind: owner_kind.to_string(), owner: owner.to_string(), rows, moved });
     }
 
-    pub fn save_world(&self, bytes: Vec<u8>) {
-        self.send(Op::SaveWorld { bytes });
+    /// [`Store::save_world`].
+    pub fn save_world(&self, bytes: Vec<u8>, rev: i64) {
+        self.send(Op::SaveWorld { bytes, rev });
+    }
+
+    /// [`Store::fact`].
+    pub fn fact(&self, f: FactRow) {
+        self.send(Op::Fact(f));
+    }
+
+    /// [`Store::set_meta`].
+    pub fn set_meta(&self, key: &str, value: String) {
+        self.send(Op::Meta { key: key.to_string(), value });
     }
 
     pub fn audit(&self, kind: &str, who: &str, detail: &str) {
@@ -1107,18 +1332,32 @@ impl StoreThread {
         answer
     }
 
-    /// Register account `name`, answered on the receiver (the hash is made on the store's
-    /// thread).
+    /// Register account `name`, answered on the receiver: the hash is made on an auth
+    /// thread, the account on the store's thread (answered once committed).
     pub fn register(&self, name: &str, password: &str) -> Receiver<AccountAnswer> {
         let (reply, answer) = channel();
-        self.send(Op::Register { name: name.to_string(), password: password.to_string(), reply });
+        match &self.auth {
+            Some(auth) => {
+                if let Err(std::sync::mpsc::SendError(Auth::Register { name, password, reply } | Auth::LogIn { name, password, reply })) = auth.send(Auth::Register { name: name.to_string(), password: password.to_string(), reply }) {
+                    self.send(Op::Register { name, password, reply });
+                }
+            }
+            None => self.send(Op::Register { name: name.to_string(), password: password.to_string(), reply }),
+        }
         answer
     }
 
-    /// Log in to account `name`, answered on the receiver.
+    /// Log in to account `name`, answered on the receiver (checked on an auth thread).
     pub fn log_in(&self, name: &str, password: &str) -> Receiver<AccountAnswer> {
         let (reply, answer) = channel();
-        self.send(Op::LogIn { name: name.to_string(), password: password.to_string(), reply });
+        match &self.auth {
+            Some(auth) => {
+                if let Err(std::sync::mpsc::SendError(Auth::Register { name, password, reply } | Auth::LogIn { name, password, reply })) = auth.send(Auth::LogIn { name: name.to_string(), password: password.to_string(), reply }) {
+                    self.send(Op::LogIn { name, password, reply });
+                }
+            }
+            None => self.send(Op::LogIn { name: name.to_string(), password: password.to_string(), reply }),
+        }
         answer
     }
 
@@ -1167,6 +1406,11 @@ impl StoreThread {
 
 impl Drop for StoreThread {
     fn drop(&mut self) {
+        // The auth threads first: what they send the store goes before it ends.
+        self.auth = None;
+        for t in self.auth_threads.drain(..) {
+            let _ = t.join();
+        }
         self.ops = None;
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -1329,8 +1573,8 @@ mod tests {
     fn the_newest_world_snapshots_are_kept() {
         let mut s = Store::in_memory().unwrap();
         assert_eq!(s.newest_world().unwrap(), None);
-        for b in [b"one", b"two", b"thr"] {
-            s.save_world(b).unwrap();
+        for (i, b) in [b"one", b"two", b"thr"].into_iter().enumerate() {
+            s.save_world(b, i as i64).unwrap();
         }
         assert_eq!(s.newest_world().unwrap().as_deref(), Some(&b"thr"[..]));
         let n: i64 = s.db.query_row("SELECT COUNT(*) FROM world", [], |r| r.get(0)).unwrap();
@@ -1436,7 +1680,7 @@ mod tests {
                 tx.pragma_update(None, "user_version", (i + 1) as i64).unwrap();
                 tx.commit().unwrap();
             }
-            let mut s = Store { db };
+            let mut s = Store { db, path: None };
             s.save_character("Benny", &row(b"x", vec![ItemRow { form: 0x0F, count: 7, ..Default::default() }])).unwrap();
         }
         let mut s = Store::open(&path).unwrap();
@@ -1592,6 +1836,127 @@ mod tests {
         // Another connection sees it: committed, not only queued.
         assert!(Store::open(&path).unwrap().load_character("Veronica").unwrap().is_some());
         drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The world's facts (schema 9, §26.54): kept in order with their revision; a snapshot
+    /// of a revision takes those of it and before away in its own transaction, the later
+    /// stay; the highest revision named is where a server goes on from.
+    #[test]
+    fn facts_go_with_the_snapshot_that_holds_them() {
+        let dir = temp("facts");
+        let path = dir.join("server.sqlite3");
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!((s.version().unwrap(), s.top_rev().unwrap(), s.newest_world_rev().unwrap()), (MIGRATIONS.len() as i64, 0, None));
+        let fact = |r, kind: &str, rev| FactRow { reference: r, kind: kind.into(), rev, detail: String::new() };
+        s.save_world(b"w1", 1).unwrap();
+        s.fact(&fact(0x10, "died", 2)).unwrap();
+        s.fact(&fact(0x11, "unlocked", 2)).unwrap();
+        s.fact(&fact(0x10, "reset:died", 3)).unwrap();
+        assert_eq!(s.facts().unwrap().iter().map(|f| (f.reference, f.kind.as_str(), f.rev)).collect::<Vec<_>>(), vec![(0x10, "died", 2), (0x11, "unlocked", 2), (0x10, "reset:died", 3)]);
+        assert_eq!(s.top_rev().unwrap(), 3);
+        // A snapshot of revision 2: the facts of 2 are in it, the reset of 3 is not.
+        s.save_world(b"w2", 2).unwrap();
+        assert_eq!(s.facts().unwrap(), vec![fact(0x10, "reset:died", 3)]);
+        assert_eq!((s.newest_world().unwrap().as_deref(), s.newest_world_rev().unwrap()), (Some(&b"w2"[..]), Some(2)));
+        // Through the thread, in its queue's order, and on the file after a reopen.
+        drop(s);
+        let t = StoreThread::spawn(Store::open(&path).unwrap());
+        t.fact(fact(0x12, "died", 4));
+        t.save_world(b"w3".to_vec(), 3);
+        t.set_meta(META_WORLD_DAYS, "12.5".into());
+        drop(t);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.facts().unwrap(), vec![fact(0x12, "died", 4)]);
+        assert_eq!((s.top_rev().unwrap(), s.meta(META_WORLD_DAYS).unwrap().as_deref()), (4, Some("12.5")));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A schema 8 file gains the revisions: its snapshots are of revision 0, its rows stay.
+    #[test]
+    fn a_schema_8_file_gains_revisions_and_keeps_its_world() {
+        let dir = temp("schema8");
+        let path = dir.join("server.sqlite3");
+        {
+            let db = Connection::open(&path).unwrap();
+            for m in &MIGRATIONS[..8] {
+                db.execute_batch(m).unwrap();
+            }
+            db.pragma_update(None, "user_version", 8).unwrap();
+            db.execute("INSERT INTO world (at, bytes) VALUES (1, x'0102')", []).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.version().unwrap(), 9);
+        assert_eq!((s.newest_world().unwrap(), s.newest_world_rev().unwrap(), s.top_rev().unwrap()), (Some(vec![1, 2]), Some(0), 0));
+        drop(s);
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bak-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A crash in the middle of a batch (the process gone with its transaction open): none
+    /// of the batch is in the file, an operation's two sides neither; one committed before it
+    /// is all there.
+    #[test]
+    fn a_crash_in_the_middle_of_a_batch_keeps_no_half_of_an_operation() {
+        let dir = temp("crash");
+        let path = dir.join("server.sqlite3");
+        let caps = |count| ItemRow { form: 0x0F, count, ..ItemRow::default() };
+        let mut s = Store::open(&path).unwrap();
+        s.save_character("Cass", &row(b"c", vec![caps(10)])).unwrap();
+        s.save_items(OWNER_CONTAINER, "0x00001234", &[caps(5)]).unwrap();
+        let op = |key: &str, box_n, cass_n| Operation { op: key.into(), kind: "take".into(), who: "Cass".into(), containers: vec![("0x00001234".into(), vec![caps(box_n)])], characters: vec![("Cass".into(), vec![caps(cass_n)])], ..Default::default() };
+        s.commit(&op("a", 3, 12)).unwrap();
+        // The next: its two sides written, then the process ends before the commit.
+        {
+            let tx = s.db.transaction().unwrap();
+            commit_in(&tx, &op("b", 0, 15)).unwrap();
+            fact_in(&tx, &FactRow { reference: 1, kind: "died".into(), rev: 1, detail: String::new() }).unwrap();
+            // A killed process commits nothing: the open transaction is all lost.
+            std::mem::forget(tx);
+        }
+        std::mem::forget(s);
+        // The file as the next start finds it (another connection, the first never closed).
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.items_of(OWNER_CONTAINER, "0x00001234").unwrap(), vec![caps(3)]);
+        assert_eq!(s.load_character("Cass").unwrap().unwrap().items, vec![caps(12)]);
+        assert_eq!(s.operations().unwrap().iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), vec!["a"]);
+        assert!(s.facts().unwrap().is_empty());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Passwords are checked off the store's thread (§26.54): writes queued behind log-ins
+    /// are committed while the hashes are still being worked; every answer comes; a name
+    /// registered twice at once is made once.
+    #[test]
+    fn log_ins_do_not_hold_the_writes_back() {
+        let dir = temp("auth");
+        let path = dir.join("server.sqlite3");
+        let t = StoreThread::spawn(Store::open(&path).unwrap());
+        assert_eq!(t.register("Arcade", "followers").recv().unwrap(), Ok("Arcade".into()));
+        let answers: Vec<_> = (0..8).map(|i| if i % 2 == 0 { t.log_in("arcade", "followers") } else { t.log_in("arcade", "wrong-one!") }).collect();
+        let started = std::time::Instant::now();
+        t.save_character("Arcade", row(b"a", Vec::new()));
+        t.flush();
+        let flushed = started.elapsed();
+        let early: Vec<Option<AccountAnswer>> = answers.iter().map(|a| a.try_recv().ok()).collect();
+        let pending = early.iter().filter(|a| a.is_none()).count();
+        let got: Vec<AccountAnswer> = answers.iter().zip(early).map(|(a, e)| e.unwrap_or_else(|| a.recv().unwrap())).collect();
+        let all = started.elapsed();
+        assert!(pending > 0 && flushed < all, "the write waited for the log-ins: flushed in {flushed:?}, all answered in {all:?}");
+        assert_eq!(got.iter().filter(|a| a.is_ok()).count(), 4);
+        assert!(got.iter().all(|a| a == &Ok("Arcade".into()) || a == &Err("wrong name or password".into())));
+        // Two registrations of one name at once: one made.
+        let (a, b) = (t.register("Boone", "first-recon"), t.register("BOONE", "first-recon"));
+        let made = [a.recv().unwrap(), b.recv().unwrap()];
+        assert_eq!(made.iter().filter(|m| m.is_ok()).count(), 1, "{made:?}");
+        assert!(made.contains(&Err("that name is taken".into())));
+        drop(t);
+        let s = Store::open(&path).unwrap();
+        let last: Option<i64> = s.db.query_row("SELECT last_login FROM accounts WHERE name = 'Arcade'", [], |r| r.get(0)).unwrap();
+        assert!(last.is_some());
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

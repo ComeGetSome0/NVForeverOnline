@@ -113,7 +113,7 @@ pub(in crate::online) fn take_snapshots(
                 st.taken += 1;
                 info!("snapshot: the world kept in the database ({} KB, snapshot {})", bytes.len() / 1024, st.taken);
                 if let Some(store) = chars.characters.store() {
-                    store.save_world(bytes);
+                    store.save_world(bytes, 0);
                 }
             }
             (Err(e), _) => warn!("snapshot: the world's save was not made: {e}"),
