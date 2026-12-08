@@ -163,7 +163,7 @@ const HIDE_AT_ONCE: f32 = 1.0;
 pub(in crate::online) fn follow_npcs(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>,
+    mut online_state: ResMut<OnlineState>, (mut pres, mut crepl): (ResMut<crate::online::ClientPresentation>, ResMut<crate::online::ClientReplication>),
     (mut residents, mut stats, mut script): (Option<ResMut<Residents>>, ResMut<CombatStats>, Option<ResMut<nvf_play::script::ScriptState>>),
     mut actors: Query<(Entity, &RefVisual, Option<&mut WeaponHold>, Option<&mut Locomotion>, Has<Remote>, Has<Dying>, &Transform), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
     mut fighters: ResMut<Fighters>,
@@ -177,6 +177,7 @@ pub(in crate::online) fn follow_npcs(
     mut streamed_since: Local<Option<f32>>,
     arm: Option<Res<nvf_play::online::minigames::armwrestle::ArmBodies>>,
 ) {
+    let pres = &mut *pres;
     let crepl = &mut *crepl;
     let now = time.elapsed_secs();
     let online_state = &mut *online_state;
@@ -220,7 +221,7 @@ pub(in crate::online) fn follow_npcs(
             crepl.presence_was.clear();
             crepl.presence = HostPresence::default();
             crepl.unheard.clear();
-            online_state.host_lines = None;
+            pres.host_lines = None;
             for (e, v, _, _, marked, _, _) in &mut actors {
                 if marked {
                     commands.entity(e).remove::<Remote>();
@@ -346,7 +347,7 @@ pub(in crate::online) fn follow_npcs(
     }
     // The lines the host's NPCs are saying, as long as each lasts.
     let me = online_state.link.as_ref().and_then(|l| l.id());
-    let lines = online_state.host_lines.as_ref().map_or_else(Vec::new, |(at, lines)| lines_in(lines, now - at, me));
+    let lines = pres.host_lines.as_ref().map_or_else(Vec::new, |(at, lines)| lines_in(lines, now - at, me));
     let npcs = &crepl.npcs;
     g.set_remote_speech(lines, |r| npcs.contains_key(&r.0));
     if crepl.ai_was_off.is_none() {

@@ -482,7 +482,7 @@ pub(super) fn loose_server(time: Res<Time>, mut online_state: ResMut<OnlineState
 pub(super) fn replicate(
     mut commands: Commands,
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut crepl: ResMut<crate::online::ClientReplication>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>,
+    mut online_state: ResMut<OnlineState>, mut pres: ResMut<crate::online::ClientPresentation>, mut crepl: ResMut<crate::online::ClientReplication>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>,
     (mut sim, mut script, actor_world, mut residents): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<ActorWorld>>, Option<ResMut<Residents>>),
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
@@ -490,6 +490,7 @@ pub(super) fn replicate(
     solo: Option<Res<nvf_play::save::JoinedServer>>,
     mut picked: MessageReader<nvf_play::activate::PickedUp>,
 ) {
+    let pres = &mut *pres;
     let crepl = &mut *crepl;
     let srepl = &mut *srepl;
     let chars = &mut *chars;
@@ -513,7 +514,7 @@ pub(super) fn replicate(
             p.follow_only.clear();
         }
         if solo_perf() {
-            perf_line(online_state, srepl, now);
+            perf_line(online_state, pres, srepl, now);
         }
         return;
     };
@@ -542,7 +543,7 @@ pub(super) fn replicate(
         if std::mem::take(&mut online_state.repl.held_for_solo) {
             info!("replication: this game is kept as the guest's own; the host's stream ({} messages waiting) is applied", online_state.repl.inbox.len());
         }
-        let moved = guest_side(&mut commands, online_state, crepl, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
+        let moved = guest_side(&mut commands, online_state, pres, crepl, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
         forge(online_state, chars, sim, now);
         for (form, n) in std::mem::take(&mut online_state.repl.excuses) {
             chars.characters.excuse(form, n);
@@ -584,7 +585,7 @@ pub(super) fn replicate(
     }
     let ms = started.elapsed().as_secs_f32() * 1000.0;
     online_state.repl.perf.add_spent(ms);
-    perf_line(online_state, srepl, now);
+    perf_line(online_state, pres, srepl, now);
 }
 
 /// A guest: the pose of the object its physics moves goes to the host while held, and
@@ -1018,7 +1019,7 @@ fn snapshot_lag(floor: &mut Option<i64>, here_ms: u32, host_ms: u32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, crepl: &mut crate::online::ClientReplication, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
+fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, pres: &mut crate::online::ClientPresentation, crepl: &mut crate::online::ClientReplication, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
     sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
     // The references whose place changed here (their collision follows).
@@ -1170,9 +1171,9 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, crepl: &m
                                     }
                                 }
                                 // The server's word for this player (`standing`).
-                                Effect::Standing { hardcore, god } => online_state.standing = Some((hardcore, god)),
+                                Effect::Standing { hardcore, god } => pres.standing = Some((hardcore, god)),
                                 // How far the other players' name tags are seen (`standing`, §26.38).
-                                Effect::TagRange { units } => online_state.tag_range = Some(units),
+                                Effect::TagRange { units } => pres.tag_range = Some(units),
                                 Effect::Rules { friendly_fire, unlocked } => {
                                     if (online_state.friendly_fire, online_state.unlocked) != (friendly_fire, unlocked) {
                                         info!("replication: the host's rules: friendly fire {}, locks open for anyone: {}", if friendly_fire { "on" } else { "off" }, super::unlocked_name(unlocked));
@@ -1722,7 +1723,7 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
     }
 }
 
-fn perf_line(online_state: &mut OnlineState, srepl: &mut crate::online::ServerReplication, now: f32) {
+fn perf_line(online_state: &mut OnlineState, pres: &mut crate::online::ClientPresentation, srepl: &mut crate::online::ServerReplication, now: f32) {
     let r = &mut online_state.repl;
     let h = &mut srepl.stream;
     let Some(link) = online_state.link.as_ref() else {
@@ -1794,7 +1795,7 @@ fn perf_line(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
     }
     info!("{line}");
     if std::env::var(HUD_ENV).is_ok_and(|v| v == "1") {
-        online_state.repl_hud = Some(line);
+        pres.repl_hud = Some(line);
     }
     let r = &mut online_state.repl;
     r.perf.traffic = traffic.into_iter().map(|t| (t.id, t)).collect();
@@ -2006,8 +2007,9 @@ fn iso_of_bone(b: &PoseBone) -> fnv_collide::Iso {
     fnv_collide::Iso { translation: b.at, rotation: [c0.x, c1.x, c2.x, c0.y, c1.y, c2.y, c0.z, c1.z, c2.z] }
 }
 
-pub(super) fn hud(mut commands: Commands, mut online_state: ResMut<OnlineState>, mut shown: Query<&mut Text, With<ReplHud>>) {
-    let Some(line) = online_state.repl_hud.take() else { return };
+pub(super) fn hud(mut commands: Commands, mut pres: ResMut<crate::online::ClientPresentation>, mut shown: Query<&mut Text, With<ReplHud>>) {
+    let pres = &mut *pres;
+    let Some(line) = pres.repl_hud.take() else { return };
     let text = line.replace("; ", "\n");
     match shown.single_mut() {
         Ok(mut t) => t.0 = text,

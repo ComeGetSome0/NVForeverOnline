@@ -8,6 +8,7 @@
 //!   operations' journal and writes, the containers the server made, the world's snapshots).
 //! - [`ServerCharacters`], [`ServerReplication`], [`ServerChecks`]: the server's own parts.
 //! - [`ClientReplication`]: a player's game's copy of its server's world.
+//! - [`ClientPresentation`]: what a player's game shows besides the world.
 //!
 //! What is still in `OnlineState` and why: the note's list (§26.47).
 
@@ -175,4 +176,30 @@ pub(crate) struct ClientReplication {
     /// A joining guest: its own world logic is held until it is flagged a guest
     /// ((`hold_joining_world`)).
     pub(in crate::online) joining_held: bool,
+}
+
+/// What a player's game shows of the online game besides the world (stage 5): its own
+/// downed and respawn notices, the revive offer, its standing and name-tag range as the
+/// server set them, the server's lines and the replication line on screen. Read and set
+/// only by the player's game; the server never reads it, and nothing here drives a
+/// character. Inserted for both roles; a server leaves it empty.
+#[derive(Resource, Default)]
+pub(crate) struct ClientPresentation {
+    /// This player is down: since when (seconds of `Time`), and whether it was told it
+    /// can respawn.
+    pub(in crate::online) downed_at: Option<f32>,
+    pub(in crate::online) told_respawn: bool,
+    /// A player's: the server's Hardcore mode and this player's godmode, as it last said
+    /// (`standing`).
+    pub(in crate::online) standing: Option<(bool, bool)>,
+    /// A player's: how far the other players' name tags are seen at most (game units), as
+    /// the server last said (`standing`, §26.38).
+    pub(in crate::online) tag_range: Option<u16>,
+    /// The downed player this one was last told it can revive.
+    pub(in crate::online) revive_offer: Option<u8>,
+    /// Revived by this player (name), shown on the black until it lifts.
+    pub(in crate::online) revived_by: Option<String>,
+    /// A guest's: the lines the host's NPCs are saying, and when they came.
+    pub(in crate::online) host_lines: Option<(f32, Vec<nvf_net::net::LineView>)>,
+    pub(in crate::online) repl_hud: Option<String>,
 }

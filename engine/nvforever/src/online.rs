@@ -165,7 +165,7 @@ mod client;
 mod wire;
 mod state;
 pub(crate) use state::Sessions;
-use state::{ClientReplication, PersistenceQueue, ServerCharacters, ServerChecks, ServerReplication};
+use state::{ClientPresentation, ClientReplication, PersistenceQueue, ServerCharacters, ServerChecks, ServerReplication};
 pub use wire::{decode_look, encode_look};
 pub use server::admin::note_load_order;
 use wire::*;
@@ -519,6 +519,7 @@ impl Plugin for OnlinePlugin {
             .init_resource::<ServerReplication>()
             .init_resource::<ServerChecks>()
             .init_resource::<ClientReplication>()
+            .init_resource::<ClientPresentation>()
             .insert_resource(role());
         // The frame's online work in its phases ([`OnlineSet`]) and the systems both roles run.
         configure_phases(app);
@@ -720,10 +721,6 @@ pub(crate) struct OnlineState {
     join_code: Option<String>,
     joining: Joining,
     finding_since: Option<f32>,
-    /// This player is down: since when (seconds of `Time`), and whether it was told it
-    /// can respawn.
-    downed_at: Option<f32>,
-    told_respawn: bool,
     /// The lobby's Friendly Fire rule (item 122): set by the host, sent to the guests
     /// (`replication`); off, players' hits on each other (and their companions') are
     /// dropped by the host, which passes every such hit on (duels still work).
@@ -731,16 +728,6 @@ pub(crate) struct OnlineState {
     /// Which locks open for anyone (`nvf_net::repl::UNLOCK_DOORS`, `UNLOCK_CONTAINERS`;
     /// an online server's `--unlock`, the host's rules on a guest).
     pub(crate) unlocked: u8,
-    /// A player's: the server's Hardcore mode and this player's godmode, as it last said
-    /// (`standing`).
-    standing: Option<(bool, bool)>,
-    /// A player's: how far the other players' name tags are seen at most (game units), as
-    /// the server last said (`standing`, §26.38).
-    tag_range: Option<u16>,
-    /// The downed player this one was last told it can revive.
-    revive_offer: Option<u8>,
-    /// Revived by this player (name), shown on the black until it lifts.
-    revived_by: Option<String>,
     /// References whose every body in the world is taken away on the next frame ([`draw`]:
     /// players who left), and when the bodies were last checked for strays.
     strays: Vec<u32>,
@@ -752,8 +739,6 @@ pub(crate) struct OnlineState {
     doors_seen: HashMap<u32, bool>,
     door_used: HashMap<u32, f32>,
     doors_in: Vec<(u8, u32, bool)>,
-    /// A guest's: the lines the host's NPCs are saying, and when they came.
-    host_lines: Option<(f32, Vec<net::LineView>)>,
     /// Shared progression heard, for [`progress`].
     progress_in: Vec<(u8, net::Progress)>,
     /// An online server's shared containers ([`stash`]).
@@ -779,7 +764,6 @@ pub(crate) struct OnlineState {
     /// Replication (`replication`, docs/design/coop-replication.md), and its newest perf
     /// line for the corner readout.
     repl: replication::Repl,
-    repl_hud: Option<String>,
     /// A guest's: the host ended the lobby (told, or gone too long), not yet acted on
     /// ([`leave::guest_leaves`]).
     ended: bool,
@@ -910,20 +894,13 @@ impl OnlineState {
             join_code: None,
             joining: Joining::Idle,
             finding_since: None,
-            downed_at: None,
-            told_respawn: false,
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
             unlocked: unlocked_of_env(),
-            standing: None,
-            tag_range: None,
-            revive_offer: None,
-            revived_by: None,
             strays: Vec::new(),
             swept_at: 0.0,
             doors_seen: HashMap::new(),
             door_used: HashMap::new(),
             doors_in: Vec::new(),
-            host_lines: None,
             progress_in: Vec::new(),
             stash: Default::default(),
             key_refused: Default::default(),
@@ -936,7 +913,6 @@ impl OnlineState {
             talk_in: Default::default(),
             campfires: Default::default(),
             repl: Default::default(),
-            repl_hud: None,
             ended: false,
             ended_why: None,
             parting: false,
@@ -1875,7 +1851,7 @@ fn take_events(
     mut commands: Commands,
     time: Res<Time>,
     mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut sessions: ResMut<crate::online::Sessions>,
-    (mut crepl, mut fighters): (ResMut<crate::online::ClientReplication>, ResMut<Fighters>),
+    (mut crepl, mut pres, mut fighters): (ResMut<crate::online::ClientReplication>, ResMut<crate::online::ClientPresentation>, ResMut<Fighters>),
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     actor_world: Option<Res<ActorWorld>>,
     mut remote_hits: MessageWriter<RemoteHit>,
@@ -1885,6 +1861,7 @@ fn take_events(
     (mut phys, parts, loc): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>),
 ) {
     let crepl = &mut *crepl;
+    let pres = &mut *pres;
     let vet = &mut *vet;
     let srepl = &mut *srepl;
     let chars = &mut *chars;
@@ -2253,13 +2230,13 @@ fn take_events(
                     if let Some(k) = knock.as_deref_mut() {
                         k.revived = true;
                     }
-                    online_state.downed_at = None;
+                    pres.downed_at = None;
                     let name = label(by, &online_state.peers.get(&by).map_or(String::new(), |p| p.name.clone()));
-                    online_state.revived_by = Some(name.clone());
+                    pres.revived_by = Some(name.clone());
                     notes.push(format!("{name} revived you"));
                 }
             }
-            Event::Lines(lines) => online_state.host_lines = Some((now, lines)),
+            Event::Lines(lines) => pres.host_lines = Some((now, lines)),
             Event::Presence { list: net::LIST_ENABLED, serial, page, pages, refs } => crepl.presence.hear(serial, page, pages, refs),
             Event::Presence { list: net::LIST_OPEN, serial, page, pages, refs } => crepl.doors_heard.hear(serial, page, pages, refs),
             Event::Presence { list: net::LIST_CAMPFIRE, pages, refs, .. } => online_state.campfires.hear(pages, refs),
@@ -3382,7 +3359,7 @@ fn peer_lights(mut commands: Commands, time: Res<Time>, online_state: Res<Online
 #[allow(clippy::too_many_arguments)]
 fn downed(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>,
+    mut online_state: ResMut<OnlineState>, mut pres: ResMut<crate::online::ClientPresentation>, mut chars: ResMut<crate::online::ServerCharacters>,
     (mut script, mut sim): (Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::sim::SimState>>),
     player: Option<Res<Player>>,
     loc: Option<Res<Location>>,
@@ -3394,6 +3371,7 @@ fn downed(
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
     (target, mut screen, kit): (Res<nvf_play::activate::Target>, ResMut<nvf_play::online::downed::DownedScreen>, Res<nvf_play::online::social::ReviveKit>),
 ) {
+    let pres = &mut *pres;
     let chars = &mut *chars;
     let online_state = &mut *online_state;
     let is_online = online_state.link.is_some();
@@ -3404,9 +3382,9 @@ fn downed(
     // revived while the black lifts).
     let mut shown: Option<nvf_play::online::downed::Downed> = None;
     if cam.as_deref().is_some_and(|c| c.revived_hold()) {
-        shown = online_state.revived_by.clone().map(|by| nvf_play::online::downed::Downed::Reviving { by });
+        shown = pres.revived_by.clone().map(|by| nvf_play::online::downed::Downed::Reviving { by });
     } else if cam.as_deref().is_none_or(|c| !c.down()) {
-        online_state.revived_by = None;
+        pres.revived_by = None;
     }
     let (Some(rt), Some(sim), Some(player), Some(loc)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut(), player, loc) else {
         if screen.0 != shown {
@@ -3418,14 +3396,14 @@ fn downed(
     // (`fnv_game::online::perks`).
     rt.game.online_session = is_online && !online_state.peers.is_empty();
     if !is_online || at_main_menu(main_menu.as_deref()) {
-        online_state.downed_at = None;
+        pres.downed_at = None;
         if screen.0.is_some() {
             screen.0 = None;
         }
         return;
     }
     let now = time.elapsed_secs();
-    downed_body(online_state, chars, &mut rt.game, sim, &player, &loc, &input, (&target, &kit), &mut corner, &mut travel, &mut hits, &mut shown, now);
+    downed_body(online_state, pres, chars, &mut rt.game, sim, &player, &loc, &input, (&target, &kit), &mut corner, &mut travel, &mut hits, &mut shown, now);
     if screen.0 != shown {
         screen.0 = shown;
     }
@@ -3434,7 +3412,7 @@ fn downed(
 /// [`downed`]'s work once the game runs in a session.
 #[allow(clippy::too_many_arguments)]
 fn downed_body(
-    online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters,
+    online_state: &mut OnlineState, pres: &mut crate::online::ClientPresentation, chars: &mut crate::online::ServerCharacters,
     g: &mut fnv_game::Game<'static>,
     sim: &mut nvf_play::sim::SimState,
     player: &Player,
@@ -3494,13 +3472,13 @@ fn downed_body(
     // On an online server nobody is down: a dead player's things are left in its body and
     // it comes back at a spawn point (`life`); nobody revives another.
     if online_state.server_heard() {
-        online_state.revive_offer = None;
+        pres.revive_offer = None;
         if !g.is_dead(FormId::PLAYER_REF) {
-            online_state.downed_at = None;
-            online_state.told_respawn = false;
+            pres.downed_at = None;
+            pres.told_respawn = false;
             return;
         }
-        let since = *online_state.downed_at.get_or_insert_with(|| {
+        let since = *pres.downed_at.get_or_insert_with(|| {
             info!("online: you died: what you carried is left where you fell; in {} seconds you can respawn", life::RESPAWN_AFTER);
             now
         });
@@ -3510,8 +3488,8 @@ fn downed_body(
             *shown = Some(nvf_play::online::downed::Downed::Online { seconds, point, index, count });
             return;
         }
-        if !online_state.told_respawn {
-            online_state.told_respawn = true;
+        if !pres.told_respawn {
+            pres.told_respawn = true;
             info!("online: you can respawn{}", point.as_ref().map_or(String::new(), |p| format!(" at {p} ({count} spawn points)")));
         }
         // Jump: the next spawn point.
@@ -3530,7 +3508,7 @@ fn downed_body(
     // This player.
     if g.is_dead(FormId::PLAYER_REF) {
         let feet = player.feet;
-        let since = *online_state.downed_at.get_or_insert_with(|| {
+        let since = *pres.downed_at.get_or_insert_with(|| {
             info!("online: you are down: another player can revive you with a Stimpak; in {RESPAWN_AFTER:.0} seconds you can respawn");
             now
         });
@@ -3548,8 +3526,8 @@ fn downed_body(
             .filter(|(_, _, q)| q.more & nvf_net::net::more_flag::SERVER == 0)
             .min_by(|a, b| (a.2.has(flag::DOWN) || a.1.lost, dist(&a.2), a.0).partial_cmp(&(b.2.has(flag::DOWN) || b.1.lost, dist(&b.2), b.0)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(id, p, q)| (label(id, &p.name), q));
-        if !online_state.told_respawn {
-            online_state.told_respawn = true;
+        if !pres.told_respawn {
+            pres.told_respawn = true;
             info!("online: you can respawn{}", target.as_ref().filter(|(n, _)| !n.is_empty()).map_or(String::new(), |(n, _)| format!(" by {n}")));
         }
         *shown = Some(nvf_play::online::downed::Downed::Ready { by: target.as_ref().map(|(n, _)| n.clone()).filter(|n| !n.is_empty()) });
@@ -3565,24 +3543,24 @@ fn downed_body(
             } else {
                 say("You respawned".into());
             }
-            online_state.downed_at = None;
-            online_state.told_respawn = false;
+            pres.downed_at = None;
+            pres.told_respawn = false;
             *shown = None;
         }
         return;
     }
-    online_state.downed_at = None;
-    online_state.told_respawn = false;
+    pres.downed_at = None;
+    pres.told_respawn = false;
     // A downed player aimed at where the body lies: the crosshair's "Revive" rollover
     // (`nvf_play::online::social::target`); Activate revives them with a Stimpak.
     let aimed = target.0.as_ref().filter(|t| matches!(t.action, nvf_play::activate::outcome::Action::Revive { .. })).map(|t| t.form_id);
     let near = aimed.and_then(|r| online_state.peers.iter().find(|(&id, p)| p.down && !p.lost && p.reference(id) == r)).map(|(&id, p)| (id, label(id, &p.name)));
     let Some((id, name)) = near else {
-        online_state.revive_offer = None;
+        pres.revive_offer = None;
         return;
     };
-    if online_state.revive_offer != Some(id) {
-        online_state.revive_offer = Some(id);
+    if pres.revive_offer != Some(id) {
+        pres.revive_offer = Some(id);
         info!("online: aiming at {name}'s body: Revive");
     }
     if !pressed {

@@ -425,12 +425,13 @@ pub(in crate::online) fn lives_server(
 /// A player's game, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
 pub fn lives_client(
-    mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>,
+    mut online_state: ResMut<OnlineState>, mut pres: ResMut<crate::online::ClientPresentation>, mut chars: ResMut<crate::online::ServerCharacters>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut travel: MessageWriter<TravelRequest>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
 ) {
+    let pres = &mut *pres;
     let chars = &mut *chars;
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.life_in);
@@ -499,8 +500,8 @@ pub fn lives_client(
                 if let (true, Some(c)) = (dead, corner.as_deref_mut()) {
                     c.push("You respawned".into());
                 }
-                online_state.downed_at = None;
-                online_state.told_respawn = false;
+                pres.downed_at = None;
+                pres.told_respawn = false;
                 st.fell_told = false;
                 st.emptied = false;
                 st.points.clear();

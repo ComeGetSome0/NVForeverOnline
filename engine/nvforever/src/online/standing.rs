@@ -71,9 +71,10 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
 
 /// A player's game, each frame (module notes): the server's Hardcore mode and this
 /// player's godmode taken while it plays on a server, and let go when it leaves.
-pub fn standing_client(online_state: Res<OnlineState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut applied: Local<Option<(bool, bool)>>, tag_range: Option<ResMut<nvf_play::world_marks::ServerTagRange>>) {
+pub fn standing_client(online_state: Res<OnlineState>, mut pres: ResMut<crate::online::ClientPresentation>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut applied: Local<Option<(bool, bool)>>, tag_range: Option<ResMut<nvf_play::world_marks::ServerTagRange>>) {
+    let pres = &mut *pres;
     // The server's name-tag range (§26.38), off the server this game's setting alone.
-    let range = online_state.tag_range.filter(|_| online_state.server_heard()).map(f32::from);
+    let range = pres.tag_range.filter(|_| online_state.server_heard()).map(f32::from);
     if let Some(mut t) = tag_range.filter(|t| t.0 != range) {
         match range {
             Some(r) => info!("standing: the other players' name tags are seen out to {r:.0} units at most (the server's word)"),
@@ -81,7 +82,7 @@ pub fn standing_client(online_state: Res<OnlineState>, mut script: Option<ResMut
         }
         t.0 = range;
     }
-    let now = online_state.standing.filter(|_| online_state.server_heard());
+    let now = pres.standing.filter(|_| online_state.server_heard());
     if now == *applied {
         return;
     }
