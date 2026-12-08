@@ -1,9 +1,9 @@
 //! A small reliable, ordered stream over the online socket (docs/design/coop-replication.md
 //! §6.2): each side numbers the items it sends, the other says how far it has them all
 //! (`ack`: the next number it waits for), and anything not acknowledged after [`RESEND`]
-//! goes again. Go-back-N: a packet carries a run of consecutive items, and a receiver
-//! takes only the run that starts at or before the item it waits for, so items arrive
-//! once and in order. One stream per host-guest pair, both ways ([`crate::net`]).
+//! goes again. Go-back-N: a packet carries a run of consecutive items; a receiver hands
+//! on only the item it waits for and keeps a bounded few that came ahead of it
+//! ([`AHEAD_MAX`]), so items arrive once and in order. One stream per host-guest pair, both ways ([`crate::net`]).
 //!
 //! An item is the replication layer's own bytes (`crate::repl`) and must fit a packet
 //! ([`ITEM_MAX`]). Nothing is dropped from a queue once taken; a stream is only started
@@ -19,7 +19,7 @@
 //! back. A push past a lane's limit is refused ([`Pushed::Over`]); what then happens is
 //! the link's choice (`net`).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 /// Unacknowledged items go again after this long (a LAN round trip is far shorter; a
@@ -35,6 +35,13 @@ pub const ACK_EVERY: Duration = Duration::from_millis(30);
 /// is heard has stopped (online-server.md §26.50: live pings, no changes): `net` starts it
 /// again as a new generation. Far past [`RESEND`]: forty resends and more.
 pub const STALL: Duration = Duration::from_secs(6);
+/// Items a receiver keeps that came ahead of the one it waits for (a packet lost or
+/// overtaken), so the lost one's resend brings them all at once: at most this many
+/// numbers ahead, and [`AHEAD_BYTES`] of them [design, online-server.md §26.52: a lossy or
+/// reordering link otherwise threw away every run after a gap and waited a resend for
+/// each].
+pub const AHEAD_MAX: u32 = 1024;
+pub const AHEAD_BYTES: usize = 128 << 10;
 
 #[derive(Default)]
 pub struct Reliable {
@@ -46,6 +53,9 @@ pub struct Reliable {
     queued_bytes: usize,
     /// The next item number this side waits for.
     expected: u32,
+    /// Items heard ahead of it, by number, and their bytes ([`AHEAD_MAX`]).
+    ahead: HashMap<u32, Vec<u8>>,
+    ahead_bytes: usize,
     /// Something came since the last acknowledgement went.
     ack_due: bool,
     last_ack: Option<Instant>,
@@ -126,15 +136,38 @@ impl Reliable {
             return Vec::new();
         }
         self.ack_due = true;
-        let skip = self.expected.wrapping_sub(frame.first);
-        // A run starting after the one awaited (an item lost on the way): dropped, the
-        // sender goes back to it.
-        if skip > u32::MAX / 2 || skip as usize >= frame.items.len() {
-            return Vec::new();
+        let mut new = Vec::new();
+        for (j, item) in frame.items.into_iter().enumerate() {
+            let seq = frame.first.wrapping_add(j as u32);
+            let ahead = seq.wrapping_sub(self.expected);
+            if ahead == 0 {
+                if let Some(old) = self.ahead.remove(&seq) {
+                    self.ahead_bytes -= old.len();
+                }
+                new.push(item);
+                self.expected = self.expected.wrapping_add(1);
+                self.drain_ahead(&mut new);
+            } else if ahead < AHEAD_MAX && !self.ahead.contains_key(&seq) && self.ahead_bytes + item.len() <= AHEAD_BYTES {
+                // Ahead of a gap: kept for when the gap is filled.
+                self.ahead_bytes += item.len();
+                self.ahead.insert(seq, item);
+            }
         }
-        let new: Vec<Vec<u8>> = frame.items.into_iter().skip(skip as usize).collect();
-        self.expected = self.expected.wrapping_add(new.len() as u32);
         new
+    }
+
+    /// The items kept ahead that now follow on, in order.
+    fn drain_ahead(&mut self, new: &mut Vec<Vec<u8>>) {
+        while let Some(item) = self.ahead.remove(&self.expected) {
+            self.ahead_bytes -= item.len();
+            new.push(item);
+            self.expected = self.expected.wrapping_add(1);
+        }
+    }
+
+    /// Bytes kept ahead of a gap.
+    pub fn ahead_bytes(&self) -> usize {
+        self.ahead_bytes
     }
 
     /// The frames to send now: items never sent or not acknowledged after [`RESEND`],
@@ -336,6 +369,34 @@ impl Lanes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frames that come in reverse: each item once, in order, as soon as the first
+    /// comes; what came ahead is kept within its bound and then let go.
+    #[test]
+    fn items_that_overtake_a_gap_are_kept_for_it() {
+        let (mut a, mut b) = (Reliable::new(), Reliable::new());
+        let now = Instant::now();
+        for i in 0..40u8 {
+            a.push(vec![i; 200]);
+        }
+        let mut frames = a.frames(now, 10);
+        assert!(frames.len() > 3);
+        frames.reverse();
+        let mut got = Vec::new();
+        for f in frames {
+            got.extend(b.receive(f));
+        }
+        assert_eq!(got, (0..40u8).map(|i| vec![i; 200]).collect::<Vec<_>>());
+        assert_eq!(b.ahead_bytes(), 0);
+        // Far ahead or past the bytes' bound: not kept.
+        let mut c = Reliable::new();
+        assert!(c.receive(Frame { ack: 0, first: AHEAD_MAX + 5, items: vec![vec![1]] }).is_empty());
+        assert_eq!(c.ahead_bytes(), 0);
+        for k in 0..200u32 {
+            c.receive(Frame { ack: 0, first: 1 + k, items: vec![vec![0; 1000]] });
+        }
+        assert!(c.ahead_bytes() <= AHEAD_BYTES);
+    }
 
     /// Run two streams against each other through `wire`, which may drop or reorder.
     fn exchange(a: &mut Reliable, b: &mut Reliable, now: Instant, mut wire: impl FnMut(usize, Frame) -> Option<Frame>) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
