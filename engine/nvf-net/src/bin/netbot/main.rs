@@ -34,6 +34,10 @@
 //! walks where told) instead of walking its circle. `NVF_NETBOT_NAME=<name>` names the bots
 //! `<name>1`, `<name>2`... (`NetBot` by default; the server lets its own `NetBot`s be in its
 //! hit and place checks, so a bot that should be judged as a player takes another name).
+//! `NVF_NETBOT_SILENT=<at>:<for>`: the first bot sends and reads nothing from second `at`
+//! for `for` seconds, then goes on with the same socket and token (a dropout it rides out,
+//! online-server.md §26.50); every bot prints when its stream with the server starts again
+//! or stops while heard.
 //! The older aids are short scripts for the first bot ([`script::shortcuts`]):
 //! `NVF_NETBOT_STASH=<file>`: once the file names a container reference (hex), it works that
 //! container as a player's menu would (open, put and take caps and Stimpaks, a take of more
@@ -164,6 +168,11 @@ fn main() {
     let own_bots = prefix == "NetBot";
     let mut manifests: Vec<nvf_net::parts::Reassembly> = (0..bots.len()).map(|_| Default::default()).collect();
     let mut told: Vec<bool> = vec![own_bots; bots.len()];
+    let silent: Option<(f32, f32)> = std::env::var("NVF_NETBOT_SILENT").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    });
+    let mut was_silent = false;
     while start.elapsed().as_secs_f32() < secs {
         let now = Instant::now();
         let t = start.elapsed().as_secs_f32();
@@ -187,6 +196,16 @@ fn main() {
         let dt = t - last;
         last = t;
         for (i, (s, home, events, login)) in bots.iter_mut().enumerate() {
+            if i == 0 {
+                let quiet = silent.is_some_and(|(at, len)| t >= at && t < at + len);
+                if quiet != was_silent {
+                    println!("netbot 1: {} at {t:.1} s", if quiet { "goes silent" } else { "speaks again" });
+                    was_silent = quiet;
+                }
+                if quiet {
+                    continue;
+                }
+            }
             let runner = runners[i].as_mut();
             match runner {
                 Some(r) => {
@@ -223,6 +242,10 @@ fn main() {
                     r.hear(&e);
                 }
                 match e {
+                    Event::RelReset { .. } => println!("netbot {}: the server's stream starts (again) at {t:.1} s", i + 1),
+                    Event::Stalled { .. } => println!("netbot {}: the stream with the server stopped while heard at {t:.1} s: a new one asked", i + 1),
+                    Event::HostLost => println!("netbot {}: the server is lost at {t:.1} s", i + 1),
+                    Event::HostBack => println!("netbot {}: the server is back at {t:.1} s", i + 1),
                     Event::Welcomed(id) => {
                         joined += 1;
                         println!("netbot {}: welcomed as player {id} at ({:.0}, {:.0})", i + 1, home[0], home[1]);
