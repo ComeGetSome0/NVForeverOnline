@@ -126,7 +126,7 @@ const SYNC_NEAR: f32 = 2000.0;
 pub(super) struct Repl {
     /// An online server's drops and pickups heard, checked after the stream is read
     /// (`online::server::checks`).
-    loose_in: Vec<(u8, Loose)>,
+    pub(super) loose_in: Vec<(u8, Loose)>,
     /// A client: the forging test aid's acts sent (`checks::forged_acts`), and since when
     /// its character is ready.
     forge: (usize, Option<f32>),
