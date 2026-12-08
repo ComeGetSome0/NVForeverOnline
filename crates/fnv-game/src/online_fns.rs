@@ -225,14 +225,7 @@ impl Game<'_> {
     /// client's take from, or put in, a shared container (online-server.md §18.1). `Err`
     /// says why not.
     pub fn in_reach(&self, actor: FormId, reference: FormId) -> Result<f64, String> {
-        match crate::nvse_showoff5::distance_between(self, actor, reference) {
-            Some(d) if d <= crate::remote_talk::REACH => Ok(d),
-            Some(d) => Err(format!("{d:.0} units away, more than {}", crate::remote_talk::REACH)),
-            None => {
-                let at = |r: FormId| self.world.peek(r).map(|s| (s.cell, s.pos)).or_else(|| self.world.placed.get(r).map(|p| (p.cell, p.pos)));
-                Err(format!("not in the player's space (player {:?}, reference {:?})", at(actor), at(reference)))
-            }
-        }
+        in_reach_of(&self.world, actor, reference)
     }
 
     /// This game's player takes `xp` (as RewardXP gives it: its perks change it) and
@@ -270,6 +263,20 @@ impl Game<'_> {
     }
 }
 
+/// [`Game::in_reach`] in `world` itself: the same rule (within
+/// [`crate::remote_talk::REACH`], one space) read straight from an online server's world,
+/// with no game round it, so its checks need not lend the world to the scripts.
+pub fn in_reach_of(world: &fnv_sim::World, actor: FormId, reference: FormId) -> Result<f64, String> {
+    match crate::nvse_showoff5::distance_in(world, actor, reference) {
+        Some(d) if d <= crate::remote_talk::REACH => Ok(d),
+        Some(d) => Err(format!("{d:.0} units away, more than {}", crate::remote_talk::REACH)),
+        None => {
+            let at = |r: FormId| world.peek(r).map(|s| (s.cell, s.pos)).or_else(|| world.placed.get(r).map(|p| (p.cell, p.pos)));
+            Err(format!("not in the player's space (player {:?}, reference {:?})", at(actor), at(reference)))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,3 +289,4 @@ mod tests {
         assert!(handles("GetNthPlayer") && !handles("GetPlayer"));
     }
 }
+

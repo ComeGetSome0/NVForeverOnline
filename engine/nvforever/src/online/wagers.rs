@@ -328,7 +328,8 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
     let npc = FormId(place);
     if payer == Payer::Npc {
         let actor = online_state.peers.get(&id).and_then(|p| p.actor).ok_or("no body here yet")?;
-        nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(actor, npc))?;
+        // The reach read from the server's world itself (stage 5, `in_reach_of`).
+        fnv_game::online_fns::in_reach_of(&sim.world, actor, npc)?;
         if rt.game.is_dead(npc) || rt.game.is_online_actor(npc) {
             return Err("it plays no game".into());
         }

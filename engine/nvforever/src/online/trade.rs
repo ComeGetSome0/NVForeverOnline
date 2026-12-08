@@ -224,8 +224,9 @@ fn refused_in_words(why: &Refusal<Holder>, stock: Option<FormId>) -> &'static st
 fn open(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, id: u8, actor: Option<FormId>, merchant: u32) -> Result<(u32, [f32; 2]), String> {
     let actor = actor.ok_or("no body for the player here yet")?;
     let script = script.ok_or("the server is not ready")?;
-    let rt = script.rt.as_mut().ok_or("the server is not ready")?;
-    nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(actor, FormId(merchant))).map_err(|e| format!("out of reach: {e}"))?;
+    script.rt.as_ref().ok_or("the server is not ready")?;
+    // The reach read from the server's world itself (stage 5, `in_reach_of`).
+    fnv_game::online_fns::in_reach_of(&sim.world, actor, FormId(merchant)).map_err(|e| format!("out of reach: {e}"))?;
     let stock = nvf_play::menu::merchant_stock(Some(&mut *script), sim, FormId(merchant));
     sim.world.get(stock).map_err(|e| format!("{e:?}"))?;
     let rt = script.rt.as_mut().ok_or("the server is not ready")?;
@@ -248,7 +249,8 @@ fn barter(online_state: &mut OnlineState, chars: &mut crate::online::ServerChara
     let (sell, buy) = (sell.as_slice(), buy.as_slice());
     let Some(actor) = actor else { return refuse("No body for you here yet") };
     let Some(script) = script else { return refuse("The server is not ready") };
-    let reach = script.rt.as_mut().map(|rt| nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(actor, FormId(merchant))));
+    // The reach read from the server's world itself (stage 5, `in_reach_of`).
+    let reach = script.rt.as_ref().map(|_| fnv_game::online_fns::in_reach_of(&sim.world, actor, FormId(merchant)));
     if let Some(Err(why)) = reach {
         info!("trade: {who} out of reach of {merchant:#010X}: {why}");
         return refuse("Too far away to trade");

@@ -339,8 +339,10 @@ pub fn share_containers_server(
                     continue;
                 }
                 let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
-                let reach = match (actor, script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
-                    (Some(a), Some(rt)) => nvf_play::script::with_world(rt, sim, |rt| rt.game.in_reach(a, FormId(container))),
+                // The reach read from the server's world itself, not lent to the scripts
+                // (stage 5: the same rule, `fnv_game::online_fns::in_reach_of`).
+                let reach = match (actor, script.as_deref().and_then(|s| s.rt.as_ref())) {
+                    (Some(a), Some(_)) => fnv_game::online_fns::in_reach_of(&sim.world, a, FormId(container)),
                     _ => Err("no actor for the player here".into()),
                 };
                 let (c, i) = (FormId(container), FormId(item));
