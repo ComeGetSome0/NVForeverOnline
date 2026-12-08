@@ -1,0 +1,3 @@
+# online-netbot-actions: where a dead player of the test server comes back.
+0x00107583 Goodsprings mailbox
+0x0010AC56 Goodsprings schoolhouse

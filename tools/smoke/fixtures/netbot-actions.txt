@@ -1,0 +1,104 @@
+# netbot's action script for the smoke scenario online-netbot-actions (online-server.md
+# §26.49; the steps: engine/nvf-net/src/bin/netbot/script.rs). Two bots, Tester1 and
+# Tester2, both game masters (--admins), so that each spawns what it needs first and the
+# script holds whether the accounts are new or come back from an earlier run.
+let caps 0x0000000F
+let stimpak 0x00015169
+let water 0x000151A3
+let ammo 0x0008ED03
+let pistol 0x000E3778
+let leather 0x00020423
+let chet 0x00104C79
+pace 1
+gm leather 1
+gm pistol 1
+gm caps 200
+gm water 1
+gm 0x000250A8 1
+gm 0x0013B2BA 1
+gm 0x0013B2B9 1
+sync
+# equip and take off, switch weapon
+wear leather
+wield pistol
+unwield
+takeoff leather
+wear leather
+wield pistol
+# use items
+use stimpak 1
+use water 1
+# drop with condition and pick up; caps dropped under one number twice
+drop pistol 1 0 0.5
+pickup $made
+drop caps 5 x2
+pickup $made x2
+sync
+wield pistol
+# chat and a chat command
+say hello everyone
+near hello nearby
+say /god
+say /god
+# craft a Stimpak, then once more without the ingredients
+craft 0x00165AEA 1 uses=0x000250A8*1,0x0013B2BA*1,0x0013B2B9*1 makes=stimpak*1
+craft 0x00165AEA 1 uses=0x000250A8*1,0x0013B2BA*1,0x0013B2B9*1 makes=stimpak*1
+# Chet's store, through its door (outside at the door, inside where its other side puts it)
+goto -69318 3528 8381
+enter interior 0x001057F1 -13.8 598.8 544.5
+barter-open chet
+barter chet $stock buy=stimpak*1 paid=-80
+barter chet $stock buy=stimpak*1 paid=-120
+barter chet $stock sell=stimpak*1 paid=1
+sneak on
+steal chet caps 1
+sneak off
+spend ammo 1
+hit chet 5 pistol 0
+goto 49 526 544
+enter world 0x000DA726 -69318.9 3528.4 8381.1
+# stakes against the house (darts): a win within the bound, one far over it
+wager 4 1 0 caps -10
+wager 4 1 0 caps 25
+wager 4 1 0 caps -10
+wager 4 1 0 caps 500
+# a trade with Tester2: a pistol for 20 caps
+goto player Tester2
+say cue trade
+wager 100 3 0 pistol -1 with=Tester2
+waitchat cue paid
+wager 100 3 0 caps 20 with=Tester2
+say cue taken
+waitchat cue shot
+# hurt to death, respawn, loot the body
+hurt 450
+wait 2
+fell
+wait 2
+respawn 0
+wait 2
+sync
+goto body
+open $body
+take $body ammo 10
+close $body
+sync
+# Tester2: the trade with Tester1 and a PvP hit
+@2 let caps 0x0000000F
+@2 let pistol 0x000E3778
+@2 let ammo 0x0008ED03
+@2 pace 1
+@2 gm caps 20
+@2 gm pistol 1
+@2 sync
+@2 wield pistol
+@2 waitchat cue trade
+@2 wager 100 3 0 caps -20 with=Tester1
+@2 say cue paid
+@2 waitchat cue taken
+@2 wager 100 3 0 pistol 1 with=Tester1
+@2 sync
+@2 goto player Tester1
+@2 spend ammo 1
+@2 hit player Tester1 8 pistol 0
+@2 say cue shot

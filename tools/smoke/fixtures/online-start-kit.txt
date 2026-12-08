@@ -1,0 +1,6 @@
+# online-netbot-actions: what a player of the test server starts with, and after each death.
+Caps001 25
+WeapNV9mmPistol 1
+Ammo9mm 36
+Stimpak 100
+WaterPurified 2

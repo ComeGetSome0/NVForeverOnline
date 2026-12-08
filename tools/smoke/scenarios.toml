@@ -37030,3 +37030,52 @@ expect = [
 forbid = [
   { text = "panicked", label = "no panic" },
 ]
+
+[[scenario]]
+name = "online-netbot-actions"
+source = "online-server.md §26.49: netbots play an action script of a player's game's own messages (equip, use, drop and pick up, chat, crafting, a door, barter, a steal, hits, stakes, a trade between players, a death, a respawn, a body's loot) and the server judges each"
+note = "the server starts two netbots (`bots`) named Tester1 and Tester2 (NVF_NETBOT_NAME, not NetBot: judged as players), both game masters (--admins) so each spawns what it needs and the run holds whether the accounts are new or come back; the script is tools/smoke/fixtures/netbot-actions.txt (NVF_NETBOT_SCRIPT), and the bots' one line a step is in the server's log; a new character starts at the Goodsprings mailbox with the test folder's kit (tools/smoke/fixtures/online-*.txt)"
+areas = ["online"]
+paths = ["engine/nvforever/src/online.rs", "engine/nvforever/src/online/**", "engine/nvf-net/src/**", "tools/smoke/fixtures/netbot-actions.txt", "tools/smoke/fixtures/online-*.txt"]
+args = ["--play", "--server", "--host", "27993", "--cell", "Goodsprings", "--hour", "12", "--admins", "Tester1,Tester2", "--first-join", "{repo}/tools/smoke/fixtures/online-first-join.txt", "--spawn-points", "{repo}/tools/smoke/fixtures/online-spawn-points.txt", "--start-kit", "{repo}/tools/smoke/fixtures/online-start-kit.txt"]
+env = { NVFOREVER_HOME = "online-actions-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 200 2048", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-actions.txt" }
+run_seconds = 170
+expect = [
+  { text = "NVF-REPLY 2 bots join for 200 s, 2048 units apart", label = "the bots start" },
+  { re = 'netbot 1: logged in as Tester1', label = "a bot logs in as a player (its plugins told)" },
+  { re = 'characters: Tester1 \(player \d+\) (is new here|comes back)', label = "its character is made or comes back" },
+  { re = 'netbot 1: step \d+ `wear leather`: no refusal heard', label = "armour put on" },
+  { re = 'netbot 1: step \d+ `use stimpak 1`: no refusal heard', label = "an item used" },
+  { re = 'netbot 1: step \d+ `drop pistol 1 0 0.5`: answered: made 0x', label = "a weapon dropped at half condition" },
+  { re = 'ops: drop #\d+ of player \d+ \(session \d+\) heard again: Applied, answered as the first', label = "a drop sent twice under one number is made once" },
+  { re = 'ops: pickup #\d+ of player \d+ \(session \d+\) heard again: Applied, answered as the first', label = "a pickup sent twice under one number is taken once" },
+  { re = 'chat: \[Everyone\] Tester1: hello everyone', label = "chat to everyone" },
+  { re = 'chat: \[Nearby\] Tester1: hello nearby', label = "chat to those near" },
+  { text = "chat: Tester1: /god: Godmode on", label = "a chat command" },
+  { re = 'trade: Tester1 made 1 x "Stimpak"$', label = "a Stimpak crafted" },
+  { re = 'trade: Tester1 made 1 x "Stimpak": refused \(.*holds 0\)', label = "a craft without the ingredients refused" },
+  { re = 'authority: player \d+ is in Interior\(1071089\) at .*: a door', label = "into Chet's store through its door" },
+  { re = 'trade: Tester1 asked -80 caps \(the server.s prices allow .*: refused', label = "a barter under the merchant's price refused" },
+  { re = 'netbot 1: step \d+ `barter chet \$stock buy=stimpak\*1 paid=-120`: answered: #\d+ done', label = "a barter at the price done" },
+  { re = 'netbot 1: step \d+ `barter chet \$stock sell=stimpak\*1 paid=1`: answered: #\d+ done', label = "a sale done" },
+  { re = 'stash: Tester1 steals 1 of Bottle Cap from 0x00104C79.s pocket', label = "a steal judged by the server" },
+  { re = 'online: player \d+ \(0x[0-9A-F]+\) hit 0x00104C79 for 5\.0', label = "an NPC hit" },
+  { re = 'authority: player \d+ is in Exterior\(894758\) at .*: a door', label = "out of the store through its door" },
+  { text = "wagers: Tester1 is paid 25 Bottle Cap for 10 (darts)", label = "a house stake won within its bound" },
+  { re = 'wagers: Tester1: 500 of 0x0000000F \(darts\) refused: 500 for a stake of 10', label = "a win far over the stake refused" },
+  { text = "wagers: Tester2 gets 1 9mm Pistol (a trade)", label = "a trade between players: the pistol" },
+  { text = "wagers: Tester1 gets 20 Bottle Cap (a trade)", label = "a trade between players: the caps" },
+  { re = 'online: player \d+ \(0x[0-9A-F]+\) hit 0xFF[0-9A-F]+ for 8\.0', label = "a PvP hit" },
+  { re = 'life: Tester1 died in .* \(the server.s word\): its body is 0x', label = "a death the server decides" },
+  { re = 'life: Tester1 comes back at ', label = "a respawn" },
+  { re = 'stash: Tester1 took 10 of 9mm Round from ', label = "its body looted" },
+  { re = 'netbot 1: script: \d+ steps reported, \d+ refused, 0 not reached', label = "the first bot's script played to its end" },
+  { re = 'netbot 2: script: \d+ steps reported, \d+ refused, 0 not reached', label = "the second bot's script played to its end" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { re = 'netbot \d: step .*not sent: ', label = "no step left unsent for a value never heard" },
+  { re = 'netbot \d: step \d+ `waitchat .*" not heard', label = "every cue between the bots heard" },
+  { re = 'no character known', label = "the bots' characters are kept (their first one sent)" },
+  { re = 'authority: player \d+.s change of place refused', label = "no move of a bot refused (none sent before it is put somewhere)" },
+]

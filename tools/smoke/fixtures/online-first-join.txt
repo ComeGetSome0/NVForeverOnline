@@ -1,0 +1,2 @@
+# online-netbot-actions: where a character new to the test server starts (the first line).
+0x00107583 Goodsprings mailbox

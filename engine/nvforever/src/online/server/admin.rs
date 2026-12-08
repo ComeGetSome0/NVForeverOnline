@@ -486,15 +486,26 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
                 return Err(format!("{} is not there", exe.display()));
             }
             // The bots' own test aids (`NVF_NETBOT_*`) are this server's environment's; they
-            // log in with this server's password for them (`keys::netbot_password`).
-            let child = std::process::Command::new(&exe)
+            // log in with this server's password for them (`keys::netbot_password`). Bots
+            // playing an action script (`NVF_NETBOT_SCRIPT`, a test aid) have their lines
+            // in this server's log, one a step (online-server.md §26.49).
+            let scripted = std::env::var_os("NVF_NETBOT_SCRIPT").is_some();
+            let mut child = std::process::Command::new(&exe)
                 .args([format!("localhost:{port}"), count.to_string(), secs.to_string(), spacing.to_string()])
                 .env("NVF_NETBOT_PASSWORD", crate::online::keys::netbot_password())
                 .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
+                .stdout(if scripted { std::process::Stdio::piped() } else { std::process::Stdio::null() })
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .map_err(|e| format!("{} did not start: {e}", exe.display()))?;
+            if let Some(out) = child.stdout.take() {
+                std::thread::spawn(move || {
+                    use std::io::BufRead;
+                    for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                        info!("{line}");
+                    }
+                });
+            }
             admin.bots.push(child);
             reply(format!("{count} bots join for {secs} s, {spacing} units apart"));
         }

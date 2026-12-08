@@ -46,6 +46,11 @@ use std::collections::{BTreeMap, HashMap};
 const SPEED: f32 = 350.0;
 /// Close enough to a point walked to (game units).
 const THERE: f32 = 48.0;
+/// The longest a `waitchat` waits for its cue (seconds): another bot's script may be long.
+const CUE_WAIT: f32 = 150.0;
+/// How long after its log-in a bot waits for the server to put it somewhere before it
+/// sends its own place (seconds).
+const PUT_WAIT: f32 = 5.0;
 /// The longest a walk or a value waited for takes (seconds) before the step gives up.
 const GIVE_UP: f32 = 30.0;
 /// The other players' puppets' references as a player's game names them in a hit
@@ -549,13 +554,18 @@ impl Runner {
             if std::mem::take(&mut self.woke) {
                 self.awaiting = None;
                 self.due = t;
-            } else if t - since > 2.0 * GIVE_UP {
+            } else if t - since > CUE_WAIT {
                 self.awaiting = None;
                 self.note(format!("\"{text}\" not heard"), true);
                 self.due = t;
             } else {
                 return;
             }
+        }
+        // A server that puts a new player nowhere (no first-join point): its game's own
+        // place stands, sent from a few seconds after the log-in.
+        if !self.placed && self.started.is_some_and(|s| t - s > PUT_WAIT) {
+            self.placed = true;
         }
         if self.started.is_none() || t < self.due {
             return;
