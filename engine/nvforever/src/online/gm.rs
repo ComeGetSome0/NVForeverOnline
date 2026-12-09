@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 /// The server's state: what each player's session was last told it is (by session: a new
 /// player in a slot is told its own, stage 5).
 ///
-/// Its own resource (§26.59), with the messages heard (`replication` fills it).
+/// Its own resource (§26.60), with the messages heard (`replication` fills it).
 #[derive(Resource, Default)]
 pub struct Gms {
     told: BTreeMap<nvf_net::sessions::SessionId, bool>,

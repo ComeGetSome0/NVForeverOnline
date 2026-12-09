@@ -661,7 +661,7 @@ pub type PlayerId = u32;
 /// No player: what the server's own messages carry (its state, which holds only its flags
 /// and start place; its progress; the names list's line of its own) and a player's public
 /// id until its character is loaded. The server has no player (online-server.md §20; once
-/// the host's player of the peer model, removed in §26.59); a character's id is never 0
+/// the host's player of the peer model, removed in §26.60); a character's id is never 0
 /// (nvf-store numbers them from 1).
 pub const NOBODY: PlayerId = 0;
 

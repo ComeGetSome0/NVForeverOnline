@@ -36,7 +36,7 @@
 //! casino bet at it. Each player bets their own chips on the felt, and sees the others'
 //! stacks there in their colours (nvforever `roulette_view.rs`). Once every player at the
 //! wheel pressed Finish Bet, the owner asks the server for the spin ([`exchange`],
-//! §26.59): the server rolls the pocket and keeps what each player's bets bring back, which
+//! §26.60): the server rolls the pocket and keeps what each player's bets bring back, which
 //! is all its `wagers` pays; the owner's wheel turns to it, the others' games follow the
 //! owner's spin (the same sequence, pocket and time, [`OnlineSeat`]) and each pays its own
 //! bets. Unanswered for [`ROLL_WAIT`], the players bet again. A guest whose owner has gone
@@ -194,7 +194,7 @@ pub struct Session {
     /// "Waiting for other bets... (names)" while this player is done and others are not.
     pub wait_line: Option<String>,
     /// In online play, at this player's own wheel: the spin asked of the server (when, aid
-    /// seconds, and its number), not answered yet (§26.59).
+    /// seconds, and its number), not answered yet (§26.60).
     pub asked: Option<(f32, u32)>,
 }
 
@@ -833,7 +833,7 @@ pub fn pays(bets: &[(String, u32)], pocket: u8) -> u32 {
     bets.iter().filter_map(|(p, n)| rules::spot(p).filter(|s| s.covers(pocket)).map(|s| n.saturating_mul(s.payout() + 1))).fold(0, u32::saturating_add)
 }
 
-/// Roulette's online side, every frame (§26.59): the server spins the wheels its players
+/// Roulette's online side, every frame (§26.60): the server spins the wheels its players
 /// ask it to and keeps what each player at the wheel is paid; a wheel's owner turns its
 /// wheel to the server's spin.
 #[allow(clippy::too_many_arguments)]

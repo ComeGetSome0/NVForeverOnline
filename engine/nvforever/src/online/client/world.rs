@@ -309,7 +309,7 @@ pub(in crate::online) fn follow_npcs(
         *streamed_since = None;
     }
     // Round this player: a server has no place of its own (the host's feet of the peer
-    // model, its start place on a server, are no centre, §26.59).
+    // model, its start place on a server, are no centre, §26.60).
     let centre = match (settled.filter(|s| now - s >= HIDE_AFTER), *streamed_since, mine) {
         (Some(_), _, Some(me)) => Some(me),
         (None, Some(since), Some(me)) if now - since >= HIDE_AFTER => Some(me),

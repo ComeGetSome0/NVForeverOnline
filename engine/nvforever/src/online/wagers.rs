@@ -7,7 +7,7 @@
 //! - **The server** takes a **stake** off the player's stand-in when it is there, and keeps
 //!   it in the [`Ledger`]; gives a **win** only against a stake, and only so much:
 //!   - *a casino* pays its chip: at the slots and the roulette wheel exactly what the
-//!     server's own roll paid (`nvf_play::slots`, `nvf_play::roulette`, §26.59); at
+//!     server's own roll paid (`nvf_play::slots`, `nvf_play::roulette`, §26.60); at
 //!     blackjack at most what the table's best bet pays. The player's net winnings there are kept with its character
 //!     (`Character::casino_earnings`), and at the casino's own limit it is banned, as the
 //!     game's rules have it; a win far over that limit is not given.
@@ -115,7 +115,7 @@ pub struct Ledger {
     waiting: Vec<(SessionId, repl::Wager, f32)>,
     /// What each account won of the house, and since when.
     house: BTreeMap<String, (f32, i64)>,
-    /// The server's rolls not yet paid, at the slots and the roulette wheels (§26.59):
+    /// The server's rolls not yet paid, at the slots and the roulette wheels (§26.60):
     /// player, game, bet, what it pays.
     rolls: Vec<(SessionId, u8, i64, i64)>,
 }
@@ -402,7 +402,7 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
                     None if !l.rolls.iter().any(|r| r.0 == id && r.1 == game::SLOTS && r.2 == staked) => staked,
                     None => 0,
                 },
-                // Roulette (§26.59): what the server's spin brings back for the bets it
+                // Roulette (§26.60): what the server's spin brings back for the bets it
                 // was told of (a bet added after them wins nothing), or the bet back when the
                 // server spun none for this player.
                 None => match l.rolls.iter().position(|r| r.0 == id && r.1 == w.game) {

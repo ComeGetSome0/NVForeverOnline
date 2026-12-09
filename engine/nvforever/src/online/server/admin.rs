@@ -305,7 +305,7 @@ pub(super) fn frame_began(mut admin: ResMut<Admin>) {
 /// A frame's work ends (`Last`). `frame_ms` in the status line is the time between frames
 /// (`Time::delta`): at a set tick rate the runner sleeps out the rest of each frame, so it
 /// says the tick (33.3 ms at 30), not the work, until the work is longer. `work_ms` is the
-/// work alone (online-server.md §26.59).
+/// work alone (online-server.md §26.60).
 pub(super) fn frame_ended(mut admin: ResMut<Admin>) {
     if let Some(t) = admin.began_at.take() {
         admin.work_secs += t.elapsed().as_secs_f64();

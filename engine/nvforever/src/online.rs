@@ -726,7 +726,7 @@ pub(crate) struct OnlineState {
     peers: Peers,
     /// A player's game: its server's flags (`net::more_flag`: SERVER, PREDICT, NO_TRAVEL),
     /// from the server's own state ([`nvf_net::net::NOBODY`]'s), once heard; and the
-    /// server's name. The server is no peer: before §26.59 it was kept as player 0, the
+    /// server's name. The server is no peer: before §26.60 it was kept as player 0, the
     /// host's player of the peer model, and every list of the others left it out by its
     /// SERVER flag.
     server_more: Option<u8>,
@@ -2019,7 +2019,7 @@ fn take_events(
                     info!("online: {} joined", label(id, &p.name));
                 }
             }
-            // The server's own state on a player's game: its flags, never a peer (§26.59).
+            // The server's own state on a player's game: its flags, never a peer (§26.60).
             Event::State { id: nvf_net::net::NOBODY, state } if !is_host => {
                 if online_state.server_more.is_none() {
                     info!("online: the server's first state heard (flags {:#04x})", state.more);

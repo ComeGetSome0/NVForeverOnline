@@ -1,6 +1,6 @@
 //! Arm wrestling in online play (queue item 199, part B): one match, decided by the server.
 //!
-//! - **Who decides** [design, owner's spec item 199: "host-authoritative"; §26.59: the
+//! - **Who decides** [design, owner's spec item 199: "host-authoritative"; §26.60: the
 //!   server]: with another player near, the server runs the match (its meter) and every
 //!   game only draws it. A player's taps go to the server as a running count
 //!   ([`ArmAction::Taps`]: the count so far this match, sent again and again, so a lost
@@ -596,7 +596,7 @@ impl Plugin for ArmOnlinePlugin {
     }
 }
 
-/// Which game decides the matches this one plays (§26.59): the server, so that two players
+/// Which game decides the matches this one plays (§26.60): the server, so that two players
 /// wrestle the same match; a player with nobody else near decides its own (its bouts with
 /// the NPC opponent, who sits on this game's stool: the server has no player in the saloon
 /// to find the table with), and keeps one it began.

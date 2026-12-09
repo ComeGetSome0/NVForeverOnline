@@ -5682,3 +5682,62 @@ own (`-2`, `-3`...). Smoke: the five online scenarios, save-load and save-write 
 photo-mode-online-hold fails as it did before the rename (photo mode never opens in that
 run). Not checked live: a player logging in to an account with the renamed token (needs
 the player's password).
+
+### 26.60 After the architecture review: the A/B, the duel cut, host vestiges, state split (1), story facts, the roulette wheel on the server (2026-12-09)
+
+(§26.59 is the bank's, on its own branch.)
+
+**The A/B** (22df039a4, before the refactor, against ce1122d02, both `--release`, two
+servers side by side, 30 netbots each of its own build, uptime 90–210 s):
+
+| | tick 60 before | tick 60 after | HZ=0 before | HZ=0 after |
+|---|---|---|---|---|
+| frames a second | 37.1 | 36.2 | 87 | 93 |
+| CPU of one core | 59 % | 60 % | 15 % | 16 % |
+| CPU a frame | 15.9 ms | 16.5 ms | 1.71 ms | 1.73 ms |
+| sent | 1586 KB/s | 1614 KB/s | 1846 KB/s | 1876 KB/s |
+| memory | 1698 MB | 1698 MB | 1712 MB | 1694 MB |
+
+The refactor neither gained nor lost: the differences are within the run's noise.
+`frame_ms` is the mean `Time::delta`, the time from frame to frame with the runner's sleep
+in it: while the server keeps up it is the tick's period (33.3 ms at 30), never the work.
+At tick 60 with 30 bots the server makes ~37 frames, ~27 ms each, of which ~16 ms are CPU.
+NVF-STATUS now has `work_ms`: First to Last of a frame, without the sleep. [hypothesis,
+not profiled] at tick 60 the CPU a frame is ten times HZ=0's: something that runs by real
+time (fixed steps catching up) does the extra work; to look at when performance is back.
+
+**The duel is gone** (owner: cut, not moved): the interaction wheel has two halves (trade,
+caravan); the duel's prompts, aids, throws and hit spares went with it (knockdown throws
+stay, `knockdown_falls`). Its social codes now read as nothing; no protocol change.
+
+**Host vestiges**: `net::NOBODY` (0) names the server's own messages; a client keeps the
+server's state and name (`server_more`, `server_name`) instead of a peer of id 0, so no
+SERVER-flag filters are left in the players list, the map, the social mates, the
+visibility check and the respawn target; `ClientReplication` lost `host`/`host_place`; the
+client's syncing waits for no host. `nvf_play::online::SERVER` is the same id for the
+minigames; arm wrestling and the drinking contest have no `HOST` left.
+
+**OnlineState split, part 1**: chat (`Chats`), the game master (`Gms`), safe zones
+(`Zones`) and campfires (`Shared`) are their own resources; replication fills their
+inboxes. Left in `OnlineState`: the link, peers, the server's state, lobby/join fields,
+doors, progress, stash, plugin sync, prediction, talk, replication queues, the end.
+
+**Story facts** (`server::revisions`, `Seen`): every round of `world_respawn` (2 s) the
+server compares doors (open or shut, of the references that changed and have no
+teleport), quests (stages done, running/completed/failed) and, every 30 s, quest script
+variables with what it kept, and keeps what changed as facts (`open`, `stage`, `quest`,
+`qvar`). They are put back over the snapshot at the start, as the clocks' are; a stage
+put back is marked done without running its result script. A crash now loses at most
+those 2 s (30 s of script variables) instead of up to the snapshot's 5 minutes.
+
+**Minigames on the server, first table**: the roulette wheel. Once everyone at a wheel is
+done betting, its owner asks the server for the spin (`RouletteAction::Spin`, its bets
+with it); the server rolls the pocket, answers (`Roll`) and keeps what each player's bets
+bring back (the others' bets read from their views); `wagers` pays exactly that, no longer
+up to 36 times the stake (the bet back when the server spun none). Unanswered for 4 s, the
+players bet again. Arm wrestling between two players is the server's match again (since
+phase G each game ran its own); a player alone runs its own NPC bouts (the server has no
+player in the saloon to seat the opponent). The drinking contest is decided by the lowest
+id's game near the bottle (it runs on that game's screen). Blackjack's cards, poker,
+darts, pool, fillet and caravan are still the client's within `wagers`' limits: next.
+(The owner asked to cut arm wrestling and the drinking contest too, then kept them.)

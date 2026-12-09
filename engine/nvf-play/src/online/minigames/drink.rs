@@ -1,7 +1,7 @@
 //! The drinking contest in online play, and its stakes (drink-b): one contest at a bottle, run by
 //! the host's game, drawn the same on every screen.
 //!
-//! - **Who decides** [design; §26.59]: of the players near the bottle, the game of the one
+//! - **Who decides** [design; §26.60]: of the players near the bottle, the game of the one
 //!   with the lowest id keeps the lobby ([`Book`]) and runs the contest
 //!   (`crate::drink_contest`'s screen, through its `DrinkLink`); alone, the player's own
 //!   game does, as in single player. (It was the host's; the server has no screen to run
@@ -795,7 +795,7 @@ fn page_keys(keys: crate::bindings::ModeInput, mut page: ResMut<StakePage>) {
     }
 }
 
-/// Which game decides the contests this one joins (§26.59): alone, this one; with other
+/// Which game decides the contests this one joins (§26.60): alone, this one; with other
 /// players near, the one of the lowest id among them (the server has no screen to run a
 /// contest on: not yet the server's [design]).
 fn decides_here(t: Option<&Tables>) -> bool {

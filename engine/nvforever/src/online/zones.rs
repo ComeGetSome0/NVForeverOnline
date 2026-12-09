@@ -67,7 +67,7 @@ fn parse(line: &str) -> (bool, &str, Option<f32>, Option<&str>) {
     }
 }
 
-/// The server's zones and who is in which (module notes). Its own resource (§26.59).
+/// The server's zones and who is in which (module notes). Its own resource (§26.60).
 #[derive(Resource, Default)]
 pub struct Zones {
     zones: Option<Vec<Zone>>,

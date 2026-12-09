@@ -496,7 +496,7 @@ pub(super) fn loose_server(time: Res<Time>, mut online_state: ResMut<OnlineState
 }
 
 /// The chat's, the game master's and the safe zones' inboxes, filled here and read by their
-/// own systems (§26.59: their own resources, out of `OnlineState`).
+/// own systems (§26.60: their own resources, out of `OnlineState`).
 type Talk<'a> = (&'a mut super::chat::Chats, &'a mut super::gm::Gms, &'a mut super::zones::Zones);
 
 /// The host's side and the guest's, each frame (module notes).

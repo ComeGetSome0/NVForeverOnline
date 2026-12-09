@@ -188,7 +188,7 @@ pub(in crate::online) fn syncing(
         return;
     }
     // (Once the screen also waited for the start place's NPCs when this player was there,
-    // the host's place of the peer model; a server has none, online-server.md §26.59.)
+    // the host's place of the peer model; a server has none, online-server.md §26.60.)
     if ready(now, st.answered, crepl.presence.complete) {
         down(&mut st, &mut screen, "synced");
     }

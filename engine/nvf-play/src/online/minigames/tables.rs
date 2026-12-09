@@ -111,7 +111,7 @@ pub struct Tables {
     /// what they paid).
     pub rolls: Vec<SlotsPlay>,
     /// An online server's: what its roulette spins pay each player at the wheel
-    /// (`online::wagers` pays only that, §26.59).
+    /// (`online::wagers` pays only that, §26.60).
     pub roulette_pays: Vec<RoulettePay>,
 }
 
@@ -521,7 +521,7 @@ impl RouletteView {
     }
 }
 
-/// A roulette wheel's actions in online play (§26.59): the server spins every wheel.
+/// A roulette wheel's actions in online play (§26.60): the server spins every wheel.
 ///
 /// - [`RouletteAction::Spin`] (the wheel's owner, its table the casino): every player at
 ///   the wheel is done betting; the owner's bets go with it (its view may not have reached

@@ -17,7 +17,7 @@
 //!   the revisions after it, in the order they were kept ([`nvf_store::FactRow`]): an actor
 //!   that died, a lock opened, a respawn clock started, an object reset; a door opened or
 //!   shut, a quest's stage done, a quest started, completed or failed, a quest script's
-//!   variable (§26.59, [`Seen`]). A clock's fact is kept
+//!   variable (§26.60, [`Seen`]). A clock's fact is kept
 //!   within [`super::respawn`]'s round (2 s) of its happening, with a dead actor's body
 //!   as it lies (its contents as rows, so a weapon it dropped and a player took is not
 //!   in it again); a snapshot of revision `n` takes the facts of `n` and before away in
@@ -113,13 +113,13 @@ pub(in crate::online) enum Fact {
     Started { kind: ClockKind, days: f32, body: Option<(Option<FormId>, [f32; 3])> },
     /// The object was reset by its `kind` clock.
     Reset(ClockKind),
-    /// A door (no load door) stands open or shut (§26.59).
+    /// A door (no load door) stands open or shut (§26.60).
     Open(bool),
-    /// A quest's stage was done (§26.59).
+    /// A quest's stage was done (§26.60).
     Stage(i32),
-    /// A quest's running, completed and failed flags (§26.59).
+    /// A quest's running, completed and failed flags (§26.60).
     Quest { running: bool, completed: bool, failed: bool },
-    /// A quest script's variable `index` holds `value` (§26.59).
+    /// A quest script's variable `index` holds `value` (§26.60).
     Var { index: u16, value: fnv_script::vm::Value },
 }
 
@@ -238,7 +238,7 @@ pub(in crate::online) struct Applied {
     pub unlocked: usize,
     pub clocks: usize,
     pub reset: usize,
-    /// Doors, stages, quests' flags and variables put back (§26.59).
+    /// Doors, stages, quests' flags and variables put back (§26.60).
     pub doors: usize,
     pub stages: usize,
     pub quests: usize,
@@ -365,7 +365,7 @@ impl FactWorld for Live<'_, '_> {
 }
 
 /// What the server's world showed at the last look, for the facts of doors, quests and
-/// quest scripts' variables (§26.59): each changed since is kept as a fact. The first look
+/// quest scripts' variables (§26.60): each changed since is kept as a fact. The first look
 /// after a start only takes the world as it is (the snapshot and the facts put back hold
 /// it already).
 #[derive(Default)]
@@ -574,7 +574,7 @@ mod tests {
         assert_eq!(apply(&mut fresh, &facts, 4, None), Applied::default());
     }
 
-    /// §26.59: a door, a quest's stage and flags and a quest variable kept after the
+    /// §26.60: a door, a quest's stage and flags and a quest variable kept after the
     /// snapshot come back, in order (the door shut again after it was opened stays shut),
     /// and twice changes nothing more.
     #[test]

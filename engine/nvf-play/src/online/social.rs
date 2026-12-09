@@ -3,7 +3,7 @@
 //! styled as the weapon wheel's with **Trade** and **Play Caravan**. Choosing one asks the
 //! other player with a Y/N prompt that names the sender ([`invite`]). The duel the wheel
 //! had was removed (owner, 2026-12-09): each game judged its own shots and the stake
-//! moved on the two games' word (online-server.md §26.59).
+//! moved on the two games' word (online-server.md §26.60).
 //!
 //! - **Trade** ([`trade`]): Fallout 76's player vending: browse the other's inventory and
 //!   ask for items; the owner prices each item asked for (a price for one); the asker buys

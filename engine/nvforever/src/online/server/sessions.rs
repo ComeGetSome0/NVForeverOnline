@@ -64,7 +64,7 @@ pub(in crate::online) fn release(online_state: &mut OnlineState, vet: &mut crate
     online_state.predict.keep(other_session);
     // The chat's, the game master's, the safe zones' and the campfires' share go with the
     // session by themselves: they keep only live sessions' (`chat`, `gm`, `zones`,
-    // `campfires`, §26.59).
+    // `campfires`, §26.60).
     online_state.plugin_sync.forget(entry.id);
     chars.standing_sent.remove(&entry.id);
     online_state.stash.forget(entry.id);

@@ -33,7 +33,7 @@ pub(super) mod world;
 pub(super) fn add(app: &mut App) {
     use OnlineSet::*;
     app.init_resource::<admin::Admin>()
-        // The frame's work timed for the status line (`work_ms`, §26.59).
+        // The frame's work timed for the status line (`work_ms`, §26.60).
         .add_systems(First, admin::frame_began)
         .add_systems(Last, admin::frame_ended)
         .init_resource::<events::Events>()

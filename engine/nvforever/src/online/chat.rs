@@ -25,7 +25,7 @@ const EVERY: f32 = 0.5;
 /// The server's state: each player's session's last line's time (by session: a new
 /// player in a slot has its own, stage 5).
 ///
-/// Its own resource (§26.59), with the lines heard (`replication` fills it), so the chat's
+/// Its own resource (§26.60), with the lines heard (`replication` fills it), so the chat's
 /// systems only read [`OnlineState`].
 #[derive(Resource, Default)]
 pub struct Chats {

@@ -231,7 +231,7 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<
                 }
                 store.fact(Fact::Started { kind, days, body }.row(r, current()));
             }
-            // Doors, quests' stages and flags, quest scripts' variables (§26.59): what
+            // Doors, quests' stages and flags, quest scripts' variables (§26.60): what
             // changed since the last look. Before, up to a snapshot's 5 minutes of them
             // were lost in a fall.
             let facts = looked.look(game, now);

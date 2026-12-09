@@ -47,7 +47,7 @@ const OWN_HELD: f32 = 3.0;
 /// (seconds) of the first are one request.
 const COPIES_WITHIN: f32 = 0.5;
 
-/// What online keeps of the campfires: its own resource (§26.59).
+/// What online keeps of the campfires: its own resource (§26.60).
 #[derive(Resource, Default)]
 pub(super) struct Shared {
     /// A host's: the campfires lit in its game, and guests' requests (who, which) not yet
