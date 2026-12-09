@@ -5973,6 +5973,18 @@ real time, by character, kept in the store; `/daily`), `online` (`/online` in a 
 `arena` (players hurt one another only in the arena's cell, set in its `package.toml`; a
 win pays caps; `/arena top`, `join`, admins' `open`/`close`).
 
+**Checked** (2026-12-09, release-quick): clippy on every crate touched; nvf-lua's 12 tests;
+the windows' round trip and golden packets. Live, on a copy of the owner's test server
+(its server.toml and database, schema 12 → 13, the bank B2 merged): the three examples
+loaded; two netbots got the daily reward at once and a second `/daily` was refused with
+the time left; `/online` and `/arena top` from the chat; a bot's punch on the other
+refused by the arena's hook outside the arena; the console's `lua` (each package's calls
+and memory, 574-636 KB), `online`, `lua reload online`, `lua run online return
+nvf.players.count()` (2), `lua off arena`, `lua reload arena`; `lua_ms` at most 0.15 ms a
+frame. A headless player's game: a new account and character, the reward, `/online`
+opened its window ("1 lines, 1 buttons") and the window's `close` pressed went back to the
+server. Smoke `online-lua-scripts` (fixture `tools/smoke/fixtures/netbot-lua.txt`) passes.
+
 Merged with the bank (§26.59): `script_kv` is schema 13 after the bank's 12, the windows'
 kind 15 and protocol 186 after the bank's terminal kind 14 and 185.
 

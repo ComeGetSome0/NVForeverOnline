@@ -37120,3 +37120,30 @@ forbid = [
   { re = 'netbot \d: step \d+ `waitchat .*" not heard', label = "every notice waited for heard" },
   { re = 'netbot \d: step .*not sent: ', label = "no step left unsent for a value never heard" },
 ]
+
+[[scenario]]
+name = "online-lua-scripts"
+source = "online-server.md §26.63: Lua on the server: the example packages (tools/online/scripts) loaded, their chat commands, the daily reward kept, the arena's damage hook, the console's lua commands"
+note = "the server starts two netbots (`bots`) named Tester1/Tester2 (NVF_NETBOT_NAME); the script is tools/smoke/fixtures/netbot-lua.txt; the console asks `lua`, `online`, reloads and runs a line after it"
+areas = ["online"]
+paths = ["engine/nvf-lua/**", "engine/nvforever/src/online/server/scripting.rs", "engine/nvforever/src/online/chat.rs", "tools/online/scripts/**", "tools/smoke/fixtures/netbot-lua.txt"]
+args = ["--play", "--server", "--host", "27995", "--cell", "Goodsprings", "--hour", "12", "--pvp", "on", "--scripts", "{repo}/tools/online/scripts", "--first-join", "{repo}/tools/smoke/fixtures/online-first-join.txt", "--spawn-points", "{repo}/tools/smoke/fixtures/online-spawn-points.txt", "--start-kit", "{repo}/tools/smoke/fixtures/online-start-kit.txt"]
+env = { NVFOREVER_HOME = "online-lua-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 110 1024;70:lua;72:online;74:lua reload online;76:lua run online return nvf.players.count();78:lua off arena;80:lua reload arena", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-lua.txt" }
+run_seconds = 90
+expect = [
+  { re = 'lua: 3 script packages loaded from .* \(arena, daily-reward, online\)', label = "the three examples loaded" },
+  { re = 'lua\[daily-reward\]: Tester1 took the daily reward', label = "the daily reward given" },
+  { text = "Your daily reward is ready again in", label = "a second /daily refused" },
+  { re = 'chat: Tester1: /online \(script online\)', label = "a script's command from the chat" },
+  { re = 'Tester2.s hit on Tester1 refused by a script: Players fight only in the arena', label = "the arena's damage hook" },
+  { re = 'NVF-REPLY daily-reward: on; .* commands: daily', label = "the console's lua list" },
+  { re = 'lua\[online\]: 2 of \d+ players online', label = "a script's command from the console" },
+  { re = 'lua\[online\]: reloaded', label = "a reload" },
+  { text = "NVF-REPLY 2", label = "lua run's answer" },
+  { re = 'lua\[arena\]: reloaded', label = "a package turned off comes back on reload" },
+  { re = '"lua_ms":\{"most":', label = "the status line's lua time" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { re = 'lua\[[a-z-]+\]: .*(error|cut)', label = "no script error or cut" },
+]
