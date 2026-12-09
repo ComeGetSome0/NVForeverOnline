@@ -1,4 +1,4 @@
-//! The other players of an online game (docs/design/coop-save.md): what a save keeps of
+//! The other players of an online game (docs/design/online-save.md): what a save keeps of
 //! players 2–4. Player 1 is the game's own player (`FormId::PLAYER_REF`, [`PlayerState`],
 //! its `RefExtra`); each other player has a [`OnlineCharacter`] holding the same kinds of state
 //! for that character alone. The quests, the world and everything else the game saves
@@ -434,7 +434,7 @@ impl OnlineCharacter {
 
 /// Why a list of online players cannot be kept.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CoopError {
+pub enum RosterError {
     #[error("online player slot {0}: slots are {FIRST_ONLINE_SLOT} to {MAX_PLAYERS}")]
     BadSlot(u8),
     #[error("online player slot {0} given twice")]
@@ -442,14 +442,14 @@ pub enum CoopError {
 }
 
 /// Check a list of online players and put it in slot order.
-pub fn checked(mut players: Vec<OnlineCharacter>) -> Result<Vec<OnlineCharacter>, CoopError> {
+pub fn checked(mut players: Vec<OnlineCharacter>) -> Result<Vec<OnlineCharacter>, RosterError> {
     players.sort_by_key(|p| p.slot);
     for (i, p) in players.iter().enumerate() {
         if !(FIRST_ONLINE_SLOT..=MAX_PLAYERS).contains(&p.slot) {
-            return Err(CoopError::BadSlot(p.slot));
+            return Err(RosterError::BadSlot(p.slot));
         }
         if i > 0 && players[i - 1].slot == p.slot {
-            return Err(CoopError::Twice(p.slot));
+            return Err(RosterError::Twice(p.slot));
         }
     }
     Ok(players)
@@ -463,7 +463,7 @@ impl Game<'_> {
     }
 
     /// Put in (or replace) the player of `p.slot`.
-    pub fn set_online_player(&mut self, p: OnlineCharacter) -> Result<(), CoopError> {
+    pub fn set_online_player(&mut self, p: OnlineCharacter) -> Result<(), RosterError> {
         let mut all: Vec<OnlineCharacter> = self.online.iter().filter(|q| q.slot != p.slot).cloned().collect();
         all.push(p);
         self.online = checked(all)?;

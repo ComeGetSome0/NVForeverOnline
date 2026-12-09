@@ -18,7 +18,7 @@
 //!   player's character be kept (`characters::Kept::made_here`) and brings it to the
 //!   first-join point with the starting kit (`online::life`); a refused one is in the audit.
 //!
-//! Test aid `NVF_COOP_TEST_SHEET=<JSON>`: what the sheet says in place of the menus'
+//! Test aid `NVF_ONLINE_TEST_SHEET=<JSON>`: what the sheet says in place of the menus'
 //! (any of `special`, `tags`, `traits`), put on the player before it is sent; a
 //! refused one is not made again.
 //!
@@ -35,7 +35,7 @@ use nvf_net::repl::{self, Account};
 const STEPS: [u16; 4] = [menus::RACE, menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS];
 
 /// The test aid (module notes).
-const SHEET_ENV: &str = "NVF_COOP_TEST_SHEET";
+const SHEET_ENV: &str = "NVF_ONLINE_TEST_SHEET";
 
 /// Both sides' state (module notes).
 #[derive(Default)]

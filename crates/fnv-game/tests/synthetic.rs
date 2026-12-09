@@ -1001,18 +1001,18 @@ fn a_load_starts_the_start_enabled_quests_the_save_does_not_hold() {
     assert!(!h.quest_state(q()).running);
 }
 
-/// Players 2–4 of an online game (docs/design/coop-save.md): each keeps its own actor
+/// Players 2–4 of an online game (docs/design/online-save.md): each keeps its own actor
 /// (inventory, place), values (health damage), character and effects through a save,
 /// apart from the game's own player and from each other; the quests stay shared.
 #[test]
 fn online_players_round_trip_apart_from_the_player() {
-    use fnv_game::online::character::{CoopError, OnlineCharacter};
+    use fnv_game::online::character::{RosterError, OnlineCharacter};
     let f = fixture();
     let mut g = game(&f);
     g.new_game();
     g.world.get(FormId::PLAYER_REF).unwrap();
     // A one-player snapshot writes no `online`.
-    assert!(!serde_json::to_string(&g.snapshot()).unwrap().contains("\"coop\""));
+    assert!(!serde_json::to_string(&g.snapshot()).unwrap().contains("\"online\""));
     let health = 16u16;
     let mut p2 = OnlineCharacter::copy_of_player(&g, 2).unwrap();
     p2.character.name = Some("Second".into());
@@ -1028,8 +1028,8 @@ fn online_players_round_trip_apart_from_the_player() {
     g.set_online_player(p4).unwrap();
     g.set_online_player(p2.clone()).unwrap();
     assert_eq!(g.online.iter().map(|p| p.slot).collect::<Vec<_>>(), vec![2, 4]);
-    assert_eq!(g.set_online_player(OnlineCharacter { slot: 1, ..p2.clone() }), Err(CoopError::BadSlot(1)));
-    assert_eq!(g.set_online_player(OnlineCharacter { slot: 5, ..p2.clone() }), Err(CoopError::BadSlot(5)));
+    assert_eq!(g.set_online_player(OnlineCharacter { slot: 1, ..p2.clone() }), Err(RosterError::BadSlot(1)));
+    assert_eq!(g.set_online_player(OnlineCharacter { slot: 5, ..p2.clone() }), Err(RosterError::BadSlot(5)));
     g.set_stage(FormId(QUEST), 10);
     let s = g.snapshot();
     let text = serde_json::to_string(&s).unwrap();
@@ -4346,7 +4346,7 @@ fn player_control_locks_are_kept_per_plugin() {
 }
 
 /// Only a story script's locks hold an online host's guests (owner, 2026-11-09: "only story
-/// scenes", coop-replication.md §7.1): a quest's lock is a story lock, an object
+/// scenes", online-replication.md §7.1): a quest's lock is a story lock, an object
 /// script's on something the player uses is not, and EnablePlayerControls clears both.
 #[test]
 fn only_a_story_scripts_lock_is_a_story_lock() {
@@ -5438,7 +5438,7 @@ fn a_campfire_whose_script_places_the_fire_is_lit_off_the_list() {
     assert!(g.light_campfire(other).is_err());
 }
 
-/// Online replication, phase 4 (docs/design/coop-replication.md §11): a guest's game runs
+/// Online replication, phase 4 (docs/design/online-replication.md §11): a guest's game runs
 /// none of the world's logic. The story's quests (its plugins in `story_plugins`) and the
 /// world references' GameMode and OnLoad blocks stop; a mod's quest goes on; with the gate
 /// off (solo and the host) everything runs as before.

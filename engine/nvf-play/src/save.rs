@@ -68,8 +68,8 @@ use std::sync::{mpsc, Mutex};
 
 mod death_recovery;
 
-pub const BODY_FORMAT: &str = "nvf.save.body/1";
-pub const ENGINE_FORMAT: &str = "nvf.engine.state/1";
+pub const BODY_FORMAT: &str = fnv_save::BODY_FORMAT;
+pub const ENGINE_FORMAT: &str = fnv_save::ENGINE_FORMAT;
 
 /// The thumbnail's size (design §5 q8).
 pub const THUMB_W: u32 = 512;
@@ -181,15 +181,13 @@ pub struct EngineSnapshot {
     /// Parts kept by other crates ([`SaveHook`]).
     #[serde(default)]
     pub extra: BTreeMap<String, serde_json::Value>,
-    /// The same part of players 2–4 of an online game (docs/design/coop-save.md); absent
+    /// The same part of players 2–4 of an online game (docs/design/online-save.md); absent
     /// for one player.
-    // The saved key keeps its old name until the files move to the online names
-    // (online-server.md §26.42).
-    #[serde(rename = "coop", default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub online: Vec<OnlinePlayerView>,
 }
 
-/// The engine's part of one of players 2–4 (docs/design/coop-save.md): the fields of
+/// The engine's part of one of players 2–4 (docs/design/online-save.md): the fields of
 /// [`EngineSnapshot`] that belong to one player. The Pip-Boy's active quest and the other
 /// crates' parts stay shared.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1272,7 +1270,7 @@ mod tests {
 
     #[test]
     fn an_engine_snapshot_without_new_fields_still_reads() {
-        let e: EngineSnapshot = serde_json::from_str(r#"{"format":"nvf.engine.state/1"}"#).unwrap();
+        let e: EngineSnapshot = serde_json::from_str(r#"{"format":"nvf.engine.state/2"}"#).unwrap();
         assert_eq!(e, EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() });
         assert!(e.chosen_ammo.is_empty());
         let full = EngineSnapshot {
@@ -1293,7 +1291,7 @@ mod tests {
         assert_eq!(back, full);
         // One player writes no `online`, and empty `chosen_ammo` is omitted.
         let minimal = serde_json::to_string(&EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() }).unwrap();
-        assert!(!minimal.contains("coop"));
+        assert!(!minimal.contains("online"));
         assert!(!minimal.contains("chosen_ammo"));
     }
 

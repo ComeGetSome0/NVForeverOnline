@@ -190,7 +190,7 @@ pub struct Kept {
     /// down to it first and not taken again.
     pub(super) fall_credit: std::collections::BTreeMap<SessionId, (f32, Instant)>,
     /// The client: its watch over its items (`online::holdings`), and the forged item of a
-    /// test (`NVF_COOP_TEST_FORGE`) added.
+    /// test (`NVF_ONLINE_TEST_FORGE`) added.
     tracker: super::holdings::Tracker,
     forged: bool,
     /// The client: what each trade asked takes from the player, by serial, until answered.
@@ -662,6 +662,9 @@ fn open_store(k: &mut Kept) {
     k.store_tried = true;
     match store_path().map(|p| (nvf_store::Store::open(&p), p)) {
         Some((Ok(mut s), p)) => {
+            for n in s.opened_notes() {
+                info!("characters: database: {n}");
+            }
             info!("characters: the server's database is {} ({} characters kept), written on a thread of its own", p.display(), s.characters().map_or(0, |c| c.len()));
             // Stakes up when it last stopped go back to their characters, once, before any
             // character is read (§26.45).
@@ -1363,14 +1366,14 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
         info!("holdings: the server's {} taken ({} items listed): {} changed here {changed:?}", if whole { "items" } else { "counts" }, items.len(), changed.len());
     }
     let now = clock();
-    // A test's forged item (`NVF_COOP_TEST_FORGE=items:<form>:<count>`), never told: the
+    // A test's forged item (`NVF_ONLINE_TEST_FORGE=items:<form>:<count>`), never told: the
     // server's checksum finds it and takes it back.
     if !k.forged && k.ready.is_some_and(|t| t.elapsed() >= Duration::from_secs(10)) {
         k.forged = true;
-        let forge = std::env::var("NVF_COOP_TEST_FORGE").ok();
+        let forge = std::env::var("NVF_ONLINE_TEST_FORGE").ok();
         if let Some((form, count)) = forge.as_deref().and_then(forge_of) {
             let n = sim.world.add_item(p, FormId(form), count).map(|_| count).unwrap_or(0);
-            warn!("holdings: NVF_COOP_TEST_FORGE: {n} of {form:#010X} added here alone; the server should take them back");
+            warn!("holdings: NVF_ONLINE_TEST_FORGE: {n} of {form:#010X} added here alone; the server should take them back");
         }
         // A forged level and attributes (`level:<n>`), never told: the next character sent
         // parts from the server's, which sends its own (stage 3).
@@ -1378,7 +1381,7 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
             rt.game.player.level = Some(level);
             rt.game.sync_player_level();
             nvf_play::script::with_world(rt, sim, |rt| fnv_game::chargen::SpecialSheet::new([10; 7]).apply(&mut rt.game));
-            warn!("holdings: NVF_COOP_TEST_FORGE: level {level} and every attribute 10 here alone; the server should take them back");
+            warn!("holdings: NVF_ONLINE_TEST_FORGE: level {level} and every attribute 10 here alone; the server should take them back");
         }
     }
     // The level-ups this player took, asked of the server (stage 3).
@@ -1449,20 +1452,20 @@ fn health_damage(g: &fnv_game::Game, r: FormId) -> f64 {
     g.extra.get(&r).and_then(|x| x.av_damage.get(&fnv_game::actor_values::HEALTH)).copied().unwrap_or(0.0)
 }
 
-/// `NVF_COOP_TEST_FORGE=god` (a test aid, stage 2): this client keeps its player's health
+/// `NVF_ONLINE_TEST_FORGE=god` (a test aid, stage 2): this client keeps its player's health
 /// whole, as a cheat would; the server still counts the damage and says when it dies.
 fn god() -> bool {
     static GOD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *GOD.get_or_init(|| {
-        let on = std::env::var("NVF_COOP_TEST_FORGE").is_ok_and(|v| v.trim() == "god");
+        let on = std::env::var("NVF_ONLINE_TEST_FORGE").is_ok_and(|v| v.trim() == "god");
         if on {
-            warn!("holdings: NVF_COOP_TEST_FORGE=god: this player's health is kept whole here; the server decides");
+            warn!("holdings: NVF_ONLINE_TEST_FORGE=god: this player's health is kept whole here; the server decides");
         }
         on
     })
 }
 
-/// `NVF_COOP_TEST_FORGE`'s `items:<form>:<count>` (the form in hex).
+/// `NVF_ONLINE_TEST_FORGE`'s `items:<form>:<count>` (the form in hex).
 fn forge_of(v: &str) -> Option<(u32, i32)> {
     let mut it = v.trim().split(':');
     if it.next()? != "items" {

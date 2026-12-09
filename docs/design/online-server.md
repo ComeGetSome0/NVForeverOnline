@@ -2,7 +2,7 @@
 
 Status: **approved direction; owner's rulings of 2026-11-25 in §13** (all ruled).
 Phase P1 is being built on the local branch `online/p1-server`.
-Private co-op fork only, like `coop-replication.md` and `coop-save.md`. Section 13 lists
+Private co-op fork only, like `online-replication.md` and `online-save.md`. Section 13 lists
 the decisions this needs. Section 12 lists the phases; each phase is shippable on its own
 and gets its own issue and branch.
 
@@ -31,7 +31,7 @@ one-player game never needed (§8). Later, code mods (`code-mods.md`) for server
   design.
 - Native server plugins (DLLs). Server logic beyond scripts goes through code mods.
 - Changing solo play. With no server running, no new code path runs, and saves stay
-  byte-identical, as `coop-replication.md` R1 requires of co-op.
+  byte-identical, as `online-replication.md` R1 requires of co-op.
 
 ## 2. Where we start
 
@@ -305,7 +305,7 @@ everyone: it must not. Each player's state goes only to the players whose areas 
 The compact actor stream already rates actors by distance and view [observed:
 `replication.rs` module notes]. [design] Each player is sent only what is within its own
 area (§3, `areas`): actors, changes, presence, speech lines, sounds. The other players are
-sent like any actor. Budget per player: `coop-replication.md` R4's 30 KB/s in a busy
+sent like any actor. Budget per player: `online-replication.md` R4's 30 KB/s in a busy
 cell.
 
 ### 9.3 Authority
@@ -796,7 +796,7 @@ since an admin's commands are actions the server must check like any other.
 
 The engine has no database today [observed 2026-11-25: no database crate in any
 `Cargo.toml`, none planned in `dependencies.md`]; saves are files in its own format
-(`coop-save.md`). A server of 150 players that drops loot on death (D5) and keeps
+(`online-save.md`). A server of 150 players that drops loot on death (D5) and keeps
 characters only on itself (D7) needs storage where an item moving between two owners
 is one transaction, and a crash never leaves it in both or in neither.
 
@@ -3396,7 +3396,7 @@ decode, 2026-12-06]. [design]:
 
 The owner, 2026-11-26 (D10): "shared: one instance on the server, whoever takes it
 first gets it". Co-op's rule is the opposite: each player rolls and loots its own copy
-of every container and corpse (`coop-replication.md` §6.4, owner 2026-11-07). On an
+of every container and corpse (`online-replication.md` §6.4, owner 2026-11-07). On an
 online server [design]:
 
 - **Every container and body is one, on the server**: the world's containers, NPCs'
@@ -3424,7 +3424,7 @@ online server [design]:
 ### 18.2 Prediction
 
 Co-op today: each game decides where its own player stands and sends it; the others'
-actors are drawn interpolated [observed: `coop-replication.md` §6.3, about 10 Hz, drawn
+actors are drawn interpolated [observed: `online-replication.md` §6.3, about 10 Hz, drawn
 between the last two states]. Nothing is predicted or rolled back, so a client could
 send any position. [design] On an online server:
 
@@ -4140,7 +4140,7 @@ file, a save, the database, the network or the owner's scripts hold them:
   `NVFCoopHealingHands`, `NVFCoopQuackSurgeon`;
 - the launcher's `nvforever-coop.exe`, its firewall rule "NVForever Co-Op", its home folders
   ("<name> Co-op", `coop`) and its page name `coop` in its settings;
-- the documents `coop-replication.md`, `coop-save.md`, history (26.1-26.41, the archive) and
+- the documents `online-replication.md`, `online-save.md`, history (26.1-26.41, the archive) and
   scenario names (`photo-mode-coop-hold`, `slots-coop-*` in notes).
 
 A `git grep -i coop` of the code (not vendor) now finds only those, the tests that check

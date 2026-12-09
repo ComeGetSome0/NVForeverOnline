@@ -1,7 +1,7 @@
 //! Shared containers on an online server (private fork, docs/design/online-server.md §18.1,
 //! D10, phase P7): every container and body is one, in the server's world; whoever takes
 //! an item first has it. Online keeps its own rule (each player loots its own copy,
-//! coop-replication.md §6.4): none of this runs there.
+//! online-replication.md §6.4): none of this runs there.
 //!
 //! - **A client** with a container's menu open (not a pickpocket's) tells the server
 //!   (`nvf_net::repl::Stash::Open`), and puts the contents the server sends in place of

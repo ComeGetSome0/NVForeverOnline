@@ -46,7 +46,7 @@
 //!
 //! Not yet [design, P6's later steps]: a refused move kept from the other players (it
 //! still reaches them through the host), the server's own inventories. Test aid
-//! `NVF_COOP_TEST_FORGE=damage:<times>|speed:<units a second>|rise:<units a second>` makes
+//! `NVF_ONLINE_TEST_FORGE=damage:<times>|speed:<units a second>|rise:<units a second>` makes
 //! a client's game forge its hits or its moves (sideways or up), for the checks. Log: `authority: ...`.
 
 use bevy::prelude::*;
@@ -124,7 +124,7 @@ pub const LAG_BACK: f32 = 0.2;
 const TRAIL_EVERY: f32 = 0.05;
 
 /// The forging test aid (module notes).
-pub const FORGE_ENV: &str = "NVF_COOP_TEST_FORGE";
+pub const FORGE_ENV: &str = "NVF_ONLINE_TEST_FORGE";
 
 /// The forging test aid's numbers: (damage times, speed).
 pub fn forged() -> (Option<f32>, Option<f32>) {

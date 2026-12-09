@@ -5,7 +5,7 @@
 # Decision D2, ruled 2026-11-25 (docs/handoff/online-d2-quests.md): these system quests
 # run; companions, the towns' freeform quests and the story state do not. The vendors'
 # and doctors' lines of barred quests are offered to the server's players all the same
-# (no entry needed here). Made from `fnvtool coop online-quests` on the ten masters.
+# (no entry needed here). Made from `fnvtool online quests` on the ten masters.
 
 # Generic behaviour, combat and hit barks
 Generic

@@ -1,8 +1,8 @@
-//! `fnvtool coop`: the online server's data checks (private fork; the command keeps its old name until
-//! the online names reach the files, online-server.md §26.42). `coop online-quests`
-//! lists the official masters' start-game-enabled quests for a server's keep list
-//! (docs/design/online-server.md §4, D2). Story co-op's `coop uniques` and `coop prereqs`
-//! went with it (2026-11-28, §19).
+//! `fnvtool online`: the online server's data checks (private fork). `online quests` lists the
+//! official masters' start-game-enabled quests for a server's keep list
+//! (docs/design/online-server.md §4, D2). `online migrate <home>` converts an NVForever home
+//! from the names of the builds before online stage 9 (§26.58; one-shot, as
+//! `fnv_save::rename_migration`).
 
 use anyhow::Context;
 use clap::Subcommand;
@@ -14,10 +14,18 @@ use serde_json::{json, Value};
 pub enum OnlineCmd {
     /// The official masters' start-game-enabled quests, for an online server's keep list
     /// (`nvforever --server --keep-quests`, docs/design/online-server.md §4, decision D2):
-    /// each with what tells a system quest from a story one (fnv.coop.online-quests/1).
-    OnlineQuests {
+    /// each with what tells a system quest from a story one (fnv.online.quests/1).
+    Quests {
         #[command(flatten)]
         a: crate::script_cmd::ScriptArgs,
+    },
+    /// Convert an NVForever home (its folder: saves, settings, session token) from the names
+    /// of the builds before online stage 9, once (the game does the same at its start). The
+    /// old saves are kept in `saves/before-online-rename`. A server's database converts when
+    /// the server opens it (schema 11, a copy kept beside it).
+    Migrate {
+        /// The home folder (`NVFOREVER_HOME`, e.g. a test build's `home-player`).
+        home: std::path::PathBuf,
     },
 }
 
@@ -93,13 +101,24 @@ fn load(a: &crate::script_cmd::ScriptArgs) -> anyhow::Result<(GameData, FormStor
 
 pub fn run(cmd: OnlineCmd) -> anyhow::Result<Value> {
     match cmd {
-        OnlineCmd::OnlineQuests { a } => {
+        OnlineCmd::Migrate { home } => {
+            anyhow::ensure!(home.is_dir(), "{} is not a folder", home.display());
+            let r = fnv_save::rename_migration::migrate_home(&home);
+            Ok(json!({
+                "home": home.display().to_string(),
+                "saves_converted": r.converted.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "saves_already_new": r.kept,
+                "notes": r.notes,
+                "failed": r.failed.iter().map(|(p, e)| json!({"file": p.display().to_string(), "why": e})).collect::<Vec<_>>(),
+            }))
+        }
+        OnlineCmd::Quests { a } => {
             let t0 = std::time::Instant::now();
             let (data, _, _, plugins) = load(&a)?;
             let rows = online_quest_rows(&data);
             let count = |k: &str| rows.iter().filter(|r| r["kind"] == k).count();
             Ok(json!({
-                "schema": "fnv.coop.online-quests/1",
+                "schema": "fnv.online.quests/1",
                 "load_order": plugins,
                 "summary": {"quests": rows.len(), "story": count("story"), "dialogue": count("dialogue"), "script": count("script")},
                 "quests": rows,

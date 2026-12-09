@@ -29,7 +29,7 @@
 //!   limited, and a link no player is heard on is forgotten after [`HALF_OPEN`]
 //!   ([`Links::prune`]). [`Links::counts`] says what was refused.
 //!
-//! Wire: the plain packets' magic `NVCO` and version, then one of the kinds below (none of
+//! Wire: the plain packets' magic `NVFO` and version, then one of the kinds below (none of
 //! them a message kind of `crate::net`).
 
 use std::collections::HashMap;
@@ -554,9 +554,9 @@ mod tests {
     #[test]
     fn a_handshake_seals_both_ways_and_learns_the_hosts_key() {
         let (mut host, mut guest, _) = pair();
-        let p = guest.seal(addr(1), 9, b"NVCO\x09\x01hello").unwrap();
+        let p = guest.seal(addr(1), 9, b"NVFO\x09\x01hello").unwrap();
         assert!(!p.windows(5).any(|w| w == b"hello"), "nothing readable on the wire");
-        assert_eq!(host.open(addr(2), 9, &p, true, now()), Opened::Plain(b"NVCO\x09\x01hello".to_vec()));
+        assert_eq!(host.open(addr(2), 9, &p, true, now()), Opened::Plain(b"NVFO\x09\x01hello".to_vec()));
         let back = host.seal(addr(2), 9, b"welcome").unwrap();
         assert_eq!(guest.open(addr(1), 9, &back, false, now()), Opened::Plain(b"welcome".to_vec()));
     }

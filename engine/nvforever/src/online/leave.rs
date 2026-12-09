@@ -21,10 +21,10 @@ use super::*;
 /// What a guest is told at the main menu after its server ended the game [design].
 pub const ENDED_TEXT: &str = "The server has ended the game.";
 /// Carries [`ENDED_TEXT`] into the main menu's run (`crate::handoff` keeps the variables).
-pub const ENDED_ENV: &str = "NVF_COOP_ENDED";
+pub const ENDED_ENV: &str = "NVF_ONLINE_ENDED";
 /// Set when a lobby ends, for the main menu's run: it neither hosts nor joins
 /// (`--host` and `--join` stay on its command line).
-pub const NO_LOBBY_ENV: &str = "NVF_COOP_NO_LOBBY";
+pub const NO_LOBBY_ENV: &str = "NVF_ONLINE_NO_LOBBY";
 /// The server ends the game as it quits (module notes).
 pub(super) fn host_ends(
     mut commands: Commands,

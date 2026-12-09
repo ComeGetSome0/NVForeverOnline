@@ -133,7 +133,7 @@ mod tests {
         let path = dir.join("null_float.nvfsave");
         let header = fnv_save::SaveHeader::new(SaveKind::Manual);
         // Mimics serde_json serializing an unsanitized NaN/Inf Value::Num as JSON null.
-        let body = br#"{"format":"nvf.save.body/1","game":{"instances":[[{"kind":"quest","quest":"00000810"},{"script":null,"vars":{"7":{"num":null}}}]]},"engine":{"format":"nvf.engine.state/1"}}"#;
+        let body = br#"{"format":"nvf.save.body/2","game":{"instances":[[{"kind":"quest","quest":"00000810"},{"script":null,"vars":{"7":{"num":null}}}]]},"engine":{"format":"nvf.engine.state/1"}}"#;
         fnv_save::write(&path, &header, &[], body, false).unwrap();
         let err = fnv_save::read_body::<fnv_save::SaveBody<fnv_game::game::GameSnapshot>>(&path).unwrap_err();
         assert!(err.to_string().contains("invalid type: null, expected f64"), "unexpected error: {err}");

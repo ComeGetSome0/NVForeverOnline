@@ -1099,9 +1099,9 @@ fn play(
             // ran ahead (its own loading screen or pause held it, or the host's moved the
             // host's) joins it again there (queue item, owner 2026-11-11: "online radio
             // sync") [design: a station is one broadcast for every player].
-            // Test aid `NVF_COOP_RADIO_NO_REJOIN=1`: no rejoining (the old behaviour, to
+            // Test aid `NVF_ONLINE_RADIO_NO_REJOIN=1`: no rejoining (the old behaviour, to
             // measure).
-            let rejoin = std::env::var_os("NVF_COOP_RADIO_NO_REJOIN").is_none_or(|v| v == "0");
+            let rejoin = std::env::var_os("NVF_ONLINE_RADIO_NO_REJOIN").is_none_or(|v| v == "0");
             for &st in stations.iter().filter(|_| rejoin) {
                 let Some(line) = sh.lines.get(&st).copied() else { continue };
                 let Some(on) = radio.programmes.get_mut(&st).and_then(|p| p.on_air.as_mut()) else { continue };

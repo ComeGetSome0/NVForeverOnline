@@ -201,7 +201,52 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE UNIQUE INDEX characters_by_id ON characters (id);
     INSERT OR REPLACE INTO meta (key, value) SELECT 'next-character-id', CAST(COALESCE(MAX(id), 0) + 1 AS TEXT) FROM characters;
 ",
+    // 11 (online stage 9, §26.58): the world's snapshots in save container 2 (the online
+    // players' keys renamed). The rows are converted by [`rename_world`] in the same
+    // transaction; the tables do not change.
+    "
+    INSERT OR REPLACE INTO meta (key, value) VALUES ('online-rename', 'container 2');
+",
 ];
+
+/// The step (its index in [`MIGRATIONS`]) whose transaction also converts the world's
+/// snapshots ([`rename_world`]). One-shot, with `fnv_save::rename_migration`: goes with it.
+const RENAME_STEP: usize = 10;
+
+/// Schema 11's conversion of the world's snapshots (one-shot, `fnv_save::rename_migration`):
+/// each snapshot of container 1 rewritten as container 2. A snapshot that cannot be converted
+/// without losing a part is dropped (the next start makes a new world from the plugins, or
+/// from an older snapshot that converted): the accounts, characters, items and every other
+/// table are kept as they are. What it did, a line each.
+fn rename_world(tx: &rusqlite::Transaction) -> Result<Vec<String>, Error> {
+    let rows: Vec<(i64, i64, Vec<u8>)> = {
+        let mut st = tx.prepare("SELECT id, rev, bytes FROM world ORDER BY id")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut notes = Vec::new();
+    let (mut converted, mut kept) = (0, 0);
+    for (id, rev, bytes) in rows {
+        // Bytes that are no save at all (tests keep any) are not this step's to judge.
+        if fnv_save::rename_migration::container_of(&bytes).is_none() {
+            kept += 1;
+            continue;
+        }
+        match fnv_save::rename_migration::convert_bytes(&bytes) {
+            Ok(Some(new)) => {
+                tx.execute("UPDATE world SET bytes = ?1 WHERE id = ?2", rusqlite::params![new, id])?;
+                converted += 1;
+            }
+            Ok(None) => kept += 1,
+            Err(e) => {
+                tx.execute("DELETE FROM world WHERE id = ?1", [id])?;
+                notes.push(format!("the world snapshot {id} (revision {rev}) could not be converted ({e}): dropped; the accounts, characters and items are kept"));
+            }
+        }
+    }
+    notes.insert(0, format!("schema 11: {converted} world snapshot(s) converted to the online names, {kept} already were"));
+    Ok(notes)
+}
 
 /// [`Store::meta`]'s key: the loose items' rows were first filled from the world (§26.45:
 /// a database of schema 6 has none, while its world's snapshot has the players' drops).
@@ -444,6 +489,9 @@ pub type CommitAnswer = Result<Committed, String>;
 /// An online server's database (module notes).
 pub struct Store {
     db: Connection,
+    /// What opening the file changed in it, a line each (a schema step that says more than
+    /// its number: schema 11's conversion).
+    notes: Vec<String>,
     /// The file (none in memory): the account checks open it for reading on threads of
     /// their own ([`StoreThread`]).
     path: Option<std::path::PathBuf>,
@@ -489,13 +537,22 @@ impl Store {
         if version as usize > MIGRATIONS.len() {
             return Err(Error::InvalidParameterName(format!("the database is of schema version {version}, newer than this build's {}", MIGRATIONS.len())));
         }
+        let mut notes = Vec::new();
         for (i, step) in MIGRATIONS.iter().enumerate().skip(version as usize) {
             let tx = db.transaction()?;
             tx.execute_batch(step)?;
+            if i == RENAME_STEP {
+                notes.extend(rename_world(&tx)?);
+            }
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
         }
-        Ok(Store { db, path: None })
+        Ok(Store { db, notes, path: None })
+    }
+
+    /// What opening the file changed in it (schema 11's conversion), a line each.
+    pub fn opened_notes(&self) -> &[String] {
+        &self.notes
     }
 
     /// The schema version of the open file.
@@ -1512,6 +1569,59 @@ mod tests {
         assert!(s.forget_owners_after_backup(&bak, OWNER_CONTAINER, &owners, "test").is_err());
         assert_eq!(s.items_of(OWNER_CONTAINER, "0xFF000008").unwrap().len(), 1);
         drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save of container 1 as a build before stage 9 wrote it (a server's world snapshot).
+    fn old_world(player: &str) -> Vec<u8> {
+        let head = format!(
+            r#"{{"format":"nvf.save.header/1","kind":"manual","nvforever_version":"0","saved_unix":0,"play_seconds":0.0,"game_year":0,"game_month":0,"game_day":0,"game_hour":0.0,"player_name":"","level":1,"location":"","place":{{"world":null,"interior":null,"feet":[0.0,0.0,0.0],"heading_deg":0.0,"pitch_deg":0.0}},"plugins":[],"coop":[{{"slot":2,"name":"{player}","level":4}}]}}"#
+        );
+        let body = r#"{"format":"nvf.save.body/1","game":{"refs":[1,2,3]},"engine":{"format":"nvf.engine.state/1","extra":{}}}"#;
+        let mut b = b"NVFSAVE\0".to_vec();
+        b.extend_from_slice(&1u32.to_le_bytes());
+        for part in [head.as_bytes(), b"", body.as_bytes()] {
+            b.extend_from_slice(&(part.len() as u32).to_le_bytes());
+            b.extend_from_slice(part);
+        }
+        b
+    }
+
+    /// Schema 10 → 11 (online stage 9): the world's snapshots converted to container 2 with
+    /// their players kept, one that cannot be converted dropped alone; characters, items and
+    /// accounts as they were.
+    #[test]
+    fn schema_11_converts_the_world_snapshots() {
+        let dir = std::env::temp_dir().join(format!("nvf-store-s11-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sqlite3");
+        {
+            let db = Connection::open(&path).unwrap();
+            for step in &MIGRATIONS[..RENAME_STEP] {
+                db.execute_batch(step).unwrap();
+            }
+            db.pragma_update(None, "user_version", RENAME_STEP as i64).unwrap();
+            db.execute("INSERT INTO world (at, bytes, rev) VALUES (1, ?1, 3)", [old_world("Boone")]).unwrap();
+            db.execute("INSERT INTO world (at, bytes, rev) VALUES (2, ?1, 4)", [b"NVFSAVE\0\x01\0\0\0broken".to_vec()]).unwrap();
+            db.execute("INSERT INTO accounts (name, hash, created) VALUES ('ana', 'h', 1)", []).unwrap();
+            db.execute("INSERT INTO characters (name, state, created, updated, account, id) VALUES ('Ana', X'7B7D', 1, 1, 'ana', 1)", []).unwrap();
+            db.execute("INSERT INTO items (owner_kind, owner, form, count) VALUES ('character', 'Ana', 15, 3)", []).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.version().unwrap() as usize, MIGRATIONS.len());
+        assert_eq!(s.opened_notes().len(), 2, "{:?}", s.opened_notes());
+        assert!(s.opened_notes()[1].contains("dropped"));
+        let world = s.newest_world().unwrap().unwrap();
+        let f = fnv_save::decode(std::path::Path::new("w"), &world, true).unwrap();
+        assert_eq!(f.header.online[0].name, "Boone");
+        assert_eq!(s.newest_world_rev().unwrap(), Some(3));
+        assert_eq!(s.characters().unwrap(), ["Ana"]);
+        assert_eq!(s.db.query_row("SELECT COUNT(*) FROM items", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(s.db.query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        drop(s);
+        // Opened again: nothing more to do.
+        assert!(Store::open(&path).unwrap().opened_notes().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

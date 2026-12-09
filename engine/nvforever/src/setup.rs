@@ -44,6 +44,43 @@ fn validate(dir: &Path, home: &EngineHome) -> Result<GameInstall, String> {
     Ok(game)
 }
 
+/// Online stage 9's one-shot conversion (`fnv_save::rename_migration`, online-server.md
+/// §26.58): the home's saves, session token file and settings key, and the online package's
+/// folder beside the program, from the mode's old names to this build's. Each part is done
+/// once and is quick to find done (a save's first bytes). **Goes** with
+/// `fnv_save::rename_migration`, in the first release after the one that carries it.
+fn rename_migration(home: &EngineHome) {
+    let r = fnv_save::rename_migration::migrate_home(&home.root);
+    if !r.converted.is_empty() {
+        eprintln!(
+            "setup: {} save(s) converted to this build's format (container {}); the old files are in {}",
+            r.converted.len(),
+            fnv_save::CONTAINER_VERSION,
+            home.saves().join(fnv_save::rename_migration::BACKUP_DIR).display()
+        );
+    }
+    for n in &r.notes {
+        eprintln!("setup: {n}");
+    }
+    for (p, e) in &r.failed {
+        eprintln!("setup: {} was not converted ({e}); it stays as it was, and this build does not read it", p.display());
+    }
+    // The online package's own files beside the program: an older package's folder is
+    // the new one's (renamed), or garbage once the new one is there (removed).
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
+    let (old, new) = (dir.join(OLD_ASSETS), dir.join(crate::online::resources::ASSETS_DIR));
+    if old.is_dir() {
+        let done = if new.is_dir() { std::fs::remove_dir_all(&old) } else { std::fs::rename(&old, &new) };
+        match done {
+            Ok(()) => eprintln!("setup: the online package's files are in {}", new.display()),
+            Err(e) => eprintln!("setup: {} could not be moved to {}: {e}", old.display(), new.display()),
+        }
+    }
+}
+
+/// The online package's folder of the builds before stage 9 (one-shot, [`rename_migration`]).
+const OLD_ASSETS: &str = "coop-assets";
+
 /// The game install to run with (module notes). `cli` is `--data` / `NVFOREVER_DATA`.
 pub fn game_install(cli: Option<&Path>) -> Result<GameInstall, String> {
     let home = EngineHome::user().ok_or("no folder for NVForever's settings and saves could be found (set NVFOREVER_HOME)")?;
@@ -57,6 +94,7 @@ pub fn game_install(cli: Option<&Path>) -> Result<GameInstall, String> {
             Err(e) => eprintln!("setup: the earlier settings and saves were not brought over: {e}"),
         }
     }
+    rename_migration(&home);
     if let Some(dir) = cli {
         return validate(dir, &home);
     }

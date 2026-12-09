@@ -1,4 +1,4 @@
-//! A small reliable, ordered stream over the online socket (docs/design/coop-replication.md
+//! A small reliable, ordered stream over the online socket (docs/design/online-replication.md
 //! §6.2): each side numbers the items it sends, the other says how far it has them all
 //! (`ack`: the next number it waits for), and anything not acknowledged after [`RESEND`]
 //! goes again. Go-back-N: a packet carries a run of consecutive items; a receiver hands

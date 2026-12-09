@@ -9,7 +9,7 @@
 //!   stand-in carries into it (the Pip-Boy, other non-playable items and quest items stay
 //!   with it), and tells the client (`Life::Body`) with the spawn points' names, nearest
 //!   where it fell first. The client dies if it has not (a god's test,
-//!   `NVF_COOP_TEST_FORGE=god`) and takes the same items out of its own inventory. A
+//!   `NVF_ONLINE_TEST_FORGE=god`) and takes the same items out of its own inventory. A
 //!   client's `Life::Fell` is only a hint of where (logged when the server's character
 //!   still lives). The body is a shared container like any other: whoever comes first
 //!   takes from it. It goes after [`Settings::corpse_minutes`] with what is left. Nobody

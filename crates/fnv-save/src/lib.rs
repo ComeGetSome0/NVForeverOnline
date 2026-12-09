@@ -21,6 +21,7 @@
 //! container version is bumped if it changes encoding.
 
 pub mod fos;
+pub mod rename_migration;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -29,10 +30,13 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const MAGIC: &[u8; 8] = b"NVFSAVE\0";
-pub const CONTAINER_VERSION: u32 = 1;
-pub const HEADER_FORMAT: &str = "nvf.save.header/1";
-pub const BODY_FORMAT: &str = "nvf.save.body/1";
-pub const ENGINE_FORMAT: &str = "nvf.engine.state/1";
+/// 2 (online stage 9, online-server.md §26.58): the online players' keys are `online`
+/// (the header's, the game's and the engine's) and `online_map_head`. A file of container 1
+/// is converted once by [`rename_migration`] and never read as it is.
+pub const CONTAINER_VERSION: u32 = 2;
+pub const HEADER_FORMAT: &str = "nvf.save.header/2";
+pub const BODY_FORMAT: &str = "nvf.save.body/2";
+pub const ENGINE_FORMAT: &str = "nvf.engine.state/2";
 pub const EXTENSION: &str = "nvfsave";
 /// The rolling slots' names.
 pub const QUICK_NAME: &str = "quicksave";
@@ -48,6 +52,8 @@ pub enum SaveError {
     NotASave(PathBuf),
     #[error("{0}: container version {1}, this NVForever reads {CONTAINER_VERSION}")]
     Version(PathBuf, u32),
+    #[error("{0}: a save of an older build (container 1), not converted yet: start NVForever once, or run `fnvtool online migrate <home>`")]
+    Unmigrated(PathBuf),
     #[error("{0}: {1}")]
     Json(PathBuf, serde_json::Error),
     #[error("{0}: truncated")]
@@ -95,7 +101,7 @@ pub struct Place {
 
 /// One of players 2–4 of an online save, as the load list shows it (the game's own player is
 /// [`SaveHeader::player_name`] and [`SaveHeader::level`]); their state is in the body
-/// (docs/design/coop-save.md).
+/// (docs/design/online-save.md).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnlinePlayerEntry {
     /// The player's number, 2–4.
@@ -134,9 +140,7 @@ pub struct SaveHeader {
     pub weather: Option<String>,
     pub plugins: Vec<PluginEntry>,
     /// Players 2–4 of an online save; empty (and not written) for one player.
-    // The saved key keeps its old name until the files move to the online names
-    // (online-server.md §26.42).
-    #[serde(rename = "coop", default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub online: Vec<OnlinePlayerEntry>,
 }
 
@@ -172,7 +176,7 @@ pub struct SaveFile {
     pub body: Vec<u8>,
 }
 
-/// The engine's part of one of players 2–4 (docs/design/coop-save.md): the fields of
+/// The engine's part of one of players 2–4 (docs/design/online-save.md): the fields of
 /// [`EngineSnapshot`] that belong to one player.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct OnlinePlayerView {
@@ -191,7 +195,7 @@ pub struct OnlinePlayerView {
     pub magazine: Option<(u32, u32)>,
 }
 
-/// The engine's own part of a save (`nvf.engine.state/1`, docs/design/save-load.md §3.4).
+/// The engine's own part of a save (`nvf.engine.state/2`, docs/design/save-load.md §3.4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct EngineSnapshot {
     pub format: String,
@@ -213,9 +217,7 @@ pub struct EngineSnapshot {
     pub active_quest: Option<u32>,
     #[serde(default)]
     pub extra: BTreeMap<String, serde_json::Value>,
-    // The saved key keeps its old name until the files move to the online names
-    // (online-server.md §26.42).
-    #[serde(rename = "coop", default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub online: Vec<OnlinePlayerView>,
 }
 
@@ -225,7 +227,7 @@ impl EngineSnapshot {
     }
 }
 
-/// A typed save body (`nvf.save.body/1`): the game snapshot paired with [`EngineSnapshot`].
+/// A typed save body (`nvf.save.body/2`): the game snapshot paired with [`EngineSnapshot`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveBody<G> {
     pub format: String,
@@ -337,15 +339,23 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Only this build's container is read; one of container 1 waits for
+/// [`rename_migration`].
+fn check_version(path: &Path, version: u32) -> Result<(), SaveError> {
+    match version {
+        CONTAINER_VERSION => Ok(()),
+        rename_migration::OLD_CONTAINER => Err(SaveError::Unmigrated(path.to_path_buf())),
+        v => Err(SaveError::Version(path.to_path_buf(), v)),
+    }
+}
+
 /// Read a save from its bytes; `with_body: false` stops after the thumbnail.
 pub fn decode(path: &Path, b: &[u8], with_body: bool) -> Result<SaveFile, SaveError> {
     if b.len() < 12 || &b[..8] != MAGIC {
         return Err(SaveError::NotASave(path.to_path_buf()));
     }
     let version = u32::from_le_bytes(b[8..12].try_into().expect("4 bytes"));
-    if version != CONTAINER_VERSION {
-        return Err(SaveError::Version(path.to_path_buf(), version));
-    }
+    check_version(path, version)?;
     let mut r = Reader { b, at: 12 };
     let trunc = || SaveError::Truncated(path.to_path_buf());
     let header: SaveHeader = serde_json::from_slice(r.block().ok_or_else(trunc)?).map_err(|e| SaveError::Json(path.to_path_buf(), e))?;
@@ -380,9 +390,7 @@ pub fn read_header(path: &Path) -> Result<SaveFile, SaveError> {
         return Err(SaveError::NotASave(path.to_path_buf()));
     }
     let version = u32::from_le_bytes(head[8..12].try_into().expect("4 bytes"));
-    if version != CONTAINER_VERSION {
-        return Err(SaveError::Version(path.to_path_buf(), version));
-    }
+    check_version(path, version)?;
     let trunc = || SaveError::Truncated(path.to_path_buf());
     let hlen = u32::from_le_bytes(head[12..16].try_into().expect("4 bytes")) as u64;
     if 16 + hlen + 4 > len {
@@ -749,27 +757,27 @@ mod tests {
     #[test]
     fn online_players_in_the_header() {
         let mut h = header();
-        assert!(!serde_json::to_string(&h).unwrap().contains("coop"));
+        assert!(!serde_json::to_string(&h).unwrap().contains("online"));
         h.online = vec![OnlinePlayerEntry { slot: 2, name: "Boone".into(), level: 3 }, OnlinePlayerEntry { slot: 4, name: "Cass".into(), level: 7 }];
-        let d = dir("coop");
-        let p = path_of(&d, "coop").unwrap();
+        let d = dir("online");
+        let p = path_of(&d, "online").unwrap();
         write(&p, &h, b"", b"{}", false).unwrap();
         assert_eq!(read_header(&p).unwrap().header, h);
         let mut old = serde_json::to_value(&h).unwrap();
-        old.as_object_mut().unwrap().remove("coop");
+        old.as_object_mut().unwrap().remove("online");
         assert!(serde_json::from_value::<SaveHeader>(old).unwrap().online.is_empty());
         let _ = fs::remove_dir_all(&d);
     }
 
     /// The other players' parts of a save keep their keys: the header's list and the engine's
     /// part read and write back as the same JSON (names in the code may change, the file's
-    /// may not).
+    /// may not; container 2's key is `online`, stage 9).
     #[test]
     fn other_players_keys_are_fixed() {
         let entries = r#"[{"slot":2,"name":"Boone","level":3},{"slot":4,"name":"Cass","level":7}]"#;
         let v: Vec<OnlinePlayerEntry> = serde_json::from_str(entries).unwrap();
         assert_eq!(serde_json::to_string(&v).unwrap(), entries);
-        let engine = r#"{"format":"nvf.engine.state/1","third_person":false,"distance":0.0,"sneak":false,"always_run":false,"flashlight":false,"magazine":null,"active_quest":null,"extra":{},"coop":[{"slot":2,"third_person":true,"distance":150.0,"sneak":true,"always_run":false,"flashlight":true,"magazine":[5,12]}]}"#;
+        let engine = r#"{"format":"nvf.engine.state/2","third_person":false,"distance":0.0,"sneak":false,"always_run":false,"flashlight":false,"magazine":null,"active_quest":null,"extra":{},"online":[{"slot":2,"third_person":true,"distance":150.0,"sneak":true,"always_run":false,"flashlight":true,"magazine":[5,12]}]}"#;
         let e: EngineSnapshot = serde_json::from_str(engine).unwrap();
         assert_eq!(serde_json::to_string(&e).unwrap(), engine);
     }

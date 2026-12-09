@@ -450,7 +450,7 @@ That makes any new desync class show up in the first playtest, not after a bug r
   and replicate their effect. That's cheaper than now, where both games run them.
 - **The guest's own quests while visiting** are untouched (`SoloBase`), as now.
 - **Host performance:** the host simulates everything, as it already does.
-- **Saves:** unchanged. `coop-save.md` still applies.
+- **Saves:** unchanged. `online-save.md` still applies.
 - **What to cut:** once phases 2-4 land, `follow_presence`, `undo_own_presence`,
   `not_in_hosts_world` and most of `place_like_host` go away. That's code deleted, not
   added.

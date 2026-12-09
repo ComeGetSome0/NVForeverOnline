@@ -99,7 +99,7 @@ pub fn add(data: &mut GameData) {
             QUACK_SURGEON_ICON,
         ),
     );
-    for (id, edid) in [(HEALING_HANDS, "NVFCoopHealingHands"), (QUACK_SURGEON, "NVFCoopQuackSurgeon")] {
+    for (id, edid) in [(HEALING_HANDS, "NVFOnlineHealingHands"), (QUACK_SURGEON, "NVFOnlineQuackSurgeon")] {
         data.edid_of.insert(id, edid.into());
         data.edids.insert(edid.to_ascii_lowercase(), id);
     }

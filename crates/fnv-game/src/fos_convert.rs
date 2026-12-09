@@ -5,7 +5,7 @@
 //! real Layer 4 [`fnv_sim::World`] + Layer 5 [`Game`] from the loaded plugin order and the
 //! documented/observed state decoded by [`fnv_save::fos`], validates the resulting
 //! [`GameSnapshot`], and emits a standard `NVFSAVE\0` v1 header, optional PNG thumbnail,
-//! typed `nvf.save.body/1` body, and a truthful [`ConversionReport`] accounting for every
+//! typed `nvf.save.body/2` body, and a truthful [`ConversionReport`] accounting for every
 //! converted and skipped/unsupported `.fos` section.
 
 use crate::actor_values::{CARRY_WEIGHT, HEALTH, LIMB_CONDITIONS, SPECIALS};

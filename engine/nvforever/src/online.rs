@@ -332,9 +332,9 @@ const CLOCK_SLACK: f32 = 0.05;
 /// A downed player can respawn after this long (seconds).
 const RESPAWN_AFTER: f32 = 60.0;
 /// Env var (a test aid): `1` starts a session with Friendly Fire on.
-pub const FRIENDLY_FIRE_ENV: &str = "NVF_COOP_FRIENDLY_FIRE";
+pub const FRIENDLY_FIRE_ENV: &str = "NVF_ONLINE_FRIENDLY_FIRE";
 /// An online server's `--unlock` (main): `doors`, `all` or `none`.
-pub const UNLOCK_ENV: &str = "NVF_COOP_UNLOCK";
+pub const UNLOCK_ENV: &str = "NVF_ONLINE_UNLOCK";
 
 /// [`UNLOCK_ENV`] read: which locks open for anyone (none unless set).
 fn unlocked_of_env() -> u8 {
@@ -357,9 +357,9 @@ fn unlocked_name(u: u8) -> &'static str {
 /// A puppet holds its aim this long after an attack, aimed or not (seconds).
 const AIM_AFTER_ATTACK: f32 = 1.5;
 /// Where a guest keeps its token while it runs.
-pub const TOKEN_ENV: &str = "NVF_COOP_TOKEN";
+pub const TOKEN_ENV: &str = "NVF_ONLINE_TOKEN";
 /// ... and in this file in its home, across games started by hand.
-const TOKEN_FILE: &str = "coop-token.txt";
+const TOKEN_FILE: &str = "online-token.txt";
 /// A guest looking for its server gives up after this long without an answer (seconds).
 const FIND_FOR: f32 = 20.0;
 
@@ -771,7 +771,7 @@ pub(crate) struct OnlineState {
     talk_in: nvf_net::parts::Reassembly<SessionId>,
     /// Lit campfires ([`campfires::share_campfires`]).
     campfires: campfires::Shared,
-    /// Replication (`replication`, docs/design/coop-replication.md), and its newest perf
+    /// Replication (`replication`, docs/design/online-replication.md), and its newest perf
     /// line for the corner readout.
     repl: replication::Repl,
     /// A guest's: the host ended the lobby (told, or gone too long), not yet acted on
@@ -804,11 +804,11 @@ struct NpcTrack {
 }
 
 /// The host's NPCs whose every state heard and pose drawn a guest logs
-/// (`NVF_COOP_NPC_TRACE`: hex references, comma-separated), to see how the states of one
+/// (`NVF_ONLINE_NPC_TRACE`: hex references, comma-separated), to see how the states of one
 /// come in (item 187 (a): the Dead Horses put about 150 units on every 0.36 s on a guest).
 fn traced(r: u32) -> bool {
     static LIST: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| std::env::var("NVF_COOP_NPC_TRACE").map(|v| v.split(',').filter_map(|s| u32::from_str_radix(s.trim(), 16).ok()).collect()).unwrap_or_default())
+    LIST.get_or_init(|| std::env::var("NVF_ONLINE_NPC_TRACE").map(|v| v.split(',').filter_map(|s| u32::from_str_radix(s.trim(), 16).ok()).collect()).unwrap_or_default())
         .contains(&r)
 }
 
@@ -2213,9 +2213,18 @@ fn take_events(
             }
             Event::HostKeyChanged { .. } => {}
             Event::HostGone => {
+                // Never welcomed: the server never answered this build's packets, so it is
+                // off, out of reach, or of another build (a build of another protocol, or
+                // of the magic before online stage 9, drops them unanswered, §26.58).
+                let never = online_state.link.as_ref().is_some_and(|l| l.id().is_none());
                 crepl.host = None;
                 online_state.ended = true;
-                notes.push("The server has stopped".into());
+                if never {
+                    warn!("online: the server never answered: it is off, out of reach, or runs another build (this one speaks protocol {})", nvf_net::net::VERSION);
+                    notes.push("The server did not answer: it is off, out of reach, or runs another version".into());
+                } else {
+                    notes.push("The server has stopped".into());
+                }
             }
             Event::Npcs(list) => {
                 for n in list {

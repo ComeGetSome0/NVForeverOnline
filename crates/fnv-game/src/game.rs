@@ -1800,7 +1800,7 @@ pub struct Game<'a> {
     pub instances: BTreeMap<InstKey, Instance>,
     pub extra: BTreeMap<FormId, RefExtra>,
     pub player: PlayerState,
-    /// Players 2–4 of an online game, in slot order (`crate::online::character`; docs/design/coop-save.md).
+    /// Players 2–4 of an online game, in slot order (`crate::online::character`; docs/design/online-save.md).
     /// Kept and saved; nothing plays them yet.
     pub online: Vec<crate::online::character::OnlineCharacter>,
     /// The other players of an online game being played, as the host's world has them: a
@@ -1844,7 +1844,7 @@ pub struct Game<'a> {
     /// not the engine's own (hits, chems, the kill camera): an online host's go on the
     /// screens of the guests in its place (queue item 180, the REPCONN launch's flashes).
     pub script_image_modifiers: BTreeSet<FormId>,
-    /// Online replication (docs/design/coop-replication.md §11 phase 4): this game is a
+    /// Online replication (docs/design/online-replication.md §11 phase 4): this game is a
     /// guest's that draws the host's world and runs none of its logic (R3). Its own
     /// player's carried-item scripts and menus go on; the story's quests (those of the
     /// plugins in [`Game::story_plugins`]), world references' scripts and OnLoad blocks,
@@ -2441,9 +2441,7 @@ pub struct GameSnapshot {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub fading_out: BTreeSet<FormId>,
     /// Players 2–4 of an online game (`crate::online::character`); absent in a one-player save.
-    // The saved key keeps its old name until the files move to the online names
-    // (online-server.md §26.42).
-    #[serde(rename = "coop", default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub online: Vec<crate::online::character::OnlineCharacter>,
     /// Activate children waiting for their delay (`crate::traps`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

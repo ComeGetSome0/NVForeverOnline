@@ -8113,7 +8113,7 @@ forbid = [{ text = "GPU lost", label = "the game closed for the GPU" }, { text =
 
 [[scenario]]
 name = "gpu-device-lost"
-source = "owner's 5-player co-op stress test 2026-11-05: the AMD driver lost the GPU device and the game panicked in Bevy on a buffer map (engine/nvforever/src/gpu_lost.rs, engine/vendor/README.md bevy_render)"
+source = "owner's 5-player online stress test 2026-11-05: the AMD driver lost the GPU device and the game panicked in Bevy on a buffer map (engine/nvforever/src/gpu_lost.rs, engine/vendor/README.md bevy_render)"
 note = "the render device is destroyed 5 s after the first frame, which wgpu reports as lost; the game autosaves (no thumbnail) and closes with no panic"
 areas = ["crash", "render"]
 paths = ["engine/nvforever/src/gpu_lost.rs", "engine/vendor/bevy_render/"]
@@ -11099,15 +11099,15 @@ expect = [
 ]
 
 [[scenario]]
-name = "photo-mode-coop-hold"
-source = "owner request 2026-11-14: photo mode is a frozen snapshot you fly around in; in co-op the local view holds (poses, particles, faces, water, wind, clouds, sky) while the world goes on, and goes live on close (docs/design/photo-mode.md)"
+name = "photo-mode-online-hold"
+source = "owner request 2026-11-14: photo mode is a frozen snapshot you fly around in; in an online game the local view holds (poses, particles, faces, water, wind, clouds, sky) while the world goes on, and goes live on close (docs/design/photo-mode.md)"
 areas = ["ui"]
 paths = ["engine/nvf-play/src/photo_mode.rs", "engine/nvforever/src/view_hold.rs", "engine/nvforever/src/sky.rs"]
-env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open-coop,11:orbit=60,12:shot,15:close" }
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open-online,11:orbit=60,12:shot,15:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 18
 expect = [
-  { re = 'photo mode: open \(online: the view holds, the world goes on\), zoom \d+°', label = "the test aid opens photo mode as in co-op" },
+  { re = 'photo mode: open \(online: the view holds, the world goes on\), zoom \d+°', label = "the test aid opens photo mode as in an online game" },
   { re = 'photo mode: the view holds \(\d+ things drawn as they are now; the world goes on\)', label = "the drawn places and poses are held" },
   { re = 'view hold: the shaders. clock stands at \d+\.\d\d s', label = "the shaders' clock (water, wind, fire) stands still" },
   { re = 'photo mode: photo saved: .*\.png', label = "the PNG is written" },
@@ -11115,7 +11115,7 @@ expect = [
   "photo mode: the view goes live again",
   "view hold: the shaders' clock runs again",
 ]
-forbid = [{ text = "menu pause: the picture stands still (photo mode)", label = "the world paused under co-op photo mode" }]
+forbid = [{ text = "menu pause: the picture stands still (photo mode)", label = "the world paused under online photo mode" }]
 
 [[scenario]]
 name = "photo-mode-lights"
@@ -12042,7 +12042,7 @@ expect = [
   { re = 'pause menu: quit$', count = 0, label = "Exit Game is not picked" },
   { text = "load: handing over to a new run with --menu", count = 1, label = "a new run starts for the main menu" },
   { re = 'handoff: window shown after [\d.]+ s$', label = "the new window is shown (not past the time limit)" },
-  { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends once the new run is about to open its GPU device (co-op item 132, as load-handoff; release 0.7.0 merge)" },
+  { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends once the new run is about to open its GPU device (online item 132, as load-handoff; release 0.7.0 merge)" },
   { text = "the new run took over and its main menu is in; ending it", label = "the main menu is open" },
   { re = 'before it was ready', count = 0, label = "the new run does not stop at its start" },
 ]
@@ -26468,7 +26468,7 @@ expect = [
   { re = 'ui: game strings: [1-9]\d* read, 1 without text', label = "the six menus' game strings all have text but sModffects, empty in the original too: the load order, then NVForever's labels (T10, menu-xml.md §2.4)" },
   { re = 'script: print "nvf hud depth -?\d+(?:\.\d+)?"', label = "GetUIFloat prints the HUD file's depth" },
   { re = 'script: print "nvf hud depth -999(?:\.0+)?"', count = 0, label = "the HUD depth exists" },
-  { re = 'console: SetUIFloat "HUDMainMenu/depth" 37 >> ran', label = "the console compiles and runs SetUIFloat", known_failing = "fails on the co-op fork's own snapshot too (commit 6617ba2, checked 2026-11-26, online-server P5a): the console prints SetUIFloat's result, '>> 1', not '>> ran'; not caused by the online server work" },
+  { re = 'console: SetUIFloat "HUDMainMenu/depth" 37 >> ran', label = "the console compiles and runs SetUIFloat", known_failing = "fails on the online fork's own snapshot too (commit 6617ba2, checked 2026-11-26, online-server P5a): the console prints SetUIFloat's result, '>> 1', not '>> ran'; not caused by the online server work" },
   { re = 'script: print "nvf hud set 37"', label = "GetUIFloat reads the written depth on a later frame" },
 ]
 
@@ -29055,8 +29055,8 @@ order = [["load: restored", "script runner: gr_nvfsmoke.txt ran", "script runner
 
 [[scenario]]
 name = "crosshair-under-glance"
-source = "owner playtest 2026-11-04: the crosshair still drew under the Pip-Boy, the glance (G) and in co-op the full Pip-Boy, which opens without a pause (`menu::LiveMenu`) so the state stays Playing"
-note = "The glance raised with the real G key at 9 s and put down at 12 s. The co-op live Pip-Boy takes the same path (`reticle::pipboy_hides_crosshair`, unit-tested); a headless run has no co-op session"
+source = "owner playtest 2026-11-04: the crosshair still drew under the Pip-Boy, the glance (G) and in an online game the full Pip-Boy, which opens without a pause (`menu::LiveMenu`) so the state stays Playing"
+note = "The glance raised with the real G key at 9 s and put down at 12 s. The online live Pip-Boy takes the same path (`reticle::pipboy_hides_crosshair`, unit-tested); a headless run has no online session"
 areas = ["hud", "pipboy"]
 paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/tiles/mod.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_KEYS = "9:g,12:g", NVF_PLAY_TEST_SHOTS = "8.5:glance_before.png,10.5:glance_up.png,14:glance_down.png" }
@@ -29358,7 +29358,7 @@ args = ["--cell", "FreesideSilverRush", "--play", "--hour", "12", "--no-voice", 
 run_seconds = 30
 order = [[
   { re = 'OnStartCombat of FalloutNV\.esm\|SCPT 0x0012424C ran on Some\(0x00124121\)', label = "Soren's OnStartCombat runs (his flee package)" },
-  { re = "provocation: VFSVanGraffCustomerREF 0x00124121's fight with the player was started by a script", label = "his allies stay out", known_failing = "fails on the co-op fork's own snapshot too (commit 6617ba2, checked 2026-11-26, online-server P5a): Soren's script starts the fight and he flees, but the provocation note naming a script-started fight is not logged; not caused by the online server work" },
+  { re = "provocation: VFSVanGraffCustomerREF 0x00124121's fight with the player was started by a script", label = "his allies stay out", known_failing = "fails on the online fork's own snapshot too (commit 6617ba2, checked 2026-11-26, online-server P5a): Soren's script starts the fight and he flees, but the provocation note naming a script-started fight is not logged; not caused by the online server work" },
 ]]
 forbid = [
   { re = 'helps VFSVanGraffCustomerREF', label = "no Van Graff takes up his fight" },
@@ -29457,7 +29457,7 @@ expect = [
 
 [[scenario]]
 name = "fort-raft-sleep"
-source = "co-op quest run q-fort-raft-2p-light (runs-quests-5, 2026-11-09) and its host-only run: after Lucullus's raft line the screen stayed black and the Fort's gate guard never disarmed the player. The raft's script (FalloutNV.esm vCCmovetothefortSCRIPT, SCPT 0x001672C8) moves the player to the Fort's landing and calls SetPCSleepHours 3 in one GameMode block; the sleep menu opened in the frame the travel's loading screen came up, the load came down to Playing with the sleep still open, and its hours, which pass in the menu state only, never passed (scripts held in MenuMode 1012). engine/nvf-play/src/wait.rs back_to_menu puts the menu state back"
+source = "online quest run q-fort-raft-2p-light (runs-quests-5, 2026-11-09) and its host-only run: after Lucullus's raft line the screen stayed black and the Fort's gate guard never disarmed the player. The raft's script (FalloutNV.esm vCCmovetothefortSCRIPT, SCPT 0x001672C8) moves the player to the Fort's landing and calls SetPCSleepHours 3 in one GameMode block; the sleep menu opened in the frame the travel's loading screen came up, the load came down to Playing with the sleep still open, and its hours, which pass in the menu state only, never passed (scripts held in MenuMode 1012). engine/nvf-play/src/wait.rs back_to_menu puts the menu state back"
 note = "the player starts at the Cottonwood Cove barge marker (0x00139B67); the console enables Lucullus (placed disabled) at 4 s; VMQ02 started and set to 1 at 6 s (Vulpes's stand-in); Lucullus's raft line INFO 0x00133030 at 8 s starts vCCmovetothefort; the gate guard's line INFO 0x00139B57 at 30 s starts FortEquipmentConfiscationQuest, which stores the player's weapons in NVCCPlayerStorage (the varmint rifle given at the start)"
 areas = ["scripts", "menus", "quests"]
 paths = ["engine/nvf-play/src/wait.rs", "engine/nvf-play/src/loading.rs", "crates/fnv-game/src/rest.rs"]
@@ -29477,7 +29477,7 @@ expect = [
 
 [[scenario]]
 name = "novac-boone-revenge"
-source = "co-op quest runs q-novac-lure-2p-nest and its host-only run (2026-11-09): Boone took his Use Weapon package VNovacBooneRevengeJeannieMay in the dinosaur's mouth and drew his rifle, but never fired (use weapon summary: 0 uses). FalloutNV.esm: the trigger SniperVictimTriggerREF (SCPT 0x000CD08C) gives CraigBooneREF the package once the player, wearing HatNCRBoonesBeret, and the accused (VFreeformNovac.nAccusedIndex 1: Jeannie May) are in it; the package is Use Weapon with no location, WeapBooneSniperRifle at JeannieMayCrawfordREF, always hit, 1 volley of 1 shot (fnvtool ai show). The kill is not the shot's damage (52 base, 39 on her torso against 140 health): her script SCPT 0x0008E236 has an OnHit block for CraigBooneREF that runs KillActor CraigBooneREF 1 2 (the decompiled script text, scratch nv-all)"
+source = "online quest runs q-novac-lure-2p-nest and its host-only run (2026-11-09): Boone took his Use Weapon package VNovacBooneRevengeJeannieMay in the dinosaur's mouth and drew his rifle, but never fired (use weapon summary: 0 uses). FalloutNV.esm: the trigger SniperVictimTriggerREF (SCPT 0x000CD08C) gives CraigBooneREF the package once the player, wearing HatNCRBoonesBeret, and the accused (VFreeformNovac.nAccusedIndex 1: Jeannie May) are in it; the package is Use Weapon with no location, WeapBooneSniperRifle at JeannieMayCrawfordREF, always hit, 1 volley of 1 shot (fnvtool ai show). The kill is not the shot's damage (52 base, 39 on her torso against 140 health): her script SCPT 0x0008E236 has an OnHit block for CraigBooneREF that runs KillActor CraigBooneREF 1 2 (the decompiled script text, scratch nv-all)"
 note = "the run starts at 20:57 so Boone walks to the nest by his own patrol (as boone-night-nest); at 190 s nAccusedIndex 1, at 192 s Jeannie May moved into the trigger and restrained (in the game she follows the player there), at 196 s the player, beret on, walks in. Only Boone and Jeannie May run packages"
 areas = ["ai", "combat", "scripts"]
 paths = ["engine/nvforever/src/use_weapon.rs", "crates/fnv-game/src/use_weapon.rs", "crates/fnv-ai/src/carry.rs", "engine/nvforever/src/residents.rs"]

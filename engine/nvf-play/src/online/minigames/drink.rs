@@ -1571,7 +1571,7 @@ fn watch_overlay(mut commands: Commands, watch: Res<DrinkWatch>, tables: Option<
 
 // ---- test aid ------------------------------------------------------------------------------
 
-/// Test aid `NVF_PLAY_TEST_DRINK_COOP`: comma-separated `key=value`, times in seconds of the
+/// Test aid `NVF_PLAY_TEST_DRINK_ONLINE`: comma-separated `key=value`, times in seconds of the
 /// run. `bottle=<ref, hex>` the bottle, `open=<t>` activates it at `t`, `stake=<n>` the stake
 /// to set, `space=<t>` stakes at `t`, `leave=<t>` presses Tab at `t`, `steer=<0..1>` how well
 /// this player steers back to the centre (the screen steers its slot, `DrinkLink::aid_skill`),
@@ -1634,7 +1634,7 @@ struct AidState {
 
 #[allow(clippy::too_many_arguments)]
 fn drink_aid(mut commands: Commands, time: Res<Time<Real>>, mut page: ResMut<StakePage>, mut activate: MessageWriter<DrinkActivate>, (screen, mut link): (Res<DrinkScreen>, ResMut<DrinkLink>), mut online: ResMut<DrinkOnline>, mut st: Local<AidState>) {
-    let aid = st.aid.get_or_insert_with(|| crate::online_aid("NVF_PLAY_TEST_DRINK_COOP").and_then(|v| Aid::parse(&v))).clone();
+    let aid = st.aid.get_or_insert_with(|| crate::online_aid("NVF_PLAY_TEST_DRINK_ONLINE").and_then(|v| Aid::parse(&v))).clone();
     let Some(aid) = aid else { return };
     let now = time.elapsed_secs();
     online.aid_skill = Some(aid.skill);

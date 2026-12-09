@@ -194,7 +194,7 @@ impl Default for LiveMenu {
 }
 
 /// The setting's INI key.
-pub const LIVE_SETTING_KEY: &str = "PipBoyLiveInCoop";
+pub const LIVE_SETTING_KEY: &str = "PipBoyLiveOnline";
 
 /// A live menu ([`LiveMenu`]) when the state leaves `Playing` under it: into a menu that
 /// pauses (repair from the Pip-Boy) it becomes an ordinary menu, the scripts told now;

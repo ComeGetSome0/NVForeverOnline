@@ -51,7 +51,14 @@ pub fn restore() -> Option<std::path::PathBuf> {
     if !db.exists() {
         return None;
     }
-    let read = nvf_store::Store::open(&db).and_then(|s| Ok(s.newest_world()?.map(|b| (b, s.newest_world_rev().ok().flatten().unwrap_or(0)))));
+    let read = nvf_store::Store::open(&db).and_then(|s| {
+        // The first open of a start brings the schema up to date; what a step changed in
+        // the data is said here (schema 11's conversion, §26.58).
+        for n in s.opened_notes() {
+            eprintln!("server: database: {n}");
+        }
+        Ok(s.newest_world()?.map(|b| (b, s.newest_world_rev().ok().flatten().unwrap_or(0))))
+    });
     let (bytes, rev) = match read {
         Ok(Some(b)) => b,
         Ok(None) => return None,

@@ -4934,6 +4934,7 @@ name = "nvf-store"
 version = "0.8.1"
 dependencies = [
  "argon2",
+ "fnv-save",
  "password-hash",
  "rusqlite",
 ]

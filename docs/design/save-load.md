@@ -440,7 +440,7 @@ and Lonesome Road dropped, 36 more by the game layer; the base game's changes ba
 Saves keep players 2–4 of a co-op game beside the game's own player: each one's actor
 (inventory, place), actor values and health, character progression, effects and engine
 state; quests and the world stay shared. Optional fields, so the format versions stay.
-Design: [coop-save](coop-save.md).
+Design: [coop-save](online-save.md).
 
 ### 6.1 Deleting a save (2026-10-19)
 

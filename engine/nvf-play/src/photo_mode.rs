@@ -852,9 +852,9 @@ fn toggle(
     cams: Query<(&Transform, &Projection), With<PlayerCamera>>,
     mut aid_actions: Local<Vec<String>>,
 ) {
-    // `open`, `open-coop` and `close` are this system's; the rest go on to `adjust`.
+    // `open`, `open-online` and `close` are this system's; the rest go on to `adjust`.
     for a in due(&mut aid, time.elapsed_secs()) {
-        if a == "open" || a == "open-coop" || a == "close" {
+        if a == "open" || a == "open-online" || a == "close" {
             aid_actions.push(a);
         } else {
             aid.0.push((f32::NEG_INFINITY, a));
@@ -898,9 +898,9 @@ fn toggle(
     if resuming {
         return;
     }
-    // `open-coop` (test aid): opened as in an online game, the world going on under the held
+    // `open-online` (test aid): opened as in an online game, the world going on under the held
     // view, so the hold can be checked in one window.
-    let as_online = by_aid(&mut aid_actions, "open-coop");
+    let as_online = by_aid(&mut aid_actions, "open-online");
     let asked = std::mem::take(&mut request.0) || by_aid(&mut aid_actions, "open") || as_online || pressed;
     if !asked {
         return;

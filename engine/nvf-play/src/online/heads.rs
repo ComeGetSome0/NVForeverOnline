@@ -9,7 +9,7 @@
 //!   none).
 //! - **The default** is the plain Vault Boy, [`PLAIN`]; [`MapHead`] holds the choice (empty
 //!   for the default).
-//! - **Kept** with the character in the save (`coop_map_head`), and sent to the others with
+//! - **Kept** with the character in the save (`online_map_head`), and sent to the others with
 //!   the look (`nvforever`'s `online.rs` `encode_look`).
 //! - **Chosen** on the Pip-Boy's World Map and Local Map (the Map Icon button,
 //!   `crate::pipboy::data`), in an online session.
@@ -113,7 +113,7 @@ impl Plugin for OnlineHeadsPlugin {
         crate::save::add_save_hook(
             app,
             crate::save::SaveHook {
-                key: "coop_map_head",
+                key: "online_map_head",
                 save: |w| w.get_resource::<MapHead>().filter(|h| !h.0.is_empty()).map(|h| serde_json::Value::String(h.0.clone())),
                 load: |w, v| {
                     let head = v.as_str().map(kept).unwrap_or_default();

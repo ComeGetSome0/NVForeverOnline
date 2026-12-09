@@ -2745,7 +2745,7 @@ fn a_reference_placed_under_a_chosen_number_keeps_it() {
     assert_eq!(w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1), Ok(FormId(0xFF80_0000)));
 }
 
-// ---- online replication (docs/design/coop-replication.md) ------------------------
+// ---- online replication (docs/design/online-replication.md) ------------------------
 
 #[test]
 fn a_world_keeps_no_touched_references_unless_asked() {

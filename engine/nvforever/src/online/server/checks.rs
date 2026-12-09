@@ -27,7 +27,7 @@
 //! (`checks: player 2's drop refused (3 so far): ...`), and audited then (`refused-drop`,
 //! `refused-pickup`, `refused-unlock`, `refused-door`).
 //!
-//! Test aid (a player's game): `NVF_COOP_TEST_FORGE` parts `drop:<form>:<count>`,
+//! Test aid (a player's game): `NVF_ONLINE_TEST_FORGE` parts `drop:<form>:<count>`,
 //! `fardrop:<form>:<count>`, `take:<ref>`, `unlock:<ref>`, `hack:<ref>`,
 //! `door:<ref>:<0|1>`, and for the hits' checks (`hits`, §26.22) `wield:<form>` (the
 //! state shows it in hand from then on) and `hit:<ref>:<damage>:<n>[:c]` (`n` hits with

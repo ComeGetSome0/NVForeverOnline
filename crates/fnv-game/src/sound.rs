@@ -39,7 +39,7 @@ pub struct SoundRequest {
 }
 
 /// A script effect an online host's guests play too (`Game::online_effects`,
-/// docs/design/coop-replication.md §7).
+/// docs/design/online-replication.md §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnlineEffect {
     /// A sound at a reference other than the host's player (PlaySound3D).

@@ -666,7 +666,7 @@ pub struct World<'a> {
     own_enable: std::collections::BTreeSet<FormId>,
     next_dynamic: u32,
     rng: ChaCha8Rng,
-    /// Online replication (docs/design/coop-replication.md §6.1): the references whose
+    /// Online replication (docs/design/online-replication.md §6.1): the references whose
     /// state was reached for writing ([`World::get`], a reference made or taken away)
     /// since the host last took them ([`World::take_touched`]). `None`, the default and
     /// always in solo: nothing is kept (R1). Not saved.
@@ -750,7 +750,7 @@ impl<'a> World<'a> {
     }
 
     /// Dress actor `id` in exactly `items` (an online guest drawing an NPC as the host's
-    /// game has it dressed, docs/design/coop-replication.md §6.1 `Look`): each item it
+    /// game has it dressed, docs/design/online-replication.md §6.1 `Look`): each item it
     /// lacks is added once, each is equipped, and every other equipped item is taken off
     /// (kept in the inventory). The actor counts as outfitted, so its own outfitting does
     /// not dress it again. Returns whether anything changed. The player is never dressed

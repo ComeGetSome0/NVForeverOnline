@@ -317,6 +317,14 @@ impl Gate {
         if !parts.is_empty() {
             bevy::log::info!("guard: {}; {} links kept", parts.join(", "), now.kept);
         }
+        // A game of another build (§26.58): its packets dropped unanswered, as the player
+        // sees no answer; said here so the server's owner knows why it never joined.
+        let others = now.other_builds.saturating_sub(last.other_builds);
+        if others > 0 {
+            if let Some((addr, version)) = now.last_other_build {
+                bevy::log::warn!("guard: {others} packet(s) of another build dropped unanswered, the last from {addr} (protocol {version}; this server speaks protocol {}): that game cannot join until it is updated", net::VERSION);
+            }
+        }
         *last = now;
     }
 

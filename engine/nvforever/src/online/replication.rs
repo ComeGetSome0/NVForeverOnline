@@ -1,4 +1,4 @@
-//! Online replication, the test build's engine side (docs/design/coop-replication.md):
+//! Online replication, the test build's engine side (docs/design/online-replication.md):
 //! the host's world is the one world, and each guest's game draws it.
 //!
 //! - **Change log (§6.1, phase 2).** The host's `fnv_sim::World` keeps the references

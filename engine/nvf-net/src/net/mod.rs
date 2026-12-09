@@ -47,7 +47,7 @@
 //! thread, so heartbeats keep going while the game's frame is stalled loading a cell; the
 //! game only hands it its newest state and takes the events.
 //!
-//! Packets are little-endian: the magic `NVCO`, the protocol version (two bytes), a kind byte, then
+//! Packets are little-endian: the magic `NVFO`, the protocol version (two bytes), a kind byte, then
 //! the kind's fields. A packet that does not parse is dropped.
 //!
 //! **Encrypted.** Every packet goes sealed after a Noise handshake with its peer
@@ -80,8 +80,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub const MAGIC: [u8; 4] = *b"NVCO";
-/// The replication test build (docs/design/coop-replication.md) speaks its own protocol:
+/// The packets' magic ("NVForever Online", since online stage 9, online-server.md §26.58).
+pub const MAGIC: [u8; 4] = *b"NVFO";
+/// The magic of the builds before stage 9, only to tell their packets apart (and count them,
+/// [`GuardCounts::other_builds`]); never sent.
+pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
+/// The replication test build (docs/design/online-replication.md) speaks its own protocol:
 /// 100 above the normal online build's, so the two never join each other. 130 (0.7.1, one bump
 /// for both): `Effect::Sync` (effect code 8, the syncing screen) and the change log's
 /// `repl::Value::Pose` (comp 9, a dead actor's resting ragdoll pose), which 129 cannot read.
@@ -181,7 +185,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// goodbye, revive, table, animation, progress passed on; a stake's players, a hit on a
 /// player, the interaction wheel's), never by the link's slot, which a new player gets
 /// once the last one is gone. The names carry the receiver's own (`Msg::Names::you`).
-pub const VERSION: u16 = 183;
+/// 184 (26.58, online stage 9): the magic is `NVFO` ([`MAGIC`]); no message changed. A 183
+/// game's packets (`NVCO`) are dropped and counted, and it hears nothing of a 184 one.
+pub const VERSION: u16 = 184;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);
@@ -428,6 +434,9 @@ pub struct Session {
     sessions: Option<HashMap<u8, (u32, PlayerId)>>,
     /// A guest's own player's public id, once the host's names say it (`Msg::Names::you`).
     me: Option<PlayerId>,
+    /// [`GuardCounts::other_builds`].
+    other_builds: u64,
+    last_other_build: Option<(SocketAddr, u16)>,
 }
 
 /// What a host's guard refused so far ([`Session::guard_counts`]).
@@ -439,6 +448,10 @@ pub struct GuardCounts {
     pub per_address: u64,
     /// Links kept now.
     pub kept: usize,
+    /// Packets of another build dropped unanswered: an older magic (the builds before online
+    /// stage 9) or another protocol version; and the last one's address and version.
+    pub other_builds: u64,
+    pub last_other_build: Option<(SocketAddr, u16)>,
 }
 
 impl Session {
@@ -521,7 +534,7 @@ impl Session {
     }
 
     fn on(net: Transport, role: Role) -> Self {
-        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None }
+        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -666,7 +679,7 @@ impl Session {
     /// What the guard refused so far.
     pub fn guard_counts(&self) -> GuardCounts {
         let (links, kept) = self.net.guard_counts();
-        GuardCounts { links, per_address: self.refused_address, kept }
+        GuardCounts { links, per_address: self.refused_address, kept, other_builds: self.other_builds, last_other_build: self.last_other_build }
     }
 
     /// A host's: which guests each guest hears (module notes): for each guest id, the
@@ -1437,6 +1450,14 @@ impl Session {
     }
 
     fn handle(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) {
+        // Another build's packet (the magic of the builds before online stage 9, or this
+        // magic with another version): it cannot read this build's answer, nor this build
+        // its packets, so it is dropped unanswered, and counted for the server's log.
+        if bytes.len() >= 6 && (bytes[..4] == OLD_MAGIC || (bytes[..4] == MAGIC && bytes[4..6] != VERSION.to_le_bytes())) {
+            self.other_builds += 1;
+            self.last_other_build = Some((from, u16::from_le_bytes([bytes[4], bytes[5]])));
+            return;
+        }
         if !crate::secure::is_layer(bytes) {
             return;
         }

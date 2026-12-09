@@ -66,12 +66,16 @@ pub fn server_shares_loose(key: &str) -> bool {
     key.contains('\\') && SERVER_LOOSE.contains(&top) && !key.starts_with("sound\\songs\\")
 }
 
+/// NVForever's own files of the online package (perk icons, voice sets), a folder beside
+/// the program laid over the data as loose files.
+pub const ASSETS_DIR: &str = "online-assets";
+
 /// The folders of a player's mount (module notes).
 pub struct Mount {
     pub data: PathBuf,
     /// The server's folder (`--plugin-dir`), and the paths its list names, normalised.
     pub server: Option<(PathBuf, std::collections::HashSet<String>)>,
-    /// NVForever's own files beside the program (`coop-assets`).
+    /// NVForever's own files beside the program ([`ASSETS_DIR`]).
     pub own: Option<PathBuf>,
 }
 

@@ -77,8 +77,8 @@ pub struct TalkGuard {
 
 impl Default for TalkGuard {
     fn default() -> Self {
-        // `NVF_COOP_KILL_IN_TALK=0` starts with the setting off (the two-window check).
-        TalkGuard { players_may_kill: crate::online_aid("NVF_COOP_KILL_IN_TALK").is_none_or(|v| v != "0"), heard: HashMap::new(), told: (0, 0.0), talkers: HashMap::new(), began: None }
+        // `NVF_ONLINE_KILL_IN_TALK=0` starts with the setting off (the two-window check).
+        TalkGuard { players_may_kill: crate::online_aid("NVF_ONLINE_KILL_IN_TALK").is_none_or(|v| v != "0"), heard: HashMap::new(), told: (0, 0.0), talkers: HashMap::new(), began: None }
     }
 }
 

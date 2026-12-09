@@ -1,4 +1,4 @@
-//! Online replication's records (docs/design/coop-replication.md §6): what the host's
+//! Online replication's records (docs/design/online-replication.md §6): what the host's
 //! world changed, per reference and component, carried on the reliable stream
 //! ([`crate::rel`]); the compact stream of moving actors, unreliable, newest wins; the
 //! guest's digests of what it holds, for the desync detector (§11); and the script

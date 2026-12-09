@@ -87,7 +87,7 @@ fn host_and(n: usize) -> (Session, Vec<Session>, SocketAddr) {
     (host, guests, addr)
 }
 
-/// Replication's streams (docs/design/coop-replication.md): the host's reliable items
+/// Replication's streams (docs/design/online-replication.md): the host's reliable items
 /// reach a guest once and in order, the guest's reach the host, the compact actor
 /// stream goes to the guest it is meant for, and the traffic is counted.
 #[test]
@@ -477,6 +477,38 @@ fn a_table_view_too_long_is_not_sent() {
     assert!(host.table.is_none(), "left is not a game");
 }
 
+
+/// A game of a build before online stage 9 (magic `NVCO`) or of another protocol is
+/// dropped unanswered and counted for the server's log (§26.58).
+#[test]
+fn another_builds_packets_are_counted_and_unanswered() {
+    let mut host = Session::host(0).unwrap();
+    let port = host.local_addr().unwrap().port();
+    let old = UdpSocket::bind("127.0.0.1:0").unwrap();
+    old.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let mut packet = OLD_MAGIC.to_vec();
+    packet.extend_from_slice(&183u16.to_le_bytes());
+    packet.extend_from_slice(&[1; 40]);
+    old.send_to(&packet, ("127.0.0.1", port)).unwrap();
+    let mut other = MAGIC.to_vec();
+    other.extend_from_slice(&(VERSION + 1).to_le_bytes());
+    other.extend_from_slice(&[1; 40]);
+    old.send_to(&other, ("127.0.0.1", port)).unwrap();
+    let mut clock = Instant::now();
+    for _ in 0..50 {
+        clock += Duration::from_millis(10);
+        host.tick(clock);
+        if host.guard_counts().other_builds == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let g = host.guard_counts();
+    assert_eq!(g.other_builds, 2);
+    assert_eq!(g.last_other_build, Some((old.local_addr().unwrap(), VERSION + 1)));
+    let mut buf = [0u8; 64];
+    assert!(old.recv_from(&mut buf).is_err(), "no answer");
+}
 
 /// A code's first address may lead nowhere (the host's local address, seen from
 /// outside its network): the guest joins through the one that answers.

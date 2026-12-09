@@ -137,9 +137,10 @@ enum Cmd {
     /// Quests: static checks over the data for soft locks (issue #2365).
     #[command(subcommand)]
     Quest(quest_sweep::QuestCmd),
-    /// Online data: the unique quest rewards of a load order (shared progression).
+    /// Online data: the official quests for a server's keep list; converting a home from the
+    /// names before online stage 9.
     #[command(subcommand)]
-    Coop(online_cmd::OnlineCmd),
+    Online(online_cmd::OnlineCmd),
     /// Actor appearance: the parts that make up placed NPCs (workstream 5).
     #[command(subcommand)]
     Actor(ActorCmd),
@@ -1263,7 +1264,7 @@ fn main() -> ExitCode {
         Cmd::Script(c) => script_cmd::run(c),
         Cmd::Dialogue(c) => dialogue_cmd::run(c),
         Cmd::Quest(c) => quest_sweep::run(c),
-        Cmd::Coop(c) => online_cmd::run(c),
+        Cmd::Online(c) => online_cmd::run(c),
         Cmd::Actor(c) => actor_cmd::run(c),
         Cmd::Combat(c) => combat_cmd::run(c),
         Cmd::Nav(c) => nav_cmd::run(c),

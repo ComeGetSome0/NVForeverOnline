@@ -685,8 +685,7 @@ struct Args {
     register: bool,
     /// Online prototype: the NPC the other players are drawn as (base FormID, hex);
     /// Sunny Smiles by default.
-    // The flag keeps its old name, `--coop-base` (online-server.md §26.42).
-    #[arg(long = "coop-base", default_value = "0x104E84", value_parser = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| e.to_string()))]
+    #[arg(long = "remote-player-base", default_value = "0x104E84", value_parser = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| e.to_string()))]
     stand_in_base: u32,
     /// Online server: the most players it takes (P4; 1 to 250).
     #[arg(long, requires = "server", default_value_t = nvf_net::net::DEFAULT_GUESTS)]
@@ -1969,7 +1968,7 @@ fn main() -> AppExit {
     let online_player = args.join.is_some() && !args.server;
     if online_player {
         let server = args.plugin_dir.as_ref().map(|d| (d.clone(), online::plugins::view_at_start().iter().map(|(_, rel)| online::resources::key_of(rel)).collect()));
-        let own = exe_dir.as_ref().map(|d| d.join("coop-assets")).filter(|d| d.is_dir());
+        let own = exe_dir.as_ref().map(|d| d.join(online::resources::ASSETS_DIR)).filter(|d| d.is_dir());
         online::resources::lock(online::resources::Mount { data: args.data().to_path_buf(), server, own });
     }
     // The archives beside a plugin in the mods folder are mounted with it. The VFS takes
@@ -2038,11 +2037,11 @@ fn main() -> AppExit {
         online::plugins::start_hashing();
     }
     // NVForever's own pictures (the online perks' and the interaction wheel's icons,
-    // `Interface\Icons\NVForever`) ship in `coop-assets` beside the exe, laid over the data
+    // `Interface\Icons\NVForever`) ship in `online-assets` beside the exe, laid over the data
     // as loose files, so a plain install has them without a mod manager [design: owner
     // via parity 2026-11-23, "The extra perks are in the build right?"]. Their paths are
     // NVForever's own, so they replace nothing of the game's.
-    if let Some(dir) = exe_dir.as_ref().map(|d| d.join("coop-assets")).filter(|d| d.is_dir()) {
+    if let Some(dir) = exe_dir.as_ref().map(|d| d.join(online::resources::ASSETS_DIR)).filter(|d| d.is_dir()) {
         if let Some(vfs) = std::sync::Arc::get_mut(&mut game.vfs) {
             let n = vfs.add_loose_dir(&dir);
             eprintln!("vfs: {n} file(s) of NVForever's own from {}", dir.display());
