@@ -5741,3 +5741,51 @@ player in the saloon to seat the opponent). The drinking contest is decided by t
 id's game near the bottle (it runs on that game's screen). Blackjack's cards, poker,
 darts, pool, fillet and caravan are still the client's within `wagers`' limits: next.
 (The owner asked to cut arm wrestling and the drinking contest too, then kept them.)
+
+### 26.61 A headless server keeps no mesh data (2026-12-09)
+
+Branch `online/no-render-0` (from `online/p1-server` ce1122d02). No protocol, database or
+save change; a game that draws is unchanged (the new system is added to a headless game
+only).
+
+**What was left from §26.55** [observed in the code]: every shape's mesh was still built
+and added to `Assets<Mesh>`. A game that draws sends a mesh made for the GPU alone
+(`RenderAssetUsages::RENDER_WORLD`: the models' shapes, the actors' parts, terrain, trees)
+to the GPU at the end of the frame and keeps in the main world only its box
+(`final_aabb`) and a skinned mesh's joint boxes (`bevy_mesh` `Mesh::take_gpu_data`, run by
+the render world's extraction) [documented: bevy_mesh 0.20.1 source]. A headless game has
+no render world (`RenderPlugin` with no backend adds no `RenderApp`), so nothing took the
+data: every mesh kept its vertices and triangles in memory for as long as its model was
+cached.
+
+**What changed** (`headless_draw::release_mesh_data`, `Last`, headless only): on each
+mesh `Added`/`Modified` event the server does what the extraction does: the data is taken
+out and dropped, the box stays. A mesh the main world reads (`MAIN_WORLD`: vertex morphs,
+a skinned copy's source, the sky's dome) is left whole, as a drawn game leaves it, so no
+code reads less on the server than it reads on a client. Bounds still come from
+`calculate_bounds` (it reads `final_aabb`), so `strip` and the actors' hit volumes see the
+same boxes. Materials stay: a few KB each, no textures (one white pixel each since P8),
+and gameplay code (fades, glow tracks) writes into them.
+
+**Measured** (release-quick, a copy of the same database and the owner's server.toml,
+before = ce1122d02 from the test folder and after side by side, 144 Hz, 30 netbots each
+from 60 s to 180 s; the machine was busy with other sessions' builds, so frame times and
+start times are noise and are not compared):
+
+| | before | after |
+| --- | --- | --- |
+| mesh data dropped | 0 | 1,130 meshes, 60 MB |
+| idle memory (world loaded) | 1,502 MB | 1,454 MB |
+| 30 netbots, memory | 1,653-1,670 MB | 1,593-1,614 MB |
+| after they settle | 1,565 MB | 1,510 MB |
+| netbots | 30 of 30 joined, ~47,200 events each | the same |
+
+**What the 1.5 GB is** [observed: the NVF-STATUS memory line]: about 1,270 MB is already
+held two to four seconds after start, before the first cell is loaded. So most of a
+server's memory is the loaded game data (the plugins' records, scripts, navmeshes,
+collision, animation) and the simulation, not anything drawn; the render assets were about
+50 MB of it. Making the server smaller from here means measuring that data's parts first.
+
+**Checked**: the test `a_gpu_only_meshs_data_goes_its_box_stays` (written, not run: the
+owner asked for no engine test runs); clippy; the side-by-side run above (no panic, the
+same three ERROR lines in both, both saved and stopped at 220 s).
