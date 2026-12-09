@@ -1,0 +1,807 @@
+//! An online server's Lua scripts, on the server (docs/design/online-server.md §26.61; the
+//! host, its sandbox and limits: the `nvf-lua` crate). The server owner's packages in the
+//! scripts' folder (server.toml's `scripts`) run here, on the server only: no client gets
+//! or runs a script, and the protocol carries none.
+//!
+//! - **Where in the frame** ([`scripts_server`], after `Simulate`, before `Commit`): the
+//!   players' joins, readiness, leaving, cells, levels and XP are read off the server's own
+//!   tables; the events other systems noted ([`emit`]: chat lines, commands, kills, deaths,
+//!   item operations, server events, quest starts, window buttons) are handed over; the
+//!   frame's [`nvf_lua::View`] is made when a script will run (and a few times a second
+//!   while a package hooks something); the scripts run within their budget; then the
+//!   actions they asked for are made, each the way a player's or the operator's own is:
+//!   items through the operations (`server::ops`, kind `script:<package>`, in the journal
+//!   and the database), a kick through the sessions, a move through `life` (and the
+//!   authority's expected arrival), the chat's and notices' own ways, console lines on the
+//!   server's game. Everything a script did reaches the players by the replication as
+//!   anything else does, and is kept by the same snapshots.
+//! - **Hooks** (`chat_filter`, `can_login`, `can_damage`, `damage`, `xp_reward`,
+//!   `barter_price`, `can_take`) are asked in the middle of the system they belong to
+//!   ([`Scripts::hook`]): those systems hold [`Scripts`] (it is not `Send`: they run on the
+//!   main thread).
+//! - **Quest rules** (`nvf.quests.rule`): set on the server's game each frame
+//!   (`fnv_game::quest_rules`), with the players' characters and the real time; a start a
+//!   rule refused is told to its player; the starts' times are kept in the store (package
+//!   [`QUEST_STORE`]).
+//! - **The console** (`lua list`, `lua reload <package>`, `lua off <package>`, `lua run
+//!   <package> <code>`; a script's own command by its name) and `lua_ms` in the status line.
+//!
+//! Log: `lua: ...`, `lua[<package>]: ...`.
+
+use crate::online::{OnlineState, Sessions};
+use bevy::prelude::*;
+use fnv_sim::FormId;
+use nvf_lua::{Action, Answer, Event, Hook, Target, Who};
+use nvf_net::repl::{self, chat_channel, Chat};
+use nvf_net::sessions::SessionId;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// The scripts' settings (server.toml: `scripts`, `lua-*`).
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub dir: std::path::PathBuf,
+    pub limits: nvf_lua::Limits,
+}
+
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
+/// Scripts are running: other systems note their events ([`emit`]).
+static ON: AtomicBool = AtomicBool::new(false);
+/// Events noted by other systems, for the next frame of the scripts.
+static INBOX: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+/// The console's `lua` lines and the script commands typed there.
+static CONSOLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The scripts' commands (name, admin only, help, package), for the chat and the console.
+static COMMANDS: Mutex<Vec<(String, bool, String, String)>> = Mutex::new(Vec::new());
+/// The scripts' time in the last status line's second: most in a frame, on average (ms).
+static LAST_MS: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+
+/// The package name the quest rules' start times are kept under in the store.
+pub const QUEST_STORE: &str = "_quests";
+/// How often the view is made while only hooks need it (seconds).
+const VIEW_EVERY: f32 = 0.25;
+
+/// Set the scripts' folder and limits (main, at the server's start). `None`: no scripts.
+pub fn set_settings(dir: Option<std::path::PathBuf>, budget_ms: f64, call_ms: f64, hook_ms: f64, memory_mb: u32) -> Result<(), String> {
+    let Some(dir) = dir else { return Ok(()) };
+    let ms = |v: f64, what: &str| -> Result<std::time::Duration, String> {
+        if v.is_finite() && v > 0.0 && v <= 10_000.0 {
+            Ok(std::time::Duration::from_secs_f64(v / 1000.0))
+        } else {
+            Err(format!("{what}: milliseconds above 0"))
+        }
+    };
+    let limits = nvf_lua::Limits { budget: ms(budget_ms, "lua-budget-ms")?, call: ms(call_ms, "lua-call-ms")?, hook: ms(hook_ms, "lua-hook-ms")?, memory: (memory_mb.clamp(1, 4096) as usize) << 20, ..nvf_lua::Limits::default() };
+    let _ = SETTINGS.set(Settings { dir, limits });
+    Ok(())
+}
+
+/// Whether scripts run (other systems note events only then).
+pub fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// Note an event for the scripts (module notes).
+pub fn emit(e: Event) {
+    if on() {
+        if let Ok(mut q) = INBOX.lock() {
+            q.push(e);
+        }
+    }
+}
+
+/// A console line for the scripts (`lua ...`, or a script's command): the answers are the
+/// console's replies, next frame.
+pub(in crate::online) fn console(line: &str) {
+    if let Ok(mut q) = CONSOLE.lock() {
+        q.push(line.to_string());
+    }
+}
+
+/// A script's command of that name: admin only, its package.
+pub(in crate::online) fn command(name: &str) -> Option<(bool, String)> {
+    let name = name.to_ascii_lowercase();
+    COMMANDS.lock().ok()?.iter().find(|c| c.0 == name).map(|c| (c.1, c.3.clone()))
+}
+
+/// The scripts' commands, for `help` and the chat's list: name, help.
+pub(in crate::online) fn commands() -> Vec<(String, bool, String)> {
+    COMMANDS.lock().map(|c| c.iter().map(|c| (c.0.clone(), c.1, c.2.clone())).collect()).unwrap_or_default()
+}
+
+/// For the status line: the scripts' milliseconds (most in a frame, average) of the last
+/// second; none when no scripts run.
+pub(in crate::online) fn status_ms() -> Option<(f64, f64)> {
+    on().then(|| LAST_MS.lock().map(|l| *l).unwrap_or_default())
+}
+
+/// A session as the scripts name it.
+pub fn key(s: SessionId) -> u64 {
+    s.key()
+}
+
+fn session_of(key: u64) -> SessionId {
+    SessionId::new((key & 0xFF) as u8, (key >> 8) as u32)
+}
+
+/// Who session `s` is, for an event.
+pub(in crate::online) fn who(online_state: &OnlineState, sessions: &Sessions, s: SessionId) -> Who {
+    let e = sessions.get(s);
+    let name = online_state.peers.of(s).map(|p| p.name.clone()).filter(|n| !n.is_empty()).or_else(|| e.and_then(|e| e.name.clone())).unwrap_or_else(|| format!("player {}", s.slot()));
+    let character = e.and_then(|e| e.character.as_ref().map(|c| c.as_str().to_string())).unwrap_or_else(|| name.clone());
+    Who { session: s.key(), character, name }
+}
+
+/// An item operation made on player `s` (`server::ops`): `lines` form, count (below 0 out of
+/// it). Its Editor IDs are found when the scripts take it.
+pub(in crate::online) fn item_op(s: SessionId, kind: &str, lines: Vec<(u32, i64)>) {
+    if let Ok(mut q) = PENDING_OPS.lock() {
+        q.push((s, kind.to_string(), lines));
+    }
+}
+
+static PENDING_OPS: Mutex<Vec<(SessionId, String, Vec<(u32, i64)>)>> = Mutex::new(Vec::new());
+
+/// What the scripts last saw of a player (for its events).
+#[derive(Default, Clone)]
+struct Seen {
+    who: Option<Who>,
+    ready: bool,
+    cell: Option<String>,
+    level: Option<u32>,
+    xp: Option<f64>,
+}
+
+/// The scripts on the server (module notes): a non-`Send` resource.
+#[derive(Default)]
+pub struct Scripts {
+    host: Option<nvf_lua::Host>,
+    tried: bool,
+    frame: u64,
+    seen: BTreeMap<SessionId, Seen>,
+    last_view: f32,
+    last_status: f32,
+    /// The quest rules last set on the game, and the starts' times kept.
+    rules_set: Vec<nvf_lua::QuestRule>,
+    quest_last_loaded: bool,
+    /// The players with a window open: package, window id.
+    windows: BTreeMap<(SessionId, String), String>,
+}
+
+impl Scripts {
+    /// Ask the scripts' hooks (module notes); `None`: nobody hooks it.
+    pub fn hook(&mut self, h: &Hook) -> Option<Answer> {
+        let host = self.host.as_mut()?;
+        if !host.hooks(h.name()) {
+            return None;
+        }
+        let a = host.hook(h);
+        for l in host.take_log() {
+            log_line(&l);
+        }
+        a
+    }
+
+    /// Whether a hook is asked at all (to save making its arguments).
+    pub fn hooks(&self, name: &str) -> bool {
+        self.host.as_ref().is_some_and(|h| h.hooks(name))
+    }
+}
+
+fn log_line(l: &nvf_lua::LogLine) {
+    if l.warn {
+        warn!("{}", l.text);
+    } else {
+        info!("{}", l.text);
+    }
+}
+
+/// A form's Editor ID (its id in hex when it has none).
+fn edid(game: &fnv_game::Game<'_>, f: FormId) -> String {
+    game.data.edid_of.get(&f).cloned().unwrap_or_else(|| format!("{:08X}", f.0))
+}
+
+/// A form named by Editor ID or hex id.
+fn form(game: &fnv_game::Game<'_>, name: &str) -> Option<FormId> {
+    let hex = name.strip_prefix("0x").or_else(|| name.strip_prefix("0X")).or((name.len() == 8).then_some(name));
+    if let Some(id) = hex.and_then(|h| u32::from_str_radix(h, 16).ok()) {
+        return Some(FormId(id));
+    }
+    game.data.by_edid(name)
+}
+
+/// A player's place: its cell's Editor ID (outside: the cell's, else the worldspace's with
+/// the square), its name, its id, whether inside.
+fn place_of(sim: &nvf_play::sim::SimState, game: &fnv_game::Game<'_>, s: &nvf_net::net::PlayerState) -> (String, String, u32, bool) {
+    match s.place {
+        nvf_net::net::Place::Interior(c) => (edid(game, FormId(c)), game.data.name(FormId(c)), c, true),
+        nvf_net::net::Place::Exterior(w) => {
+            let sq = fnv_world::cell_of(s.feet[0], s.feet[1]);
+            let cell = sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&sq)).copied();
+            let named = cell.and_then(|c| game.data.edid_of.get(&c).cloned());
+            let e = named.unwrap_or_else(|| format!("{} {},{}", edid(game, FormId(w)), sq.0, sq.1));
+            (e, game.data.name(FormId(w)), cell.map_or(0, |c| c.0), false)
+        }
+    }
+}
+
+/// The server, each frame (module notes).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::online) fn scripts_server(
+    time: Res<Time<Real>>,
+    mut scripts: NonSendMut<Scripts>,
+    mut online_state: ResMut<OnlineState>,
+    mut chars: ResMut<crate::online::ServerCharacters>,
+    mut persist: ResMut<crate::online::PersistenceQueue>,
+    mut sessions: ResMut<Sessions>,
+    mut vet: ResMut<crate::online::ServerChecks>,
+    mut sim: Option<ResMut<nvf_play::sim::SimState>>,
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+) {
+    let scripts = &mut *scripts;
+    let online_state = &mut *online_state;
+    let chars = &mut *chars;
+    let now = time.elapsed_secs();
+    scripts.frame += 1;
+    // Started once the database has been read (the stores) and the world is up.
+    if !scripts.tried {
+        let Some(set) = SETTINGS.get() else {
+            scripts.tried = true;
+            return;
+        };
+        if !chars.characters.store_opened() || sim.is_none() || script.as_ref().and_then(|s| s.rt.as_ref()).is_none() {
+            return;
+        }
+        scripts.tried = true;
+        let mut host = nvf_lua::Host::new(set.dir.clone(), set.limits);
+        host.load_store(chars.characters.take_script_rows());
+        let loaded = host.load_all();
+        info!(
+            "lua: {} script packages loaded from {} ({}); budget {:.1} ms a frame, {:.1} ms a call, {:.2} ms a hook, {} MB a package",
+            loaded.len(),
+            set.dir.display(),
+            if loaded.is_empty() { "none".into() } else { loaded.join(", ") },
+            set.limits.budget.as_secs_f64() * 1000.0,
+            set.limits.call.as_secs_f64() * 1000.0,
+            set.limits.hook.as_secs_f64() * 1000.0,
+            set.limits.memory >> 20
+        );
+        host.emit(Event::ServerStart);
+        ON.store(true, Ordering::Relaxed);
+        scripts.host = Some(host);
+    }
+    let Some(host) = scripts.host.as_mut() else { return };
+    let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let clock = nvf_lua::Clock { real, uptime: f64::from(now), frame: scripts.frame };
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+
+    // The console's lines.
+    let lines: Vec<String> = CONSOLE.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    for line in lines {
+        console_line(host, &line);
+    }
+
+    // Who joined, plays, left (module notes).
+    let live: Vec<SessionId> = sessions.iter().filter(|e| e.closing.is_none() && e.name.is_some()).map(|e| e.id).collect();
+    let live_set: BTreeSet<SessionId> = live.iter().copied().collect();
+    for (s, seen) in std::mem::take(&mut scripts.seen) {
+        if live_set.contains(&s) {
+            scripts.seen.insert(s, seen);
+        } else if let Some(w) = seen.who {
+            host.forget(s.key());
+            scripts.windows.retain(|(p, _), _| *p != s);
+            let why = sessions.get(s).and_then(|e| e.closing.as_ref()).map_or_else(|| "left".to_string(), |c| c.to_string());
+            host.emit(Event::PlayerLeave { who: w, why });
+        }
+    }
+    for &s in &live {
+        let w = who(online_state, &sessions, s);
+        let seen = scripts.seen.entry(s).or_default();
+        if seen.who.is_none() {
+            seen.who = Some(w.clone());
+            host.emit(Event::PlayerJoin { who: w.clone() });
+        }
+        let playing = sessions.phase(s) == Some(nvf_net::sessions::Phase::Playing) && online_state.peers.stand_in(s).is_some() && chars.characters.on_stand_in(s);
+        if playing && !seen.ready {
+            seen.ready = true;
+            seen.who = Some(w.clone());
+            host.emit(Event::PlayerReady { who: w });
+        }
+    }
+
+    // What the other systems noted.
+    let noted: Vec<Event> = INBOX.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    for e in noted {
+        host.emit(e);
+    }
+    let ops: Vec<(SessionId, String, Vec<(u32, i64)>)> = PENDING_OPS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    for (s, kind, lines) in ops {
+        let lines = lines.into_iter().map(|(f, n)| (edid(&rt.game, FormId(f)), n)).collect();
+        host.emit(Event::ItemOp { who: who(online_state, &sessions, s), kind, lines });
+    }
+
+    // Quest rules on the game, and what came of them.
+    quests(host, scripts_rules(&mut scripts.rules_set, &mut scripts.quest_last_loaded), online_state, &sessions, rt, real);
+
+    // The view, when a script will run (or a hook may) (module notes).
+    let game_hour = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
+    let hooked = nvf_lua::HOOKS.iter().any(|h| host.hooks(h));
+    if host.wants(&clock, game_hour) || (hooked && now - scripts.last_view >= VIEW_EVERY) || now - scripts.last_view >= 1.0 {
+        scripts.last_view = now;
+        let view = view(online_state, &sessions, chars, sim, rt, game_hour);
+        // Cells, levels and XP that changed since the last view.
+        for p in &view.players {
+            let s = session_of(p.session);
+            let Some(seen) = scripts.seen.get_mut(&s).filter(|s| s.ready) else { continue };
+            let w = Who { session: p.session, character: p.character.clone(), name: p.name.clone() };
+            if !p.cell.is_empty() && seen.cell.as_deref() != Some(p.cell.as_str()) {
+                let from = seen.cell.replace(p.cell.clone()).unwrap_or_default();
+                host.emit(Event::CellEnter { who: w.clone(), cell: p.cell.clone(), from });
+            }
+            if let Some(was) = seen.level.replace(p.level) {
+                if p.level > was {
+                    host.emit(Event::LevelUp { who: w.clone(), level: p.level });
+                }
+            }
+            if let Some(was) = seen.xp.replace(p.xp) {
+                if p.xp > was {
+                    host.emit(Event::Xp { who: w, amount: p.xp - was });
+                }
+            }
+        }
+        host.set_view(view);
+    }
+
+    host.tick(clock, game_hour);
+
+    // The actions asked (module notes).
+    for (package, id, a) in host.take_actions() {
+        let r = act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows);
+        match r {
+            Ok(()) => host.done(&package, id, true, ""),
+            Err(why) => host.done(&package, id, false, &why),
+        }
+    }
+    // The store's writes, to the database.
+    let writes = host.take_store_writes();
+    if !writes.is_empty() {
+        match chars.characters.store() {
+            Some(store) => {
+                for (p, k, v) in writes {
+                    store.set_script(&p, &k, v);
+                }
+            }
+            None => warn!("lua: no database: {} store writes not kept", writes.len()),
+        }
+    }
+    for l in host.take_log() {
+        log_line(&l);
+    }
+    if let Ok(mut c) = COMMANDS.lock() {
+        *c = host.commands();
+    }
+    if now - scripts.last_status >= 1.0 {
+        scripts.last_status = now;
+        let w = host.window(f64::from(now));
+        if let Ok(mut l) = LAST_MS.lock() {
+            *l = w;
+        }
+    }
+}
+
+/// The quest rules to set: the host's, when they changed (`None`: the same as before).
+fn scripts_rules<'a>(set: &'a mut Vec<nvf_lua::QuestRule>, _loaded: &mut bool) -> &'a mut Vec<nvf_lua::QuestRule> {
+    set
+}
+
+/// Set the quest rules on the game and take what came of them (module notes).
+fn quests(host: &mut nvf_lua::Host, set: &mut Vec<nvf_lua::QuestRule>, online_state: &OnlineState, sessions: &Sessions, rt: &mut nvf_play::script::Runtime, real: f64) {
+    let rules = host.quest_rules();
+    if rules.is_empty() && set.is_empty() {
+        return;
+    }
+    let game = &mut rt.game;
+    if rules != *set || game.quest_rules.is_none() {
+        let mut r = game.quest_rules.take().unwrap_or_default();
+        r.rules.clear();
+        for q in &rules {
+            match form(game, &q.quest).filter(|f| game.data.is_quest(*f)) {
+                Some(f) => {
+                    r.rules.insert(f, fnv_game::quest_rules::Rule { cooldown: q.cooldown, per_player: q.per_player, min_players: q.min_players, message: q.message.clone() });
+                }
+                None => warn!("lua[{}]: quest rule for {:?}: no quest of that Editor ID in the load order", q.package, q.quest),
+            }
+        }
+        // The starts' times the store kept (module notes).
+        if r.last.is_empty() {
+            for (k, v) in host.store_values(QUEST_STORE) {
+                let Some((q, who)) = k.split_once('|') else { continue };
+                let (Some(q), Ok(at)) = (form(game, q), v.parse::<f64>()) else { continue };
+                r.last.insert((q, who.to_string()), at);
+            }
+        }
+        info!("lua: {} quest rules set on the server's game", r.rules.len());
+        game.quest_rules = Some(r);
+        *set = rules;
+    }
+    let actors: BTreeMap<FormId, SessionId> = online_state.peers.stand_ins(sessions).into_iter().filter_map(|(s, (a, _))| a.map(|a| (a, s))).collect();
+    let Some(r) = game.quest_rules.as_mut() else { return };
+    r.now = real;
+    r.players = sessions.iter().filter(|e| e.closing.is_none() && e.character.is_some()).count() as u32;
+    r.who = actors.iter().filter_map(|(a, s)| sessions.get(*s).and_then(|e| e.character.as_ref()).map(|c| (*a, c.as_str().to_string()))).collect();
+    let happened = std::mem::take(&mut r.happened);
+    let last = r.last.clone();
+    for h in happened {
+        let (quest, actor) = match &h {
+            fnv_game::quest_rules::Happened::Started { quest, actor } | fnv_game::quest_rules::Happened::Refused { quest, actor, .. } => (*quest, *actor),
+        };
+        let s = actor.and_then(|a| actors.get(&a).copied());
+        let w = s.map(|s| who(online_state, sessions, s));
+        let q = edid(game, quest);
+        match h {
+            fnv_game::quest_rules::Happened::Started { .. } => {
+                info!("lua: quest {q} started{}", w.as_ref().map_or(String::new(), |w| format!(" by {}", w.name)));
+                for ((lq, who), at) in last.iter().filter(|((lq, _), _)| *lq == quest) {
+                    let _ = lq;
+                    host.store_put(QUEST_STORE, &format!("{q}|{who}"), &at.to_string());
+                }
+                host.emit(Event::QuestStart { who: w, quest: q });
+            }
+            fnv_game::quest_rules::Happened::Refused { why, .. } => {
+                info!("lua: quest {q} not started{}: {why}", w.as_ref().map_or(String::new(), |w| format!(" for {}", w.name)));
+                if let (Some(s), Some(link)) = (s, online_state.link.as_ref()) {
+                    link.send_to(s, repl::pack_notice(&why));
+                }
+                host.emit(Event::QuestRefused { who: w, quest: q, why });
+            }
+        }
+    }
+}
+
+/// The frame's view of the world (module notes).
+fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, game_hour: f32) -> nvf_lua::View {
+    let mut players = Vec::new();
+    for e in sessions.iter().filter(|e| e.closing.is_none() && e.name.is_some()) {
+        let s = e.id;
+        let Some(p) = online_state.peers.of(s) else { continue };
+        let w = who(online_state, sessions, s);
+        let ready = sessions.phase(s) == Some(nvf_net::sessions::Phase::Playing) && p.actor.is_some();
+        let (level, xp) = chars.characters.progress_of(s).unwrap_or((1, 0.0));
+        let (health, health_max) = match p.actor.filter(|a| sim.world.peek(*a).is_some()) {
+            Some(a) => nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(a)),
+            None => (0.0, 0.0),
+        };
+        let (cell, cell_name, cell_id, interior) = p.samples.back().map(|(_, st)| place_of(sim, &rt.game, st)).unwrap_or_default();
+        let pos = p.samples.back().map_or([0.0; 3], |(_, st)| st.feet);
+        let items: Vec<(String, i32)> = match chars.characters.inventory_mut(&mut sim.world, s, p.actor) {
+            Some(inv) => inv.iter().map(|(f, n)| (f, n)).collect::<Vec<_>>().into_iter().map(|(f, n)| (edid(&rt.game, f), n)).collect(),
+            None => Vec::new(),
+        };
+        players.push(nvf_lua::PlayerView {
+            session: s.key(),
+            slot: s.slot(),
+            character: w.character,
+            name: w.name,
+            account: e.name.clone().unwrap_or_default(),
+            admin: crate::online::roles::is_admin(sessions, s),
+            ready,
+            level: level.max(1) as u32,
+            xp,
+            health: health as f32,
+            health_max: health_max as f32,
+            dead: ready && health <= 0.0,
+            cell,
+            cell_name,
+            cell_id,
+            interior,
+            pos,
+            items,
+        });
+    }
+    players.sort_by_key(|p| p.slot);
+    let days = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_DAYS_PASSED).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
+    nvf_lua::View { players, events: crate::online::events::states(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() }
+}
+
+/// A console line for the scripts (module notes).
+fn console_line(host: &mut nvf_lua::Host, line: &str) {
+    let reply = super::admin::reply;
+    let (word, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(w, r)| (w, r.trim()));
+    if !word.eq_ignore_ascii_case("lua") {
+        // A script's command typed at the console: its player is none.
+        let args: Vec<String> = rest.split_whitespace().map(str::to_string).collect();
+        match command(word) {
+            Some((_, package)) => host.emit(Event::Command { who: None, package, name: word.to_ascii_lowercase(), args, line: rest.to_string() }),
+            None => reply(format!("error: no command {word:?} (help lists them)")),
+        }
+        return;
+    }
+    let (sub, rest) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(w, r)| (w, r.trim()));
+    match sub.to_ascii_lowercase().as_str() {
+        "" | "list" => {
+            let st = host.status();
+            if st.is_empty() {
+                reply(format!("no script packages in {}", host.dir().display()));
+            }
+            for p in st {
+                reply(format!(
+                    "{}: {}; {:.2} ms in the last second, {:.0} ms in all, {} calls, {} errors, {} cut; {} KB; permissions: {}; commands: {}",
+                    p.name,
+                    p.off.as_deref().map_or("on".to_string(), |o| format!("off ({o})")),
+                    p.ms_last,
+                    p.ms_total,
+                    p.calls,
+                    p.errors,
+                    p.cuts,
+                    p.memory_kb,
+                    if p.permissions.is_empty() { "none".into() } else { p.permissions.join(", ") },
+                    if p.commands.is_empty() { "none".into() } else { p.commands.join(", ") }
+                ));
+            }
+        }
+        "reload" if rest.is_empty() || rest.eq_ignore_ascii_case("all") => {
+            let loaded = host.load_all();
+            reply(format!("{} packages loaded again: {}", loaded.len(), loaded.join(", ")));
+        }
+        "reload" => match host.reload(rest) {
+            Ok(t) => reply(t),
+            Err(e) => reply(format!("error: {e} (the old one runs on)")),
+        },
+        "off" if !rest.is_empty() => match host.turn_off(rest) {
+            Ok(()) => reply(format!("{rest} is off until lua reload {rest}")),
+            Err(e) => reply(format!("error: {e}")),
+        },
+        "run" => {
+            let (package, code) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(p, c)| (p, c.trim()));
+            if code.is_empty() {
+                reply("lua run <package> <code>");
+                return;
+            }
+            match host.run(package, code) {
+                Ok(t) => reply(t),
+                Err(e) => reply(format!("error: {e}")),
+            }
+        }
+        _ => reply("lua [list] | lua reload [<package>|all] | lua off <package> | lua run <package> <code>"),
+    }
+    for l in host.take_log() {
+        log_line(&l);
+    }
+}
+
+/// The reference or player a target names: its cell, feet and yaw.
+fn spot_of(online_state: &OnlineState, sim: &nvf_play::sim::SimState, rt: &nvf_play::script::Runtime, t: &Target) -> Result<FormId, String> {
+    match t {
+        Target::Reference(r) => {
+            let f = form(&rt.game, r).ok_or_else(|| format!("no reference {r:?}"))?;
+            sim.world.placed.get(f).map(|_| f).or_else(|| sim.world.peek(f).map(|_| f)).ok_or_else(|| format!("{r} is no placed reference"))
+        }
+        Target::Player(k) => online_state.peers.stand_in(session_of(*k)).ok_or_else(|| "that player has no body here".to_string()),
+    }
+}
+
+/// The kind of a script's operations (`script:<package>`), made once a package.
+fn op_kind(package: &str) -> &'static str {
+    static KINDS: Mutex<BTreeMap<String, &'static str>> = Mutex::new(BTreeMap::new());
+    let mut k = KINDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = k.get(package) {
+        return s;
+    }
+    let s: &'static str = Box::leak(format!("script:{package}").into_boxed_str());
+    k.insert(package.to_string(), s);
+    s
+}
+
+/// Make one action (module notes): `Err` says why not.
+#[allow(clippy::too_many_arguments)]
+fn act(
+    online_state: &mut OnlineState,
+    chars: &mut crate::online::ServerCharacters,
+    persist: &mut crate::online::PersistenceQueue,
+    sessions: &mut Sessions,
+    vet: &mut crate::online::ServerChecks,
+    sim: &mut nvf_play::sim::SimState,
+    rt: &mut nvf_play::script::Runtime,
+    package: &str,
+    a: &Action,
+    windows: &mut BTreeMap<(SessionId, String), String>,
+) -> Result<(), String> {
+    let live = |k: u64| -> Result<SessionId, String> {
+        let s = session_of(k);
+        sessions.if_live(s).ok_or_else(|| "the player has left".to_string())
+    };
+    let link = online_state.link.as_ref().filter(|l| l.is_host()).ok_or("the server is not hosting")?;
+    match a {
+        Action::Tell { session, text } => {
+            let s = live(*session)?;
+            link.send_to(s, repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: "Server".into(), text: text.clone() }));
+        }
+        Action::Notify { session, text } => {
+            let s = live(*session)?;
+            link.send_to(s, repl::pack_notice(text));
+        }
+        Action::Broadcast { from, text } => {
+            let line = repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: from.clone(), text: text.clone() });
+            for (id, _) in online_state.peers.slots() {
+                link.send_reliable(Some(id), line.clone());
+            }
+            info!("chat: [Everyone] {from} (lua[{package}]): {text}");
+        }
+        Action::NotifyAll { text } => {
+            for (id, _) in online_state.peers.slots() {
+                link.send_reliable(Some(id), repl::pack_notice(text));
+            }
+        }
+        Action::AdminNotice { text } => {
+            super::admin::reply(format!("lua: {text}"));
+            for e in sessions.iter().filter(|e| e.closing.is_none()) {
+                if crate::online::roles::is_admin(sessions, e.id) {
+                    link.send_to(e.id, repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: "Scripts".into(), text: text.clone() }));
+                }
+            }
+        }
+        Action::Kick { session, why } => {
+            let s = live(*session)?;
+            if !super::sessions::kick(online_state, sessions, s, &format!("by script {package}: {why}")) {
+                return Err("the player is leaving already".into());
+            }
+        }
+        Action::Give { session, item, count, why } | Action::Take { session, item, count, why } => {
+            let s = live(*session)?;
+            let f = form(&rt.game, item).filter(|f| sim.forms.item(*f).is_some()).ok_or_else(|| format!("{item} is no item"))?;
+            let kind = op_kind(package);
+            let actors = super::ops::Live::actors_of(&online_state.peers, sessions);
+            let out = if matches!(a, Action::Give { .. }) {
+                super::ops::give_player(&mut persist.ops, &mut chars.characters, actors, &mut sim.world, (s, sessions.live(s)), kind, &[(f.0, *count)])
+            } else {
+                super::ops::take_player(&mut persist.ops, &mut chars.characters, actors, &mut sim.world, s, kind, &[(f.0, *count)])
+            };
+            match out {
+                super::ops::Outcome::Done(_) | super::ops::Outcome::Repeat(_) => {
+                    chars.characters.recount(s, f.0);
+                    if !why.is_empty() {
+                        info!("lua[{package}]: {} {count} x {item} {} {}: {why}", if matches!(a, Action::Give { .. }) { "gave" } else { "took" }, if matches!(a, Action::Give { .. }) { "to" } else { "from" }, who(online_state, sessions, s).name);
+                    }
+                }
+                super::ops::Outcome::Refused(why) => return Err(why.to_string()),
+            }
+        }
+        Action::Teleport { session, to } => {
+            let s = live(*session)?;
+            let r = spot_of(online_state, sim, rt, to)?;
+            crate::online::life::send_player_to(online_state, &mut vet.authority, &sim.world, s, r)?;
+        }
+        Action::Heal { session, amount } => {
+            let s = live(*session)?;
+            let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
+            let n = amount.map_or(100_000.0, |a| a.max(0.0));
+            super::admin::run_as(rt, sim, actor, &format!("player.RestoreAV Health {n}"))?;
+        }
+        Action::Kill { session } => {
+            let s = live(*session)?;
+            let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
+            super::admin::run_as(rt, sim, actor, "player.Kill")?;
+        }
+        Action::SetAv { session, av, value } => {
+            let s = live(*session)?;
+            if !av.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Err(format!("no actor value {av:?}"));
+            }
+            let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
+            super::admin::run_as(rt, sim, actor, &format!("player.SetAV {av} {value}"))?;
+        }
+        Action::Spawn { form: f, count, at } => {
+            let base = form(&rt.game, f).ok_or_else(|| format!("no form {f:?}"))?;
+            match at {
+                Target::Player(k) => {
+                    let s = live(*k)?;
+                    let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
+                    super::admin::run_as(rt, sim, actor, &format!("player.PlaceAtMe {base} {count}"))?;
+                }
+                Target::Reference(_) => {
+                    let r = spot_of(online_state, sim, rt, at)?;
+                    run(rt, sim, &format!("{r}.PlaceAtMe {base} {count}"))?;
+                }
+            }
+        }
+        Action::Lock { reference, level } => {
+            let r = spot_of(online_state, sim, rt, &Target::Reference(reference.clone()))?;
+            run(rt, sim, &format!("{r}.Lock {level}"))?;
+        }
+        Action::Unlock { reference } => {
+            let r = spot_of(online_state, sim, rt, &Target::Reference(reference.clone()))?;
+            run(rt, sim, &format!("{r}.Unlock"))?;
+        }
+        Action::Respawn { reference } => {
+            let r = form(&rt.game, reference).ok_or_else(|| format!("no reference {reference:?}"))?;
+            let done = nvf_play::script::with_world(rt, sim, |rt| {
+                let game = &mut rt.game;
+                let hours = crate::online::respawn::hours(game);
+                let due: Vec<_> = game.respawn_pending(hours).into_iter().filter(|p| p.reference == r).map(|p| (p.reference, p.kind)).collect();
+                let mut n = 0;
+                for (r, kind) in due {
+                    if let Some(done) = game.respawn_object(r, kind) {
+                        crate::online::respawn::after_reset(chars, game, &done, "a script's respawn");
+                        n += 1;
+                    }
+                }
+                n
+            });
+            if done == 0 {
+                return Err(format!("{reference} has no respawn clock running"));
+            }
+        }
+        Action::EventOpen { name } => {
+            crate::online::events::ask(name, true)?;
+        }
+        Action::EventClose { name } => {
+            crate::online::events::ask(name, false)?;
+        }
+        Action::Run { line, on } => {
+            match on {
+                Some(k) => {
+                    let s = live(*k)?;
+                    let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
+                    let out = super::admin::run_as(rt, sim, actor, line)?;
+                    info!("lua[{package}]: {line} >> {out}");
+                }
+                None => {
+                    let out = run(rt, sim, line)?;
+                    info!("lua[{package}]: {line} >> {out}");
+                }
+            }
+        }
+        Action::QuestStart { quest } => {
+            let q = form(&rt.game, quest).filter(|q| rt.game.data.is_quest(*q)).ok_or_else(|| format!("no quest {quest:?}"))?;
+            nvf_play::script::with_world(rt, sim, |rt| rt.game.start_quest(q));
+        }
+        Action::QuestStage { quest, stage } => {
+            let q = form(&rt.game, quest).filter(|q| rt.game.data.is_quest(*q)).ok_or_else(|| format!("no quest {quest:?}"))?;
+            let stage = i32::try_from(*stage).map_err(|_| "no such stage")?;
+            if !nvf_play::script::with_world(rt, sim, |rt| rt.game.set_stage(q, stage)) {
+                return Err(format!("{quest} stage {stage} not set (not defined, done, or held by its rule)"));
+            }
+        }
+        Action::QuestParticipant { quest, session } => {
+            let s = live(*session)?;
+            let q = form(&rt.game, quest).filter(|q| rt.game.data.is_quest(*q)).ok_or_else(|| format!("no quest {quest:?}"))?;
+            let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
+            rt.game.add_online_participants(q, &[actor]);
+        }
+        Action::Window { session, window } => {
+            let s = live(*session)?;
+            windows.insert((s, window.id.clone()), package.to_string());
+            link.send_to(s, repl::pack_window(&repl::Window::Show(to_wire(window))));
+        }
+        Action::CloseWindow { session, id } => {
+            let s = live(*session)?;
+            windows.remove(&(s, id.clone()));
+            link.send_to(s, repl::pack_window(&repl::Window::Close { id: id.clone() }));
+        }
+    }
+    Ok(())
+}
+
+/// A script's window as the wire carries it.
+fn to_wire(w: &nvf_lua::Window) -> repl::WindowView {
+    repl::WindowView { id: w.id.clone(), title: w.title.clone(), text: w.text.clone(), list: w.list.clone(), buttons: w.buttons.clone(), input: w.input.clone() }
+}
+
+/// A console line on the server's game.
+fn run(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, line: &str) -> Result<String, String> {
+    nvf_play::script::with_world(rt, sim, |rt| rt.game.run_console_line(line, fnv_game::game::RunCtx::default())).map(|r| r.value.unwrap_or_else(|| "ran".into()))
+}
+
+/// A player pressed a button of a script's window (`online::script_windows`): for the
+/// package that showed it, when it did.
+pub(in crate::online) fn pressed(scripts: &mut Scripts, w: Who, s: SessionId, id: String, button: String, selected: Option<u32>, input: Option<String>) {
+    let Some(package) = scripts.windows.remove(&(s, id.clone())) else {
+        info!("lua: {} pressed {button:?} on window {id:?}, which no script shows it: dropped", w.name);
+        return;
+    };
+    if let Some(host) = scripts.host.as_mut() {
+        host.window_closed(&package, s.key(), &id);
+        host.emit(Event::Ui { who: w, package, window: id, button, selected, input });
+    }
+}

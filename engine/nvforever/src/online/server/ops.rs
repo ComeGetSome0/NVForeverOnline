@@ -454,6 +454,18 @@ impl Ops {
             return Outcome::Refused(why);
         }
         let taken = apply(h, &cmd.plan, &cmd.how);
+        // The Lua scripts hear each player's change (`item_op`, §26.61).
+        if super::scripting::on() {
+            let mut by: BTreeMap<SessionId, Vec<(u32, i64)>> = BTreeMap::new();
+            for ((h, f), n) in cmd.plan.net() {
+                if let Holder::Player(s) = h {
+                    by.entry(s).or_default().push((f, n));
+                }
+            }
+            for (s, lines) in by {
+                super::scripting::item_op(s, cmd.kind, lines);
+            }
+        }
         self.saving(h, cmd, taken)
     }
 
@@ -738,6 +750,27 @@ pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, actors: BTr
     let out = ops.execute(&mut live, Command::new(kind, &who, format!("{items:?}"), plan));
     if let Outcome::Refused(why) = &out {
         warn!("ops: {who}'s {kind} not given: {why}");
+    }
+    out
+}
+
+/// The server takes `items` from player `id` (a script's `p:take`): one operation, kept;
+/// refused whole when it holds less of any.
+pub(in crate::online) fn take_player(ops: &mut Ops, kept: &mut Kept, actors: BTreeMap<SessionId, Option<FormId>>, world: &mut fnv_sim::World<'_>, id: SessionId, kind: &'static str, items: &[(u32, i32)]) -> Outcome {
+    let who = kept.name_of(id);
+    let mut plan = Plan::new();
+    match fnv_game::online::ops::normalize::<Holder>(items) {
+        Ok(whole) => {
+            for (f, n) in whole {
+                plan.take(Holder::Player(id), f, n);
+            }
+        }
+        Err(why) => return Outcome::Refused(why),
+    }
+    let mut live = Live { world, kept, actors };
+    let out = ops.execute(&mut live, Command::new(kind, &who, format!("{items:?}"), plan));
+    if let Outcome::Refused(why) = &out {
+        info!("ops: {who}'s {kind} not taken: {why}");
     }
     out
 }
