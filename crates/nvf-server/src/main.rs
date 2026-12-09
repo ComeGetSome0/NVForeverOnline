@@ -1,6 +1,7 @@
 //! NVForever's online server window (docs/design/online-server.md §26): starts
-//! `nvforever.exe` beside it as an online server with the settings file `server.ini` beside
-//! it (or the one named on its command line), and shows what the server says of itself
+//! `nvforever.exe` beside it as an online server with the settings file `server.toml` beside
+//! it (or the one named on its command line; a `server.ini` of the builds before online
+//! stage 9 is converted to `server.toml` by the server at its start, §26.58), and shows what the server says of itself
 //! once a second (players, NPCs, frame time, traffic, the game's clock, memory), its
 //! players, its log, and the answers to the commands typed below. The commands are the
 //! server's own (`help` lists them; engine/nvforever/src/online/admin.rs); the buttons send
@@ -14,12 +15,29 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+/// [`App::settings_file`].
+fn settings_file(config: &Path) -> PathBuf {
+    let is_ini = config.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini"));
+    let toml = config.with_extension("toml");
+    if is_ini && toml.is_file() {
+        return toml;
+    }
+    if config.is_file() {
+        return config.to_path_buf();
+    }
+    let ini = config.with_extension("ini");
+    if !is_ini && ini.is_file() {
+        return ini;
+    }
+    config.to_path_buf()
+}
+
 mod server;
 
 use eframe::egui::{self, Color32, RichText};
 use server::{Line, Server};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const ICON: &[u8] = include_bytes!("../../nvf-launcher/assets/icon-64.png");
@@ -99,7 +117,7 @@ fn test_steps() -> VecDeque<(f32, String)> {
 impl App {
     fn new() -> App {
         let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
-        let config = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| dir.join("server.ini"));
+        let config = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| dir.join("server.toml"));
         let mut app = App {
             dir,
             config,
@@ -135,11 +153,17 @@ impl App {
         self.dir.join(if cfg!(windows) { "nvforever.exe" } else { "nvforever" })
     }
 
+    /// The settings file there is: the one named, the `.toml` an `.ini` named was converted
+    /// to, or the `.ini` beside a `.toml` named that the server converts at its start.
+    fn settings_file(&self) -> PathBuf {
+        settings_file(&self.config)
+    }
+
     fn start(&mut self) {
         if self.server.is_some() {
             return;
         }
-        if !self.config.is_file() {
+        if !self.settings_file().is_file() {
             self.state = format!("no settings file at {}", self.config.display());
             return;
         }
@@ -351,8 +375,9 @@ impl App {
             }
         });
         ui.add_space(6.0);
-        if ui.button("Open server.ini").on_hover_text(self.config.display().to_string()).clicked() {
-            open(&self.config);
+        let settings = self.settings_file();
+        if ui.button("Open the settings").on_hover_text(settings.display().to_string()).clicked() {
+            open(&settings);
         }
         if ui.button("Open the server's folder").clicked() {
             open(&server::home_of(&self.config));
@@ -438,7 +463,7 @@ impl App {
                     // Admin for this run, and godmode for an admin (online-server.md §26.25).
                     let admin = p["admin"].as_bool().unwrap_or(false);
                     let god = p["god"].as_bool().unwrap_or(false);
-                    if ui.selectable_label(admin, "Admin").on_hover_text("An admin for this run (admins in server.ini keeps one)").clicked() {
+                    if ui.selectable_label(admin, "Admin").on_hover_text("An admin for this run (admins in server.toml keeps one)").clicked() {
                         self.send(&format!("admin {id} {}", if admin { "off" } else { "on" }));
                     }
                     if ui.add_enabled(admin, egui::Button::selectable(god, "God")).on_hover_text("Godmode: no damage").clicked() {

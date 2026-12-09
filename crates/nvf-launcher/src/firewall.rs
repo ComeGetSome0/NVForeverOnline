@@ -5,7 +5,7 @@
 //! Windows Firewall asks once per program path, and on a network marked Public that prompt is easy
 //! to miss. The button asks Windows to run one elevated PowerShell command, so Windows shows its
 //! own UAC prompt and the player agrees there: the old rules named [`RULE`] are removed (a moved
-//! install would otherwise leave them behind), then inbound allow rules for UDP and TCP are added
+//! install would otherwise leave them behind), and those of the name before online stage 9, then inbound allow rules for UDP and TCP are added
 //! for the installed online exe's exact path, on the Private and Public profiles. The launcher never
 //! changes the firewall itself; the status line only reads the rules.
 
@@ -14,7 +14,11 @@
 use std::path::Path;
 
 /// The rules' display name.
-pub const RULE: &str = "NVForever Co-Op";
+pub const RULE: &str = "NVForever Online";
+/// The rules' name in the builds before online stage 9 (docs/design/online-server.md
+/// §26.58): removed with this name's old rules when the player allows the program again
+/// (one-shot: goes in the first release after the one that carries stage 9).
+const OLD_RULE: &str = "NVForever Co-Op";
 
 /// A PowerShell single-quoted string literal of `s` (a quote inside is doubled).
 fn quoted(s: &str) -> String {
@@ -26,7 +30,7 @@ fn quoted(s: &str) -> String {
 pub fn allow_script(exe: &Path) -> String {
     let name = quoted(RULE);
     let program = quoted(&exe.display().to_string());
-    let mut s = format!("Remove-NetFirewallRule -DisplayName {name} -ErrorAction SilentlyContinue");
+    let mut s = format!("Remove-NetFirewallRule -DisplayName {name} -ErrorAction SilentlyContinue; Remove-NetFirewallRule -DisplayName {} -ErrorAction SilentlyContinue", quoted(OLD_RULE));
     for protocol in ["UDP", "TCP"] {
         s += &format!("; New-NetFirewallRule -DisplayName {name} -Direction Inbound -Action Allow -Program {program} -Protocol {protocol} -Profile Private,Public | Out-Null");
     }
@@ -123,24 +127,24 @@ mod tests {
 
     #[test]
     fn the_script_removes_the_old_rules_then_allows_both_protocols_on_both_profiles() {
-        let exe = PathBuf::from(r"D:\Games\NVForever\nvforever-coop.exe");
+        let exe = PathBuf::from(r"D:\Games\NVForever\nvforever-online.exe");
         let s = allow_script(&exe);
-        assert!(s.starts_with("Remove-NetFirewallRule -DisplayName 'NVForever Co-Op' -ErrorAction SilentlyContinue; "));
+        assert!(s.starts_with("Remove-NetFirewallRule -DisplayName 'NVForever Online' -ErrorAction SilentlyContinue; Remove-NetFirewallRule -DisplayName 'NVForever Co-Op' -ErrorAction SilentlyContinue; "));
         for p in ["UDP", "TCP"] {
-            assert!(s.contains(&format!("New-NetFirewallRule -DisplayName 'NVForever Co-Op' -Direction Inbound -Action Allow -Program 'D:\\Games\\NVForever\\nvforever-coop.exe' -Protocol {p} -Profile Private,Public")), "{s}");
+            assert!(s.contains(&format!("New-NetFirewallRule -DisplayName 'NVForever Online' -Direction Inbound -Action Allow -Program 'D:\\Games\\NVForever\\nvforever-online.exe' -Protocol {p} -Profile Private,Public")), "{s}");
         }
         assert!(s.find("Remove-").unwrap() < s.find("New-").unwrap());
     }
 
     #[test]
     fn a_quote_in_the_install_path_is_escaped() {
-        let s = allow_script(Path::new(r"C:\Users\O'Neil\NVForever\nvforever-coop.exe"));
-        assert!(s.contains(r"-Program 'C:\Users\O''Neil\NVForever\nvforever-coop.exe'"), "{s}");
+        let s = allow_script(Path::new(r"C:\Users\O'Neil\NVForever\nvforever-online.exe"));
+        assert!(s.contains(r"-Program 'C:\Users\O''Neil\NVForever\nvforever-online.exe'"), "{s}");
     }
 
     #[test]
     fn the_elevated_command_is_windows_own_runas_and_decodes_to_the_script() {
-        let exe = PathBuf::from(r"C:\Program Files\NVForever 0.8.1\nvforever-coop.exe");
+        let exe = PathBuf::from(r"C:\Program Files\NVForever 0.8.1\nvforever-online.exe");
         let a = elevate_args(&exe);
         assert_eq!(&a[..3], ["-NoProfile", "-NonInteractive", "-Command"]);
         assert!(a[3].starts_with("Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile -NonInteractive -EncodedCommand "));
@@ -158,16 +162,16 @@ mod tests {
     #[test]
     fn the_query_only_reads_the_named_inbound_allow_rules() {
         let q = query_args().join(" ");
-        assert!(q.contains("Get-NetFirewallRule -DisplayName 'NVForever Co-Op'"));
+        assert!(q.contains("Get-NetFirewallRule -DisplayName 'NVForever Online'"));
         assert!(!q.contains("New-NetFirewallRule") && !q.contains("Remove-NetFirewallRule") && !q.contains("Set-NetFirewall"));
     }
 
     #[test]
     fn the_status_is_allowed_only_for_this_exes_path() {
-        let exe = PathBuf::from(r"D:\Games\NVForever\nvforever-coop.exe");
-        assert!(covers("d:\\games\\nvforever\\NVFOREVER-COOP.EXE\r\nD:\\Games\\NVForever\\nvforever-coop.exe\r\n", &exe));
-        assert!(covers("D:/Games/NVForever/nvforever-coop.exe\n", &exe));
-        assert!(!covers("C:\\Old\\NVForever\\nvforever-coop.exe\n", &exe), "a moved install's old rule does not count");
+        let exe = PathBuf::from(r"D:\Games\NVForever\nvforever-online.exe");
+        assert!(covers("d:\\games\\nvforever\\NVFOREVER-ONLINE.EXE\r\nD:\\Games\\NVForever\\nvforever-online.exe\r\n", &exe));
+        assert!(covers("D:/Games/NVForever/nvforever-online.exe\n", &exe));
+        assert!(!covers("C:\\Old\\NVForever\\nvforever-online.exe\n", &exe), "a moved install's old rule does not count");
         assert!(!covers("", &exe));
         assert_eq!(status_text(Some(true)), "Firewall: allowed");
         assert_eq!(status_text(Some(false)), "Firewall: not set (LAN players without Steam may not be able to join you)");

@@ -1,12 +1,13 @@
-# NVForever online server settings (nvforever --server --server-config server.ini,
-# docs/design/online-server.md section 26). One "key = value" a line; "#" or ";" starts a
-# comment. What the command line gives itself wins over this file. A file's path is
-# relative to this file's folder. The server window (nvf-server.exe) starts the server
-# with this file.
+# NVForever online server settings (nvforever --server --server-config server.toml,
+# docs/design/online-server.md section 26). TOML: one `key = value` a line, text in quotes
+# ('...' keeps backslashes as they are), lists in [ ]; "#" starts a comment. An old
+# server.ini is converted to this file once, at the server's start (kept as server.ini.bak).
+# What the command line gives itself wins over this file. A file's path is relative to this
+# file's folder. The server window (nvf-server.exe) starts the server with this file.
 
 [game]
 # The game's Data folder (Fallout: New Vegas). Empty: NVForever's own setting.
-data = C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas\Data
+data = 'C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas\Data'
 # Plugins: none to write. Without this line the server loads the game's masters in Data
 # (FalloutNV.esm, then the add-ons), then every plugin lying in the server's home mods folder
 # (.esm first, then by name), then the mod packages (a folder or a .zip with a mod.toml there:
@@ -14,9 +15,9 @@ data = C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas\Data
 # the masters it names, one whose master is missing left out with a line in the log. The
 # server's `plugins` command shows the order. Players load exactly that list: the server
 # sends it at the log-in, with the plugins they lack (plugin-share-mb below).
-# A list of its own still works (a name with spaces in double quotes, "New Vegas
-# Additions.esm"); a plugin it names before its master is moved after it, with a warning.
-# plugins = FalloutNV.esm DeadMoney.esm HonestHearts.esm OldWorldBlues.esm LonesomeRoad.esm GunRunnersArsenal.esm ClassicPack.esm MercenaryPack.esm TribalPack.esm CaravanPack.esm MyMod.esp
+# A list of its own still works (plugins = ["FalloutNV.esm", "New Vegas Additions.esm"]); a plugin it names before its master is moved after it, with a warning.
+# plugins = ["FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm",
+#   "GunRunnersArsenal.esm", "ClassicPack.esm", "MercenaryPack.esm", "TribalPack.esm", "CaravanPack.esm", "MyMod.esp"]
 
 [network]
 # The UDP port players join on.
@@ -43,46 +44,46 @@ plugin-share-mb = 256
 # go out on over HTTP; open it too when players join from outside. Empty: the game's port + 1;
 # 0: over the game's link only (slower). The owner of a server answers for the right to hand
 # out the mods it holds.
-http-port =
+http-port = ''
 
 [world]
 # Where the server's world starts, and the hour.
-cell = Goodsprings
+cell = 'Goodsprings'
 hour = 12
 # Game seconds a real second for everyone (1: real time; the original game uses 30).
 timescale = 30
 # Players can hurt each other: on or off.
-pvp = on
+pvp = 'on'
 # How far away the other players' name tags (and their health bars) are seen at most, in
 # game units (100 to 16000; about 70 units a metre; 1350 by default, about 19 m), whatever
 # each player's own setting. A player sneaking (crouched) shows no name tag at all.
 nametag-range = 1350
 # Locks that open for anyone without a key or a lockpick: doors, all (containers too) or none.
-unlock = doors
+unlock = 'doors'
 # Which quests run: own (none of the official ones but keep-quests) or all.
-server-quests = own
-keep-quests = server/keep-quests.txt
+server-quests = 'own'
+keep-quests = 'server/keep-quests.txt'
 # Quests each player has a copy of (dailies).
-personal-quests =
+personal-quests = ''
 # Where dead players come back, where new characters start, and what they start with.
-spawn-points = server/spawn-points.txt
-first-join = server/first-join.txt
-start-kit = server/start-kit.txt
+spawn-points = 'server/spawn-points.txt'
+first-join = 'server/first-join.txt'
+start-kit = 'server/start-kit.txt'
 # Places where no player can hurt another.
-safe-zones = server/safe-zones.txt
+safe-zones = 'server/safe-zones.txt'
 # The server's events: a dungeon's door that opens on a schedule, warned of in the chat,
-# the dungeon made anew at each opening (online-server.md 26.32; the template is events.txt).
+# the dungeon made anew at each opening (online-server.md 26.32; the template is events.toml).
 # Empty: none.
-events =
+events = ''
 # Loot presets the events roll into containers (online-server.md 26.33; the template is
-# loot.txt). Empty: none.
-loot =
+# loot.toml). Empty: none.
+loot = ''
 # Merchants' presets: their goods (loot presets), caps, restocks every so many minutes and
-# prices (online-server.md 26.35; the template is vendors.txt). Empty: the game's own.
-vendors =
+# prices (online-server.md 26.35; the template is vendors.toml). Empty: the game's own.
+vendors = ''
 # Hardcore mode for every player (needs, stimpaks heal over time, ammunition has weight,
 # crippled limbs need a doctor), whatever each player's own setting: on or off.
-hardcore = off
+hardcore = 'off'
 # The XP players earn is multiplied by this (0 to 100; 1: the game's own).
 xp-multiplier = 1
 # NPCs' and creatures' strength (docs/design/online-server.md 26.36), each 0.1 to 10, 1
@@ -104,27 +105,27 @@ npc-damage = 1
 # Respawns, locks placed locked; a zone that never resets keeps everything as it is.
 # Merchants and quest NPCs die like anyone. Empty: the plugins' iHoursToRespawnCell (72).
 # The server's command `respawn` lists the clocks; `time +<hours>` moves the clock on.
-npc-hours =
-container-hours =
-lock-hours =
+npc-hours = ''
+container-hours = ''
+lock-hours = ''
 # Units within which a player outdoors sees an object (an exterior cell is 4096 units);
 # indoors any player in the same interior sees it.
 see-distance = 4096
 # The level an encounter zone takes when it is first entered: min (the zone's minimum
 # level) or first (the level of the first player there, as the original game).
-zone-level = min
+zone-level = 'min'
 # Loose items placed in the world that a player took come back at their place after
 # item-hours (empty: 72), unseen: on or off. Off by default, as players would farm them.
 # Quest items and items with a script of their own never come back.
-items = off
-item-hours =
+items = 'off'
+item-hours = ''
 # Items dropped by players or by the dead lie this many real minutes, then go once no
 # player sees them (0: never). Players' bodies keep corpse-minutes below.
 dropped-minutes = 30
 # NPCs and creatures placed in the world whose plugin gives them no Respawn (Easy Pete,
 # the named ones) come back all the same after unique-hours game hours, at their place,
 # unseen: on or off. Bodies the plugins lay out never come back.
-unique = on
+unique = 'on'
 unique-hours = 72
 # The body of an NPC that will not come back (with unique off, or one a script or the
 # spawn command made) goes after this many game hours, with what it still carries, once
@@ -133,10 +134,10 @@ unique-hours = 72
 corpse-cleanup-hours = 72
 
 [admins]
-# The accounts that are admins, by name (any case), split at spaces or commas: they can
+# The accounts that are admins, by name (any case), a list (admins = ["Ann", "Bob"]): they can
 # turn on godmode (/god in the chat; the server's command god <player>) and use the
 # admin tools. The server's command admin <player> on|off makes one for this run.
-admins =
+admins = []
 
 [performance]
 # The server's frames a second (1 to 240): the world's simulation and the network's rounds.
@@ -151,4 +152,4 @@ corpse-minutes = 30
 
 [experiments]
 # The server predicts players' movement from their key presses: on or off.
-predict = off
+predict = 'off'

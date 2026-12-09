@@ -1,5 +1,5 @@
 //! An online server's admins and what only they have (docs/design/online-server.md §26.25):
-//! the accounts named in `--admins` (`admins` in server.ini), and the server's operator's
+//! the accounts named in `--admins` (`admins` in server.toml), and the server's operator's
 //! `admin <player> on|off` for this run. A player is an admin by its account's name (the
 //! player's name from the log-in on), whatever case it is written in, and only while its
 //! session is live (`nvf_net::sessions`, §26.43): a player logged in to no account is
@@ -86,7 +86,7 @@ pub(crate) fn is_god(sessions: &crate::online::Sessions, s: nvf_net::sessions::S
 /// Put the account `name` in godmode or take it out. Refused for one not an admin.
 pub fn set_god(name: &str, on: bool) -> Result<(), String> {
     if on && !is_admin_name(name) {
-        return Err(format!("{name} is not an admin (admin {name} on, or admins in server.ini)"));
+        return Err(format!("{name} is not an admin (admin {name} on, or admins in server.toml)"));
     }
     let mut g = GODS.lock().unwrap_or_else(|e| e.into_inner());
     let changed = if on { g.insert(key(name)) } else { g.remove(&key(name)) };

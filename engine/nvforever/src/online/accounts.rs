@@ -34,7 +34,7 @@
 //!   admit`: nobody hears it nor it anyone before) only once the server keeps a character
 //!   for it. A
 //!   player still logged in to no account [`Accounts::set_login_within`] after it joined
-//!   (`--login-seconds`, `login-seconds` in server.ini, 180 by default) is sent away, so
+//!   (`--login-seconds`, `login-seconds` in server.toml, 180 by default) is sent away, so
 //!   an idle or forged connection does not keep a player's place.
 //!
 //! Not yet [design, A1's later steps]: a log-in screen, a kept log-in token, invite codes

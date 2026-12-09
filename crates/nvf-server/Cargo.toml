@@ -1,6 +1,6 @@
 [package]
 name = "nvf-server"
-description = "NVForever's online server window: starts nvforever.exe as a server from server.ini, shows its status, players and log, and sends it commands (docs/design/online-server.md §26)"
+description = "NVForever's online server window: starts nvforever.exe as a server from server.toml, shows its status, players and log, and sends it commands (docs/design/online-server.md §26)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,7 +1,7 @@
 //! Bringing the build in the launcher's folder up to the server's (module notes in main.rs).
 //!
 //! The server lists its build at `GET /build/manifest` on its HTTP port (the game's port + 1
-//! unless its server.ini says otherwise), as text:
+//! unless its server.toml says otherwise), as text:
 //!
 //! ```text
 //! nvf-build 1
@@ -13,7 +13,7 @@
 //! A file here that already has the size and hash is kept; any other is fetched into
 //! `<file>.part` (resumed when one is there), checked by hash and put in place. Files the
 //! list no longer names are left alone; so are the player's own (`home-*`, ads_sway.ini,
-//! server.ini, the launcher's settings), which the server never lists.
+//! server.toml, the launcher's settings), which the server never lists.
 
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -79,14 +79,15 @@ pub fn safe_path(p: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-/// The player's own files, never replaced: `home-*` folders, ads_sway.ini, server.ini and
-/// the launcher's settings (the server leaves the same ones out of its list).
+/// The player's own files, never replaced: `home-*` folders, ads_sway.ini, the server's
+/// settings (`server.toml`, and `server.ini` with its backups from before online stage 9)
+/// and the launcher's settings (the server leaves the same ones out of its list).
 pub fn is_players_own(rel: &Path) -> bool {
     let mut comps = rel.components();
     let Some(Component::Normal(first)) = comps.next() else { return true };
     let first = first.to_string_lossy().to_ascii_lowercase();
     let top_file = comps.next().is_none();
-    first.starts_with("home-") || (top_file && matches!(first.as_str(), "ads_sway.ini" | "server.ini" | SETTINGS))
+    first.starts_with("home-") || (top_file && (matches!(first.as_str(), "ads_sway.ini" | "server.toml" | SETTINGS) || first.starts_with("server.ini")))
 }
 
 pub fn parse_manifest(text: &str) -> Result<(String, Vec<Entry>), String> {
@@ -276,6 +277,7 @@ mod tests {
         assert!(safe_path("C:\\x").is_none());
         assert!(safe_path("home-player/x").is_none());
         assert!(safe_path("server.ini").is_none());
+        assert!(safe_path("server.toml").is_none() && safe_path("server.ini.bak").is_none());
         assert!(safe_path("ads_sway.ini").is_none());
         assert!(safe_path("nvfo-launcher.ini").is_none());
         assert!(safe_path("server/server.ini").is_some());

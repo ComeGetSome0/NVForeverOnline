@@ -4,8 +4,8 @@
 //! every player's chat before it opens and closes, its guards and loot made anew at each
 //! opening.
 //!
-//! The rules are in a file of their own (server.ini's `events`, `--events <file>`; the
-//! template `tools/online/events.txt`), one `[name]` block an event, `key = value` lines:
+//! The rules are in a file of their own (server.toml's `events`, `--events <file>`; the
+//! template `tools/online/events.toml`), TOML, one `[name]` table an event:
 //!
 //! - `door`: the door outside (an Editor ID, a load-order FormID, or `plugin.esp:<its
 //!   FormID in the plugin>` for a door without an Editor ID); it must lead somewhere (a
@@ -126,60 +126,71 @@ fn minutes(v: &str, least: f32) -> Result<f32, String> {
     v.parse::<f32>().ok().filter(|m| m.is_finite() && *m >= least && *m <= 60.0 * 24.0 * 30.0).ok_or_else(|| format!("not minutes (at least {least}): {v:?}"))
 }
 
-/// The events file read (module notes); an error names its line.
+/// The events file read (module notes, TOML: `crate::server_config::read_toml`); an error
+/// names its event and key.
 pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
+    use crate::server_config::Val;
     let mut rules: Vec<Rule> = Vec::new();
-    for (n, raw) in text.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
+    for s in crate::server_config::read_toml(text)? {
+        let name = s.name.trim();
+        if name.is_empty() {
+            return Err("a key before the first [event]".into());
         }
-        let at = |e: String| format!("line {}: {e}", n + 1);
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            let name = name.trim();
-            if name.is_empty() || rules.iter().any(|r| r.name.eq_ignore_ascii_case(name)) {
-                return Err(at(format!("an event needs a name of its own: [{name}]")));
-            }
-            rules.push(Rule::new(name));
-            continue;
+        if rules.iter().any(|r| r.name.eq_ignore_ascii_case(name)) {
+            return Err(format!("an event needs a name of its own: [{name}]"));
         }
-        let Some((key, value)) = line.split_once('=') else { return Err(at(format!("expected key = value, got {line:?}"))) };
-        let (key, value) = (key.trim().to_ascii_lowercase(), value.split(" #").next().unwrap_or("").trim());
-        let Some(r) = rules.last_mut() else { return Err(at("a key before the first [event]".into())) };
-        match key.as_str() {
-            "door" => r.door = value.to_string(),
-            "cell" => r.cell = (!value.is_empty()).then(|| value.to_string()),
-            "every" => r.every = minutes(value, 1.0).map_err(at)?,
-            "first" => r.first = minutes(value, 0.0).map_err(at)?,
-            "open" => r.open = minutes(value, 0.5).map_err(at)?,
-            "warn" => r.warn = minutes_list(value).map_err(at)?,
-            "close-warn" => r.close_warn = minutes_list(value).map_err(at)?,
-            "on-close" => {
-                r.on_close = match value.to_ascii_lowercase().as_str() {
-                    "out" => OnClose::Out,
-                    "stay" => OnClose::Stay,
-                    _ => return Err(at(format!("on-close is out or stay, not {value:?}"))),
+        let mut r = Rule::new(name);
+        for (key, val) in &s.keys {
+            let at = |e: String| format!("[{name}] {key}: {e}");
+            if key == "loot" {
+                let items = match val {
+                    Val::One(v) => vec![v.clone()],
+                    Val::Many(v) => v.clone(),
+                };
+                for value in items {
+                    let (c, p) = value.rsplit_once(':').filter(|(c, p)| !c.trim().is_empty() && !p.trim().is_empty()).ok_or_else(|| at(format!("loot is <container>: <preset>, not {value:?}")))?;
+                    r.loot.push((c.trim().to_string(), p.trim().to_string()));
                 }
+                continue;
             }
-            "reset" => {
-                r.reset = match value.to_ascii_lowercase().as_str() {
-                    "on" | "true" | "yes" | "1" => true,
-                    "off" | "false" | "no" | "0" => false,
-                    _ => return Err(at(format!("reset is on or off, not {value:?}"))),
+            // `warn` and `close-warn` may be arrays of minutes.
+            let value = match (key.as_str(), val) {
+                ("warn" | "close-warn", Val::Many(v)) => v.join(" "),
+                _ => val.one(key).map_err(at)?.trim().to_string(),
+            };
+            let value = value.as_str();
+            match key.as_str() {
+                "door" => r.door = value.to_string(),
+                "cell" => r.cell = (!value.is_empty()).then(|| value.to_string()),
+                "every" => r.every = minutes(value, 1.0).map_err(at)?,
+                "first" => r.first = minutes(value, 0.0).map_err(at)?,
+                "open" => r.open = minutes(value, 0.5).map_err(at)?,
+                "warn" => r.warn = minutes_list(value).map_err(at)?,
+                "close-warn" => r.close_warn = minutes_list(value).map_err(at)?,
+                "on-close" => {
+                    r.on_close = match value.to_ascii_lowercase().as_str() {
+                        "out" => OnClose::Out,
+                        "stay" => OnClose::Stay,
+                        _ => return Err(at(format!("on-close is out or stay, not {value:?}"))),
+                    }
                 }
+                "reset" => {
+                    r.reset = match value.to_ascii_lowercase().as_str() {
+                        "on" | "true" | "yes" | "1" => true,
+                        "off" | "false" | "no" | "0" => false,
+                        _ => return Err(at(format!("reset is on or off, not {value:?}"))),
+                    }
+                }
+                "name" => r.title = (!value.is_empty()).then(|| value.to_string()),
+                "say-warn" => r.say_warn = value.to_string(),
+                "say-open" => r.say_open = value.to_string(),
+                "say-close-warn" => r.say_close_warn = value.to_string(),
+                "say-close" => r.say_close = value.to_string(),
+                "say-moved" => r.say_moved = value.to_string(),
+                _ => return Err(format!("[{name}]: unknown key {key:?}")),
             }
-            "name" => r.title = (!value.is_empty()).then(|| value.to_string()),
-            "say-warn" => r.say_warn = value.to_string(),
-            "say-open" => r.say_open = value.to_string(),
-            "say-close-warn" => r.say_close_warn = value.to_string(),
-            "say-close" => r.say_close = value.to_string(),
-            "say-moved" => r.say_moved = value.to_string(),
-            "loot" => {
-                let (c, p) = value.rsplit_once(':').filter(|(c, p)| !c.trim().is_empty() && !p.trim().is_empty()).ok_or_else(|| at(format!("loot is <container>: <preset>, not {value:?}")))?;
-                r.loot.push((c.trim().to_string(), p.trim().to_string()));
-            }
-            _ => return Err(at(format!("unknown key {key:?}"))),
         }
+        rules.push(r);
     }
     for r in &rules {
         if r.door.is_empty() {
@@ -197,7 +208,11 @@ static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
 /// Read the events file (main, at start). No file: no events.
 pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
     let rules = match path {
-        Some(p) => parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?,
+        Some(p) => {
+            // A file of the builds before online stage 9 is converted first (§26.58).
+            let p = &crate::config_migration::data_file(p, crate::config_migration::Kind::Events)?;
+            parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?
+        }
         None => Vec::new(),
     };
     let n = rules.len();
@@ -222,7 +237,7 @@ pub(in crate::online) fn shown() -> Vec<String> {
     let s = SHOWN.lock().map(|s| s.clone()).unwrap_or_default();
     if s.is_empty() {
         let n = RULES.get().map_or(0, Vec::len);
-        return vec![if n == 0 { "no events (server.ini's events names none)".into() } else { format!("{n} events, not started yet (the world loads)") }];
+        return vec![if n == 0 { "no events (server.toml's events names none)".into() } else { format!("{n} events, not started yet (the world loads)") }];
     }
     s
 }
@@ -572,7 +587,7 @@ mod tests {
 
     #[test]
     fn an_events_file_reads_its_blocks_and_defaults() {
-        let r = parse("# events\n[bunker]\ndoor = abbunker.esp:00096B\ncell = bunkermultiplayer1\nevery = 60\nopen = 20 # minutes\nwarn = 1, 10 5\non-close = stay\n").unwrap();
+        let r = parse("# events\n[bunker]\ndoor = 'abbunker.esp:00096B'\ncell = 'bunkermultiplayer1'\nevery = 60\nopen = 20 # minutes\nwarn = [1, 10, 5]\nclose-warn = '5 1'\non-close = 'stay'\n").unwrap();
         assert_eq!(r.len(), 1);
         let b = &r[0];
         assert_eq!((b.door.as_str(), b.cell.as_deref(), b.every, b.open), ("abbunker.esp:00096B", Some("bunkermultiplayer1"), 60.0, 20.0));
@@ -584,11 +599,11 @@ mod tests {
 
     #[test]
     fn an_events_file_refuses_what_cannot_run() {
-        assert!(parse("door = x\n").is_err());
-        assert!(parse("[a]\ncell = c\n").is_err());
-        assert!(parse("[a]\ndoor = d\nevery = 10\nopen = 10\n").is_err());
-        assert!(parse("[a]\ndoor = d\nbogus = 1\n").is_err());
-        assert!(parse("[a]\ndoor = d\n[A]\ndoor = e\n").is_err());
+        assert!(parse("door = 'x'\n").is_err());
+        assert!(parse("[a]\ncell = 'c'\n").is_err());
+        assert!(parse("[a]\ndoor = 'd'\nevery = 10\nopen = 10\n").is_err());
+        assert!(parse("[a]\ndoor = 'd'\nbogus = 1\n").is_err());
+        assert!(parse("[a]\ndoor = 'd'\n[A]\ndoor = 'e'\n").is_err());
     }
 
     #[test]

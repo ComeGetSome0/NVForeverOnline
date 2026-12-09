@@ -2,8 +2,8 @@
 //! with counts and chances that the server rolls into containers, an event dungeon's at
 //! each opening (`events`; owner, 2026-12-06: random loot in the crates, as presets).
 //!
-//! The file (server.ini's `loot`, `--loot <file>`; the template `tools/online/loot.txt`):
-//! one `[name]` block a preset, then a line an item: `<form> [count or a-b] [chance%]`
+//! The file (server.toml's `loot`, `--loot <file>`; the template `tools/online/loot.toml`),
+//! TOML: one `[name]` table a preset, its `items` a list of `'<form> [count or a-b] [chance%]'`
 //! (an Editor ID or a FormID; a leveled list is rolled by the game's AddItem as a script's
 //! is), and optionally `picks = a-b`:
 //!
@@ -48,41 +48,50 @@ pub struct Preset {
     pub entries: Vec<Entry>,
 }
 
-/// The loot file read; an error names its line.
+/// The loot file read (TOML: a table a preset, `picks` and `items`, an item a string); an
+/// error names its preset.
 pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
+    use crate::server_config::Val;
     let mut out: Vec<Preset> = Vec::new();
-    for (n, raw) in text.lines().enumerate() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() || line.starts_with(';') {
-            continue;
+    for s in crate::server_config::read_toml(text)? {
+        let name = s.name.trim();
+        if name.is_empty() {
+            return Err("an item before the first [preset]".into());
         }
-        let at = |e: String| format!("line {}: {e}", n + 1);
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            let name = name.trim();
-            if name.is_empty() || name.contains(char::is_whitespace) || out.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
-                return Err(at(format!("a preset needs a name of its own, one word: [{name}]")));
+        if name.contains(char::is_whitespace) || out.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+            return Err(format!("a preset needs a name of its own, one word: [{name}]"));
+        }
+        let mut p = Preset { name: name.to_string(), picks: None, entries: Vec::new() };
+        for (key, val) in &s.keys {
+            let at = |e: String| format!("[{name}] {key}: {e}");
+            match key.as_str() {
+                "picks" => {
+                    let v = val.one(key).map_err(at)?.trim();
+                    p.picks = Some(Span::parse(v).filter(|s| s.1 > 0).ok_or_else(|| at(format!("picks is a number or a-b, not {v:?}")))?);
+                }
+                "items" => {
+                    let lines = match val {
+                        Val::One(v) => vec![v.clone()],
+                        Val::Many(v) => v.clone(),
+                    };
+                    for line in lines {
+                        let words: Vec<&str> = line.split_whitespace().collect();
+                        let Some(form) = words.first() else { return Err(at("an empty item".into())) };
+                        let mut e = Entry { form: form.to_string(), count: Span(1, 1), chance: 100.0 };
+                        for w in &words[1..] {
+                            if let Some(c) = w.strip_suffix('%') {
+                                e.chance = c.parse::<f32>().ok().filter(|c| (0.0..=100.0).contains(c)).ok_or_else(|| at(format!("not a chance: {w:?}")))?;
+                            } else {
+                                e.count = Span::parse(w).filter(|s| s.1 > 0).ok_or_else(|| at(format!("not a count: {w:?}")))?;
+                            }
+                        }
+                        p.entries.push(e);
+                    }
+                }
+                _ => return Err(at("unknown key (picks and items are)".into())),
             }
-            out.push(Preset { name: name.to_string(), picks: None, entries: Vec::new() });
-            continue;
         }
-        let Some(p) = out.last_mut() else { return Err(at("an item before the first [preset]".into())) };
-        if let Some((k, v)) = line.split_once('=') {
-            if k.trim().eq_ignore_ascii_case("picks") {
-                p.picks = Some(Span::parse(v.trim()).filter(|s| s.1 > 0).ok_or_else(|| at(format!("picks is a number or a-b, not {:?}", v.trim())))?);
-                continue;
-            }
-            return Err(at(format!("unknown key {:?}", k.trim())));
-        }
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let mut e = Entry { form: words[0].to_string(), count: Span(1, 1), chance: 100.0 };
-        for w in &words[1..] {
-            if let Some(c) = w.strip_suffix('%') {
-                e.chance = c.parse::<f32>().ok().filter(|c| (0.0..=100.0).contains(c)).ok_or_else(|| at(format!("not a chance: {w:?}")))?;
-            } else {
-                e.count = Span::parse(w).filter(|s| s.1 > 0).ok_or_else(|| at(format!("not a count: {w:?}")))?;
-            }
-        }
-        p.entries.push(e);
+        out.push(p);
     }
     if let Some(p) = out.iter().find(|p| p.entries.is_empty()) {
         return Err(format!("preset [{}] has no items", p.name));
@@ -95,7 +104,11 @@ static PRESETS: OnceLock<Vec<Preset>> = OnceLock::new();
 /// Read the loot file (main, at start). No file: no presets.
 pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
     let presets = match path {
-        Some(p) => parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?,
+        Some(p) => {
+            // A file of the builds before online stage 9 is converted first (§26.58).
+            let p = &crate::config_migration::data_file(p, crate::config_migration::Kind::Loot)?;
+            parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?
+        }
         None => Vec::new(),
     };
     let n = presets.len();
@@ -213,27 +226,27 @@ mod tests {
 
     #[test]
     fn a_loot_file_reads_presets_counts_and_chances() {
-        let p = parse("[ammo]\npicks = 2-3\nAmmoMicroFusionCell 20-40 60%  # cells\nStimpak 2\n[rare]\nWeapNVPlasmaRifle 1 15%\n").unwrap();
+        let p = parse("[ammo]\npicks = '2-3'\nitems = ['AmmoMicroFusionCell 20-40 60%', # cells\n  'Stimpak 2']\n[rare]\nitems = ['WeapNVPlasmaRifle 1 15%']\n").unwrap();
         assert_eq!(p.len(), 2);
         assert_eq!(p[0].picks, Some(Span(2, 3)));
         assert_eq!(p[0].entries[0], Entry { form: "AmmoMicroFusionCell".into(), count: Span(20, 40), chance: 60.0 });
         assert_eq!(p[0].entries[1].chance, 100.0);
         assert!(parse("[a]\n").is_err());
-        assert!(parse("Stimpak\n").is_err());
-        assert!(parse("[a]\nStimpak 5-2\n").is_err());
-        assert!(parse("[a]\nStimpak 120%\n").is_err());
+        assert!(parse("items = ['Stimpak']\n").is_err());
+        assert!(parse("[a]\nitems = ['Stimpak 5-2']\n").is_err());
+        assert!(parse("[a]\nitems = ['Stimpak 120%']\n").is_err());
     }
 
     #[test]
     fn picks_draw_distinct_lines_and_chances_hold() {
-        let p = parse("[a]\npicks = 2\nA 1\nB 1\nC 1\n").unwrap();
+        let p = parse("[a]\npicks = 2\nitems = ['A 1', 'B 1', 'C 1']\n").unwrap();
         let mut rng = Rng::seeded(7);
         for _ in 0..50 {
             let got = roll(&p[0], &mut rng);
             assert_eq!(got.len(), 2);
             assert_ne!(got[0].0, got[1].0);
         }
-        let p = parse("[b]\nA 1 0%\nB 3-3\n").unwrap();
+        let p = parse("[b]\nitems = ['A 1 0%', 'B 3-3']\n").unwrap();
         assert_eq!(roll(&p[0], &mut rng), vec![("B", 3)]);
     }
 }

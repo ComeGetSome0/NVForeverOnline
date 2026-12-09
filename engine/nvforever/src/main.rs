@@ -25,6 +25,8 @@ macro_rules! eprintln {
 
 mod activators;
 mod server_config;
+/// One-shot: the online server's settings files of the builds before online stage 9.
+mod config_migration;
 mod fos_start;
 mod reports;
 mod native_crash;
@@ -858,16 +860,16 @@ struct Args {
     safe_zones: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.32): the server's events, a `[name]` block each
     /// (a dungeon's door that opens on a schedule, its warnings in the chat, the dungeon
-    /// made anew at each opening); the template is tools/online/events.txt.
+    /// made anew at each opening); the template is tools/online/events.toml.
     #[arg(long, requires = "server")]
     events: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.33): loot presets, a `[name]` block each (items
-    /// with counts and chances) that events roll into containers; tools/online/loot.txt.
+    /// with counts and chances) that events roll into containers; tools/online/loot.toml.
     #[arg(long, requires = "server")]
     loot: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.35): merchants' presets, a `[name]` block each
     /// (goods from loot presets, caps, restock minutes, price multipliers);
-    /// tools/online/vendors.txt.
+    /// tools/online/vendors.toml.
     #[arg(long, requires = "server")]
     vendors: Option<std::path::PathBuf>,
     /// Online server: keep the hidden window and the GPU (rendering what is loaded), as
@@ -883,7 +885,7 @@ struct Args {
     #[arg(long, requires = "server", value_parser = ["doors", "all", "none"], default_value = "doors")]
     unlock: String,
     /// Online server: a settings file of its options, `key = value` a line (online-server.md
-    /// §26, `server_config.rs`; the template: tools/online/server.ini); the command line's
+    /// §26, `server_config.rs`; the template: tools/online/server.toml); the command line's
     /// own options win.
     #[arg(long, requires = "server")]
     server_config: Option<std::path::PathBuf>,
@@ -2566,7 +2568,7 @@ fn main() -> AppExit {
             .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
             .set(window_plugin);
     let plugins = if headless {
-        // Frames a second: an online server's `--tick-hz` (`tick-hz` in server.ini, 30 by
+        // Frames a second: an online server's `--tick-hz` (`tick-hz` in server.toml, 30 by
         // default), 60 for another headless run; `NVF_SERVER_HZ` over either (0: as fast
         // as it goes, for measuring what a frame costs, P8's load test).
         let own = if args.server { f64::from(args.tick_hz) } else { 60.0 };

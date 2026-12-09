@@ -14,7 +14,7 @@
 //!   when named after one of its plugins, as the game mounts them) at its top, loose files in
 //!   `meshes`, `textures`, `sound`, `music` (and the like, [`SHARED_DIRS`]): these go to the
 //!   players. `content` and `scripts` stay on the server, with anything else.
-//! - **The load order**: the server's `plugins` (server.ini; names in quotes may hold spaces),
+//! - **The load order**: the server's `plugins` (server.toml, a list),
 //!   then each package's plugins, packages after those they depend on (by name, then
 //!   alphabetically). A package that names one that is not there, or that depends on itself
 //!   through others, is left out, said on the console.
@@ -332,7 +332,7 @@ pub fn discover(mods: &Path, cache: &Path) -> (Vec<Package>, Vec<String>) {
     (ordered, dropped)
 }
 
-/// The server's load order: `base` (server.ini's `plugins`), then each package's plugins
+/// The server's load order: `base` (server.toml's `plugins`), then each package's plugins
 /// not named there already.
 pub fn load_order(base: &[String], packages: &[Package]) -> Vec<String> {
     let mut out: Vec<String> = base.to_vec();

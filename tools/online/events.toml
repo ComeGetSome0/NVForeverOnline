@@ -1,7 +1,7 @@
-# NVForever online server events (server.ini's `events = server/events.txt`,
+# NVForever online server events (server.toml's `events = 'server/events.toml'`,
 # docs/design/online-server.md section 26.32). One [name] block an event (a name of one
-# word: the server's command `event open <name>` takes it), then `key = value` lines; "#"
-# starts a comment. Times are real minutes from the server's start; a restart starts the
+# word: the server's command `event open <name>` takes it), then TOML `key = value` lines;
+# "#" starts a comment. An old events.txt is converted once, at the server's start. Times are real minutes from the server's start; a restart starts the
 # schedule again with the door shut.
 #
 # A dungeon door: shut (a lock only a key opens, with no key) until it opens; while open
@@ -24,25 +24,27 @@
 #   name        how the chat names it (empty: the cell's name)
 #   say-warn, say-open, say-close-warn, say-close, say-moved
 #               the words said; {name} and {minutes} are filled in
-#   loot        <container>: <preset>, a line each: at each opening (with reset on) the
-#               container is emptied and given a roll of the preset from loot.txt. The
+#   loot        a list of "<container>: <preset>": at each opening (with reset on) the
+#               container is emptied and given a roll of the preset from loot.toml. The
 #               container is a base (every one of it in the dungeon) or a placed one
 #               (plugin.esp:<FormID>); a line naming a placed one wins over its base's.
 
 [bunker]
-door = abbunker.esp:000B30
-cell = bunkermultiplayer1
+door = 'abbunker.esp:000B30'
+cell = 'bunkermultiplayer1'
 every = 120
 first = 5
 open = 30
-warn = 10 5 1
-close-warn = 5 1
-on-close = out
-reset = on
-name = The Enclave bunker
-loot = LockerEnclave01Empty: enclave-locker
-loot = MetalBox02Empty: enclave-ammo
-loot = CrateShippingEmpty: enclave-ammo
-loot = FilingCabinetBunch01EMPTY: cabinet
-loot = NVDuffleBagContainerEmpty: enclave-weapons
-loot = LootSafeEmpty: safe
+warn = [10, 5, 1]
+close-warn = [5, 1]
+on-close = 'out'
+reset = 'on'
+name = 'The Enclave bunker'
+loot = [
+  'LockerEnclave01Empty: enclave-locker',
+  'MetalBox02Empty: enclave-ammo',
+  'CrateShippingEmpty: enclave-ammo',
+  'FilingCabinetBunch01EMPTY: cabinet',
+  'NVDuffleBagContainerEmpty: enclave-weapons',
+  'LootSafeEmpty: safe',
+]

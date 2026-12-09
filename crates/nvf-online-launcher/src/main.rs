@@ -8,7 +8,7 @@
 //!   list, fetches the files that differ into this folder (the first time: all of them, so a
 //!   folder holding only the launcher becomes the build), then starts `join.cmd <address>`
 //!   with `FNV` set to the game's folder. **Check** only says what differs.
-//! - The player's own files are never touched: `home-*` folders, ads_sway.ini, server.ini,
+//! - The player's own files are never touched: `home-*` folders, ads_sway.ini, server.toml,
 //!   the launcher's settings.
 //! - When the list holds a newer launcher, it replaces itself and starts again.
 //! - `--update <address>` / `--check <address>`: the same without a window, into

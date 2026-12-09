@@ -2,15 +2,15 @@
 //! merchant sells, the caps it holds, how often it restocks and its prices, set by the
 //! server's operator (owner, 2026-12-06: "trade presets for the merchants").
 //!
-//! The file (server.ini's `vendors`, `--vendors <file>`; the template
-//! `tools/online/vendors.txt`), one `[name]` block a rule, `key = value` lines:
+//! The file (server.toml's `vendors`, `--vendors <file>`; the template
+//! `tools/online/vendors.toml`), TOML, one `[name]` table a rule:
 //!
 //! - `merchant`: who the rule is for: a placed merchant (an Editor ID, a load-order FormID
 //!   or `plugin.esp:<FormID>`), an NPC or creature base (every placed merchant of it), or
-//!   the merchant container itself; several, separated by commas. The block `[default]`
+//!   the merchant container itself; several as a list. The block `[default]`
 //!   names none: it is for every merchant no other rule names.
 //! - `goods`: loot presets (the loot file, §26.33) rolled into the merchant's container at
-//!   each restock, comma-separated. `keep`: `yes` (the default) puts them beside the
+//!   each restock, a list. `keep`: `yes` (the default) puts them beside the
 //!   game's own goods (the container rolled anew from its base), `no` makes them the only
 //!   goods.
 //! - `caps`: the caps the merchant holds after each restock (a number or `a-b`); none: as
@@ -76,42 +76,43 @@ fn mult(v: &str) -> Result<f32, String> {
     v.parse::<f32>().ok().filter(|m| m.is_finite() && (0.0..=100.0).contains(m)).ok_or_else(|| format!("not a multiplier (0 to 100): {v:?}"))
 }
 
-/// The vendors file read (module notes); an error names its line.
+/// The vendors file read (module notes, TOML); an error names its rule and key.
 pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
     let mut rules: Vec<Rule> = Vec::new();
-    for (n, raw) in text.lines().enumerate() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() || line.starts_with(';') {
-            continue;
+    for s in crate::server_config::read_toml(text)? {
+        let name = s.name.trim();
+        if name.is_empty() {
+            return Err("a key before the first [rule]".into());
         }
-        let at = |e: String| format!("line {}: {e}", n + 1);
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            let name = name.trim();
-            if name.is_empty() || name.contains(char::is_whitespace) || rules.iter().any(|r| r.name.eq_ignore_ascii_case(name)) {
-                return Err(at(format!("a rule needs a name of its own, one word: [{name}]")));
-            }
-            rules.push(Rule::new(name));
-            continue;
+        if name.contains(char::is_whitespace) || rules.iter().any(|r| r.name.eq_ignore_ascii_case(name)) {
+            return Err(format!("a rule needs a name of its own, one word: [{name}]"));
         }
-        let Some((key, value)) = line.split_once('=') else { return Err(at(format!("expected key = value, got {line:?}"))) };
-        let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
-        let Some(r) = rules.last_mut() else { return Err(at("a key before the first [rule]".into())) };
-        match key.as_str() {
-            "merchant" | "merchants" => r.merchants.extend(list(value)),
-            "goods" => r.goods.extend(list(value)),
-            "keep" => {
-                r.keep = match value.to_ascii_lowercase().as_str() {
-                    "yes" | "on" | "true" | "1" => true,
-                    "no" | "off" | "false" | "0" => false,
-                    _ => return Err(at(format!("keep is yes or no, not {value:?}"))),
+        let mut r = Rule::new(name);
+        for (key, val) in &s.keys {
+            let at = |e: String| format!("[{name}] {key}: {e}");
+            match key.as_str() {
+                "merchant" | "merchants" => r.merchants.extend(val.items(|v| Ok(list(v))).map_err(at)?),
+                "goods" => r.goods.extend(val.items(|v| Ok(list(v))).map_err(at)?),
+                _ => {
+                    let value = val.one(key).map_err(at)?.trim();
+                    match key.as_str() {
+                        "keep" => {
+                            r.keep = match value.to_ascii_lowercase().as_str() {
+                                "yes" | "on" | "true" | "1" => true,
+                                "no" | "off" | "false" | "0" => false,
+                                _ => return Err(at(format!("keep is yes or no, not {value:?}"))),
+                            }
+                        }
+                        "caps" => r.caps = if value.is_empty() { None } else { Some(super::loot::Span::parse(value).ok_or_else(|| at(format!("caps is a number or a-b, not {value:?}")))?) },
+                        "restock" => r.restock = value.parse::<f32>().ok().filter(|m| m.is_finite() && (*m == 0.0 || (0.5..=60.0 * 24.0 * 30.0).contains(m))).ok_or_else(|| at(format!("restock is real minutes (0: the game's own, else 0.5 or more), not {value:?}")))?,
+                        "buy" => r.buy = mult(value).map_err(at)?,
+                        "sell" => r.sell = mult(value).map_err(at)?,
+                        _ => return Err(format!("[{name}]: unknown key {key:?}")),
+                    }
                 }
             }
-            "caps" => r.caps = if value.is_empty() { None } else { Some(super::loot::Span::parse(value).ok_or_else(|| at(format!("caps is a number or a-b, not {value:?}")))?) },
-            "restock" => r.restock = value.parse::<f32>().ok().filter(|m| m.is_finite() && (*m == 0.0 || (0.5..=60.0 * 24.0 * 30.0).contains(m))).ok_or_else(|| at(format!("restock is real minutes (0: the game's own, else 0.5 or more), not {value:?}")))?,
-            "buy" => r.buy = mult(value).map_err(at)?,
-            "sell" => r.sell = mult(value).map_err(at)?,
-            _ => return Err(at(format!("unknown key {key:?}"))),
         }
+        rules.push(r);
     }
     for r in &rules {
         if r.is_default() && !r.merchants.is_empty() {
@@ -121,7 +122,7 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
             return Err(format!("[{}]: no merchant", r.name));
         }
         if let Some(g) = r.goods.iter().find(|g| super::loot::preset(g).is_none()) {
-            return Err(format!("[{}]: goods preset {g:?} is not in the loot file (server.ini's loot)", r.name));
+            return Err(format!("[{}]: goods preset {g:?} is not in the loot file (server.toml's loot)", r.name));
         }
     }
     Ok(rules)
@@ -132,7 +133,11 @@ static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
 /// Read the vendors file (main, at start, after the loot file). No file: no rules.
 pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
     let rules = match path {
-        Some(p) => parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?,
+        Some(p) => {
+            // A file of the builds before online stage 9 is converted first (§26.58).
+            let p = &crate::config_migration::data_file(p, crate::config_migration::Kind::Vendors)?;
+            parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?
+        }
         None => Vec::new(),
     };
     let n = rules.len();
@@ -160,7 +165,7 @@ pub fn mults(merchant: u32) -> [f32; 2] {
 
 /// `restock <name>|all` (admin).
 pub(in crate::online) fn ask(name: &str) -> Result<String, String> {
-    let rules = RULES.get().filter(|r| !r.is_empty()).ok_or("no vendors file (server.ini's vendors names none)")?;
+    let rules = RULES.get().filter(|r| !r.is_empty()).ok_or("no vendors file (server.toml's vendors names none)")?;
     if !name.eq_ignore_ascii_case("all") && !rules.iter().any(|r| r.name.eq_ignore_ascii_case(name)) {
         return Err(format!("no rule {name:?} (vendors lists them)"));
     }
@@ -173,7 +178,7 @@ pub(in crate::online) fn shown() -> Vec<String> {
     let s = SHOWN.lock().map(|s| s.clone()).unwrap_or_default();
     if s.is_empty() {
         let n = RULES.get().map_or(0, Vec::len);
-        return vec![if n == 0 { "no vendors file (server.ini's vendors names none): the game's prices and restocks".into() } else { format!("{n} vendor rules, not started yet (the world loads)") }];
+        return vec![if n == 0 { "no vendors file (server.toml's vendors names none): the game's prices and restocks".into() } else { format!("{n} vendor rules, not started yet (the world loads)") }];
     }
     s
 }
@@ -365,7 +370,7 @@ mod tests {
 
     #[test]
     fn a_vendors_file_reads_its_rules() {
-        let r = parse("[default]\nrestock = 60\nbuy = 1.1 # dearer\n[chet]\nmerchant = GSChetREF, 0010C0A1\nkeep = no\ncaps = 300-600\nsell = 0.8\n").unwrap();
+        let r = parse("[default]\nrestock = 60\nbuy = 1.1 # dearer\n[chet]\nmerchant = ['GSChetREF', '0010C0A1']\nkeep = 'no'\ncaps = '300-600'\nsell = 0.8\n").unwrap();
         assert_eq!(r.len(), 2);
         assert!(r[0].is_default() && !r[0].fills());
         assert_eq!((r[0].restock, r[0].buy, r[0].sell), (60.0, 1.1, 1.0));
@@ -378,11 +383,11 @@ mod tests {
     fn a_vendors_file_refuses_what_cannot_run() {
         assert!(parse("restock = 5\n").is_err());
         assert!(parse("[a]\nrestock = 5\n").is_err());
-        assert!(parse("[default]\nmerchant = x\n").is_err());
-        assert!(parse("[a]\nmerchant = x\nkeep = maybe\n").is_err());
-        assert!(parse("[a]\nmerchant = x\nbuy = -1\n").is_err());
-        assert!(parse("[a]\nmerchant = x\nrestock = 0.1\n").is_err());
-        assert!(parse("[a]\nmerchant = x\ngoods = no-such-preset\n").is_err());
-        assert!(parse("[a]\nmerchant = x\n[A]\nmerchant = y\n").is_err());
+        assert!(parse("[default]\nmerchant = 'x'\n").is_err());
+        assert!(parse("[a]\nmerchant = 'x'\nkeep = 'maybe'\n").is_err());
+        assert!(parse("[a]\nmerchant = 'x'\nbuy = -1\n").is_err());
+        assert!(parse("[a]\nmerchant = 'x'\nrestock = 0.1\n").is_err());
+        assert!(parse("[a]\nmerchant = 'x'\ngoods = 'no-such-preset'\n").is_err());
+        assert!(parse("[a]\nmerchant = 'x'\n[A]\nmerchant = 'y'\n").is_err());
     }
 }

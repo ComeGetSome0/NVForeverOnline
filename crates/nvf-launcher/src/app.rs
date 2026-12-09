@@ -216,11 +216,17 @@ impl App {
             child: None,
             shot: std::env::var_os("NVF_LAUNCHER_SHOT").map(|p| (PathBuf::from(p), 0)),
         };
+        // Once: the online home and program of the builds before online stage 9 (§26.58).
+        if let Some(h) = app.home.as_ref() {
+            for n in launch::tidy_old_online(&h.root) {
+                eprintln!("launcher: {n}");
+            }
+        }
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
             Ok("mods") => Page::Mods,
             Ok("game") => Page::Game,
-            Ok("coop") => Page::Online,
+            Ok("online") => Page::Online,
             Ok("update") => {
                 app.upd_open = true;
                 Page::Home
@@ -2233,7 +2239,7 @@ mod tests {
     /// The online home is given the game folder once, and a folder it has is kept.
     #[test]
     fn online_home_gets_the_game_folder() {
-        let home = std::env::temp_dir().join(format!("nvf-launcher-coop-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("nvf-launcher-online-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let game = std::path::Path::new("C:/Games/FNV");
         online_home_ready(&home, Some(game)).unwrap();

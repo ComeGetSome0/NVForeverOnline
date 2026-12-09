@@ -153,7 +153,7 @@ const HELP: &str = "commands:
   orphans                           the containers' rows no container has now (none is deleted)
   orphans clear confirm             delete those rows, the database copied beside it first
   suspects                          characters kept before whose progression the rules do not fit
-  admins                            the admins (server.ini's admins and this run's)
+  admins                            the admins (server.toml's admins and this run's)
   admin <player> on|off             make a player an admin, or not, for this run
   god <player> [on|off]             godmode for an admin: no damage (without on/off: switch it)
   npc                               the NPCs' strength: health and damage multipliers
@@ -358,7 +358,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         }
         "admins" => {
             let list = crate::online::roles::admins();
-            reply(if list.is_empty() { "no admins (admins in server.ini, or admin <player> on)".to_string() } else { format!("admins: {}", list.join(", ")) });
+            reply(if list.is_empty() { "no admins (admins in server.toml, or admin <player> on)".to_string() } else { format!("admins: {}", list.join(", ")) });
         }
         "admin" if args.len() == 2 => {
             let on = match args[1].to_ascii_lowercase().as_str() {

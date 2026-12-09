@@ -1,6 +1,6 @@
 //! The server's files over HTTP (private fork, docs/design/online-server.md §26.17): the
 //! bytes of what the server hands out (its packages' plugins, archives and loose files),
-//! on a port of their own (the game's port + 1 by default, server.ini `http-port`), while
+//! on a port of their own (the game's port + 1 by default, server.toml `http-port`), while
 //! their list with their hashes goes over the game's link (`plugin_sync`).
 //!
 //! - **The server** answers `GET /files/<sha256>` for a file it hands out, and nothing
@@ -46,14 +46,15 @@ fn build() -> &'static RwLock<Build> {
 }
 
 /// A file of the build's folder (its path there, `/` between folders) the server never lists:
-/// the players' own (`home-*` folders, ads_sway.ini, server.ini, the launcher's settings) and
+/// the players' own (`home-*` folders, ads_sway.ini, the server's settings `server.toml` and
+/// the `server.ini` it was converted from with its backups, the launcher's settings) and
 /// what is not the build (zips, half-fetched files, locks, logs).
 pub fn build_keeps_out(rel: &str) -> bool {
     let lower = rel.to_ascii_lowercase();
     let first = lower.split('/').next().unwrap_or("");
     let top = !lower.contains('/');
     first.starts_with("home-")
-        || (top && matches!(lower.as_str(), "ads_sway.ini" | "server.ini" | "nvfo-launcher.ini"))
+        || (top && (matches!(lower.as_str(), "ads_sway.ini" | "server.toml" | "nvfo-launcher.ini") || lower.starts_with("server.ini")))
         || [".zip", ".part", ".lock", ".log", ".old", ".tmp", ".pdb"].iter().any(|e| lower.ends_with(e))
 }
 
@@ -323,6 +324,7 @@ mod tests {
     #[test]
     fn a_build_is_listed_without_the_players_own() {
         assert!(build_keeps_out("home-player/x.ini") && build_keeps_out("server.ini") && build_keeps_out("ads_sway.ini") && build_keeps_out("x.zip"));
+        assert!(build_keeps_out("server.toml") && build_keeps_out("server.ini.bak") && !build_keeps_out("server/events.toml"));
         assert!(!build_keeps_out("nvforever.exe") && !build_keeps_out("server/server.ini") && !build_keeps_out("schemas/fnv/a.json"));
         let dir = std::env::temp_dir().join(format!("nvf-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

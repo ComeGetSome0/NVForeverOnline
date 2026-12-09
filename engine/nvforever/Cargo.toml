@@ -49,6 +49,8 @@ clap.workspace = true
 # The online server's plugin lists (online/plugins.rs); already a dependency of nvf-play.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The online server's settings files (server.toml, events/loot/vendors.toml; online-server.md §26.58).
+toml = { version = "1", default-features = false, features = ["parse", "display", "std", "preserve_order"] }
 # Player reports (reports/, docs/design/player-reports.md): random install and session ids
 # (MIT/Apache-2.0, the version Bevy already uses), the summary's gzip (MIT/Apache-2.0,
 # already built through fnv-inflate) and the CPU and memory lines (MIT, the version

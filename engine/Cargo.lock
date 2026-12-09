@@ -4997,6 +4997,7 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "texpresso",
+ "toml",
  "tracy-client",
  "ureq",
  "uuid",

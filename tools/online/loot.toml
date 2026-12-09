@@ -1,0 +1,111 @@
+# NVForever online server loot presets (server.toml's `loot = 'server/loot.toml'`,
+# docs/design/online-server.md section 26.33). One [name] block a preset (one word), its
+# items a list, `items = ['<form> [count or a-b] [chance%]', ...]`, the form an Editor ID or a FormID (a
+# leveled list such as LootAmmoEnclave100 is rolled as the game's AddItem rolls it). "#"
+# starts a comment. An old loot.txt is converted once, at the server's start.
+#
+# Without `picks`, each line rolls its own chance (100% when none is written). With
+# `picks = a-b`, that many lines are drawn (a number from a to b), no line twice, the
+# chances as weights. A container a preset fills is emptied first: the preset is its loot.
+# Events name the containers each preset fills (events.toml's `loot = ['<container>: <preset>']`).
+
+# The Enclave bunker's loot (events.toml's bunker): high end, the owner's wish (2026-12-06).
+
+# Metal boxes and shipping crates: energy and heavy-weapon ammunition in bulk.
+[enclave-ammo]
+picks = '2-3'
+items = [
+  'AmmoMicroFusionCell 60-120 60%',
+  'AmmoMicroFusionCellOverCharge 30-60 30%',
+  'AmmoElectronChargePack 80-160 40%',
+  'AmmoElectronChargePackMaxCharge 40-80 20%',
+  'AmmoSmallEnergyCellOverCharge 40-80 30%',
+  'Ammo50MGArmorPiercing 20-40 25%',
+  'Ammo5mmArmorPiercing 100-200 25%',
+  'Ammo25mmGrenadeHighExplosive 10-20 20%',
+  'AmmoMissileHighExplosive 3-6 15%',
+  'AmmoFatMans 1-2 8%',
+]
+
+# Lockers: the best medicine and gear, now and then a power helmet.
+[enclave-locker]
+picks = '1-3'
+items = [
+  'NVSuperStimpak 2-4 60%',
+  'NVDLC04AutoInjectSuperStimpak 1-2 20%',
+  'Morphine 1-3 40%',
+  'StealthBoy 1-2 30%',
+  'MS05NukaColaQtm 1-3 30%',
+  'NVDoctorBag 1 20%',
+  'AmmoMicroFusionCellOverCharge 20-40 30%',
+  'ArmorPowerT51bHelmet 1 5%',
+  'ArmorPowerRemnantsHelmet 1 5%',
+  'NVDLC04HelmetRiotGearUnique 1 4%',
+]
+
+# The duffle bag: one heavy or unique weapon, every time.
+[enclave-weapons]
+picks = '1'
+items = [
+  'WeapNVPlasmaCaster 1 15%',
+  'WeapGatlingLaser 1 15%',
+  'WeapNVGaussRifle 1 12%',
+  'WeapTeslaCannon 1 10%',
+  'WeapNVMultiPlasRifle 1 10%',
+  'NVDLC05WeapNVAntiMaterielRifleCustom 1 8%',
+  'WeapNVPlasmaRifleUnique 1 6%',
+  'WeapNVGaussRifleUnique 1 5%',
+  'NVDLC03WeapLaerUniqueElijah 1 5%',
+  'NVDLC05WeapGatlingLaserUnique 1 5%',
+  'NVDLC05WeapFatmanCustom 1 4%',
+  'WeapNVMissileLauncherUnique 1 3%',
+  'NVDLC03WeapTeslaCannonUniqueElijah 1 2%',
+]
+
+# Safes: two draws, caps the likeliest, power armor and uniques the prizes.
+[safe]
+picks = '2'
+items = [
+  'Caps001 500-1500 100%',
+  'ArmorPowerT51b 1 25%',
+  'ArmorPowerRemnants 1 20%',
+  'ArmorGannonTesla 1 15%',
+  'MS18RangerBattlearmor 1 10%',
+  'NVDLC04ArmorRiotGearUnique 1 10%',
+  'WeapNVTeslaCannonUnique 1 8%',
+  'WeapNV357RevolverUnique 1 6%',
+  'WeapNVBattleRifleUnique 1 6%',
+]
+
+# Filing cabinets: skill books, caps and rare chems.
+[cabinet]
+picks = '1-2'
+items = [
+  'Caps001 100-300 50%',
+  'BookSkillEnergyWeapons 1 15%',
+  'BookSkillBigGuns 1 10%',
+  'BookSkillGuns 1 10%',
+  'BookSkillScience 1 10%',
+  'BookSkillMedicine 1 10%',
+  'NVSuperStimpak 1-2 25%',
+  'StealthBoy 1 15%',
+  'MS05NukaColaQtm 1-2 15%',
+]
+
+# Merchants' goods (vendors.toml's `goods = ['<preset>']`).
+[vendor-ammo]
+picks = '2-4'
+items = [
+  'Ammo9mm 30-60 60%',
+  'Ammo10mm 30-60 60%',
+  'Ammo556mm 20-40 40%',
+  'Ammo20Ga 10-25 40%',
+  'Ammo308 10-20 30%',
+]
+
+[vendor-meds]
+items = [
+  'Stimpak 2-5 80%',
+  'RadAway 1-2 50%',
+  'RadX 1-3 50%',
+]

@@ -10,7 +10,7 @@
 //!   where its body lies) in an interior is seen while a player is in that interior; one
 //!   outdoors while a player in its worldspace stands within `see-distance` units of it.
 //!   No line of sight is worked out.
-//! - **The clocks' hours**: server.ini's `[respawn]` (`npc-hours`, `container-hours`,
+//! - **The clocks' hours**: server.toml's `[respawn]` (`npc-hours`, `container-hours`,
 //!   `lock-hours`), each the plugins' `iHoursToRespawnCell` (72 by default) when not
 //!   given. The server's `time +<hours>` (`admin`) moves the clock on for a check.
 //! - **What is kept**: a reset actor's or container's rows in the database (a body or a
@@ -46,7 +46,7 @@ const EVERY: f32 = 2.0;
 /// cell's width].
 pub const DEFAULT_SEE_DISTANCE: f32 = 4096.0;
 
-/// server.ini's `[respawn]` (main, at start).
+/// server.toml's `[respawn]` (main, at start).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     pub npc_hours: Option<f64>,

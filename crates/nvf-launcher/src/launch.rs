@@ -13,9 +13,17 @@ pub const GAME_EXE: &str = "nvforever";
 /// The online build of the game (NVForever-MP), shipped beside [`GAME_EXE`] in the online
 /// package: the launcher's Play Online starts it.
 #[cfg(windows)]
-pub const ONLINE_EXE: &str = "nvforever-coop.exe";
+pub const ONLINE_EXE: &str = "nvforever-online.exe";
 #[cfg(not(windows))]
-pub const ONLINE_EXE: &str = "nvforever-coop";
+pub const ONLINE_EXE: &str = "nvforever-online";
+/// The online build's name and its home's in the packages before online stage 9
+/// (docs/design/online-server.md §26.58). One-shot ([`tidy_old_online`]): goes in the first
+/// release after the one that carries stage 9.
+#[cfg(windows)]
+const OLD_ONLINE_EXE: &str = "nvforever-coop.exe";
+#[cfg(not(windows))]
+const OLD_ONLINE_EXE: &str = "nvforever-coop";
+const OLD_HOME_SUFFIX: &str = " Co-op";
 
 /// The online build beside the launcher, if this package has one.
 pub fn find_online() -> Option<PathBuf> {
@@ -27,9 +35,34 @@ pub fn find_online() -> Option<PathBuf> {
 /// carry online state the plain game does not read, and its mods are its own.
 pub fn online_home(main: &Path) -> PathBuf {
     match main.file_name() {
-        Some(n) => main.with_file_name(format!("{} Co-op", n.to_string_lossy())),
-        None => main.join("coop"),
+        Some(n) => main.with_file_name(format!("{} Online", n.to_string_lossy())),
+        None => main.join("online"),
     }
+}
+
+/// Once, at the launcher's start: the online build's home of the builds before online stage
+/// 9 (`<home> Co-op`) becomes [`online_home`] when there is none yet (its saves, settings and
+/// mods kept; the game converts their insides at its start), and the old online program
+/// beside the launcher goes once the new one is there. What it did, a line each.
+pub fn tidy_old_online(main: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(n) = main.file_name() {
+        let old = main.with_file_name(format!("{}{OLD_HOME_SUFFIX}", n.to_string_lossy()));
+        let new = online_home(main);
+        if old.is_dir() && !new.exists() {
+            match std::fs::rename(&old, &new) {
+                Ok(()) => notes.push(format!("The online home is now {}", new.display())),
+                Err(e) => notes.push(format!("{} could not be renamed {}: {e}", old.display(), new.display())),
+            }
+        }
+    }
+    if let Some(here) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        let (old, new) = (here.join(OLD_ONLINE_EXE), here.join(ONLINE_EXE));
+        if old.is_file() && new.is_file() && std::fs::remove_file(&old).is_ok() {
+            notes.push(format!("{} removed: {} took its place", old.display(), ONLINE_EXE));
+        }
+    }
+    notes
 }
 
 /// Start `exe` with `start`'s arguments and its home set to `home` (`NVFOREVER_HOME`).
@@ -201,6 +234,23 @@ mod tests {
     fn online_home_beside() {
         let main = PathBuf::from("Documents").join("My Games").join("NVForever");
         assert_eq!(online_home(&main), PathBuf::from("Documents").join("My Games").join("NVForever Online"));
+    }
+
+    /// The home of the builds before online stage 9 becomes the online home, with what it
+    /// holds; an online home already there is never replaced.
+    #[test]
+    fn the_old_online_home_is_renamed_once() {
+        let root = std::env::temp_dir().join(format!("nvf-launcher-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let main = root.join("NVForever");
+        let old = root.join(format!("NVForever{OLD_HOME_SUFFIX}"));
+        std::fs::create_dir_all(old.join("saves")).unwrap();
+        std::fs::write(old.join("saves").join("a.nvfsave"), b"x").unwrap();
+        assert_eq!(tidy_old_online(&main).len(), 1);
+        assert!(online_home(&main).join("saves").join("a.nvfsave").is_file());
+        std::fs::create_dir_all(&old).unwrap();
+        assert!(tidy_old_online(&main).is_empty(), "an online home is there: the old one is left alone");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// #2938: the Game folder box's first guess.

@@ -1750,7 +1750,7 @@ save.**
 - **Smoke tests**: the smoke runner starts one game at a time (`tools/smoke`), and every
   check here needs a server and at least one client (two processes on a link), so none
   is a scenario [design: a two-process runner is its own work]. The manual check, with
-  the server window or `nvforever --server --server-config server.ini` and a client
+  the server window or `nvforever --server --server-config server.toml` and a client
   (`--play --join 127.0.0.1 --account <name>`, password in `NVF_ACCOUNT_PASSWORD`), each
   with `--data`:
   1. Log in: the server log `accounts: player N logged in as <name>`; before it, `gate: player N is
@@ -1834,7 +1834,7 @@ commands to spawn bots, items and NPCs, and a window with its statistics and pla
 place of a console.
 
 - **Settings file** (`--server-config <file>`, `engine/nvforever/src/server_config.rs`;
-  the template `tools/online/server.ini`): `key = value` lines, each an option of the
+  the template `tools/online/server.toml`): `key = value` lines, each an option of the
   server's command line (`port` is `--host`'s), added before the command line is parsed;
   what the command line gives itself wins. A file's path is relative to the settings
   file; a switch is on with `true`/`on`/`yes`/`1`. An unknown key is an error with its
@@ -1865,7 +1865,7 @@ place of a console.
   day and hour, memory, traffic, bots, the drawn squares and physics cells, and whether
   the start place runs.
 - **Window** (`crates/nvf-server`, `nvf-server.exe` beside `nvforever.exe`, egui as the
-  launcher): starts the server with `server.ini` beside it (or the file named on its
+  launcher): starts the server with `server.toml` beside it (or the file named on its
   command line) and `home-server` beside that as its home, with no console of its own;
   shows the status on the left, the players (pick one, kick) and the log (a filter,
   warnings and errors only) in tabs, the answers and a command line (history with the
@@ -2019,7 +2019,7 @@ games, progress). What it left open, and what was done (protocol 166):
   would pass on is dropped at the link; a new player in a slot an admitted one had is not
   admitted.
 - **A time to log in**: a player logged in to no account (and with no log-in under way)
-  `--login-seconds` after it joined (`login-seconds` in server.ini, 180 by default, 0: no
+  `--login-seconds` after it joined (`login-seconds` in server.toml, 180 by default, 0: no
   limit) is sent away (`accounts: player N was logged in to no account 180 s after it
   joined: sent away`), so an idle or forged connection does not keep a player's place.
 - **One address's players**: at most `--players-per-address` (`players-per-address`, 4
@@ -2373,7 +2373,7 @@ there, strictly; the server's own plugins are fetched from the server, not from 
 build's zip. Protocol 169 [design].
 
 - **Before** [observed: the code at c7234e2]: a server took its plugins from `--plugins`
-  (server.ini `plugins`), opened each from the home's `mods` folder, else the game's Data
+  (server.toml `plugins`), opened each from the home's `mods` folder, else the game's Data
   (`world::open_plugins`, `fnv_install::plugins::plugin_path_in`); a player's game the same
   way, or from the home's `plugins.txt` on a player's start (`setup::plugin_list`). 26.6's
   check sent the client's names and record counts and refused the log-in in words; the
@@ -2387,7 +2387,7 @@ build's zip. Protocol 169 [design].
   new stream), and hands a plugin out in windows of 256 KB (`FileAsk`, `FileChunk` of 1 KB)
   only before the log-in, only a plugin it hands out, read from the file it loaded. **The
   game's masters (FalloutNV.esm and the nine add-ons) are never handed out**: they are
-  compared by name and hash only. `--plugin-share-mb` (server.ini `plugin-share-mb`, 256 by
+  compared by name and hash only. `--plugin-share-mb` (server.toml `plugin-share-mb`, 256 by
   default, 0: none) is the largest plugin handed out. A player asking for more than twice
   what there is to fetch is sent away; each ask starts its log-in time again.
 - **The client** plans on a thread (`plugins::plan`): the same plugins, same order, same
@@ -2510,7 +2510,7 @@ and players get them from the server; the game's folder is never touched [design
   TOML (texts, numbers, lists of texts), with no new crate. A package naming the game's
   master, one that needs a package not there, two of one name, or a loop of dependencies
   is left out, said on the console.
-- **The load order**: server.ini's `plugins` (names with spaces now in double quotes, the
+- **The load order**: server.toml's `plugins` (names with spaces now in double quotes, the
   old line keeps working: `server_config::list`), then each package's plugins not named
   there, packages after those they depend on, alphabetically otherwise
   (`packages::load_order`). The server mounts its packages over Data (`Vfs` layers: the
@@ -2520,7 +2520,7 @@ and players get them from the server; the game's folder is never touched [design
   hands out a file whose SHA-256 is one of the game's masters or archives (hashed when one
   is the same size as a file it would hand out, `plugins::is_game_file`).
 - **The bytes** go over HTTP (`online::content_http`): `GET /files/<sha256>` only, for a
-  file handed out, with `Range: bytes=<from>-`; on server.ini's `http-port` (`--http-port`,
+  file handed out, with `Range: bytes=<from>-`; on server.toml's `http-port` (`--http-port`,
   default the game's port + 1, TCP; 0: none), at most 32 connections at once. A player whose
   HTTP fetch cannot reach the port at all takes the files over the game's link instead
   (26.14's windows, now any file of the list by its place: plugins, then the other files).
@@ -2542,7 +2542,7 @@ and players get them from the server; the game's folder is never touched [design
   once, never outside its folder; `GET` parsed, a file fetched and resumed over HTTP and
   a wrong one thrown away, an unknown hash refused; the plan with files (fetched, counted
   on from the plugins, too big, a path out of the folder), the server's folder built with
-  links and nothing else; names in quotes in server.ini.
+  links and nothing else; names in quotes in server.toml.
 - Live check [observed 2026-12-04, release-quick, server on 27995, HTTP 27996]: a server
   home with a folder package (`LiveSample.esp`, a v104 `LiveSample.bsa`, a loose texture,
   `content/` and `scripts/`, and a copy of `CaravanPack - Main.bsa` renamed) and a zipped
@@ -2572,7 +2572,7 @@ server's address and the game's folder be remembered [design].
   folders), and hands each out at `GET /files/<sha256>` as it does the packages' files. The
   list is made once, on a thread of its own, when the HTTP port opens; a folder without
   `build-id.txt` (a developer's `target`) is never listed, nor one of more than 20 000 files.
-  Never listed: the players' own files (`home-*` folders, `ads_sway.ini`, `server.ini`,
+  Never listed: the players' own files (`home-*` folders, `ads_sway.ini`, `server.toml`,
   `nvfo-launcher.ini`) and what is not the build (`.zip`, `.part`, `.lock`, `.log`, `.old`,
   `.tmp`, `.pdb`). With `http-port = 0` there is no list.
 - **The launcher** (`crates/nvf-online-launcher`, `nvfo-launcher.exe`, egui as the server
@@ -2597,12 +2597,12 @@ server's address and the game's folder be remembered [design].
 - Tests: the launcher's addresses, paths kept inside and off the player's own, the list
   read; the server's list made without the player's own files.
 - Live check [observed 2026-12-04, build 8974b1c, release-quick]: a server started from the
-  test build's folder (its server.ini, `--host 27990`, a home of its own, `NVF_REPORTS=0`)
+  test build's folder (its server.toml, `--host 27990`, a home of its own, `NVF_REPORTS=0`)
   said "build: the test build 8974b1c (47 files, 280.5 MB) goes out over HTTP"; its
-  server.ini, ads_sway.ini and home-* folders were not listed. `nvfo-launcher.exe --update
+  server.toml, ads_sway.ini and home-* folders were not listed. `nvfo-launcher.exe --update
   localhost:27990` in an empty folder holding only itself and `home-live\keep.txt` fetched
   46 of 47 files in 6 s, exit 0, every file's SHA-256 the same as the build's, keep.txt
-  untouched, no server.ini, ads_sway.ini or home-* came; a second run said "0 of 47 files
+  untouched, no server.toml, ads_sway.ini or home-* came; a second run said "0 of 47 files
   differ"; with one file deleted, the next run fetched just it. The window opened
   ("NVForever Online") and closed.
 ### 26.19 No plugins line to write (2026-12-04)
@@ -2619,13 +2619,13 @@ the ini".
 - **Each plugin after its masters**: a server's opened list is sorted by the masters each
   names in its header (`fnv_esm::loadorder::after_masters`, a stable topological sort: the
   list's order otherwise), with a warning for each plugin moved ("moved after its master
-  DeadMoney.esm"). A list given in server.ini is sorted the same way instead of losing the
+  DeadMoney.esm"). A list given in server.toml is sorted the same way instead of losing the
   plugin. A plugin whose master is in neither list nor folder is still left out
   (`drop_unloadable`, "requires master …, which is not in the load order"), a line in the
   log and so in the server window's console.
 - **What it loads**: a `server: load order (n): …` line at the start, and the console
   command `plugins` (the order, then each plugin moved or left out).
-- The template server.ini has the line commented out, with the above; an owner's own line
+- The template server.toml has the line commented out, with the above; an owner's own line
   still works. Players are unchanged: they load the list the server sends.
 - **Fixed: a mod in Data was taken for the game's own file.** 26.17's guard hashed every
   `.esm` and `.bsa` in Data of a size it hands out, so `NewVegasAdditions.esm` in the
@@ -2929,7 +2929,7 @@ The owner asked (2026-12-05) for more server settings: Hardcore mode on or off, 
 multiplier, and godmode for the admin. There were no admins: accounts had no roles.
 
 - **Admins** (`online::roles`, `online/server/roles.rs`): the accounts named in `admins`
-  (server.ini, `--admins`; names split at spaces or commas, any case), and those the
+  (server.toml, `--admins`; names split at spaces or commas, any case), and those the
   operator's `admin <player> on|off` makes for this run. `admins` lists them. A player is
   one by its account's name; one logged in to no account is none. The in-game item window
   (§26.26) asks the same `roles::is_admin`.
@@ -2960,13 +2960,13 @@ multiplier, and godmode for the admin. There were no admins: accounts had no rol
 - **Checked** [observed 2026-12-05, merged build 07aeb6b (with §26.24 and §26.26, protocol
   174), release-quick, the test build]: clippy (`-D warnings`) of fnv-game, nvf-server,
   nvforever, nvf-play and nvf-coop; the engine's tests not run (the owner's wish). A server
-  with a copy of the test server.ini (the 10 masters, `hardcore = on`, `xp-multiplier = 3`,
+  with a copy of the test server.toml (the 10 masters, `hardcore = on`, `xp-multiplier = 3`,
   `admins = NetBot1, GmTester`), 2 netbots and 2 headless clients (`NVF_COOP_TEST_SHEET`)
   driven by `NVF_SERVER_TEST_COMMANDS`: "server: admins: gmtester, netbot1", "server:
   Hardcore mode on, XP x3", "standing: the server's world plays in Hardcore mode on", each
   player "standing: <name> is told: Hardcore mode on, godmode off"; `god NetBot2 on` before
   it was one: "error: NetBot2 is not an admin (admin NetBot2 on, or admins in
-  server.ini)"; NetBot1 in godmode after `DamageAV Health 5000`: "GetAV Health >> 200", no
+  server.toml)"; NetBot1 in godmode after `DamageAV Health 5000`: "GetAV Health >> 200", no
   death; NetBot2, its godmode off: 200 to 180 after `DamageAV Health 20`; `admin NetBot2
   off` ended its godmode ("NetBot2 is told: Hardcore mode on, godmode off"). `RewardXP 100`
   on GmTester: "xp: +300 XP from a script", its character 10 to 310 XP, the client "holdings:
@@ -2980,7 +2980,7 @@ multiplier, and godmode for the admin. There were no admins: accounts had no rol
 
 The owner asked for "in the game, for the GM, a window with a search over items, and spawn
 them". A game master is an admin (`online/server/roles.rs`, §26.25: the accounts in
-`admins` of server.ini, and `admin <player> on|off` for the run).
+`admins` of server.toml, and `admin <player> on|off` for the run).
 
 - **Protocol 173** (172 was §26.25's): a new reliable kind `repl::Gm` (13): `Role { admin }`, server to
   client, and `Spawn { form, count }`, client to server.
@@ -3047,7 +3047,7 @@ comes back on its own clock when nobody sees it. Stage R1 [design]:
   back by other means (a script's ResurrectActor or Lock). Every 2 s the server's game
   starts and stops them (`Game::scan_respawn_clocks`, `online/server/respawn.rs`).
 - **When it comes back**: its clock has run `npc-hours`, `container-hours` or `lock-hours`
-  (server.ini `[respawn]`, `--respawn-*-hours`; each `iHoursToRespawnCell` when empty) and
+  (server.toml `[respawn]`, `--respawn-*-hours`; each `iHoursToRespawnCell` when empty) and
   no player sees it. Seen [design, a start]: indoors, a player is in the same interior;
   outdoors, a player in its worldspace stands within `see-distance` units (4096 by
   default, an exterior cell's width) of its authored place, or, for an actor, of where its
@@ -3290,15 +3290,15 @@ the door open for a while, then shut again, and the dungeon's guards and loot ma
 at each opening. Built on online/world-checks-0 (which holds the world respawn, §26.28-29,
 whose `fnv_game` code the reset reuses). [design] throughout:
 
-- **The rules** are a file of their own (server.ini's `events`, `--events <file>`, the
-  template `tools/online/events.txt`; `online::server::events`): one `[name]` block an
+- **The rules** are a file of their own (server.toml's `events`, `--events <file>`, the
+  template `tools/online/events.toml`; `online::server::events`): one `[name]` block an
   event, `door` (an Editor ID, a load-order FormID, or `plugin.esp:<FormID in the plugin>`
   for a door without an Editor ID), `cell` (the dungeon; empty: where the door leads),
   `every` / `first` / `open` (real minutes: opening to opening, start to the first opening,
   how long it stays open), `warn` / `close-warn` (the minutes before at which the chat is
   told), `on-close`, `reset`, `name` and the words said (`say-*`, with `{name}` and
   `{minutes}`). An error in the file (an unknown key, `open` not less than `every`, no
-  door) stops the server with its line, as server.ini does; a door or cell not found in
+  door) stops the server with its line, as server.toml does; a door or cell not found in
   the load order is logged and that event alone does not run.
 - **The owner's dungeon**: `abbunker.esp`'s interior `bunkermultiplayer1` (13 turrets and
   a robobrain of the Enclave, 22 containers), entered by the BarracksDoor 0x0400096B in the
@@ -3365,13 +3365,13 @@ rolls again at each opening; the 8 lockers, 2 safes and the duffle bag are empty
 (LockerEnclave01Empty, LootSafeEmpty, NVDuffleBagContainerEmpty) [observed: fnvtool esm
 decode, 2026-12-06]. [design]:
 
-- **Presets** (server.ini's `loot`, `--loot <file>`, the template `tools/online/loot.txt`,
+- **Presets** (server.toml's `loot`, `--loot <file>`, the template `tools/online/loot.toml`,
   `online::server::loot`): a `[name]` block each, an item a line `<form> [count or a-b]
   [chance%]` (an Editor ID or FormID; a leveled list is rolled by the game's own AddItem).
   Without `picks` each line rolls its own chance; with `picks = a-b` that many lines are
   drawn, none twice, the chances as weights. An error in the file stops the server with its
   line.
-- **Which containers** (events.txt's `loot = <container>: <preset>`, a line each): a base
+- **Which containers** (events.toml's `loot = <container>: <preset>`, a line each): a base
   (every container of it in the dungeon) or a placed one (`plugin.esp:<FormID>`, which wins
   over its base's line). At each opening, after the reset, each such container is emptied
   (`RemoveAllItems`) and given a roll (`AddItem`), as console lines on the server's game,
@@ -3741,8 +3741,8 @@ the items' value), so a player's game could ask for more caps than the game's pr
   the items bought cost at the lowest condition the merchant holds them at, each line
   rounded as the menu rounds it, plus a cap for the sum's rounding (`trade::most_paid`);
   else "That is not the merchant's price", audited `refused`. This replaces the old bound.
-- **Presets** (server.ini's `vendors`, `--vendors <file>`, the template
-  `tools/online/vendors.txt`, `online::server::vendors`): a `[name]` block a rule:
+- **Presets** (server.toml's `vendors`, `--vendors <file>`, the template
+  `tools/online/vendors.toml`, `online::server::vendors`): a `[name]` block a rule:
   `merchant` (a placed merchant, an NPC base for every merchant of it, or the merchant
   container; `[default]` names none and is for every merchant no rule names), `goods`
   (loot presets of the loot file, §26.33, rolled in at each restock), `keep` (yes: beside
@@ -3793,7 +3793,7 @@ nothing there: its damage settings scale the hits taken and dealt by `PLAYER_REF
 (§20), so online play was always at Normal's ×1 [observed: code]. Two server settings
 stand in for it.
 
-- **Settings**: `npc-health` and `npc-damage` (server.ini, `--npc-health`,
+- **Settings**: `npc-health` and `npc-damage` (server.toml, `--npc-health`,
   `--npc-damage`), numbers kept within 0.1 to 10, 1 by default. NVForever's Very Hard
   takes `fDiffMultHPByPCVH` 0.5 and `fDiffMultHPToPCVH` 2.0 when the load order lacks
   them (`difficulty::BY_PC`, `TO_PC`) [hypothesis: those defaults, spec difficulty.md
@@ -3828,7 +3828,7 @@ stand in for it.
   nvforever (engine workspace) and fnv-game (root workspace; one `collapsible_if` in
   `object_respawn.rs` was there before and is not this change's); the tests were written
   (`server_config`, `coop_kills::a_servers_npc_multipliers_scale_npcs_only`) and not run
-  (the owner's wish). A server with a copy of the test server.ini (`npc-health = 2`,
+  (the owner's wish). A server with a copy of the test server.toml (`npc-health = 2`,
   `npc-damage = 2`) and netbots, driven by `NVF_SERVER_TEST_COMMANDS`: `server: NPCs'
   health x2, NPCs' damage to players x2`, `npc strength: NPCs' health x1 -> x2`. Three
   Giant Rats spawned at each bot: `npc strength: 0xFF000004's hit on 0xFF000000 x2: 15.9
@@ -3878,7 +3878,7 @@ look: another player under its field is drawn as the game draws a cloaked actor.
   nvforever (engine workspace; `crates/` unchanged); unit tests (`release-quick`):
   nvf-coop 61 passed, nvforever's `online::server::hits`, `holdings`, `checks` and
   `online::wire` 20 passed. The engine test suite not run (the owner's wish). A live
-  run (release-quick, a server with FalloutNV.esm only and a copy of the test server.ini,
+  run (release-quick, a server with FalloutNV.esm only and a copy of the test server.toml,
   a headless client starting beside Chet in the General Store): `blast:` with a Frag
   Grenade on Chet (0x00104C79) at nine points round the player, two taken (`co-op: player
   2 (0xFF000000) hit 0x00104C79 for 20.0`), seven refused `hits: player 2 (tester)'s hit
@@ -3924,7 +3924,7 @@ sneaks, and the players' name tags must be seen from much less far.
   protocol bump. Logged on both sides (`server: the players' name tags are seen out to N
   units`; the player's game: `standing: the other players' name tags are seen out to N
   units at most (the server's word)`).
-- `server.ini` (`tools/online/server.ini`, `[world]`): `nametag-range = 1350`.
+- `server.toml` (`tools/online/server.toml`, `[world]`): `nametag-range = 1350`.
 - The test aid `NVF_PLAY_TEST_MARKS_LOG` now ends each player's line with its distance,
   the range and whether its tag is drawn (`shown`, `hidden: sneaking`, `hidden: out of
   range`, `hidden: behind a wall`).
@@ -4017,7 +4017,7 @@ combined branches (their steps are in).
 - **Checked** [observed 2026-12-06]: clippy (`-D warnings`) of nvf-coop, nvf-play and
   nvforever clean; of fnv-game, one `collapsible_if` in `object_respawn.rs` that was there
   before (§26.36). The engine test suite not run (the owner's wish). One `release-quick`
-  build (code as a83a2228e). A server with a copy of the test server.ini (FalloutNV.esm
+  build (code as a83a2228e). A server with a copy of the test server.toml (FalloutNV.esm
   only, `npc-damage = 2`), 2 netbots, `NVF_SERVER_TEST_COMMANDS`: NetBot1 given Combat
   Armor, not put on; NetBot2 given Leather Armor (DT 6.0 in its DNAM) and
   `player.EquipItem ArmorLeather` on its stand-in; three geckos at each. NetBot1's hits all
@@ -4092,7 +4092,7 @@ it conflicts in `script.rs` and `npc_combat.rs` with what 26.21 kept.
 **Stage 1, the baseline**: p1-server 22df039a4 (code = b61579334), protocol 178.
 
 - The server as the test build runs it: `nvforever --play --server --no-messages
-  --server-config server.ini` (or `nvf-server.exe server.ini`), the owner's server.ini: the
+  --server-config server.toml` (or `nvf-server.exe server.toml`), the owner's server.toml: the
   10 masters, NewVegasAdditions.esm, OnlineDailySample.esp, Raiderbase.esp, abbunker.esp;
   port 47960, 150 players, 4 an address, 180 s to log in. The clients: `join.cmd` (`--data`
   the game's Data, `--play --join <server> --cell Goodsprings --plugins` the 10 masters
@@ -4154,7 +4154,7 @@ online-server-start, online-netbots-join, online-gate, online-flood PASS as on t
 baseline. A run of photo-mode-coop-hold (single player, not run on the baseline) failed:
 the test aid never opened photo mode; left unexamined, the owner wants no single-player
 runs here. Live: a server on a copy of the test folder's database and world snapshot (the
-owner's server.ini, port moved): "3 characters kept", the snapshot restored (3230 changed
+owner's server.toml, port moved): "3 characters kept", the snapshot restored (3230 changed
 references), "113 of 167 containers players changed are as the database keeps them"; three
 netbots joined, registered, made characters and were let in; `save` wrote the world into
 the database twice; NVF-STATUS every second, no panic.
@@ -4707,7 +4707,7 @@ and 30 netbots, over about 93 s with all 30 in:
 
 | tick-hz | before: mean / median / p95 ms | after: mean / median / p95 ms |
 | --- | --- | --- |
-| 60 (the server.ini's), run 1 | 28.61 / 29.20 / 32.30 | 29.09 / 29.60 / 32.90 |
+| 60 (the server.toml's), run 1 | 28.61 / 29.20 / 32.30 | 29.09 / 29.60 / 32.90 |
 | 60, run 2 | 28.31 / 28.80 / 32.80 | 28.30 / 28.40 / 32.70 |
 | 5 | 200.31 / 200.30 / 200.40 | 200.26 / 200.30 / 200.40 |
 
@@ -5156,7 +5156,7 @@ addresses unheard for 60 s.
 **Lanes and limits** (`rel::Lanes`, `repl::lane_of`). Each pair has three streams, each
 in order in itself:
 
-| Lane | What rides it | Limit a player (default; server.ini) | When it runs over |
+| Lane | What rides it | Limit a player (default; server.toml) | When it runs over |
 | --- | --- | --- | --- |
 | State | the world's state: changes, digests, effects (a snapshot's start and end, creations and their components), carried and loose items, life | 16,384 items / 8 MB (`state-queue-kb`) | first time: a new generation, the whole state sent afresh in place of what waited (`Overflow::Restarted`, `RelReset`); again within 60 s: the player is sent away |
 | Operations | chat, notices, GM, barter, stakes, shared containers, accounts | 2,048 / 512 KB (`ops-queue-kb`) | the player is sent away (`Overflow::Closing`) |
@@ -5182,7 +5182,7 @@ when it is filled.
 waiting, and each player's lanes (items, KB, the oldest wait). NVF-STATUS: each player's
 `queue` (`state`, `ops`, `bulk` as [items, bytes], `oldest_ms`), and `queued_items`,
 `queued_kb` for all. The log: the limits at the start, `QueueHigh` and `Overflow` lines.
-The keys are only in `tools/online/server.ini` (the example); a server.ini without them
+The keys are only in `tools/online/server.toml` (the example); a server.toml without them
 takes the defaults.
 
 **Bugs found** (each its own commit):
@@ -5210,7 +5210,7 @@ contract); the Welcome before the stream over 39 seeds; a stream stopped twice; 
 in reverse (`rel`). nvf-net 101 tests, the golden packets.
 
 **Live check, 2026-12-08** [observed: release-quick builds on copies of the owner's
-baseline database, the test folder's server.ini settings on ports of their own, the
+baseline database, the test folder's server.toml settings on ports of their own, the
 owner's own server running on the same PC; `NVF_REPORTS=0`]:
 - *Before and after side by side* (the build `d0c77a9f1` and this branch's first build
   at once, so the machine's other load falls on both): 30 netbots (`bots 30`, joining at
@@ -5523,7 +5523,7 @@ session, so no stale entry is reachable today; they are what makes the rest long
   public id from the character is unique among the players in the world.
 - *Netbots* log in to accounts of their own (`NetBotN`) and are kept characters like any
   player: each gets its id the same way; `netbot` reads the id where it reads the slot.
-- *The player limit* is already a `server.ini` setting (`max-players`, the owner's 150);
+- *The player limit* is already a `server.toml` setting (`max-players`, the owner's 150);
   the cap of 250 is the link's `u8` slots (`MAX_GUESTS`). Past 250 needs the link's
   address widened too: a separate change, not needed for 150.
 - Golden bytes of every message that names a player (state, hits, wagers, chat, notices,

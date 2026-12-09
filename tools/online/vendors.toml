@@ -1,13 +1,14 @@
-# NVForever online server merchants' presets (server.ini's `vendors = server/vendors.txt`,
+# NVForever online server merchants' presets (server.toml's `vendors = 'server/vendors.toml'`,
 # docs/design/online-server.md section 26.35). Every merchant's goods and caps are the
 # server's, one stock for all players; this file says what they hold, how often they
-# restock and at what prices. "#" starts a comment.
+# restock and at what prices. TOML; "#" starts a comment. An old vendors.txt is converted
+# once, at the server's start.
 #
 # One [name] block a rule, `key = value` lines:
 #   merchant  who it is for: a placed merchant (Editor ID, FormID or plugin.esp:<FormID>),
-#             an NPC base (every merchant of it) or the merchant container; comma-separated.
+#             an NPC base (every merchant of it) or the merchant container; a list for several.
 #             [default] names none: it is for every merchant no other rule names.
-#   goods     loot presets (the loot file, server.ini's loot) rolled in at each restock.
+#   goods     loot presets (the loot file, server.toml's loot), a list rolled in at each restock.
 #   keep      yes (the default): the presets go beside the game's own goods, rolled anew;
 #             no: the presets are the only goods.
 #   caps      the caps after each restock: a number or a-b (none: as the game gives).
@@ -27,9 +28,9 @@ sell = 1
 # An example: Chet in Goodsprings sells more ammunition and medicine, holds 300 to 600 caps
 # and restocks every 30 minutes; he pays a little less than other merchants.
 # [chet]
-# merchant = GSChet
-# goods = vendor-ammo, vendor-meds
-# keep = yes
+# merchant = 'GSChet'
+# goods = ['vendor-ammo', 'vendor-meds']
+# keep = 'yes'
 # caps = 300-600
 # restock = 30
 # sell = 0.9
