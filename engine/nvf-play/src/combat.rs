@@ -2551,7 +2551,7 @@ struct DeathDrops {
 /// original's corpses list the weapon lying beside them; owner's report]. Only deaths seen in play count: an actor dead when it
 /// is drawn was never seen holding a weapon, so a corpse laid out by the game keeps its
 /// own (`Game::starts_dead`). Another online player's actor drops nothing: its weapon is
-/// that player's, in its own game, and it lies only while it is down or has lost a duel
+/// that player's, in its own game, and it lies only while it is down or knocked down
 /// (a dropped copy could be picked up here) [design].
 ///
 /// Under the player's NPCs Drop Live Grenades tweak, one that dies holding a grenade (a

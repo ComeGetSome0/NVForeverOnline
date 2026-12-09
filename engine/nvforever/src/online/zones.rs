@@ -67,8 +67,8 @@ fn parse(line: &str) -> (bool, &str, Option<f32>, Option<&str>) {
     }
 }
 
-/// The server's zones and who is in which (module notes).
-#[derive(Default)]
+/// The server's zones and who is in which (module notes). Its own resource (§26.60).
+#[derive(Resource, Default)]
 pub struct Zones {
     zones: Option<Vec<Zone>>,
     /// Each player's zone as last told (by session: a new player in a slot is told its
@@ -76,8 +76,8 @@ pub struct Zones {
     told: BTreeMap<nvf_net::sessions::SessionId, Option<String>>,
     /// Hits dropped: how many, when last logged.
     dropped: (u32, f32),
-    /// The client: notices heard, for the screen.
-    pub notices: Vec<String>,
+    /// The client: the server's notices heard (`replication` fills it), for the screen.
+    pub(in crate::online) notices: Vec<String>,
 }
 
 impl Zones {
@@ -109,14 +109,14 @@ impl Zones {
 }
 
 /// A player's game, each frame: the server's notices on this player's screen.
-pub fn safe_zones_client(mut online_state: ResMut<OnlineState>, mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>) {
-    let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.notice_in);
+pub fn safe_zones_client(online_state: Res<OnlineState>, mut zones: ResMut<Zones>, mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>) {
     if online_state.link.is_none() {
-        online_state.zones = Zones::default();
+        if zones.zones.is_some() || !zones.notices.is_empty() {
+            *zones = Zones::default();
+        }
         return;
     }
-    for n in heard.into_iter().chain(std::mem::take(&mut online_state.zones.notices)) {
+    for n in std::mem::take(&mut zones.notices) {
         info!("zones: the server says: {n}");
         if let Some(c) = corner.as_deref_mut() {
             c.push(n.into());
@@ -125,15 +125,15 @@ pub fn safe_zones_client(mut online_state: ResMut<OnlineState>, mut corner: Opti
 }
 
 /// The server, each frame (module notes).
-pub fn safe_zones_server(mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>, script: Option<Res<nvf_play::script::ScriptState>>, sim: Option<Res<nvf_play::sim::SimState>>) {
-    let online_state = &mut *online_state;
-    online_state.repl.notice_in.clear();
+pub fn safe_zones_server(online_state: Res<OnlineState>, mut zones: ResMut<Zones>, sessions: Res<crate::online::Sessions>, script: Option<Res<nvf_play::script::ScriptState>>, sim: Option<Res<nvf_play::sim::SimState>>) {
     let Some(link) = online_state.link.as_ref() else {
-        online_state.zones = Zones::default();
+        if zones.zones.is_some() {
+            *zones = Zones::default();
+        }
         return;
     };
     let (Some(rt), Some(sim)) = (script.as_deref().and_then(|s| s.rt.as_ref()), sim.as_deref()) else { return };
-    let st = &mut online_state.zones;
+    let st = &mut *zones;
     if st.zones.is_none() {
         let lines = LINES.get().cloned().unwrap_or_default();
         let mut zones = Vec::new();
@@ -174,13 +174,6 @@ pub fn safe_zones_server(mut online_state: ResMut<OnlineState>, sessions: Res<cr
         };
         info!("zones: player {} {}", id + 1, if now_in.is_some() { "entered a safe zone" } else { "left a safe zone" });
         link.send_reliable(Some(id), repl::pack_notice(&line));
-    }
-}
-
-impl Zones {
-    /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, session: nvf_net::sessions::SessionId) {
-        self.told.remove(&session);
     }
 }
 

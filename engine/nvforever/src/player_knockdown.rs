@@ -10,8 +10,8 @@
 //!   §5.4]: while the body flies and lies the camera stays exactly where it was when the
 //!   player fell, not turning: at the eye in first person, which then shows the body from
 //!   outside (the view leaves first person), and where the third-person camera was in third
-//!   person. A duel's loser (`nvf_play::online::social`, NVForever's own) is followed
-//!   instead: the camera moves behind and above the thrown body on the winner's side
+//!   person. A revived player (online, NVForever's own) is followed
+//!   instead: the camera moves behind and above the body on the side it already looked from
 //!   ([`CHASE_BACK`], [`CHASE_UP`]) and keeps looking at it (halfway from the pelvis to
 //!   the head), so the player sees their own fall, and getting up [design: owner
 //!   2026-11-05]. Otherwise, for the getting up the view is the third-person camera
@@ -72,7 +72,7 @@ pub struct PlayerKnockdown {
     shown: u32,
     clips: u32,
     /// Online: another player revived this one where the body lies (`online_state.rs`). The next
-    /// frame knocks the player down in that pose, so they get up as a duel's loser does,
+    /// frame knocks the player down in that pose, so they get up followed by the camera,
     /// the camera following the body.
     pub revived: bool,
     /// The knockdown being started is that revive's.
@@ -86,7 +86,7 @@ impl PlayerKnockdown {
         self.revived || self.reviving || self.down.as_ref().is_some_and(|d| d.revive && matches!(d.phase, Phase::Lying))
     }
 
-    /// The body lies, about to get up: knocked down (a duel lost, a revive) and not yet
+    /// The body lies, about to get up: knocked down (a blast, a revive) and not yet
     /// rising. Online tells the others (`flag::LYING`), whose copies of this player get up
     /// when it does (`online_state/revive.rs`).
     pub fn lying(&self) -> bool {
@@ -134,8 +134,8 @@ struct Down {
     real: f32,
     /// The camera as it was when the player fell: it stays there while the body lies.
     held: Option<Transform>,
-    /// A duel's loser: the camera follows the body from this side (game space, flat, unit:
-    /// towards the winner), and its last place.
+    /// A revive: the camera follows the body from this side (game space, flat, unit), and
+    /// its last place.
     chase: Option<(Vec2, Option<Transform>)>,
     /// The side the body was seen lying on.
     face_up: Option<bool>,
@@ -242,7 +242,6 @@ fn watch(
     data: Option<Res<GameData>>,
     mut ragdolls: ResMut<Ragdolls>,
     (mut phys, mut player, death): (Option<ResMut<PhysState>>, ResMut<Player>, Res<crate::death_cam::DeathCam>),
-    mut social: Option<ResMut<nvf_play::online::social::Social>>,
     (globals, cams, locals): (Query<&GlobalTransform>, Query<&Transform, With<PlayerCamera>>, Query<&Transform, Without<PlayerCamera>>),
     mut kd: ResMut<PlayerKnockdown>,
     mut pushes: MessageWriter<nvf_play::combat::ActorPush>,
@@ -324,18 +323,16 @@ fn watch(
         kd.shown += 1;
         // The camera as the player fell (the eye in first person): it stays there.
         let held = cams.single().ok().copied();
-        // A duel lost: followed, from the side the shot came from; a revive: from the
-        // side the camera already looks from.
+        // A revive: followed, from the side the camera already looks from.
         let reviving = std::mem::take(&mut kd.reviving);
-        let thrown = social.as_deref_mut().and_then(|s| s.thrown.take()).map(|v| -Vec2::new(v[0], v[1]));
         let from_camera = || {
             let pelvis = body.as_ref().and_then(|(_, rig)| bone_at(rig, &globals, "Bip01 Pelvis"))?;
             let (c, p) = (space::to_game(held?.translation), space::to_game(pelvis));
             Some(Vec2::new(c[0] - p[0], c[1] - p[1]))
         };
-        let chase = thrown.or_else(|| reviving.then(from_camera).flatten().or(reviving.then_some(Vec2::NEG_Y))).filter(|_| body.is_some()).map(|back| (back.try_normalize().unwrap_or(Vec2::NEG_Y), None));
+        let chase = reviving.then(from_camera).flatten().or(reviving.then_some(Vec2::NEG_Y)).filter(|_| body.is_some()).map(|back| (back.try_normalize().unwrap_or(Vec2::NEG_Y), None));
         if chase.is_some() {
-            info!("player knockdown: {}: the camera follows the body", if reviving { "a revive" } else { "a duel lost" });
+            info!("player knockdown: {}: the camera follows the body", if reviving { "a revive" } else { "a knockdown" });
         }
         kd.down = Some(Down { was_first: was_first && body.is_some(), outside: !was_first, body, phase: Phase::Lying, real: 0.0, held, chase, face_up: None, from: None, parent: None, seen_at: None, revive: reviving });
         return;
@@ -459,15 +456,15 @@ fn watch(
     }
 }
 
-/// How far behind the thrown body (towards the winner) and above its middle the camera
-/// follows a duel's loser, game units [design].
+/// How far behind the body and above its middle the camera follows a revived player,
+/// game units [design].
 pub const CHASE_BACK: f32 = 170.0;
 pub const CHASE_UP: f32 = 70.0;
 /// How quickly the following camera closes on its place (per second) [design].
 const CHASE_RATE: f32 = 5.0;
 
 /// While the body lies, hold the camera where it was when the player fell, and while the
-/// player gets up leave it to the third-person camera; a duel's loser is followed
+/// player gets up leave it to the third-person camera; a revived player is followed
 /// throughout (see the module notes).
 pub(crate) fn follow(
     real: Res<Time<Real>>,
@@ -478,7 +475,7 @@ pub(crate) fn follow(
 ) {
     let Some(d) = kd.down.as_mut() else { return };
     let Ok(mut t) = cams.single_mut() else { return };
-    // A duel's loser is followed through the getting up too.
+    // A revived player is followed through the getting up too.
     if let Some((back, last)) = d.chase.as_mut() {
         // Between the pelvis and the head: on the ground while the body lies, the chest
         // once it stands.

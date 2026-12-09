@@ -220,12 +220,16 @@ pub fn share_containers_server(
                     Some(rt) if super::snapshot::restored() => {
                         let a = nvf_play::script::with_world(rt, sim, |rt| revisions::apply(&mut revisions::Live { game: &mut rt.game }, &facts, rev, days));
                         info!(
-                            "revisions: the world is snapshot revision {rev}; {} facts kept after it put back ({} died, {} locks opened, {} clocks, {} reset{}){}; this run's revision {}",
+                            "revisions: the world is snapshot revision {rev}; {} facts kept after it put back ({} died, {} locks opened, {} clocks, {} reset, {} doors, {} quest stages, {} quests' flags, {} quest variables{}){}; this run's revision {}",
                             a.newer,
                             a.killed,
                             a.unlocked,
                             a.clocks,
                             a.reset,
+                            a.doors,
+                            a.stages,
+                            a.quests,
+                            a.vars,
                             if a.unknown > 0 { format!(", {} not known to this build", a.unknown) } else { String::new() },
                             if a.hours > 0.0 { format!("; its clock moved on {:.2} h to the days kept with the characters", a.hours) } else { String::new() },
                             revisions::current()

@@ -255,7 +255,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Race Right",
         ],
     ),
-    // A stake between two players (duels, the drink contest, the table games):
+    // A stake between two players (the drink contest, the table games):
     section(
         "Controls",
         Some("Minigame Stakes"),

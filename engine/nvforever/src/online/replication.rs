@@ -158,16 +158,10 @@ pub(super) struct Repl {
     pub trade_in: Vec<(SessionId, repl::Trade)>,
     /// An online server's wagers heard, by sender (`online::wagers`).
     pub wager_in: Vec<(SessionId, repl::Wager)>,
-    /// An online server's chat heard, by sender (`online::chat`).
-    pub chat_in: Vec<(SessionId, repl::Chat)>,
-    /// An online server's game master messages heard, by sender (`online::gm`).
-    pub gm_in: Vec<(SessionId, repl::Gm)>,
     /// An online server's deaths and respawns heard, by sender (`online::life`).
     pub life_in: Vec<(SessionId, repl::Life)>,
     /// An online server's accounts' messages heard, by sender (`online::accounts`).
     pub account_in: Vec<(SessionId, repl::Account)>,
-    /// A client's: the server's words for this player's screen (`online::zones`).
-    pub notice_in: Vec<String>,
     /// A client's: its NPCs' health as the host's world has it (the actor stream), for
     /// the bars over their heads (`nvf_play::world_marks::NpcHealthHeard`).
     pub npc_health: HashMap<u32, u8>,
@@ -467,12 +461,13 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
 /// The server's receive phase ([`super::OnlineSet::Receive`], stage 5): its players'
 /// messages of this frame sorted into the systems' queues ([`host_inbox`]), before the
 /// commands phase takes them.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn receive(
     (time, sessions): (Res<Time>, Res<crate::online::Sessions>),
     mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>,
     (mut sim, mut script, phys): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<nvf_play::phys::PhysState>>),
     mut repose: MessageWriter<nvf_play::RefRepose>,
+    (mut chats, mut gms, mut zones): (ResMut<super::chat::Chats>, ResMut<super::gm::Gms>, ResMut<super::zones::Zones>),
 ) {
     let vet = &mut *vet;
     let srepl = &mut *srepl;
@@ -484,7 +479,7 @@ pub(super) fn receive(
     }
     // A world loading: the messages wait in the inbox (as before the split).
     let Some(sim) = sim.as_deref_mut() else { return };
-    for id in host_inbox(online_state, vet, srepl, chars, &sessions, sim, script.as_deref_mut(), phys.as_deref(), time.elapsed_secs()) {
+    for id in host_inbox(online_state, (&mut *chats, &mut *gms, &mut *zones), vet, srepl, chars, &sessions, sim, script.as_deref_mut(), phys.as_deref(), time.elapsed_secs()) {
         repose.write(nvf_play::RefRepose { form_id: id });
     }
 }
@@ -500,6 +495,10 @@ pub(super) fn loose_server(time: Res<Time>, mut online_state: ResMut<OnlineState
     host_loose(&mut online_state, vet, srepl, chars, &sessions, &mut persist, sim, time.elapsed_secs());
 }
 
+/// The chat's, the game master's and the safe zones' inboxes, filled here and read by their
+/// own systems (§26.60: their own resources, out of `OnlineState`).
+type Talk<'a> = (&'a mut super::chat::Chats, &'a mut super::gm::Gms, &'a mut super::zones::Zones);
+
 /// The host's side and the guest's, each frame (module notes).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn replicate(
@@ -513,6 +512,7 @@ pub(super) fn replicate(
     solo: Option<Res<nvf_play::save::JoinedServer>>,
     mut picked: MessageReader<nvf_play::activate::PickedUp>,
     sessions: Res<crate::online::Sessions>,
+    (mut chats, mut gms, mut zones): (ResMut<super::chat::Chats>, ResMut<super::gm::Gms>, ResMut<super::zones::Zones>),
 ) {
     let pres = &mut *pres;
     let crepl = &mut *crepl;
@@ -567,7 +567,7 @@ pub(super) fn replicate(
         if std::mem::take(&mut online_state.repl.held_for_solo) {
             info!("replication: this game is kept as the guest's own; the host's stream ({} messages waiting) is applied", online_state.repl.inbox.len());
         }
-        let moved = guest_side(&mut commands, online_state, pres, crepl, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
+        let moved = guest_side(&mut commands, online_state, (&mut *chats, &mut *gms, &mut *zones), pres, crepl, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now);
         forge(online_state, chars, sim, now);
         for (form, n) in std::mem::take(&mut online_state.repl.excuses) {
             chars.characters.excuse(form, n);
@@ -667,7 +667,7 @@ pub(super) fn tell_rules(link: &Link, id: u8, friendly_fire: bool, unlocked: u8)
 /// this in the middle of its frame ([`replicate`]), and the systems that take the queues
 /// ran after the stream; now they run after this, in the commands phase.
 #[allow(clippy::too_many_arguments)]
-fn host_inbox(online_state: &mut OnlineState, vet: &mut crate::online::ServerChecks, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &super::Sessions, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
+fn host_inbox(online_state: &mut OnlineState, talk: Talk<'_>, vet: &mut crate::online::ServerChecks, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &super::Sessions, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
     let mut moved = Vec::new();
     let r = &mut online_state.repl;
     let h = &mut srepl.stream;
@@ -750,9 +750,9 @@ fn host_inbox(online_state: &mut OnlineState, vet: &mut crate::online::ServerChe
                 } else if let Some(m) = repl::unpack_wager(&item) {
                     r.wager_in.push((id, m));
                 } else if let Some(m) = repl::unpack_chat(&item) {
-                    r.chat_in.push((id, m));
+                    talk.0.inbox.push((id, m));
                 } else if let Some(m) = repl::unpack_gm(&item) {
-                    r.gm_in.push((id, m));
+                    talk.1.inbox.push((id, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((id, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
@@ -1104,7 +1104,7 @@ fn snapshot_lag(floor: &mut Option<i64>, here_ms: u32, host_ms: u32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, pres: &mut crate::online::ClientPresentation, crepl: &mut crate::online::ClientReplication, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
+fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Talk<'_>, pres: &mut crate::online::ClientPresentation, crepl: &mut crate::online::ClientReplication, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
     sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
     // The references whose place changed here (their collision follows).
@@ -1215,15 +1215,15 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, pres: &mu
                 } else if let Some(m) = repl::unpack_trade(&item) {
                     r.trade_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_chat(&item) {
-                    r.chat_in.push((SessionId::SERVER, m));
+                    talk.0.inbox.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_gm(&item) {
-                    r.gm_in.push((SessionId::SERVER, m));
+                    talk.1.inbox.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
                     r.account_in.push((SessionId::SERVER, m));
                 } else if let Some(n) = repl::unpack_notice(&item) {
-                    r.notice_in.push(n);
+                    talk.2.notices.push(n);
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // Played as this game's own scripts' would be (the sound at the
                     // reference, which this game has too).
@@ -2178,8 +2178,6 @@ impl Repl {
         self.stash_in.retain(|(id, _)| *id != slot);
         self.trade_in.retain(|(id, _)| *id != slot);
         self.wager_in.retain(|(id, _)| *id != slot);
-        self.chat_in.retain(|(id, _)| *id != slot);
-        self.gm_in.retain(|(id, _)| *id != slot);
         self.life_in.retain(|(id, _)| *id != slot);
         self.account_in.retain(|(id, _)| *id != slot);
     }

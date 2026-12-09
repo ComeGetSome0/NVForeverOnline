@@ -239,7 +239,7 @@ pub(in crate::online) fn follow_npcs(
     // A server has no place of its own (its state's is only the start's): a place it has
     // answered about is settled at once, its NPCs there heard afresh.
     let synced = crepl.arrival.synced_in(here).map(|(at, _)| at);
-    let settled = synced.map(|at| at - HOST_SETTLE).or(crepl.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since));
+    let settled = synced.map(|at| at - HOST_SETTLE);
     // The host's disables come before its NPC samples (item 186: the Strip crowd the
     // host's scene disabled was enabled here again from the samples sent just before, and
     // 6 of 7 stayed standing): an NPC the host disabled is forgotten here, so the disable
@@ -308,10 +308,11 @@ pub(in crate::online) fn follow_npcs(
     } else {
         *streamed_since = None;
     }
-    let centre = match (settled.filter(|s| now - s >= HIDE_AFTER), crepl.host, *streamed_since, mine) {
-        (Some(_), _, _, Some(me)) if synced.is_some() => Some(me),
-        (Some(_), Some(host), _, _) => Some(host.feet),
-        (None, _, Some(since), Some(me)) if now - since >= HIDE_AFTER => Some(me),
+    // Round this player: a server has no place of its own (the host's feet of the peer
+    // model, its start place on a server, are no centre, §26.60).
+    let centre = match (settled.filter(|s| now - s >= HIDE_AFTER), *streamed_since, mine) {
+        (Some(_), _, Some(me)) => Some(me),
+        (None, Some(since), Some(me)) if now - since >= HIDE_AFTER => Some(me),
         _ => None,
     };
     // Behind an interior's loading screen and just after: this game's own actors there the
@@ -365,7 +366,7 @@ pub(in crate::online) fn follow_npcs(
         g.story_plugins = STORY_PLUGINS.get().cloned().unwrap_or_else(|| vec![0]);
         info!("replication: this guest runs no world logic (story plugins {:?}); the host's world is drawn", g.story_plugins);
     }
-    let host_name = online_state.peers.get(&0).map(|p| p.name.clone()).filter(|n| !n.is_empty());
+    let host_name = Some(online_state.server_name.clone()).filter(|n| !n.is_empty());
     if g.online_host_name != host_name {
         g.online_host_name = host_name;
     }

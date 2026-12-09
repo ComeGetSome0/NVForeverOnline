@@ -429,7 +429,7 @@ fn step(time: AidTime, mut screen: ResMut<ArmScreen>, mut flourish: MessageWrite
     let now = time.elapsed_secs();
     if arm.online {
         // The match the deciding game sends, while this player wrestles in it.
-        let me = tables.as_deref().and_then(|t| t.me).unwrap_or(crate::online::minigames::armwrestle::HOST);
+        let me = tables.as_deref().and_then(|t| t.me).unwrap_or(crate::online::SERVER);
         if let (Some((_, b, who)), Some(side)) = (arm.bout.as_ref(), arm.my_side(me)) {
             a.side = side;
             a.npc = None;

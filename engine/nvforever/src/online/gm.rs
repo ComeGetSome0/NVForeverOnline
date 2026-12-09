@@ -25,9 +25,13 @@ use std::collections::BTreeMap;
 
 /// The server's state: what each player's session was last told it is (by session: a new
 /// player in a slot is told its own, stage 5).
-#[derive(Default)]
+///
+/// Its own resource (§26.60), with the messages heard (`replication` fills it).
+#[derive(Resource, Default)]
 pub struct Gms {
     told: BTreeMap<nvf_net::sessions::SessionId, bool>,
+    /// Heard, by sender, not yet read.
+    pub(in crate::online) inbox: Vec<(nvf_net::sessions::SessionId, Gm)>,
 }
 
 /// Why a spawn is refused, or the count it goes with.
@@ -42,21 +46,22 @@ fn checked_count(admin: bool, is_item: bool, count: i32) -> Result<i32, &'static
 }
 
 /// The server, each frame (module notes).
-pub fn gm_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+pub fn gm_server(mut online_state: ResMut<OnlineState>, mut gms: ResMut<Gms>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
     let chars = &mut *chars;
     let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.gm_in);
+    let heard = std::mem::take(&mut gms.inbox);
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
+    gms.told.retain(|s, _| sessions.live(*s));
     // Only a session logged in, with its stand-in (`sessions`).
     let ids: Vec<nvf_net::sessions::SessionId> = sessions.iter().filter(|e| e.closing.is_none() && e.account.is_some()).map(|e| e.id).filter(|s| online_state.peers.of(*s).is_some()).collect();
     for s in ids {
         let now = roles::is_admin(&sessions, s);
-        if online_state.gm.told.get(&s) != Some(&now) {
+        if gms.told.get(&s) != Some(&now) {
             link.send_to(s, repl::pack_gm(&Gm::Role { admin: now }));
-            if now || online_state.gm.told.contains_key(&s) {
+            if now || gms.told.contains_key(&s) {
                 info!("gm: {} is told it is {}a game master", online_state.peers.of(s).map_or("?", |p| p.name.as_str()), if now { "" } else { "no longer " });
             }
-            online_state.gm.told.insert(s, now);
+            gms.told.insert(s, now);
         }
     }
     // Answers sent once every spawn is made (the link is the server's state's too).
@@ -101,9 +106,8 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate:
 }
 
 /// A player's game, each frame (module notes).
-pub fn gm_client(mut online_state: ResMut<OnlineState>, mut window: Option<ResMut<nvf_play::gm_window::GmWindow>>) {
-    let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.gm_in);
+pub fn gm_client(online_state: Res<OnlineState>, mut gms: ResMut<Gms>, mut window: Option<ResMut<nvf_play::gm_window::GmWindow>>) {
+    let heard = std::mem::take(&mut gms.inbox);
     let on = online_state.server_heard();
     let Some(w) = window.as_deref_mut() else { return };
     w.on = on;
@@ -123,13 +127,6 @@ pub fn gm_client(mut online_state: ResMut<OnlineState>, mut window: Option<ResMu
     let Some(link) = online_state.link.as_ref() else { return };
     for (form, count) in std::mem::take(&mut w.asked) {
         link.send_reliable(None, repl::pack_gm(&Gm::Spawn { form, count }));
-    }
-}
-
-impl Gms {
-    /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, session: nvf_net::sessions::SessionId) {
-        self.told.remove(&session);
     }
 }
 
