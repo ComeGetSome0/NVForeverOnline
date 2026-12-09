@@ -1,0 +1,277 @@
+//! The host's rules, on packages written to a temporary folder.
+
+use super::*;
+
+/// A scripts folder of its own for one test, with `packages` (name, main.luau, package.toml).
+fn folder(test: &str, packages: &[(&str, &str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nvf-lua-test-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (name, main, manifest) in packages {
+        let p = dir.join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("main.luau"), main).unwrap();
+        if !manifest.is_empty() {
+            std::fs::write(p.join("package.toml"), manifest).unwrap();
+        }
+    }
+    dir
+}
+
+fn who(session: u64, name: &str) -> Who {
+    Who { session, character: format!("{name}-1"), name: name.into() }
+}
+
+fn one_player() -> View {
+    View { players: vec![PlayerView { session: 7, slot: 1, character: "ann-1".into(), name: "Ann".into(), account: "ann".into(), ready: true, level: 3, items: vec![("Caps001".into(), 40)], ..Default::default() }], ..Default::default() }
+}
+
+fn clock(uptime: f64) -> Clock {
+    Clock { real: 1_800_000_000.0 + uptime, uptime, frame: (uptime * 30.0) as u64 }
+}
+
+/// A listener's actions come out with its package, in order; a tell needs no permission,
+/// a give needs `items`.
+#[test]
+fn an_event_s_listener_asks_for_actions() {
+    let dir = folder(
+        "actions",
+        &[(
+            "greet",
+            r#"
+            nvf.on("player_ready", function(p)
+              p:tell("Hello " .. p.name .. " (level " .. p.level .. ", " .. p:count("Caps001") .. " caps)")
+              p:give("Caps001", 5, "welcome")
+            end)
+            "#,
+            "permissions = [\"items\"]",
+        )],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    assert_eq!(h.load_all(), vec!["greet".to_string()]);
+    h.set_view(one_player());
+    h.emit(Event::PlayerReady { who: who(7, "Ann") });
+    h.tick(clock(1.0), 8.0);
+    let acts: Vec<Action> = h.take_actions().into_iter().map(|(p, _, a)| {
+        assert_eq!(p, "greet");
+        a
+    }).collect();
+    assert_eq!(acts, vec![Action::Tell { session: 7, text: "Hello Ann (level 3, 40 caps)".into() }, Action::Give { session: 7, item: "Caps001".into(), count: 5, why: "welcome".into() }]);
+}
+
+/// Without its permission an action is an error at its call (logged), and nothing is asked.
+#[test]
+fn an_action_without_its_permission_is_an_error() {
+    let dir = folder("perm", &[("p", r#"nvf.on("player_ready", function(p) p:give("Caps001", 1) end)"#, "")]);
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    h.set_view(one_player());
+    h.emit(Event::PlayerReady { who: who(7, "Ann") });
+    h.tick(clock(1.0), 8.0);
+    assert!(h.take_actions().is_empty());
+    assert!(h.take_log().iter().any(|l| l.warn && l.text.contains("needs the permission \"items\"")));
+}
+
+/// An endless loop is cut at the call's limit; three failures in a minute turn the package
+/// off and the admins are told; the server's frame goes on.
+#[test]
+fn an_endless_loop_is_cut_and_the_package_turned_off() {
+    let dir = folder("loop", &[("spin", r#"nvf.on("chat", function() while true do end end)"#, "")]);
+    let mut h = Host::new(&dir, Limits { budget: Duration::from_millis(50), ..Limits::default() });
+    h.load_all();
+    h.set_view(one_player());
+    for _ in 0..3 {
+        h.emit(Event::Chat { who: who(7, "Ann"), channel: "all".into(), text: "hi".into() });
+    }
+    let start = Instant::now();
+    h.tick(clock(1.0), 8.0);
+    assert!(start.elapsed() < Duration::from_millis(200), "the frame was held {:?}", start.elapsed());
+    let st = h.status();
+    assert!(!st[0].on, "{st:?}");
+    assert_eq!(st[0].cuts, 3);
+    assert!(h.take_actions().iter().any(|(_, _, a)| matches!(a, Action::AdminNotice { .. })));
+}
+
+/// The sandbox: no io, no loadstring, the globals read-only for the library tables;
+/// require reads only the package's own folder.
+#[test]
+fn the_sandbox_keeps_scripts_in() {
+    let dir = folder(
+        "sandbox",
+        &[(
+            "box",
+            r#"
+            assert(io == nil, "io")
+            assert(loadstring == nil, "loadstring")
+            assert(debug == nil, "debug")
+            assert(not pcall(function() string.rep = nil end), "string is read-only")
+            assert(not pcall(function() nvf.on = nil end), "nvf is read-only")
+            assert(not pcall(require, "../other/main"), "no way out of the folder")
+            local m = require("util")
+            assert(m.twice(2) == 4)
+            "#,
+            "",
+        )],
+    );
+    std::fs::write(dir.join("box").join("util.luau"), "return { twice = function(x) return x * 2 end }").unwrap();
+    let mut h = Host::new(&dir, Limits::default());
+    let loaded = h.load_all();
+    let log = h.take_log();
+    assert_eq!(loaded, vec!["box".to_string()], "{log:?}");
+}
+
+/// A hook answers each in turn; one that fails leaves the value as it was; a refusal ends
+/// the round. No actions in a hook.
+#[test]
+fn hooks_answer_in_turn() {
+    let dir = folder(
+        "hooks",
+        &[
+            ("a", r#"nvf.hook("chat_filter", function(p, t) return (t:gsub("darn", "****")) end)"#, "permissions = [\"hooks\"]"),
+            ("b", r#"nvf.hook("chat_filter", function(p, t) p:tell("x") return t end)"#, "permissions = [\"hooks\"]"),
+            ("c", r#"nvf.hook("damage", function(a, v, n) return n * 2 end) nvf.hook("can_login", function(acc) if acc == "bad" then return false, "banned" end end)"#, "permissions = [\"hooks\"]"),
+        ],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    h.set_view(one_player());
+    let a = h.hook(&Hook::ChatFilter { who: who(7, "Ann"), channel: "all".into(), text: "darn it".into() });
+    assert_eq!(a, Some(Answer::Text(Some("**** it".into()))));
+    assert!(h.take_actions().is_empty());
+    assert_eq!(h.hook(&Hook::Damage { attacker: who(7, "Ann"), victim: who(8, "Bob"), amount: 10.0 }), Some(Answer::Number(20.0)));
+    assert_eq!(h.hook(&Hook::CanLogin { account: "bad".into(), address: "1.2.3.4".into() }), Some(Answer::Allow(Err("banned".into()))));
+    assert_eq!(h.hook(&Hook::CanLogin { account: "good".into(), address: "1.2.3.4".into() }), Some(Answer::Allow(Ok(()))));
+    assert_eq!(h.hook(&Hook::XpReward { who: who(7, "Ann"), amount: 5.0, why: "kill".into() }), None);
+    assert!(h.hooks("damage") && !h.hooks("can_take"));
+}
+
+/// A command reaches its package's function with the player and the words; the store keeps
+/// values as JSON across a reload, and its writes come out once.
+#[test]
+fn commands_and_the_store() {
+    let dir = folder(
+        "store",
+        &[(
+            "st",
+            r#"
+            nvf.command("note", { help = "keep a note" }, function(p, args)
+              nvf.store.set("note:" .. p.character_id, { text = table.concat(args, " "), n = #args })
+              p:tell("kept")
+            end)
+            nvf.on("load", function() local v = nvf.store.get("note:Ann-1") if v then nvf.log("note " .. v.text) end end)
+            "#,
+            "",
+        )],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    assert_eq!(h.commands(), vec![("note".to_string(), false, "keep a note".to_string(), "st".to_string())]);
+    h.set_view(one_player());
+    h.emit(Event::Command { who: Some(who(7, "Ann")), package: "st".into(), name: "note".into(), args: vec!["buy".into(), "ammo".into()], line: "buy ammo".into() });
+    h.tick(clock(1.0), 8.0);
+    assert_eq!(h.take_store_writes(), vec![("st".to_string(), "note:Ann-1".to_string(), Some(r#"{"n":2,"text":"buy ammo"}"#.to_string()))]);
+    assert!(h.take_store_writes().is_empty());
+    h.take_log();
+    h.reload("st").unwrap();
+    assert!(h.take_log().iter().any(|l| l.text.contains("note buy ammo")));
+}
+
+/// A reload that fails keeps the old package running.
+#[test]
+fn a_failed_reload_keeps_the_old_one() {
+    let dir = folder("reload", &[("r", r#"nvf.command("ping", function(p) p:tell("pong") end)"#, "")]);
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    std::fs::write(dir.join("r").join("main.luau"), "this is not lua").unwrap();
+    assert!(h.reload("r").is_err());
+    assert_eq!(h.commands().len(), 1);
+    assert!(h.status()[0].on);
+}
+
+/// Timers: after runs once, every again, at a game hour once when the clock passes it.
+#[test]
+fn timers_run_when_due() {
+    let dir = folder(
+        "timers",
+        &[(
+            "t",
+            r#"
+            nvf.after(1, function() nvf.chat.broadcast("once") end)
+            nvf.every(2, function() nvf.chat.broadcast("every") end)
+            nvf.at(12, function() nvf.chat.broadcast("noon") end)
+            "#,
+            "permissions = [\"chat\"]",
+        )],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    let said = |h: &mut Host| -> Vec<String> {
+        h.take_actions().into_iter().filter_map(|(_, _, a)| if let Action::Broadcast { text, .. } = a { Some(text) } else { None }).collect()
+    };
+    h.tick(clock(0.5), 11.0);
+    assert!(said(&mut h).is_empty());
+    h.tick(clock(1.1), 11.5);
+    assert_eq!(said(&mut h), vec!["once"]);
+    h.tick(clock(2.1), 12.1);
+    assert_eq!(said(&mut h), vec!["every", "noon"]);
+    h.tick(clock(4.2), 12.5);
+    assert_eq!(said(&mut h), vec!["every"]);
+}
+
+/// A handle on a player who left reads nil and asks for nothing.
+#[test]
+fn a_handle_on_a_player_who_left_is_stale() {
+    let dir = folder("stale", &[("s", r#"local kept nvf.on("player_ready", function(p) kept = p end) nvf.command("poke", function() assert(kept.level == nil) assert(kept:tell("x") == nil) end)"#, "")]);
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    h.set_view(one_player());
+    h.emit(Event::PlayerReady { who: who(7, "Ann") });
+    h.tick(clock(1.0), 8.0);
+    h.set_view(View::default());
+    h.emit(Event::Command { who: None, package: "s".into(), name: "poke".into(), args: vec![], line: String::new() });
+    h.tick(clock(2.0), 8.0);
+    assert!(h.take_actions().is_empty());
+    assert!(h.status()[0].errors == 0, "{:?}", h.take_log());
+}
+
+/// A window's button calls the function the window was shown with; quest rules come out.
+#[test]
+fn windows_and_quest_rules() {
+    let dir = folder(
+        "ui",
+        &[(
+            "w",
+            r#"
+            nvf.quests.rule("MyBunkerQuest", { cooldown = 3600, min_players = 2, message = "Back in {time}" })
+            nvf.on("player_ready", function(p)
+              p:window{ id = "vote", title = "Vote", list = { "Yes", "No" }, buttons = { "ok" }, on = function(p, b, sel) p:tell(b .. " " .. tostring(sel)) end }
+            end)
+            "#,
+            "permissions = [\"quests\"]",
+        )],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    assert_eq!(h.quest_rules()[0].min_players, 2);
+    h.set_view(one_player());
+    h.emit(Event::PlayerReady { who: who(7, "Ann") });
+    h.tick(clock(1.0), 8.0);
+    let w = h.take_actions();
+    assert!(matches!(&w[0].2, Action::Window { window, .. } if window.list.len() == 2 && window.buttons == vec![("ok".to_string(), "ok".to_string())]));
+    assert!(h.has_window("w", 7, "vote"));
+    h.emit(Event::Ui { who: who(7, "Ann"), package: "w".into(), window: "vote".into(), button: "ok".into(), selected: Some(2), input: None });
+    h.tick(clock(2.0), 8.0);
+    assert_eq!(h.take_actions()[0].2, Action::Tell { session: 7, text: "ok 2".into() });
+    assert!(!h.has_window("w", 7, "vote"));
+}
+
+/// The memory limit stops a package that grows without end (an error, not a crash).
+#[test]
+fn the_memory_limit_holds() {
+    let dir = folder("mem", &[("m", r#"nvf.command("grow", function() local t = {} for i = 1, 1e8 do t[i] = string.rep("x", 1000) .. i end end)"#, "")]);
+    let mut h = Host::new(&dir, Limits { memory: 8 << 20, call: Duration::from_secs(5), budget: Duration::from_secs(5), ..Limits::default() });
+    h.load_all();
+    h.emit(Event::Command { who: None, package: "m".into(), name: "grow".into(), args: vec![], line: String::new() });
+    h.tick(clock(1.0), 8.0);
+    let st = h.status();
+    assert_eq!(st[0].errors + st[0].cuts, 1, "{:?}", h.take_log());
+}

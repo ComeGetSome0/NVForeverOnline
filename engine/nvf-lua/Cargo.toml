@@ -1,0 +1,15 @@
+[package]
+name = "nvf-lua"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "An online server's Lua scripts (private fork, docs/design/online-server.md §26.61): Luau packages, their sandbox and limits, events, hooks and actions"
+
+[dependencies]
+# Luau through mlua (MIT; Luau itself MIT, built from source by luau0-src): the sandbox,
+# the interrupt that cuts a call at its time limit, the memory limit (§26.61).
+mlua = { version = "0.12", features = ["luau", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# package.toml (the same toml the server's settings use).
+toml = { version = "1", default-features = false, features = ["parse", "display", "std", "preserve_order", "serde"] }
