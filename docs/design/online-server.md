@@ -5954,3 +5954,17 @@ wrong (said empty, held loot, and the other way round).
 opened on a container never told of, a run-time one, shows its own roll until the first
 view); an ash pile's Quick Loot on a server (the server tells of the body, not the pile);
 the bodies of run-time NPCs and creatures (a spawn's: their numbers differ between games).
+
+**Checked**: clippy (`nvf-net`, `nvf-play`, `nvforever`, `--all-targets -D warnings`)
+only. By the owner's rule of 2026-12-09 the build, the live check and the zip are the
+batch's (`online/batch-N`). What that live check should see:
+- the server log's `stash: <name> told of N containers or bodies near it` once a player
+  stands in Goodsprings, and a netbot's `heard glance of 0x… page 1/1: N stacks` lines
+  (smoke `online-netbot-actions`: Tester2 near Tester1's body hears it glanced again
+  after Tester1's `take $body ammo 10`);
+- a real client: "[Empty]" only on containers and bodies the server holds empty (none
+  before the server told of it); another player's take leaves the first's crosshair and
+  Quick Loot list within about a quarter of a second; Quick Loot (NVF Features) shows on a
+  container and a body, its E and R takes come through, and two players taking one item:
+  one gets it, the other is given it back with "taken by another player first";
+- no `QueueHigh` or `Overflow` for the operations lane on entering a crowded cell.
