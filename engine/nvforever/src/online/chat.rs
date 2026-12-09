@@ -11,6 +11,8 @@
 //!   screen.
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
+//! - **`/pay <name> <caps>`** from any player goes to the bank (`online::terminals`,
+//!   §26.61), not to the chat.
 
 use super::OnlineState;
 use bevy::prelude::*;
@@ -73,6 +75,14 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
         };
         online_state.chats.last.insert(session, now);
         if let Some(words) = text.strip_prefix('/') {
+            // `/pay <name> <caps>`: any player's, the bank's (`online::terminals`, §26.61).
+            let mut it = words.splitn(2, char::is_whitespace);
+            if it.next().is_some_and(|w| w.eq_ignore_ascii_case("pay")) {
+                let rest = it.next().unwrap_or("").trim().to_string();
+                info!("chat: {}: /pay {rest}", p.name);
+                online_state.terminals.pays.push((session, rest));
+                continue;
+            }
             let answer = admin_line(&sessions, session, words);
             info!("chat: {}: /{words}: {answer}", p.name);
             link.send_to(session, repl::pack_notice(&answer));
