@@ -3241,6 +3241,8 @@ fn main() -> AppExit {
     // bounds are known (P8, `headless_draw`).
     if headless {
         app.init_resource::<headless_draw::Stripped>().add_systems(PostUpdate, headless_draw::strip.after(bevy::camera::visibility::VisibilitySystems::CalculateBounds));
+        // Their meshes' data goes as a drawn game's extraction takes it (§26.59).
+        app.init_resource::<headless_draw::Released>().add_systems(Last, headless_draw::release_mesh_data);
     }
     heap_stats::mark("app built");
     app.add_systems(Last, heap_stats::log_system);
