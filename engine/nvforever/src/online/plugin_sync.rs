@@ -38,6 +38,7 @@ use super::plugins::{self, Asset, Entry, Manifest, Plan};
 use super::OnlineState;
 use bevy::prelude::*;
 use nvf_net::repl::{self, Account};
+use nvf_net::sessions::SessionId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -111,8 +112,8 @@ pub struct PluginSync {
     manifest: Option<Manifest>,
     /// The files of the manifest's other files, in its order.
     files: Vec<PathBuf>,
-    sent: BTreeSet<u8>,
-    served: BTreeMap<u8, u64>,
+    sent: BTreeSet<SessionId>,
+    served: BTreeMap<SessionId, u64>,
     serial: u32,
     /// The client.
     parts: nvf_net::parts::Reassembly,
@@ -140,8 +141,8 @@ impl PluginSync {
     }
 
     /// The server: player `id`'s stream started anew; it is sent the manifest again.
-    pub(super) fn stream_reset(&mut self, id: u8) {
-        self.sent.remove(&id);
+    pub(super) fn stream_reset(&mut self, s: SessionId) {
+        self.sent.remove(&s);
     }
 }
 
@@ -208,16 +209,16 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
     }
     let Some(m) = st.manifest.as_ref() else { return };
     // The manifest to each player once (again after its stream started anew).
-    let new: Vec<u8> = online_state.peers.keys().copied().filter(|id| !st.sent.contains(id)).collect();
+    let new: Vec<SessionId> = online_state.peers.keys().filter_map(|id| sessions.session(*id)).filter(|s| !st.sent.contains(s)).collect();
     if !new.is_empty() {
         let parts = nvf_net::parts::pack(&plugins::to_bytes(m));
         let total = parts.len() as u16;
-        for id in new {
+        for s in new {
             st.serial = st.serial.wrapping_add(1);
             for (i, bytes) in parts.iter().enumerate() {
-                link.send_reliable(Some(id), repl::pack_account(&Account::ManifestPart { serial: st.serial, index: i as u16, total, bytes: bytes.clone() }));
+                link.send_reliable(Some(s.slot()), repl::pack_account(&Account::ManifestPart { serial: st.serial, index: i as u16, total, bytes: bytes.clone() }));
             }
-            st.sent.insert(id);
+            st.sent.insert(s);
         }
     }
     // Asks for plugins.
@@ -235,7 +236,8 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
     let mut later = Vec::new();
     for (id, file, offset) in asks {
         // Only before its log-in (`sessions`).
-        if sessions.current(id).is_none_or(|s| sessions.account(s).is_some()) {
+        let Some(session) = sessions.current(id) else { continue };
+        if sessions.account(session).is_some() {
             continue;
         }
         let Some((name, size, _)) = plugins::item(m, file).filter(|(_, size, _)| plugins::item_shared(m, file) && offset < *size) else {
@@ -249,16 +251,14 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
             later.push((id, Account::FileAsk { file: file as u16, offset }));
             continue;
         }
-        let served = st.served.entry(id).or_default();
+        let served = st.served.entry(session).or_default();
         *served += n;
         if *served > budget {
             warn!("plugins: player {id} asked for {} of plugins, more than there is to fetch: sent away", plugins::megabytes(*served));
             // Sent away: its session is closing at once (`server::sessions::kick`).
-            if let Some(s) = sessions.current(id) {
-                sessions.closing(s, nvf_net::sessions::Closed::Kicked("asked for more plugins than there are".into()));
-                link.kick_session(s);
-                link.set_sessions(sessions.view());
-            }
+            sessions.closing(session, nvf_net::sessions::Closed::Kicked("asked for more plugins than there are".into()));
+            link.kick_session(session);
+            link.set_sessions(sessions.view());
             continue;
         }
         sessions.accounts.busy(id, now);
@@ -728,10 +728,10 @@ pub fn plugin_sync_client(
 impl PluginSync {
     /// A closed session's share (`server::sessions::release`): what it was sent and its
     /// parts heard.
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
-        self.sent.remove(&slot);
-        self.served.remove(&slot);
-        self.parts.retain(|id| id != slot);
+    pub(in crate::online) fn forget(&mut self, s: SessionId) {
+        self.sent.remove(&s);
+        self.served.remove(&s);
+        self.parts.retain(|id| id != s.slot());
     }
 }
 

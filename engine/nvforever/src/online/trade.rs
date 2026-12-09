@@ -183,7 +183,9 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
                             info!("trade: {who}'s game has {merchant:#010X}'s goods in {stock:#010X}, the server's are in {own:#010X}");
                         }
                         info!("trade: {who} opened barter with {} ({merchant:#010X}): buying {buy:.3}, selling {sell:.3} a unit of value", sim.ref_name(None, merchant).unwrap_or("?"));
-                        online_state.stash.watch(own, id);
+                        if let Some(session) = sessions.session(id) {
+                            online_state.stash.watch(own, session);
+                        }
                         if let Some(link) = online_state.link.as_ref() {
                             link.send_reliable(Some(id), repl::pack_trade(&Trade::Prices { merchant, stock: own, buy, sell }));
                         }

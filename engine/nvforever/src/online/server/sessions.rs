@@ -65,14 +65,14 @@ pub(in crate::online) fn release(online_state: &mut OnlineState, vet: &mut crate
     online_state.predict.keep(other);
     online_state.chats.forget(entry.id);
     online_state.gm.forget(entry.id);
-    online_state.plugin_sync.forget(slot);
+    online_state.plugin_sync.forget(entry.id);
     chars.standing_sent.remove(&entry.id);
-    online_state.stash.forget(slot);
+    online_state.stash.forget(entry.id);
     chars.ledger.forget(slot);
     persist.ops.forget(entry.id);
     online_state.zones.forget(entry.id);
     chars.life.forget(entry.id);
-    online_state.campfires.forget(slot);
+    online_state.campfires.forget(entry.id);
     online_state.repl.forget(slot);
     srepl.stream.forget(slot);
     srepl.areas.forget(slot);

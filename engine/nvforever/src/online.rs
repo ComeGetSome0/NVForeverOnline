@@ -2267,7 +2267,11 @@ fn take_events(
             Event::Presence { list: net::LIST_CAMPFIRE, pages, refs, .. } => online_state.campfires.hear(pages, refs),
             Event::Presence { .. } => {}
             Event::Wear(npcs) => crepl.wear_heard.extend(npcs),
-            Event::Campfire { id, reference } => online_state.campfires.asked.push((id, reference)),
+            Event::Campfire { id, reference } => {
+                if let Some(s) = sessions.session(id) {
+                    online_state.campfires.asked.push((s, reference));
+                }
+            }
             Event::Door { id, reference, open } => online_state.doors_in.push((id, reference, open)),
             Event::Clock(c) => {
                 // Not before this game is marked the server's player.
@@ -2365,9 +2369,9 @@ fn take_events(
                     // And its Hardcore mode and godmode again (`standing`).
                     if let Some(s) = sessions.session(*id) {
                         chars.standing_sent.remove(&s);
+                        // And its plugins (`plugin_sync`).
+                        online_state.plugin_sync.stream_reset(s);
                     }
-                    // And its plugins (`plugin_sync`).
-                    online_state.plugin_sync.stream_reset(*id);
                 }
                 online_state.repl.inbox.push(e)
             }

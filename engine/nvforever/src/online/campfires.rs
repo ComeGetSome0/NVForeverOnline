@@ -33,6 +33,7 @@ use bevy::prelude::*;
 use fnv_game::campfire::Lit;
 use fnv_sim::FormId;
 use nvf_net::net;
+use nvf_net::sessions::SessionId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The host makes its list again this often (seconds).
@@ -52,8 +53,8 @@ pub(super) struct Shared {
     /// A host's: the campfires lit in its game, and guests' requests (who, which) not yet
     /// done; when its list was last made.
     lit: BTreeSet<u32>,
-    pub(super) asked: Vec<(u8, u32)>,
-    asked_at: HashMap<(u8, u32), f32>,
+    pub(super) asked: Vec<(SessionId, u32)>,
+    asked_at: HashMap<(SessionId, u32), f32>,
     made: Option<f32>,
     /// A guest's: the host's list as last heard (campfire, silent fires burning); the
     /// campfires burning here for it or lit by this player; those this player lit lately
@@ -75,7 +76,7 @@ impl Shared {
 }
 
 /// Campfires in online play (module notes).
-pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, chars: Res<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, chars: Res<crate::online::ServerCharacters>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let vet = &mut *vet;
     let chars = &*chars;
     let now = time.elapsed_secs();
@@ -102,14 +103,13 @@ pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: Re
         if super::server() {
             use super::server::checks;
             let (refused, store) = (&mut vet.checks, chars.characters.store());
-            asked.retain(|&(id, r)| {
+            asked.retain(|&(s, r)| {
+                let id = s.slot();
                 let at = peers.get(&id).and_then(|p| p.actor).and_then(|a| checks::spot_of(&sim.world, a));
                 match checks::within(at, checks::spot_of(&sim.world, FormId(r)), checks::PICK_REACH) {
                     Ok(_) => true,
                     Err(why) => {
-                        if let Some(s) = sessions.session(id) {
-                            refused.refuse(store, &name(id), s, "campfire", &format!("{r:#010X}: {why}"), now);
-                        }
+                        refused.refuse(store, &name(id), s, "campfire", &format!("{r:#010X}: {why}"), now);
                         false
                     }
                 }
@@ -117,7 +117,8 @@ pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: Re
         }
         let remake = !asked.is_empty() || c.made.is_none_or(|at| now - at >= REMAKE);
         let list = nvf_play::script::with_world(rt, &mut sim, |rt| {
-            for (id, r) in asked {
+            for (s, r) in asked {
+                let id = s.slot();
                 match rt.game.light_campfire(FormId(r)) {
                     Ok(Lit::Placed(fires)) => info!("online: campfire {r:#010X} lit for {}: {} fires placed", name(id), fires.len()),
                     Ok(Lit::Restarted(fires)) => info!("online: campfire {r:#010X} lit for {}: burning already, {} fires start again", name(id), fires.len()),
@@ -193,8 +194,8 @@ pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: Re
 
 impl Shared {
     /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
-        self.asked.retain(|(id, _)| *id != slot);
-        self.asked_at.retain(|(id, _), _| *id != slot);
+    pub(in crate::online) fn forget(&mut self, s: SessionId) {
+        self.asked.retain(|(id, _)| *id != s);
+        self.asked_at.retain(|(id, _), _| *id != s);
     }
 }

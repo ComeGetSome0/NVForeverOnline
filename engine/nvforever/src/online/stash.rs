@@ -54,13 +54,14 @@ use bevy::prelude::*;
 use fnv_game::online::ops::Plan;
 use fnv_sim::FormId;
 use nvf_net::repl::{self, Stash, Trade};
+use nvf_net::sessions::SessionId;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Both sides' state (module notes).
 #[derive(Default)]
 pub struct Stashes {
     /// The server: who has each container open.
-    watchers: BTreeMap<u32, BTreeSet<u8>>,
+    watchers: BTreeMap<u32, BTreeSet<SessionId>>,
     serial: u32,
     /// The server: the containers kept in the database were put on its world.
     kept_put: bool,
@@ -88,7 +89,7 @@ pub struct Stashes {
     /// The server: views owed (a barter menu opened, `watch`), and containers changed
     /// outside this module (a trade, a restock: `touched`), with whether the database
     /// keeps them now.
-    owed: Vec<(u32, u8)>,
+    owed: Vec<(u32, SessionId)>,
     touched: BTreeMap<u32, bool>,
     /// The server: merchant containers restocked (`restocked`), told to their watchers
     /// before their view. The client: the open merchant's next view is a restock.
@@ -100,9 +101,9 @@ pub struct Stashes {
 impl Stashes {
     /// The server: player `id` has container `c` open (a barter's merchant container): it
     /// is sent `c`'s contents now and whenever they change.
-    pub(super) fn watch(&mut self, c: u32, id: u8) {
-        self.watchers.entry(c).or_default().insert(id);
-        self.owed.push((c, id));
+    pub(super) fn watch(&mut self, c: u32, s: SessionId) {
+        self.watchers.entry(c).or_default().insert(s);
+        self.owed.push((c, s));
     }
 
     /// The server: container `c` changed outside this module: every player watching it is
@@ -314,11 +315,11 @@ pub fn share_containers_server(
     }
     let st = &mut online_state.stash;
     st.watchers.retain(|_, ids| {
-        ids.retain(|id| online_state.peers.contains_key(id));
+        ids.retain(|s| sessions.live(*s));
         !ids.is_empty()
     });
     let mut changed: BTreeSet<u32> = BTreeSet::new();
-    let mut views_for: Vec<(u32, u8)> = Vec::new();
+    let mut views_for: Vec<(u32, SessionId)> = Vec::new();
     let name = |id: u8| online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
     for (id, m) in heard {
         // A reference no player stood near yet has no state here: made now (its
@@ -347,12 +348,13 @@ pub fn share_containers_server(
                 if let Some(s) = sim.world.peek(FormId(container)) {
                     info!("stash: {} opened {} {container:#010X} (base {}, cell {:?}, placed {}): {} stacks here", name(id), sim.ref_name(None, container).unwrap_or("?"), s.base, s.cell, sim.world.placed.get(FormId(container)).is_some(), s.inventory.as_ref().map_or(0, |i| i.len()));
                 }
-                st.watchers.entry(container).or_default().insert(id);
-                views_for.push((container, id));
+                let Some(session) = sessions.session(id) else { continue };
+                st.watchers.entry(container).or_default().insert(session);
+                views_for.push((container, session));
             }
             Stash::Close { container } => {
-                if let Some(w) = st.watchers.get_mut(&container) {
-                    w.remove(&id);
+                if let (Some(w), Some(session)) = (st.watchers.get_mut(&container), sessions.session(id)) {
+                    w.remove(&session);
                 }
             }
             Stash::Take { serial, container, item, count } | Stash::Put { serial, container, item, count } if count > 0 => {
@@ -519,11 +521,11 @@ pub fn share_containers_server(
             }
         }
         let restocked = st.restocked.remove(&c);
-        for id in st.watchers.get(&c).into_iter().flatten() {
+        for s in st.watchers.get(&c).into_iter().flatten() {
             if restocked {
-                link.send_reliable(Some(*id), repl::pack_trade(&Trade::Restocked { stock: c }));
+                link.send_reliable(Some(s.slot()), repl::pack_trade(&Trade::Restocked { stock: c }));
             }
-            views_for.push((c, *id));
+            views_for.push((c, *s));
         }
     }
     views_for.append(&mut st.owed);
@@ -531,8 +533,8 @@ pub fn share_containers_server(
     // body's, too: its rows are put back only on the world's snapshot, where it has the
     // same number).
     for c in &changed {
-        for id in st.watchers.get(c).into_iter().flatten() {
-            views_for.push((*c, *id));
+        for s in st.watchers.get(c).into_iter().flatten() {
+            views_for.push((*c, *s));
         }
     }
     views_for.sort_unstable();
@@ -548,11 +550,11 @@ pub fn share_containers_server(
         }
         !wait
     });
-    for (c, id) in views_for {
+    for (c, s) in views_for {
         st.serial = st.serial.wrapping_add(1);
         let items: Vec<(u32, i32)> = shown(sim, script.as_deref().and_then(|s| s.rt.as_ref()), c).into_iter().collect();
         for page in repl::stash_pages(c, st.serial, &items) {
-            link.send_reliable(Some(id), repl::pack_stash(&page));
+            link.send_reliable(Some(s.slot()), repl::pack_stash(&page));
         }
     }
 }
@@ -784,12 +786,12 @@ pub fn share_containers_client(
 impl Stashes {
     /// A closed session's share (`server::sessions::release`): the containers it watched
     /// and what it was owed.
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
+    pub(in crate::online) fn forget(&mut self, s: SessionId) {
         for w in self.watchers.values_mut() {
-            w.remove(&slot);
+            w.remove(&s);
         }
         self.watchers.retain(|_, w| !w.is_empty());
-        self.owed.retain(|(_, id)| *id != slot);
+        self.owed.retain(|(_, id)| *id != s);
     }
 }
 
