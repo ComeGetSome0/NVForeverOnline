@@ -6143,3 +6143,36 @@ kept, audited and the player's game takes them as it takes a refused level-up's 
   `Kept::grant`). A character kept before this build that an admin gave more perks than
   its level allows reads "suspect" when the check of §26.3 runs on it (only for characters
   first loaded by a new build; audited, never changed).
+
+### 26.67 Floating combat text: the server's damage over what a hit struck (2026-12-09)
+
+The owner asked for damage numbers that rise over the target of a hit, a critical's
+marked ("крит"), and true: the server's, not the client's guess. (Numbered after the Lua
+branch's §26.63 and the bank B2's §26.64, `online/lua-0`, so the merge keeps them apart.)
+
+**No protocol change.** The server already tells each player the outcome of every hit
+it applied for it: hit credit (`net::Progress::HitCredit`, the challenges' message,
+`fnv_game::online::kills`). Its `dealt` is the health the hit took on the server's actor
+(after the server's own armour step, §26.22 `RemoteHit::by_rules`, no more than the
+health left: an overkill counts to the death), its `critical` the server's word (a
+critical beyond what the player's chance gives lands as none, §26.22). A hit the server
+refuses (`authority`, `hits`) is never applied, so it sends no credit and shows no number.
+
+**Client** (`nvf_play::combat_text`): the guest's progress inbox (`online::progress`,
+`take_inbox`) hands each of its own hit credits to `CombatText::heard`; `place` stands a
+number over the actor (this screen's reference), `draw` shows it each frame over the
+drawn body (90 units over the feet: the chest, under the health bar over the head,
+§26.34), rising 7 % of the view's height eased out over 1.2 s, at full strength for 55 %
+of that, then fading. A critical is gold, 1.4 times the size (it pops in from 1.9 over
+0.15 s), stays 1.6 s and reads "Crit 84": the word is NVForever's own, translated by the
+language files (`lang/*.toml`, Russian "Крит"), in English when the install's font has no
+letters for it. Each number stands a little aside from the last (five places) so a burst
+does not overwrite itself; at most 24 at once. Dark edges as the bars' words. Not over
+menus or the Pip-Boy. Another player's credit names the server's stand-in, which this
+screen draws as a puppet of its own: a target this screen does not know is taken as the
+actor this player struck last (within 2 s; `HitFeedback::struck`, read before the health
+bars take it). Setting `combat-text` ("Damage numbers", Online group, on at first). Log:
+`combat text: <n> on <ref>[ (critical)]`.
+
+Only the hitter sees its numbers; a game hosted by a player gives its guests the same, the
+host's own hits and a game alone show none (the owner asked it for the online server).

@@ -94,6 +94,7 @@ fn take_inbox(
     mut script: Option<ResMut<ScriptState>>,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
     mut sim: Option<ResMut<crate::sim::SimState>>,
+    mut combat_text: Option<ResMut<crate::combat_text::CombatText>>,
 ) {
     let p = &mut *p;
     let inbox = std::mem::take(&mut p.inbox);
@@ -197,6 +198,11 @@ fn take_inbox(
                     crippled,
                 };
                 rt.game.take_online_hit_credit(&h);
+                // Its number over what it struck: the damage the host's game dealt
+                // (`crate::combat_text`, online-server.md §26.67).
+                if let Some(t) = combat_text.as_deref_mut() {
+                    t.heard.push((target, dealt, critical));
+                }
             }
             other => debug!("online: dropped {other:?} from player {}", id + 1),
         }

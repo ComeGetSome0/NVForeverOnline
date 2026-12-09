@@ -145,6 +145,7 @@ pub mod menu_scale;
 pub mod location_markers;
 pub mod safe_zone;
 pub mod world_marks;
+pub mod combat_text;
 pub mod lockpick;
 pub mod roulette;
 pub mod slots;
@@ -587,6 +588,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(editor::EditorPlugin)
             .add_plugins(location_markers::LocationMarkersPlugin)
             .add_plugins(world_marks::WorldMarksPlugin)
+            .add_plugins(combat_text::CombatTextPlugin)
             .add_plugins(emotes::EmotesPlugin)
             .add_plugins(safe_zone::SafeZonePlugin)
             .add_plugins(collision_view::CollisionViewPlugin)
