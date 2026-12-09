@@ -499,14 +499,24 @@ pub struct Store {
 
 impl Store {
     /// Open (or make) the database at `path` and bring its schema up to date. A file of an
-    /// older schema is first copied beside it as `<name>.bak-<YYYY-MM-DD>` ([`backup_name`]),
-    /// once a day, so a step that goes wrong loses nothing.
+    /// older schema is first copied beside it as `<name>.bak-<YYYY-MM-DD>` ([`backup_name`];
+    /// `-2`, `-3`... after it when a copy of that day is there already: every schema change
+    /// has its own copy, and an older copy is never overwritten), so a step that goes wrong
+    /// loses nothing.
     pub fn open(path: &Path) -> Result<Store, Error> {
         if path.exists() {
             let version: i64 = Connection::open(path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
             if (version as usize) < MIGRATIONS.len() {
-                let bak = backup_name(path, now());
-                if !bak.exists() {
+                let day = backup_name(path, now());
+                let bak = std::iter::once(day.clone())
+                    .chain((2..).map(|n| {
+                        let mut s = day.as_os_str().to_os_string();
+                        s.push(format!("-{n}"));
+                        std::path::PathBuf::from(s)
+                    }))
+                    .find(|p| !p.exists())
+                    .expect("a free name");
+                {
                     std::fs::copy(path, &bak).map_err(|e| Error::InvalidParameterName(format!("the database could not be copied to {} before its schema changed: {e}", bak.display())))?;
                     // Its write-ahead log too, which holds the commits not yet in the file.
                     let mut wal = path.as_os_str().to_os_string();
@@ -1642,6 +1652,18 @@ mod tests {
         drop(s);
         let baks: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains(".bak-")).collect();
         assert_eq!(baks.len(), 1);
+        // A second schema change the same day gets a copy of its own; the first is kept.
+        let first = std::fs::read(baks[0].path()).unwrap();
+        {
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "user_version", MIGRATIONS.len() as i64 - 1).unwrap();
+        }
+        drop(Store::open(&path).unwrap());
+        let mut baks: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".bak-") && !n.ends_with("-wal") && !n.ends_with("-shm")).collect();
+        baks.sort();
+        assert_eq!(baks.len(), 2, "{baks:?}");
+        assert!(baks[1].ends_with("-2"), "{baks:?}");
+        assert_eq!(std::fs::read(dir.join(&baks[0])).unwrap(), first, "the first copy is untouched");
         let fresh = dir.join("fresh.sqlite3");
         drop(Store::open(&fresh).unwrap());
         assert!(!std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("fresh.sqlite3.bak")));
