@@ -306,6 +306,18 @@ pub fn server() -> bool {
 }
 /// How far behind the newest state the others are drawn, so there are two to blend.
 const DELAY: f32 = 0.1;
+/// Between two states of a player, a move longer than this (units) and faster than
+/// [`PLAYER_JUMP_SPEED`] (units/s) is a jump (a respawn, a pull-back, a script's move),
+/// put there at once and not blended [design: the server's own top speed for a player,
+/// `authority::MAX_SPEED`, with room; a step of [`PLAYER_JUMP`] never looks like a jump].
+const PLAYER_JUMP: f32 = 256.0;
+const PLAYER_JUMP_SPEED: f32 = 2.0 * authority::MAX_SPEED;
+
+/// Whether `a` to `b`, `dt` seconds apart, is a jump ([`PLAYER_JUMP`]).
+fn player_jumped(a: &PlayerState, b: &PlayerState, dt: f32) -> bool {
+    let gap = (0..3).map(|k| (b.feet[k] - a.feet[k]).powi(2)).sum::<f32>().sqrt();
+    gap > PLAYER_JUMP && gap / dt.max(1e-4) > PLAYER_JUMP_SPEED
+}
 /// A guest draws another player only while it hears it ([`share_interest`] on the
 /// server): one whose newest state is older than this (seconds) and not lost has gone
 /// out of hearing, and its body goes [design].
@@ -334,6 +346,10 @@ const GUN_HEIGHT: f32 = 100.0;
 const CLOCK_SLACK: f32 = 0.05;
 /// A downed player can respawn after this long (seconds).
 const RESPAWN_AFTER: f32 = 60.0;
+/// A revived player's body gets up where it lies only within this of where its player
+/// stands (units); farther, it came back elsewhere and is drawn anew there [design: the
+/// two games' ragdolls rest tens of units apart, `revive::BLEND_FROM`].
+const RISE_REACH: f32 = 400.0;
 /// Env var (a test aid): `1` starts a session with Friendly Fire on.
 pub const FRIENDLY_FIRE_ENV: &str = "NVF_ONLINE_FRIENDLY_FIRE";
 /// An online server's `--unlock` (main): `doors`, `all` or `none`.
@@ -1318,7 +1334,7 @@ impl Peer {
     fn pose(&self, t: f32) -> Option<(Place, [f32; 3], f32, bool)> {
         let last = self.samples.back()?.1;
         let i = self.samples.iter().position(|(at, _)| *at > t);
-        let (a, b, f) = match i {
+        let (a, b, f, dt) = match i {
             None => return Some((last.place, last.feet, last.yaw, false)),
             Some(0) => {
                 let s = self.samples[0].1;
@@ -1327,11 +1343,18 @@ impl Peer {
             Some(i) => {
                 let (ta, a) = self.samples[i - 1];
                 let (tb, b) = self.samples[i];
-                (a, b, ((t - ta) / (tb - ta).max(1e-4)).clamp(0.0, 1.0))
+                (a, b, ((t - ta) / (tb - ta).max(1e-4)).clamp(0.0, 1.0), tb - ta)
             }
         };
         if a.place != b.place {
             return Some((b.place, b.feet, b.yaw, false));
+        }
+        // Put there, not walked there: a respawn, a pull-back or a trip in the same
+        // worldspace (its states stop behind the loading screen, seconds apart) is drawn
+        // where it ends once its time comes. Blended, a respawned player flew from where it
+        // died to its spawn point on every screen and on the server (§26.65).
+        if player_jumped(&a, &b, dt) {
+            return Some(if f < 1.0 { (a.place, a.feet, a.yaw, false) } else { (b.place, b.feet, b.yaw, false) });
         }
         let feet = std::array::from_fn(|k| a.feet[k] + (b.feet[k] - a.feet[k]) * f);
         let turn = (b.yaw - a.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
@@ -3173,7 +3196,7 @@ fn share_doors(
                 Ok(keyed) => {
                     if keyed {
                         let _ = sim.world.unlock(r);
-                        info!("checks: player {} opened door {r} with its key: unlocked", id + 1);
+                        info!("checks: player {} opened door {r} with its key, or the rules open it for anyone: unlocked", id + 1);
                     }
                     link.send_door(r.0, open);
                 }
@@ -3583,9 +3606,18 @@ fn downed_body(
             }
         } else {
             // Revived: its body gets up from where it lies ([`revive`]); a body this game
-            // cannot raise is drawn anew standing there.
-            p.rising = Some(revive::Rising::Start { since: now });
-            p.body = None;
+            // cannot raise is drawn anew standing there. Up somewhere else (a respawn: on
+            // an online server nobody is revived, §26.65) it is drawn anew standing where
+            // it came back: a get-up laid over where it died slid it across to there.
+            let lay = p.body.take();
+            let far = lay.is_none_or(|b| s.place != here || (0..3).map(|k| (s.feet[k] - b[k]).powi(2)).sum::<f32>().sqrt() > RISE_REACH);
+            if online || far {
+                p.rising = None;
+                p.redraw = true;
+                info!("online: {} came back elsewhere: drawn anew standing there", label(id, &p.name));
+            } else {
+                p.rising = Some(revive::Rising::Start { since: now });
+            }
             if online {
                 info!("online: {} is back up", label(id, &p.name));
             } else {

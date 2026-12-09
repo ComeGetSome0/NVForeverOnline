@@ -131,21 +131,25 @@ pub fn judge_terminal(locked: Option<fnv_game::hacking::Difficulty>, science: f3
     }
 }
 
-/// Whether a door may be passed or opened: not locked here, or the player holds its key
-/// (`has_key`).
+/// Whether a door may be passed or opened: not locked here, the player holds its key
+/// (`has_key`), or the server's rules open doors for anyone (`unlock = 'doors'`,
+/// [`fnv_sim::World::opens_for_anyone`]).
 pub fn passable(world: &fnv_sim::World<'_>, door: FormId, has_key: impl Fn(FormId) -> bool) -> bool {
-    world.lock_of(door).is_none_or(|l| !l.locked || l.key.is_some_and(has_key))
+    world.lock_of(door).is_none_or(|l| !l.locked || world.opens_for_anyone(true, l.level) || l.key.is_some_and(has_key))
 }
 
 /// Whether the player whose stand-in is `actor` may open (`open`) or close door `r`
-/// (module notes); `has_key`: whether it holds a key. `Ok`: whether it opened it with its
-/// key (the lock is then open for good, as the game's own activation leaves it).
+/// (module notes); `has_key`: whether it holds a key. `Ok`: whether it opened a lock
+/// (with its key, or one the server's rules open for anyone, `unlock = 'doors'`, as the
+/// player's own game opened it: §26.65): the lock is then open for good, as the game's
+/// own activation leaves it.
 pub fn door(world: &fnv_sim::World<'_>, actor: Option<FormId>, r: FormId, open: bool, has_key: impl Fn(FormId) -> bool) -> Result<bool, String> {
     within(actor.and_then(|a| spot_of(world, a)), spot_of(world, r), PICK_REACH)?;
     let lock = world.lock_of(r).filter(|l| l.locked);
     match lock {
         Some(l) if open => match l.key {
             Some(k) if has_key(k) => Ok(true),
+            _ if world.opens_for_anyone(true, l.level) => Ok(true),
             _ => Err(format!("locked here (level {})", l.level)),
         },
         _ => Ok(false),
@@ -169,6 +173,10 @@ pub(in crate::online) fn unlock(k: &crate::online::characters::Kept, actor: Opti
     let has_key = lock.key.is_some_and(|key| held_by(k, actor, &sim.world, id, key.0).unwrap_or(0) > 0);
     if !lock.locked || has_key {
         return judge_lock(lock.locked, lock.level, has_key, 0.0, 0, false);
+    }
+    let is_door = sim.world.peek(r).map(|s| s.base).or_else(|| sim.world.placed.get(r).map(|p| p.base)).and_then(|b| sim.forms.sig(b)).is_some_and(|s| &s == b"DOOR");
+    if sim.world.opens_for_anyone(is_door, lock.level) {
+        return Ok("open to anyone (the server's rules)");
     }
     let (skill, pins, any) = as_character(k, id, actor, rt, sim, |g| (fnv_game::lockpick::skill(g), fnv_game::lockpick::pins(g), g.tweaks.pick_locks_without_skill))?;
     judge_lock(lock.locked, lock.level, has_key, skill, pins, any)

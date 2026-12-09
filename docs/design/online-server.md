@@ -5892,3 +5892,54 @@ What the merge had to decide, where the bank and the review changed the same lin
 
 **Checked**: clippy (`nvforever`, `nvf-play`, `nvf-net`, `nvf-store`, `--all-targets
 -D warnings`) only; no build, tests or live check (the owner asked to merge and push now).
+
+### 26.65 A respawn comes back where it respawns; doors that open for anyone (2026-12-10)
+
+On online/respawn-doors-0 (from p1-server ffa96c894). The owner's playtest of 2026-12-09
+found three bugs; the number is §26.65 because §26.63 and §26.64 are taken on online/lua-0
+and online/bank-1.
+
+- **A respawned player flew from where it died to its spawn point** [observed by the owner].
+  Two causes, both fixed. (1) The others' screens: when a down player stood up, its puppet
+  played the coop revive's get-up (`client/revive.rs`), laid over the body where it died and
+  then slid over the get-up to where its player now stands: a respawn far off was a flight.
+  Now a player that comes back up on an online server (nobody is revived there), or more
+  than `RISE_REACH` (400 units) from where its body lay, is drawn anew standing where it is
+  (`downed_body`, log `online: <name> came back elsewhere: drawn anew standing there`).
+  (2) Its own game stood up before its trip: `life::lives_client` resurrected the player
+  the frame `Life::SpawnAt` came, so a state of it alive where it died went out before the
+  loading screen held the states back, and the next came seconds later at the spawn point;
+  `Peer::pose` blended between the two, on every screen and for the server's stand-in. Now
+  the player stays dead until the respawn's loading screen is up (at most 30 frames: then
+  all the same), log `life: this player gets up behind the respawn's loading screen`; and
+  `Peer::pose` puts a player at once where a move longer than `PLAYER_JUMP` (256 units)
+  faster than `PLAYER_JUMP_SPEED` (twice `authority::MAX_SPEED`) ends, as `NpcTrack::pose`
+  does for NPCs (a pull-back, a script's move) [design].
+- **A locked door did not open and could be walked through** [observed by the owner]. The
+  owner's server.toml says `unlock = 'doors'`: the player's game opened every locked door for
+  anyone (`World::set_unlocked`, no lockpick screen, as the setting means), but the server's
+  door check (`checks::door`, §26.20) did not know the setting and refused it ("locked
+  here"), so the door swung back and its collision was open for a moment. Now the server's
+  checks follow the same rule (`World::opens_for_anyone`, fnv-sim: every lock of that kind
+  but a key-only one, level 255): `checks::door` takes the door and unlocks it in its world,
+  `checks::passable` (the ways between places) counts it open, and `checks::unlock` takes an
+  unlock of such a door ("open to anyone (the server's rules)"). With `unlock = 'none'` the
+  lockpick screen comes as before and the server judges the pick (§26.20).
+- **Sounds of the cell where the player died, heard after the respawn** [observed by the
+  owner]: not reproduced. A headless player killed in Goodsprings (`run on Tester damageav
+  health 5000`) and come back 110 000 units off logged its two ambient loops held behind the
+  loading screen and none started again after it ("world sounds go on (0 loops)"), and no
+  sound after the respawn nearer the death than 8000 units (a silent knock). The respawn now
+  stands up behind its loading screen (above), as a door's trip does; whether that is all of
+  it needs a windowed player's ears [hypothesis].
+- **Checked** [observed, 2026-12-10]: clippy (`nvforever`, fnv-sim, `--all-targets -D
+  warnings`); a release-quick build; a live run (a server with FalloutNV.esm only,
+  `unlock = 'doors'`, a headless player): died at the Goodsprings mailbox, came back at a map
+  marker 110 000 units off ("this player gets up behind the respawn's loading screen", the
+  server's authority "the server put it there"). The run was stopped there by the owner's new
+  rule (one build and live check for a batch of branches, 2026-12-09). **Left for the batch's
+  live check**: a second player watching the respawn (`came back elsewhere`, no slide); a
+  player opening a locked door with `unlock = 'doors'` (the server's `checks: player N opened
+  door … the rules open it for anyone`, no `refused-door`), and with `unlock = 'none'` the
+  lockpick screen; a windowed player dying in one village and respawning in another,
+  listening for the first one's sounds.
