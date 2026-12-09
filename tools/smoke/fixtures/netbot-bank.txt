@@ -6,7 +6,8 @@ let caps 0x0000000F
 pace 1
 gm caps 300
 sync
-wait 20
+# The console says this once the terminal is down (the bot's log-in may come late).
+waitchat bank ready
 bank $terminal open
 # Deposit caps, then 100 sent twice under one number: made once.
 bank $terminal row 0

@@ -37088,12 +37088,12 @@ forbid = [
 [[scenario]]
 name = "online-bank"
 source = "online-server.md §26.59: the bank (B0, B1): a terminal an admin puts down, a player's deposit and withdrawal through the server's pages, kept as one operation with the account's journal"
-note = "the server starts one netbot (`bots`) named Tester1 (NVF_NETBOT_NAME), a game master (--admins) so it spawns its caps; the console puts a bank terminal down in front of it at 20 s (`bank place Tester1`, the [bank] terminal-base, DefaultDeskTerminalUnlocked); the script is tools/smoke/fixtures/netbot-bank.txt; the console reads the account, checks the bank and its statistics after it"
+note = "the server starts one netbot (`bots`) named Tester1 (NVF_NETBOT_NAME), a game master (--admins) so it spawns its caps; the console puts a bank terminal down in front of it at 40 s and says `bank ready` (`bank place Tester1`, the [bank] terminal-base, DefaultDeskTerminalUnlocked); the script is tools/smoke/fixtures/netbot-bank.txt; the console reads the account, checks the bank and its statistics after it"
 areas = ["online"]
 paths = ["engine/nvforever/src/online/terminals.rs", "engine/nvforever/src/online/server/bank.rs", "engine/nvforever/src/online/server/ops.rs", "engine/nvf-store/src/**", "crates/fnv-game/src/online/bank.rs", "engine/nvf-net/src/repl.rs", "engine/nvf-net/src/bin/netbot/**", "tools/smoke/fixtures/netbot-bank.txt"]
 args = ["--play", "--server", "--host", "27994", "--cell", "Goodsprings", "--hour", "12", "--admins", "Tester1", "--first-join", "{repo}/tools/smoke/fixtures/online-first-join.txt", "--spawn-points", "{repo}/tools/smoke/fixtures/online-spawn-points.txt", "--start-kit", "{repo}/tools/smoke/fixtures/online-start-kit.txt"]
-env = { NVFOREVER_HOME = "online-bank-home", NVF_SERVER_TEST_COMMANDS = "6:bots 1 140 2048;20:bank place Tester1;75:bank Tester1;77:bank check;79:bank stats;81:bank log Tester1 5;83:bank terminals", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-bank.txt" }
-run_seconds = 100
+env = { NVFOREVER_HOME = "online-bank-home", NVF_SERVER_TEST_COMMANDS = "6:bots 1 140 2048;40:bank place Tester1;43:say bank ready;100:bank Tester1;102:bank check;104:bank stats;106:bank log Tester1 5;108:bank terminals", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-bank.txt" }
+run_seconds = 125
 expect = [
   { re = 'characters: the bank.s \d+ accounts read', label = "the accounts read at start" },
   { re = 'netbot 1: logged in as Tester1', label = "the bot logs in" },

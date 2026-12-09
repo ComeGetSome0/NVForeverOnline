@@ -31,7 +31,7 @@
 //!   payer 0 casino, 1 house, 2 an NPC, 3 players; game 100 a trade between players)
 //! - `goto <x> <y> [z]`, `goto npc <reference>`, `goto player <name>`, `goto home`
 //! - `goto body` (where it last fell), `waitchat <text>` (until a chat line with it is
-//!   heard: a cue between bots)
+//!   heard: a cue between bots, or a server console's `say`)
 //! - `sync` (its items' sum, twice: the server answers one that parts with its own)
 //! - `enter interior|world <cell or worldspace> <x> <y> <z>` (through a door: where the
 //!   door's other side puts it; walk to the door first)
@@ -1057,6 +1057,14 @@ impl Runner {
             }
             self.note(format!("chat [{}] {}: {text}", if channel == chat_channel::NEAR { "near" } else { "all" }, if from.is_empty() { "server" } else { &from }), false);
         } else if let Some(text) = repl::unpack_notice(item) {
+            // A server console's `say`/`tell` comes as a notice: `waitchat` hears it too.
+            if text.starts_with("Server: ") {
+                self.chat.push(text.clone());
+                if self.awaiting.as_ref().is_some_and(|(w, _)| text.contains(w.as_str())) {
+                    self.woke = true;
+                    self.chat_seen = self.chat.len();
+                }
+            }
             let refused = text.contains("refused") || text.contains("failed") || text.contains("cannot") || text.contains("not ");
             self.note(format!("notice \"{text}\""), refused);
         } else if let Some(Gm::Role { admin }) = repl::unpack_gm(item) {

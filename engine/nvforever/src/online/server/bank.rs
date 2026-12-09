@@ -114,7 +114,8 @@ pub fn settings_from(keys: &[(String, crate::server_config::Val)]) -> Result<Set
             _ => return Err(format!("unknown key [bank] {key:?} (known: {})", KEYS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
         }
     }
-    let fee = |p: f64, what: &str| Fee::percent(p, min).ok_or_else(|| format!("[bank] {what} is a percent from 0 to 100"));
+    // A fee of 0% is none: its least has no use (and the settings read the same as the defaults).
+    let fee = |p: f64, what: &str| Fee::percent(p, min).map(|f| if f.basis == 0 { Fee::NONE } else { f }).ok_or_else(|| format!("[bank] {what} is a percent from 0 to 100"));
     s.rules.deposit_fee = fee(deposit, "deposit-fee")?;
     s.rules.withdraw_fee = fee(withdraw, "withdraw-fee")?;
     s.rules.transfer_fee = fee(transfer, "transfer-fee")?;
@@ -731,7 +732,7 @@ mod tests {
         let one = |k: &str, v: &str| (k.to_string(), Val::One(v.into()));
         let s = settings_from(&[one("name", "Primm Savings"), one("withdraw_fee", "3"), one("fee-min", "2"), one("max-balance", "5000"), one("no-combat", "off"), ("terminals".into(), Val::Many(vec!["0x0012ABCD".into(), "MyTerm".into()]))]).unwrap();
         assert_eq!(s.name, "Primm Savings");
-        assert_eq!((s.rules.withdraw_fee, s.rules.transfer_fee, s.rules.deposit_fee), (Fee { basis: 300, min: 2 }, Fee { basis: 200, min: 2 }, Fee { basis: 0, min: 2 }));
+        assert_eq!((s.rules.withdraw_fee, s.rules.transfer_fee, s.rules.deposit_fee), (Fee { basis: 300, min: 2 }, Fee { basis: 200, min: 2 }, Fee::NONE));
         assert_eq!((s.rules.max_balance, s.rules.no_combat, s.terminals.len()), (5000, false, 2));
         assert_eq!(settings_from(&[]).unwrap(), Settings::default());
         assert!(settings_from(&[one("withdraw-fee", "200")]).is_err());
