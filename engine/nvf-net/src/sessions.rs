@@ -43,13 +43,23 @@ pub struct SessionId {
 }
 
 impl SessionId {
-    pub fn new(slot: u8, generation: u32) -> Self {
+    /// The server itself, as a player's game names what it hears from it (slot 0, no
+    /// generation): never a player's session.
+    pub const SERVER: SessionId = SessionId { conn: ConnectionId(0), generation: 0 };
+
+    pub const fn new(slot: u8, generation: u32) -> Self {
         Self { conn: ConnectionId(slot), generation }
     }
 
     /// The wire's number for it.
-    pub fn slot(self) -> u8 {
+    pub const fn slot(self) -> u8 {
         self.conn.0
+    }
+
+    /// It as one number (its generation above its slot), for tables of crates that do not
+    /// know sessions (`nvf_play::phys::PhysState::remote`).
+    pub const fn key(self) -> u64 {
+        ((self.generation as u64) << 8) | self.conn.0 as u64
     }
 }
 
@@ -220,6 +230,11 @@ impl Sessions {
     /// asked for it is given.
     pub fn live(&self, id: SessionId) -> bool {
         self.get(id).is_some_and(|e| e.closing.is_none())
+    }
+
+    /// `id` while it is live ([`Sessions::live`]).
+    pub fn if_live(&self, id: SessionId) -> Option<SessionId> {
+        self.live(id).then_some(id)
     }
 
     /// Session `id`'s phase while it is live.

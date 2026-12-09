@@ -88,8 +88,9 @@ pub struct PhysState {
     /// ([`MoveLog`], online-server.md §18.2); kept only while [`MoveLog::on`].
     pub move_log: MoveLog,
     /// An online server's players' characters, run from their movement steps (§18.2,
-    /// nvforever `online::predict`), by player id; not in [`PhysState::npcs`].
-    pub remote: BTreeMap<u8, Character>,
+    /// nvforever `online::predict`), by the server's key for the player (its session, as
+    /// one number); not in [`PhysState::npcs`].
+    pub remote: BTreeMap<u64, Character>,
     /// Only the players' cells are loaded (an online server once its start is in,
     /// `crate::no_own_player`): set each frame by the streaming system. During the start
     /// the start place's own cells load, as the world's start waits for them.

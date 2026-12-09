@@ -45,15 +45,20 @@ struct Pending {
 }
 
 /// Parts heard, by sender (an id the caller chooses): one serial pending each.
-#[derive(Default)]
-pub struct Reassembly {
-    pending: BTreeMap<u8, Pending>,
+pub struct Reassembly<K = u8> {
+    pending: BTreeMap<K, Pending>,
 }
 
-impl Reassembly {
+impl<K> Default for Reassembly<K> {
+    fn default() -> Self {
+        Self { pending: BTreeMap::new() }
+    }
+}
+
+impl<K: Ord + Copy> Reassembly<K> {
     /// Take part `index` of `total` of `serial` from `from`; the whole message, inflated,
     /// once every part is in. A part out of the limits is dropped.
-    pub fn take(&mut self, from: u8, serial: u32, index: u16, total: u16, bytes: Vec<u8>) -> Option<Vec<u8>> {
+    pub fn take(&mut self, from: K, serial: u32, index: u16, total: u16, bytes: Vec<u8>) -> Option<Vec<u8>> {
         if total == 0 || total > MAX_PARTS || index >= total || bytes.len() > PART {
             return None;
         }
@@ -70,12 +75,12 @@ impl Reassembly {
     }
 
     /// Forget what `from` was sending (it left).
-    pub fn forget(&mut self, from: u8) {
+    pub fn forget(&mut self, from: K) {
         self.pending.remove(&from);
     }
 
     /// Keep only the senders `keep` says are still here.
-    pub fn retain(&mut self, mut keep: impl FnMut(u8) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(K) -> bool) {
         self.pending.retain(|id, _| keep(*id));
     }
 }
