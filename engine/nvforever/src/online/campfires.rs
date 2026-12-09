@@ -47,8 +47,8 @@ const OWN_HELD: f32 = 3.0;
 /// (seconds) of the first are one request.
 const COPIES_WITHIN: f32 = 0.5;
 
-/// What online keeps of the campfires ([`OnlineState::campfires`]).
-#[derive(Default)]
+/// What online keeps of the campfires: its own resource (§26.59).
+#[derive(Resource, Default)]
 pub(super) struct Shared {
     /// A host's: the campfires lit in its game, and guests' requests (who, which) not yet
     /// done; when its list was last made.
@@ -76,21 +76,24 @@ impl Shared {
 }
 
 /// Campfires in online play (module notes).
-pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, chars: Res<crate::online::ServerCharacters>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn share_campfires(online_state: Res<OnlineState>, mut shared: ResMut<Shared>, sessions: Res<crate::online::Sessions>, mut vet: ResMut<crate::online::ServerChecks>, chars: Res<crate::online::ServerCharacters>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let vet = &mut *vet;
     let chars = &*chars;
     let now = time.elapsed_secs();
-    let online_state = &mut *online_state;
     let (Some(link), Some(mut sim), Some(mut script)) = (online_state.link.as_ref(), sim, script) else {
-        if online_state.link.is_none() {
-            online_state.campfires = Shared::default();
+        if online_state.link.is_none() && (shared.made.is_some() || shared.host.is_some()) {
+            *shared = Shared::default();
         }
         return;
     };
     let script = &mut *script;
     let mine = std::mem::take(&mut script.campfires_lit);
     let Some(rt) = script.rt.as_mut() else { return };
-    let c = &mut online_state.campfires;
+    let c = &mut *shared;
+    // A closed session's asks go with it (once `sessions::release`'s).
+    c.asked.retain(|(s, _)| sessions.live(*s));
+    c.asked_at.retain(|(s, _), _| sessions.live(*s));
     let peers = &online_state.peers;
     let name = |id: u8| label(id.into(), &peers.slot(id).map_or(String::new(), |p| p.name.clone()));
     if link.is_host() {
@@ -190,12 +193,4 @@ pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: Re
             false
         });
     });
-}
-
-impl Shared {
-    /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, s: SessionId) {
-        self.asked.retain(|(id, _)| *id != s);
-        self.asked_at.retain(|(id, _), _| *id != s);
-    }
 }

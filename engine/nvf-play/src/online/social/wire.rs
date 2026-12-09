@@ -10,17 +10,16 @@ use crate::online::PlayerId;
 /// What an invitation asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
-    Duel,
     Trade,
     Caravan,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Duel, Kind::Trade, Kind::Caravan];
+    pub const ALL: [Kind; 2] = [Kind::Trade, Kind::Caravan];
 
+    /// Its byte on the wire; 1 was the duel's, removed (owner, 2026-12-09).
     pub fn code(self) -> u8 {
         match self {
-            Kind::Duel => 1,
             Kind::Trade => 2,
             Kind::Caravan => 3,
         }
@@ -33,7 +32,6 @@ impl Kind {
     /// The wheel's word for it.
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Duel => "Duel",
             Kind::Trade => "Trade",
             Kind::Caravan => "Play Caravan",
         }
@@ -83,7 +81,7 @@ pub const DECK_MAX: usize = 250;
 /// the sender's own player), from, to (whole game units).
 pub type WireShot = (u32, u32, u32, [i32; 3], [i32; 3]);
 
-/// No player: [`Msg::DuelOver`]'s winner, [`Msg::Blows`]' struck.
+/// No player: [`Msg::Blows`]' struck.
 pub const NO_PLAYER: PlayerId = PlayerId::MAX;
 
 /// [`Msg::Shots`]: the shots one message carries at most (36 bytes each, under the
@@ -97,18 +95,6 @@ pub enum Msg {
     Answer { nonce: u16, yes: bool },
     /// The session is over for the sender (it left, cancelled, went away).
     Quit { nonce: u16 },
-    /// Duel: the sender is in position (back turned, far enough, a pistol), or not.
-    DuelReady { nonce: u16, ready: bool },
-    /// Duel, from the challenger: freeze now; the draw comes after `delay_ms`.
-    DuelFreeze { nonce: u16, delay_ms: u16 },
-    /// Duel: the sender's shot hit.
-    DuelHit { nonce: u16 },
-    /// Duel, from the challenger: who won (a player's public id; [`NO_PLAYER`] nobody).
-    DuelOver { nonce: u16, winner: PlayerId },
-    /// Duel, from the loser to every player: its own game threw its body with this
-    /// velocity (whole game units a second, game space), so every copy of it is thrown
-    /// the same (owner 2026-11-09: "the propulsion should be sent to all players").
-    Thrown { nonce: u16, velocity: [i32; 3] },
     /// To every player: the sender's game set off this explosion (EXPL) at `point` (whole
     /// game units), so every game draws and hears it (playtest 119 item 162).
     Blast { nonce: u16, explosion: u32, point: [i32; 3] },
@@ -144,8 +130,6 @@ pub enum Msg {
     /// Caravan: the sender's caps, and its offered stake ([`NO_OFFER`]: none yet);
     /// `agreed`: the leader (the inviter) announces the stake (`crate::stake`).
     CaravanBet { nonce: u16, funds: u32, ante: u32, agreed: bool },
-    /// A duel's stake, as [`Msg::CaravanBet`] (`crate::stake`).
-    DuelBet { nonce: u16, funds: u32, ante: u32, agreed: bool },
 }
 
 /// [`Msg::CaravanBet`]'s `ante` when the sender only says its caps.
@@ -157,11 +141,6 @@ impl Msg {
             Msg::Invite { nonce, .. }
             | Msg::Answer { nonce, .. }
             | Msg::Quit { nonce }
-            | Msg::DuelReady { nonce, .. }
-            | Msg::DuelFreeze { nonce, .. }
-            | Msg::DuelHit { nonce }
-            | Msg::DuelOver { nonce, .. }
-            | Msg::Thrown { nonce, .. }
             | Msg::Blast { nonce, .. }
             | Msg::Shots { nonce, .. }
             | Msg::TradeBrowse { nonce }
@@ -175,8 +154,7 @@ impl Msg {
             | Msg::CaravanMove { nonce, .. }
             | Msg::CaravanBet { nonce, .. }
             | Msg::Flights { nonce, .. }
-            | Msg::Blows { nonce, .. }
-            | Msg::DuelBet { nonce, .. } => *nonce,
+            | Msg::Blows { nonce, .. } => *nonce,
         }
     }
 
@@ -186,11 +164,6 @@ impl Msg {
             Msg::Invite { kind, nonce } => w.u8(1).u16(*nonce).u8(kind.code()),
             Msg::Answer { nonce, yes } => w.u8(2).u16(*nonce).u8(*yes as u8),
             Msg::Quit { nonce } => w.u8(3).u16(*nonce),
-            Msg::DuelReady { nonce, ready } => w.u8(10).u16(*nonce).u8(*ready as u8),
-            Msg::DuelFreeze { nonce, delay_ms } => w.u8(11).u16(*nonce).u16(*delay_ms),
-            Msg::DuelHit { nonce } => w.u8(12).u16(*nonce),
-            Msg::DuelOver { nonce, winner } => w.u8(13).u16(*nonce).u32(*winner),
-            Msg::Thrown { nonce, velocity } => w.u8(14).u16(*nonce).u32(velocity[0] as u32).u32(velocity[1] as u32).u32(velocity[2] as u32),
             Msg::Blast { nonce, explosion, point } => w.u8(15).u16(*nonce).u32(*explosion).u32(point[0] as u32).u32(point[1] as u32).u32(point[2] as u32),
             Msg::Shots { nonce, shots } | Msg::Flights { nonce, shots } | Msg::Blows { nonce, shots, .. } => {
                 let kind = match self {
@@ -233,7 +206,6 @@ impl Msg {
             }
             Msg::CaravanMove { nonce, mv } => w.u8(31).u16(*nonce).u8(mv.kind).u8(mv.card).u8(mv.side).u8(mv.track).u8(mv.on),
             Msg::CaravanBet { nonce, funds, ante, agreed } => w.u8(32).u16(*nonce).u32(*funds).u32(*ante).u8(*agreed as u8),
-            Msg::DuelBet { nonce, funds, ante, agreed } => w.u8(33).u16(*nonce).u32(*funds).u32(*ante).u8(*agreed as u8),
         };
         w.0
     }
@@ -246,11 +218,6 @@ impl Msg {
             1 => Msg::Invite { nonce, kind: Kind::of(r.u8()?)? },
             2 => Msg::Answer { nonce, yes: r.u8()? != 0 },
             3 => Msg::Quit { nonce },
-            10 => Msg::DuelReady { nonce, ready: r.u8()? != 0 },
-            11 => Msg::DuelFreeze { nonce, delay_ms: r.u16()? },
-            12 => Msg::DuelHit { nonce },
-            13 => Msg::DuelOver { nonce, winner: r.u32()? },
-            14 => Msg::Thrown { nonce, velocity: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
             15 => Msg::Blast { nonce, explosion: r.u32()?, point: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
             16..=18 => {
                 let n = (r.u8()? as usize).min(SHOTS_MAX);
@@ -297,7 +264,6 @@ impl Msg {
             }
             31 => Msg::CaravanMove { nonce, mv: CaravanMove { kind: r.u8()?, card: r.u8()?, side: r.u8()?, track: r.u8()?, on: r.u8()? } },
             32 => Msg::CaravanBet { nonce, funds: r.u32()?, ante: r.u32()?, agreed: r.u8()? != 0 },
-            33 => Msg::DuelBet { nonce, funds: r.u32()?, ante: r.u32()?, agreed: r.u8()? != 0 },
             _ => return None,
         };
         r.done().then_some(m)
@@ -315,12 +281,6 @@ mod tests {
             Msg::Answer { nonce: 7, yes: true },
             Msg::Answer { nonce: 7, yes: false },
             Msg::Quit { nonce: 65_535 },
-            Msg::DuelReady { nonce: 1, ready: true },
-            Msg::DuelFreeze { nonce: 1, delay_ms: 6_999 },
-            Msg::DuelHit { nonce: 1 },
-            Msg::DuelOver { nonce: 1, winner: NO_PLAYER },
-            Msg::DuelOver { nonce: 1, winner: 70_002 },
-            Msg::Thrown { nonce: 1, velocity: [-226, 226, 180] },
             Msg::Blast { nonce: 0, explosion: 0x0010_E2A0, point: [-69_000, 2_446, -8_700] },
             Msg::Shots { nonce: 0, shots: vec![(0x0001_A0AF, 0x0000_434F, 0x14, [-69_000, 2_446, -8_700], [-68_000, 2_500, -8_690]), (0x0002_0001, 0x0000_0002, 0x000F_19D8, [1, 2, 3], [4, 5, 6])] },
             Msg::Flights { nonce: 0, shots: vec![(0x0001_A0AF, 0x0000_434F, 0x14, [-69_000, 2_446, -8_700], [900, -20, 350])] },
@@ -337,7 +297,6 @@ mod tests {
             Msg::CaravanMove { nonce: 3, mv: CaravanMove { kind: 0, card: 4, side: 1, track: 2, on: 255 } },
             Msg::CaravanBet { nonce: 3, funds: 1_250, ante: 60, agreed: true },
             Msg::CaravanBet { nonce: 3, funds: 0, ante: NO_OFFER, agreed: false },
-            Msg::DuelBet { nonce: 4, funds: 300, ante: 30, agreed: false },
         ];
         for m in all {
             let b = m.encode();
@@ -347,6 +306,8 @@ mod tests {
         }
         assert_eq!(Msg::decode(&[99, 0, 0]), None);
         assert_eq!(Msg::decode(&[1, 0, 0, 9]), None, "an unknown kind of invitation");
+        assert_eq!(Msg::decode(&[1, 0, 0, 1]), None, "the duel's invitation, removed");
+        assert_eq!(Msg::decode(&[13, 1, 0, 0, 0, 0, 0]), None, "the duel's messages, removed");
     }
 
     /// The online wire's limit for a table blob (`nvf_net::net::TABLE_MAX`).

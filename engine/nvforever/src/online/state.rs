@@ -139,13 +139,10 @@ pub(crate) struct ServerChecks {
 /// roles; a server leaves it empty.
 #[derive(Resource, Default)]
 pub(crate) struct ClientReplication {
-    /// The host's newest state (guests only).
-    pub(in crate::online) host: Option<nvf_net::net::PlayerState>,
+    /// The link to the server is lost (a player's).
     pub(in crate::online) host_lost: bool,
     /// A guest's: the host's NPCs as heard, by reference.
     pub(in crate::online) npcs: std::collections::HashMap<u32, super::NpcTrack>,
-    /// A guest's: the host's place, and since when it has been there (seconds of `Time`).
-    pub(in crate::online) host_place: Option<(nvf_net::net::Place, f32)>,
     /// A player's: the place it is arriving in, and the one the server answered about.
     pub(in crate::online) arrival: super::client::syncing::Arrival,
     /// A guest's: its own actors near the host that the host's world does not have, since

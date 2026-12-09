@@ -653,10 +653,17 @@ impl LineView {
 
 /// A player as the other players know it: its character's public id (the database's,
 /// `nvf_store::CharacterRow::id`, online-server.md §26.57), the same over reconnects and
-/// server restarts and never another character's. 0 is the host (an online server has no
-/// player of its own). The link's slot is the host's address of a player only: on the
-/// host the events name the sender by its slot ([`Event`]), on a guest by its public id.
+/// server restarts and never another character's; never [`NOBODY`]. The link's slot is
+/// the host's address of a player only: on the host the events name the sender by its slot
+/// ([`Event`]), on a guest by its public id.
 pub type PlayerId = u32;
+
+/// No player: what the server's own messages carry (its state, which holds only its flags
+/// and start place; its progress; the names list's line of its own) and a player's public
+/// id until its character is loaded. The server has no player (online-server.md §20; once
+/// the host's player of the peer model, removed in §26.59); a character's id is never 0
+/// (nvf-store numbers them from 1).
+pub const NOBODY: PlayerId = 0;
 
 /// What the link heard. A player's events name it by [`PlayerId`] where one player is told
 /// of another: on a guest its public id, on the host its slot (as a `PlayerId`; the host's

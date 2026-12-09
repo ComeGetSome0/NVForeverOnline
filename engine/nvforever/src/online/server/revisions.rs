@@ -15,7 +15,9 @@
 //! - Everything else of the world (where the NPCs stand, doors, scripts, quests, the
 //!   respawn clocks): the newest snapshot, which names its revision, then the **facts** of
 //!   the revisions after it, in the order they were kept ([`nvf_store::FactRow`]): an actor
-//!   that died, a lock opened, a respawn clock started, an object reset. A fact is kept
+//!   that died, a lock opened, a respawn clock started, an object reset; a door opened or
+//!   shut, a quest's stage done, a quest started, completed or failed, a quest script's
+//!   variable (§26.59, [`Seen`]). A clock's fact is kept
 //!   within [`super::respawn`]'s round (2 s) of its happening, with a dead actor's body
 //!   as it lies (its contents as rows, so a weapon it dropped and a player took is not
 //!   in it again); a snapshot of revision `n` takes the facts of `n` and before away in
@@ -111,6 +113,14 @@ pub(in crate::online) enum Fact {
     Started { kind: ClockKind, days: f32, body: Option<(Option<FormId>, [f32; 3])> },
     /// The object was reset by its `kind` clock.
     Reset(ClockKind),
+    /// A door (no load door) stands open or shut (§26.59).
+    Open(bool),
+    /// A quest's stage was done (§26.59).
+    Stage(i32),
+    /// A quest's running, completed and failed flags (§26.59).
+    Quest { running: bool, completed: bool, failed: bool },
+    /// A quest script's variable `index` holds `value` (§26.59).
+    Var { index: u16, value: fnv_script::vm::Value },
 }
 
 impl Fact {
@@ -125,6 +135,16 @@ impl Fact {
                 (word(*kind).to_string(), d)
             }
             Fact::Reset(kind) => (format!("reset:{}", word(*kind)), String::new()),
+            Fact::Open(open) => ("open".to_string(), format!("open={}", u8::from(*open))),
+            Fact::Stage(stage) => ("stage".to_string(), format!("stage={stage}")),
+            Fact::Quest { running, completed, failed } => ("quest".to_string(), format!("flags={},{},{}", u8::from(*running), u8::from(*completed), u8::from(*failed))),
+            Fact::Var { index, value } => (
+                "qvar".to_string(),
+                match value {
+                    fnv_script::vm::Value::Num(n) => format!("i={index};num={n}"),
+                    fnv_script::vm::Value::Ref(r) => format!("i={index};ref={r}"),
+                },
+            ),
         };
         nvf_store::FactRow { reference: reference.0, kind, rev, detail }
     }
@@ -133,6 +153,25 @@ impl Fact {
     pub(in crate::online) fn of(row: &nvf_store::FactRow) -> Option<Fact> {
         if let Some(k) = row.kind.strip_prefix("reset:") {
             return kind_of(k).map(Fact::Reset);
+        }
+        let field = |key: &str| row.detail.split(';').find_map(|p| p.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v));
+        match row.kind.as_str() {
+            "open" => return field("open").map(|v| Fact::Open(v == "1")),
+            "stage" => return field("stage")?.parse().ok().map(Fact::Stage),
+            "quest" => {
+                let f: Vec<bool> = field("flags")?.split(',').map(|x| x == "1").collect();
+                return (f.len() == 3).then(|| Fact::Quest { running: f[0], completed: f[1], failed: f[2] });
+            }
+            "qvar" => {
+                let index = field("i")?.parse().ok()?;
+                let value = match (field("num"), field("ref")) {
+                    (Some(n), _) => fnv_script::vm::Value::Num(n.parse().ok()?),
+                    (None, Some(r)) => fnv_script::vm::Value::Ref(r.parse().ok()?),
+                    _ => return None,
+                };
+                return Some(Fact::Var { index, value });
+            }
+            _ => {}
         }
         let kind = kind_of(&row.kind)?;
         let mut days = None;
@@ -180,6 +219,15 @@ pub(in crate::online) trait FactWorld {
     /// GameDaysPassed now.
     fn days(&self) -> Option<f64>;
     fn advance_hours(&mut self, hours: f64) -> bool;
+    /// A door's open flag; whether it changed.
+    fn set_open(&mut self, r: FormId, open: bool) -> bool;
+    /// Quest `q`'s stage marked done, its result scripts not run again (their effects on
+    /// variables come back as [`Fact::Var`]s); whether it was not done.
+    fn stage_done(&mut self, q: FormId, stage: i32) -> bool;
+    /// Quest `q`'s flags; whether they changed.
+    fn quest_flags(&mut self, q: FormId, running: bool, completed: bool, failed: bool) -> bool;
+    /// Quest `q`'s script variable; whether it changed.
+    fn quest_var(&mut self, q: FormId, index: u16, value: fnv_script::vm::Value) -> bool;
 }
 
 /// What [`apply`] did, for the log.
@@ -190,6 +238,11 @@ pub(in crate::online) struct Applied {
     pub unlocked: usize,
     pub clocks: usize,
     pub reset: usize,
+    /// Doors, stages, quests' flags and variables put back (§26.59).
+    pub doors: usize,
+    pub stages: usize,
+    pub quests: usize,
+    pub vars: usize,
     pub unknown: usize,
     /// Hours the clock was moved on.
     pub hours: f64,
@@ -221,6 +274,10 @@ pub(in crate::online) fn apply(w: &mut impl FactWorld, facts: &[nvf_store::FactR
                     a.reset += 1;
                 }
             }
+            Some(Fact::Open(open)) => a.doors += usize::from(w.set_open(r, open)),
+            Some(Fact::Stage(stage)) => a.stages += usize::from(w.stage_done(r, stage)),
+            Some(Fact::Quest { running, completed, failed }) => a.quests += usize::from(w.quest_flags(r, running, completed, failed)),
+            Some(Fact::Var { index, value }) => a.vars += usize::from(w.quest_var(r, index, value)),
         }
     }
     if let (Some(kept), Some(now)) = (days, w.days()) {
@@ -272,6 +329,105 @@ impl FactWorld for Live<'_, '_> {
     fn advance_hours(&mut self, hours: f64) -> bool {
         self.game.world.advance_hours(hours).is_ok()
     }
+
+    fn set_open(&mut self, r: FormId, open: bool) -> bool {
+        match self.game.world.get(r) {
+            Ok(s) if s.open != open => {
+                s.open = open;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn stage_done(&mut self, q: FormId, stage: i32) -> bool {
+        self.game.data.quests.contains_key(&q) && self.game.quests.entry(q).or_default().stages_done.insert(stage)
+    }
+
+    fn quest_flags(&mut self, q: FormId, running: bool, completed: bool, failed: bool) -> bool {
+        if !self.game.data.quests.contains_key(&q) {
+            return false;
+        }
+        let st = self.game.quests.entry(q).or_default();
+        let was = (st.running, st.completed, st.failed);
+        (st.running, st.completed, st.failed) = (running, completed, failed);
+        was != (running, completed, failed)
+    }
+
+    fn quest_var(&mut self, q: FormId, index: u16, value: fnv_script::vm::Value) -> bool {
+        // Only an instance the snapshot holds: a script that never ran has no variables
+        // to put back [design].
+        match self.game.instances.get_mut(&fnv_game::InstKey::Quest { quest: q }) {
+            Some(i) => i.vars.insert(index, value) != Some(value),
+            None => false,
+        }
+    }
+}
+
+/// What the server's world showed at the last look, for the facts of doors, quests and
+/// quest scripts' variables (§26.59): each changed since is kept as a fact. The first look
+/// after a start only takes the world as it is (the snapshot and the facts put back hold
+/// it already).
+#[derive(Default)]
+pub(in crate::online) struct Seen {
+    started: bool,
+    doors: BTreeMap<FormId, bool>,
+    quests: BTreeMap<FormId, (bool, bool, bool, std::collections::BTreeSet<i32>)>,
+    vars: BTreeMap<(FormId, u16), fnv_script::vm::Value>,
+    vars_at: f32,
+}
+
+/// How often quest scripts' variables are looked at (real seconds) [design: a timer
+/// variable changes every frame; at most this much of a variable's change is lost in a
+/// fall, against up to a snapshot's 5 minutes before].
+pub(in crate::online) const VARS_EVERY: f32 = 30.0;
+
+impl Seen {
+    /// The facts since the last look (module notes), in the order to put them back: doors,
+    /// quests' flags, their stages, then variables.
+    pub(in crate::online) fn look(&mut self, game: &fnv_game::Game<'_>, now: f32) -> Vec<(FormId, Fact)> {
+        let first = !std::mem::replace(&mut self.started, true);
+        let mut out = Vec::new();
+        let world = &game.world;
+        for (r, s) in world.changed() {
+            let Some(p) = world.placed.get(r).filter(|p| p.teleport.is_none()) else { continue };
+            let was = self.doors.get(&r).copied().unwrap_or(p.open_by_default);
+            if s.open != was {
+                self.doors.insert(r, s.open);
+                if !first {
+                    out.push((r, Fact::Open(s.open)));
+                }
+            }
+        }
+        for (&q, st) in &game.quests {
+            let flags = (st.running, st.completed, st.failed);
+            let kept = self.quests.entry(q).or_insert_with(|| (false, false, false, Default::default()));
+            if (kept.0, kept.1, kept.2) != flags {
+                (kept.0, kept.1, kept.2) = flags;
+                if !first {
+                    out.push((q, Fact::Quest { running: flags.0, completed: flags.1, failed: flags.2 }));
+                }
+            }
+            for &stage in st.stages_done.difference(&kept.3.clone()) {
+                kept.3.insert(stage);
+                if !first {
+                    out.push((q, Fact::Stage(stage)));
+                }
+            }
+        }
+        if first || now - self.vars_at >= VARS_EVERY {
+            self.vars_at = now;
+            for (key, inst) in &game.instances {
+                let fnv_game::InstKey::Quest { quest } = *key else { continue };
+                for (&index, &value) in &inst.vars {
+                    if self.vars.insert((quest, index), value) != Some(value) && !first {
+                        out.push((quest, Fact::Var { index, value }));
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +443,10 @@ mod tests {
         resets: Vec<(FormId, ClockKind)>,
         days: f64,
         killed: Vec<FormId>,
+        open: std::collections::BTreeSet<FormId>,
+        stages: std::collections::BTreeSet<(FormId, i32)>,
+        flags: BTreeMap<FormId, (bool, bool, bool)>,
+        vars: BTreeMap<(FormId, u16), fnv_script::vm::Value>,
     }
 
     impl FactWorld for World {
@@ -327,6 +487,22 @@ mod tests {
             self.days += hours / 24.0;
             true
         }
+        fn set_open(&mut self, r: FormId, open: bool) -> bool {
+            if open {
+                self.open.insert(r)
+            } else {
+                self.open.remove(&r)
+            }
+        }
+        fn stage_done(&mut self, q: FormId, stage: i32) -> bool {
+            self.stages.insert((q, stage))
+        }
+        fn quest_flags(&mut self, q: FormId, running: bool, completed: bool, failed: bool) -> bool {
+            self.flags.insert(q, (running, completed, failed)) != Some((running, completed, failed))
+        }
+        fn quest_var(&mut self, q: FormId, index: u16, value: fnv_script::vm::Value) -> bool {
+            self.vars.insert((q, index), value) != Some(value)
+        }
     }
 
     fn row(r: u32, f: Fact, rev: i64) -> nvf_store::FactRow {
@@ -340,6 +516,13 @@ mod tests {
             Fact::Started { kind: ClockKind::Corpse, days: 1.0, body: Some((None, [0.0, 0.0, 0.0])) },
             Fact::Started { kind: ClockKind::Unlocked, days: 3.5, body: None },
             Fact::Reset(ClockKind::Opened),
+            Fact::Open(true),
+            Fact::Open(false),
+            Fact::Stage(-5),
+            Fact::Stage(100),
+            Fact::Quest { running: true, completed: false, failed: true },
+            Fact::Var { index: 3, value: fnv_script::vm::Value::Num(12.625) },
+            Fact::Var { index: 4, value: fnv_script::vm::Value::Ref(0x0010_4C3A) },
         ] {
             assert_eq!(Fact::of(&f.row(FormId(7), 3)), Some(f.clone()));
         }
@@ -389,5 +572,32 @@ mod tests {
         // A snapshot of 4 holds them all: none is put back.
         let mut fresh = World::default();
         assert_eq!(apply(&mut fresh, &facts, 4, None), Applied::default());
+    }
+
+    /// §26.59: a door, a quest's stage and flags and a quest variable kept after the
+    /// snapshot come back, in order (the door shut again after it was opened stays shut),
+    /// and twice changes nothing more.
+    #[test]
+    fn doors_stages_and_variables_go_back_on_the_snapshot() {
+        let (door, quest) = (0x300, 0x400);
+        let num = fnv_script::vm::Value::Num;
+        let facts = vec![
+            row(door, Fact::Open(true), 5),
+            row(quest, Fact::Quest { running: true, completed: false, failed: false }, 5),
+            row(quest, Fact::Stage(10), 5),
+            row(quest, Fact::Var { index: 1, value: num(2.0) }, 5),
+            row(door, Fact::Open(false), 6),
+            row(quest, Fact::Stage(20), 6),
+            row(quest, Fact::Var { index: 1, value: num(3.0) }, 6),
+        ];
+        let mut w = World::default();
+        let a = apply(&mut w, &facts, 4, None);
+        assert_eq!((a.doors, a.stages, a.quests, a.vars), (2, 2, 1, 2));
+        assert!(!w.open.contains(&FormId(door)), "opened, then shut");
+        assert!(w.stages.contains(&(FormId(quest), 10)) && w.stages.contains(&(FormId(quest), 20)));
+        assert_eq!(w.vars.get(&(FormId(quest), 1)), Some(&num(3.0)));
+        let again = apply(&mut w, &facts, 4, None);
+        assert_eq!((again.stages, again.quests), (0, 0));
+        assert_eq!(w.vars.get(&(FormId(quest), 1)), Some(&num(3.0)));
     }
 }

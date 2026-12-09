@@ -619,21 +619,22 @@ impl Session {
         self.sessions.as_ref().is_none_or(|m| self.peers.iter().find(|p| p.id == id).is_some_and(|p| m.get(&id).map(|v| v.0) == Some(p.generation)))
     }
 
-    /// This game's player's public id as the others know it: the host's 0, a guest's once
-    /// the host's names say it.
+    /// This game's player's public id as the others know it: a guest's once the server's
+    /// names say it; the server's own messages go out as [`NOBODY`]'s.
     pub fn me(&self) -> Option<PlayerId> {
         match &self.role {
-            Role::Host => Some(0),
+            Role::Host => Some(NOBODY),
             Role::Guest { .. } => self.me,
         }
     }
 
-    /// The public id of the host's player in slot `id` (0 before its character is loaded).
+    /// The public id of the server's player in slot `id` ([`NOBODY`] before its character is
+    /// loaded, and for slot 0, the server's own).
     pub fn public_of(&self, id: u8) -> PlayerId {
         if id == 0 {
-            return 0;
+            return NOBODY;
         }
-        self.peers.iter().find(|p| p.id == id).map_or(0, |p| p.pid)
+        self.peers.iter().find(|p| p.id == id).map_or(NOBODY, |p| p.pid)
     }
 
     /// The key a peer is named by in this side's events: its slot on the host, its public id
@@ -823,7 +824,7 @@ impl Session {
 
     fn table_msg(&mut self, table: u32, game: u8, blob: Vec<u8>) -> Option<Msg> {
         self.id()?;
-        let id = self.me().unwrap_or(0);
+        let id = self.me().unwrap_or(NOBODY);
         self.table_seq = self.table_seq.wrapping_add(1);
         Some(Msg::Table { id, table, game, seq: self.table_seq, blob })
     }
@@ -876,10 +877,10 @@ impl Session {
         if self.id().is_none() {
             return;
         }
-        let by = self.me().unwrap_or(0);
+        let by = self.me().unwrap_or(NOBODY);
         let msg = Msg::Revive { target, by, perks };
         let to = match &self.role {
-            Role::Host => self.peers.iter().find(|p| p.pid == target && target != 0).and_then(|p| p.addr),
+            Role::Host => self.peers.iter().find(|p| p.pid == target && target != NOBODY).and_then(|p| p.addr),
             Role::Guest { host, .. } => *host,
         };
         if let Some(addr) = to {
@@ -896,7 +897,7 @@ impl Session {
         if self.id().is_none() {
             return;
         }
-        let id = self.me().unwrap_or(0);
+        let id = self.me().unwrap_or(NOBODY);
         if cue.edid.len() > ANIM_TEXT_MAX || cue.clip.len() > ANIM_TEXT_MAX {
             return;
         }
@@ -927,7 +928,7 @@ impl Session {
         if one.is_some_and(|o| !self.meant(o)) {
             return;
         }
-        let msg = Msg::Progress { id: self.me().unwrap_or(0), seq: self.progress.seq, what };
+        let msg = Msg::Progress { id: self.me().unwrap_or(NOBODY), seq: self.progress.seq, what };
         let to: Vec<SocketAddr> = match &self.role {
             Role::Host => self.peers.iter().filter(|p| one.is_none_or(|o| p.id == o)).filter_map(|p| p.addr).collect(),
             Role::Guest { host: Some(host), .. } => vec![*host],
@@ -1272,7 +1273,7 @@ impl Session {
         }
         let due = self.last_send.is_none_or(|t| now - t >= Duration::from_secs(1) / SEND_HZ);
         if let (true, Some(_)) = (due, self.id()) {
-            let id = self.me().unwrap_or(0);
+            let id = self.me().unwrap_or(NOBODY);
             let msg = match self.state {
                 Some(state) => {
                     self.seq = self.seq.wrapping_add(1);
@@ -1313,7 +1314,7 @@ impl Session {
         }
         if self.is_host() && !self.peers.is_empty() && self.last_names.is_none_or(|t| now - t >= NAMES_EVERY) {
             // By public id: a player whose character is not loaded yet is on nobody's list.
-            let names: Vec<(PlayerId, String)> = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().filter(|p| p.pid != 0 && self.admitted(p.id)).map(|p| (p.pid, p.name.clone()))).collect();
+            let names: Vec<(PlayerId, String)> = std::iter::once((NOBODY, self.own_name.clone())).chain(self.peers.iter().filter(|p| p.pid != NOBODY && self.admitted(p.id)).map(|p| (p.pid, p.name.clone()))).collect();
             for page in names.chunks(NAMES_PAGE) {
                 for p in self.peers.iter().filter(|p| p.addr.is_some()) {
                     let msg = Msg::Names { you: p.pid, names: page.to_vec() };
@@ -1414,7 +1415,7 @@ impl Session {
         }
         let look_due = self.last_look.is_none_or(|t| now - t >= LOOK_EVERY);
         if let (true, Some(look), Some(_)) = (look_due, self.look.clone(), self.id()) {
-            let msg = Msg::Look { id: self.me().unwrap_or(0), look };
+            let msg = Msg::Look { id: self.me().unwrap_or(NOBODY), look };
             match &self.role {
                 Role::Host => {
                     for addr in self.peers.iter().filter_map(|p| p.addr) {
@@ -1611,7 +1612,7 @@ impl Session {
                 // Named to the others by its public id, once it has one.
                 let pid = p.pid;
                 let relay = Msg::State { id: pid, seq, state };
-                for addr in if self.held.contains(&id) || pid == 0 { Vec::new() } else { self.hearers(id) } {
+                for addr in if self.held.contains(&id) || pid == NOBODY { Vec::new() } else { self.hearers(id) } {
                     self.sock_send(&relay, addr);
                 }
                 self.events.push(Event::State { id: PlayerId::from(id), state });
@@ -1635,7 +1636,7 @@ impl Session {
                 }
                 // Each time (it comes again every LOOK_EVERY): a guest who joined since, or
                 // came near since, has it.
-                if pid != 0 {
+                if pid != NOBODY {
                     let relay = Msg::Look { id: pid, look };
                     for addr in self.hearers(id) {
                         self.sock_send(&relay, addr);
@@ -1679,9 +1680,9 @@ impl Session {
                 // host, or passed on to the guest with that public id.
                 let Some(id) = self.sender(from) else { return };
                 let by = self.public_of(id);
-                if target == 0 {
+                if target == NOBODY {
                     self.events.push(Event::Revived { by: PlayerId::from(id), perks });
-                } else if let Some(addr) = self.peers.iter().find(|p| p.pid == target && by != 0).and_then(|p| p.addr) {
+                } else if let Some(addr) = self.peers.iter().find(|p| p.pid == target && by != NOBODY).and_then(|p| p.addr) {
                     self.sock_send(&Msg::Revive { target, by, perks }, addr);
                 }
             }
@@ -1692,7 +1693,7 @@ impl Session {
                     return;
                 }
                 let pid = self.public_of(id);
-                if pid != 0 {
+                if pid != NOBODY {
                     let relay = Msg::Table { id: pid, table, game, seq, blob: blob.clone() };
                     for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
                         self.sock_send(&relay, addr);
@@ -1709,7 +1710,7 @@ impl Session {
                 }
                 let pid = self.public_of(id);
                 let msg = Msg::Anim { id: pid, seq, cue: cue.clone() };
-                for addr in if pid == 0 { Vec::new() } else { self.hearers(id) } {
+                for addr in if pid == NOBODY { Vec::new() } else { self.hearers(id) } {
                     for _ in 0..HIT_COPIES {
                         self.sock_send(&msg, addr);
                     }
@@ -1727,7 +1728,7 @@ impl Session {
                 }
                 let pid = self.public_of(id);
                 let msg = Msg::Progress { id: pid, seq, what: what.clone() };
-                let to: Vec<SocketAddr> = if what.passed_on() && pid != 0 { self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr).collect() } else { Vec::new() };
+                let to: Vec<SocketAddr> = if what.passed_on() && pid != NOBODY { self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr).collect() } else { Vec::new() };
                 for addr in to {
                     for _ in 0..HIT_COPIES {
                         self.sock_send(&msg, addr);
@@ -2005,7 +2006,7 @@ impl Session {
                 self.events.push(Event::Lines(lines));
             }
             Msg::Revive { target, by, perks } => {
-                if target != 0 && Some(target) == self.me {
+                if target != NOBODY && Some(target) == self.me {
                     self.events.push(Event::Revived { by, perks });
                 }
             }
@@ -2021,7 +2022,7 @@ impl Session {
                 }
             }
             Msg::Progress { id: player, seq, what } => {
-                if Some(player) != self.me && (player == 0 || !what.host_only()) && self.progress.first(player, seq) {
+                if Some(player) != self.me && (player == NOBODY || !what.host_only()) && self.progress.first(player, seq) {
                     self.events.push(Event::Progress { id: player, what });
                 }
             }
@@ -2034,7 +2035,7 @@ impl Session {
     /// The others are told player `id` (its public id) left; one with none was named to
     /// nobody.
     fn relay_bye(&self, id: PlayerId) {
-        if self.is_host() && id != 0 {
+        if self.is_host() && id != NOBODY {
             for addr in self.peers.iter().filter_map(|p| p.addr) {
                 self.sock_send(&Msg::Bye { id }, addr);
             }

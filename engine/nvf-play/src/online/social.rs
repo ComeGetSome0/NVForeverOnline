@@ -1,19 +1,10 @@
 //! The online interaction wheel (the fork; the owner's spec of 2026-11-04): looking at
 //! another player shows an Interact prompt, as Talk shows on an NPC; E opens a wheel
-//! styled as the weapon wheel's with **Duel**, **Trade** and **Play Caravan**. Choosing
-//! one asks the other player with a Y/N prompt that names the sender ([`invite`]).
+//! styled as the weapon wheel's with **Trade** and **Play Caravan**. Choosing one asks the
+//! other player with a Y/N prompt that names the sender ([`invite`]). The duel the wheel
+//! had was removed (owner, 2026-12-09): each game judged its own shots and the stake
+//! moved on the two games' word (online-server.md §26.59).
 //!
-//! - **Duel** ([`duel`]): pistols only, and only with room (outdoors, an open line through
-//!   the challenger; lack of room is the one reason shown when both are missing). Once
-//!   accepted both are told to equip a pistol if they have none, then to stand a few steps
-//!   apart with their backs turned; a hidden countdown (2–7 s) holds both players still,
-//!   cameras too; an orange sweep (VATS mode's, `crate::vats_mode::look_at`) is the signal
-//!   to draw. The first shot to land wins (each game judges its own shot by its aim against
-//!   the other's body; the challenger's game says who was first). No damage is done: the
-//!   host's hits on the other's stand-in are dropped while it lasts (nvforever `online.rs`,
-//!   [`Social::spares`]); the loser is knocked down and thrown a few feet back. First
-//!   the two agree a stake in caps, from 0, on the line under the crosshair (W Auto
-//!   Match, A Raise, F Accept, R Decline; [`duel`]'s module docs).
 //! - **Trade** ([`trade`]): Fallout 76's player vending: browse the other's inventory and
 //!   ask for items; the owner prices each item asked for (a price for one); the asker buys
 //!   for caps. On the barter menu's own screen, keys and mouse ([`barter`]); the world
@@ -22,24 +13,16 @@
 //!   [`crate::caravan::PvpWire`]).
 //!
 //! The messages ride the online wire's table actions ([`wire`]; no protocol change);
-//! nvforever `online.rs` fills [`SocialMates`] with where the others are each frame and
-//! makes the loser's puppet fall on the winner's screen ([`Social::falls`]).
+//! nvforever `online.rs` fills [`SocialMates`] with where the others are each frame.
 //!
-//! Log lines: `online social: …` (invitations, wheel picks, duel phases, trades).
+//! Log lines: `online social: …` (invitations, wheel picks, trades).
 //!
 //! Test aid `NVF_PLAY_TEST_SOCIAL=<seconds>:<step>[,...]`: `face` turns the view to the
-//! nearest other player's chest at once; `drawface` does so only once a duel's signal to
-//! draw has come, turning over [`AID_TURN_SECONDS`] (a player spinning round to shoot;
-//! for recorded demos); `drawshoot` turns so too, then after [`AID_SHOT_REACTION`]
-//! shoots (the trigger pulled [`AID_SHOT_SECONDS`] of every [`AID_SHOT_EVERY`]) while the
-//! draw lasts; `turnback` turns the back to the nearest other player over
-//! [`AID_TURNBACK_SECONDS`], only while a duel is getting into position with the two far
-//! enough apart (a duel's stance, for recorded demos: give it again and again);
-//! `pick=duel|trade|caravan` points the open wheel at a slice.
+//! nearest other player's chest at once; `pick=trade|caravan` points the open wheel at a
+//! slice.
 
 pub mod barter;
 pub mod draw;
-pub mod duel;
 pub mod invite;
 pub mod trade;
 pub mod wheel;
@@ -54,10 +37,8 @@ use crate::{PlaySet, PlayState};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use duel::{BetKey, Duel, Out};
 use fnv_sim::FormId;
 use invite::{Invites, Settled};
-use rand_core::{RngCore, SeedableRng};
 use trade::{Sale, Trade};
 use wheel::Wheel;
 use wire::{CaravanMove, Kind, Msg};
@@ -72,12 +53,6 @@ const BODY_HEIGHT: f32 = 128.0;
 const BANNER_SECONDS: f32 = 4.0;
 /// The real seconds a trade waits for the answers to buys in flight after it closes.
 const TRADE_LINGER: f32 = 6.0;
-/// A guest that has lost the host this long is taken as the one who disconnected: a duel
-/// or Caravan stake it holds is forfeit [hypothesis: long enough to ride out a short drop].
-const DROPPED_SECONDS: f32 = 10.0;
-/// The orange sweep: how long it crosses and how long its grade fades (real seconds).
-pub const SWEEP_SECONDS: f32 = crate::vats_mode::ENTER_SWIPE;
-pub const SWEEP_FADE: f32 = 0.9;
 
 /// Another player as this game sees it (filled by nvforever `online.rs`).
 #[derive(Debug, Clone, PartialEq)]
@@ -144,49 +119,16 @@ pub struct TradeUi {
     last_stock: f32,
 }
 
-/// The story wait's prompt ([`Social::story`]).
-#[derive(Debug, Clone, PartialEq)]
-pub enum StoryPrompt {
-    /// The host waits for the far players: "Waiting for players...", no keys.
-    Host,
-    /// A far guest: the host (by its name) waits for it; Y teleports to the host.
-    Guest { host: String },
-}
-
 /// The interaction wheel's state: invitations, the wheel, the session going on.
 #[derive(Resource, Default, Debug)]
 pub struct Social {
     pub invites: Invites,
-    /// An online story wait's prompt, in the invitation's style (owner, 2026-11-09: "a
-    /// prompt like the duel prompt"): set by `nvforever::online::scene` while it holds and
-    /// this player is playing (a menu open: it shows when the menu closes). It neither
-    /// lapses nor can be declined.
-    pub story: Option<StoryPrompt>,
-    /// A far guest pressed Y on its story prompt: taken by `nvforever::online::scene`.
-    pub story_accepted: bool,
-    /// A guest's join question for joint progression (plan §3.7), in the invitation's
-    /// style: set by `crate::online::progress` once the guest is synced and playing; Y or N
-    /// answers it into [`Social::joint_answer`]. It neither lapses nor is skipped.
-    pub joint_ask: bool,
-    pub joint_answer: Option<bool>,
     pub wheel: Option<Wheel>,
-    pub duel: Option<Duel>,
     pub trade: Option<TradeUi>,
     /// A caravan game: the other player and the session's nonce.
     pub caravan: Option<(PlayerId, u16)>,
     /// A line shown under the crosshair, until (real seconds).
     pub banner: Option<(String, f32)>,
-    /// When the duel's sweep began (real seconds).
-    pub sweep_at: Option<f32>,
-    /// Players whose puppets fall here (they lost a duel to this player).
-    pub falls: Vec<PlayerId>,
-    /// This player lost a duel and is thrown with this velocity (game units a second):
-    /// the knockdown's camera follows the body (`nvforever::player_knockdown`) and takes
-    /// this.
-    pub thrown: Option<[f32; 3]>,
-    /// Players whose own game threw their body (a lost duel), and with what velocity:
-    /// every copy of them is thrown the same (`Msg::Thrown`; `nvforever::online`).
-    pub throws: Vec<(PlayerId, [f32; 3])>,
     /// Explosions other players' games set off: (EXPL, point), for this game's combat to
     /// draw ([`blasts`]).
     pub blasts: Vec<(u32, [f32; 3])>,
@@ -196,17 +138,10 @@ pub struct Social {
     /// `Combat::sent_blows`).
     pub flights: Vec<crate::combat::ShotCopy>,
     pub blows: Vec<crate::combat::ShotCopy>,
-    /// Attacks begun by this player as last seen (`combat::WeaponAnim::attacks`).
-    attacks: Option<u32>,
     /// Caps to give back (buys the other could not honour), and sales to carry out
     /// (item, count, price for one).
     refund: u32,
     sales: Vec<(u32, u16, u32)>,
-    /// Caps the duel's stake moves for this player: taken (held) below 0, given above.
-    duel_caps: i64,
-    /// A guest: since when its link to the host has been lost (real seconds).
-    host_lost_since: Option<f32>,
-    rng: Option<rand_chacha::ChaCha8Rng>,
     /// The wheel was open this frame: its Activate press is not also the prompt's
     /// ([`target`]).
     wheel_had_input: bool,
@@ -221,7 +156,6 @@ struct Stats {
     wheels: u32,
     invites: u32,
     accepted: u32,
-    duels: u32,
     trades: u32,
     sold: u32,
     bought: u32,
@@ -240,83 +174,15 @@ impl Social {
         self.wheel_had_input && self.wheel.is_none()
     }
 
-    /// The duel's countdown: this player is held still, its view too.
-    pub fn frozen(&self) -> bool {
-        self.duel.as_ref().is_some_and(Duel::frozen)
-    }
-
-    /// Hits on player `id` do nothing now: it is this player's duel opponent.
-    pub fn spares(&self, id: PlayerId) -> bool {
-        self.duel.as_ref().is_some_and(|d| d.with == id && d.harmless())
-    }
-
     /// Busy with another player: invitations are declined by themselves.
     pub fn busy(&self) -> bool {
-        self.duel.is_some() || self.trade.is_some() || self.caravan.is_some()
-    }
-
-    /// The image-space look of the duel's signal, as VATS mode's ([`crate::vats_mode::VatsMode::look`]).
-    pub fn sweep_look(&self, now: f32) -> [f32; 4] {
-        sweep_look(self.sweep_at.map(|t| now - t))
+        self.trade.is_some() || self.caravan.is_some()
     }
 
     fn say(&mut self, line: impl Into<String>, now: f32) {
         let line = line.into();
         info!("online social: on screen: {line:?}");
         self.banner = Some((line, now + BANNER_SECONDS));
-    }
-
-    fn rng(&mut self) -> &mut rand_chacha::ChaCha8Rng {
-        self.rng.get_or_insert_with(|| {
-            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-            rand_chacha::ChaCha8Rng::seed_from_u64(seed)
-        })
-    }
-}
-
-/// Test aid `NVF_PLAY_TEST_SWEEP_SHOTS=<folder>[:<seconds>,...]`: screenshots of the duel's
-/// signal to draw, each so many real seconds after it (default: 0.05, 0.15, 0.25, 0.35,
-/// 0.6, 0.9, 1.5), saved as `sweep-<seconds>.png` in the folder, so a run catches the
-/// flash whenever the random countdown ends.
-fn sweep_shots(social: Res<Social>, real: Res<Time<Real>>, mut commands: Commands, mut seen: Local<Option<f32>>, mut due: Local<Vec<(f32, std::path::PathBuf)>>) {
-    use bevy::render::view::screenshot::{save_to_disk, Screenshot};
-    let Some(spec) = std::env::var_os("NVF_PLAY_TEST_SWEEP_SHOTS") else { return };
-    let spec = spec.to_string_lossy().into_owned();
-    let now = real.elapsed_secs();
-    if social.sweep_at.is_some() && social.sweep_at != *seen {
-        *seen = social.sweep_at;
-        // A drive letter's colon is part of the folder: the times follow the last colon.
-        let (dir, times) = match spec.rsplit_once(':').filter(|(_, t)| t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')) {
-            Some((d, t)) if !t.is_empty() => (d.to_string(), t.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect::<Vec<_>>()),
-            _ => (spec.clone(), vec![0.05, 0.15, 0.25, 0.35, 0.6, 0.9, 1.5]),
-        };
-        let at = social.sweep_at.unwrap_or(now);
-        for t in times {
-            due.push((at + t, std::path::Path::new(&dir).join(format!("sweep-{t:.2}.png"))));
-        }
-        info!("test aid: sweep shots: the signal to draw at {at:.2}, {} shots to {dir}", due.len());
-    }
-    let (fire, keep): (Vec<_>, Vec<_>) = due.drain(..).partition(|(t, _)| *t <= now);
-    *due = keep;
-    for (_, path) in fire {
-        if let Some(d) = path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        info!("test aid: sweep shot {} (look {:?})", path.display(), social.sweep_look(now));
-        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
-    }
-}
-
-/// The sweep `since` real seconds after the signal: the swipe across, then the amber
-/// grade fading (VATS mode's look: edge, band, wash, grade).
-pub fn sweep_look(since: Option<f32>) -> [f32; 4] {
-    match since {
-        Some(t) if (0.0..SWEEP_SECONDS).contains(&t) => crate::vats_mode::look_at(true, Some(t), None),
-        Some(t) if (SWEEP_SECONDS..SWEEP_SECONDS + SWEEP_FADE).contains(&t) => {
-            let f = (t - SWEEP_SECONDS) / SWEEP_FADE;
-            [2.0, 0.0, crate::vats_mode::WASH_START * (1.0 - f), 1.0 - f]
-        }
-        _ => [0.0; 4],
     }
 }
 
@@ -368,15 +234,12 @@ impl Plugin for OnlineSocialPlugin {
         app.init_resource::<Social>()
             .init_resource::<SocialMates>()
             .init_resource::<ReviveKit>()
-            .init_resource::<AidShoot>()
             .add_systems(Update, revive_kit.in_set(PlaySet::Activation).before(target))
             .add_systems(Update, social_aid.in_set(PlaySet::Input).before(input))
-            .add_systems(Update, sweep_shots)
-            .add_systems(Update, social_aid_trigger.in_set(PlaySet::Input).after(crate::control::read_controls))
             .add_systems(Update, input.in_set(PlaySet::Input).after(crate::weapon_wheel::read).after(crate::flashlight::menu_key).before(crate::control::read_controls))
             .add_systems(Update, hold.after(crate::control::enforce_locks).after(PlaySet::Input).before(PlaySet::Physics))
             .add_systems(Update, target.in_set(PlaySet::Activation).after(crate::activate::find_target).before(crate::activate::activate))
-            .add_systems(Update, (talk, blasts, duel_step, trade_step, caravan_bridge).chain().in_set(PlaySet::Ui))
+            .add_systems(Update, (talk, blasts, trade_step, caravan_bridge).chain().in_set(PlaySet::Ui))
             .add_systems(Update, trade_screen.in_set(PlaySet::Ui).after(crate::menu::MenuSystems).after(trade_step))
             .add_systems(Last, report);
         draw::build(app);
@@ -385,7 +248,7 @@ impl Plugin for OnlineSocialPlugin {
 
 /// Keys and the mouse while the wheel or the trade panel is open, and the Y/N of an
 /// invitation; the game's own controls stay off meanwhile (as the weapon wheel's,
-/// `PlayerControl::wheel`), and while the duel's countdown holds the player.
+/// `PlayerControl::wheel`).
 #[allow(clippy::too_many_arguments)]
 fn input(
     input: ControlInput,
@@ -405,28 +268,9 @@ fn input(
     let mut out: Vec<(PlayerId, Msg)> = Vec::new();
     let keys = &input.keys;
     // A question on screen has Accept's and Decline's inputs (A and B, Y and N).
-    let staking = s.duel.as_ref().is_some_and(Duel::staking);
     if let Some(mut a) = ask.filter(|_| playing && s.wheel.is_none()) {
-        if s.invites.shown().is_some() || s.joint_ask || matches!(s.story, Some(StoryPrompt::Guest { .. })) {
+        if s.invites.shown().is_some() {
             a.ask();
-        }
-        if staking && s.invites.shown().is_none() {
-            a.take(&[Control::StakeMatch, Control::StakeRaise, Control::StakeAccept, Control::StakeDecline]);
-        }
-    }
-    // The story wait's offer on screen (under an invitation, which goes first): Y
-    // teleports to the host; there is nothing to decline.
-    if playing && s.wheel.is_none() && s.invites.shown().is_none() && matches!(s.story, Some(StoryPrompt::Guest { .. })) && mode.just_pressed(Control::Accept) {
-        info!("online social: the story wait's teleport to the host accepted");
-        s.story_accepted = true;
-    }
-    // The joint-progression question (under an invitation, which goes first).
-    if playing && s.wheel.is_none() && s.invites.shown().is_none() && s.joint_ask {
-        let yes = mode.just_pressed(Control::Accept);
-        if yes || mode.just_pressed(Control::Decline) {
-            info!("online social: share quest progress this session: {}", if yes { "yes" } else { "no" });
-            s.joint_ask = false;
-            s.joint_answer = Some(yes);
         }
     }
     // The invitation on screen.
@@ -438,17 +282,6 @@ fn input(
             if let Some(Settled::Accepted { with, kind, nonce, inviter }) = s.invites.answer(yes, &mut out) {
                 start(s, with, kind, nonce, inviter, &mates, now, &mut out);
             }
-        }
-    }
-    // The duel's stake (Stake Match, Raise, Accept and Decline: W, A, F and R, or Y, X, A
-    // and B, as the Caravan bet screen's); the player is held meanwhile ([`hold`]).
-    if playing && staking && s.wheel.is_none() && s.invites.shown().is_none() {
-        let pressed = [(Control::StakeMatch, BetKey::AutoMatch), (Control::StakeRaise, BetKey::Raise), (Control::StakeAccept, BetKey::Accept), (Control::StakeDecline, BetKey::Decline)].into_iter().find(|(k, _)| mode.just_pressed(*k));
-        if let Some((_, key)) = pressed {
-            let d = s.duel.as_mut().unwrap();
-            let outs = d.bet(key, now);
-            info!("online social: duel stake: {key:?}: this player's stake {}, sent {:?}, agreed {:?}", d.stake.mine, d.stake.sent, d.stake.agreed);
-            duel_outs(s, outs, &mates, now, &mut out);
         }
     }
     // The wheel.
@@ -499,7 +332,7 @@ fn input(
     if s.wheel_release && !input.pressed(Control::Use) && !input.pressed(Control::Block) && !input.mouse.pressed(MouseButton::Left) && !input.mouse.pressed(MouseButton::Right) {
         s.wheel_release = false;
     }
-    if s.holds_input() || s.frozen() || s.wheel_release || staking {
+    if s.holds_input() || s.wheel_release {
         control.wheel = true;
         (control.trigger, control.aiming) = (false, false);
     }
@@ -512,34 +345,8 @@ fn input(
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum AidStep {
     Face,
-    /// Face the other player, only once the duel's signal came, turning smoothly.
-    DrawFace,
-    /// As [`AidStep::DrawFace`], then shoot while the draw lasts.
-    DrawShoot,
-    /// Turn the back to the other player, smoothly.
-    TurnBack,
     Pick(Kind),
 }
-
-/// How long the test aid's `drawface` turn takes (seconds).
-const AID_TURN_SECONDS: f32 = 0.3;
-/// How long the test aid's `turnback` turn takes (seconds).
-const AID_TURNBACK_SECONDS: f32 = 0.8;
-/// The test aid's `drawshoot`: the trigger held this long of every [`AID_SHOT_EVERY`]
-/// seconds (a semi-automatic pistol fires once a pull).
-const AID_SHOT_SECONDS: f32 = 0.12;
-const AID_SHOT_EVERY: f32 = 0.35;
-/// The test aid's `drawshoot` waits this long once turned before its first shot (a
-/// player's reaction; the throw then shows after the signal's sweep).
-const AID_SHOT_REACTION: f32 = 0.6;
-
-/// A test aid turn under way: since (aid seconds), how long, from and to (heading,
-/// pitch), and whether `drawshoot` shoots once it ends.
-type AidTurn = (f32, f32, [f32; 2], [f32; 2], bool);
-
-/// When the test aid's `drawshoot` began shooting (aid seconds), while the draw lasts.
-#[derive(Resource, Default)]
-struct AidShoot(Option<f32>);
 
 fn aid_steps(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
     crate::test_aid::timed(v)?
@@ -547,13 +354,9 @@ fn aid_steps(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
         .map(|(t, rest)| {
             let step = match rest {
                 "face" => AidStep::Face,
-                "drawface" => AidStep::DrawFace,
-                "drawshoot" => AidStep::DrawShoot,
-                "turnback" => AidStep::TurnBack,
-                "pick=duel" => AidStep::Pick(Kind::Duel),
                 "pick=trade" => AidStep::Pick(Kind::Trade),
                 "pick=caravan" => AidStep::Pick(Kind::Caravan),
-                _ => return Err(format!("{rest:?}: expected face, drawface, drawshoot, turnback or pick=duel|trade|caravan")),
+                _ => return Err(format!("{rest:?}: expected face or pick=trade|caravan")),
             };
             Ok((t, step))
         })
@@ -564,7 +367,6 @@ fn aid_steps(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
 fn social_aid(
     time: crate::pause::AidTime,
     mut steps: Local<Option<Vec<(f32, AidStep)>>>,
-    (mut turn, mut shoot): (Local<Option<AidTurn>>, ResMut<AidShoot>),
     mut social: ResMut<Social>,
     mates: Res<SocialMates>,
     player: Option<ResMut<Player>>,
@@ -581,54 +383,10 @@ fn social_aid(
         return;
     }
     let (Some(now), Some(mut player)) = (time.world_secs(), player) else { return };
-    // A `drawface` or `turnback` turn under way: heading along the shorter way round,
-    // pitch straight.
-    if let Some((since, secs, from, to, then_shoot)) = *turn {
-        let k = ((now - since) / secs).clamp(0.0, 1.0);
-        let k = k * k * (3.0 - 2.0 * k);
-        let dh = (to[0] - from[0] + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        (player.heading, player.pitch) = (from[0] + dh * k, from[1] + (to[1] - from[1]) * k);
-        if k >= 1.0 {
-            *turn = None;
-            if then_shoot && shoot.0.is_none() {
-                info!("test aid: social drawshoot: shooting");
-                shoot.0 = Some(now + AID_SHOT_REACTION);
-            }
-        }
-    }
     let due: Vec<AidStep> = steps.iter().filter(|(t, _)| *t <= now).map(|&(_, s)| s).collect();
     steps.retain(|(t, _)| *t > now);
     for step in due {
         match step {
-            AidStep::DrawFace | AidStep::DrawShoot => {
-                let drawing = social.duel.as_ref().is_some_and(Duel::drawing);
-                let near = mates.mates.iter().filter(|m| m.here && !m.lost).min_by(|a, b| dist2(a.feet, player.feet).total_cmp(&dist2(b.feet, player.feet)));
-                if let (true, None, Some(m)) = (drawing, *turn, near) {
-                    let chest = [m.feet[0], m.feet[1], m.feet[2] + BODY_HEIGHT * 0.6];
-                    let (h, p) = crate::control::Crosshair::aim_at(control.crosshair.as_ref(), player.eye(), chest);
-                    if (h - player.heading).abs() > 1e-3 || (p - player.pitch).abs() > 1e-3 {
-                        info!("test aid: social drawface: turning to {} over {AID_TURN_SECONDS} s", m.name);
-                        *turn = Some((now, AID_TURN_SECONDS, [player.heading, player.pitch], [h, p], step == AidStep::DrawShoot));
-                    } else if step == AidStep::DrawShoot && shoot.0.is_none() {
-                        shoot.0 = Some(now + AID_SHOT_REACTION);
-                    }
-                }
-            }
-            AidStep::TurnBack => {
-                let near = mates.mates.iter().filter(|m| m.here && !m.lost).min_by(|a, b| dist2(a.feet, player.feet).total_cmp(&dist2(b.feet, player.feet)));
-                // Only while a duel is getting into position, the two far enough apart, and
-                // not turned away already: a step given again and again turns once, in time.
-                let positioning = social.duel.as_ref().is_some_and(|d| d.phase == duel::Phase::Positioning);
-                let apart = |m: &&Mate| dist2(m.feet, player.feet) >= duel::APART.0 * duel::APART.0;
-                let Some(m) = near.filter(|m| positioning && turn.is_none() && apart(m)) else { continue };
-                let away = (player.feet[0] - m.feet[0]).atan2(player.feet[1] - m.feet[1]).rem_euclid(std::f32::consts::TAU);
-                let off = (away - player.heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-                if off.abs() < 0.2 {
-                    continue;
-                }
-                info!("test aid: social turnback: from {} over {AID_TURNBACK_SECONDS} s, heading {:.0}", m.name, away.to_degrees());
-                *turn = Some((now, AID_TURNBACK_SECONDS, [player.heading, player.pitch], [away, player.pitch], false));
-            }
             AidStep::Face => {
                 let near = mates.mates.iter().filter(|m| m.here && !m.lost).min_by(|a, b| dist2(a.feet, player.feet).total_cmp(&dist2(b.feet, player.feet)));
                 let Some(m) = near else {
@@ -648,18 +406,6 @@ fn social_aid(
             },
         }
     }
-}
-
-/// The test aid's `drawshoot` pulls the trigger while the draw lasts (module docs).
-fn social_aid_trigger(time: crate::pause::AidTime, mut shoot: ResMut<AidShoot>, social: Res<Social>, mut control: ResMut<crate::control::PlayerControl>) {
-    let Some(since) = shoot.0 else { return };
-    if !social.duel.as_ref().is_some_and(Duel::drawing) {
-        info!("test aid: social drawshoot: the draw is over, no more shots");
-        shoot.0 = None;
-        return;
-    }
-    let Some(now) = time.world_secs() else { return };
-    control.trigger = control.weapon_out && now >= since && (now - since).rem_euclid(AID_SHOT_EVERY) < AID_SHOT_SECONDS;
 }
 
 fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -692,15 +438,8 @@ fn close_trade(s: &mut Social, now: f32) {
 fn start(s: &mut Social, with: PlayerId, kind: Kind, nonce: u16, inviter: bool, mates: &SocialMates, now: f32, out: &mut Vec<(PlayerId, Msg)>) {
     s.stats.accepted += 1;
     let name = mates.get(with).map_or_else(|| format!("Player {}", with + 1), |m| m.name.clone());
-    let me = mates.me.unwrap_or(0);
     info!("online social: {} with {name} (player {}) starts ({})", kind.label(), with + 1, if inviter { "this player asked" } else { "they asked" });
     match kind {
-        Kind::Duel => {
-            s.stats.duels += 1;
-            // The stake first; this player's caps are filled in by `duel_step`.
-            s.duel = Some(Duel::staked(me, with, nonce, inviter, now, 0));
-            s.attacks = None;
-        }
         Kind::Trade => {
             s.stats.trades += 1;
             let book = Trade::new(with, nonce);
@@ -742,8 +481,8 @@ fn revive_kit(script: Res<crate::script::ScriptState>, sim: Option<Res<crate::si
     }
 }
 
-/// The social state, combat, the revive kit and the minigame tables `target` reads.
-type TargetState<'w> = (ResMut<'w, Social>, Option<Res<'w, crate::combat::Combat>>, Res<'w, ReviveKit>, Option<Res<'w, crate::online::minigames::tables::Tables>>);
+/// The social state, the revive kit and the minigame tables `target` reads.
+type TargetState<'w> = (ResMut<'w, Social>, Res<'w, ReviveKit>, Option<Res<'w, crate::online::minigames::tables::Tables>>);
 
 #[allow(clippy::too_many_arguments)]
 fn target(
@@ -754,7 +493,7 @@ fn target(
     control: Res<crate::control::PlayerControl>,
     mates: Res<SocialMates>,
     mut found: ResMut<crate::activate::Target>,
-    (mut social, combat, kit, tables): TargetState,
+    (mut social, kit, tables): TargetState,
     vats: Option<Res<crate::vats_mode::VatsMode>>,
 ) {
     let Some(player) = player else { return };
@@ -801,9 +540,9 @@ fn target(
         .filter(|_| !at_minigame)
         .filter_map(|m| ray_meets_body(eye, dir, m.feet, INTERACT_REACH).filter(|d| wall.is_none_or(|w| *d <= w + 8.0)).map(|d| (d, m)))
         .min_by(|a, b| a.0.total_cmp(&b.0));
-    // An invitation waiting for Y or N, or a duel under way: the message box stands where
-    // the prompt would (`draw`, mockup 1B), and E there would only open the wheel over it.
-    let near = near.filter(|_| social.invites.shown().is_none() && social.duel.is_none());
+    // An invitation waiting for Y or N: the message box stands where the prompt would
+    // (`draw`, mockup 1B), and E there would only open the wheel over it.
+    let near = near.filter(|_| social.invites.shown().is_none());
     let Some((d, m)) = near else {
         // A stand-in actor the world's targeting found (the host): not Talk.
         if found.0.as_ref().is_some_and(|t| mates.mates.iter().any(|m| m.reference == t.form_id)) {
@@ -819,7 +558,7 @@ fn target(
     if found.0.as_ref() != Some(&t) {
         found.0 = Some(t);
     }
-    if !input.just_pressed(Control::Activate) || social.frozen() || social.wheel_had_input {
+    if !input.just_pressed(Control::Activate) || social.wheel_had_input {
         return;
     }
     let now = real.elapsed_secs();
@@ -827,42 +566,15 @@ fn target(
         social.say("Finish what you are doing first", now);
         return;
     }
-    let mut w = Wheel::new(m.id, m.name.clone());
-    let mut clear_seen = [0.0f32; 8];
-    let room = phys.as_deref_mut().is_some_and(|p| {
-        let mut f = p.player.as_ref().map_or_else(fnv_phys::Filter::default, |c| fnv_phys::Filter::excluding(c.key()));
-        f.exclude_layers.insert(fnv_phys::layers::TRIGGER);
-        let from = [player.feet[0], player.feet[1], player.feet[2] + 60.0];
-        let clear: [f32; 8] = std::array::from_fn(|i| {
-            let a = (i as f32 * 45.0).to_radians();
-            let d = [a.sin(), a.cos(), 0.0];
-            // People are no walls: actors' hit volumes and characters' capsules (the other
-            // player's puppet among them) do not count.
-            let hit = p.world.queries().ray(from, d, duel::ROOM_CLEAR, &f).filter(|h| !matches!(h.owner, fnv_phys::Owner::Actor { .. } | fnv_phys::Owner::Character { .. }));
-            if let Some(h) = hit.as_ref().filter(|h| h.distance < duel::ROOM_CLEAR) {
-                info!("online social: room ray {}°: {:?} at {:.0}", i * 45, h.owner, h.distance);
-            }
-            hit.map_or(duel::ROOM_CLEAR, |h| h.distance)
-        });
-        clear_seen = clear;
-        duel::room_for_duel(mates.interior, &clear)
-    });
-    let pistol = pistol_in_hand(combat.as_deref());
-    w.refusals[0] = duel::duel_refusal(room, pistol).map(str::to_string);
-    info!("online social: wheel open on {} (player {}); duel: room {room} (clear N..NW {:?}, indoors {}), pistol {pistol}", m.name, m.id + 1, clear_seen.map(|d| d.round() as i32), mates.interior);
+    let w = Wheel::new(m.id, m.name.clone());
+    info!("online social: wheel open on {} (player {})", m.name, m.id + 1);
     social.stats.wheels += 1;
     social.wheel = Some(w);
 }
 
-/// The player has a pistol equipped.
-fn pistol_in_hand(combat: Option<&crate::combat::Combat>) -> bool {
-    combat.is_some_and(|c| c.player_weapon().filter(|w| Some(*w) != c.fists_id()).and_then(|w| c.player_stats(w)).is_some_and(|s| duel::is_pistol(s.anim_type.as_deref())))
-}
-
-/// The duel's countdown holds the player still; the trade panel too (its keys are the
-/// panel's).
+/// The trade panel holds the player still (its keys are the panel's).
 fn hold(social: Res<Social>, mut intent: ResMut<MoveIntent>, mut control: ResMut<crate::control::PlayerControl>) {
-    if !social.frozen() && !social.duel.as_ref().is_some_and(Duel::staking) && !social.trade.as_ref().is_some_and(|t| t.closing.is_none()) {
+    if !social.trade.as_ref().is_some_and(|t| t.closing.is_none()) {
         return;
     }
     let (mut i, mut c) = (*intent, *control);
@@ -879,7 +591,7 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
     let mut out: Vec<(PlayerId, Msg)> = Vec::new();
     let Some(me) = tables.me.filter(|_| tables.on) else {
         // Out of online: everything ends.
-        if s.duel.is_some() || s.trade.is_some() || s.caravan.is_some() || s.wheel.is_some() || s.invites.out.is_some() || !s.invites.asked.is_empty() {
+        if s.trade.is_some() || s.caravan.is_some() || s.wheel.is_some() || s.invites.out.is_some() || !s.invites.asked.is_empty() {
             info!("online social: the session ended: everything with the others is off");
             let stats = std::mem::take(&mut s.stats);
             *s = Social { stats, ..Default::default() };
@@ -949,16 +661,6 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
                     Some((t, w, by, at, d))
                 }));
             }
-            Msg::Thrown { velocity, .. } => {
-                let velocity = velocity.map(|v| v as f32);
-                info!("online social: player {} was thrown at ({:.0}, {:.0}, {:.0}) units/s in its own game", from + 1, velocity[0], velocity[1], velocity[2]);
-                s.throws.push((from, velocity));
-            }
-            m @ (Msg::Quit { .. } | Msg::DuelBet { .. } | Msg::DuelReady { .. } | Msg::DuelFreeze { .. } | Msg::DuelHit { .. } | Msg::DuelOver { .. }) if s.duel.as_ref().is_some_and(|d| d.nonce == nonce && d.with == from) => {
-                let d = s.duel.as_mut().unwrap();
-                let outs = d.heard(&m, now);
-                duel_outs(s, outs, &mates, now, &mut out);
-            }
             Msg::Quit { nonce } if s.trade.as_ref().is_some_and(|t| t.book.nonce == nonce && t.book.with == from) => {
                 let line = format!("{} left the trade", name_of(&mates, from));
                 s.say(line, now);
@@ -988,27 +690,13 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
     // A player gone (left, lost): its sessions end.
     let gone = |id: PlayerId| mates.get(id).is_none_or(|m| m.lost);
     // Stakes: the player who leaves or disconnects loses its own. One that left the
-    // session (removed: its goodbye, or the host dropped it) loses, and this player is
-    // paid. A link lost looks the same from both ends, so the session decides: the host
-    // stays, and a guest that has lost the host for DROPPED_SECONDS (or has no session
-    // left) is the one who disconnected and forfeits; nobody is paid twice.
-    let host_lost = mates.me.is_none() || (mates.me != Some(0) && mates.get(0).is_some_and(|m| m.lost));
-    s.host_lost_since = if host_lost { s.host_lost_since.or(Some(now)) } else { None };
-    let dropped = mates.me.is_none() || s.host_lost_since.is_some_and(|t| now - t >= DROPPED_SECONDS);
+    // session (its goodbye, or the server dropped it) loses, and this player is paid; a
+    // player with no session left is the one who disconnected and forfeits. (The host's
+    // player, once id 0, whose loss decided it too, is gone: the server has none.)
+    let dropped = mates.me.is_none();
     let left = |id: PlayerId| mates.me.is_some() && mates.get(id).is_none();
     for i in s.invites.asked.iter().map(|i| i.with).chain(s.invites.out.map(|o| o.with)).filter(|&i| gone(i)).collect::<Vec<_>>() {
         s.invites.gone(i);
-    }
-    if let Some(d) = s.duel.as_mut().filter(|d| (dropped || left(d.with)) && !d.done()) {
-        let outs = if dropped {
-            info!("online social: duel with player {}: this player's link was lost (stake held {}, lost)", d.with + 1, d.held);
-            d.this_dropped()
-        } else {
-            info!("online social: duel with player {}: they left (stake held {}; theirs is won)", d.with + 1, d.held);
-            d.other_gone()
-        };
-        duel_outs(s, outs, &mates, now, &mut out);
-        s.duel = None;
     }
     if s.trade.as_ref().is_some_and(|t| gone(t.book.with) && t.closing.is_none()) {
         close_trade(s, now);
@@ -1035,121 +723,8 @@ fn name_of(mates: &SocialMates, id: PlayerId) -> String {
 
 fn invitation_word(kind: Kind) -> &'static str {
     match kind {
-        Kind::Duel => "your challenge",
         Kind::Trade => "your offer to trade",
         Kind::Caravan => "your game of caravan",
-    }
-}
-
-/// What the duel asked for.
-fn duel_outs(s: &mut Social, outs: Vec<Out>, mates: &SocialMates, now: f32, out: &mut Vec<(PlayerId, Msg)>) {
-    let Some(with) = s.duel.as_ref().map(|d| d.with) else { return };
-    for o in outs {
-        match o {
-            Out::Send(m) => out.push((with, m)),
-            Out::Say(line) => s.say(line, now),
-            Out::Sweep => {
-                info!("online social: duel: the signal to draw");
-                s.sweep_at = Some(now);
-            }
-            Out::Thrown => s.falls.push(PlayerId::MAX),
-            Out::TheyFall => {
-                info!("online social: duel: {} falls", name_of(mates, with));
-                s.falls.push(with);
-            }
-            Out::Hold(v) => s.duel_caps -= v as i64,
-            Out::Pay(v) => s.duel_caps += v as i64,
-        }
-    }
-}
-
-/// What [`duel_step`] reads and changes beyond the online state.
-type DuelWorld<'w> = (Option<Res<'w, crate::combat::Combat>>, Option<Res<'w, crate::combat::WeaponAnim>>, ResMut<'w, SimState>, Option<ResMut<'w, crate::script::ScriptState>>);
-
-/// The duel, each frame: the stance, the shots, the loser thrown.
-#[allow(clippy::too_many_arguments)]
-fn duel_step(
-    real: Res<Time<Real>>,
-    mut social: ResMut<Social>,
-    mates: Res<SocialMates>,
-    mut tables: ResMut<Tables>,
-    player: Option<Res<Player>>,
-    control: Res<crate::control::PlayerControl>,
-    mut phys: Option<ResMut<crate::phys::PhysState>>,
-    (combat, anim, mut sim, mut script): DuelWorld,
-) {
-    let now = real.elapsed_secs();
-    let s = &mut *social;
-    let mut out: Vec<(PlayerId, Msg)> = Vec::new();
-    // The stake's caps, this player's only (each game moves its own player's).
-    if s.duel_caps != 0 {
-        let v = std::mem::take(&mut s.duel_caps);
-        let done = if v < 0 { sim.world.remove_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, (-v) as i32).is_ok() } else { sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, v as i32).is_ok() };
-        if done {
-            let with: Vec<PlayerId> = s.duel.iter().map(|d| d.with).collect();
-            crate::wager::players(game::SOCIAL, fnv_game::caravan::CAPS, v, &with);
-        }
-        info!("online social: duel stake: {} {} caps{}; the player has {} caps", if v < 0 { "held" } else { "paid" }, v.abs(), if done { "" } else { " (failed)" }, caps_of(&sim));
-    }
-    let Some(player) = player else { return };
-    if let Some(d) = s.duel.as_mut().filter(|d| d.staking()) {
-        d.fund(caps_of(&sim));
-    }
-    if let Some(d) = s.duel.as_ref() {
-        let with = d.with;
-        let them = mates.get(with).cloned();
-        let name = them.as_ref().map_or_else(|| format!("Player {}", with + 1), |m| m.name.clone());
-        let pistol = pistol_in_hand(combat.as_deref());
-        let stance = them.as_ref().map_or(duel::Stance::TooFar, |m| duel::stance(pistol, player.feet, player.heading, m.feet));
-        let random = s.rng().next_u32();
-        let d = s.duel.as_mut().unwrap();
-        let outs = d.step(now, stance, &name, random);
-        duel_outs(s, outs, &mates, now, &mut out);
-        // Its shots: each new attack during the draw, along the aim, against the other's body.
-        let attacks = anim.as_deref().map(|a| a.attacks);
-        let fired = matches!((s.attacks, attacks), (Some(a), Some(b)) if b != a);
-        s.attacks = attacks;
-        if fired && s.duel.as_ref().is_some_and(Duel::drawing) {
-            let (eye, dir) = crate::control::Crosshair::ray(control.crosshair.as_ref(), player.eye(), player.look_dir());
-            let hit = them.as_ref().and_then(|m| ray_meets_body(eye, dir, m.feet, 20_000.0)).filter(|&d| {
-                let wall = phys.as_deref_mut().and_then(|p| {
-                    let mut f = p.player.as_ref().map_or_else(fnv_phys::Filter::default, |c| fnv_phys::Filter::excluding(c.key()));
-                    f.exclude_layers.insert(fnv_phys::layers::TRIGGER);
-                    p.world.queries().ray(eye, dir, d, &f).filter(|h| !matches!(h.owner, fnv_phys::Owner::Actor { .. })).map(|h| h.distance)
-                });
-                wall.is_none_or(|w| w + 8.0 >= d)
-            });
-            info!("online social: duel: a shot {}", hit.map_or("missed".to_string(), |d| format!("hit {name} at {d:.0}")));
-            if hit.is_some() {
-                let outs = s.duel.as_mut().unwrap().hit(now);
-                duel_outs(s, outs, &mates, now, &mut out);
-            }
-        }
-        if s.duel.as_ref().is_some_and(Duel::done) {
-            info!("online social: duel with player {} is over", with + 1);
-            s.duel = None;
-        }
-    }
-    // This player lost: knocked down, thrown away from the winner.
-    if let Some(i) = s.falls.iter().position(|&f| f == PlayerId::MAX) {
-        s.falls.remove(i);
-        let winner = s.duel.as_ref().and_then(|d| mates.get(d.with)).map_or(player.feet, |m| m.feet);
-        let shove = duel::throw(player.feet, winner);
-        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-            let down = crate::script::with_world(rt, &mut sim, |rt| rt.game.knock_down(FormId::PLAYER_REF, None, shove));
-            s.thrown = down.then_some(shove);
-            info!("online social: duel: this player is thrown back ({shove:?}): {}", if down { "knocked down" } else { "could not be knocked down" });
-            // Every player's copy of this body is thrown the same.
-            if down {
-                let nonce = s.duel.as_ref().map_or(0, |d| d.nonce);
-                for m in mates.mates.iter().filter(|m| Some(m.id) != mates.me) {
-                    out.push((m.id, Msg::Thrown { nonce, velocity: shove.map(|v| v.round() as i32) }));
-                }
-            }
-        }
-    }
-    for (to, m) in out {
-        tables.send(to, game::SOCIAL, m.encode());
     }
 }
 
@@ -1503,8 +1078,8 @@ fn report(mut exit: MessageReader<AppExit>, social: Res<Social>) {
         return;
     }
     info!(
-        "online social summary: {} wheels opened, {} invitations sent, {} accepted; {} duels, {} trades ({} sold, {} bought), {} caravan games",
-        s.wheels, s.invites, s.accepted, s.duels, s.trades, s.sold, s.bought, s.caravans
+        "online social summary: {} wheels opened, {} invitations sent, {} accepted; {} trades ({} sold, {} bought), {} caravan games",
+        s.wheels, s.invites, s.accepted, s.trades, s.sold, s.bought, s.caravans
     );
 }
 
@@ -1574,8 +1149,9 @@ mod tests {
 
     #[test]
     fn the_social_aid_reads_its_steps() {
-        assert_eq!(aid_steps("3:face, 4.5:pick=trade, 6:drawface, 7:turnback, 8:drawshoot").unwrap(), vec![(3.0, AidStep::Face), (4.5, AidStep::Pick(Kind::Trade)), (6.0, AidStep::DrawFace), (7.0, AidStep::TurnBack), (8.0, AidStep::DrawShoot)]);
+        assert_eq!(aid_steps("3:face, 4.5:pick=trade, 6:pick=caravan").unwrap(), vec![(3.0, AidStep::Face), (4.5, AidStep::Pick(Kind::Trade)), (6.0, AidStep::Pick(Kind::Caravan))]);
         assert!(aid_steps("3:wave").is_err());
+        assert!(aid_steps("3:pick=duel").is_err(), "the duel is gone");
     }
 
     #[test]
@@ -1589,18 +1165,6 @@ mod tests {
         // Looking down over its head.
         let up = [0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
         assert_eq!(ray_meets_body(eye, up, [0.0, 150.0, 0.0], INTERACT_REACH), None, "over its head");
-    }
-
-    #[test]
-    fn the_sweep_crosses_then_fades() {
-        assert_eq!(sweep_look(None), [0.0; 4]);
-        let start = sweep_look(Some(0.0));
-        assert!(start[0] < 0.01 && start[3] == 1.0);
-        let mid = sweep_look(Some(SWEEP_SECONDS / 2.0));
-        assert!(mid[0] > start[0] && mid[0] < 2.0);
-        let fading = sweep_look(Some(SWEEP_SECONDS + SWEEP_FADE / 2.0));
-        assert!((fading[3] - 0.5).abs() < 1e-3);
-        assert_eq!(sweep_look(Some(SWEEP_SECONDS + SWEEP_FADE)), [0.0; 4]);
     }
 
     #[test]
