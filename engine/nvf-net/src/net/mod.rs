@@ -192,7 +192,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// the server's pages and sends back the row chosen.
 /// 186 (26.63, Lua on the server): a script's windows (`repl::Window`, reliable item kind
 /// `repl::kind::WINDOW`).
-pub const VERSION: u16 = 186;
+/// 187 (26.65): the server tells each player the contents of the containers and bodies
+/// near it, and their changes (`repl::Stash::Glance`).
+pub const VERSION: u16 = 187;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

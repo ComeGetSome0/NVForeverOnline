@@ -323,7 +323,7 @@ fn an_empty_chest_is_marked_empty_until_it_holds_something() {
     assert_eq!(empty(&app), Some(false));
     // A locked chest is not looked into.
     let mut sim = sim();
-    assert!(!holds_nothing(None, &mut sim, SAFE_REF, &Action::Locked { level: 50 }));
+    assert!(!holds_nothing(None, &mut sim, SAFE_REF, &Action::Locked { level: 50 }, None));
     assert!(sim.world.peek(FormId(SAFE_REF)).is_none(), "not materialised");
 }
 
@@ -334,12 +334,12 @@ fn a_body_whose_weapon_lies_beside_it_is_not_empty() {
     let mut sim = sim();
     sim.world.add_item(FormId(CHEST_REF), FormId(STIMPAK), 1).unwrap();
     let r = sim.world.drop_item(FormId(CHEST_REF), FormId(STIMPAK), 1).unwrap()[0];
-    assert!(holds_nothing(None, &mut sim, CHEST_REF, &Action::Open), "nothing linked yet");
+    assert!(holds_nothing(None, &mut sim, CHEST_REF, &Action::Open, None), "nothing linked yet");
     sim.world.get(r).unwrap().dropped_by = Some(FormId(CHEST_REF));
-    assert!(!holds_nothing(None, &mut sim, CHEST_REF, &Action::Open));
+    assert!(!holds_nothing(None, &mut sim, CHEST_REF, &Action::Open, None));
     // Picked up from the ground: empty again.
     sim.world.activate(FormId::PLAYER_REF, r).unwrap();
-    assert!(holds_nothing(None, &mut sim, CHEST_REF, &Action::Open));
+    assert!(holds_nothing(None, &mut sim, CHEST_REF, &Action::Open, None));
 }
 
 #[test]

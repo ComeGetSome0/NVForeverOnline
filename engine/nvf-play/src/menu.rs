@@ -1097,6 +1097,10 @@ pub struct OnlineTrade {
     /// §26.35), set by nvforever: (merchant, buying, selling) per unit of value. The open
     /// barter menu with that merchant takes them in place of its own game's.
     pub prices: Vec<(u32, [f32; 2])>,
+    /// The contents of the containers and bodies the server told of, by container (form,
+    /// count), set by nvforever (`online::stash`, online-server.md §26.65): the
+    /// crosshair's "[Empty]" and Quick Loot read them, not this game's own roll.
+    pub held: std::collections::BTreeMap<u32, Vec<(u32, i32)>>,
 }
 
 /// What a player asks an online server to make ([`OnlineTrade`]); items as (form, count).

@@ -101,6 +101,17 @@ static TOOK: AtomicBool = AtomicBool::new(false);
 /// Activate would ([`take_full_request`]).
 static FULL: AtomicBool = AtomicBool::new(false);
 
+/// The container or body whose list shows, not a pocket's (0: none): an online server's
+/// player tells the server its moves as the container menu's ([`shown_on`]).
+static SHOWN_ON: AtomicU32 = AtomicU32::new(0);
+
+/// The container or body (its holder: a body's for its ash pile) whose list shows now, not
+/// a pocket's: nvforever's `online::stash` watches it as an open container menu's and
+/// tells the server what the list took (online-server.md §26.65).
+pub fn shown_on() -> Option<u32> {
+    Some(SHOWN_ON.load(Ordering::Relaxed)).filter(|&c| c != 0)
+}
+
 /// Whether the Quick Loot list shows and has Activate, Wait, Ready Item and the mouse wheel:
 /// the systems that read those leave them alone while it does (set in `PlaySet::Activation`;
 /// the input systems before it see the last frame's).
@@ -786,9 +797,15 @@ pub(crate) fn follow(
         // Not drawn, so not holding the keys either (module notes).
         || hud_hidden.is_some_and(|h| h.on);
     let t = target.0.as_ref().filter(|_| ON.load(Ordering::Relaxed) && !busy);
-    // On an online server a container's and a pocket's contents are the server's, asked of
-    // it by the container menu alone (nvforever `online::stash`): no list here.
-    let t = t.filter(|_| !online.as_deref().is_some_and(|o| o.on));
+    // On an online server a container's and a body's contents are the server's: listed
+    // only once the server told of them (`OnlineTrade::held`, nvforever `online::stash`,
+    // online-server.md §26.65), and the list's takes are told to it as the container
+    // menu's are ([`shown_on`]). A pocket's moves are the server's rolls, asked by the
+    // pickpocket menu alone: no list on a pocket.
+    let t = t.filter(|t| match online.as_deref().filter(|o| o.on) {
+        Some(o) => matches!(t.action, Action::Open | Action::Search) && o.held.contains_key(&t.form_id),
+        None => true,
+    });
     if ql.closed_on.is_some() && t.map(|t| t.form_id) != ql.closed_on {
         ql.closed_on = None;
     }
@@ -812,6 +829,7 @@ pub(crate) fn follow(
     }
     let shown_now = ql.shown.is_some();
     HOLDS.store(shown_now, Ordering::Relaxed);
+    SHOWN_ON.store(ql.shown.as_ref().filter(|s| s.kind != Kind::Pocket).map_or(0, |s| s.holder.0), Ordering::Relaxed);
     let Some(s) = ql.shown.as_mut() else { return };
     // The frame a list opens, its keys are not read: the systems that read them before
     // `PlaySet::Activation` (Ready Item, the wheel) saw no list and may have used them.
@@ -901,6 +919,7 @@ pub(crate) fn follow(
 fn leave_play(mut ql: ResMut<QuickLoot>) {
     ql.shown = None;
     HOLDS.store(false, Ordering::Relaxed);
+    SHOWN_ON.store(0, Ordering::Relaxed);
 }
 
 pub struct QuickLootPlugin;

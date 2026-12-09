@@ -989,6 +989,11 @@ pub enum Stash {
     Steal { serial: u32, victim: u32, item: u32, count: i32, put: bool },
     /// Server to client: what came of the asked steal `serial` ([`stolen`]).
     Stolen { serial: u32, how: u8 },
+    /// Server to client: page `page` of `pages` of a container's or a body's contents near
+    /// the player, whose menu is not open (online-server.md §26.65): sent when the player
+    /// comes near and again whenever they changed, so its game knows what lies there
+    /// (the crosshair's "[Empty]", Quick Loot) without opening it. As [`Stash::View`]'s.
+    Glance { container: u32, serial: u32, page: u16, pages: u16, items: Vec<(u32, i32)> },
 }
 
 /// What came of a [`Stash::Steal`].
@@ -1032,8 +1037,8 @@ pub fn pack_stash(m: &Stash) -> Vec<u8> {
             u(*item);
             u(*count as u32);
         }
-        Stash::View { container, serial, page, pages, items } => {
-            u(4);
+        Stash::View { container, serial, page, pages, items } | Stash::Glance { container, serial, page, pages, items } => {
+            u(if matches!(m, Stash::View { .. }) { 4 } else { 8 });
             u(*container);
             u(*serial);
             u(u32::from(*page) | (u32::from(*pages) << 16));
@@ -1079,14 +1084,18 @@ pub fn unpack_stash(item: &[u8]) -> Option<Stash> {
         1 => Stash::Close { container: r.u32()? },
         2 => Stash::Take { serial: r.u32()?, container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
         3 => Stash::Put { serial: r.u32()?, container: r.u32()?, item: r.u32()?, count: r.u32()? as i32 },
-        4 => {
+        k @ (4 | 8) => {
             let (container, serial, pp, n) = (r.u32()?, r.u32()?, r.u32()?, r.u32()? as usize);
             let (page, pages) = ((pp & 0xFFFF) as u16, (pp >> 16) as u16);
             if n > STASH_PAGE || page >= pages {
                 return None;
             }
             let items = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
-            Stash::View { container, serial, page, pages, items }
+            if k == 4 {
+                Stash::View { container, serial, page, pages, items }
+            } else {
+                Stash::Glance { container, serial, page, pages, items }
+            }
         }
         5 => {
             let (container, item, count, flags) = (r.u32()?, r.u32()?, r.u32()? as i32, r.u32()?);
@@ -1104,6 +1113,17 @@ pub fn stash_pages(container: u32, serial: u32, items: &[(u32, i32)]) -> Vec<Sta
     let chunks: Vec<&[(u32, i32)]> = if items.is_empty() { vec![&[]] } else { items.chunks(STASH_PAGE).collect() };
     let pages = chunks.len() as u16;
     chunks.into_iter().enumerate().map(|(i, c)| Stash::View { container, serial, page: i as u16, pages, items: c.to_vec() }).collect()
+}
+
+/// `items` as the pages of one [`Stash::Glance`] (one empty page for an empty container).
+pub fn glance_pages(container: u32, serial: u32, items: &[(u32, i32)]) -> Vec<Stash> {
+    stash_pages(container, serial, items)
+        .into_iter()
+        .map(|p| match p {
+            Stash::View { container, serial, page, pages, items } => Stash::Glance { container, serial, page, pages, items },
+            other => other,
+        })
+        .collect()
 }
 
 /// A player's death and respawn on an online server (docs/design/online-server.md §11.1,
@@ -2089,6 +2109,7 @@ mod tests {
             Stash::Take { serial: 9, container: 0x0010_4C40, item: 0x0F, count: 25 },
             Stash::Put { serial: u32::MAX, container: 0xFF00_0042, item: 0x0001_5169, count: 1 },
             Stash::View { container: 0x0010_4C40, serial: 7, page: 1, pages: 2, items: vec![(0x0F, 120), (0x0001_5169, -1)] },
+            Stash::Glance { container: 0x0010_4C41, serial: 8, page: 0, pages: 1, items: vec![(0x0F, 3)] },
             Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 25, put: true, gone: false },
             Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 1, put: false, gone: true },
         ];

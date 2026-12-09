@@ -6031,3 +6031,78 @@ default), and more than 20 transfers from one account in an hour is one too.
 **Netbot and smoke**: `waitchat` hears notices too (a console's `say`, the bank's);
 `online-bank` runs two bots: Tester1 deposits, withdraws, transfers 10 to Tester2 at the
 terminal and 5 with `/pay`, a `/pay` to itself is refused, Tester2 hears both notices.
+### 26.65 What lies near: containers and bodies told to the players, "[Empty]" by the server, Quick Loot on a server (2026-12-09)
+
+Branch `online/container-sync-0` (from `online/p1-server` ffa96c894). Protocol **187**
+(186 is the Lua windows' branch, `online/lua-0`, §26.63); no database or save change.
+
+**The owner's complaint** (2026-12-09): a container's loot did not change for the others
+as a player took from it, which Quick Loot needs; and the crosshair's "[Empty]" was often
+wrong (said empty, held loot, and the other way round).
+
+**Why** [observed in the code]:
+- The prompt's "[Empty]" (`nvf_play::activate::holds_nothing`) read the player's own
+  game's world, every frame. A container no one had opened there was rolled by that game
+  itself, from the leveled lists with its own dice: not the server's roll.
+- The server sent a container's contents (`Stash::View`) only to the players with its
+  menu open (`stash`'s watchers). The others never heard a take, an event's loot preset
+  (§26.33), a respawn (§26.28), a restock or the contents the database gave back after a
+  restart. A container opened once kept, in that game, the contents it had then.
+- Quick Loot was off on a server: its moves were never told (§26.6).
+- For comparison the owner pointed at FOnline (`cvet/fonline`, MIT, read for its design
+  only, no code taken): its server owns every item from the map's making, sends a map's
+  containers without what they hold, and sends their contents only when one is opened, and
+  then again only to the player who moved something. It has no "[Empty]" and no Quick Loot.
+
+**Built** [design]:
+- **The server tells each player what lies near it** (`stash::glance_server`): every
+  250 ms it looks round each player in play: the placed containers (`REFR` of a `CONT`
+  base, not a merchant's) of its cell, and in an exterior of the 3x3 cells round it, the
+  bodies lying there (placed NPCs and creatures dead; a run-time actor's number is not one
+  the games share, a player's stand-in is never looked in) and the containers the server
+  made there (players' bodies, placed boxes, §26.46: the games make them under its numbers). One never opened is rolled on the
+  server as opening it would. Each one whose contents the player was not told as they are
+  now (a hash, kept by session) goes to it as `Stash::Glance` (the pages of a view, kind
+  8 of the stash's items, on the operations lane): at most 24 a look round, and only
+  while that player's operations lane holds at most 512 items, so a crowded cell never
+  sends it away (§26.52). A container the server holds locked is not told of (as its menu
+  is not shown, §26.20), nor one an operation changed that the database does not have yet
+  (its view waits too, §26.55). So a change by anyone or anything (a take, a script's
+  AddItem, a preset, a reset) reaches every player near within a quarter of a second.
+  Log: `stash: <name> told of N containers or bodies near it (M known)`.
+- **The player's game keeps the server's contents** (`stash::share_containers_client`,
+  `Stashes::server_view`): each glance, and each view of an open menu, is kept even while
+  its game has no world yet, handed to nvf-play (`OnlineTrade::held`) and put in its world
+  in place of its own roll (`mirror`: its stacks with extra data, worn or of a condition,
+  kept as far as the server's counts go): at once, the reference under the crosshair each
+  frame, and every 0.5 s each one its world holds a state of (a cell loaded again rolls
+  anew). Never the container whose menu is open: the server's views keep that one and its
+  moves are read off it.
+- **"[Empty]" by the server** (`holds_nothing`, its `held`): on a server a container or
+  body is said to be empty only when the server told of it and nothing it holds would be
+  listed; one not told of yet shows no "[Empty]" (its own roll is not the truth).
+- **Quick Loot on a server**: shown on a container or body the server told of (never on a
+  pocket: its moves are the server's rolls, asked by the pickpocket menu). The list's
+  holder (`quick_loot::shown_on`) is watched and told as an open container menu is: the
+  server is sent `Open` and its views, the list's takes go as `Take` with their numbers
+  (§26.46), and a take another player was first to is given back with its notice.
+- netbot logs each glance (`glance of 0x… page 1/1: N stacks …`).
+
+**Not yet** [design]: a menu that waits for the server's contents before it lists (one
+opened on a container never told of, a run-time one, shows its own roll until the first
+view); an ash pile's Quick Loot on a server (the server tells of the body, not the pile);
+the bodies of run-time NPCs and creatures (a spawn's: their numbers differ between games).
+
+**Checked**: clippy (`nvf-net`, `nvf-play`, `nvforever`, `--all-targets -D warnings`)
+only. By the owner's rule of 2026-12-09 the build, the live check and the zip are the
+batch's (`online/batch-N`). What that live check should see:
+- the server log's `stash: <name> told of N containers or bodies near it` once a player
+  stands in Goodsprings, and a netbot's `heard glance of 0x… page 1/1: N stacks` lines
+  (smoke `online-netbot-actions`: Tester2 near Tester1's body hears it glanced again
+  after Tester1's `take $body ammo 10`);
+- a real client: "[Empty]" only on containers and bodies the server holds empty (none
+  before the server told of it); another player's take leaves the first's crosshair and
+  Quick Loot list within about a quarter of a second; Quick Loot (NVF Features) shows on a
+  container and a body, its E and R takes come through, and two players taking one item:
+  one gets it, the other is given it back with "taken by another player first";
+- no `QueueHigh` or `Overflow` for the operations lane on entering a crowded cell.
