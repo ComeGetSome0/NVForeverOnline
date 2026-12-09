@@ -176,7 +176,12 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// it and join it again instead of leaving.
 /// 182 (26.52, stage 7): a reliable packet names its lane (`Msg::Rel::lane`, `crate::rel::Lane`):
 /// state, operations and bulk are three streams, so a backlog of one holds no other back.
-pub const VERSION: u16 = 182;
+/// 183 (26.57, player ids step B): the players are named by their characters' public ids
+/// ([`PlayerId`], four bytes) wherever one player is named to another (state, look, names,
+/// goodbye, revive, table, animation, progress passed on; a stake's players, a hit on a
+/// player, the interaction wheel's), never by the link's slot, which a new player gets
+/// once the last one is gone. The names carry the receiver's own (`Msg::Names::you`).
+pub const VERSION: u16 = 183;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);
@@ -208,12 +213,13 @@ pub use wire::{Noise, PipeCounts, SimNet, SimPort};
 struct AnimWire {
     seq: u16,
     /// (player, seq) of the newest heard, so the copies count once.
-    heard: VecDeque<(u8, u16)>,
+    heard: VecDeque<(PlayerId, u16)>,
 }
 
 impl AnimWire {
-    /// Whether (`id`, `seq`) is new; noted.
-    fn first(&mut self, id: u8, seq: u16) -> bool {
+    /// Whether (`id`, `seq`) is new; noted. `id`: the sender's slot on the host, its public
+    /// id on a guest.
+    fn first(&mut self, id: PlayerId, seq: u16) -> bool {
         if self.heard.contains(&(id, seq)) {
             return false;
         }
@@ -227,7 +233,7 @@ impl AnimWire {
     /// Forgets what player `id` sent: a game that starts again counts from 1, so its
     /// first messages would be taken as copies of its last run's (shared-progression
     /// desktop duo, 2026-11-21: a returning guest's share answer, seq 1, was dropped).
-    fn forget(&mut self, id: u8) {
+    fn forget(&mut self, id: PlayerId) {
         self.heard.retain(|(i, _)| *i != id);
     }
 }
@@ -283,11 +289,15 @@ struct Peer {
     /// The host's number for this player among all it took (`crate::sessions`): kept
     /// through a dropout, never given again.
     generation: u32,
+    /// Its public id ([`PlayerId`]): the host's from its game's sessions once its character
+    /// is loaded (0 before: it is named to nobody), a guest's the key it knows the player
+    /// by (`id` is 0 there).
+    pid: PlayerId,
 }
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, stalled_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0 }
+        Self { pid: 0, id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, stalled_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0 }
     }
 
     /// Keep `look`; whether it is new.
@@ -379,7 +389,7 @@ pub struct Session {
     last_table: Option<Instant>,
     table_seq: u32,
     /// Table messages heard, by sender: the newest view's seq and the actions' seqs.
-    table_heard: Vec<(u8, Option<u32>, VecDeque<u32>)>,
+    table_heard: Vec<(PlayerId, Option<u32>, VecDeque<u32>)>,
     anims: AnimWire,
     /// Shared progression sent and heard (the same bookkeeping as the animations').
     progress: AnimWire,
@@ -415,7 +425,9 @@ pub struct Session {
     /// An online server's sessions as its game last knew them (slot, generation;
     /// [`Session::set_sessions`]): what it addresses to one player goes only to the
     /// session it means. `None`: every player in a slot is the one meant.
-    sessions: Option<HashMap<u8, u32>>,
+    sessions: Option<HashMap<u8, (u32, PlayerId)>>,
+    /// A guest's own player's public id, once the host's names say it (`Msg::Names::you`).
+    me: Option<PlayerId>,
 }
 
 /// What a host's guard refused so far ([`Session::guard_counts`]).
@@ -509,7 +521,7 @@ impl Session {
     }
 
     fn on(net: Transport, role: Role) -> Self {
-        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None }
+        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -574,13 +586,51 @@ impl Session {
     /// answer to its steps, its actors, its name, its admission, a kick) goes only to the
     /// player of that slot whose generation the game names. A new player the link put in
     /// a slot before the game heard of it hears nothing meant for the last one.
-    pub fn set_sessions(&mut self, sessions: HashMap<u8, u32>) {
+    ///
+    /// Each also names its player's public id (0 before its character is loaded): what
+    /// the host tells the others of that player names it so (protocol 183, §26.57), and a
+    /// player with none is named to nobody.
+    pub fn set_sessions(&mut self, sessions: HashMap<u8, (u32, PlayerId)>) {
+        for p in &mut self.peers {
+            let pid = sessions.get(&p.id).filter(|(g, _)| *g == p.generation).map_or(0, |(_, pid)| *pid);
+            if p.pid != pid {
+                p.pid = pid;
+                self.last_names = None;
+            }
+        }
         self.sessions = Some(sessions);
     }
 
     /// Whether what the game addresses to slot `id` goes (module notes, [`Session::set_sessions`]).
     fn meant(&self, id: u8) -> bool {
-        self.sessions.as_ref().is_none_or(|m| self.peers.iter().find(|p| p.id == id).is_some_and(|p| m.get(&id) == Some(&p.generation)))
+        self.sessions.as_ref().is_none_or(|m| self.peers.iter().find(|p| p.id == id).is_some_and(|p| m.get(&id).map(|v| v.0) == Some(p.generation)))
+    }
+
+    /// This game's player's public id as the others know it: the host's 0, a guest's once
+    /// the host's names say it.
+    pub fn me(&self) -> Option<PlayerId> {
+        match &self.role {
+            Role::Host => Some(0),
+            Role::Guest { .. } => self.me,
+        }
+    }
+
+    /// The public id of the host's player in slot `id` (0 before its character is loaded).
+    pub fn public_of(&self, id: u8) -> PlayerId {
+        if id == 0 {
+            return 0;
+        }
+        self.peers.iter().find(|p| p.id == id).map_or(0, |p| p.pid)
+    }
+
+    /// The key a peer is named by in this side's events: its slot on the host, its public id
+    /// on a guest.
+    fn key(host: bool, p: &Peer) -> PlayerId {
+        if host {
+            PlayerId::from(p.id)
+        } else {
+            p.pid
+        }
     }
 
     /// Let player `id` in (module notes); a new player in its slot is not.
@@ -759,7 +809,8 @@ impl Session {
     }
 
     fn table_msg(&mut self, table: u32, game: u8, blob: Vec<u8>) -> Option<Msg> {
-        let id = self.id()?;
+        self.id()?;
+        let id = self.me().unwrap_or(0);
         self.table_seq = self.table_seq.wrapping_add(1);
         Some(Msg::Table { id, table, game, seq: self.table_seq, blob })
     }
@@ -780,7 +831,7 @@ impl Session {
 
     /// Whether a table message from `id` is new: a view newer than the last, an action
     /// not yet taken.
-    fn table_fresh(&mut self, id: u8, game: u8, seq: u32) -> bool {
+    fn table_fresh(&mut self, id: PlayerId, game: u8, seq: u32) -> bool {
         let i = match self.table_heard.iter().position(|h| h.0 == id) {
             Some(i) => i,
             None => {
@@ -806,13 +857,16 @@ impl Session {
         true
     }
 
-    /// This player revives player `target` (down): to the host, which passes it on, or
-    /// from the host to that guest ([`HIT_COPIES`] times).
-    pub fn send_revive(&mut self, target: u8, perks: u8) {
-        let Some(by) = self.id() else { return };
+    /// This player revives player `target` (down; its public id, the host's 0): to the
+    /// host, which passes it on, or from the host to that guest ([`HIT_COPIES`] times).
+    pub fn send_revive(&mut self, target: PlayerId, perks: u8) {
+        if self.id().is_none() {
+            return;
+        }
+        let by = self.me().unwrap_or(0);
         let msg = Msg::Revive { target, by, perks };
         let to = match &self.role {
-            Role::Host => self.peers.iter().find(|p| p.id == target).and_then(|p| p.addr),
+            Role::Host => self.peers.iter().find(|p| p.pid == target && target != 0).and_then(|p| p.addr),
             Role::Guest { host, .. } => *host,
         };
         if let Some(addr) = to {
@@ -826,7 +880,10 @@ impl Session {
     /// from the host to every guest ([`HIT_COPIES`] times). Text longer than
     /// [`ANIM_TEXT_MAX`] is not sent.
     pub fn send_anim(&mut self, cue: AnimCue) {
-        let Some(id) = self.id() else { return };
+        if self.id().is_none() {
+            return;
+        }
+        let id = self.me().unwrap_or(0);
         if cue.edid.len() > ANIM_TEXT_MAX || cue.clip.len() > ANIM_TEXT_MAX {
             return;
         }
@@ -857,7 +914,7 @@ impl Session {
         if one.is_some_and(|o| !self.meant(o)) {
             return;
         }
-        let msg = Msg::Progress { id, seq: self.progress.seq, what };
+        let msg = Msg::Progress { id: self.me().unwrap_or(0), seq: self.progress.seq, what };
         let to: Vec<SocketAddr> = match &self.role {
             Role::Host => self.peers.iter().filter(|p| one.is_none_or(|o| p.id == o)).filter_map(|p| p.addr).collect(),
             Role::Guest { host: Some(host), .. } => vec![*host],
@@ -1071,9 +1128,9 @@ impl Session {
                 self.sock_send(&Msg::Bye { id: 0 }, addr);
             }
         }
-        self.peers.remove(i);
-        self.relay_bye(id);
-        self.events.push(Event::Left(id));
+        let p = self.peers.remove(i);
+        self.relay_bye(p.pid);
+        self.events.push(Event::Left(PlayerId::from(id)));
         true
     }
 
@@ -1201,7 +1258,8 @@ impl Session {
             }
         }
         let due = self.last_send.is_none_or(|t| now - t >= Duration::from_secs(1) / SEND_HZ);
-        if let (true, Some(id)) = (due, self.id()) {
+        if let (true, Some(_)) = (due, self.id()) {
+            let id = self.me().unwrap_or(0);
             let msg = match self.state {
                 Some(state) => {
                     self.seq = self.seq.wrapping_add(1);
@@ -1241,11 +1299,12 @@ impl Session {
             }
         }
         if self.is_host() && !self.peers.is_empty() && self.last_names.is_none_or(|t| now - t >= NAMES_EVERY) {
-            let names: Vec<(u8, String)> = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().filter(|p| self.admitted(p.id)).map(|p| (p.id, p.name.clone()))).collect();
+            // By public id: a player whose character is not loaded yet is on nobody's list.
+            let names: Vec<(PlayerId, String)> = std::iter::once((0, self.own_name.clone())).chain(self.peers.iter().filter(|p| p.pid != 0 && self.admitted(p.id)).map(|p| (p.pid, p.name.clone()))).collect();
             for page in names.chunks(NAMES_PAGE) {
-                let msg = Msg::Names { names: page.to_vec() };
-                for addr in self.peers.iter().filter_map(|p| p.addr) {
-                    self.sock_send(&msg, addr);
+                for p in self.peers.iter().filter(|p| p.addr.is_some()) {
+                    let msg = Msg::Names { you: p.pid, names: page.to_vec() };
+                    self.sock_send(&msg, p.addr.unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0))));
                 }
             }
             self.last_names = Some(now);
@@ -1341,8 +1400,8 @@ impl Session {
             }
         }
         let look_due = self.last_look.is_none_or(|t| now - t >= LOOK_EVERY);
-        if let (true, Some(look), Some(id)) = (look_due, self.look.clone(), self.id()) {
-            let msg = Msg::Look { id, look };
+        if let (true, Some(look), Some(_)) = (look_due, self.look.clone(), self.id()) {
+            let msg = Msg::Look { id: self.me().unwrap_or(0), look };
             match &self.role {
                 Role::Host => {
                     for addr in self.peers.iter().filter_map(|p| p.addr) {
@@ -1447,7 +1506,7 @@ impl Session {
                         let id = p.id;
                         let epoch = p.epoch;
                         if std::mem::take(&mut p.lost) {
-                            self.events.push(Event::Back(id));
+                            self.events.push(Event::Back(PlayerId::from(id)));
                         }
                         self.sock_send(&Msg::Welcome { id, epoch }, from);
                         return;
@@ -1467,10 +1526,10 @@ impl Session {
                     let epoch = p.epoch;
                     self.events.push(Event::RelReset { id });
                     if std::mem::take(&mut p.lost) {
-                        self.events.push(Event::Back(id));
+                        self.events.push(Event::Back(PlayerId::from(id)));
                     }
-                    self.progress.forget(id);
-                    self.anims.forget(id);
+                    self.progress.forget(PlayerId::from(id));
+                    self.anims.forget(PlayerId::from(id));
                     self.sock_send(&Msg::Welcome { id, epoch }, from);
                     return;
                 }
@@ -1495,14 +1554,18 @@ impl Session {
                 // started again kept that one: queue item 201).
                 let epoch = ((token as u16) ^ (new_token() as u16)) | 1;
                 // A new guest in a slot an earlier one had counts from 1 too.
-                self.progress.forget(id);
-                self.anims.forget(id);
+                self.progress.forget(PlayerId::from(id));
+                self.anims.forget(PlayerId::from(id));
                 self.generations = self.generations.wrapping_add(1).max(1);
                 let generation = self.generations;
-                self.peers.push(Peer { addr: Some(from), token, name: truncate(&name), epoch, generation, ..Peer::new(id, now) });
+                // A host without its game's sessions (a test, a plain link) names its
+                // players to each other by their slots; an online server's by the public
+                // ids its game gives ([`Session::set_sessions`]).
+                let pid = if self.sessions.is_none() { PlayerId::from(id) } else { 0 };
+                self.peers.push(Peer { addr: Some(from), token, name: truncate(&name), epoch, generation, pid, ..Peer::new(id, now) });
                 self.last_names = None;
                 self.sock_send(&Msg::Welcome { id, epoch }, from);
-                self.events.push(Event::Joined { id, name, generation });
+                self.events.push(Event::Joined { id: PlayerId::from(id), name, generation });
                 self.events.push(Event::RelReset { id });
             }
             Msg::State { seq, state, .. } => {
@@ -1514,7 +1577,7 @@ impl Session {
                 p.last_heard = now;
                 let id = p.id;
                 if std::mem::take(&mut p.lost) {
-                    self.events.push(Event::Back(id));
+                    self.events.push(Event::Back(PlayerId::from(id)));
                 }
                 if p.last_seq.is_some_and(|s| !fresh(seq, s)) {
                     return;
@@ -1524,11 +1587,13 @@ impl Session {
                 if let Some(c) = &self.cloaked {
                     state.more = if c.contains(&id) { state.more | more_flag::CLOAKED } else { state.more & !more_flag::CLOAKED };
                 }
-                let relay = Msg::State { id, seq, state };
-                for addr in if self.held.contains(&id) { Vec::new() } else { self.hearers(id) } {
+                // Named to the others by its public id, once it has one.
+                let pid = p.pid;
+                let relay = Msg::State { id: pid, seq, state };
+                for addr in if self.held.contains(&id) || pid == 0 { Vec::new() } else { self.hearers(id) } {
                     self.sock_send(&relay, addr);
                 }
-                self.events.push(Event::State { id, state });
+                self.events.push(Event::State { id: PlayerId::from(id), state });
             }
             Msg::Ping => {
                 let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else {
@@ -1538,27 +1603,29 @@ impl Session {
                 p.last_heard = now;
                 let id = p.id;
                 if std::mem::take(&mut p.lost) {
-                    self.events.push(Event::Back(id));
+                    self.events.push(Event::Back(PlayerId::from(id)));
                 }
             }
             Msg::Look { look, .. } => {
                 let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else { return };
-                let id = p.id;
+                let (id, pid) = (p.id, p.pid);
                 if p.take_look(look.clone()) {
-                    self.events.push(Event::Look { id, look: look.clone() });
+                    self.events.push(Event::Look { id: PlayerId::from(id), look: look.clone() });
                 }
                 // Each time (it comes again every LOOK_EVERY): a guest who joined since, or
                 // came near since, has it.
-                let relay = Msg::Look { id, look };
-                for addr in self.hearers(id) {
-                    self.sock_send(&relay, addr);
+                if pid != 0 {
+                    let relay = Msg::Look { id: pid, look };
+                    for addr in self.hearers(id) {
+                        self.sock_send(&relay, addr);
+                    }
                 }
             }
             Msg::Bye { .. } => {
                 if let Some(i) = self.peers.iter().position(|p| p.addr == Some(from)) {
-                    let id = self.peers.remove(i).id;
-                    self.relay_bye(id);
-                    self.events.push(Event::Left(id));
+                    let p = self.peers.remove(i);
+                    self.relay_bye(p.pid);
+                    self.events.push(Event::Left(PlayerId::from(p.id)));
                 }
             }
             Msg::Hit { id: hit_id, hit } => {
@@ -1586,59 +1653,66 @@ impl Session {
                 let Some(id) = self.sender(from) else { return };
                 self.events.push(Event::Door { id, reference, open });
             }
-            Msg::Revive { target, by, perks } => {
-                // From a known guest only; for the host, or passed on to its guest.
-                if self.sender(from) != Some(by) {
-                    return;
-                }
+            Msg::Revive { target, perks, .. } => {
+                // From a let-in guest only, named by its public id whatever it says; for the
+                // host, or passed on to the guest with that public id.
+                let Some(id) = self.sender(from) else { return };
+                let by = self.public_of(id);
                 if target == 0 {
-                    self.events.push(Event::Revived { by, perks });
-                } else if let Some(addr) = self.peers.iter().find(|p| p.id == target).and_then(|p| p.addr) {
+                    self.events.push(Event::Revived { by: PlayerId::from(id), perks });
+                } else if let Some(addr) = self.peers.iter().find(|p| p.pid == target && by != 0).and_then(|p| p.addr) {
                     self.sock_send(&Msg::Revive { target, by, perks }, addr);
                 }
             }
             Msg::Table { table, game, seq, blob, .. } => {
                 // The sender is the guest its address belongs to, whatever id it claims.
                 let Some(id) = self.sender(from) else { return };
-                if !self.table_fresh(id, game, seq) {
+                if !self.table_fresh(PlayerId::from(id), game, seq) {
                     return;
                 }
-                let relay = Msg::Table { id, table, game, seq, blob: blob.clone() };
-                for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
-                    self.sock_send(&relay, addr);
+                let pid = self.public_of(id);
+                if pid != 0 {
+                    let relay = Msg::Table { id: pid, table, game, seq, blob: blob.clone() };
+                    for addr in self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr) {
+                        self.sock_send(&relay, addr);
+                    }
                 }
-                self.events.push(Event::Table { id, table, game, blob });
+                self.events.push(Event::Table { id: PlayerId::from(id), table, game, blob });
             }
-            Msg::Anim { id, seq, cue } => {
-                // From the guest it names only; shown here and passed on to the others.
-                if self.sender(from) != Some(id) || !self.anims.first(id, seq) {
+            Msg::Anim { seq, cue, .. } => {
+                // From a let-in guest (whatever id it claims); shown here and passed on to
+                // the others by its public id.
+                let Some(id) = self.sender(from) else { return };
+                if !self.anims.first(PlayerId::from(id), seq) {
                     return;
                 }
-                let msg = Msg::Anim { id, seq, cue: cue.clone() };
-                for addr in self.hearers(id) {
+                let pid = self.public_of(id);
+                let msg = Msg::Anim { id: pid, seq, cue: cue.clone() };
+                for addr in if pid == 0 { Vec::new() } else { self.hearers(id) } {
                     for _ in 0..HIT_COPIES {
                         self.sock_send(&msg, addr);
                     }
                 }
-                self.events.push(Event::Anim { id, cue });
+                self.events.push(Event::Anim { id: PlayerId::from(id), cue });
             }
-            Msg::Progress { id, seq, what } => {
-                // From the guest it names only, never a host's kind; taken here and passed
-                // on to the others.
+            Msg::Progress { seq, what, .. } => {
+                // From a known guest (whatever id it claims), never a host's kind; taken here
+                // and passed on to the others by its public id.
                 // One not passed on (a character's parts, its requests) is for the game's
                 // gate even from a player not let in yet: it makes its character so.
-                let known = self.peers.iter().any(|p| p.addr == Some(from) && p.id == id);
-                if what.host_only() || !known || (what.passed_on() && !self.admitted(id)) || !self.progress.first(id, seq) {
+                let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
+                if what.host_only() || (what.passed_on() && !self.admitted(id)) || !self.progress.first(PlayerId::from(id), seq) {
                     return;
                 }
-                let msg = Msg::Progress { id, seq, what: what.clone() };
-                let to: Vec<SocketAddr> = if what.passed_on() { self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr).collect() } else { Vec::new() };
+                let pid = self.public_of(id);
+                let msg = Msg::Progress { id: pid, seq, what: what.clone() };
+                let to: Vec<SocketAddr> = if what.passed_on() && pid != 0 { self.peers.iter().filter(|p| p.id != id).filter_map(|p| p.addr).collect() } else { Vec::new() };
                 for addr in to {
                     for _ in 0..HIT_COPIES {
                         self.sock_send(&msg, addr);
                     }
                 }
-                self.events.push(Event::Progress { id, what });
+                self.events.push(Event::Progress { id: PlayerId::from(id), what });
             }
             Msg::Rel { epoch, lane, frame } => {
                 let Some(lane) = Lane::from_u8(lane) else { return };
@@ -1734,8 +1808,10 @@ impl Session {
                     // First welcome, or the host restarted and gave a new id: everyone it
                     // knew is announced again by their states.
                     *id = Some(given);
+                    // Its own public id comes with the names again.
+                    self.me = None;
                     for p in self.peers.drain(..) {
-                        self.events.push(Event::Left(p.id));
+                        self.events.push(Event::Left(p.pid));
                     }
                     self.events.push(Event::Welcomed(given));
                 }
@@ -1761,13 +1837,13 @@ impl Session {
                 *last_hello = None;
             }
             Msg::State { id: peer, seq, state } => {
-                if Some(peer) == *id {
+                if Some(peer) == self.me {
                     return;
                 }
-                let p = match self.peers.iter().position(|p| p.id == peer) {
+                let p = match self.peers.iter().position(|p| p.pid == peer) {
                     Some(i) => &mut self.peers[i],
                     None => {
-                        self.peers.push(Peer::new(peer, now));
+                        self.peers.push(Peer { pid: peer, ..Peer::new(0, now) });
                         self.events.push(Event::Joined { id: peer, name: String::new(), generation: 0 });
                         self.peers.last_mut().unwrap()
                     }
@@ -1783,13 +1859,13 @@ impl Session {
                 self.events.push(Event::State { id: peer, state });
             }
             Msg::Look { id: peer, look } => {
-                if Some(peer) == *id {
+                if Some(peer) == self.me {
                     return;
                 }
-                let p = match self.peers.iter().position(|p| p.id == peer) {
+                let p = match self.peers.iter().position(|p| p.pid == peer) {
                     Some(i) => &mut self.peers[i],
                     None => {
-                        self.peers.push(Peer::new(peer, now));
+                        self.peers.push(Peer { pid: peer, ..Peer::new(0, now) });
                         self.events.push(Event::Joined { id: peer, name: String::new(), generation: 0 });
                         self.peers.last_mut().unwrap()
                     }
@@ -1803,12 +1879,12 @@ impl Session {
             Msg::Bye { id: 0 } => {
                 *gone = true;
                 for p in self.peers.drain(..) {
-                    self.events.push(Event::Left(p.id));
+                    self.events.push(Event::Left(p.pid));
                 }
                 self.events.push(Event::HostGone);
             }
             Msg::Bye { id: peer } => {
-                if let Some(i) = self.peers.iter().position(|p| p.id == peer) {
+                if let Some(i) = self.peers.iter().position(|p| p.pid == peer) {
                     self.peers.remove(i);
                     self.events.push(Event::Left(peer));
                 }
@@ -1870,15 +1946,24 @@ impl Session {
             Msg::Presence { list, serial, page, pages, refs } => self.events.push(Event::Presence { list, serial, page, pages, refs }),
             Msg::Wear { npcs } => self.events.push(Event::Wear(npcs)),
             Msg::Door { reference, open } => self.events.push(Event::Door { id: 0, reference, open }),
-            Msg::Names { names } => {
+            Msg::Names { you, names } => {
+                // This guest's own public id: known once its character is loaded.
+                if you != 0 && self.me != Some(you) {
+                    // Its own player, if it was taken for another before.
+                    if let Some(i) = self.peers.iter().position(|p| p.pid == you) {
+                        self.peers.remove(i);
+                        self.events.push(Event::Left(you));
+                    }
+                    self.me = Some(you);
+                }
                 for (peer, name) in names {
-                    if Some(peer) == *id || name.is_empty() {
+                    if Some(peer) == self.me || name.is_empty() {
                         continue;
                     }
-                    let p = match self.peers.iter().position(|p| p.id == peer) {
+                    let p = match self.peers.iter().position(|p| p.pid == peer) {
                         Some(i) => &mut self.peers[i],
                         None => {
-                            self.peers.push(Peer::new(peer, now));
+                            self.peers.push(Peer { pid: peer, ..Peer::new(0, now) });
                             self.events.push(Event::Joined { id: peer, name: String::new(), generation: 0 });
                             self.peers.last_mut().unwrap()
                         }
@@ -1899,23 +1984,23 @@ impl Session {
                 self.events.push(Event::Lines(lines));
             }
             Msg::Revive { target, by, perks } => {
-                if Some(target) == *id {
+                if target != 0 && Some(target) == self.me {
                     self.events.push(Event::Revived { by, perks });
                 }
             }
             Msg::Table { id: peer, table, game, seq, blob } => {
-                if Some(peer) == *id || !self.table_fresh(peer, game, seq) {
+                if Some(peer) == self.me || !self.table_fresh(peer, game, seq) {
                     return;
                 }
                 self.events.push(Event::Table { id: peer, table, game, blob });
             }
             Msg::Anim { id: player, seq, cue } => {
-                if Some(player) != *id && self.anims.first(player, seq) {
+                if Some(player) != self.me && self.anims.first(player, seq) {
                     self.events.push(Event::Anim { id: player, cue });
                 }
             }
             Msg::Progress { id: player, seq, what } => {
-                if Some(player) != *id && (player == 0 || !what.host_only()) && self.progress.first(player, seq) {
+                if Some(player) != self.me && (player == 0 || !what.host_only()) && self.progress.first(player, seq) {
                     self.events.push(Event::Progress { id: player, what });
                 }
             }
@@ -1925,8 +2010,10 @@ impl Session {
         }
     }
 
-    fn relay_bye(&self, id: u8) {
-        if self.is_host() {
+    /// The others are told player `id` (its public id) left; one with none was named to
+    /// nobody.
+    fn relay_bye(&self, id: PlayerId) {
+        if self.is_host() && id != 0 {
             for addr in self.peers.iter().filter_map(|p| p.addr) {
                 self.sock_send(&Msg::Bye { id }, addr);
             }
@@ -1941,20 +2028,21 @@ impl Session {
 
     /// Quiet peers become lost, and lost ones past [`GRACE`] are dropped.
     fn check_peers(&mut self, now: Instant) {
+        let host = self.is_host();
         let mut gone = Vec::new();
         for p in &mut self.peers {
             let silent = now - p.last_heard;
             if silent >= GRACE {
-                gone.push(p.id);
+                gone.push((Self::key(host, p), p.pid));
             } else if !p.lost && silent >= LOST_AFTER {
                 p.lost = true;
-                self.events.push(Event::Lost(p.id));
+                self.events.push(Event::Lost(Self::key(host, p)));
             }
         }
-        for id in gone {
-            self.peers.retain(|p| p.id != id);
-            self.relay_bye(id);
-            self.events.push(Event::Left(id));
+        for (key, pid) in gone {
+            self.peers.retain(|p| Self::key(host, p) != key);
+            self.relay_bye(pid);
+            self.events.push(Event::Left(key));
         }
     }
 
@@ -1983,9 +2071,13 @@ impl Session {
                 std::thread::sleep(BYE_GAP);
             }
             match &self.role {
-                Role::Host => self.relay_bye(0),
-                Role::Guest { host: Some(host), id: Some(id), gone: false, .. } => {
-                    self.sock_send(&Msg::Bye { id: *id }, *host);
+                Role::Host => {
+                    for addr in self.peers.iter().filter_map(|p| p.addr) {
+                        self.sock_send(&Msg::Bye { id: 0 }, addr);
+                    }
+                }
+                Role::Guest { host: Some(host), id: Some(_), gone: false, .. } => {
+                    self.sock_send(&Msg::Bye { id: self.me.unwrap_or(0) }, *host);
                 }
                 Role::Guest { .. } => return,
             }
@@ -2066,8 +2158,18 @@ impl Link {
         self.with(|s| s.send_hit_to(id, hit));
     }
 
-    pub fn send_revive(&self, target: u8, perks: u8) {
+    pub fn send_revive(&self, target: PlayerId, perks: u8) {
         self.with(|s| s.send_revive(target, perks));
+    }
+
+    /// [`Session::me`].
+    pub fn me(&self) -> Option<PlayerId> {
+        self.with(|s| s.me())
+    }
+
+    /// [`Session::public_of`].
+    pub fn public_of(&self, id: u8) -> PlayerId {
+        self.with(|s| s.public_of(id))
     }
 
     pub fn set_clock(&self, clock: ClockView) {
@@ -2229,7 +2331,7 @@ impl Link {
     }
 
     /// [`Session::set_sessions`].
-    pub fn set_sessions(&self, sessions: HashMap<u8, u32>) {
+    pub fn set_sessions(&self, sessions: HashMap<u8, (u32, PlayerId)>) {
         self.with(|s| s.set_sessions(sessions))
     }
 

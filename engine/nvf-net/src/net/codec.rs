@@ -17,18 +17,21 @@ pub(super) enum Msg {
     Full,
     /// The host does not know the sender: say Hello again.
     Who,
-    State { id: u8, seq: u32, state: PlayerState },
+    /// `id`: the player's public id ([`PlayerId`]; the host's own: 0). A guest's own
+    /// messages name it too; the host goes by the sender's address, whatever they say.
+    State { id: PlayerId, seq: u32, state: PlayerState },
     /// "Still here", from a game with no state to send (a guest choosing its save).
     Ping,
-    Bye { id: u8 },
+    Bye { id: PlayerId },
     /// The host is going away to start again (its `restart`, online-server.md §26.51): a
     /// guest waits for it and joins it again rather than leaving, for [`super::GRACE`].
     Restarting,
-    /// Every player's name, from the host (the host is id 0): a guest learns the host's
-    /// and the other guests' names from it.
-    Names { names: Vec<(u8, String)> },
+    /// Every player's name, from the host (the host is id 0), by public id: a guest learns
+    /// the host's and the other guests' names from it, and `you`, its own player's public id
+    /// (0 before its character is loaded).
+    Names { you: PlayerId, names: Vec<(PlayerId, String)> },
     /// How player `id` looks (race, face, hair...; the game's own encoding).
-    Look { id: u8, look: Vec<u8> },
+    Look { id: PlayerId, look: Vec<u8> },
     /// Some of the host's NPCs (all of one round share its `seq`).
     Npcs { seq: u32, npcs: Vec<NpcState> },
     /// A guest's hit on an NPC, for the host to apply (the game's own encoding).
@@ -56,16 +59,16 @@ pub(super) enum Msg {
     Campfire { reference: u32 },
     /// Player `by` revived player `target` (who is down); `perks`: the reviver's online
     /// perks that act on the revived ([`revive_perk`]).
-    Revive { target: u8, by: u8, perks: u8 },
+    Revive { target: PlayerId, by: PlayerId, perks: u8 },
     /// Player `id` at a minigame table: what it shows (a view, the newest wins) or an
     /// action for the table's owner (`game` with [`TABLE_ACTION`]). `table` names the
     /// table (a casino's FormID, a dartboard's reference), `blob` is the game's own
     /// encoding. The host passes each on to the other guests.
-    Table { id: u8, table: u32, game: u8, seq: u32, blob: Vec<u8> },
+    Table { id: PlayerId, table: u32, game: u8, seq: u32, blob: Vec<u8> },
     /// Player `id` plays an animation for an item ([`AnimCue`]).
-    Anim { id: u8, seq: u16, cue: AnimCue },
+    Anim { id: PlayerId, seq: u16, cue: AnimCue },
     /// Shared progression from player `id` ([`Progress`]).
-    Progress { id: u8, seq: u16, what: Progress },
+    Progress { id: PlayerId, seq: u16, what: Progress },
     /// The reliable stream between the host and one guest ([`crate::rel`]), both ways;
     /// `epoch` is the host's number for the stream, new each time the guest says Hello.
     /// One lane's frame (`crate::rel::Lane` as its number).
@@ -100,22 +103,27 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
         Msg::Full => b.push(3),
         Msg::Who => b.push(6),
         Msg::Ping => b.push(7),
-        Msg::Names { names } => {
+        Msg::Names { you, names } => {
             let names: Vec<_> = names.iter().take(NAMES_PAGE).collect();
-            b.extend_from_slice(&[21, names.len() as u8]);
+            b.push(21);
+            b.extend_from_slice(&you.to_le_bytes());
+            b.push(names.len() as u8);
             for (id, name) in names {
                 let name = truncate(name);
-                b.extend_from_slice(&[*id, name.len() as u8]);
+                b.extend_from_slice(&id.to_le_bytes());
+                b.push(name.len() as u8);
                 b.extend_from_slice(name.as_bytes());
             }
         }
         Msg::Look { id, look } => {
-            b.extend_from_slice(&[8, *id]);
+            b.push(8);
+            b.extend_from_slice(&id.to_le_bytes());
             b.extend_from_slice(&(look.len() as u16).to_le_bytes());
             b.extend_from_slice(look);
         }
         Msg::State { id, seq, state } => {
-            b.extend_from_slice(&[4, *id]);
+            b.push(4);
+            b.extend_from_slice(&id.to_le_bytes());
             b.extend_from_slice(&seq.to_le_bytes());
             let (kind, form) = match state.place {
                 Place::Interior(f) => (0u8, f),
@@ -145,7 +153,10 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
             b.push(state.health);
             b.push(state.weapon_mods);
         }
-        Msg::Bye { id } => b.extend_from_slice(&[5, *id]),
+        Msg::Bye { id } => {
+            b.push(5);
+            b.extend_from_slice(&id.to_le_bytes());
+        }
         Msg::Restarting => b.push(28),
         Msg::Npcs { seq, npcs } => {
             b.push(9);
@@ -231,12 +242,13 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
         }
         Msg::Revive { target, by, perks } => {
             b.push(14);
-            b.push(*target);
-            b.push(*by);
+            b.extend_from_slice(&target.to_le_bytes());
+            b.extend_from_slice(&by.to_le_bytes());
             b.push(*perks);
         }
         Msg::Table { id, table, game, seq, blob } => {
-            b.extend_from_slice(&[15, *id]);
+            b.push(15);
+            b.extend_from_slice(&id.to_le_bytes());
             b.extend_from_slice(&table.to_le_bytes());
             b.push(*game);
             b.extend_from_slice(&seq.to_le_bytes());
@@ -244,7 +256,8 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
             b.extend_from_slice(blob);
         }
         Msg::Anim { id, seq, cue } => {
-            b.extend_from_slice(&[16, *id]);
+            b.push(16);
+            b.extend_from_slice(&id.to_le_bytes());
             b.extend_from_slice(&seq.to_le_bytes());
             b.extend_from_slice(&[cue.kind, cue.style, u8::from(cue.power_armor)]);
             b.extend_from_slice(&cue.item.to_le_bytes());
@@ -255,7 +268,8 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
             }
         }
         Msg::Progress { id, seq, what } => {
-            b.extend_from_slice(&[18, *id]);
+            b.push(18);
+            b.extend_from_slice(&id.to_le_bytes());
             b.extend_from_slice(&seq.to_le_bytes());
             put_progress(&mut b, what);
         }
@@ -610,7 +624,7 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
         }
         3 => Msg::Full,
         4 => {
-            let id = r.u8()?;
+            let id = r.u32()?;
             let seq = r.u32()?;
             let place = match (r.u8()?, r.u32()?) {
                 (0, f) => Place::Interior(f),
@@ -648,12 +662,12 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
             state.weapon_mods = r.u8()? & 7;
             Msg::State { id, seq, state }
         }
-        5 => Msg::Bye { id: r.u8()? },
+        5 => Msg::Bye { id: r.u32()? },
         28 => Msg::Restarting,
         6 => Msg::Who,
         7 => Msg::Ping,
         8 => {
-            let id = r.u8()?;
+            let id = r.u32()?;
             let len = u16::from_le_bytes(r.take(2)?.try_into().ok()?) as usize;
             if len > LOOK_MAX {
                 return None;
@@ -688,10 +702,9 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
             Msg::Hit { id, hit: r.take(len)?.to_vec() }
         }
         12 => Msg::Unlock { reference: r.u32()?, terminal: r.u8()? != 0 },
-        // A build before the perks byte sends two bytes.
-        14 => Msg::Revive { target: r.u8()?, by: r.u8()?, perks: r.u8().unwrap_or(0) },
+        14 => Msg::Revive { target: r.u32()?, by: r.u32()?, perks: r.u8()? },
         15 => {
-            let (id, table, game, seq) = (r.u8()?, r.u32()?, r.u8()?, r.u32()?);
+            let (id, table, game, seq) = (r.u32()?, r.u32()?, r.u8()?, r.u32()?);
             let len = r.u16()? as usize;
             if len > TABLE_MAX {
                 return None;
@@ -699,7 +712,7 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
             Msg::Table { id, table, game, seq, blob: r.take(len)?.to_vec() }
         }
         16 => {
-            let (id, seq) = (r.u8()?, r.u16()?);
+            let (id, seq) = (r.u32()?, r.u16()?);
             let (kind, style, power_armor, item) = (r.u8()?, r.u8()?, r.u8()? != 0, r.u32()?);
             let mut text = || -> Option<String> {
                 let len = r.u8()? as usize;
@@ -712,7 +725,7 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
             Msg::Anim { id, seq, cue: AnimCue { kind, style, power_armor, item, edid, clip } }
         }
         18 => {
-            let (id, seq) = (r.u8()?, r.u16()?);
+            let (id, seq) = (r.u32()?, r.u16()?);
             let what = get_progress(&mut r)?;
             Msg::Progress { id, seq, what }
         }
@@ -768,20 +781,21 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
             Msg::Wear { npcs }
         }
         21 => {
+            let you = r.u32()?;
             let n = r.u8()? as usize;
             if n > NAMES_PAGE {
                 return None;
             }
             let mut names = Vec::with_capacity(n);
             for _ in 0..n {
-                let id = r.u8()?;
+                let id = r.u32()?;
                 let len = r.u8()? as usize;
                 if len > NAME_MAX {
                     return None;
                 }
                 names.push((id, String::from_utf8_lossy(r.take(len)?).into_owned()));
             }
-            Msg::Names { names }
+            Msg::Names { you, names }
         }
         _ => return None,
     };

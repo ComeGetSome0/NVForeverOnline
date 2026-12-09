@@ -564,7 +564,11 @@ impl Progress {
     }
 
     /// The one player a host's message is for, when it is for one alone: it is sent to
-    /// that player only (protocol 143; the others dropped it before).
+    /// that player only (protocol 143; the others dropped it before). `to` is the link's
+    /// address of the player (its slot), which the link sends to only while the session the
+    /// game named holds it (`Session::set_sessions`); kill and hit credit too since 183
+    /// (§26.57: before, every guest heard them, and a new player in the slot of one who had
+    /// just left took the credit).
     pub fn for_one(&self) -> Option<u8> {
         match self {
             Progress::TalkView { to, .. }
@@ -572,7 +576,9 @@ impl Progress {
             | Progress::CharSync { to, .. }
             | Progress::CharDelta { to, .. }
             | Progress::PlayerChange { to, .. }
-            | Progress::OnlineReward { to, .. } => Some(*to),
+            | Progress::OnlineReward { to, .. }
+            | Progress::KillCredit { to, .. }
+            | Progress::HitCredit { to, .. } => Some(*to),
             _ => None,
         }
     }
@@ -645,6 +651,18 @@ impl LineView {
     }
 }
 
+/// A player as the other players know it: its character's public id (the database's,
+/// `nvf_store::CharacterRow::id`, online-server.md §26.57), the same over reconnects and
+/// server restarts and never another character's. 0 is the host (an online server has no
+/// player of its own). The link's slot is the host's address of a player only: on the
+/// host the events name the sender by its slot ([`Event`]), on a guest by its public id.
+pub type PlayerId = u32;
+
+/// What the link heard. A player's events name it by [`PlayerId`] where one player is told
+/// of another: on a guest its public id, on the host its slot (as a `PlayerId`; the host's
+/// game turns it into its session at once, nvforever `online::server::sessions`). The ones
+/// only ever from the host (0) or about a guest's own link name its slot.
+///
 /// What [`Link::events`] reports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -660,14 +678,14 @@ pub enum Event {
     /// `generation` numbers this player among every one the link has taken (a player in a
     /// slot another had is another generation; one back from a dropout keeps its own,
     /// `crate::sessions::SessionId`); 0 on a guest.
-    Joined { id: u8, name: String, generation: u32 },
-    State { id: u8, state: PlayerState },
+    Joined { id: PlayerId, name: String, generation: u32 },
+    State { id: PlayerId, state: PlayerState },
     /// A peer went quiet; it keeps its slot for [`GRACE`].
-    Lost(u8),
+    Lost(PlayerId),
     /// A lost peer is back.
-    Back(u8),
+    Back(PlayerId),
     /// A peer left, or was lost for longer than [`GRACE`].
-    Left(u8),
+    Left(PlayerId),
     /// The host went quiet (guests only); trying to reconnect.
     HostLost,
     /// The host answered again (guests only).
@@ -683,9 +701,9 @@ pub enum Event {
     /// taken (guests only).
     HostKeyChanged { addr: SocketAddr, pinned: Vec<u8>, heard: Vec<u8> },
     /// A peer's look, when first heard or changed.
-    Look { id: u8, look: Vec<u8> },
+    Look { id: PlayerId, look: Vec<u8> },
     /// A player's name, when first heard or changed (guests only; [`Msg::Names`]).
-    Named { id: u8, name: String },
+    Named { id: PlayerId, name: String },
     /// Some of the host's NPCs, as it draws them (guests only).
     Npcs(Vec<NpcState>),
     /// Guest `id` hit an NPC (host only; each hit once).
@@ -709,15 +727,15 @@ pub enum Event {
     Campfire { id: u8, reference: u32 },
     /// Player `by` revived this player, with its online perks ([`revive_perk`]). It may
     /// come more than once.
-    Revived { by: u8, perks: u8 },
+    Revived { by: PlayerId, perks: u8 },
     /// Player `id` at a table: a view (newest only; `game` [`TABLE_LEFT`]: it left), or
     /// an action (`game` with [`TABLE_ACTION`], each once).
-    Table { id: u8, table: u32, game: u8, blob: Vec<u8> },
+    Table { id: PlayerId, table: u32, game: u8, blob: Vec<u8> },
     /// Player `id` plays an animation for an item (each once).
-    Anim { id: u8, cue: AnimCue },
+    Anim { id: PlayerId, cue: AnimCue },
     /// Shared progression from player `id` (each once; [`Progress::host_only`] ones only
     /// from the host).
-    Progress { id: u8, what: Progress },
+    Progress { id: PlayerId, what: Progress },
     /// An item of the reliable stream from player `id` (the host: 0), once and in order.
     Reliable { id: u8, item: Vec<u8> },
     /// The reliable stream with player `id` started again (a guest's Hello on the host;
@@ -746,19 +764,10 @@ impl Event {
     /// dropout, return and leaving; `None` for what only a guest hears from the host.
     pub fn sender(&self) -> Option<u8> {
         match self {
-            Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } | Event::Stalled { id } | Event::Overflow { id, .. } | Event::QueueHigh { id, .. } => Some(*id),
-            Event::State { id, .. }
-            | Event::Named { id, .. }
-            | Event::Look { id, .. }
-            | Event::Inputs { id, .. }
-            | Event::Reliable { id, .. }
-            | Event::Hit { id, .. }
-            | Event::Unlocked { id, .. }
-            | Event::Door { id, .. }
-            | Event::Campfire { id, .. }
-            | Event::Table { id, .. }
-            | Event::Anim { id, .. }
-            | Event::Progress { id, .. } => Some(*id),
+            Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) => u8::try_from(*id).ok(),
+            Event::RelReset { id } | Event::Stalled { id } | Event::Overflow { id, .. } | Event::QueueHigh { id, .. } => Some(*id),
+            Event::State { id, .. } | Event::Named { id, .. } | Event::Look { id, .. } | Event::Table { id, .. } | Event::Anim { id, .. } | Event::Progress { id, .. } => u8::try_from(*id).ok(),
+            Event::Inputs { id, .. } | Event::Reliable { id, .. } | Event::Hit { id, .. } | Event::Unlocked { id, .. } | Event::Door { id, .. } | Event::Campfire { id, .. } => Some(*id),
             Event::Welcomed(_)
             | Event::Refused
             | Event::HostLost

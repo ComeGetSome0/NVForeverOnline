@@ -84,17 +84,27 @@ impl AccountId {
 }
 
 /// A kept character as the database keys it (its account's name, case ignored; one
-/// character an account).
+/// character an account) and its public id: the number the players know it by on the wire
+/// (`net::PlayerId`, schema 10, online-server.md §26.57), given once by the database and
+/// never to another character.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CharacterId(String);
+pub struct CharacterId {
+    name: String,
+    public: u32,
+}
 
 impl CharacterId {
-    pub fn new(name: &str) -> Self {
-        Self(name.trim().to_lowercase())
+    pub fn new(name: &str, public: u32) -> Self {
+        Self { name: name.trim().to_lowercase(), public }
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.name
+    }
+
+    /// Its public id (never 0: that is the server's).
+    pub fn public(&self) -> u32 {
+        self.public
     }
 }
 
@@ -263,9 +273,21 @@ impl Sessions {
     }
 
     /// The sessions taking messages (not closing), as the link's view of them
-    /// (`net::Session::set_sessions`): slot and generation.
-    pub fn view(&self) -> std::collections::HashMap<u8, u32> {
-        self.by_slot.values().filter(|e| e.closing.is_none()).map(|e| (e.id.slot(), e.id.generation)).collect()
+    /// (`net::Session::set_sessions`): slot, generation and public id (0 before its
+    /// character is loaded).
+    pub fn view(&self) -> std::collections::HashMap<u8, (u32, u32)> {
+        self.by_slot.values().filter(|e| e.closing.is_none()).map(|e| (e.id.slot(), (e.id.generation, e.character.as_ref().map_or(0, CharacterId::public)))).collect()
+    }
+
+    /// Session `id`'s public id, once its character is loaded (closing or not).
+    pub fn public(&self, id: SessionId) -> Option<u32> {
+        self.get(id).and_then(|e| e.character.as_ref()).map(CharacterId::public)
+    }
+
+    /// The live session whose character has public id `public` (one at most: a character is
+    /// its account's, and an account is held by one session).
+    pub fn by_public(&self, public: u32) -> Option<SessionId> {
+        (public != 0).then(|| self.by_slot.values().find(|e| e.closing.is_none() && e.character.as_ref().is_some_and(|c| c.public == public)).map(|e| e.id)).flatten()
     }
 
     pub fn len(&self) -> usize {
@@ -325,6 +347,11 @@ impl Sessions {
     /// The server keeps session `id`'s character (read back or made): its movement is
     /// taken from now. Whether it stepped there (only from [`Phase::Authenticated`]).
     pub fn character_loaded(&mut self, id: SessionId, character: CharacterId) -> bool {
+        // One character is in the world once: a public id another session holds is refused
+        // (its account is held by that one already; this is the last word, §26.57).
+        if self.by_public(character.public).is_some_and(|other| other != id) {
+            return false;
+        }
         self.step(id, Phase::Authenticated, Phase::CharacterLoaded, |e| e.character = Some(character))
     }
 
@@ -460,16 +487,65 @@ mod tests {
         let a = sid(1, 1);
         assert!(s.open(a, now).is_none());
         assert_eq!(s.phase(a), Some(Phase::Connected));
-        assert!(!s.character_loaded(a, CharacterId::new("Six")), "no character before the log-in");
+        assert!(!s.character_loaded(a, CharacterId::new("Six", 6)), "no character before the log-in");
         let t = s.reserve(a, "Six").unwrap();
         assert!(s.authenticated(&t, "Six"));
         assert!(!s.synchronizing(a), "not let in before its character");
-        assert!(s.character_loaded(a, CharacterId::new("six")));
+        assert!(s.character_loaded(a, CharacterId::new("six", 6)));
+        assert_eq!((s.public(a), s.by_public(6), s.by_public(7), s.by_public(0)), (Some(6), Some(a), None, None));
+        assert_eq!(s.view().get(&a.slot()), Some(&(a.generation, 6)));
         assert!(!s.playing(a));
         assert!(s.synchronizing(a) && s.playing(a));
         assert_eq!(s.phase(a), Some(Phase::Playing));
         assert_eq!(s.account(a), Some(&AccountId::new("SIX")));
         assert_eq!(s.name(a), Some("Six"));
+    }
+
+    /// A slot taken again (§26.57): the one who left is named by its public id by no one,
+    /// the new player by its own; the old id is never the new player's.
+    #[test]
+    fn a_public_id_names_no_one_once_its_slot_is_taken_again() {
+        let (mut s, now) = (Sessions::default(), Instant::now());
+        let (old, new) = (sid(3, 1), sid(3, 2));
+        s.open(old, now);
+        let t = s.reserve(old, "Cass").unwrap();
+        assert!(s.authenticated(&t, "Cass") && s.character_loaded(old, CharacterId::new("Cass", 70)));
+        assert_eq!(s.by_public(70), Some(old));
+        // A trade, a wager or a hit named player 70 then; it leaves and Boone takes slot 3.
+        let (_, why) = s.close(old).unwrap();
+        assert!(why.is_none());
+        s.open(new, now);
+        assert_eq!((s.by_public(70), s.public(new)), (None, None), "before its character, the new player has no public id");
+        let t = s.reserve(new, "Boone").unwrap();
+        assert!(s.authenticated(&t, "Boone") && s.character_loaded(new, CharacterId::new("Boone", 71)));
+        assert_eq!((s.by_public(70), s.by_public(71)), (None, Some(new)), "what named player 70 reaches nobody");
+        assert_eq!(s.view().get(&3), Some(&(2, 71)));
+        // Cass back in another slot: the same id, the same character.
+        let back = sid(4, 3);
+        s.open(back, now);
+        let t = s.reserve(back, "cass").unwrap();
+        assert!(s.authenticated(&t, "cass") && s.character_loaded(back, CharacterId::new("Cass", 70)));
+        assert_eq!((s.by_public(70), s.by_public(71)), (Some(back), Some(new)));
+    }
+
+    /// One character is never twice in the world: a second session loading a public id
+    /// a live session has is refused.
+    #[test]
+    fn one_character_is_never_in_the_world_twice() {
+        let (mut s, now) = (Sessions::default(), Instant::now());
+        let (a, b) = (sid(1, 1), sid(2, 2));
+        for (id, name) in [(a, "Veronica"), (b, "Arcade")] {
+            s.open(id, now);
+            let t = s.reserve(id, name).unwrap();
+            assert!(s.authenticated(&t, name));
+        }
+        assert!(s.character_loaded(a, CharacterId::new("Veronica", 9)));
+        assert!(!s.character_loaded(b, CharacterId::new("Veronica", 9)), "the same character twice");
+        assert_eq!((s.phase(b), s.by_public(9)), (Some(Phase::Authenticated), Some(a)));
+        // Its account is held too: the same name is refused at the log-in already.
+        let c = sid(3, 3);
+        s.open(c, now);
+        assert!(matches!(s.reserve(c, "VERONICA"), Err(Refusal::Taken)));
     }
 
     #[test]

@@ -156,15 +156,18 @@ fn progress_reaches_everyone_once() {
             seen[i].extend(s.take_events());
         }
     }
-    assert_eq!(progress(&seen[0]), [Event::Progress { id: ida, what: Progress::TalkStart { npc: 0x0010_4C1D } }]);
+    assert_eq!(progress(&seen[0]), [Event::Progress { id: PlayerId::from(ida), what: Progress::TalkStart { npc: 0x0010_4C1D } }]);
     assert!(progress(&seen[1]).is_empty(), "not back to its sender");
     assert!(progress(&seen[2]).is_empty(), "a guest's credit is dropped and its talk not passed on");
     let credit = Progress::KillCredit { to: ida, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 25, karma: -5, killer: true, infamy: Vec::new() };
     let hit = Progress::HitCredit { to: ida, target: 0x0010_4C1D, weapon: 0, part: u32::MAX, dealt: 9, critical: true, crippled: false };
     host.send_progress(credit.clone());
     host.send_progress(hit.clone());
-    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| progress(&seen[1]).len() == 2 && progress(&seen[2]).len() == 2);
+    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| progress(&seen[1]).len() == 2);
     assert_eq!(progress(&seen[1]), [Event::Progress { id: 0, what: credit }, Event::Progress { id: 0, what: hit }]);
+    // A credit goes to its player only (protocol 183, §26.57): a slot's next player
+    // never gets the last one's.
+    assert!(progress(&seen[2]).is_empty(), "{:?}", progress(&seen[2]));
 }
 
 /// A host takes as many guests as its cap says; one more is told the game is full.
@@ -204,8 +207,8 @@ fn a_guest_not_hearing_another_keeps_it_present_by_the_roster() {
             s.tick(clock);
             for e in s.take_events() {
                 match e {
-                    Event::State { id, .. } if i == 1 && id == idb => heard[0] = true,
-                    Event::State { id, .. } if i == 2 && id == ida => heard[1] = true,
+                    Event::State { id, .. } if i == 1 && id == PlayerId::from(idb) => heard[0] = true,
+                    Event::State { id, .. } if i == 2 && id == PlayerId::from(ida) => heard[1] = true,
                     Event::Lost(id) if i > 0 && id != 0 => lost[i - 1] = true,
                     _ => {}
                 }
@@ -221,10 +224,10 @@ fn a_guest_not_hearing_another_keeps_it_present_by_the_roster() {
 /// A page of names round-trips; a packet with more is refused.
 #[test]
 fn the_names_go_in_pages() {
-    let names: Vec<(u8, String)> = (0..NAMES_PAGE as u8).map(|i| (i, "N".repeat(NAME_MAX))).collect();
-    let bytes = encode(&Msg::Names { names: names.clone() });
+    let names: Vec<(PlayerId, String)> = (0..NAMES_PAGE as u32).map(|i| (i * 70_001, "N".repeat(NAME_MAX))).collect();
+    let bytes = encode(&Msg::Names { you: 70_001, names: names.clone() });
     assert!(bytes.len() < 1200, "{} bytes", bytes.len());
-    assert_eq!(decode(&bytes), Some(Msg::Names { names }));
+    assert_eq!(decode(&bytes), Some(Msg::Names { you: 70_001, names }));
 }
 
 /// Each guest learns the host's name and the other guest's, never its own.
@@ -239,12 +242,12 @@ fn guests_learn_every_players_name() {
     let named = |v: &[Event]| v.iter().filter_map(|e| if let Event::Named { id, name } = e { Some((*id, name.clone())) } else { None }).collect::<Vec<_>>();
     let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| named(&seen[1]).len() >= 2 && named(&seen[2]).len() >= 2);
     let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
-    let sorted = |mut v: Vec<(u8, String)>| {
+    let sorted = |mut v: Vec<(PlayerId, String)>| {
         v.sort();
         v
     };
-    assert_eq!(sorted(named(&seen[1])), sorted(vec![(0, "Alpha".into()), (idb, "G1".into())]));
-    assert_eq!(sorted(named(&seen[2])), sorted(vec![(0, "Alpha".into()), (ida, "G0".into())]));
+    assert_eq!(sorted(named(&seen[1])), sorted(vec![(0, "Alpha".into()), (PlayerId::from(idb), "G1".into())]));
+    assert_eq!(sorted(named(&seen[2])), sorted(vec![(0, "Alpha".into()), (PlayerId::from(ida), "G0".into())]));
     assert!(named(&seen[0]).is_empty(), "the host has the names from the guests' Hello");
 }
 
@@ -258,14 +261,14 @@ fn revives_reach_the_one_revived() {
     let step = Duration::from_millis(20);
     run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
     let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
-    a.send_revive(idb, revive_perk::CURE_RADS);
+    a.send_revive(PlayerId::from(idb), revive_perk::CURE_RADS);
     let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[2].iter().any(|e| matches!(e, Event::Revived { .. })));
-    assert!(seen[2].contains(&Event::Revived { by: ida, perks: revive_perk::CURE_RADS }));
+    assert!(seen[2].contains(&Event::Revived { by: PlayerId::from(ida), perks: revive_perk::CURE_RADS }));
     assert!(!seen[0].iter().any(|e| matches!(e, Event::Revived { .. })));
     b.send_revive(0, 0);
     let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::Revived { .. })));
-    assert!(seen[0].contains(&Event::Revived { by: idb, perks: 0 }));
-    host.send_revive(ida, 0);
+    assert!(seen[0].contains(&Event::Revived { by: PlayerId::from(idb), perks: 0 }));
+    host.send_revive(PlayerId::from(ida), 0);
     let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Revived { .. })));
     assert!(seen[1].contains(&Event::Revived { by: 0, perks: 0 }));
 }
@@ -388,8 +391,8 @@ fn animations_reach_everyone_once() {
             seen[i].extend(s.take_events());
         }
     }
-    assert_eq!(anims(&seen[0]), [Event::Anim { id: ida, cue: cue.clone() }]);
-    assert_eq!(anims(&seen[2]), [Event::Anim { id: ida, cue: cue.clone() }]);
+    assert_eq!(anims(&seen[0]), [Event::Anim { id: PlayerId::from(ida), cue: cue.clone() }]);
+    assert_eq!(anims(&seen[2]), [Event::Anim { id: PlayerId::from(ida), cue: cue.clone() }]);
     assert!(anims(&seen[1]).is_empty(), "not back to its sender");
     host.send_anim(cue.clone());
     let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| !anims(&seen[1]).is_empty() && !anims(&seen[2]).is_empty());
@@ -414,17 +417,17 @@ fn host_relays_between_guests() {
     a.set_state(state(10.0));
     host.set_state(state(99.0));
     let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| {
-        seen[0].contains(&Event::State { id: ida, state: state(10.0) })
-            && seen[2].contains(&Event::State { id: ida, state: state(10.0) })
+        seen[0].contains(&Event::State { id: PlayerId::from(ida), state: state(10.0) })
+            && seen[2].contains(&Event::State { id: PlayerId::from(ida), state: state(10.0) })
             && seen[1].contains(&Event::State { id: 0, state: state(99.0) })
     });
     // From its state, or earlier from the host's names (`Msg::Names`).
-    let joined = Event::Joined { id: ida, name: String::new(), generation: 0 };
+    let joined = Event::Joined { id: PlayerId::from(ida), name: String::new(), generation: 0 };
     assert!(seen[2].contains(&joined) || welcomed[2].contains(&joined));
 
     a.bye();
     drop(a);
-    run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[0].contains(&Event::Left(ida)) && seen[1].contains(&Event::Left(ida)));
+    run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[0].contains(&Event::Left(PlayerId::from(ida))) && seen[1].contains(&Event::Left(PlayerId::from(ida))));
 }
 
 /// A guest's table view reaches the host and the other guest, again while it stays;
@@ -442,7 +445,7 @@ fn tables_are_relayed_and_actions_taken_once() {
     let ida = a.id().unwrap();
     let view = TableView { table: 0x0010_C1DB, game: 1, blob: vec![4, 5, 6] };
     a.set_table(Some(view.clone()));
-    let shown = Event::Table { id: ida, table: view.table, game: 1, blob: vec![4, 5, 6] };
+    let shown = Event::Table { id: PlayerId::from(ida), table: view.table, game: 1, blob: vec![4, 5, 6] };
     let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[0].contains(&shown) && seen[2].contains(&shown));
     assert!(!seen[1].iter().any(|e| matches!(e, Event::Table { .. })), "not back to its sender");
     // Sent again while it stays: a guest that joins later sees it.
@@ -461,7 +464,7 @@ fn tables_are_relayed_and_actions_taken_once() {
     }
 
     a.set_table(None);
-    let left = Event::Table { id: ida, table: view.table, game: TABLE_LEFT, blob: Vec::new() };
+    let left = Event::Table { id: PlayerId::from(ida), table: view.table, game: TABLE_LEFT, blob: Vec::new() };
     run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[0].contains(&left) && seen[2].contains(&left));
 }
 
@@ -595,9 +598,9 @@ fn looks_reach_everyone_once() {
     host.set_look(vec![0, 7]);
     a.set_look(vec![1, 2, 3]);
     let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| {
-        seen[0].contains(&Event::Look { id: ida, look: vec![1, 2, 3] })
+        seen[0].contains(&Event::Look { id: PlayerId::from(ida), look: vec![1, 2, 3] })
             && seen[1].contains(&Event::Look { id: 0, look: vec![0, 7] })
-            && seen[2].contains(&Event::Look { id: ida, look: vec![1, 2, 3] })
+            && seen[2].contains(&Event::Look { id: PlayerId::from(ida), look: vec![1, 2, 3] })
             && seen[2].contains(&Event::Look { id: 0, look: vec![0, 7] })
     });
     // Sent again every LOOK_EVERY, reported once.
@@ -641,8 +644,8 @@ fn a_quiet_guest_keeps_its_slot_and_comes_back() {
     clock += LOST_AFTER + Duration::from_secs(1);
     host.tick(clock);
     let events = host.take_events();
-    assert!(events.contains(&Event::Lost(id)), "{events:?}");
-    assert!(!events.contains(&Event::Left(id)), "dropped too soon: {events:?}");
+    assert!(events.contains(&Event::Lost(PlayerId::from(id))), "{events:?}");
+    assert!(!events.contains(&Event::Left(PlayerId::from(id))), "dropped too soon: {events:?}");
 
     // It comes back on a fresh socket with the same token.
     let Role::Guest { token, .. } = a.role else { unreachable!() };
@@ -650,7 +653,7 @@ fn a_quiet_guest_keeps_its_slot_and_comes_back() {
     drop(a);
     back.set_state(state(2.0));
     let seen = run(&mut [&mut host, &mut back], &mut clock, step, |seen| {
-        seen[0].contains(&Event::Back(id)) && seen[0].contains(&Event::State { id, state: state(2.0) })
+        seen[0].contains(&Event::Back(PlayerId::from(id))) && seen[0].contains(&Event::State { id: PlayerId::from(id), state: state(2.0) })
     });
     assert_eq!(back.id(), Some(id), "same slot");
     assert!(!seen[0].iter().any(|e| matches!(e, Event::Joined { .. })), "not a new guest: {:?}", seen[0]);
@@ -743,7 +746,7 @@ fn the_hosts_name_for_a_guest_stands() {
     });
     let ida = a.id().unwrap();
     host.name_guest(ida, "Cass");
-    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[2].contains(&Event::Named { id: ida, name: "Cass".into() }));
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[2].contains(&Event::Named { id: PlayerId::from(ida), name: "Cass".into() }));
     let p = host.peers.iter().find(|p| p.id == ida).unwrap();
     let (token, addr) = (p.token, p.addr.unwrap());
     host.host_handle(Msg::Hello { token, epoch: 0, name: "Other".into() }, addr, clock);
@@ -942,7 +945,7 @@ fn a_stalled_stream_starts_again_and_the_guest_converges() {
     let mut stalled = false;
     for seq in 1001..1041 {
         clock += Duration::from_millis(250);
-        host.host_handle(Msg::State { id, seq, state: state(1.0) }, addr, clock);
+        host.host_handle(Msg::State { id: PlayerId::from(id), seq, state: state(1.0) }, addr, clock);
         host.tick(clock);
         stalled |= host.take_events().contains(&Event::Stalled { id });
     }
@@ -1045,7 +1048,7 @@ fn hear_all(table: &mut Sessions, events: &[Event], now: Instant) -> Vec<Heard> 
 fn joined(seen: &[Event], id: u8) -> SessionId {
     seen.iter()
         .find_map(|e| match e {
-            Event::Joined { id: i, generation, .. } if *i == id => Some(SessionId::new(id, *generation)),
+            Event::Joined { id: i, generation, .. } if *i == PlayerId::from(id) => Some(SessionId::new(id, *generation)),
             _ => None,
         })
         .expect("joined")
@@ -1133,7 +1136,7 @@ fn sessions_a_late_answer_after_leaving_is_dropped() {
     drop(a);
     // Another player is in the slot before the answer comes.
     let mut b = Session::join(&[addr], "B", new_token()).unwrap();
-    let seen = run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[0].contains(&Event::Left(sa.slot())) && seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let seen = run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[0].contains(&Event::Left(PlayerId::from(sa.slot()))) && seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
     hear_all(&mut table, &seen[0], clock);
     let sb = joined(&seen[0], b.id().unwrap());
     assert_eq!(sb.slot(), sa.slot());
@@ -1166,7 +1169,7 @@ fn sessions_a_return_from_a_new_address_is_the_same_session() {
     let mut back = Session::join(&[addr], "A", token).unwrap();
     drop(a);
     back.set_state(state(2.0));
-    let seen = run(&mut [&mut host, &mut back], &mut clock, step, |seen| seen[0].contains(&Event::Back(id)));
+    let seen = run(&mut [&mut host, &mut back], &mut clock, step, |seen| seen[0].contains(&Event::Back(PlayerId::from(id))));
     let heard = hear_all(&mut table, &seen[0], clock);
     assert!(heard.iter().all(|h| !matches!(h, Heard::Opened { .. } | Heard::Closed(..))), "{heard:?}");
     assert_eq!(host.session(id), Some(s), "the link's generation is kept");
@@ -1254,7 +1257,7 @@ fn sessions_what_is_meant_for_a_session_reaches_only_it() {
     let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
     let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
     let old = joined(&seen[0], a.id().unwrap());
-    host.set_sessions(HashMap::from([(old.slot(), old.generation)]));
+    host.set_sessions(HashMap::from([(old.slot(), (old.generation, 0))]));
     a.bye();
     drop(a);
     let mut b = Session::join(&[addr], "B", new_token()).unwrap();
@@ -1268,7 +1271,7 @@ fn sessions_what_is_meant_for_a_session_reaches_only_it() {
     assert!(!seen[1].iter().any(|e| matches!(e, Event::Reliable { item, .. } if item == &vec![5])), "{:?}", seen[1]);
     // Once the game knows B, B is addressed.
     let new = host.session(old.slot()).unwrap();
-    host.set_sessions(HashMap::from([(new.slot(), new.generation)]));
+    host.set_sessions(HashMap::from([(new.slot(), (new.generation, 0))]));
     host.send_reliable(Some(new.slot()), vec![7]);
     run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Reliable { item, .. } if item == &vec![7])));
 }
@@ -1416,8 +1419,8 @@ fn a_state_lane_that_runs_over_is_sent_afresh_then_its_player_is_sent_away() {
     assert!(heard[0].contains(&Event::RelReset { id: slow_id }));
     assert!(heard[0].iter().any(|e| matches!(e, Event::QueueHigh { id, lane: Lane::State, .. } if *id == slow_id)));
     // Sent away by the link (nobody kicked it), the fast one still here with all of it.
-    assert!(heard[0].contains(&Event::Left(slow_id)));
-    assert!(!heard[0].contains(&Event::Left(fast_id)));
+    assert!(heard[0].contains(&Event::Left(PlayerId::from(slow_id))));
+    assert!(!heard[0].contains(&Event::Left(PlayerId::from(fast_id))));
     assert!(host.peers.iter().all(|p| p.id != slow_id));
     assert_eq!(state_numbers(&heard[1], 0), (0..n).collect::<Vec<_>>());
     // A new generation was started for it before it went.
@@ -1438,7 +1441,7 @@ fn an_operations_lane_that_runs_over_sends_its_player_away() {
     }
     let heard = step_all(&net, &mut host, &mut guests, 700);
     assert!(heard[0].iter().any(|e| matches!(e, Event::Overflow { lane: Lane::Ops, action: Overflow::Closing, .. })));
-    assert!(heard[0].contains(&Event::Left(id)));
+    assert!(heard[0].contains(&Event::Left(PlayerId::from(id))));
     // A guest's own: dropped, told.
     guests[0].set_limits(Limits { ops: Limit { items: 2, bytes: 64 << 10 }, ..Limits::default() });
     for i in 0..5u8 {
@@ -1589,8 +1592,8 @@ fn a_guest_hears_its_welcome_before_the_stream() {
             for e in host.take_events() {
                 if let Event::Joined { id, .. } = e {
                     for i in 0..20u8 {
-                        host.send_reliable(Some(id), vec![kind::ACCOUNT, 6, i]);
-                        host.send_reliable(Some(id), vec![kind::CHAT, i]);
+                        host.send_reliable(Some(id as u8), vec![kind::ACCOUNT, 6, i]);
+                        host.send_reliable(Some(id as u8), vec![kind::CHAT, i]);
                     }
                 }
             }
@@ -1627,7 +1630,7 @@ fn a_stream_seen_stopped_twice_in_a_minute_sends_its_player_away() {
     let stalls = heard[0].iter().filter(|e| **e == Event::Stalled { id: slow_id }).count();
     assert_eq!(stalls, 2, "{:?}", heard[0].iter().filter(|e| !matches!(e, Event::Reliable { .. } | Event::State { .. })).collect::<Vec<_>>());
     assert!(heard[0].iter().any(|e| matches!(e, Event::Overflow { id, action: Overflow::Closing, .. } if *id == slow_id)));
-    assert!(heard[0].contains(&Event::Left(slow_id)));
-    assert!(!heard[0].contains(&Event::Left(fast_id)));
+    assert!(heard[0].contains(&Event::Left(PlayerId::from(slow_id))));
+    assert!(!heard[0].contains(&Event::Left(PlayerId::from(fast_id))));
     assert!(!heard[0].contains(&Event::Stalled { id: fast_id }));
 }

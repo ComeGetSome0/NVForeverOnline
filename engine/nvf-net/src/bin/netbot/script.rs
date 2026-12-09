@@ -38,7 +38,7 @@
 //! - `talk <npc>`, `choose <n>`, `leave`, `door <reference> open|close`,
 //!   `unlock <reference> [terminal]`, `gm <item> <n>` (a game master's spawn)
 
-use nvf_net::net::{self, flag, intent, npc_flag, Event, Place, PlayerState, Progress, Session};
+use nvf_net::net::{self, flag, intent, npc_flag, Event, Place, PlayerId, PlayerState, Progress, Session};
 use nvf_net::repl::{self, chat_channel, Chat, Gm, Life, Loose, Stash, Trade, Wager};
 use std::collections::{BTreeMap, HashMap};
 
@@ -53,9 +53,9 @@ const CUE_WAIT: f32 = 150.0;
 const PUT_WAIT: f32 = 5.0;
 /// The longest a walk or a value waited for takes (seconds) before the step gives up.
 const GIVE_UP: f32 = 30.0;
-/// The other players' puppets' references as a player's game names them in a hit
-/// (nvforever `online::PUPPET_REF` + the player's slot).
-const PUPPET_REF: u32 = 0xFE00_C000;
+/// A hit's target word for another player, its public id after it (protocol 183,
+/// nvforever `online::wire::encode_hit_on`).
+const PLAYER_TARGET: u32 = u32::MAX;
 /// The Mojave's worldspace: the cell a bot's drop and death name.
 pub const MOJAVE: u32 = 0x000D_A726;
 
@@ -356,8 +356,8 @@ pub struct Runner {
     serial: u32,
     intents: u32,
     me: Option<u8>,
-    names: HashMap<String, u8>,
-    players: HashMap<u8, [f32; 3]>,
+    names: HashMap<String, PlayerId>,
+    players: HashMap<PlayerId, [f32; 3]>,
     npcs: HashMap<u32, ([f32; 3], u8)>,
     syncs: nvf_net::parts::Reassembly,
     /// Steps whose answer came, and steps refused (for the summary).
@@ -455,11 +455,12 @@ impl Runner {
             Val::Num(n) => Ok(*n),
             Val::Var(k) => self.vars.get(k).copied().ok_or(format!("${k} is not known yet")),
             Val::File(p) => std::fs::read_to_string(p).ok().and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok()).ok_or(format!("{p} names no reference yet")),
-            Val::Player(n) => self.names.get(n).map(|&s| u32::from(s)).ok_or(format!("player {n} not heard yet")),
+            Val::Player(n) => self.names.get(n).copied().ok_or(format!("player {n} not heard yet")),
         }
     }
 
-    fn slot(&self, name: &str) -> Result<u8, String> {
+    /// A player's public id, as the server named it (protocol 183).
+    fn slot(&self, name: &str) -> Result<PlayerId, String> {
         self.names.get(name).copied().ok_or(format!("player {name} not heard yet"))
     }
 
@@ -683,9 +684,9 @@ impl Runner {
             }
             Cmd::Sneak(on) => self.sneaking = *on,
             Cmd::Hit { target, damage, weapon, location, crit } => {
-                let reference = match target {
-                    Target::Player(name) => PUPPET_REF + u32::from(self.slot(name)?),
-                    Target::Npc(v) => self.get(v)?,
+                let (reference, player) = match target {
+                    Target::Player(name) => (PLAYER_TARGET, Some(self.slot(name)?)),
+                    Target::Npc(v) => (self.get(v)?, None),
                     _ => return Err("hit: no such target".into()),
                 };
                 let weapon = match weapon {
@@ -695,6 +696,9 @@ impl Runner {
                 self.attacks = self.attacks.wrapping_add(1);
                 let mut b = Vec::with_capacity(20);
                 b.extend_from_slice(&reference.to_le_bytes());
+                if let Some(p) = player {
+                    b.extend_from_slice(&p.to_le_bytes());
+                }
                 b.extend_from_slice(&damage.to_le_bytes());
                 b.extend_from_slice(&weapon.to_le_bytes());
                 b.extend_from_slice(&(*location as u32).to_le_bytes());

@@ -66,7 +66,8 @@ pub struct Wager {
     pub place: u32,
     pub item: u32,
     pub change: i32,
-    pub with: Vec<u8>,
+    /// The other players in it, by public id (`net::PlayerId`, protocol 183).
+    pub with: Vec<crate::net::PlayerId>,
 }
 
 /// The most players a [`Wager`] names.
@@ -79,7 +80,9 @@ pub fn pack_wager(w: &Wager) -> Vec<u8> {
     }
     let with = &w.with[..w.with.len().min(WAGER_WITH)];
     b.push(with.len() as u8);
-    b.extend_from_slice(with);
+    for w in with {
+        b.extend_from_slice(&w.to_le_bytes());
+    }
     b
 }
 
@@ -94,7 +97,7 @@ pub fn unpack_wager(item: &[u8]) -> Option<Wager> {
     if n > WAGER_WITH {
         return None;
     }
-    let with = r.take(n)?.to_vec();
+    let with = (0..n).map(|_| r.u32()).collect::<Option<Vec<_>>>()?;
     (r.0.is_empty() && change != i32::MIN).then_some(Wager { game, payer, place, item: form, change, with })
 }
 
