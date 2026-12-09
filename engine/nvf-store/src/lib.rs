@@ -32,6 +32,12 @@
 //!   body, one an admin placed), kept from its making to its going with its contents
 //!   ([`PlacedRow`], [`Store::set_placed`]), and the run-time numbers reserved so none is
 //!   given twice across a restart ([`Store::reserve_refs`], [`Store::refs_from`]).
+//! - **The bank** (schema 12, §26.59): a character's caps in the bank are rows of `items`
+//!   of owner kind [`OWNER_BANK`], owner the character's public id; each operation that
+//!   changes an account writes its lines in `bank_ledger` ([`LedgerRow`]) in the same
+//!   transaction as the rows (`Operation::banks`, `Operation::ledger`), so the sum of an
+//!   account's lines is its balance ([`Store::bank_check`]). A frozen account is a row of
+//!   `bank_frozen`.
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
 //!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
@@ -207,6 +213,29 @@ pub const MIGRATIONS: &[&str] = &[
     "
     INSERT OR REPLACE INTO meta (key, value) VALUES ('online-rename', 'container 2');
 ",
+    // 12 (online bank B0, §26.59): each account's lines, written with the operation that
+    // changed it ([`LedgerRow`]); the accounts an admin froze. `IF NOT EXISTS`: a file whose
+    // version was set back by hand (the tests' older files) keeps the tables it has.
+    "
+    CREATE TABLE IF NOT EXISTS bank_ledger (
+        id             INTEGER PRIMARY KEY,
+        op             TEXT NOT NULL,
+        at             INTEGER NOT NULL,
+        account        INTEGER NOT NULL,
+        delta          INTEGER NOT NULL,
+        balance_after  INTEGER NOT NULL,
+        kind           TEXT NOT NULL,
+        other          TEXT NOT NULL,
+        detail         TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS bank_ledger_by_account ON bank_ledger (account, id);
+    CREATE TABLE IF NOT EXISTS bank_frozen (
+        account  INTEGER PRIMARY KEY,
+        at       INTEGER NOT NULL,
+        who      TEXT NOT NULL,
+        reason   TEXT NOT NULL
+    );
+",
 ];
 
 /// The step (its index in [`MIGRATIONS`]) whose transaction also converts the world's
@@ -336,6 +365,40 @@ pub const OWNER_CHARACTER: &str = "character";
 /// `items.owner_kind` of a world container's (or body's) items, owner its reference as
 /// `0x` and eight hex digits (§18.1).
 pub const OWNER_CONTAINER: &str = "container";
+
+/// `items.owner_kind` of a bank account's caps (schema 12, §26.59), owner the character's
+/// public id in decimal.
+pub const OWNER_BANK: &str = "bank";
+
+/// The form a bank account's balance is counted in (caps, `fnv_game::online::bank::CAPS`).
+pub const BANK_CAPS: u32 = 0x0F;
+
+/// One line of a bank account's journal (schema 12, §26.59): what an operation changed in
+/// the account (`delta` caps, below 0 out of it) and its balance after, what it was
+/// (`kind`: deposit, withdraw, fee, transfer, admin), the other side (a character, a
+/// reference, a reason) and words for the statement. `op` and `at` are the operation's key
+/// and time, filled when read (an operation's own lines take its key when kept).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LedgerRow {
+    pub op: String,
+    pub at: i64,
+    pub account: u32,
+    pub delta: i64,
+    pub balance_after: i64,
+    pub kind: String,
+    pub other: String,
+    pub detail: String,
+}
+
+/// One account as [`Store::bank_check`] finds it: the caps its rows hold, the sum of its
+/// journal's lines, and how many lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankCheck {
+    pub account: u32,
+    pub balance: i64,
+    pub ledger: i64,
+    pub lines: i64,
+}
 
 /// `path`'s copy before a schema change, `<name>.bak-<YYYY-MM-DD>` of the day `at`
 /// (seconds since 1970, UTC).
@@ -474,6 +537,10 @@ pub struct Operation {
     pub stakes_gone: Vec<String>,
     /// The run-time containers among `containers`, kept as placed with them (§26.46).
     pub placed: Vec<PlacedRow>,
+    /// Bank accounts' rows as they are after it, by the character's public id (§26.59).
+    pub banks: Vec<(u32, Vec<ItemRow>)>,
+    /// The accounts' journal lines it writes (once: only when the operation is new).
+    pub ledger: Vec<LedgerRow>,
 }
 
 /// How an operation was kept: new, or its key was kept before (its rows written again).
@@ -829,6 +896,56 @@ impl Store {
         Ok(out)
     }
 
+    /// Every bank account with rows (§26.59): its public id and its rows (an emptied
+    /// account's marker row left out).
+    pub fn banks(&self) -> Result<Vec<(u32, Vec<ItemRow>)>, Error> {
+        banks_in(&self.db)
+    }
+
+    /// The newest `n` lines of `account`'s journal, newest first.
+    pub fn bank_ledger(&self, account: u32, n: usize) -> Result<Vec<LedgerRow>, Error> {
+        bank_ledger_in(&self.db, account, n)
+    }
+
+    /// The newest `n` lines of every account's journal, newest first, by account.
+    pub fn bank_recent(&self, n: usize) -> Result<std::collections::BTreeMap<u32, Vec<LedgerRow>>, Error> {
+        let mut st = self.db.prepare(
+            "SELECT op, at, account, delta, balance_after, kind, other, detail FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY account ORDER BY id DESC) AS k FROM bank_ledger) WHERE k <= ?1 ORDER BY account, id DESC",
+        )?;
+        let rows = st.query_map(params![n as i64], ledger_row)?;
+        let mut out: std::collections::BTreeMap<u32, Vec<LedgerRow>> = std::collections::BTreeMap::new();
+        for r in rows {
+            let r = r?;
+            out.entry(r.account).or_default().push(r);
+        }
+        Ok(out)
+    }
+
+    /// Every account that has rows or journal lines: its balance by its rows against the sum
+    /// of its lines (module notes).
+    pub fn bank_check(&self) -> Result<Vec<BankCheck>, Error> {
+        bank_check_in(&self.db)
+    }
+
+    /// The frozen accounts.
+    pub fn bank_frozen(&self) -> Result<Vec<u32>, Error> {
+        let mut st = self.db.prepare("SELECT account FROM bank_frozen ORDER BY account")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+
+    /// Freeze `account` (`who` asked, `reason`), or thaw it; an audit line says so.
+    pub fn set_frozen(&mut self, account: u32, frozen: bool, who: &str, reason: &str) -> Result<(), Error> {
+        set_frozen_in(&self.db, account, frozen, who, reason)
+    }
+
+    /// Every kept character's public id and name.
+    pub fn character_ids(&self) -> Result<Vec<(u32, String)>, Error> {
+        let mut st = self.db.prepare("SELECT id, name FROM characters WHERE id IS NOT NULL ORDER BY id")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
     /// The last `n` audit entries, newest first: (kind, who, detail).
     pub fn recent_audit(&self, n: usize) -> Result<Vec<(String, String, String)>, Error> {
         let mut st = self.db.prepare("SELECT kind, who, detail FROM audit ORDER BY id DESC LIMIT ?1")?;
@@ -927,6 +1044,12 @@ impl Store {
                         errors.push(format!("the run-time numbers below {next:#010X} could not be reserved: {e}"));
                     }
                 }
+                Op::BankFrozen { account, frozen, who, reason } => {
+                    if let Err(e) = set_frozen_in(&tx, account, frozen, &who, &reason) {
+                        errors.push(format!("account {account} could not be {}: {e}", if frozen { "frozen" } else { "thawed" }));
+                    }
+                }
+                Op::Read(f) => f(&tx),
                 Op::LoadCharacter { name, reply } => answers.push((reply, lookup_in(&tx, &name).map_err(|e| e.to_string()))),
                 Op::Flush(done) => flushes.push(done),
                 forget @ Op::ForgetOwners { .. } => forgets.push(forget),
@@ -1160,6 +1283,15 @@ fn commit_in(db: &Connection, op: &Operation) -> Result<Committed, Error> {
     }
     set_loose_in(db, &op.loose, &op.loose_gone, false)?;
     put_placed_in(db, &op.placed)?;
+    for (account, rows) in &op.banks {
+        save_items_in(db, OWNER_BANK, &account.to_string(), rows)?;
+    }
+    if new {
+        let mut st = db.prepare_cached("INSERT INTO bank_ledger (op, at, account, delta, balance_after, kind, other, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
+        for l in &op.ledger {
+            st.execute(params![op.op, now(), l.account, l.delta, l.balance_after, l.kind, l.other, l.detail])?;
+        }
+    }
     for id in &op.stakes_gone {
         db.execute("DELETE FROM stakes WHERE id = ?1", params![id])?;
     }
@@ -1171,6 +1303,52 @@ fn commit_in(db: &Connection, op: &Operation) -> Result<Committed, Error> {
         audit_in(db, &op.kind, &op.who, &op.detail)?;
     }
     Ok(if new { Committed::Saved } else { Committed::Again })
+}
+
+fn ledger_row(r: &rusqlite::Row) -> rusqlite::Result<LedgerRow> {
+    Ok(LedgerRow { op: r.get(0)?, at: r.get(1)?, account: r.get(2)?, delta: r.get(3)?, balance_after: r.get(4)?, kind: r.get(5)?, other: r.get(6)?, detail: r.get(7)? })
+}
+
+/// [`Store::banks`] on any connection.
+pub fn banks_in(db: &Connection) -> Result<Vec<(u32, Vec<ItemRow>)>, Error> {
+    let mut st = db.prepare("SELECT owner, form, count, condition, item_owner, equipped, mods, live FROM items WHERE owner_kind = ?1 AND form != 0 ORDER BY owner, id")?;
+    let rows = st.query_map(params![OWNER_BANK], |r| Ok((r.get::<_, String>(0)?, ItemRow { form: r.get(1)?, count: r.get(2)?, condition: r.get(3)?, owner: r.get(4)?, equipped: r.get(5)?, mods: r.get(6)?, live: r.get(7)? })))?;
+    let mut out: Vec<(u32, Vec<ItemRow>)> = Vec::new();
+    for row in rows {
+        let (owner, item) = row?;
+        let Ok(account) = owner.parse::<u32>() else { continue };
+        match out.last_mut() {
+            Some((a, items)) if *a == account => items.push(item),
+            _ => out.push((account, vec![item])),
+        }
+    }
+    Ok(out)
+}
+
+/// [`Store::bank_ledger`] on any connection (a read on the store's thread, [`StoreThread::read`]).
+pub fn bank_ledger_in(db: &Connection, account: u32, n: usize) -> Result<Vec<LedgerRow>, Error> {
+    let mut st = db.prepare_cached("SELECT op, at, account, delta, balance_after, kind, other, detail FROM bank_ledger WHERE account = ?1 ORDER BY id DESC LIMIT ?2")?;
+    let rows = st.query_map(params![account, n as i64], ledger_row)?;
+    rows.collect()
+}
+
+/// [`Store::bank_check`] on any connection.
+pub fn bank_check_in(db: &Connection) -> Result<Vec<BankCheck>, Error> {
+    let mut st = db.prepare(
+        "SELECT a, COALESCE((SELECT SUM(count) FROM items WHERE owner_kind = ?1 AND owner = CAST(a AS TEXT) AND form = ?2), 0), COALESCE((SELECT SUM(delta) FROM bank_ledger WHERE account = a), 0), (SELECT COUNT(*) FROM bank_ledger WHERE account = a)
+         FROM (SELECT CAST(owner AS INTEGER) AS a FROM items WHERE owner_kind = ?1 UNION SELECT account FROM bank_ledger) ORDER BY a",
+    )?;
+    let rows = st.query_map(params![OWNER_BANK, BANK_CAPS], |r| Ok(BankCheck { account: r.get(0)?, balance: r.get(1)?, ledger: r.get(2)?, lines: r.get(3)? }))?;
+    rows.collect()
+}
+
+fn set_frozen_in(db: &Connection, account: u32, frozen: bool, who: &str, reason: &str) -> Result<(), Error> {
+    if frozen {
+        db.execute("INSERT OR REPLACE INTO bank_frozen (account, at, who, reason) VALUES (?1, ?2, ?3, ?4)", params![account, now(), who, reason])?;
+    } else {
+        db.execute("DELETE FROM bank_frozen WHERE account = ?1", params![account])?;
+    }
+    audit_in(db, if frozen { "bank freeze" } else { "bank unfreeze" }, who, &format!("account {account}: {reason}"))
 }
 
 fn put_loose_in(db: &Connection, put: &[LooseRow]) -> Result<(), Error> {
@@ -1272,6 +1450,10 @@ pub enum Op {
     SetPlaced { put: Vec<(PlacedRow, Option<Vec<ItemRow>>)>, gone: Vec<u32>, seeded: bool },
     /// [`Store::reserve_refs`].
     ReserveRefs(u32),
+    /// [`Store::set_frozen`].
+    BankFrozen { account: u32, frozen: bool, who: String, reason: String },
+    /// A read on the store's connection, after the ops queued before it ([`StoreThread::read`]).
+    Read(Box<dyn FnOnce(&Connection) + Send>),
     /// [`Store::forget_owners_after_backup`], once the ops before it are committed (the copy
     /// is made outside any transaction); answered on `reply` with the rows deleted.
     ForgetOwners { backup: std::path::PathBuf, owner_kind: String, owners: Vec<String>, who: String, reply: Sender<Result<usize, String>> },
@@ -1502,6 +1684,17 @@ impl StoreThread {
     }
 
     /// [`Op::ReserveRefs`].
+    /// [`Store::set_frozen`], on the thread.
+    pub fn set_frozen(&self, account: u32, frozen: bool, who: &str, reason: &str) {
+        self.send(Op::BankFrozen { account, frozen, who: who.to_string(), reason: reason.to_string() });
+    }
+
+    /// Run `f` on the store's connection after everything queued before it (a read: what
+    /// it sees includes those writes). Its answer is `f`'s to send.
+    pub fn read(&self, f: impl FnOnce(&Connection) + Send + 'static) {
+        self.send(Op::Read(Box::new(f)));
+    }
+
     pub fn reserve_refs(&self, next: u32) {
         self.send(Op::ReserveRefs(next));
     }
@@ -2202,6 +2395,83 @@ mod tests {
         let last: Option<i64> = s.db.query_row("SELECT last_login FROM accounts WHERE name = 'Arcade'", [], |r| r.get(0)).unwrap();
         assert!(last.is_some());
         drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A bank operation (§26.59): the character's rows, the account's rows and its journal
+    /// lines in one transaction; heard again, the rows are written again but the lines are not
+    /// doubled; a failed one keeps neither side nor a line; the check finds every account's
+    /// lines summing to its balance.
+    #[test]
+    fn a_bank_operation_keeps_both_sides_and_its_lines_once() {
+        let dir = temp("bank");
+        let path = dir.join("server.sqlite3");
+        let caps = |n| ItemRow { form: BANK_CAPS, count: n, ..Default::default() };
+        let deposit = |key: &str, held: i32, balance: i32, n: i64| Operation {
+            op: key.into(),
+            kind: "bank:deposit".into(),
+            who: "Benny".into(),
+            characters: vec![("Benny".into(), vec![caps(held)])],
+            banks: vec![(7, vec![caps(balance)])],
+            ledger: vec![LedgerRow { account: 7, delta: n, balance_after: i64::from(balance), kind: "deposit".into(), other: "0xFF000100".into(), detail: format!("deposit {n}"), ..Default::default() }],
+            ..Default::default()
+        };
+        let t = StoreThread::spawn(Store::open(&path).unwrap());
+        t.save_character("Benny", row(b"x", vec![caps(100)]));
+        assert_eq!(t.commit(deposit("r:1", 60, 40, 40)).recv().unwrap(), Ok(Committed::Saved));
+        assert_eq!(t.commit(deposit("r:1", 60, 40, 40)).recv().unwrap(), Ok(Committed::Again));
+        // The database refuses the next (a full disk): neither side, no line.
+        let side = Connection::open(&path).unwrap();
+        side.execute_batch("CREATE TRIGGER no_ops BEFORE INSERT ON operations BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        assert!(t.commit(deposit("r:2", 50, 50, 10)).recv().unwrap().is_err());
+        let look = Store::open(&path).unwrap();
+        assert_eq!((look.items_of(OWNER_CHARACTER, "Benny").unwrap(), look.banks().unwrap()), (vec![caps(60)], vec![(7, vec![caps(40)])]));
+        assert_eq!(look.bank_ledger(7, 10).unwrap().len(), 1, "one line, not two");
+        side.execute_batch("DROP TRIGGER no_ops;").unwrap();
+        assert_eq!(t.commit(deposit("r:2", 50, 50, 10)).recv().unwrap(), Ok(Committed::Saved));
+        let lines = look.bank_ledger(7, 10).unwrap();
+        assert_eq!(lines.iter().map(|l| (l.op.as_str(), l.delta, l.balance_after)).collect::<Vec<_>>(), [("r:2", 10, 50), ("r:1", 40, 40)], "newest first");
+        assert_eq!(look.bank_check().unwrap(), vec![BankCheck { account: 7, balance: 50, ledger: 50, lines: 2 }]);
+        assert_eq!(look.bank_recent(1).unwrap()[&7].len(), 1);
+        // Freezing is kept, and thawing; an emptied account keeps a marker row, not read.
+        t.set_frozen(7, true, "admin", "a test");
+        t.set_frozen(9, true, "admin", "a test");
+        t.set_frozen(9, false, "admin", "a test");
+        let (tx, rx) = std::sync::mpsc::channel();
+        t.read(move |db| drop(tx.send(bank_check_in(db).map_err(|e| e.to_string()))));
+        assert_eq!(rx.recv().unwrap().unwrap().len(), 1, "a read on the thread sees the writes queued before it");
+        t.flush();
+        assert_eq!(look.bank_frozen().unwrap(), vec![7]);
+        let mut empty = deposit("r:3", 100, 0, -50);
+        empty.banks = vec![(7, Vec::new())];
+        t.commit(empty).recv().unwrap().unwrap();
+        assert_eq!(look.banks().unwrap(), Vec::new());
+        assert_eq!(look.bank_check().unwrap(), vec![BankCheck { account: 7, balance: 0, ledger: 0, lines: 3 }]);
+        assert_eq!(look.character_ids().unwrap(), vec![(1, "Benny".to_string())]);
+        drop((t, look, side));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A schema 11 file gains the bank's tables (§26.59), copied beside first, its
+    /// characters kept.
+    #[test]
+    fn a_schema_11_file_gains_the_bank() {
+        let dir = temp("schema11");
+        let path = dir.join("server.sqlite3");
+        {
+            let mut s = Store::open(&path).unwrap();
+            s.save_character("Cass", &row(b"c", vec![ItemRow { form: 0x0F, count: 9, ..Default::default() }])).unwrap();
+            drop(s);
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("DROP TABLE bank_ledger; DROP TABLE bank_frozen;").unwrap();
+            db.pragma_update(None, "user_version", 11).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.version().unwrap(), 12);
+        assert_eq!(s.load_character("Cass").unwrap().unwrap().items.len(), 1);
+        assert_eq!((s.bank_check().unwrap(), s.bank_frozen().unwrap()), (Vec::new(), Vec::new()));
+        drop(s);
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bak-")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -6,7 +6,8 @@
 //!
 //! - **Which**: a reference the world made at run time (a number at or above 0xFF000000)
 //!   whose base is a container: a player's body (`life`), a box an admin placed (`spawn`),
-//!   one a script placed. Loose items (`loose`) and actors are not these.
+//!   one a script placed; or a terminal (a bank's an admin placed, `bank place`, §26.59:
+//!   a row with no contents). Loose items (`loose`) and actors are not these.
 //! - **Made and gone** ([`sweep`], each frame the world's presence or its next number
 //!   changed): a new one is kept as a row of `placed` with its contents' rows, in one
 //!   transaction (`nvf_store::Store::set_placed`); one deleted takes its row and its
@@ -200,9 +201,9 @@ pub(in crate::online) struct Live<'w, 'a> {
     pub world: &'w mut fnv_sim::World<'a>,
 }
 
-/// Whether `base` is a container's.
+/// Whether `base` is a container's (or a terminal's, module notes).
 fn container(world: &fnv_sim::World<'_>, base: FormId) -> bool {
-    world.forms.sig(base) == Some(*b"CONT")
+    matches!(world.forms.sig(base).as_ref(), Some(b"CONT" | b"TERM"))
 }
 
 /// Run-time reference `r` as a placed container's row, if it is one standing.

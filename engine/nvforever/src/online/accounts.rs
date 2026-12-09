@@ -270,8 +270,10 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
         let refuse = |why: &str| link.send_to(sid, repl::pack_account(&Account::Answer { name: String::new(), why: why.to_string() }));
         let register = matches!(m, Account::Register { .. });
         match m {
-            Account::Register { name, password } | Account::LogIn { name, password } => {
+            Account::Register { name, password, lang } | Account::LogIn { name, password, lang } => {
                 let from = ip(sid);
+                // The language the server's own pages are written in for it (§26.59).
+                online_state.langs.insert(sid, super::lang::normal(&lang));
                 // Its plugins first (module notes).
                 if !netbot(&name, from) {
                     let why = match st.plugins.get(&sid) {
@@ -455,7 +457,8 @@ pub fn accounts_client(
                 }
                 st.sent = true;
                 info!("accounts: {} account {} on the server", if c.register { "registering" } else { "logging in to" }, c.name);
-                let m = if c.register { Account::Register { name: c.name.clone(), password: c.password.clone() } } else { Account::LogIn { name: c.name.clone(), password: c.password.clone() } };
+                let lang = fnv_util::words::language().to_string();
+                let m = if c.register { Account::Register { name: c.name.clone(), password: c.password.clone(), lang } } else { Account::LogIn { name: c.name.clone(), password: c.password.clone(), lang } };
                 link.send_reliable(None, repl::pack_account(&m));
             }
             // No account named: the log-in screen asks for one.

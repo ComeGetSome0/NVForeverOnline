@@ -176,7 +176,7 @@ pub(super) fn rows_of(inv: &fnv_sim::Inventory) -> Vec<nvf_store::ItemRow> {
 }
 
 /// Rows as an inventory (an emptied container's one row of form 0 is no item).
-fn inventory_of(rows: &[nvf_store::ItemRow]) -> fnv_sim::Inventory {
+pub(super) fn inventory_of(rows: &[nvf_store::ItemRow]) -> fnv_sim::Inventory {
     let mut inv = fnv_sim::Inventory::new();
     for r in rows.iter().filter(|r| r.form != 0 && r.count > 0) {
         let extra = fnv_sim::inventory::Extra { condition: r.condition, owner: r.owner.map(FormId), equipped: r.equipped, mods: r.mods, live: r.live };
@@ -247,6 +247,14 @@ pub fn share_containers_server(
                 let out = placed::restore(&mut persist.placed, &mut placed::Live { world: &mut sim.world }, &rows, seeded, from, |r| names.contains(&owner(r)));
                 let mut keep = out.put;
                 for (old, new) in &out.moved {
+                    // A bank's terminal under its new number (§26.59).
+                    if chars.characters.banks.placed.remove(old) {
+                        chars.characters.banks.placed.insert(*new);
+                        chars.characters.banks.rev += 1;
+                        if let Some(store) = chars.characters.store() {
+                            store.set_meta(super::server::bank::META_TERMINALS, chars.characters.banks.placed_meta());
+                        }
+                    }
                     if let Some(e) = kept.iter_mut().find(|(n, _)| *n == owner(*old)) {
                         e.0 = owner(*new);
                         if let Some(k) = keep.iter_mut().find(|(r, _)| r.reference == *new) {

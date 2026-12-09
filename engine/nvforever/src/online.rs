@@ -156,6 +156,7 @@ pub mod resources;
 mod content_http;
 mod zip;
 mod wagers;
+mod terminals;
 mod replication;
 mod leave;
 pub mod predict;
@@ -172,6 +173,8 @@ use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
 pub use server::{admin, events, loot, respawn, snapshot, vendors};
+pub(crate) use server::bank;
+pub(crate) use server::lang;
 use server::{areas, authority, checks, far_combat, gate, hits, holdings, needs, ownership, passages, sessions};
 pub(crate) use areas::private_mb;
 use client::revive;
@@ -770,6 +773,10 @@ pub(crate) struct OnlineState {
     plugin_sync: plugin_sync::PluginSync,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
+    /// The server's own terminals (`terminals`, §26.59).
+    terminals: terminals::Terminals,
+    /// Each session's language, as its log-in said (`server::lang`, §26.59).
+    langs: std::collections::BTreeMap<nvf_net::sessions::SessionId, String>,
     /// An online server's conversation views in parts (`nvf_net::parts`): the serial of
     /// the last sent, and the parts heard.
     talk_serial: u32,
@@ -922,6 +929,8 @@ impl OnlineState {
             key_refused: Default::default(),
             plugin_sync: Default::default(),
             predict: Default::default(),
+            terminals: Default::default(),
+            langs: Default::default(),
             talk_serial: 0,
             talk_in: Default::default(),
             repl: Default::default(),

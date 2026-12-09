@@ -187,7 +187,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// once the last one is gone. The names carry the receiver's own (`Msg::Names::you`).
 /// 184 (26.58, online stage 9): the magic is `NVFO` ([`MAGIC`]); no message changed. A 183
 /// game's packets (`NVCO`) are dropped and counted, and it hears nothing of a 184 one.
-pub const VERSION: u16 = 184;
+/// 185 (26.59, the bank's stage B1): an online server's own terminals (`repl::Term`,
+/// reliable item kind `repl::kind::TERM`): the server names them, the player's game draws
+/// the server's pages and sends back the row chosen.
+pub const VERSION: u16 = 185;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

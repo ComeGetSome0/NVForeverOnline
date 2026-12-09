@@ -40,6 +40,9 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, levelup_by_notice.before(nvf_play::PlaySet::Ui))
         // The game master window's role and asks (`gm`, §26.26).
         .add_systems(Update, gm::gm_client.after(replication::replicate))
+        // The server's own terminals: its list, its pages and what this player chooses
+        // (`terminals`, §26.59).
+        .add_systems(Update, super::terminals::terminals_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         .add_systems(Update, trade::trades_client.after(replication::replicate))
         // What this player stakes, wins and trades (`wagers`, §26.6).
         .add_systems(Update, wagers::wagers_client.after(replication::replicate).before(characters::keep_characters))

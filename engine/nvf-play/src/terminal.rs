@@ -49,7 +49,9 @@
 //! hacking cursor: "terminal hover: P changed points, F focus sounds, S suppressed" (the
 //! pointer's moves onto another character, or showing it, and how many of them sounded).
 
+pub mod remote;
 pub mod screen;
+pub use remote::{RemoteAsk, RemotePage, RemoteTerminals, RemoteView};
 
 use crate::interface::bc_supported;
 use crate::pause::{AidTime, Paused};
@@ -215,6 +217,8 @@ pub enum Page {
     /// The lockout screen's two lines, read from the game strings table when it opens.
     LockedOut([String; 2]),
     Menu(MenuView),
+    /// An online server's terminal: the server's pages (`remote`, online-server.md §26.59).
+    Remote(RemoteView),
 }
 
 pub struct Hacking {
@@ -393,6 +397,10 @@ pub enum TerminalInput {
     Exit,
     /// Test aid: enter a word or a pair of this kind.
     Aid(AidPick),
+    /// A digit typed (a server's page that asks for an amount, [`remote`]).
+    Digit(u8),
+    /// The last digit typed taken back.
+    Erase,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -508,13 +516,14 @@ impl Plugin for TerminalPlugin {
             .init_resource::<MenuRows>()
             .init_resource::<TerminalOpening>()
             .init_resource::<ReadEntries>()
+            .init_resource::<RemoteTerminals>()
             .insert_resource(TerminalAid { steps, science: None })
             .add_message::<OpenTerminal>()
             .add_message::<TerminalInput>()
             .add_systems(Startup, (read_words, setup_image))
             .add_systems(
                 Update,
-                (run_aid, follow_open, open, backdrop, (keys, mouse, apply, timers).chain().run_if(in_state(PlayState::Menu)), draw)
+                (run_aid, follow_open, open, remote_pages, backdrop, (keys, mouse, apply, timers).chain().run_if(in_state(PlayState::Menu)), draw)
                     .chain()
                     .after(crate::menu::open_menus)
                     .in_set(PlaySet::Ui),
@@ -688,7 +697,7 @@ fn open(
     time: AidTime,
     mut stats: ResMut<TerminalStats>,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
-    (mut doors, mut opening_anim): (Option<ResMut<crate::doors::Doors>>, ResMut<TerminalOpening>),
+    (mut doors, mut opening_anim, mut remote): (Option<ResMut<crate::doors::Doors>>, ResMut<TerminalOpening>, ResMut<RemoteTerminals>),
 ) {
     let Some(asked) = requests.read().last().copied() else { return };
     if *state.get() != PlayState::Playing || screen.0.is_some() || paused.0 {
@@ -714,6 +723,16 @@ fn open(
     }
     let now = time.elapsed_secs();
     let name = rt.game.data.name(base);
+    // An online server's terminal: neither its menu nor hacking, the server's pages (`remote`).
+    if remote.refs.contains(&asked.reference) {
+        info!("terminal: open {reference} {name}: a server's terminal, its pages asked of the server");
+        stats.opened += 1;
+        remote.out.push(RemoteAsk::Open(asked.reference));
+        rt.game.open_menu(MENU_TERMINAL);
+        screen.0 = Some(Session { reference, base, page: Page::Remote(RemoteView::connecting()) });
+        next.set(PlayState::Menu);
+        return;
+    }
     let opening = with_world(rt, &mut sim, |rt| {
         let sci = aid.science.unwrap_or_else(|| rules::science(&mut rt.game));
         rules::opening(&mut rt.game, reference, base, sci).map(|o| (o, sci))
@@ -839,6 +858,22 @@ fn keys(keys: crate::pad::ActionButtons<KeyCode>, screen: Res<TerminalScreen>, m
         send(TerminalInput::Exit);
         return;
     }
+    // A server's page that asks for an amount: digits, and Backspace takes one back.
+    if let Page::Remote(v) = &s.page {
+        if v.page.as_ref().is_some_and(|p| p.amount.is_some()) {
+            if keys.just_pressed(Backspace) && !v.typed.is_empty() {
+                send(TerminalInput::Erase);
+                return;
+            }
+            let digits = [Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
+            let pads = [Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9];
+            for d in 0..10 {
+                if keys.just_pressed(digits[d]) || keys.just_pressed(pads[d]) {
+                    send(TerminalInput::Digit(d as u8));
+                }
+            }
+        }
+    }
     if keys.any_just_pressed([Tab, Backspace]) {
         send(TerminalInput::Back);
         return;
@@ -847,8 +882,9 @@ fn keys(keys: crate::pad::ActionButtons<KeyCode>, screen: Res<TerminalScreen>, m
         send(TerminalInput::Select);
     }
     let hacking = matches!(s.page, Page::Hacking(_));
+    let typing = matches!(&s.page, Page::Remote(v) if v.page.as_ref().is_some_and(|p| p.amount.is_some()));
     // The player's tweak: 1 to 9 and 0 (the tenth) choose a row [design: docs/design/tweaks.md].
-    if !hacking && tweaks.as_ref().is_some_and(|t| t.numbered_terminal_keys) {
+    if !hacking && !typing && tweaks.as_ref().is_some_and(|t| t.numbered_terminal_keys) {
         let digits = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Digit0];
         let pads = [Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9, Numpad0];
         if let Some(row) = (0..10).find(|&i| keys.just_pressed(digits[i]) || keys.just_pressed(pads[i])) {
@@ -909,7 +945,12 @@ fn mouse(
                 out.write(TerminalInput::Select);
             }
         }
-        Page::Menu(_) => {
+        Page::Remote(v) if v.page.as_ref().is_some_and(|p| !p.note.is_empty()) => {
+            if pointer.canvas.is_some() && buttons.just_pressed(MouseButton::Left) {
+                out.write(TerminalInput::Select);
+            }
+        }
+        Page::Menu(_) | Page::Remote(_) => {
             let under = pointer.canvas.and_then(|p| rows.0.rows.iter().find(|(_, r)| r.contains(p)).map(|(i, _)| *i));
             if under != *last_row {
                 *last_row = under;
@@ -948,6 +989,7 @@ fn apply(
     mut stats: ResMut<TerminalStats>,
     mut rng: Local<Option<ChaCha8Rng>>,
     (mut sounds, mut opened, mut read, drawn): (MessageWriter<UiSound>, MessageWriter<crate::lockpick::LockOpened>, ResMut<ReadEntries>, Res<MenuRows>),
+    mut remote: ResMut<RemoteTerminals>,
 ) {
     let now = time.elapsed_secs();
     // The hover sound's gap is real time: the menu's pause and the game's speed do not
@@ -978,6 +1020,18 @@ fn apply(
         let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
         let (reference, base) = (s.reference, s.base);
         match &mut s.page {
+            Page::Remote(v) => {
+                let window = drawn.0.note.filter(|w| w.note == reference);
+                match v.input(cmd, reference.0, &mut remote, window) {
+                    remote::Did::Leave => {
+                        leave(&mut next, "a server's terminal left");
+                        return;
+                    }
+                    remote::Did::Focus => sound(UiEvent::Focus),
+                    remote::Did::Picked => sound(UiEvent::Picked),
+                    remote::Did::Nothing => {}
+                }
+            }
             Page::Hacking(h) => {
                 // The player's tweak: no leaving once a guess is made, until the game ends [design: docs/design/tweaks.md].
                 if matches!(cmd, TerminalInput::Back | TerminalInput::Exit) && h.ended.is_none() && !h.puzzle.log.is_empty() && rt.game.tweaks.no_exit_hacking {
@@ -1244,6 +1298,7 @@ fn page_key(s: &Session) -> String {
         Page::Hacking(_) => "h".into(),
         Page::LockedOut(_) => "lockout".into(),
         Page::Menu(m) => format!("m{}:{}:{:?}", m.terminal.0, m.parents.len(), m.note),
+        Page::Remote(v) => format!("r{:?}:{:?}", v.page.as_ref().map(|p| (&p.header, &p.body, p.rows.len())), v.page.as_ref().map(|p| &p.note)),
     }
 }
 
@@ -1253,6 +1308,7 @@ fn view_key(s: &Session) -> String {
         Page::Hacking(h) => format!("h{}:{}:{}:{}:{}:{:?}:{:?}", h.cursor, h.hidden, h.puzzle.log.len(), h.puzzle.attempts, h.puzzle.used.len(), h.ended.is_some(), h.puzzle.words.iter().filter(|w| w.removed).count()),
         Page::LockedOut(_) => "lockout".into(),
         Page::Menu(m) => format!("m{}:{:?}:{}:{}:{}:{}:{:?}:{}", m.terminal.0, m.items, m.selected, m.hidden, m.scroll, m.result, m.note, m.parents.len()),
+        Page::Remote(v) => format!("r{:?}:{}:{}:{}:{}", v.page, v.selected, v.hidden, v.scroll, v.result()),
     }
 }
 
@@ -1366,11 +1422,15 @@ fn close(
     script: Option<ResMut<ScriptState>>,
     doors: Option<ResMut<crate::doors::Doors>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    mut remote: ResMut<RemoteTerminals>,
 ) {
     // The player's Terminal Fade Time tweak sets the fade's length [design: docs/design/tweaks.md].
     let fade = tweaks.as_ref().filter(|t| t.terminal_fade).map_or(CLOSE_FADE, |t| t.terminal_fade_seconds);
     let had = screen.0.is_some();
     if let Some(s) = screen.0.take() {
+        if matches!(s.page, Page::Remote(_)) {
+            remote.out.push(RemoteAsk::Close(s.reference.0));
+        }
         close_model(doors.map(|d| d.into_inner()), s.reference.0);
         if let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) {
             if matches!(rt.game.menu, Some(MENU_HACKING | MENU_TERMINAL)) {
@@ -1384,6 +1444,21 @@ fn close(
         } else {
             commands.entity(e).despawn();
         }
+    }
+}
+
+/// The server's pages heard (`remote`): the open server's terminal shows its own; the
+/// others are dropped. The wait for a page is counted.
+fn remote_pages(time: Res<Time<Real>>, mut remote: ResMut<RemoteTerminals>, mut screen: ResMut<TerminalScreen>) {
+    let pages = std::mem::take(&mut remote.pages);
+    let Some(s) = screen.0.as_mut() else { return };
+    let Page::Remote(v) = &mut s.page else { return };
+    if v.page.is_none() || v.waiting {
+        v.waited += time.delta_secs();
+    }
+    for p in pages.into_iter().filter(|p| p.reference == s.reference.0) {
+        info!("terminal: server's terminal {}: page {} ({} rows{}), {:?}", s.reference, p.page, p.rows.len(), if p.note.is_empty() { String::new() } else { format!(", a note of {} lines", p.note.len()) }, p.result);
+        v.take(p);
     }
 }
 

@@ -374,7 +374,7 @@ mod tests {
     /// once logged in, everything.
     #[test]
     fn a_player_not_logged_in_is_heard_only_for_its_account() {
-        let account = Event::Reliable { id: 2, item: repl::pack_account(&repl::Account::LogIn { name: "six".into(), password: "pw".into() }) };
+        let account = Event::Reliable { id: 2, item: repl::pack_account(&repl::Account::LogIn { name: "six".into(), password: "pw".into(), lang: "en".into() }) };
         let look = Event::Look { id: 2, look: vec![1] };
         for e in [Event::Joined { id: 2, name: "Six".into(), generation: 1 }, Event::Left(2), Event::RelReset { id: 2 }, account, look] {
             assert!(admitted(&e, Phase::Connected), "{e:?}");

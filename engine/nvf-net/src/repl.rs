@@ -40,6 +40,9 @@ pub mod kind {
     pub const WAGER: u8 = 12;
     /// Both ways: an online server's game master tools ([`Gm`]).
     pub const GM: u8 = 13;
+    /// Both ways: an online server's own terminals, their pages drawn by the player's game
+    /// ([`Term`]).
+    pub const TERM: u8 = 14;
 }
 
 /// The lane an item goes on (`crate::rel`, online-server.md §26.52): the operations that
@@ -52,7 +55,7 @@ pub fn lane_of(item: &[u8], from_host: bool) -> crate::rel::Lane {
     use crate::rel::Lane;
     match item {
         [kind::ACCOUNT, 6 | 8, ..] if from_host => Lane::Bulk,
-        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT, ..] => Lane::Ops,
+        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT | kind::TERM, ..] => Lane::Ops,
         _ => Lane::State,
     }
 }
@@ -1072,10 +1075,12 @@ pub fn unpack_life(item: &[u8]) -> Option<Life> {
 /// encrypted link (`crate::secure`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Account {
-    /// Client to server: make an account and log in to it.
-    Register { name: String, password: String },
-    /// Client to server: log in.
-    LogIn { name: String, password: String },
+    /// Client to server: make an account and log in to it. `lang`: the language its game
+    /// shows (`fnv_util::words::language`, protocol 185), the one the server's own pages
+    /// are written in for it.
+    Register { name: String, password: String, lang: String },
+    /// Client to server: log in (`lang` as [`Account::Register`]'s).
+    LogIn { name: String, password: String, lang: String },
     /// Server to client: logged in to `name` (its case as kept), or `why` not (`name`
     /// empty), in words to show.
     Answer { name: String, why: String },
@@ -1107,6 +1112,9 @@ pub const FILE_CHUNK: usize = 1024;
 /// The longest name, password and answer an [`Account`] message carries (bytes).
 pub const ACCOUNT_TEXT_MAX: usize = 240;
 
+/// The longest language id a log-in carries (bytes; ASCII ids, `en`, `pt-BR`).
+pub const LANG_MAX: usize = 16;
+
 pub fn pack_account(m: &Account) -> Vec<u8> {
     let mut b = vec![kind::ACCOUNT];
     let text = |b: &mut Vec<u8>, t: &str| {
@@ -1115,15 +1123,17 @@ pub fn pack_account(m: &Account) -> Vec<u8> {
         b.extend_from_slice(t);
     };
     match m {
-        Account::Register { name, password } => {
+        Account::Register { name, password, lang } => {
             b.push(0);
             text(&mut b, name);
             text(&mut b, password);
+            text(&mut b, &lang[..lang.len().min(LANG_MAX)]);
         }
-        Account::LogIn { name, password } => {
+        Account::LogIn { name, password, lang } => {
             b.push(1);
             text(&mut b, name);
             text(&mut b, password);
+            text(&mut b, &lang[..lang.len().min(LANG_MAX)]);
         }
         Account::Answer { name, why } => {
             b.push(2);
@@ -1182,8 +1192,8 @@ pub fn unpack_account(item: &[u8]) -> Option<Account> {
         0..=2 => {
             let (a, b) = (text(&mut r)?, text(&mut r)?);
             match tag {
-                0 => Account::Register { name: a, password: b },
-                1 => Account::LogIn { name: a, password: b },
+                0 => Account::Register { name: a, password: b, lang: text(&mut r)? },
+                1 => Account::LogIn { name: a, password: b, lang: text(&mut r)? },
                 _ => Account::Answer { name: a, why: b },
             }
         }
@@ -1599,6 +1609,201 @@ pub fn in_view(eye: [f32; 3], yaw: f32, at: [f32; 3]) -> bool {
 
 // ---- reading ------------------------------------------------------------------------
 
+/// An online server's own terminals (online-server.md §26.59; the bank's, stage B1): a
+/// terminal of the world whose screen the server makes. The player's game draws the
+/// server's pages as a terminal's menu and sends back only the row chosen (or an amount
+/// typed); every rule and every number is the server's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Term {
+    /// Server to client: the references that are the server's terminals (after log-in,
+    /// and again when the list changes): activated, they open the server's pages, not
+    /// their own menu or hacking.
+    Remote { references: Vec<u32> },
+    /// Client to server: the player opened `reference`'s screen.
+    Open { reference: u32 },
+    /// Server to client: a page of `reference`'s screen.
+    Page(TermPage),
+    /// Client to server: the player chose `row` of page `page` ([`TERM_BACK`]: back, Tab or
+    /// Backspace). `serial`: the command's own number (§26.46), heard again it is not made
+    /// again.
+    Choose { reference: u32, page: u32, row: u16, serial: u32 },
+    /// Client to server: the player typed `value` on page `page` (a page with an amount).
+    Amount { reference: u32, page: u32, value: u32, serial: u32 },
+    /// Client to server: the screen closed.
+    Close { reference: u32 },
+}
+
+/// A page of a server's terminal ([`Term::Page`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TermPage {
+    pub reference: u32,
+    /// Its number: a choice names the page it was made on, the server takes it only on the
+    /// page it shows now.
+    pub page: u32,
+    /// Lines centred at the top (the bank's name).
+    pub header: Vec<String>,
+    /// Lines under them (the balance), as a terminal's welcome text.
+    pub body: Vec<String>,
+    /// The rows to choose: their line, and whether they can be chosen now.
+    pub rows: Vec<(String, bool)>,
+    /// The line at the bottom: what the last choice came to.
+    pub result: String,
+    /// A note shown instead of the rows (a statement), its lines; empty: none.
+    pub note: Vec<String>,
+    /// An amount to type: the least, the most and the one shown first.
+    pub amount: Option<(u32, u32, u32)>,
+}
+
+/// [`Term::Choose`]'s row for "back".
+pub const TERM_BACK: u16 = u16::MAX;
+/// The longest line of a [`TermPage`], bytes (longer is cut at a character's edge).
+pub const TERM_LINE: usize = 72;
+/// The most lines of each of a [`TermPage`]'s lists.
+pub const TERM_LINES: usize = 16;
+/// The most references a [`Term::Remote`] names.
+pub const TERM_REMOTE: usize = 200;
+
+pub fn pack_term(m: &Term) -> Vec<u8> {
+    let mut b = vec![kind::TERM];
+    let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+    let line = |b: &mut Vec<u8>, s: &str| {
+        let s = cut(s, TERM_LINE);
+        b.push(s.len() as u8);
+        b.extend_from_slice(s.as_bytes());
+    };
+    match m {
+        Term::Remote { references } => {
+            b.push(0);
+            let r = &references[..references.len().min(TERM_REMOTE)];
+            b.push(r.len() as u8);
+            for x in r {
+                u(&mut b, *x);
+            }
+        }
+        Term::Open { reference } => {
+            b.push(1);
+            u(&mut b, *reference);
+        }
+        Term::Page(p) => {
+            b.push(2);
+            u(&mut b, p.reference);
+            u(&mut b, p.page);
+            match p.amount {
+                Some((lo, hi, at)) => {
+                    b.push(1);
+                    u(&mut b, lo);
+                    u(&mut b, hi);
+                    u(&mut b, at);
+                }
+                None => b.push(0),
+            }
+            line(&mut b, &p.result);
+            for list in [&p.header, &p.body] {
+                let l = &list[..list.len().min(TERM_LINES)];
+                b.push(l.len() as u8);
+                l.iter().for_each(|s| line(&mut b, s));
+            }
+            let rows = &p.rows[..p.rows.len().min(TERM_LINES)];
+            b.push(rows.len() as u8);
+            for (s, on) in rows {
+                b.push(u8::from(*on));
+                line(&mut b, s);
+            }
+            // The note last, cut to what the item has room for (`crate::rel::ITEM_MAX`).
+            let room = |b: &Vec<u8>, s: &str| b.len() + 2 + cut(s, TERM_LINE).len() <= crate::rel::ITEM_MAX;
+            let at = b.len();
+            b.push(0);
+            let mut n = 0u8;
+            for s in p.note.iter().take(TERM_LINES * 2) {
+                if !room(&b, s) {
+                    break;
+                }
+                line(&mut b, s);
+                n += 1;
+            }
+            b[at] = n;
+        }
+        Term::Choose { reference, page, row, serial } => {
+            b.push(3);
+            u(&mut b, *reference);
+            u(&mut b, *page);
+            b.extend_from_slice(&row.to_le_bytes());
+            u(&mut b, *serial);
+        }
+        Term::Amount { reference, page, value, serial } => {
+            b.push(4);
+            u(&mut b, *reference);
+            u(&mut b, *page);
+            u(&mut b, *value);
+            u(&mut b, *serial);
+        }
+        Term::Close { reference } => {
+            b.push(5);
+            u(&mut b, *reference);
+        }
+    }
+    b
+}
+
+pub fn unpack_term(item: &[u8]) -> Option<Term> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::TERM {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let line = |r: &mut Reader| -> Option<String> {
+        let n = r.u8()? as usize;
+        (n <= TERM_LINE).then_some(())?;
+        Some(String::from_utf8_lossy(r.take(n)?).into_owned())
+    };
+    let lines = |r: &mut Reader, max: usize| -> Option<Vec<String>> {
+        let n = r.u8()? as usize;
+        (n <= max).then_some(())?;
+        (0..n).map(|_| line(r)).collect()
+    };
+    let m = match r.u8()? {
+        0 => {
+            let n = r.u8()? as usize;
+            (n <= TERM_REMOTE).then_some(())?;
+            Term::Remote { references: (0..n).map(|_| r.u32()).collect::<Option<_>>()? }
+        }
+        1 => Term::Open { reference: r.u32()? },
+        2 => {
+            let (reference, page) = (r.u32()?, r.u32()?);
+            let amount = match r.u8()? {
+                0 => None,
+                1 => Some((r.u32()?, r.u32()?, r.u32()?)),
+                _ => return None,
+            };
+            let result = line(&mut r)?;
+            let header = lines(&mut r, TERM_LINES)?;
+            let body = lines(&mut r, TERM_LINES)?;
+            let n = r.u8()? as usize;
+            (n <= TERM_LINES).then_some(())?;
+            let rows = (0..n).map(|_| line_on(&mut r)).collect::<Option<Vec<_>>>()?;
+            let note = lines(&mut r, TERM_LINES * 2)?;
+            Term::Page(TermPage { reference, page, header, body, rows, result, note, amount })
+        }
+        3 => Term::Choose { reference: r.u32()?, page: r.u32()?, row: r.u16()?, serial: r.u32()? },
+        4 => Term::Amount { reference: r.u32()?, page: r.u32()?, value: r.u32()?, serial: r.u32()? },
+        5 => Term::Close { reference: r.u32()? },
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// A [`TermPage`] row: whether it can be chosen, and its line.
+fn line_on(r: &mut Reader) -> Option<(String, bool)> {
+    let on = match r.u8()? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let n = r.u8()? as usize;
+    (n <= TERM_LINE).then_some(())?;
+    Some((String::from_utf8_lossy(r.take(n)?).into_owned(), on))
+}
+
 pub struct Reader<'a>(pub &'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -1640,6 +1845,42 @@ pub fn fnv1a(b: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server terminal's messages read back as they went; a cut one does not parse; a page
+    /// whose note would not fit one item is cut to fit.
+    #[test]
+    fn term_round_trips_and_a_page_fits_an_item() {
+        let page = TermPage {
+            reference: 0xFF00_0100,
+            page: 7,
+            header: vec!["Mojave Credit Union".into()],
+            body: vec!["Balance: 1350 caps".into(), "Caps held: 20".into()],
+            rows: vec![("Deposit...".into(), true), ("Withdraw...".into(), false)],
+            result: "Deposited 100.".into(),
+            note: vec!["+100 deposit".into()],
+            amount: Some((1, 500, 100)),
+        };
+        for m in [
+            Term::Remote { references: vec![0x0012_3456, 0xFF00_0100] },
+            Term::Open { reference: 0x0012_3456 },
+            Term::Page(page.clone()),
+            Term::Page(TermPage::default()),
+            Term::Choose { reference: 1, page: 7, row: TERM_BACK, serial: 9 },
+            Term::Amount { reference: 1, page: 7, value: 250, serial: 10 },
+            Term::Close { reference: 1 },
+        ] {
+            let b = pack_term(&m);
+            assert_eq!(unpack_term(&b), Some(m), "{b:?}");
+            assert_eq!(unpack_term(&b[..b.len() - 1]), None);
+        }
+        assert_eq!(unpack_term(&pack_chat(&Chat::Say { channel: 0, text: "hi".into() })), None);
+        let long = TermPage { note: vec!["ж".repeat(100); 40], ..page };
+        let b = pack_term(&Term::Page(long));
+        assert!(b.len() <= crate::rel::ITEM_MAX, "{}", b.len());
+        let Some(Term::Page(p)) = unpack_term(&b) else { panic!() };
+        assert!(!p.note.is_empty() && p.note.len() < 40 && p.note[0].len() == TERM_LINE, "cut to fit, each line at a character's edge");
+        assert_eq!(lane_of(&b, true), crate::rel::Lane::Ops);
+    }
 
     /// A game master's messages read back as they went; a cut one does not parse.
     #[test]
@@ -1746,8 +1987,8 @@ mod tests {
     #[test]
     fn every_account_message_round_trips() {
         let all = [
-            Account::Register { name: "Cass".into(), password: "whiskey-sour".into() },
-            Account::LogIn { name: "cass".into(), password: "whiskey-sour".into() },
+            Account::Register { name: "Cass".into(), password: "whiskey-sour".into(), lang: "en".into() },
+            Account::LogIn { name: "cass".into(), password: "whiskey-sour".into(), lang: "ru".into() },
             Account::Answer { name: "Cass".into(), why: String::new() },
             Account::Answer { name: String::new(), why: "wrong name or password".into() },
             Account::SheetPart { serial: 3, index: 1, total: 2, bytes: vec![1, 2, 3] },
