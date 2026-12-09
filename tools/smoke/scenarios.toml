@@ -37113,3 +37113,30 @@ forbid = [
   { re = 'ops: operation .* not kept', label = "every write kept" },
   { re = 'netbot \d: step .*not sent: ', label = "no step left unsent for a value never heard" },
 ]
+
+[[scenario]]
+name = "online-admin-progress"
+source = "online-server.md §26.66: an admin's XP, level and perks on the character the server holds, from the console and from the chat"
+note = "the server starts one netbot (`bots`) named Tester1 (NVF_NETBOT_NAME), an admin (--admins); the console gives it XP and a perk at 34-36 s and says `progress ready` at 40 s; the bot's script (tools/smoke/fixtures/netbot-admin-progress.txt) types /xp, /perk, /perks, /level, /unperk and two wrong ones in the chat; the console reads its perks after"
+areas = ["online"]
+paths = ["engine/nvforever/src/online/server/admin.rs", "engine/nvforever/src/online/chat.rs", "engine/nvforever/src/online/characters.rs", "crates/fnv-game/src/perks.rs", "crates/fnv-game/src/experience.rs", "tools/smoke/fixtures/netbot-admin-progress.txt"]
+args = ["--play", "--server", "--host", "27998", "--cell", "Goodsprings", "--hour", "12", "--admins", "Tester1", "--first-join", "{repo}/tools/smoke/fixtures/online-first-join.txt", "--spawn-points", "{repo}/tools/smoke/fixtures/online-spawn-points.txt", "--start-kit", "{repo}/tools/smoke/fixtures/online-start-kit.txt"]
+env = { NVFOREVER_HOME = "online-admin-progress-home", NVF_SERVER_TEST_COMMANDS = "6:bots 1 120 2048;34:xp Tester1 100;35:perk Tester1 Swift Learner;36:perks Tester1;40:say progress ready;100:perks Tester1;102:save", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-admin-progress.txt" }
+run_seconds = 110
+expect = [
+  { re = 'netbot 1: logged in as Tester1', label = "the bot logs in" },
+  { re = 'NVF-REPLY Tester1: \d+ XP \(was \d+, level \d+\)', label = "the console gives XP" },
+  { re = 'NVF-REPLY Tester1: Swift Learner, rank 1 of \d+', label = "the console gives a perk by its name" },
+  { re = 'NVF-REPLY Tester1: level \d+, \d+ XP; 1 perk\(s\): Swift Learner', label = "the console reads the perks" },
+  { re = 'admin: Tester1 in the chat > xp \d+ 250', label = "an admin's /xp runs as the console's" },
+  { re = "characters: admin Tester1 in the chat changed Tester1's character: Perk", label = "an admin's /perk on the server's character" },
+  { re = 'netbot 1: chat \[all\] Server: Tester1: Toughness, rank 1 of', label = "the answer in the admin's chat" },
+  { re = 'netbot 1: chat \[all\] Server: error: no perk ', label = "a wrong perk answered" },
+  { re = 'netbot 1: chat \[all\] Server: Tester1: Toughness taken away', label = "/unperk" },
+  { re = 'NVF-REPLY Tester1: level \d+, \d+ XP; 2 perk\(s\): ', label = "both perks kept on the character" },
+  { re = 'netbot 1: script: \d+ steps reported, \d+ refused, 0 not reached', label = "the script played to its end" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { re = 'Only an admin can use commands', label = "the admin is one" },
+]

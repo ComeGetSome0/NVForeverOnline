@@ -77,7 +77,10 @@ pub fn chat_server(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut ch
         };
         chats.last.insert(session, now);
         if let Some(words) = text.strip_prefix('/') {
-            let answer = admin_line(&sessions, session, words);
+            let Some(answer) = admin_line(&sessions, session, session.slot(), words) else {
+                info!("chat: {}: /{words}: run as the operator's (`admin`)", p.name);
+                continue;
+            };
             info!("chat: {}: /{words}: {answer}", p.name);
             link.send_to(session, repl::pack_notice(&answer));
             continue;
@@ -97,14 +100,19 @@ pub fn chat_server(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut ch
     }
 }
 
-/// An admin's command from the chat (module notes): the answer for its screen.
-fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, words: &str) -> String {
-    let Some(account) = sessions.name(id) else { return "Not logged in".into() };
+/// An admin's command from the chat (module notes): the answer for its screen; `None`
+/// for one of the server's character tools (`xp`, `perk`...), which the server's commands
+/// run this frame and answer in its chat (`server::admin::from_chat`, §26.66).
+fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, slot: u8, words: &str) -> Option<String> {
+    let Some(account) = sessions.name(id) else { return Some("Not logged in".into()) };
     if !super::roles::is_admin_name(account) {
-        return "Only an admin can use commands".into();
+        return Some("Only an admin can use commands".into());
+    }
+    if super::server::admin::from_chat(id, slot, words).is_some() {
+        return None;
     }
     let mut it = words.split_whitespace();
-    match it.next().map(str::to_ascii_lowercase).as_deref() {
+    Some(match it.next().map(str::to_ascii_lowercase).as_deref() {
         Some("god") => {
             let on = match it.next().map(str::to_ascii_lowercase).as_deref() {
                 Some("on") => true,
@@ -116,8 +124,8 @@ fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, word
                 Err(e) => e,
             }
         }
-        _ => "Commands: /god [on|off]".into(),
-    }
+        _ => super::server::admin::CHAT_HELP.into(),
+    })
 }
 
 /// A player's game, each frame (module notes): the chat box is on while it plays on a

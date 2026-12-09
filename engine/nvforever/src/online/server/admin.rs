@@ -19,6 +19,12 @@
 //!   [`RESTART_EXIT`] and tells its players it starts again, so they wait for it and join
 //!   it again with no "ended" box. The server window starts it again on that exit code; a
 //!   script around a console server may do the same.
+//! - **An admin's character tools** (`xp`, `level`, `perk`, `unperk`, `perks`; §26.66):
+//!   on the character the server holds (`characters::Kept::grant`), kept and audited,
+//!   the player's game sent its whole character. An admin in the game types them in the
+//!   chat (`/xp 500`, `/perk @Bob Toughness`; `@<player>` first names another player,
+//!   else it is the admin's own): `online::chat` hands them here ([`from_chat`]), they
+//!   run as the operator's and the answer goes to that admin's chat.
 //! - **Test aid** `NVF_SERVER_TEST_COMMANDS="<seconds>:<command>;..."`: commands run as if
 //!   typed, each that many seconds after the server started taking them (the smoke
 //!   scenarios with netbots, `tools/smoke/scenarios.toml` `online-*`).
@@ -111,13 +117,58 @@ fn stop_bots(bots: &mut Vec<std::process::Child>) {
     }
 }
 
-/// An answer to the operator (module notes).
+/// An answer to the operator (module notes), or to the admin whose chat command runs
+/// ([`CAPTURE`]).
 fn reply(text: impl AsRef<str>) {
     for line in text.as_ref().lines() {
-        println!("{REPLY} {line}");
+        let taken = CAPTURE.with(|c| c.borrow_mut().as_mut().map(|(_, v)| v.push(line.to_string())).is_some());
+        if !taken {
+            println!("{REPLY} {line}");
+        }
         info!("admin: {line}");
     }
 }
+
+thread_local! {
+    /// The admin (its account) whose chat command runs ([`admin`]), and its answers, kept
+    /// for its chat.
+    static CAPTURE: std::cell::RefCell<Option<(String, Vec<String>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The commands an admin in the game may type in the chat (module notes), and their
+/// arguments' least count without a player named.
+const CHAT_COMMANDS: &[(&str, usize)] = &[("xp", 1), ("level", 1), ("perk", 1), ("unperk", 1), ("perks", 0), ("give", 1)];
+
+/// Admins' chat commands not yet run: (session, its player's number, the line).
+static FROM_CHAT: Mutex<Vec<(nvf_net::sessions::SessionId, u8, String)>> = Mutex::new(Vec::new());
+
+/// The chat's admin command `words` (without its `/`) of `session` (an admin's, checked
+/// by `online::chat`), its player number `slot`: `None` when it is none of
+/// [`CHAT_COMMANDS`]; else it runs this frame and its answer goes to that chat.
+pub(in crate::online) fn from_chat(session: nvf_net::sessions::SessionId, slot: u8, words: &str) -> Option<()> {
+    let word = words.split_whitespace().next()?.to_ascii_lowercase();
+    CHAT_COMMANDS.iter().any(|(w, _)| *w == word).then(|| FROM_CHAT.lock().unwrap_or_else(|e| e.into_inner()).push((session, slot, words.trim().to_string())))
+}
+
+/// An admin's chat line as the console's: `@<player>` first names the player, else it
+/// is the admin's own (`slot`). `Err`: what to tell it.
+fn chat_line(words: &str, slot: u8) -> Result<String, String> {
+    let mut it = words.split_whitespace();
+    let word = it.next().unwrap_or_default().to_ascii_lowercase();
+    let rest: Vec<&str> = it.collect();
+    let (who, rest) = match rest.split_first() {
+        Some((w, more)) if w.starts_with('@') && w.len() > 1 => (w[1..].to_string(), more),
+        _ => (slot.to_string(), rest.as_slice()),
+    };
+    let least = CHAT_COMMANDS.iter().find(|(w, _)| *w == word).map_or(0, |c| c.1);
+    if rest.len() < least {
+        return Err(CHAT_HELP.into());
+    }
+    Ok(format!("{word} {who} {}", rest.join(" ")).trim().to_string())
+}
+
+/// What an admin's chat commands are (module notes).
+pub(in crate::online) const CHAT_HELP: &str = "Commands: /god [on|off], /xp [@player] <amount>, /level [@player] <level>, /perk [@player] <perk>, /unperk [@player] <perk>, /perks [@player], /give [@player] <item> [count]";
 
 /// The server's load order and a line for each plugin moved or left out, for `plugins`.
 static LOAD_ORDER: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
@@ -137,6 +188,11 @@ const HELP: &str = "commands:
   tell <player> <text>              words on one player's screen
   kick <player>                     send a player away
   give <player> <item> [count]      an item into a player's inventory
+  xp <player> <amount>              give a player XP on the server's character (below 0: take it, not under its level's)
+  level <player> <level>            XP up to that level (its game levels up, the perks chosen there)
+  perk <player> <perk>              one rank more of a perk or trait (Editor ID, FormID or its name)
+  unperk <player> <perk>            take a perk away (every rank)
+  perks <player>                    a player's level, XP and perks as the server holds them
   spawn <form> [count] [at <player>]  an NPC, a creature or an item beside a player (the first one without `at`)
   run [on <player>] <script line>   a console line on the server's game (`player` is the player)
   time                              the game's date and hour
@@ -198,6 +254,28 @@ fn form_named(game: &fnv_game::Game<'_>, name: &str) -> Option<FormId> {
     game.data.by_edid(name)
 }
 
+/// A perk (or trait) `text` names: its Editor ID, a hex FormID, or its name in the game
+/// (any case; the start of one name, when only one starts so).
+fn perk_named(game: &fnv_game::Game<'_>, text: &str) -> Result<FormId, String> {
+    if let Some(f) = form_named(game, text).filter(|f| game.data.perks.contains_key(f)) {
+        return Ok(f);
+    }
+    let low = text.to_lowercase();
+    let mut by_name: Vec<(FormId, &str)> = game.data.perks.iter().filter(|(_, d)| d.name.to_lowercase() == low).map(|(f, d)| (*f, d.name.as_str())).collect();
+    if by_name.is_empty() {
+        by_name = game.data.perks.iter().filter(|(_, d)| !d.name.is_empty() && d.name.to_lowercase().starts_with(&low)).map(|(f, d)| (*f, d.name.as_str())).collect();
+    }
+    by_name.sort();
+    match by_name.as_slice() {
+        [(f, _)] => Ok(*f),
+        [] => Err(format!("no perk {text:?}")),
+        many => {
+            let names: Vec<&str> = many.iter().take(6).map(|(_, n)| *n).collect();
+            Err(format!("{text:?} names {} perks ({}{}): give its Editor ID", many.len(), names.join(", "), if many.len() > 6 { ", ..." } else { "" }))
+        }
+    }
+}
+
 /// What [`admin`] reads of what runs where ([`Active`]).
 type Running<'w> = (
     Option<Res<'w, crate::world::Streamer>>,
@@ -252,6 +330,30 @@ pub(in crate::online) fn admin(
     let due = admin.script.iter().take_while(|(at, _)| now - admin.began >= *at).count();
     lines.extend(admin.script.drain(..due).map(|(_, l)| l));
     let online_state = &mut *online_state;
+    // Admins' chat commands (module notes): as the operator's, answered in their chat.
+    let chat: Vec<_> = std::mem::take(&mut *FROM_CHAT.lock().unwrap_or_else(|e| e.into_inner()));
+    for (session, slot, words) in chat {
+        if !sessions.live(session) || !crate::online::roles::is_admin(&sessions, session) {
+            continue;
+        }
+        let who = sessions.name(session).unwrap_or_default().to_string();
+        CAPTURE.with(|c| *c.borrow_mut() = Some((who.clone(), Vec::new())));
+        match chat_line(&words, slot) {
+            Ok(line) => {
+                info!("admin: {who} in the chat > {line}");
+                if let Err(e) = command(&line, online_state, chars, &mut sessions, &mut persist, admin, sim.as_deref_mut(), script.as_deref_mut()) {
+                    reply(format!("error: {e}"));
+                }
+            }
+            Err(e) => reply(e),
+        }
+        let answer = CAPTURE.with(|c| c.borrow_mut().take()).map(|c| c.1).unwrap_or_default();
+        if let Some(link) = online_state.link.as_ref() {
+            for l in answer {
+                link.send_to(session, nvf_net::repl::pack_chat(&nvf_net::repl::Chat::Line { channel: nvf_net::repl::chat_channel::GLOBAL, from: "Server".into(), text: l }));
+            }
+        }
+    }
     for line in lines {
         let line = line.trim();
         if line.is_empty() {
@@ -466,6 +568,44 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             let session = sessions.session(id).ok_or("the player is leaving")?;
             gm_give(online_state, chars, &mut *persist, sessions, sim, session, item, count, "gm give")?;
             reply(format!("gave {count} x {} to {}", rt.game.data.name(item), online_state.peers[&PlayerId::from(id)].name));
+        }
+        "xp" | "level" | "perk" | "unperk" if args.len() >= 2 => {
+            let id = player_named(online_state, args[0])?;
+            let session = sessions.session(id).ok_or("the player is leaving")?;
+            let name = online_state.peers[&PlayerId::from(id)].name.clone();
+            let actor = online_state.peers.stand_in(session);
+            let (sim, rt) = game(sim, script)?;
+            let what = rest[args[0].len()..].trim();
+            use crate::online::characters::Grant;
+            let grant = match word.to_ascii_lowercase().as_str() {
+                "xp" if args.len() == 2 => Grant::Xp(what.parse::<f64>().ok().filter(|n| n.is_finite() && n.abs() < 1e9).ok_or_else(|| format!("not an amount of XP: {what}"))?),
+                "level" if args.len() == 2 => Grant::Level(what.parse().map_err(|_| format!("not a level: {what}"))?),
+                "perk" => Grant::Perk(perk_named(&rt.game, what)?),
+                "unperk" => Grant::Unperk(perk_named(&rt.game, what)?),
+                w => return Err(format!("{w} <player> {}", if w == "xp" { "<amount>" } else { "<level>" })),
+            };
+            let by = CAPTURE.with(|c| c.borrow().as_ref().map(|(w, _)| format!("admin {w} in the chat"))).unwrap_or_else(|| "the server's operator".into());
+            let done = chars.characters.grant(session, actor, rt, sim, grant, &by)?;
+            reply(format!("{name}: {done}"));
+        }
+        "perks" if args.len() == 1 => {
+            let id = player_named(online_state, args[0])?;
+            let session = sessions.session(id).ok_or("the player is leaving")?;
+            let name = online_state.peers[&PlayerId::from(id)].name.clone();
+            let c = chars.characters.progression_of(session).ok_or("its character is not known here yet")?;
+            let (level, xp) = (c.level, c.xp);
+            let (_, rt) = game(sim, script)?;
+            let list: Vec<String> = c
+                .perks
+                .iter()
+                .map(|(p, r)| {
+                    let d = rt.game.data.perks.get(p);
+                    let n = d.map_or_else(|| p.to_string(), |d| d.name.clone());
+                    let max = d.map_or(1, |d| d.ranks.max(1));
+                    if max > 1 { format!("{n} {r}/{max}") } else { n }
+                })
+                .collect();
+            reply(format!("{name}: level {}, {xp} XP; {} perk(s): {}", level.map_or("?".into(), |l| l.to_string()), list.len(), if list.is_empty() { "none".into() } else { list.join(", ") }));
         }
         "spawn" if !args.is_empty() => {
             let (form, more) = (args[0], &args[1..]);

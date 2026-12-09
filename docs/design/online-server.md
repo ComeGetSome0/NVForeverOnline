@@ -5892,3 +5892,40 @@ What the merge had to decide, where the bank and the review changed the same lin
 
 **Checked**: clippy (`nvforever`, `nvf-play`, `nvf-net`, `nvf-store`, `--all-targets
 -D warnings`) only; no build, tests or live check (the owner asked to merge and push now).
+
+### 26.66 An admin's XP, level and perks: on the character the server holds (2026-12-09)
+
+The owner asked for admin commands to give a player XP and a perk. They change the
+character the server holds (§26.45, stage 3), never the player's game alone, so they are
+kept, audited and the player's game takes them as it takes a refused level-up's answer.
+
+- **One way** (`characters::Kept::grant`, `Grant`): the change runs by the game's rules on
+  the server's character (`on_character`, the character as the game's player): `Xp(n)`
+  adds whole XP (below 0 takes them, never under what the character's level needed);
+  `Level(n)` raises the XP to what level n needs (never down: its game levels up as by any
+  XP, and the perks are chosen in its level-up menu, which the server judges as ever);
+  `Perk(p)` one rank more (`fnv_game::perks::gain_rank`: a rank's Quest + Stage effect
+  runs), refused past the perk's ranks; `Unperk(p)` every rank taken away (what a rank's
+  stage did, such as Intense Training's attribute, stays). Then the character is saved
+  soon (`save_soon`), the database's audit gets an `admin` line (who did it, what, the
+  result), and the next frame sends the player its whole character (`CharSync`, as a
+  refused progression's), whose `put_on` takes the XP, level and perks.
+- **The console** (and the server window, which writes to it): `xp <player> <amount>`,
+  `level <player> <level>`, `perk <player> <perk>`, `unperk <player> <perk>`, `perks
+  <player>` (level, XP and the perks with their ranks as the server holds them). A perk is
+  its Editor ID, a hex FormID or its shown name (any case; the start of one, when only one
+  perk starts so; several: some named, give the Editor ID). Traits are perks too.
+- **An admin in the game** types them in the chat: `/xp 500`, `/level 10`, `/perk
+  Toughness`, `/unperk Toughness`, `/perks`, and `/give <item> [count]` too; `@<player>`
+  first names another player (`/perk @Bob Toughness`), else it is the admin's own
+  character. `online::chat` checks the admin and hands the line to `server::admin`
+  (`from_chat`), which runs it as the console's command that frame with its answers taken
+  for that admin's chat (from "Server") instead of the console; the log says `admin: <who>
+  in the chat > <line>` and the character's change `by admin <who> in the chat`. `/god`
+  stays the chat's own. A non-admin's `/xp` is answered "Only an admin can use commands"
+  as before.
+- Not done: a level taken down (it would take perks and points back), skill points given;
+  the Lua API's `p:give_xp`/`p:add_perk` (online/lua-0 is not merged; both would call
+  `Kept::grant`). A character kept before this build that an admin gave more perks than
+  its level allows reads "suspect" when the check of §26.3 runs on it (only for characters
+  first loaded by a new build; audited, never changed).
