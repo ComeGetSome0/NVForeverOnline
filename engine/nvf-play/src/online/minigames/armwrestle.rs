@@ -1,13 +1,15 @@
-//! Arm wrestling in online play (queue item 199, part B): one match, decided by the host.
+//! Arm wrestling in online play (queue item 199, part B): one match, decided by the server.
 //!
-//! - **Who decides** [design, owner's spec item 199: "host-authoritative"]: when the host
-//!   is in the session and near the table, the host's game runs the match (its meter, its
-//!   NPC opponent) and every other game only draws it. A guest's taps go to the host as a
-//!   running count ([`ArmAction::Taps`]: the count so far this match, sent again and again,
-//!   so a lost packet loses nothing and none is counted twice). With no host near (a guest
-//!   alone with an NPC far from the host), the guest's own game runs it, as in single
-//!   player.
-//! - **What everyone sees**: the host sends the match as its table view
+//! - **Who decides** [design, owner's spec item 199: "host-authoritative"; §26.59: the
+//!   server]: with another player near, the server runs the match (its meter) and every
+//!   game only draws it. A player's taps go to the server as a running count
+//!   ([`ArmAction::Taps`]: the count so far this match, sent again and again, so a lost
+//!   packet loses nothing and none is counted twice). A player with nobody else near runs
+//!   its own bouts with the NPC opponent, as in single player (the server has no player
+//!   in the saloon to find the table and seat the opponent with), and keeps a bout it
+//!   began. Not yet [design]: with another player near who does not wrestle, the NPC
+//!   opponent does not come (the server cannot seat him). Nothing is staked.
+//! - **What everyone sees**: the server sends the match as its table view
 //!   ([`crate::online::minigames::tables::game::ARMWRESTLE`], [`ArmView`]): meter, taps per side, phase
 //!   and winner. The two wrestlers draw it on their HUD; the others near the table see it
 //!   on their screens too (spectators: the same meter and result) and in the watch panel.
@@ -20,7 +22,7 @@
 //! ignored. No new net message: the table views and actions carry it (protocol 129).
 
 use crate::online::minigames::tables::{game, Tables, R, W};
-use crate::online::PlayerId;
+use crate::online::{PlayerId, SERVER};
 use bevy::prelude::*;
 use fnv_game::armwrestle::{Bout, NpcTapper, Phase as BoutPhase, COUNTDOWN, TIME_LIMIT};
 use std::collections::HashMap;
@@ -290,7 +292,7 @@ pub struct Decided {
     counts: HashMap<PlayerId, TapCount>,
 }
 
-/// The matches this game decides (the host's, or a guest's own far from the host).
+/// The matches this game decides (the server's, or a player's own with nobody near).
 #[derive(Resource, Debug, Default, Clone)]
 pub struct Decider {
     pub tables: Vec<Decided>,
@@ -436,16 +438,6 @@ impl Decider {
 /// Seconds a finished match stays on everyone's screen after the wrestlers got up.
 pub const SHOW_RESULT: f32 = 6.0;
 
-/// Which game decides a match: the host when it is in the session and near the table,
-/// otherwise the game of the player who starts it.
-pub fn decider_of(host_near: bool, me: PlayerId, host: PlayerId) -> PlayerId {
-    if host_near {
-        host
-    } else {
-        me
-    }
-}
-
 /// The watch panel's line for a match.
 pub fn summary(name_of: impl Fn(Wrestler) -> String, v: &ArmView) -> String {
     let (a, b) = (name_of(v.sides[0].who), name_of(v.sides[1].who));
@@ -532,8 +524,6 @@ impl ArmBodies {
 pub const TABLE_KEY: u32 = 0x0010_6185;
 
 
-/// The host's online id ([`nvf_net`]'s `Session::id`).
-pub const HOST: PlayerId = 0;
 /// How often a wrestler's running count of taps goes out while it changes, and again
 /// while it stays the same (seconds) [design: a tap shows on the other screens within a
 /// tenth of a second plus the link's delay].
@@ -606,10 +596,12 @@ impl Plugin for ArmOnlinePlugin {
     }
 }
 
-/// Which game decides the matches this one plays: the host when near (or this game is
-/// the host), otherwise this game.
-fn decides_here(t: &Tables) -> bool {
-    t.host || !t.near.contains(&HOST)
+/// Which game decides the matches this one plays (§26.59): the server, so that two players
+/// wrestle the same match; a player with nobody else near decides its own (its bouts with
+/// the NPC opponent, who sits on this game's stool: the server has no player in the saloon
+/// to find the table with), and keeps one it began.
+fn decides_here(t: &Tables, decider: &Decider, me: PlayerId, now: f32) -> bool {
+    t.host || t.near.is_empty() || decider.view(me, now).is_some()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -626,8 +618,8 @@ fn arm_online(time: crate::pause::AidTime, tables: Option<ResMut<Tables>>, mut s
         return;
     };
     seat.online = true;
-    let me = tables.me.unwrap_or(HOST);
-    let here = decides_here(&tables);
+    let me = tables.me.unwrap_or(SERVER);
+    let here = decides_here(&tables, &decider, me, now);
     let seed = |t: u32| (t as u64) << 32 ^ (now.to_bits() as u64);
 
     // This player sits down, gets up, asks again.
@@ -635,7 +627,7 @@ fn arm_online(time: crate::pause::AidTime, tables: Option<ResMut<Tables>>, mut s
     if seat.at != sent.at || again {
         match (seat.at, sent.at) {
             (Some((table, side, strength)), _) => {
-                info!("arm wrestling: {} sits at 0x{table:08X}, stool {side}{}", tables.name(me), if here { "" } else { " (the host decides)" });
+                info!("arm wrestling: {} sits at 0x{table:08X}, stool {side}{}", tables.name(me), if here { "" } else { " (the server decides)" });
                 if here {
                     decider.sit(table, side, Wrestler::Player(me), strength, now, seed(table));
                 } else {
@@ -688,13 +680,13 @@ fn arm_online(time: crate::pause::AidTime, tables: Option<ResMut<Tables>>, mut s
     let mine = (here).then(|| decider.view(me, now)).flatten().map(|(t, v)| (t, v.encode()));
     out.set_if_neq(ArmOut(mine));
 
-    // The match to draw at this player's table: this game's own, or the host's view.
+    // The match to draw at this player's table: this game's own, or the server's view.
     let table = seat.at.map(|a| a.0);
     let view = |t: u32| -> Option<ArmView> {
         if here {
             decider.view(me, now).filter(|(tt, _)| *tt == t).map(|(_, v)| v)
         } else {
-            tables.view(HOST).filter(|(tt, g, _)| *tt == t && *g == game::ARMWRESTLE).and_then(|(_, _, b)| ArmView::decode(b))
+            tables.view(SERVER).filter(|(tt, g, _)| *tt == t && *g == game::ARMWRESTLE).and_then(|(_, _, b)| ArmView::decode(b))
         }
     };
     let shown = table.and_then(view);
@@ -743,7 +735,7 @@ fn arm_online(time: crate::pause::AidTime, tables: Option<ResMut<Tables>>, mut s
 
     // A match near this player that it does not wrestle in: for the watchers' meter.
     let mut w = None;
-    for p in tables.near.iter().copied().chain(here.then_some(me)) {
+    for p in tables.near.iter().copied().chain(here.then_some(me)).chain((!here).then_some(SERVER)) {
         let v = if p == me {
             decider.view(me, now)
         } else {
@@ -790,10 +782,10 @@ fn who_name(t: &Tables, w: Wrestler) -> String {
 fn arm_npc(time: crate::pause::AidTime, tables: Option<Res<Tables>>, mut decider: ResMut<Decider>, bodies: Res<ArmBodies>, mut script: Option<ResMut<crate::script::ScriptState>>, mut sim: ResMut<crate::sim::SimState>) {
     use fnv_game::armwrestle_table as at;
     let Some(tables) = tables.filter(|t| t.on) else { return };
-    if !decides_here(&tables) {
+    let now = time.elapsed_secs();
+    if !decides_here(&tables, &decider, tables.me.unwrap_or(SERVER), now) {
         return;
     }
-    let now = time.elapsed_secs();
     for (table, side) in decider.wants_npc() {
         let Some(stool) = bodies.stools[side as usize].filter(|_| bodies.table == Some(table)) else { continue };
         let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
@@ -934,7 +926,7 @@ fn arm_aid(time: Res<Time<Real>>, mut seat: ResMut<ArmSeat>, tables: Option<Res<
         seat.at = None;
         info!("arm wrestling aid: get up at {t:.0} s");
     }
-    let me = tables.as_deref().and_then(|t| t.me).unwrap_or(HOST);
+    let me = tables.as_deref().and_then(|t| t.me).unwrap_or(SERVER);
     let pulling = seat.bout.as_ref().is_some_and(|b| b.1.phase == BoutPhase::Pull) && seat.my_side(me).is_some();
     if pulling {
         st.tap_carry += aid.rate * time.delta_secs();
@@ -956,7 +948,7 @@ mod tests {
     #[test]
     fn won_bout_keeps_its_clock() {
         let side = |who| ArmSide { who, taps: 0, strength: 5 };
-        let view = |phase| ArmView { owner: HOST, round: 1, meter: 1.0, phase, sides: [side(Wrestler::Player(0)), side(Wrestler::Player(1))] };
+        let view = |phase| ArmView { owner: SERVER, round: 1, meter: 1.0, phase, sides: [side(Wrestler::Player(0)), side(Wrestler::Player(1))] };
         // Seen pulling at 20 s with 25 s left: the pull began at 15, the bout at 12.
         let pulling = view(ArmPhase::Pulling(TIME_LIMIT - 5.0)).bout(20.0);
         assert!((pulling.started - (20.0 - COUNTDOWN - 5.0)).abs() < 1e-4);
@@ -1165,9 +1157,19 @@ mod tests {
     }
 
     #[test]
-    fn the_host_decides_when_near() {
-        assert_eq!(decider_of(true, 2, 0), 0);
-        assert_eq!(decider_of(false, 2, 0), 2);
+    fn the_server_decides_with_another_player_near() {
+        let mut t = Tables { on: true, me: Some(5), ..Default::default() };
+        let mut d = Decider::default();
+        assert!(decides_here(&t, &d, 5, 1.0), "alone: this game runs its NPC bouts");
+        t.near.push(6);
+        assert!(!decides_here(&t, &d, 5, 1.0), "another player near: the server does");
+        t.near.clear();
+        d.sit(9, 0, Wrestler::Player(5), 6, 1.0, 1);
+        d.sit(9, 1, Wrestler::Npc(0xFF00_0001), 6, 1.0, 1);
+        t.near.push(6);
+        assert!(decides_here(&t, &d, 5, 1.0), "a bout begun here stays here");
+        let server = Tables { on: true, host: true, near: vec![6], ..Default::default() };
+        assert!(decides_here(&server, &Decider::default(), SERVER, 1.0));
     }
 
     #[test]

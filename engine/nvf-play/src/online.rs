@@ -13,7 +13,11 @@ pub mod social;
 
 /// A player as the other players' games know it: its character's public id (nvf-net's
 /// `net::PlayerId`, online-server.md §26.57), the same over reconnects and server restarts
-/// and never another's; 0 is the host. The tables, the social screens and the minigames'
+/// and never another's; never [`SERVER`]. The tables, the social screens and the minigames'
 /// views name players by it (they go between games: a link's slot is the server's address
 /// of a player only).
 pub type PlayerId = u32;
+
+/// The server's own id on the wire (nvf-net's `net::NOBODY`): what its table views and
+/// actions carry (the arm wrestling matches it decides, §26.59). It is no player.
+pub const SERVER: PlayerId = 0;
