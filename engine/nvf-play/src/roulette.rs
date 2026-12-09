@@ -34,10 +34,13 @@
 //! In online play (`crate::online::minigames::tables`) the wheel is shared [design]: the first player to open
 //! a casino's roulette owns the wheel there; the others near who open roulette at the same
 //! casino bet at it. Each player bets their own chips on the felt, and sees the others'
-//! stacks there in their colours (nvforever `roulette_view.rs`). Only the owner's Finish
-//! Bet spins, for everyone: the others' games follow its spin (the same sequence, pocket
-//! and time, [`OnlineSeat`]) and each pays its own bets. A guest whose owner has gone for
-//! [`GONE_SECONDS`] owns its wheel from then on.
+//! stacks there in their colours (nvforever `roulette_view.rs`). Once every player at the
+//! wheel pressed Finish Bet, the owner asks the server for the spin ([`exchange`],
+//! §26.59): the server rolls the pocket and keeps what each player's bets bring back, which
+//! is all its `wagers` pays; the owner's wheel turns to it, the others' games follow the
+//! owner's spin (the same sequence, pocket and time, [`OnlineSeat`]) and each pays its own
+//! bets. Unanswered for [`ROLL_WAIT`], the players bet again. A guest whose owner has gone
+//! for [`GONE_SECONDS`] owns its wheel from then on.
 
 pub mod screen;
 
@@ -49,7 +52,7 @@ use crate::sfx::PlaySound;
 use crate::sim::SimState;
 use crate::{PlaySet, PlayState};
 use bevy::prelude::*;
-use crate::online::minigames::tables::{game, RouletteView as TableRoulette, Tables};
+use crate::online::minigames::tables::{game, RouletteAction, RoulettePay, RouletteView as TableRoulette, Tables};
 use crate::ui_pointer::{Button, PointerState};
 use fnv_game::casino;
 use fnv_util::words::{tr, trf};
@@ -74,6 +77,9 @@ pub const REQUEST_WAIT: f32 = 3.0;
 pub const FIRST_POINT: &str = "D12";
 /// A guest whose wheel's owner is unheard this long owns its wheel from then on [design].
 pub const GONE_SECONDS: f32 = 4.0;
+/// How long a wheel's owner waits for the server's spin before its players bet again,
+/// seconds [design].
+pub const ROLL_WAIT: f32 = 4.0;
 
 /// In online play: the wheel this player bets at; its owner spins it for everyone at it.
 #[derive(Clone, Debug, PartialEq)]
@@ -187,6 +193,9 @@ pub struct Session {
     pub confirmed: bool,
     /// "Waiting for other bets... (names)" while this player is done and others are not.
     pub wait_line: Option<String>,
+    /// In online play, at this player's own wheel: the spin asked of the server (when, aid
+    /// seconds, and its number), not answered yet (§26.59).
+    pub asked: Option<(f32, u32)>,
 }
 
 impl Session {
@@ -348,7 +357,7 @@ impl Plugin for RoulettePlugin {
             .add_message::<RouletteInput>()
             .add_systems(
                 Update,
-                (run_aid, open, (keys, buttons, pointer, apply, follow_wheel, step).chain().run_if(in_state(PlayState::Menu)), screen::draw)
+                (run_aid, open, exchange, (keys, buttons, pointer, apply, follow_wheel, step).chain().run_if(in_state(PlayState::Menu)), screen::draw)
                     .chain()
                     .after(crate::menu::open_menus)
                     .in_set(PlaySet::Ui),
@@ -528,6 +537,7 @@ fn open(
         others: Vec::new(),
         confirmed: false,
         wait_line: None,
+        asked: None,
     });
     next.set(PlayState::Menu);
 }
@@ -817,6 +827,92 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
     }
 }
 
+/// What `bets` (bet point, chips) bring back for `pocket`: each winning bet's stake and
+/// its winnings ([`rules::Table::settle`]'s sum); a point that is no bet brings nothing.
+pub fn pays(bets: &[(String, u32)], pocket: u8) -> u32 {
+    bets.iter().filter_map(|(p, n)| rules::spot(p).filter(|s| s.covers(pocket)).map(|s| n.saturating_mul(s.payout() + 1))).fold(0, u32::saturating_add)
+}
+
+/// Roulette's online side, every frame (§26.59): the server spins the wheels its players
+/// ask it to and keeps what each player at the wheel is paid; a wheel's owner turns its
+/// wheel to the server's spin.
+#[allow(clippy::too_many_arguments)]
+fn exchange(
+    time: AidTime,
+    tables: Option<ResMut<Tables>>,
+    mut screen: ResMut<RouletteScreen>,
+    mut sim: ResMut<SimState>,
+    mut stats: ResMut<RouletteStats>,
+    mut sounds: MessageWriter<PlaySound>,
+    mut rng: Local<Option<ChaCha8Rng>>,
+) {
+    let Some(mut t) = tables.filter(|t| t.on) else { return };
+    let now = time.elapsed_secs();
+    let host = t.host;
+    let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut rolled = None;
+    for (from, _table, blob) in t.take_actions(game::ROULETTE) {
+        match RouletteAction::decode(&blob) {
+            Some(RouletteAction::Spin { casino, spin, bets, forced }) if host => {
+                let g = rng.get_or_insert_with(|| {
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+                    ChaCha8Rng::seed_from_u64(t ^ 0x2017_7e7e)
+                });
+                let forced = forced.filter(|_| crate::online_aid("NVF_SERVER_TEST_LINES").is_some());
+                let pocket = forced.unwrap_or_else(|| rules::spin(g));
+                let clip = (rand_core::RngCore::next_u32(g) % 3 + 1) as u8;
+                // Who is paid of it: the owner by the bets it sent, the others at its wheel
+                // by the bets their views show.
+                let mut paid = vec![(from, bets)];
+                for p in t.seen.keys().copied().filter(|p| *p != from).collect::<Vec<_>>() {
+                    if let Some(v) = t.view(p).filter(|v| v.0 == casino && v.1 == game::ROULETTE).and_then(|v| TableRoulette::decode(v.2)).filter(|v| v.owner == from && !v.spinning) {
+                        paid.push((p, v.bets));
+                    }
+                }
+                let mut lines = Vec::new();
+                for (p, bets) in paid {
+                    let bet = bets.iter().map(|b| b.1).fold(0, u32::saturating_add);
+                    if bet == 0 {
+                        continue;
+                    }
+                    let pay = pays(&bets, pocket);
+                    lines.push(format!("{} {bet} -> {pay}", t.name(p)));
+                    t.roulette_pays.push(RoulettePay { player: p, bet, pay });
+                }
+                info!(
+                    "roulette online: spin {spin} of {}'s wheel at {casino:08X}: the ball stops in {}{}; pays {}",
+                    t.name(from),
+                    rules::pocket_name(pocket),
+                    if forced.is_some() { " (its test pocket)" } else { "" },
+                    if lines.is_empty() { "nobody".into() } else { lines.join(", ") }
+                );
+                out.push((from, RouletteAction::Roll { owner: from, casino, spin, pocket, clip }.encode()));
+            }
+            Some(RouletteAction::Roll { owner, casino, spin, pocket, clip }) if !host && Some(owner) == t.me => rolled = Some((casino, spin, pocket, clip)),
+            _ => {}
+        }
+    }
+    for (to, blob) in out {
+        t.send(to, game::ROULETTE, blob);
+    }
+    let Some((casino, spin, pocket, clip)) = rolled else { return };
+    let Some(s) = screen.0.as_mut() else { return };
+    if s.casino.0 != casino || s.asked.is_none_or(|a| a.1 != spin) || s.phase != Phase::Betting {
+        info!("roulette online: a spin {spin} at {casino:08X} not waited for, ignored");
+        return;
+    }
+    let waited = now - s.asked.map_or(now, |a| a.0);
+    s.asked = None;
+    if start_spin(s, &mut sim, now, clip.clamp(1, 3), pocket) {
+        if let Some(c) = s.online.as_mut() {
+            c.spins = spin;
+        }
+        stats.spins += 1;
+        info!("roulette: the server spins the wheel (spin {spin}, answered after {waited:.2}s)");
+        sounds.write(PlaySound { sound: sounds::SPIN, at: None });
+    }
+}
+
 /// The wheel starts turning (`since`, aid seconds): the chips staked leave the inventory.
 fn start_spin(s: &mut Session, sim: &mut SimState, since: f32, clip: u8, pocket: u8) -> bool {
     let staked = s.table.total();
@@ -839,10 +935,10 @@ fn start_spin(s: &mut Session, sim: &mut SimState, since: f32, clip: u8, pocket:
 /// In online play: the others at this wheel (their bets, for the felt), and at a guest the
 /// owner's spin followed: the same sequence, pocket and start.
 #[allow(clippy::too_many_arguments)]
-fn follow_wheel(time: AidTime, tables: Option<Res<Tables>>, mut screen: ResMut<RouletteScreen>, mut sim: ResMut<SimState>, mut stats: ResMut<RouletteStats>, mut sounds: MessageWriter<PlaySound>) {
+fn follow_wheel(time: AidTime, mut tables: Option<ResMut<Tables>>, mut screen: ResMut<RouletteScreen>, mut sim: ResMut<SimState>, mut stats: ResMut<RouletteStats>, mut sounds: MessageWriter<PlaySound>) {
     let Some(s) = screen.0.as_mut() else { return };
     let Some(c) = s.online.clone() else { return };
-    let Some(t) = tables.as_deref().filter(|t| t.on) else { return };
+    let Some(t) = tables.as_deref_mut().filter(|t| t.on) else { return };
     let now = time.elapsed_secs();
     let casino = s.casino.0;
     let views: Vec<(PlayerId, TableRoulette)> = t
@@ -867,18 +963,24 @@ fn follow_wheel(time: AidTime, tables: Option<Res<Tables>>, mut screen: ResMut<R
         s.wait_line = line;
     }
     if c.owns() {
-        // Every player at the wheel done betting, with chips on it from someone: it spins.
-        if s.confirmed && late.is_empty() && s.phase == Phase::Betting && s.can_spin() {
-            let pocket = s.forced.take().unwrap_or_else(|| rules::spin(&mut s.rng));
-            let clip = (rand_core::RngCore::next_u32(&mut s.rng) % 3 + 1) as u8;
-            if start_spin(s, &mut sim, now, clip, pocket) {
-                if let Some(c) = s.online.as_mut() {
-                    c.spins += 1;
-                }
-                stats.spins += 1;
-                info!("roulette: every player is done betting: the wheel spins");
-                sounds.write(PlaySound { sound: sounds::SPIN, at: None });
+        // Every player at the wheel done betting, with chips on it from someone: the server
+        // is asked for the spin ([`exchange`] starts it when the answer comes).
+        match s.asked {
+            Some((since, spin)) if now - since > ROLL_WAIT => {
+                warn!("roulette: no spin from the server for spin {spin} after {ROLL_WAIT}s: betting again");
+                s.asked = None;
+                s.confirmed = false;
+                s.status = Some([tr("The wheel does not answer.").to_string(), String::new()]);
             }
+            Some(_) => {}
+            None if s.confirmed && late.is_empty() && s.phase == Phase::Betting && s.can_spin() => {
+                let spin = c.spins + 1;
+                let bets: Vec<(String, u32)> = s.table.bets.iter().map(|(spot, n)| (spot.point.clone(), *n)).collect();
+                t.send(casino, game::ROULETTE, RouletteAction::Spin { casino, spin, bets, forced: s.forced.take() }.encode());
+                s.asked = Some((now, spin));
+                info!("roulette: every player is done betting: spin {spin} asked of the server");
+            }
+            None => {}
         }
         return;
     }
@@ -1036,6 +1138,7 @@ pub fn report_progress_fixture(step: usize) -> RouletteScreen {
         others: vec![],
         confirmed: false,
         wait_line: None,
+        asked: None,
     }))
 }
 
@@ -1043,6 +1146,21 @@ pub fn report_progress_fixture(step: usize) -> RouletteScreen {
 mod tests {
     use super::*;
     use fnv_game::casino::Closed;
+
+    #[test]
+    fn the_server_pays_what_the_bets_bring_back() {
+        // 25 straight up on 17 and 10 on red: 17 is black, so 25 x 36 and the red lost.
+        let bets = vec![("D12".to_string(), 25), ("S08".to_string(), 10)];
+        let mut t = Table::new(1, 200);
+        for (p, n) in &bets {
+            t.place(p, *n, 1000).expect("a bet");
+        }
+        let (paid, _) = t.clone().settle(17);
+        let back: u32 = paid.iter().map(|p| p.back).sum();
+        assert_eq!(pays(&bets, 17), back);
+        assert_eq!(pays(&bets, 17), 25 * 36);
+        assert_eq!(pays(&[("nowhere".into(), 50)], 17), 0, "a point that is no bet brings nothing");
+    }
 
     #[test]
     fn the_aid_reads_its_steps() {

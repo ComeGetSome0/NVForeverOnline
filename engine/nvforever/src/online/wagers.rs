@@ -6,9 +6,9 @@
 //!   (`nvf_net::repl::Wager`).
 //! - **The server** takes a **stake** off the player's stand-in when it is there, and keeps
 //!   it in the [`Ledger`]; gives a **win** only against a stake, and only so much:
-//!   - *a casino* pays its chip: at the slots exactly what the server's own roll paid
-//!     (`nvf_play::slots`, the host rolls); at blackjack and roulette at most what the
-//!     table's best bet pays. The player's net winnings there are kept with its character
+//!   - *a casino* pays its chip: at the slots and the roulette wheel exactly what the
+//!     server's own roll paid (`nvf_play::slots`, `nvf_play::roulette`, §26.59); at
+//!     blackjack at most what the table's best bet pays. The player's net winnings there are kept with its character
 //!     (`Character::casino_earnings`), and at the casino's own limit it is banned, as the
 //!     game's rules have it; a win far over that limit is not given.
 //!   - *the house* (poker, darts, pool and fillet against opponents the game makes up): at
@@ -36,8 +36,9 @@
 //!   after a restart, its stakes are returned. A stake against an NPC is returned in what
 //!   was staked, so much of it as is still up.
 //!
-//! Not yet [design]: the cards and the wheel are still the client's (the slots' reels are
-//! the server's): a forged client may win each time, within the limits above.
+//! Not yet [design]: the blackjack cards are still the client's (the slots' reels and the
+//! roulette wheel are the server's): a forged client may win each hand, within the limits
+//! above.
 //! Log: `wagers: ...`.
 
 use super::OnlineState;
@@ -58,11 +59,10 @@ const HOUSE_STAKE: i64 = 2000;
 const STAKE_KEEP: f32 = 2.0 * 3600.0;
 const WAIT: f32 = 5.0;
 
-/// The most a casino's table pays for one chip staked, the stake with it: a straight-up
-/// number at roulette; a blackjack [design: 3, over its 2.5].
+/// The most a casino's table pays for one chip staked, the stake with it: a blackjack
+/// [design: 3, over its 2.5]. The slots and roulette pay what the server's roll does.
 fn best(g: u8) -> Option<i64> {
     match g {
-        game::ROULETTE => Some(36),
         game::BLACKJACK => Some(3),
         _ => None,
     }
@@ -115,8 +115,9 @@ pub struct Ledger {
     waiting: Vec<(SessionId, repl::Wager, f32)>,
     /// What each account won of the house, and since when.
     house: BTreeMap<String, (f32, i64)>,
-    /// The server's rolls at the slots not yet paid: player, bet, what it pays.
-    rolls: Vec<(SessionId, i64, i64)>,
+    /// The server's rolls not yet paid, at the slots and the roulette wheels (§26.59):
+    /// player, game, bet, what it pays.
+    rolls: Vec<(SessionId, u8, i64, i64)>,
 }
 
 impl Ledger {
@@ -252,7 +253,13 @@ pub fn wagers_server(
     let l = &mut chars.ledger;
     if let Some(mut t) = tables {
         // The table's rolls name their player by its public id (§26.57): its session now.
-        l.rolls.extend(t.rolls.drain(..).filter_map(|p| Some((sessions.by_public(p.player)?, i64::from(p.bet), i64::from(p.bet) * i64::from(p.multiple)))));
+        l.rolls.extend(t.rolls.drain(..).filter_map(|p| Some((sessions.by_public(p.player)?, game::SLOTS, i64::from(p.bet), i64::from(p.bet) * i64::from(p.multiple)))));
+        // A roulette spin replaces the player's spin not paid before it (a lost answer).
+        for p in t.roulette_pays.drain(..) {
+            let Some(id) = sessions.by_public(p.player) else { continue };
+            l.rolls.retain(|r| !(r.0 == id && r.1 == game::ROULETTE));
+            l.rolls.push((id, game::ROULETTE, i64::from(p.bet), i64::from(p.pay)));
+        }
     }
     l.rolls.retain(|r| here.contains(&r.0));
     // A player gone leaves its stakes to those it played.
@@ -390,10 +397,17 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
             let allowed = match best(w.game) {
                 Some(m) => staked * m,
                 // The slots: the roll's pay, or the bet back when the server rolled none.
-                None => match l.rolls.iter().position(|r| r.0 == id && r.1 == staked && r.2 == n) {
-                    Some(i) => l.rolls.remove(i).2,
-                    None if !l.rolls.iter().any(|r| r.0 == id && r.1 == staked) => staked,
+                None if w.game == game::SLOTS => match l.rolls.iter().position(|r| r.0 == id && r.1 == game::SLOTS && r.2 == staked && r.3 == n) {
+                    Some(i) => l.rolls.remove(i).3,
+                    None if !l.rolls.iter().any(|r| r.0 == id && r.1 == game::SLOTS && r.2 == staked) => staked,
                     None => 0,
+                },
+                // Roulette (§26.59): what the server's spin brings back for the bets it
+                // was told of (a bet added after them wins nothing), or the bet back when the
+                // server spun none for this player.
+                None => match l.rolls.iter().position(|r| r.0 == id && r.1 == w.game) {
+                    Some(i) => l.rolls.remove(i).3,
+                    None => staked,
                 },
             };
             if staked == 0 || n > allowed {
@@ -561,7 +575,7 @@ fn lost_book(l: &mut Ledger, id: SessionId, g: u8, payer: Payer, place: u32, lim
     let gone = l.own(id, g, payer, place);
     if limit.is_some() && gone > 0 {
         // Its roll (one that paid nothing) is done with.
-        if let Some(i) = l.rolls.iter().position(|r| g == game::SLOTS && r.0 == id && r.1 == gone) {
+        if let Some(i) = l.rolls.iter().position(|r| g == game::SLOTS && r.0 == id && r.1 == g && r.2 == gone) {
             l.rolls.remove(i);
         }
     }

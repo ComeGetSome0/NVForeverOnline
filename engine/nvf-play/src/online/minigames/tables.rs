@@ -110,6 +110,9 @@ pub struct Tables {
     /// An online server's: the slots it rolled for its players (`online::wagers` pays only
     /// what they paid).
     pub rolls: Vec<SlotsPlay>,
+    /// An online server's: what its roulette spins pay each player at the wheel
+    /// (`online::wagers` pays only that, §26.59).
+    pub roulette_pays: Vec<RoulettePay>,
 }
 
 impl Tables {
@@ -156,7 +159,7 @@ impl Tables {
     }
 
     pub fn name(&self, player: PlayerId) -> String {
-        self.names.get(&player).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| if player == 0 { "Host".into() } else { format!("Player {player}") })
+        self.names.get(&player).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| if player == 0 { "the server".into() } else { format!("Player {player}") })
     }
 }
 
@@ -516,6 +519,72 @@ impl RouletteView {
         let (owner, spin, clip, elapsed, done) = (r.u32()?, r.u32()?, r.u8()?, r.f32()?, r.u8()? != 0);
         r.done().then_some(RouletteView { bets, spinning, pocket, chips, owner, spin, clip, elapsed, done })
     }
+}
+
+/// A roulette wheel's actions in online play (§26.59): the server spins every wheel.
+///
+/// - [`RouletteAction::Spin`] (the wheel's owner, its table the casino): every player at
+///   the wheel is done betting; the owner's bets go with it (its view may not have reached
+///   the server yet), the others' the server reads from their views.
+/// - [`RouletteAction::Roll`] (the server, its table the owner): the pocket and the spin's
+///   sequence. The owner turns its wheel to it, the others follow the owner's view as
+///   before; each player's pay is the server's ([`RoulettePay`]), whatever a game shows.
+///
+/// `forced` is the test aid's pocket, which the server honours only behind
+/// `NVF_SERVER_TEST_LINES`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RouletteAction {
+    Spin { casino: u32, spin: u32, bets: Vec<(String, u32)>, forced: Option<u8> },
+    Roll { owner: PlayerId, casino: u32, spin: u32, pocket: u8, clip: u8 },
+}
+
+/// The most bets a [`RouletteAction::Spin`] carries (as many as a view).
+pub const ROULETTE_BETS: usize = 60;
+
+impl RouletteAction {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = W::default();
+        match self {
+            RouletteAction::Spin { casino, spin, bets, forced } => {
+                w.u8(0).u32(*casino).u32(*spin).u8(forced.unwrap_or(255)).u8(bets.len().min(ROULETTE_BETS) as u8);
+                for (p, n) in bets.iter().take(ROULETTE_BETS) {
+                    w.str(p).u32(*n);
+                }
+            }
+            RouletteAction::Roll { owner, casino, spin, pocket, clip } => {
+                w.u8(1).u32(*owner).u32(*casino).u32(*spin).u8(*pocket).u8(*clip);
+            }
+        }
+        w.0
+    }
+
+    pub fn decode(b: &[u8]) -> Option<RouletteAction> {
+        let mut r = R(b);
+        let a = match r.u8()? {
+            0 => {
+                let (casino, spin) = (r.u32()?, r.u32()?);
+                let forced = Some(r.u8()?).filter(|p| *p < 38);
+                let n = r.u8()? as usize;
+                let mut bets = Vec::with_capacity(n);
+                for _ in 0..n {
+                    bets.push((r.str()?, r.u32()?));
+                }
+                RouletteAction::Spin { casino, spin, bets, forced }
+            }
+            1 => RouletteAction::Roll { owner: r.u32()?, casino: r.u32()?, spin: r.u32()?, pocket: r.u8()?, clip: r.u8()? },
+            _ => return None,
+        };
+        r.done().then_some(a)
+    }
+}
+
+/// What a roulette spin the server made pays one player: its bets' chips and the chips
+/// back (stakes and winnings) for the pocket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoulettePay {
+    pub player: PlayerId,
+    pub bet: u32,
+    pub pay: u32,
 }
 
 /// One spin at a slot machine as the host decided it (item 170, online): the machine (its
@@ -1451,5 +1520,18 @@ mod tests {
         assert_eq!(t.actions_in.len(), 1);
         t.send(1, 2, vec![]);
         assert_eq!(t.actions_out.len(), 1);
+    }
+
+    #[test]
+    fn a_roulette_spin_and_its_roll_read_back() {
+        let spin = RouletteAction::Spin { casino: 0x0014_4C3F, spin: 3, bets: vec![("D12".into(), 25), ("S08".into(), 10)], forced: Some(17) };
+        assert_eq!(RouletteAction::decode(&spin.encode()), Some(spin));
+        let open = RouletteAction::Spin { casino: 1, spin: 1, bets: Vec::new(), forced: None };
+        assert_eq!(RouletteAction::decode(&open.encode()), Some(open));
+        let roll = RouletteAction::Roll { owner: 7, casino: 1, spin: 1, pocket: 37, clip: 2 };
+        assert_eq!(RouletteAction::decode(&roll.encode()), Some(roll.clone()));
+        let mut long = roll.encode();
+        long.push(0);
+        assert_eq!(RouletteAction::decode(&long), None, "a blob with more after it is not read");
     }
 }
