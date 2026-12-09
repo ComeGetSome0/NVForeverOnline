@@ -34,6 +34,7 @@ use super::{server as on_server, OnlineState};
 use bevy::prelude::*;
 use nvf_net::net::{self, InputFrame, MoveAck, Place};
 use nvf_play::phys::PhysState;
+use nvf_net::sessions::SessionId;
 use std::collections::{BTreeMap, VecDeque};
 
 /// The physics steps a second a predicting player and the server both run [design: the
@@ -72,9 +73,9 @@ pub fn predicting() -> bool {
 pub struct Predict {
     /// The server: each player's steps waiting (number, input), the last one run, and
     /// when it was last answered.
-    queues: BTreeMap<u8, VecDeque<(u32, InputFrame)>>,
-    last_run: BTreeMap<u8, u32>,
-    answered: BTreeMap<u8, f32>,
+    queues: BTreeMap<SessionId, VecDeque<(u32, InputFrame)>>,
+    last_run: BTreeMap<SessionId, u32>,
+    answered: BTreeMap<SessionId, f32>,
     /// The client: on (its server predicts), when it last sent, and its server's answers.
     pub on: bool,
     sent_at: f32,
@@ -87,12 +88,12 @@ pub struct Predict {
     run: u64,
     told_at: f32,
     /// The server: players whose ground is not loaded yet (their steps wait).
-    waiting: std::collections::BTreeSet<u8>,
+    waiting: std::collections::BTreeSet<SessionId>,
 }
 
 impl Predict {
-    /// The server heard player `id`'s steps from number `first` on.
-    pub(super) fn heard(&mut self, id: u8, first: u32, frames: Vec<InputFrame>) {
+    /// The server heard session `id`'s steps from number `first` on.
+    pub(super) fn heard(&mut self, id: SessionId, first: u32, frames: Vec<InputFrame>) {
         let last = self.last_run.get(&id).copied();
         let q = self.queues.entry(id).or_default();
         for (i, f) in frames.into_iter().enumerate() {
@@ -108,8 +109,8 @@ impl Predict {
         }
     }
 
-    /// Forget players that left.
-    pub(super) fn keep(&mut self, here: impl Fn(u8) -> bool) {
+    /// Forget players that left (a closed session's share, `server::sessions::release`).
+    pub(super) fn keep(&mut self, here: impl Fn(SessionId) -> bool) {
         self.queues.retain(|id, _| here(*id));
         self.last_run.retain(|id, _| here(*id));
         self.answered.retain(|id, _| here(*id));
@@ -141,18 +142,22 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// The server's part (module notes): each player's character run from its steps, and the
 /// answers. `space_of` gives a player's place's physics space where the server has it.
-pub(super) fn server(online_state: &mut OnlineState, phys: &mut PhysState, now: f32, space_of: impl Fn(&PhysState, Place) -> Option<u8>) {
+pub(super) fn server(online_state: &mut OnlineState, sessions: &nvf_net::sessions::Sessions, phys: &mut PhysState, now: f32, space_of: impl Fn(&PhysState, Place) -> Option<u8>) {
     let Some(link) = online_state.link.as_ref() else { return };
-    let ids: Vec<u8> = online_state.peers.keys().copied().collect();
+    // The players with a stand-in, by session (the one place a session is turned into its
+    // stand-in, `Peers::of`).
+    let ids: Vec<SessionId> = sessions.iter().map(|e| e.id).filter(|s| online_state.peers.of(*s).is_some()).collect();
     online_state.predict.keep(|id| ids.contains(&id));
-    for id in phys.remote.keys().copied().collect::<Vec<_>>() {
-        if !ids.contains(&id) {
-            if let Some(c) = phys.remote.remove(&id) {
+    for key in phys.remote.keys().copied().collect::<Vec<_>>() {
+        if !ids.iter().any(|s| s.key() == key) {
+            if let Some(c) = phys.remote.remove(&key) {
                 phys.world.remove_character(c);
             }
         }
     }
-    for (&id, p) in &online_state.peers {
+    for &id in &ids {
+        let Some(p) = online_state.peers.of(id) else { continue };
+        let key = id.key();
         // Only a player that sends its steps (one that does not, a bot or an older game,
         // stands where its state says).
         if !online_state.predict.queues.contains_key(&id) && !online_state.predict.last_run.contains_key(&id) {
@@ -160,17 +165,17 @@ pub(super) fn server(online_state: &mut OnlineState, phys: &mut PhysState, now: 
         }
         let Some(&(_, state)) = p.samples.back() else { continue };
         let Some(space) = space_of(phys, state.place) else { continue };
-        let reference = p.actor.map_or(super::PUPPET_REF + u32::from(id), |a| a.0);
+        let reference = p.actor.map_or(super::PUPPET_REF + u32::from(id.slot()), |a| a.0);
         // Made where its state says, in its area's space.
-        if !phys.remote.contains_key(&id) {
+        if !phys.remote.contains_key(&key) {
             let mut c = phys.world.add_character(reference, fnv_phys::CharacterParams::default(), state.feet);
             c.space = space;
             c.passes_characters = true;
             phys.world.set_actor_space(reference, space);
-            info!("predict: player {}'s character made at {:?} (space {space})", id + 1, state.feet);
-            phys.remote.insert(id, c);
+            info!("predict: player {}'s character made at {:?} (space {space})", id.slot() + 1, state.feet);
+            phys.remote.insert(key, c);
         }
-        let mut c = phys.remote.remove(&id).expect("just made");
+        let mut c = phys.remote.remove(&key).expect("just made");
         // A jump its steps do not explain: put where the state says.
         if c.space != space || dist(c.feet, state.feet) > super::authority::TELEPORT {
             c.space = space;
@@ -186,14 +191,14 @@ pub(super) fn server(online_state: &mut OnlineState, phys: &mut PhysState, now: 
         // with it, the owner's test of 2026-11-30).
         if !phys.ground_loaded(space, c.feet) {
             if online_state.predict.waiting.insert(id) {
-                info!("predict: player {}'s ground is not loaded here yet: its steps wait", id + 1);
+                info!("predict: player {}'s ground is not loaded here yet: its steps wait", id.slot() + 1);
             }
             phys.world.place_character(&mut c, state.feet);
-            phys.remote.insert(id, c);
+            phys.remote.insert(key, c);
             continue;
         }
         if online_state.predict.waiting.remove(&id) {
-            info!("predict: player {}'s ground is loaded: its steps run", id + 1);
+            info!("predict: player {}'s ground is loaded: its steps run", id.slot() + 1);
         }
         if !steps.is_empty() {
             phys.world.update_queries();
@@ -207,20 +212,20 @@ pub(super) fn server(online_state: &mut OnlineState, phys: &mut PhysState, now: 
         // Far below where its own game has it: something gave way here (a cell gone under
         // it): put back where the state says, and not answered.
         if c.feet[2] < state.feet[2] - FELL_TRUST {
-            warn!("predict: player {}'s character is {:.0} units below its own game's: put back, not answered", id + 1, state.feet[2] - c.feet[2]);
+            warn!("predict: player {}'s character is {:.0} units below its own game's: put back, not answered", id.slot() + 1, state.feet[2] - c.feet[2]);
             phys.world.place_character(&mut c, state.feet);
-            phys.remote.insert(id, c);
+            phys.remote.insert(key, c);
             continue;
         }
         // The answer.
         if let Some(&seq) = online_state.predict.last_run.get(&id) {
             let due = online_state.predict.answered.get(&id).is_none_or(|t| now - t >= ACK_EVERY);
             if due {
-                link.send_move_ack(id, MoveAck { seq, place: state.place, feet: c.feet, vertical_speed: c.vertical_speed, grounded: c.grounded, swimming: c.swimming });
+                link.send_move_ack(id.slot(), MoveAck { seq, place: state.place, feet: c.feet, vertical_speed: c.vertical_speed, grounded: c.grounded, swimming: c.swimming });
                 online_state.predict.answered.insert(id, now);
             }
         }
-        phys.remote.insert(id, c);
+        phys.remote.insert(key, c);
     }
     if now - online_state.predict.told_at >= 60.0 && online_state.predict.run > 0 {
         online_state.predict.told_at = now;
@@ -230,9 +235,9 @@ pub(super) fn server(online_state: &mut OnlineState, phys: &mut PhysState, now: 
 
 /// Where the server holds player `id` when it predicts and the player sends its steps
 /// (its character's feet), for its stand-in.
-pub(super) fn held_feet(p: &Predict, phys: Option<&PhysState>, id: u8) -> Option<[f32; 3]> {
+pub(super) fn held_feet(p: &Predict, phys: Option<&PhysState>, id: SessionId) -> Option<[f32; 3]> {
     (predicting() && p.last_run.contains_key(&id)).then_some(())?;
-    phys?.remote.get(&id).map(|c| c.feet)
+    phys?.remote.get(&id.key()).map(|c| c.feet)
 }
 
 /// Whether the client takes the server's answer `ack` for its own step that left the feet
@@ -310,17 +315,18 @@ mod tests {
     #[test]
     fn the_server_takes_each_step_once_in_order() {
         let mut p = Predict::default();
+        let one = SessionId::new(1, 1);
         let f = |x: f32| InputFrame { velocity: [x, 0.0], ..Default::default() };
-        p.heard(1, 10, vec![f(1.0), f(2.0), f(3.0)]);
+        p.heard(one, 10, vec![f(1.0), f(2.0), f(3.0)]);
         // Sent again with one more: only the new one is queued.
-        p.heard(1, 11, vec![f(2.0), f(3.0), f(4.0)]);
-        let q: Vec<u32> = p.queues[&1].iter().map(|s| s.0).collect();
+        p.heard(one, 11, vec![f(2.0), f(3.0), f(4.0)]);
+        let q: Vec<u32> = p.queues[&one].iter().map(|s| s.0).collect();
         assert_eq!(q, vec![10, 11, 12, 13]);
         // Run up to 13: older steps heard late are not queued again.
-        p.queues.get_mut(&1).unwrap().clear();
-        p.last_run.insert(1, 13);
-        p.heard(1, 12, vec![f(3.0), f(4.0), f(5.0)]);
-        assert_eq!(p.queues[&1].iter().map(|s| s.0).collect::<Vec<_>>(), vec![14]);
+        p.queues.get_mut(&one).unwrap().clear();
+        p.last_run.insert(one, 13);
+        p.heard(one, 12, vec![f(3.0), f(4.0), f(5.0)]);
+        assert_eq!(p.queues[&one].iter().map(|s| s.0).collect::<Vec<_>>(), vec![14]);
     }
 
     #[test]

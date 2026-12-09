@@ -17,6 +17,7 @@
 //! A player in cells the server already runs adds nothing. Doors and fast travel move
 //! only the one who uses them.
 
+use nvf_net::sessions::SessionId;
 use crate::online::*;
 use fnv_nav::Space;
 use std::collections::BTreeSet;
@@ -41,7 +42,7 @@ fn free_space(used: impl Fn(u8) -> bool) -> Option<u8> {
 
 /// The players' squares in worldspaces other than `own`, by worldspace (each held in a
 /// physics space of its own).
-fn other_worlds(players: &[(u8, Place, (i32, i32))], own: u32) -> BTreeMap<u32, Vec<(i32, i32)>> {
+fn other_worlds<K>(players: &[(K, Place, (i32, i32))], own: u32) -> BTreeMap<u32, Vec<(i32, i32)>> {
     let mut worlds: BTreeMap<u32, Vec<(i32, i32)>> = BTreeMap::new();
     for (_, place, c) in players {
         if let Place::Exterior(w) = place {
@@ -57,7 +58,7 @@ fn other_worlds(players: &[(u8, Place, (i32, i32))], own: u32) -> BTreeMap<u32, 
 #[derive(Default)]
 pub(in crate::online) struct Areas {
     /// Each guest away from the host: its place and centre cell (exterior grid).
-    pub(in crate::online) last: Vec<(u8, Place, (i32, i32))>,
+    pub(in crate::online) last: Vec<(SessionId, Place, (i32, i32))>,
     last_log: f32,
     frames: u32,
     frame_secs: f32,
@@ -67,7 +68,7 @@ pub(in crate::online) struct Areas {
 #[allow(clippy::type_complexity)]
 pub(in crate::online) fn online_areas(
     time: Res<Time>,
-    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>,
+    mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, sessions: Res<crate::online::Sessions>,
     mut streamer: ResMut<Streamer>,
     (mut script, residents, world, loc): (Option<ResMut<nvf_play::script::ScriptState>>, Option<Res<Residents>>, Option<Res<WorldData>>, Option<Res<Location>>),
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
@@ -91,8 +92,8 @@ pub(in crate::online) fn online_areas(
     let mut areas = Vec::new();
     let mut now_list = Vec::new();
     let mut cells = BTreeSet::new();
-    for (&id, p) in online_state.peers.iter().filter(|(_, p)| !p.lost) {
-        let Some((_, s)) = p.samples.back() else { continue };
+    for (&slot, p) in online_state.peers.iter().filter(|(_, p)| !p.lost) {
+        let (Some((_, s)), Some(id)) = (p.samples.back(), sessions.session(slot)) else { continue };
         let centre = fnv_world::cell_of(s.feet[0], s.feet[1]);
         match s.place {
             Place::Interior(c) => {
@@ -116,11 +117,11 @@ pub(in crate::online) fn online_areas(
     if now_list != srepl.areas.last {
         for (id, place, centre) in &now_list {
             if !srepl.areas.last.iter().any(|(i, p, c)| i == id && p == place && c == centre) {
-                info!("online areas: player {} is away from the host, in {}: its surroundings are simulated here", id + 1, place_name(&world, *place, *centre));
+                info!("online areas: player {} is away from the host, in {}: its surroundings are simulated here", id.slot() + 1, place_name(&world, *place, *centre));
             }
         }
         for (id, ..) in srepl.areas.last.iter().filter(|(i, ..)| !now_list.iter().any(|(j, ..)| j == i)) {
-            info!("online areas: player {} is back in the host's area (or gone)", id + 1);
+            info!("online areas: player {} is back in the host's area (or gone)", id.slot() + 1);
         }
         srepl.areas.last = now_list;
     }
@@ -219,7 +220,7 @@ pub(in crate::online) fn online_areas(
             .zip(&a.last)
             .map(|(area, (id, place, centre))| {
                 let n = undrawn.iter().filter(|x| area.holds(x.2, x.3)).count();
-                format!("player {} in {}: {n} actors simulated undrawn", id + 1, place_name(&world, *place, *centre))
+                format!("player {} in {}: {n} actors simulated undrawn", id.slot() + 1, place_name(&world, *place, *centre))
             })
             .collect();
         info!(
@@ -265,8 +266,8 @@ pub(crate) fn private_mb() -> Option<u64> {
 
 impl Areas {
     /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
-        self.last.retain(|(id, _, _)| *id != slot);
+    pub(in crate::online) fn forget(&mut self, session: SessionId) {
+        self.last.retain(|(id, _, _)| *id != session);
     }
 }
 

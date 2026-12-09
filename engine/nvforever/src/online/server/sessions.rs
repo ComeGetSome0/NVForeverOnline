@@ -52,34 +52,33 @@ pub(in crate::online) fn kick(online_state: &mut OnlineState, sessions: &mut Ses
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn release(online_state: &mut OnlineState, vet: &mut crate::online::ServerChecks, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &mut Sessions, persist: &mut crate::online::PersistenceQueue, entry: &Entry, why: &Closed) {
     let slot = entry.id.slot();
-    let other = |id: u8| id != slot;
     let other_session = |s: SessionId| s != entry.id;
     sessions.accounts.forget(entry.id);
     sessions.gate.forget(entry.id);
-    chars.characters.forget(slot);
-    chars.creation.forget(slot);
+    chars.characters.forget(entry.id);
+    chars.creation.forget(entry.id);
     vet.checks.keep(other_session);
     vet.hits.keep(other_session);
     chars.needs.keep(other_session);
     vet.authority.keep(other_session);
-    online_state.predict.keep(other);
+    online_state.predict.keep(other_session);
     online_state.chats.forget(entry.id);
     online_state.gm.forget(entry.id);
     online_state.plugin_sync.forget(entry.id);
     chars.standing_sent.remove(&entry.id);
     online_state.stash.forget(entry.id);
-    chars.ledger.forget(slot);
+    chars.ledger.forget(entry.id);
     persist.ops.forget(entry.id);
     online_state.zones.forget(entry.id);
     chars.life.forget(entry.id);
     online_state.campfires.forget(entry.id);
-    online_state.repl.forget(slot);
-    srepl.stream.forget(slot);
-    srepl.areas.forget(slot);
-    online_state.talk_in.retain(other);
+    online_state.repl.forget(entry.id);
+    srepl.stream.forget(entry.id);
+    srepl.areas.forget(entry.id);
+    online_state.talk_in.retain(other_session);
     chars.cloaked.remove(&slot);
-    online_state.doors_in.retain(|(id, _, _)| *id != slot);
-    online_state.progress_in.retain(|(id, _)| *id != slot);
+    online_state.doors_in.retain(|(id, _, _)| *id != entry.id);
+    online_state.progress_in.retain(|(id, _)| *id != entry.id);
     let who = entry.name.as_deref().map_or(String::new(), |n| format!(" ({n})"));
     info!("sessions: {}{who} closed: {why}; was {}, open {:.0} s", entry.id, entry.phase.word(), entry.opened.elapsed().as_secs_f32());
 }
