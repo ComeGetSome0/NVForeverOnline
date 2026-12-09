@@ -131,7 +131,7 @@ impl Rules {
         Ok(())
     }
 
-    fn into_account(&self, balance: i64, credit: i64) -> Result<(), Refusal> {
+    fn may_credit(&self, balance: i64, credit: i64) -> Result<(), Refusal> {
         let would = balance.saturating_add(credit);
         if would > self.ceiling() {
             return Err(Refusal::Over { would, max: self.ceiling() });
@@ -150,7 +150,7 @@ impl Rules {
             return Err(Refusal::Short { wanted: amount, held });
         }
         let credit = amount - fee;
-        self.into_account(balance, credit)?;
+        self.may_credit(balance, credit)?;
         Ok(Quote { amount, fee, debit: amount, credit })
     }
 
@@ -178,7 +178,7 @@ impl Rules {
         if from < debit {
             return Err(Refusal::Short { wanted: debit, held: from });
         }
-        self.into_account(to, amount)?;
+        self.may_credit(to, amount)?;
         Ok(Quote { amount, fee, debit, credit: amount })
     }
 
