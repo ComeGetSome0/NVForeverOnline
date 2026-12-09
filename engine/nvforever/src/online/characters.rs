@@ -1507,7 +1507,7 @@ pub fn keep_characters(
             let net::Progress::CharacterPart { serial, index, total, bytes, .. } = what else { continue };
             let session = sessions.current(id);
             let Some(name) = session.and_then(|s| sessions.name(s)).map(str::to_string) else {
-                if sessions.accounts.tell_needs_account(id) {
+                if session.is_some_and(|s| sessions.accounts.tell_needs_account(s)) {
                     info!("characters: player {id} is logged in to no account: nothing is kept for it until it is");
                 }
                 continue;

@@ -261,7 +261,7 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
             link.set_sessions(sessions.view());
             continue;
         }
-        sessions.accounts.busy(id, now);
+        sessions.accounts.busy(session, now);
         let path = if file < m.plugins.len() { plugins::path_of(file) } else { st.files.get(file - m.plugins.len()).map(PathBuf::as_path) };
         let read = path.ok_or_else(|| "no file".to_string()).and_then(|p| read_window(p, offset, n).map_err(|e| format!("{}: {e}", p.display())));
         match read {

@@ -114,7 +114,7 @@ pub struct Accounts {
     fails: BTreeMap<String, (u32, Instant)>,
     fails_from: BTreeMap<IpAddr, (u32, Instant)>,
     /// The server: players told they need an account (once each).
-    told: std::collections::BTreeSet<u8>,
+    told: std::collections::BTreeSet<nvf_net::sessions::SessionId>,
     /// The client: its log-in was sent (since the last welcome) and its answer; the
     /// account it logs in with (the command line's, else the log-in screen's).
     sent: bool,
@@ -126,13 +126,13 @@ pub struct Accounts {
     /// The server: how long a player may stay logged in to no account (module notes), and
     /// when each player joined.
     login_within: Option<Duration>,
-    joined: BTreeMap<u8, Instant>,
+    joined: BTreeMap<nvf_net::sessions::SessionId, Instant>,
     /// The server: the plugins' lists under way, and what each player's says of its game:
     /// the same as the server's, or why not (`online::plugins`).
     plugin_parts: nvf_net::parts::Reassembly,
-    plugins: BTreeMap<u8, Result<(), String>>,
+    plugins: BTreeMap<nvf_net::sessions::SessionId, Result<(), String>>,
     /// The server: players whose plugins were refused, sent away at this time.
-    kick_at: BTreeMap<u8, Instant>,
+    kick_at: BTreeMap<nvf_net::sessions::SessionId, Instant>,
     /// The client: the number of its list last sent.
     plugins_serial: u32,
 }
@@ -152,13 +152,14 @@ pub(super) fn is_netbot(sessions: &super::Sessions, id: u8, from: Option<std::ne
 impl Accounts {
     /// A closed session's share (`online::server::sessions::release`): its check under
     /// way (its answer, should it come, is for nobody), its plugins' word, its times.
-    pub(super) fn forget(&mut self, slot: u8) {
-        self.pending.retain(|p| p.ticket.session.slot() != slot);
-        self.told.remove(&slot);
-        self.plugins.remove(&slot);
+    pub(super) fn forget(&mut self, s: nvf_net::sessions::SessionId) {
+        let slot = s.slot();
+        self.pending.retain(|p| p.ticket.session != s);
+        self.told.remove(&s);
+        self.plugins.remove(&s);
         self.plugin_parts.retain(|id| id != slot);
-        self.kick_at.remove(&slot);
-        self.joined.remove(&slot);
+        self.kick_at.remove(&s);
+        self.joined.remove(&s);
         self.sheets.retain(|(id, _)| *id != slot);
     }
 
@@ -186,14 +187,14 @@ impl Accounts {
     }
 
     /// Whether player `id` should be told it needs an account (the first time only).
-    pub(super) fn tell_needs_account(&mut self, id: u8) -> bool {
-        self.told.insert(id)
+    pub(super) fn tell_needs_account(&mut self, s: nvf_net::sessions::SessionId) -> bool {
+        self.told.insert(s)
     }
 
     /// The server: player `id`, logged in to no account, is fetching the server's plugins
     /// (`online::plugin_sync`): its time to log in starts again.
-    pub(super) fn busy(&mut self, id: u8, now: Instant) {
-        self.joined.insert(id, now);
+    pub(super) fn busy(&mut self, s: nvf_net::sessions::SessionId, now: Instant) {
+        self.joined.insert(s, now);
     }
 }
 
@@ -228,23 +229,23 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
         let all = &mut *sessions;
         let (st, sessions) = (&mut all.accounts, &all.table);
         // Games whose plugins were refused, once their refusal had time to reach them.
-        let due: Vec<u8> = st.kick_at.iter().filter(|(_, at)| now >= **at).map(|(id, _)| *id).collect();
-        for id in due {
-            st.kick_at.remove(&id);
-            if let Some(s) = sessions.current(id) {
-                info!("accounts: player {id} was sent away: its plugins are not the server's");
+        let due: Vec<nvf_net::sessions::SessionId> = st.kick_at.iter().filter(|(_, at)| now >= **at).map(|(s, _)| *s).collect();
+        for s in due {
+            st.kick_at.remove(&s);
+            if sessions.live(s) {
+                info!("accounts: {s} was sent away: its plugins are not the server's");
                 kicks.push((s, "its plugins are not the server's".into()));
             }
         }
         // A player logged in to no account in time is sent away (module notes).
         for e in sessions.iter().filter(|e| e.closing.is_none()) {
             let id = e.id.slot();
-            let since = *st.joined.entry(id).or_insert(now);
+            let since = *st.joined.entry(e.id).or_insert(now);
             let waiting = e.phase != nvf_net::sessions::Phase::Connected || e.checking.is_some();
             if let Some(within) = st.login_within.filter(|w| !waiting && now.duration_since(since) >= *w) {
                 info!("accounts: player {id} was logged in to no account {} s after it joined: sent away", within.as_secs());
                 kicks.push((e.id, format!("logged in to no account {} s after it joined", within.as_secs())));
-                st.joined.remove(&id);
+                st.joined.remove(&e.id);
             }
         }
     }
@@ -274,7 +275,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
                 let from = ip(sid);
                 // Its plugins first (module notes).
                 if !netbot(&name, from) {
-                    let why = match st.plugins.get(&id) {
+                    let why = match st.plugins.get(&sid) {
                         Some(Ok(())) => None,
                         Some(Err(why)) => Some(why.clone()),
                         None => Some("your game did not say which plugins it loads: update it".to_string()),
@@ -341,10 +342,10 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
                         // trust the game's own check.
                         info!("accounts: player {id}: {why}; sent away in {} s", KICK_AFTER.as_secs());
                         refuse(why);
-                        st.kick_at.entry(id).or_insert(now + KICK_AFTER);
+                        st.kick_at.entry(sid).or_insert(now + KICK_AFTER);
                     }
                 }
-                st.plugins.insert(id, said.map(|_| ()));
+                st.plugins.insert(sid, said.map(|_| ()));
             }
             _ => {}
         }

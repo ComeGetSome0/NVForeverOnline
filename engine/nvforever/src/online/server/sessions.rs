@@ -54,7 +54,7 @@ pub(in crate::online) fn release(online_state: &mut OnlineState, vet: &mut crate
     let slot = entry.id.slot();
     let other = |id: u8| id != slot;
     let other_session = |s: SessionId| s != entry.id;
-    sessions.accounts.forget(slot);
+    sessions.accounts.forget(entry.id);
     sessions.gate.forget(entry.id);
     chars.characters.forget(slot);
     chars.creation.forget(slot);
