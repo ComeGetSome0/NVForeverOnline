@@ -1,6 +1,6 @@
 //! Invitations: one out at a time, the others' shown one at a time as a Y/N prompt naming
 //! the sender. An invitation not answered in [`INVITE_SECONDS`] lapses on both sides; a
-//! player already busy (in a duel, a trade, a game) declines by itself.
+//! player already busy (in a trade, a game) declines by itself.
 
 use crate::online::PlayerId;
 use super::wire::{Kind, Msg};
@@ -12,7 +12,6 @@ pub const INVITE_SECONDS: f32 = 20.0;
 /// The prompt's line: the sender's real name (the owner's words, 2026-11-04).
 pub fn invite_line(name: &str, kind: Kind) -> String {
     match kind {
-        Kind::Duel => format!("{name} would like to duel"),
         Kind::Trade => format!("{name} would like to trade"),
         Kind::Caravan => format!("{name} would like to play caravan"),
     }
@@ -171,9 +170,8 @@ mod tests {
 
     #[test]
     fn the_prompt_names_the_sender() {
-        assert_eq!(invite_line("Courier Six", Kind::Duel), "Courier Six would like to duel");
+        assert_eq!(invite_line("Courier Six", Kind::Caravan), "Courier Six would like to play caravan");
         assert_eq!(invite_line("Benny", Kind::Trade), "Benny would like to trade");
-        assert_eq!(invite_line("Ana", Kind::Caravan), "Ana would like to play caravan");
     }
 
     /// Two players' invitations, their messages passed by hand.
@@ -196,16 +194,16 @@ mod tests {
     fn asked_and_accepted() {
         let (mut a, mut b) = (Invites::default(), Invites::default());
         let mut out = Vec::new();
-        let nonce = a.send(0, 1, Kind::Duel, 0.0, &mut out).unwrap();
+        let nonce = a.send(0, 1, Kind::Caravan, 0.0, &mut out).unwrap();
         assert_eq!(nonce >> 12, 0);
         assert!(a.send(0, 1, Kind::Trade, 0.5, &mut Vec::new()).is_err(), "one invitation out at a time");
         let (s, back) = deliver(0, out, &mut b, 0.1, false);
         assert!(s.is_empty() && back.is_empty());
-        assert_eq!(b.shown().map(|i| (i.with, i.kind)), Some((0, Kind::Duel)));
+        assert_eq!(b.shown().map(|i| (i.with, i.kind)), Some((0, Kind::Caravan)));
         let mut out = Vec::new();
-        assert_eq!(b.answer(true, &mut out), Some(Settled::Accepted { with: 0, kind: Kind::Duel, nonce, inviter: false }));
+        assert_eq!(b.answer(true, &mut out), Some(Settled::Accepted { with: 0, kind: Kind::Caravan, nonce, inviter: false }));
         let (s, _) = deliver(1, out, &mut a, 0.2, false);
-        assert_eq!(s, vec![Settled::Accepted { with: 1, kind: Kind::Duel, nonce, inviter: true }]);
+        assert_eq!(s, vec![Settled::Accepted { with: 1, kind: Kind::Caravan, nonce, inviter: true }]);
         assert!(a.out.is_none() && b.shown().is_none());
     }
 
@@ -235,14 +233,14 @@ mod tests {
     fn unanswered_invitations_lapse_on_both_sides() {
         let (mut a, mut b) = (Invites::default(), Invites::default());
         let mut out = Vec::new();
-        a.send(0, 1, Kind::Duel, 0.0, &mut out).unwrap();
+        a.send(0, 1, Kind::Caravan, 0.0, &mut out).unwrap();
         deliver(0, out, &mut b, 0.0, false);
         assert!(a.step(INVITE_SECONDS - 0.1, &mut Vec::new()).is_empty());
         let mut out = Vec::new();
-        assert_eq!(a.step(INVITE_SECONDS, &mut out), vec![Settled::Lapsed { with: 1, kind: Kind::Duel, mine: true }]);
+        assert_eq!(a.step(INVITE_SECONDS, &mut out), vec![Settled::Lapsed { with: 1, kind: Kind::Caravan, mine: true }]);
         // Its withdrawal takes the prompt down before it lapses there.
         let (s, _) = deliver(0, out, &mut b, INVITE_SECONDS, false);
-        assert_eq!(s, vec![Settled::Withdrawn { with: 0, kind: Kind::Duel }]);
+        assert_eq!(s, vec![Settled::Withdrawn { with: 0, kind: Kind::Caravan }]);
         assert!(b.shown().is_none());
         // A prompt nobody answers lapses too, declined.
         let mut out = Vec::new();
@@ -274,7 +272,7 @@ mod tests {
     fn accepting_one_declines_the_others() {
         let mut b = Invites::default();
         let mut sink = Vec::new();
-        b.heard(1, 0, Kind::Duel, 1, 0.0, false, &mut sink);
+        b.heard(1, 0, Kind::Caravan, 1, 0.0, false, &mut sink);
         b.heard(1, 2, Kind::Trade, 2 << 12 | 1, 0.0, false, &mut sink);
         let mut out = Vec::new();
         assert!(matches!(b.answer(true, &mut out), Some(Settled::Accepted { with: 0, .. })));

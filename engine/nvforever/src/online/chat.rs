@@ -24,9 +24,14 @@ const EVERY: f32 = 0.5;
 
 /// The server's state: each player's session's last line's time (by session: a new
 /// player in a slot has its own, stage 5).
-#[derive(Default)]
+///
+/// Its own resource (§26.60), with the lines heard (`replication` fills it), so the chat's
+/// systems only read [`OnlineState`].
+#[derive(Resource, Default)]
 pub struct Chats {
     last: std::collections::BTreeMap<nvf_net::sessions::SessionId, f32>,
+    /// Heard, by sender, not yet read.
+    pub(in crate::online) inbox: Vec<(nvf_net::sessions::SessionId, Chat)>,
 }
 
 /// A player's line as the server takes it: trimmed, and only when it says something and
@@ -53,25 +58,24 @@ fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]
 }
 
 /// The server, each frame (module notes).
-pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, sessions: Res<crate::online::Sessions>) {
-    let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.chat_in);
+pub fn chat_server(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut chats: ResMut<Chats>, sessions: Res<crate::online::Sessions>) {
+    let heard = std::mem::take(&mut chats.inbox);
     let Some(link) = online_state.link.as_ref() else { return };
     let now = time.elapsed_secs();
     let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.slots().filter_map(|(id, p)| p.samples.back().map(|&(_, s)| (id, s.place, s.feet))).collect();
-    online_state.chats.last.retain(|s, _| sessions.live(*s));
+    chats.last.retain(|s, _| sessions.live(*s));
     for (id, m) in heard {
         let Chat::Say { channel, text } = m else { continue };
         let Some(session) = sessions.if_live(id) else { continue };
         let Some(p) = online_state.peers.of(session) else { continue };
-        let text = match take_line(&text, online_state.chats.last.get(&session).copied(), now) {
+        let text = match take_line(&text, chats.last.get(&session).copied(), now) {
             Ok(t) => t,
             Err(why) => {
                 info!("chat: {}'s line dropped: {why}", p.name);
                 continue;
             }
         };
-        online_state.chats.last.insert(session, now);
+        chats.last.insert(session, now);
         if let Some(words) = text.strip_prefix('/') {
             let answer = admin_line(&sessions, session, words);
             info!("chat: {}: /{words}: {answer}", p.name);
@@ -118,9 +122,8 @@ fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, word
 
 /// A player's game, each frame (module notes): the chat box is on while it plays on a
 /// server.
-pub fn chat_client(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, mut chat: Option<ResMut<nvf_play::chat::ChatBox>>) {
-    let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.chat_in);
+pub fn chat_client(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut chats: ResMut<Chats>, mut chat: Option<ResMut<nvf_play::chat::ChatBox>>) {
+    let heard = std::mem::take(&mut chats.inbox);
     let on = online_state.server_heard();
     let Some(c) = chat.as_deref_mut() else { return };
     c.on = on;
@@ -133,13 +136,6 @@ pub fn chat_client(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
         if let Chat::Line { channel, from, text } = m {
             c.hear(now, channel, from, text);
         }
-    }
-}
-
-impl Chats {
-    /// A closed session's share (`server::sessions::release`).
-    pub(in crate::online) fn forget(&mut self, session: nvf_net::sessions::SessionId) {
-        self.last.remove(&session);
     }
 }
 

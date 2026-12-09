@@ -95,7 +95,7 @@
 //! screen (its pelvis, [`revive`]) gets the game's own rollover, "E) Revive" over the
 //! name (`nvf_play::online::social::target`), and pressing Activate revives them with a
 //! Stimpak of their own (one is used up): the downed player, healed (`Game::resurrect`),
-//! gets up from where the body lies as a duel's loser does (`player_knockdown.rs`,
+//! gets up from where the body lies as a knocked-down player does (`player_knockdown.rs`,
 //! [`crate::player_knockdown::PlayerKnockdown::revived`]); on the others' screens its
 //! puppet plays the get-up clip from its own ragdoll's pose ([`revive`]). After
 //! [`RESPAWN_AFTER`] a downed player can respawn at a spawn point the server offers
@@ -250,7 +250,7 @@ pub(crate) fn configure_phases(app: &mut App) {
 pub(crate) fn add_shared(app: &mut App) {
     app.add_systems(Update, (replication::frame_clock, lobby, send, take_events, share_doors, campfires::share_campfires, tables, social_mates).chain().in_set(OnlineSet::Receive))
         .add_systems(Update, replication::replicate.in_set(OnlineSet::Replicate))
-        .add_systems(Update, (downed, revive::bodies, progress, duel_falls, replication::hud).chain().in_set(OnlineSet::Progress))
+        .add_systems(Update, (downed, revive::bodies, progress, knockdown_falls, replication::hud).chain().in_set(OnlineSet::Progress))
         .add_systems(Update, peer_emotes.after(social_mates))
         .add_systems(Last, characters::send_on_leaving.before(leave::host_ends))
         .add_message::<PuppetShot>()
@@ -260,7 +260,7 @@ pub(crate) fn add_shared(app: &mut App) {
 /// Whether this game's host is an online server that predicts its players' movement
 /// (`net::more_flag::PREDICT`, `predict`).
 fn host_predicts(online_state: &OnlineState) -> bool {
-    online_state.peers.get(&0).and_then(|p| p.samples.back()).is_some_and(|&(_, s)| s.more & nvf_net::net::more_flag::PREDICT != 0)
+    online_state.server_more.is_some_and(|m| m & nvf_net::net::more_flag::PREDICT != 0)
 }
 
 /// The physics space an online server holds place `place` in (`here` its own place):
@@ -530,6 +530,10 @@ impl Plugin for OnlinePlugin {
             .init_resource::<ServerChecks>()
             .init_resource::<ClientReplication>()
             .init_resource::<ClientPresentation>()
+            .init_resource::<chat::Chats>()
+            .init_resource::<gm::Gms>()
+            .init_resource::<zones::Zones>()
+            .init_resource::<campfires::Shared>()
             .insert_resource(role());
         // The frame's online work in its phases ([`OnlineSet`]) and the systems both roles run.
         configure_phases(app);
@@ -720,6 +724,13 @@ pub(crate) struct OnlineState {
     base: u32,
     name: String,
     peers: Peers,
+    /// A player's game: its server's flags (`net::more_flag`: SERVER, PREDICT, NO_TRAVEL),
+    /// from the server's own state ([`nvf_net::net::NOBODY`]'s), once heard; and the
+    /// server's name. The server is no peer: before §26.60 it was kept as player 0, the
+    /// host's player of the peer model, and every list of the others left it out by its
+    /// SERVER flag.
+    server_more: Option<u8>,
+    server_name: String,
     /// This game was a guest and is no longer: it left the lobby, the host ended it, or
     /// the host refused or never answered it. Not for a load's restart: the old run keeps
     /// its link until it ends, the new run joins again.
@@ -733,7 +744,7 @@ pub(crate) struct OnlineState {
     finding_since: Option<f32>,
     /// The lobby's Friendly Fire rule (item 122): set by the host, sent to the guests
     /// (`replication`); off, players' hits on each other (and their companions') are
-    /// dropped by the host, which passes every such hit on (duels still work).
+    /// dropped by the host, which passes every such hit on.
     pub(crate) friendly_fire: bool,
     /// Which locks open for anyone (`nvf_net::repl::UNLOCK_DOORS`, `UNLOCK_CONTAINERS`;
     /// an online server's `--unlock`, the host's rules on a guest).
@@ -759,18 +770,10 @@ pub(crate) struct OnlineState {
     plugin_sync: plugin_sync::PluginSync,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
-    /// The chat (`chat`).
-    chats: chat::Chats,
-    /// The game master tools (`gm`).
-    gm: gm::Gms,
-    /// An online server's safe zones ([`zones`]).
-    zones: zones::Zones,
     /// An online server's conversation views in parts (`nvf_net::parts`): the serial of
     /// the last sent, and the parts heard.
     talk_serial: u32,
     talk_in: nvf_net::parts::Reassembly<SessionId>,
-    /// Lit campfires ([`campfires::share_campfires`]).
-    campfires: campfires::Shared,
     /// Replication (`replication`, docs/design/online-replication.md), and its newest perf
     /// line for the corner readout.
     repl: replication::Repl,
@@ -919,15 +922,13 @@ impl OnlineState {
             key_refused: Default::default(),
             plugin_sync: Default::default(),
             predict: Default::default(),
-            chats: Default::default(),
-            gm: Default::default(),
-            zones: Default::default(),
             talk_serial: 0,
             talk_in: Default::default(),
-            campfires: Default::default(),
             repl: Default::default(),
             ended: false,
             ended_why: None,
+            server_more: None,
+            server_name: String::new(),
             parting: false,
             restarting: false,
         }
@@ -978,7 +979,6 @@ impl OnlineState {
         self.link = None;
         self.join_code = None;
         self.joining = Joining::Idle;
-        crepl.host = None;
         crepl.host_lost = false;
         self.forget_peers(commands, fighters);
     }
@@ -991,6 +991,7 @@ impl OnlineState {
             }
             self.strays.extend(p.references());
         }
+        self.server_more = None;
     }
 
     fn is_host(&self) -> bool {
@@ -1004,7 +1005,7 @@ impl OnlineState {
     /// A player's game that has heard its server's first state: the link is up both ways
     /// and the server's rules and world are on their way.
     pub(crate) fn server_heard(&self) -> bool {
-        self.is_guest() && self.peers.get(&0).is_some_and(|p| !p.samples.is_empty())
+        self.is_guest() && self.server_more.is_some()
     }
 }
 
@@ -1114,10 +1115,6 @@ fn lobby(
         players.push(format!("{me} (you){}", sharing(None)));
         for (&id, p) in &online_state.peers {
             let n = format!("{}{}", label(id, &p.name), sharing(Some(id)));
-            // The server's own player (0, `nvf_net`) is no one: not listed.
-            if id == 0 && online_state.server_heard() {
-                continue;
-            }
             // A player at a minigame table says so (the others' tables, module notes).
             let n = match tables.as_deref().and_then(|t| t.at_table(id)) {
                 Some(g) => format!("{n} (at {})", nvf_play::online::minigames::tables::game::word(g)),
@@ -1260,27 +1257,24 @@ struct Peer {
     /// Every body of this player in the world is taken away before it is drawn again
     /// ([`Peer::undraw`]).
     purge: bool,
-    /// Lost a duel to this player: its puppet lies since then (seconds of `Time`;
-    /// [`duel_falls`]).
+    /// Knocked down in its own game: its puppet lies since then (seconds of `Time`;
+    /// [`knockdown_falls`]).
     fell_at: Option<f32>,
     /// The throw its fallen puppet's ragdoll is still to get (game units a second, game
-    /// space), and since when it waits for the ragdoll ([`duel_falls`]).
+    /// space), and since when it waits for the ragdoll ([`knockdown_falls`]).
     fall_shove: Option<([f32; 3], f32)>,
     /// Down: where its puppet's body lies here (pelvis, game space; [`revive`]).
     body: Option<[f32; 3]>,
     /// Revived: its puppet getting up from where the body lay ([`revive`]).
     rising: Option<revive::Rising>,
     /// Its own body was seen knocked down (`flag::LYING`) and its puppet fell here for it
-    /// ([`duel_falls`]); cleared once the body is up again, so one knockdown is one fall.
+    /// ([`knockdown_falls`]); cleared once the body is up again, so one knockdown is one
+    /// fall.
     lying_fell: bool,
-    /// Fell here for its own game's knockdown, a duel this game took no part in: where
-    /// its player's feet were then, and when; its puppet's ragdoll is thrown the way they
-    /// go next ([`duel_falls`]).
+    /// Fell here for its own game's knockdown (a blast): where its player's feet were
+    /// then, and when; its puppet's ragdoll is thrown the way they go next
+    /// ([`knockdown_falls`]).
     fall_from: Option<([f32; 3], f32)>,
-    /// When its puppet's ragdoll last got a throw ([`duel_falls`]): the loser's own
-    /// velocity (`Msg::Thrown`) arriving after this game threw it already is not a second
-    /// throw.
-    thrown_at: Option<f32>,
 }
 
 impl Peer {
@@ -1407,11 +1401,6 @@ fn social_mates(online_state: Res<OnlineState>, loc: Option<Res<Location>>, mut 
                     .iter()
                     .filter_map(|(&id, p)| {
                         let &(_, s) = p.samples.back()?;
-                        // An online server is nobody to trade, duel or wave with
-                        // (`net::more_flag::SERVER`).
-                        if s.more & nvf_net::net::more_flag::SERVER != 0 {
-                            return None;
-                        }
                         Some(Mate { id, name: label(id, &p.name), reference: p.reference(), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_net::net::more_flag::CLOAKED != 0, sneaking: s.has(flag::SNEAKING) })
                     })
                     .collect(),
@@ -1424,14 +1413,13 @@ fn social_mates(online_state: Res<OnlineState>, loc: Option<Res<Location>>, mut 
     }
 }
 
-/// The longest the loser of a duel lies on the winner's screen: its puppet gets up when
-/// the loser's own body does (`flag::LYING` ends), and is drawn standing if that has not
-/// begun by then (seconds) [design: its own knockdown lies about 2.5 s, observed
-/// 2026-11-07].
-const DUEL_FALL_MAX: f32 = 8.0;
+/// The longest a knocked-down player's puppet lies here: it gets up when the player's
+/// own body does (`flag::LYING` ends), and is drawn standing if that has not begun by then
+/// (seconds) [design: its own knockdown lies about 2.5 s, observed 2026-11-07].
+const FALL_MAX: f32 = 8.0;
 
 /// How long a fallen puppet's throw waits for its ragdoll before it is let go (seconds).
-const DUEL_SHOVE_WAIT: f32 = 2.0;
+const SHOVE_WAIT: f32 = 2.0;
 
 /// A knocked-down player's feet gone this far (game units) in its own game tell which
 /// way its body was thrown [design: above the samples' jitter].
@@ -1439,17 +1427,26 @@ const FALL_TELL: f32 = 12.0;
 /// How long after the fall that is looked for (seconds) [design: a throw shows within
 /// a few samples; a body that has not moved by then fell in place].
 const FALL_TELL_WAIT: f32 = 0.6;
+/// The throw of a fallen puppet's ragdoll: speed along the way its player's feet went,
+/// and up, game units a second [design: "a few feet back", the knockdown's own].
+const THROW: (f32, f32) = (320.0, 180.0);
 
-/// The loser of a duel against this player: its puppet falls as a downed player's does
-/// ([`downed`]), its ragdoll thrown away from this player as the loser's own game throws
-/// it (`nvf_play::online::social::duel::throw`, the same velocity), and gets up with the
-/// loser's own body (`revive::bodies`), at most [`DUEL_FALL_MAX`] after the fall.
+/// The throw for a body at `to` that went there from `from`: that way, and up.
+fn throw(to: [f32; 3], from: [f32; 3]) -> [f32; 3] {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let d = dx.hypot(dy);
+    let (x, y) = if d > 1e-3 { (dx / d, dy / d) } else { (0.0, 1.0) };
+    [x * THROW.0, y * THROW.0, THROW.1]
+}
+
+/// Another player knocked down in its own game (`flag::LYING`: a blast): its puppet falls
+/// here too, as a downed player's does ([`downed`]), its ragdoll thrown the way its
+/// player's body went, and gets up with its own body (`revive::bodies`), at most
+/// [`FALL_MAX`] after the fall.
 #[allow(clippy::too_many_arguments)]
-fn duel_falls(
+fn knockdown_falls(
     time: Res<Time>,
     mut online_state: ResMut<OnlineState>,
-    mut social: ResMut<nvf_play::online::social::Social>,
-    (mates, player): (Res<nvf_play::online::social::SocialMates>, Option<Res<nvf_play::player::Player>>),
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     mut ragdolls: ResMut<crate::ragdoll::Ragdolls>,
@@ -1457,66 +1454,11 @@ fn duel_falls(
     mut corpses: Query<(&RefVisual, &mut crate::ragdoll::Corpse, &GlobalTransform)>,
 ) {
     let now = time.elapsed_secs();
-    let mut falls: Vec<PlayerId> = Vec::new();
-    social.falls.retain(|&f| {
-        if f == PlayerId::MAX {
-            return true;
-        }
-        falls.push(f);
-        false
-    });
     let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
-    for id in falls {
-        let Some(p) = online_state.peers.get_mut(&id).filter(|p| !p.down) else { continue };
-        let r = p.reference();
-        // Thrown away from this player, as its own game throws it.
-        let shove = match (mates.get(id), player.as_deref()) {
-            (Some(m), Some(me)) => nvf_play::online::social::duel::throw(m.feet, me.feet),
-            _ => [0.0, 0.0, nvf_play::online::social::duel::THROW.1],
-        };
-        p.fall_shove = Some((shove, now));
-        // Its body's knockdown came first (below): fallen already, only the throw is new.
-        if p.lying_fell {
-            continue;
-        }
-        p.fell_at = Some(now);
-        // It gets up when the loser's own body does, with the get-up clip from the
-        // ragdoll's pose, as a revived player's puppet does (`revive::bodies`).
-        p.rising = Some(revive::Rising::Start { since: now });
-        g.extra.entry(FormId(r)).or_default().dead = true;
-        hits.write(ActorHit { form_id: r, died: true, knocked_out: false, location: -1, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 1.0, guard_broken: false, weapon: None });
-        info!("online: {} lost the duel: the puppet falls, thrown at ({:.0}, {:.0}, {:.0}) units/s", label(id, &p.name), shove[0], shove[1], shove[2]);
-        p.lying_fell = true;
-    }
-    // The loser's own game says how it threw the body (`Msg::Thrown`, sent to every
-    // player): every copy is thrown with that velocity. Before, the winner's game threw
-    // its copy from where it saw the two stand, and a third player's fell in place and was
-    // pushed only once the loser's feet were seen to go (FALL_TELL), so it crumbled first
-    // (owner 2026-11-09: "it seems like the loser just crumbles").
-    for (id, velocity) in std::mem::take(&mut social.throws) {
-        let Some(p) = online_state.peers.get_mut(&id).filter(|p| !p.down) else { continue };
-        p.fall_from = None;
-        if p.thrown_at.is_some_and(|t| now - t < 2.0) {
-            // This game's own throw went first (the winner's): the ragdoll has it.
-            info!("online: {} was thrown in its own game too: its ragdoll here was already thrown", label(id, &p.name));
-            continue;
-        }
-        p.fall_shove = Some((velocity, now));
-        if !p.lying_fell && p.fell_at.is_none() {
-            let r = p.reference();
-            p.fell_at = Some(now);
-            p.rising = Some(revive::Rising::Start { since: now });
-            g.extra.entry(FormId(r)).or_default().dead = true;
-            hits.write(ActorHit { form_id: r, died: true, knocked_out: false, location: -1, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 1.0, guard_broken: false, weapon: None });
-            p.lying_fell = true;
-        }
-        info!("online: {} was thrown at ({:.0}, {:.0}, {:.0}) units/s in its own game: its puppet here is thrown the same", label(id, &p.name), velocity[0], velocity[1], velocity[2]);
-    }
     // Any other player whose own body lies knocked down (`flag::LYING`, its own
-    // `player_knockdown`): a duel this game took no part in, a blast. Its puppet falls
-    // here too, in place, and gets up with its body as a duel's loser does. Before, only
-    // the two duelists' games had the fall: a third player saw the loser stand, then jump
-    // to where its body had lain once it rose (queue 2026-11-08 item 104).
+    // `player_knockdown`): a blast. Its puppet falls here too, in place, and gets up with
+    // its body. Before, a player saw it stand, then jump to where its body had lain once
+    // it rose (queue 2026-11-08 item 104).
     for (&id, p) in online_state.peers.iter_mut() {
         let lies = p.samples.back().is_some_and(|(_, s)| s.has(flag::LYING) && !s.has(flag::DOWN));
         if !lies {
@@ -1535,17 +1477,16 @@ fn duel_falls(
         info!("online: {} is knocked down in its own game: the puppet falls here too", label(id, &p.name));
         p.fall_from = p.samples.back().map(|(_, s)| (s.feet, now));
     }
-    // A third player's view of a duel's loser (or a blast's): its own game threw its body,
-    // and its feet start to go the throw's way. The puppet's ragdoll is thrown the same
-    // way, as the duelists' games throw it ([`nvf_play::online::social::duel::throw`]): before,
-    // it fell in place, came to rest far from where its player got up (270 units in the
-    // duel3c run, 2026-11-09) and the get-up had to make that up.
+    // Its own game threw its body, and its feet start to go the throw's way. The puppet's
+    // ragdoll is thrown the same way ([`throw`]): before, it fell in place, came to rest far
+    // from where its player got up (270 units in a run of 2026-11-09) and the get-up had
+    // to make that up.
     for (&id, p) in online_state.peers.iter_mut() {
         let Some((from, since)) = p.fall_from else { continue };
         let Some(&(_, s)) = p.samples.back() else { continue };
         let gone = (s.feet[0] - from[0]).hypot(s.feet[1] - from[1]);
         if gone >= FALL_TELL {
-            let shove = nvf_play::online::social::duel::throw(s.feet, from);
+            let shove = throw(s.feet, from);
             p.fall_shove = Some((shove, now));
             p.fall_from = None;
             info!("online: {}'s body goes ({:.0}, {:.0}) in its own game: the puppet is thrown that way", label(id, &p.name), shove[0], shove[1]);
@@ -1561,16 +1502,14 @@ fn duel_falls(
             Some((_, mut c, _)) if !c.live => {
                 c.velocity = shove;
                 p.fall_shove = None;
-                p.thrown_at = Some(now);
                 info!("online: {}'s ragdoll starts thrown at ({:.0}, {:.0}, {:.0}) units/s", label(id, &p.name), shove[0], shove[1], shove[2]);
             }
             Some((_, _, gt)) => {
                 pushes.write(nvf_play::combat::ActorPush { form_id: r, point: nvf_play::space::to_game(gt.translation()), dv: shove });
                 p.fall_shove = None;
-                p.thrown_at = Some(now);
                 info!("online: {}'s ragdoll is pushed by the throw ({:.0}, {:.0}, {:.0}) units/s", label(id, &p.name), shove[0], shove[1], shove[2]);
             }
-            None if now - since > DUEL_SHOVE_WAIT => {
+            None if now - since > SHOVE_WAIT => {
                 p.fall_shove = None;
                 info!("online: {}'s puppet has no ragdoll: it falls in place", label(id, &p.name));
             }
@@ -1582,7 +1521,7 @@ fn duel_falls(
     for (&id, p) in online_state.peers.iter_mut() {
         let Some(t) = p.fell_at else { continue };
         let waiting = matches!(p.rising, Some(revive::Rising::Start { .. }));
-        if p.down || (waiting && now - t < DUEL_FALL_MAX) {
+        if p.down || (waiting && now - t < FALL_MAX) {
             if p.down {
                 p.fell_at = None;
                 p.fall_shove = None;
@@ -1602,7 +1541,7 @@ fn duel_falls(
             ragdolls.rest.remove(&r);
             p.redraw = true;
         } else {
-            info!("online: {} is up again here after the duel, {:.1} s after the fall", label(id, &p.name), now - t);
+            info!("online: {} is up again here after the knockdown, {:.1} s after the fall", label(id, &p.name), now - t);
         }
     }
 }
@@ -1699,10 +1638,6 @@ fn pipboy_share(
     let on_map = !online_state.server_heard();
     for (&id, p) in &online_state.peers {
         let Some(&(_, newest)) = p.samples.back() else { continue };
-        // An online server is on no map (`net::more_flag::SERVER`).
-        if newest.more & nvf_net::net::more_flag::SERVER != 0 {
-            continue;
-        }
         let check = Check::from_code(newest.pipboy);
         if check != Check::None && !p.lost {
             want.insert(p.reference(), check);
@@ -1912,7 +1847,7 @@ fn is_melee(world: Option<&ActorWorld>, weapon: Option<FormId>) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn leave_world(
     commands: &mut Commands,
-    online_state: &mut OnlineState, crepl: &mut crate::online::ClientReplication, chars: &mut crate::online::ServerCharacters,
+    online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters,
     fighters: &mut Fighters,
     actor_world: Option<&ActorWorld>,
     tables: Option<&mut Tables>,
@@ -1952,9 +1887,6 @@ fn leave_world(
             info!("online: {} left", label(id, &p.name));
         }
     }
-    if id == 0 {
-        crepl.host = None;
-    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1969,7 +1901,7 @@ fn take_events(
     (mut sim, mut script, _quest_lines): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::quest_messages::QuestMessages>>),
     (mut opened, real, mut tables, mut anims_out, mut anims_in): (MessageReader<LockOpened>, Res<Time<Real>>, Option<ResMut<Tables>>, MessageReader<crate::consume_anims::SendAnim>, MessageWriter<crate::consume_anims::PeerAnim>),
     (joined, mut knock, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
-    (mut phys, parts, loc): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>),
+    (mut phys, parts, loc, mut zones, mut fires): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>, ResMut<zones::Zones>, ResMut<campfires::Shared>),
 ) {
     let crepl = &mut *crepl;
     let pres = &mut *pres;
@@ -2005,7 +1937,8 @@ fn take_events(
     // §26.52): sent away once the link is back, with the reason; their characters are kept.
     let mut overflowed: Vec<(u8, String)> = Vec::new();
     // An online server takes no action from a player not logged in (`gate`).
-    let gated = server() && is_host;
+    // (The link hosts only on a server, `start_hosting`: `is_host` is the server's.)
+    let gated = is_host;
     let wall = std::time::Instant::now();
     if gated {
         // What each system keeps of a player is released when its session closes
@@ -2036,7 +1969,7 @@ fn take_events(
                     if let Some((entry, why)) = replaced {
                         warn!("online: {} is in {}'s slot before its end was heard", session, entry.id);
                         let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
-                        leave_world(&mut commands, online_state, crepl, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, (entry.id.slot().into(), entry.id), true);
+                        leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, (entry.id.slot().into(), entry.id), true);
                         sessions::release(online_state, vet, srepl, chars, &mut sessions, &mut persist, &entry, &why);
                     }
                 }
@@ -2086,13 +2019,14 @@ fn take_events(
                     info!("online: {} joined", label(id, &p.name));
                 }
             }
-            Event::State { id, state } => {
-                if id == 0 {
-                    crepl.host = Some(state);
-                    if crepl.host_place.is_none_or(|(p, _)| p != state.place) {
-                        crepl.host_place = Some((state.place, now));
-                    }
+            // The server's own state on a player's game: its flags, never a peer (§26.60).
+            Event::State { id: nvf_net::net::NOBODY, state } if !is_host => {
+                if online_state.server_more.is_none() {
+                    info!("online: the server's first state heard (flags {:#04x})", state.more);
                 }
+                online_state.server_more = Some(state.more);
+            }
+            Event::State { id, state } => {
                 // A change of place is taken only by a way there (`authority`, §26.6).
                 if gated && id != 0 {
                     if chars.characters.place_pending(from) {
@@ -2133,6 +2067,9 @@ fn take_events(
                 if is_host {
                     info!("online: {} reconnected", label(id, &p.name));
                 }
+            }
+            Event::Named { id: nvf_net::net::NOBODY, name } if !is_host => {
+                online_state.server_name = name;
             }
             Event::Named { id, name } => {
                 info!("online: player {} is {name}", id + 1);
@@ -2177,7 +2114,7 @@ fn take_events(
             }
             Event::Left(id) => {
                 let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
-                leave_world(&mut commands, online_state, crepl, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, (id, from), is_host);
+                leave_world(&mut commands, online_state, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, (id, from), is_host);
                 // The one way a session's share is let go (`sessions`).
                 if let Some((entry, why)) = closed.take() {
                     sessions::release(online_state, vet, srepl, chars, &mut sessions, &mut persist, &entry, &why);
@@ -2217,7 +2154,6 @@ fn take_events(
                 // off, out of reach, or of another build (a build of another protocol, or
                 // of the magic before online stage 9, drops them unanswered, §26.58).
                 let never = online_state.link.as_ref().is_some_and(|l| l.id().is_none());
-                crepl.host = None;
                 online_state.ended = true;
                 if never {
                     warn!("online: the server never answered: it is off, out of reach, or runs another build (this one speaks protocol {})", nvf_net::net::VERSION);
@@ -2353,7 +2289,7 @@ fn take_events(
                     }
                     // No player hurts another in a safe zone (`zones`).
                     if let (true, true, Some(sim)) = (on_player, server(), sim.as_deref()) {
-                        if online_state.zones.zone_of_hit(&sim.world, by, h.target, now).is_some() {
+                        if zones.zone_of_hit(&sim.world, by, h.target, now).is_some() {
                             refuse(&mut persist.ops);
                             continue;
                         }
@@ -2376,7 +2312,7 @@ fn take_events(
                         info!("online: revived with Healing Hands: {rads:.0} rads cured");
                         notes.push(format!("Healing Hands: {rads:.0} rads cured"));
                     }
-                    // Up from where the body lies, as a duel's loser gets up
+                    // Up from where the body lies, as a knocked-down player gets up
                     // (`player_knockdown.rs`).
                     if let Some(k) = knock.as_deref_mut() {
                         k.revived = true;
@@ -2390,12 +2326,12 @@ fn take_events(
             Event::Lines(lines) => pres.host_lines = Some((now, lines)),
             Event::Presence { list: net::LIST_ENABLED, serial, page, pages, refs } => crepl.presence.hear(serial, page, pages, refs),
             Event::Presence { list: net::LIST_OPEN, serial, page, pages, refs } => crepl.doors_heard.hear(serial, page, pages, refs),
-            Event::Presence { list: net::LIST_CAMPFIRE, pages, refs, .. } => online_state.campfires.hear(pages, refs),
+            Event::Presence { list: net::LIST_CAMPFIRE, pages, refs, .. } => fires.hear(pages, refs),
             Event::Presence { .. } => {}
             Event::Wear(npcs) => crepl.wear_heard.extend(npcs),
             Event::Campfire { id, reference } => {
                 if let Some(s) = sessions.session(id) {
-                    online_state.campfires.asked.push((s, reference));
+                    fires.asked.push((s, reference));
                 }
             }
             Event::Door { reference, open, .. } => online_state.doors_in.push((from, reference, open)),
@@ -2597,7 +2533,7 @@ fn draw(
         let Some(&(_, newest)) = p.samples.back() else { continue };
         // Up again after being down: its body was a ragdoll. And whatever the reason, a
         // player who is up is never drawn lying (a body that missed getting up); but for
-        // the loser of a duel against this player, while it lies ([`duel_falls`]).
+        // a player knocked down in its own game, while it lies ([`knockdown_falls`]).
         let lies = p.root.is_some_and(|e| lying.contains(e));
         // Getting up after a revive ([`revive`]): its body plays the clip where it lay.
         if p.rising.is_some() && p.root.is_some() && !p.redraw {
@@ -2617,11 +2553,10 @@ fn draw(
         } else if p.drawn_in.is_some_and(|d| d != place || (d != here && !held.contains(&d))) {
             p.undraw();
         }
-        // An online server has no body (`net::more_flag::SERVER`); a player this game no
-        // longer hears (P4, gone out of hearing) has none either.
+        // A player this game no longer hears (P4, gone out of hearing) has no body.
         let heard_at = p.samples.back().map_or(now, |(t, _)| *t);
         let in_hearing = server() || p.lost || now - heard_at < OUT_OF_HEARING;
-        let visible = (place == here || held.contains(&place)) && newest.more & nvf_net::net::more_flag::SERVER == 0 && in_hearing;
+        let visible = (place == here || held.contains(&place)) && in_hearing;
         // Not here: no body of it here either (one spawned but not yet found as its root
         // would stay frozen where it was).
         if !visible && (p.spawned || p.root.is_some()) {
@@ -2694,7 +2629,6 @@ fn stand_ins(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     (mut stats, main_menu, _data_state): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<Res<nvf_play::pipboy::data::DataState>>),
-    social: Option<Res<nvf_play::online::social::Social>>,
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     combat: Option<Res<nvf_play::combat::Combat>>,
 ) {
@@ -2767,12 +2701,6 @@ fn stand_ins(
     if let Some(link) = online_state.link.as_ref() {
         for (by, h) in stats.online_hits.drain(..) {
             let Some((id, _)) = online_state.peers.slots().find(|(_, p)| p.actor == Some(h.target)) else { continue };
-            // A duel does no damage (`nvf_play::online::social`): this player's shots at its
-            // opponent are dropped.
-            if by == Some(FormId::PLAYER_REF) && social.as_deref().is_some_and(|s| s.spares(id.into())) {
-                info!("online: a hit on player {} dropped: they are dueling", id + 1);
-                continue;
-            }
             // Friendly Fire off (item 122): a player's hit, or a player's companion's, hurts
             // no other player.
             if !online_state.friendly_fire && by.is_some_and(|b| b == FormId::PLAYER_REF || rt.game.is_online_actor(b) || rt.game.is_teammate(b)) {
@@ -3216,7 +3144,7 @@ fn share_doors(
         online_state.door_used.insert(u.reference, now);
     }
     online_state.door_used.retain(|_, at| now - *at < DOOR_HELD);
-    let checked = is_host && server();
+    let checked = is_host;
     for (session, r, open) in std::mem::take(&mut online_state.doors_in) {
         let (r, id) = (FormId(r), session.slot());
         // The server checks a player's door first (`checks`, §26.20), and passes on only
@@ -3627,7 +3555,7 @@ fn downed_body(
         let Some(&(_, s)) = p.samples.back() else { continue };
         let down = s.has(flag::DOWN);
         // A player up is never dead here, whatever happened while it was down; except
-        // while it lies after losing a duel to this player ([`duel_falls`] stands it up).
+        // while it lies knocked down in its own game ([`knockdown_falls`] stands it up).
         if !down && !p.down && p.fell_at.is_none() && g.is_dead(FormId(p.reference())) {
             g.extra.entry(FormId(p.reference())).or_default().dead = false;
         }
@@ -3704,14 +3632,12 @@ fn downed_body(
             *shown = Some(nvf_play::online::downed::Downed::Waiting { seconds: (RESPAWN_AFTER - (now - since)).ceil().max(1.0) as u32 });
             return;
         }
-        // Beside the nearest player up, else anyone. An online server is no one to come
-        // back by (`net::more_flag::SERVER`: its start place is not a player's place).
+        // Beside the nearest player up, else anyone.
         let dist = |q: &PlayerState| if q.place == here { (q.feet[0] - feet[0]).hypot(q.feet[1] - feet[1]) } else { f32::MAX / 2.0 };
         let target = online_state
             .peers
             .iter()
             .filter_map(|(&id, p)| p.samples.back().map(|&(_, q)| (id, p, q)))
-            .filter(|(_, _, q)| q.more & nvf_net::net::more_flag::SERVER == 0)
             .min_by(|a, b| (a.2.has(flag::DOWN) || a.1.lost, dist(&a.2), a.0).partial_cmp(&(b.2.has(flag::DOWN) || b.1.lost, dist(&b.2), b.0)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(id, p, q)| (label(id, &p.name), q));
         if !pres.told_respawn {

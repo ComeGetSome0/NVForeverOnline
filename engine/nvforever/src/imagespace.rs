@@ -634,7 +634,7 @@ pub(crate) fn update_grade(
         Option<Res<crate::death_cam::DeathCam>>,
         Option<Res<nvf_play::vats_mode::VatsMode>>,
     ),
-    (sim, aim, wheel, duel, real, talk, creator, photo): (Option<Res<nvf_play::sim::SimState>>, Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::weapon_wheel::WeaponWheel>>, Option<Res<nvf_play::online::social::Social>>, Res<Time<Real>>, Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>, Option<Res<nvf_play::creator::CreatorMenu>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
+    (sim, aim, wheel, talk, creator, photo): (Option<Res<nvf_play::sim::SimState>>, Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::weapon_wheel::WeaponWheel>>, Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>, Option<Res<nvf_play::creator::CreatorMenu>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     mut mods: ResMut<ScreenModifiers>,
     mut grades: Query<(&mut ImageSpaceGrade, Has<LensGrade>)>,
     sounds: Option<ResMut<Messages<nvf_play::sfx::PlaySound>>>,
@@ -747,17 +747,12 @@ pub(crate) fn update_grade(
         blur: effect.blur_radius.max(if wait.is_some_and(|w| w.is_open()) { WAIT_MENU_BLUR } else { 0.0 }).max(pip_blur).max(death.map_or(0.0, |d| d.blur())).max(wheel.map_or(0.0, |w| w.blur())),
         time: now,
         sharp,
-        // An online duel's signal to draw is VATS mode's swipe (`nvf_play::online::social`).
-        vats: Vec4::from_array(if vats_look[3] > 0.0 { vats_look } else { duel.as_deref().map_or([0.0; 4], |d| d.sweep_look(real.elapsed_secs())) }),
+        vats: Vec4::from_array(vats_look),
         // The mode's own amber, whatever the HUD's colour [design: the fork owner
         // 2026-11-10, after trying it with a white HUD: "revert ... back to the previous
         // orange"]: Dead Eye's grade. The classic style has no colour over the picture:
         // the fourth figure is how dark it goes instead (`vats_classic::DARKEN`; 0 for
-        // the grade).
-        // Only while classic VATS itself is on: a duel's swipe (the look above, when VATS
-        // mode gives none) is always the amber grade, whatever the VATS style, or the
-        // classic style's darkening (none at full strength, `DARKEN` 1) would hide it
-        // [ship20 playtest: no duel flash for host or guest].
+        // the grade). Only while classic VATS itself is on.
         vats_tint: vats_tint(nvf_play::interface::AMBER_RGB).with_w(if vats_look[3] > 0.0 && vats.as_deref().is_some_and(|v| v.style() == nvf_play::vats_classic::VatsStyle::Classic) { nvf_play::vats_classic::DARKEN } else { 0.0 }),
         dof: Vec4::new(dof.strength, dof.distance, dof.range, focus),
         dof_mode: Vec4::new(if dof.use_target { 1.0 } else { 0.0 }, f32::from(dof.flags), near.unwrap_or(1.0), 0.0),

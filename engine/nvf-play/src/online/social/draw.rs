@@ -1,9 +1,8 @@
 //! The interaction wheel's look: the weapon wheel's (`crate::weapon_wheel::draw`: its
-//! matte, its slice shader, its fonts) with three slices; the invitation's Y/N prompt and
-//! the duel's directions in a line under the crosshair. The trade is the barter menu's
-//! screen (`super::barter`).
+//! matte, its slice shader, its fonts) with two halves; the invitation's Y/N prompt in a
+//! line under the crosshair. The trade is the barter menu's screen (`super::barter`).
 
-use super::duel::{Phase, Stance};
+use super::wheel::{SLICES, SPAN};
 use super::wire::Kind;
 use super::{Social, SocialMates};
 use crate::interface::{amber, at, face, plain_font, set_line, Face, Pictures};
@@ -26,7 +25,7 @@ pub fn build(app: &mut App) {
 struct Shown {
     picked: usize,
     name: String,
-    refusals: [Option<String>; 3],
+    refusals: [Option<String>; SLICES],
     width: i32,
     /// The Activate control's key or button, as the prompts name it.
     key: String,
@@ -55,14 +54,13 @@ const DIM: f32 = 0.62;
 /// Nothing is drawn when the load order has neither.
 fn icons_of(kind: Kind) -> [&'static str; 2] {
     match kind {
-        Kind::Duel => [r"Interface\Icons\NVForever\social_duel.dds", r"Interface\Icons\PipboyImages\Perks\perk_cowboy.dds"],
         Kind::Trade => [r"Interface\Icons\NVForever\social_trade.dds", r"Interface\Icons\PipboyImages\Perks\perk_scrounger.dds"],
         Kind::Caravan => [r"Interface\Icons\NVForever\social_caravan.dds", r"Interface\Icons\PipboyImages\Items\item_caravan_deck.dds"],
     }
 }
 
 /// How much smaller than the medium font a refusal's reason is drawn [design: owner
-/// 2026-11-05, the duel slice's reason "too big"]; the game has no smaller font.
+/// 2026-11-05, a slice's reason "too big"]; the game has no smaller font.
 const SMALL: f32 = 0.72;
 
 
@@ -123,11 +121,11 @@ fn draw_wheel(
             if let Some((image, rect)) = matte {
                 m.spawn((at(0.0, 0.0, SIZE, SIZE), ImageNode { rect, color: Color::BLACK.with_alpha(0.88), image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
             }
-            for i in 0..3 {
+            for i in 0..SLICES {
                 let mid = super::wheel::angle_of(i);
                 // The spokes between the slices; the gap is cut beside them
                 // ([`SLICE_GAP`]).
-                let (from, to) = (mid - 60.0, mid + 60.0);
+                let (from, to) = (mid - SPAN / 2.0, mid + SPAN / 2.0);
                 let lit = i == s.picked;
                 let refused = s.refusals[i].is_some();
                 let (fill, edge) = if lit { (bright.with_alpha(if refused { 0.08 } else { 0.15 }), bright.with_alpha(0.9)) } else { (dark.with_alpha(0.6), bright.with_alpha(0.35)) };
@@ -140,11 +138,9 @@ fn draw_wheel(
             for (i, kind) in Kind::ALL.iter().enumerate() {
                 let lit = i == s.picked;
                 let refused = s.refusals[i].is_some();
-                // The lower slices' pictures and names a little in towards the hub, so the
-                // longest name (PLAY CARAVAN) stays well inside its slice; the top one's a
-                // little out towards the rim, so a refusal's line under its name clears the
-                // hub.
-                let r = (INNER + OUTER) / 2.0 + if i == 0 { 14.0 } else { -26.0 };
+                // The pictures and names a little in towards the hub, so the longest name
+                // (PLAY CARAVAN) stays well inside its half.
+                let r = (INNER + OUTER) / 2.0 - 26.0;
                 let p = crate::weapon_wheel::point(super::wheel::angle_of(i), r) + Vec2::splat(c);
                 let strength = if lit { 1.0 } else { DIM } * if refused { 0.5 } else { 1.0 };
                 let tint = bright.with_alpha(strength);
@@ -189,7 +185,7 @@ struct BannerRoot;
 
 /// What the line under the crosshair shows: a small message box [design: the user's
 /// pick of 2026-11-06, mockup 1B], its title in the menus' glow Monofonto, and under a
-/// fading rule either the keys of an invitation or one more line in the HUD's font.
+/// fading rule the keys of an invitation.
 #[derive(Debug, Clone, PartialEq)]
 struct BannerShown {
     title: String,
@@ -201,17 +197,7 @@ enum Lower {
     None,
     /// "Y) Accept" and "N) Decline", side by side.
     Keys,
-    Line(String),
 }
-
-/// The story wait's prompts [design: owner 2026-11-09, "on the hosts end it'll say waiting
-/// for players, and then give guests only the option to teleport"].
-const STORY_HOST: &str = "WAITING FOR PLAYERS...";
-fn story_guest_key() -> String {
-    format!("{}) Teleport to the host", crate::bindings::mode_key(crate::bindings::Control::Accept))
-}
-/// The join question for joint progression (plan §3.7) [design: our own words].
-const JOINT_ASK: &str = "SHARE QUEST PROGRESS THIS SESSION?";
 
 /// The invitation's keys, as the input reads them (`super::input`): Accept's and
 /// Decline's bindings.
@@ -246,42 +232,13 @@ const RULE_ALPHA: f32 = 0.8;
 /// `sFontFile_7`].
 const HUD_FONT: &str = crate::interface::FONT_FILES[6];
 
-/// The line under the crosshair: the invitation first, then the duel's direction, then
-/// the last thing said.
+/// The line under the crosshair: the invitation first, then the last thing said.
 fn banner(social: &Social, mates: &SocialMates, now: f32) -> Option<BannerShown> {
     if let Some(i) = social.invites.shown() {
         let name = mates.get(i.with).map_or_else(|| format!("Player {}", i.with + 1), |m| m.name.clone());
         return Some(BannerShown { title: super::invite::invite_line(&name, i.kind), lower: Lower::Keys });
     }
-    if social.joint_ask {
-        return Some(BannerShown { title: JOINT_ASK.into(), lower: Lower::Keys });
-    }
-    match &social.story {
-        Some(super::StoryPrompt::Host) => return Some(BannerShown { title: STORY_HOST.into(), lower: Lower::None }),
-        Some(super::StoryPrompt::Guest { host }) => return Some(BannerShown { title: format!("{} IS WAITING FOR YOU", host.to_uppercase()), lower: Lower::Line(story_guest_key()) }),
-        None => {}
-    }
     let said = social.banner.as_ref().filter(|(_, until)| now < *until).map(|(l, _)| l.clone());
-    if let Some(d) = social.duel.as_ref() {
-        let name = mates.get(d.with).map_or_else(|| format!("Player {}", d.with + 1), |m| m.name.clone());
-        match d.phase {
-            // The countdown is never shown, nor anything else meanwhile.
-            Phase::Countdown { .. } => return None,
-            Phase::Staking => {
-                let (title, lower) = d.stake_lines(&name);
-                return Some(BannerShown { title, lower: Lower::Line(lower) });
-            }
-            Phase::Positioning => {
-                let dir = d.mine.hint(&name).unwrap_or_else(|| format!("In position: wait for {name}, then for the signal to draw"));
-                return Some(match said.filter(|l| *l != dir && d.mine != Stance::Ready) {
-                    Some(l) if l.starts_with("The duel") => BannerShown { title: l, lower: Lower::None },
-                    _ => BannerShown { title: format!("DUEL WITH {}", name.to_uppercase()), lower: Lower::Line(dir) },
-                });
-            }
-            Phase::Draw { .. } => return Some(BannerShown { title: "DRAW!".into(), lower: Lower::None }),
-            _ => {}
-        }
-    }
     said.filter(|l| !l.is_empty()).map(|title| BannerShown { title, lower: Lower::None })
 }
 
@@ -329,7 +286,6 @@ fn draw_banner(
     let lower_w = match &s.lower {
         Lower::None => 0.0,
         Lower::Keys => kit.hud.font.width(&accept()) + KEY_GAP + kit.hud.font.width(&decline()),
-        Lower::Line(l) => kit.hud.font.width(l),
     };
     let widest = title.width.max(lower_w);
     let (cx, cy) = (width / 2.0, 480.0);
@@ -358,7 +314,6 @@ fn draw_banner(
                 lower(r, &yes, left, 1.0);
                 lower(r, &no, left + kit.hud.font.width(&yes) + KEY_GAP, DECLINE_DIM);
             }
-            Lower::Line(l) => lower(r, l, cx - lower_w / 2.0, 1.0),
             Lower::None => {}
         }
     });
@@ -367,7 +322,6 @@ fn draw_banner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::online::social::duel::Duel;
     use crate::online::social::{Mate, SocialMates};
 
     fn mates() -> SocialMates {
@@ -389,35 +343,16 @@ mod tests {
     }
 
     #[test]
-    fn the_banner_shows_the_prompt_then_the_duels_directions() {
+    fn the_banner_shows_the_prompt_then_the_last_line_said() {
         let m = mates();
         let mut s = Social::default();
         let mut sink = Vec::new();
         s.invites.heard(0, 1, Kind::Trade, 1 << 12 | 1, 0.0, false, &mut sink);
+        s.banner = Some(("Waiting for Veronica to answer…".into(), 4.0));
         assert_eq!(banner(&s, &m, 0.0), Some(BannerShown { title: "Veronica would like to trade".into(), lower: Lower::Keys }));
         s.invites.asked.clear();
-        let mut d = Duel::new(0, 1, 1, true, 0.0);
-        d.step(0.0, Stance::Facing, "Veronica", 0);
-        s.duel = Some(d);
-        assert_eq!(banner(&s, &m, 0.0), Some(BannerShown { title: "DUEL WITH VERONICA".into(), lower: Lower::Line("Turn your back to Veronica".into()) }));
-        s.duel.as_mut().unwrap().phase = Phase::Countdown { draw_at: 3.0 };
-        s.banner = Some(("anything".into(), 99.0));
-        assert_eq!(banner(&s, &m, 1.0), None, "the countdown is never shown");
-    }
-
-    #[test]
-    fn the_story_wait_shows_under_an_invitation_with_no_decline() {
-        let m = mates();
-        let mut s = Social { story: Some(crate::online::social::StoryPrompt::Host), ..Social::default() };
-        assert_eq!(banner(&s, &m, 0.0), Some(BannerShown { title: "WAITING FOR PLAYERS...".into(), lower: Lower::None }));
-        s.story = Some(crate::online::social::StoryPrompt::Guest { host: "Courier".into() });
-        assert_eq!(banner(&s, &m, 0.0), Some(BannerShown { title: "COURIER IS WAITING FOR YOU".into(), lower: Lower::Line("Y) Teleport to the host".into()) }));
-        // An invitation goes first; the story prompt is back when it is answered.
-        let mut sink = Vec::new();
-        s.invites.heard(0, 1, Kind::Trade, 1 << 12 | 1, 0.0, false, &mut sink);
-        assert_eq!(banner(&s, &m, 0.0).map(|b| b.lower), Some(Lower::Keys));
-        s.invites.asked.clear();
-        assert_eq!(banner(&s, &m, 0.0).map(|b| b.lower), Some(Lower::Line("Y) Teleport to the host".into())));
+        assert_eq!(banner(&s, &m, 1.0), Some(BannerShown { title: "Waiting for Veronica to answer…".into(), lower: Lower::None }));
+        assert_eq!(banner(&s, &m, 5.0), None, "the line is gone after its time");
     }
 
     #[test]

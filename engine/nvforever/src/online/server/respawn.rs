@@ -197,7 +197,7 @@ pub(in crate::online) fn after_reset(chars: &crate::online::ServerCharacters, ga
 }
 
 /// Each frame on a server (module notes).
-pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut last: Local<f32>) {
+pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, (mut last, mut looked): (Local<f32>, Local<super::revisions::Seen>)) {
     let chars = &*chars;
     let now = time.elapsed_secs();
     if now - *last < EVERY {
@@ -230,6 +230,16 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<
                     }
                 }
                 store.fact(Fact::Started { kind, days, body }.row(r, current()));
+            }
+            // Doors, quests' stages and flags, quest scripts' variables (§26.60): what
+            // changed since the last look. Before, up to a snapshot's 5 minutes of them
+            // were lost in a fall.
+            let facts = looked.look(game, now);
+            if !facts.is_empty() {
+                debug!("revisions: {} facts of doors, quests and variables kept", facts.len());
+            }
+            for (r, f) in facts {
+                store.fact(f.row(r, current()));
             }
         }
         let hours = hours(game);

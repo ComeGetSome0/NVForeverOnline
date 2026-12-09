@@ -14,16 +14,14 @@
 //!   (`replication`), so the answer means every enabled, disabled, moved and dead state
 //!   of the area is applied here.
 //! - **Then.** The screen holds until the host's whole presence list (the enabled flags
-//!   all over its world) has come too, and, with the host in this player's place, until
-//!   the host's NPCs have been placed as the host has them and this game's own actors
-//!   the host lacks are hidden ([`HOLD_WITH_HOST`] after the host is settled here);
-//!   elsewhere [`HOLD_AWAY`] after the answer, for the NPC poses to be drawn.
+//!   all over its world) has come too, and [`HOLD_AWAY`] after the answer, for the NPC
+//!   poses to be drawn.
 //! - **Never stuck.** It comes down after [`GIVE_UP`] whatever has come, and at once if
 //!   the host is lost or the lobby ends (log lines say which).
 //!
 //! Log: `online: syncing: ...`.
 
-use crate::online::{at_main_menu, place_of, OnlineState, HIDE_AFTER, HOST_SETTLE};
+use crate::online::{at_main_menu, place_of, OnlineState};
 use bevy::prelude::*;
 use nvf_net::net::Place;
 use nvf_net::repl::{self, Effect};
@@ -36,11 +34,7 @@ use std::collections::HashSet;
 const ASK_AFTER: f32 = 0.5;
 /// Asked again this often while no answer has come (a lost stream start).
 const ASK_AGAIN: f32 = 5.0;
-/// With the host in this place: held this long after the host has been settled here
-/// (its NPCs placed as the host has them after [`HOST_SETTLE`], this game's own actors
-/// the host lacks hidden after [`HIDE_AFTER`] more), with a little room.
-const HOLD_WITH_HOST: f32 = HOST_SETTLE + HIDE_AFTER + 0.3;
-/// The host elsewhere: held this long after the answer.
+/// Held this long after the answer.
 const HOLD_AWAY: f32 = 1.0;
 /// Down after this long (seconds since this run was welcomed) whatever has come.
 const GIVE_UP: f32 = 30.0;
@@ -66,13 +60,9 @@ pub(in crate::online) struct Sync {
 
 /// Whether the screen may come down (pure, for the tests): the answer came, the whole
 /// presence list too, and the hold after them is over.
-fn ready(now: f32, answered: Option<f32>, presence: bool, host_here_since: Option<f32>) -> bool {
+fn ready(now: f32, answered: Option<f32>, presence: bool) -> bool {
     let Some(at) = answered else { return false };
-    presence
-        && match host_here_since {
-            Some(since) => now - since >= HOLD_WITH_HOST,
-            None => now - at >= HOLD_AWAY,
-        }
+    presence && now - at >= HOLD_AWAY
 }
 
 /// Whether the ask `asked` (its serial, made on the host's stream `asked_on`) will not be
@@ -197,9 +187,10 @@ pub(in crate::online) fn syncing(
     if behind {
         return;
     }
-    let host_here_since = crepl.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
-    if ready(now, st.answered, crepl.presence.complete, host_here_since) {
-        down(&mut st, &mut screen, &format!("synced ({})", if host_here_since.is_some() { "the host's NPCs placed here" } else { "the host elsewhere" }));
+    // (Once the screen also waited for the start place's NPCs when this player was there,
+    // the host's place of the peer model; a server has none, online-server.md §26.60.)
+    if ready(now, st.answered, crepl.presence.complete) {
+        down(&mut st, &mut screen, "synced");
     }
 }
 
@@ -437,11 +428,9 @@ mod tests {
 
     #[test]
     fn the_screen_waits_for_the_answer_the_list_and_the_hold() {
-        assert!(!ready(100.0, None, true, Some(0.0)), "no answer");
-        assert!(!ready(100.0, Some(99.0), false, Some(0.0)), "the list not whole");
-        assert!(!ready(10.0, Some(9.0), true, Some(10.0 - HOLD_WITH_HOST + 0.1)), "the host's NPCs not settled");
-        assert!(ready(10.0, Some(9.0), true, Some(10.0 - HOLD_WITH_HOST)));
-        assert!(!ready(10.0, Some(9.5), true, None), "away: the poses' hold");
-        assert!(ready(10.0, Some(9.0), true, None));
+        assert!(!ready(100.0, None, true), "no answer");
+        assert!(!ready(100.0, Some(99.0), false), "the list not whole");
+        assert!(!ready(10.0, Some(9.5), true), "the poses' hold");
+        assert!(ready(10.0, Some(9.0), true));
     }
 }

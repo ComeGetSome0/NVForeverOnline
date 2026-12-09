@@ -206,7 +206,7 @@ fn app() -> (App, Entity, Entity) {
     let (script, sim) = runtime(play, forms, refs);
     let mut a = App::new();
     a.insert_resource(Time::<()>::default())
-        // The online duel sweep in `update_grade` reads the real clock.
+        // The real clock, as an app has it.
         .insert_resource(Time::<bevy::time::Real>::default())
         .insert_resource(world)
         .insert_resource(crate::sky::authored_session_sky())

@@ -84,6 +84,10 @@ pub struct Admin {
     /// The frames since the last status line, and their time.
     frames: u32,
     frame_secs: f32,
+    /// Their work: from the frame's first schedule to its last, without the runner's wait
+    /// between frames ([`frame_began`], [`frame_ended`]); and when this frame began.
+    work_secs: f64,
+    began_at: Option<std::time::Instant>,
     last_status: f32,
     /// Each player's traffic at the last status line (sent, heard bytes).
     traffic: BTreeMap<u8, (u64, u64)>,
@@ -289,6 +293,22 @@ pub(in crate::online) fn admin(
         println!("{STATUS} {status}");
         admin.frames = 0;
         admin.frame_secs = 0.0;
+        admin.work_secs = 0.0;
+    }
+}
+
+/// A frame begins (`First`): its work is timed from here ([`Admin::work_secs`]).
+pub(super) fn frame_began(mut admin: ResMut<Admin>) {
+    admin.began_at = Some(std::time::Instant::now());
+}
+
+/// A frame's work ends (`Last`). `frame_ms` in the status line is the time between frames
+/// (`Time::delta`): at a set tick rate the runner sleeps out the rest of each frame, so it
+/// says the tick (33.3 ms at 30), not the work, until the work is longer. `work_ms` is the
+/// work alone (online-server.md §26.60).
+pub(super) fn frame_ended(mut admin: ResMut<Admin>) {
+    if let Some(t) = admin.began_at.take() {
+        admin.work_secs += t.elapsed().as_secs_f64();
     }
 }
 
@@ -923,6 +943,7 @@ fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin:
     serde_json::json!({
         "uptime": f64::from(now).round(),
         "frame_ms": if admin.frames > 0 { tenth(f64::from(admin.frame_secs) / f64::from(admin.frames) * 1000.0) } else { 0.0 },
+        "work_ms": if admin.frames > 0 { tenth(admin.work_secs / f64::from(admin.frames) * 1000.0) } else { 0.0 },
         "fps": (f64::from(admin.frames) / f64::from(secs)).round(),
         "port": port,
         "max_players": max,

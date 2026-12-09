@@ -1,10 +1,11 @@
 //! The drinking contest in online play, and its stakes (drink-b): one contest at a bottle, run by
 //! the host's game, drawn the same on every screen.
 //!
-//! - **Who decides** [design, as arm wrestling's `crate::online::minigames::armwrestle`]: when the host is
-//!   in the session and near the bottle, the host's game keeps the lobby ([`Book`]) and runs
-//!   the contest (`crate::drink_contest`'s screen, through its `DrinkLink`). With
-//!   nobody else near (or alone), the player's own game does, as in single player.
+//! - **Who decides** [design; §26.60]: of the players near the bottle, the game of the one
+//!   with the lowest id keeps the lobby ([`Book`]) and runs the contest
+//!   (`crate::drink_contest`'s screen, through its `DrinkLink`); alone, the player's own
+//!   game does, as in single player. (It was the host's; the server has no screen to run
+//!   it on: moving it there is still to do.) "The host" below is that game.
 //! - **The stake** ([`StakePage`]): activating the bottle opens the bet card the other tables
 //!   use (`crate::match_lobby::menu_card`), and the stake is agreed as every player game's is
 //!   (`crate::stake::Stake`, online-interact-wheel's, owner rule 2026-11-11): it starts at 0;
@@ -44,9 +45,6 @@ use crate::online::PlayerId;
 /// The Goodsprings saloon's bottle (drink-c, `fnv_game::drink_table`): the same reference
 /// on every game.
 pub const SALOON_BOTTLE: u32 = 0xFF7F_A102;
-
-/// The host's online id.
-pub const HOST: PlayerId = 0;
 
 /// The stake's range and step, caps [design]. Every player game's stake starts at 0, in
 /// case nobody wants to bet (owner rule, via parity 2026-11-11): at 0 the contest plays
@@ -797,10 +795,11 @@ fn page_keys(keys: crate::bindings::ModeInput, mut page: ResMut<StakePage>) {
     }
 }
 
-/// Which game decides the contests this one joins: the host when near (or this game is
-/// the host, or alone), otherwise this game.
+/// Which game decides the contests this one joins (§26.60): alone, this one; with other
+/// players near, the one of the lowest id among them (the server has no screen to run a
+/// contest on: not yet the server's [design]).
 fn decides_here(t: Option<&Tables>) -> bool {
-    t.is_none_or(|t| t.host || !t.near.contains(&HOST))
+    t.is_none_or(|t| t.host || t.me.is_none_or(|me| t.near.iter().all(|p| *p > me)))
 }
 
 fn endurance(script: &mut Option<ResMut<crate::script::ScriptState>>, sim: &mut crate::sim::SimState) -> u8 {
@@ -859,7 +858,7 @@ fn run(
     let rnow = real.elapsed_secs();
     let online = &mut *online;
     let on = tables.as_deref().is_some_and(|t| t.on);
-    let me = tables.as_deref().filter(|t| t.on).and_then(|t| t.me).unwrap_or(HOST);
+    let me = tables.as_deref().filter(|t| t.on).and_then(|t| t.me).unwrap_or(crate::online::SERVER);
     // A contest under way stays with the game deciding it (a host walking off does not hand
     // it over).
     let here = online.ticket.as_ref().filter(|k| !k.settled).map_or_else(|| decides_here(tables.as_deref().filter(|t| t.on)), |k| k.here);

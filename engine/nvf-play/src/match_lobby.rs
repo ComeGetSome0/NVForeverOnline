@@ -5,7 +5,7 @@
 //!   1v1v1v1; pool 1v1 8-ball, 3-player cutthroat, 2v2 8-ball, 4-player cutthroat; fillet
 //!   a race of up to 4; blackjack and poker up to 4 (their shared tables); caravan stays
 //!   1v1 ([`modes`]).
-//! - **The invitation.** Choosing a mode asks the players near the table, as a duel
+//! - **The invitation.** Choosing a mode asks the players near the table, as a trade
 //!   invitation does: "Peter would like to play darts (1v1v1)", Y or N ([`prompt`]).
 //!   The first who say yes fill the seats; the others are told no. The ask travels in the
 //!   owner's table view ([`LobbyView`], a trailing part of the game's view), and the

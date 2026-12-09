@@ -98,7 +98,7 @@ pub(in crate::online) fn bodies(
         };
         match rising {
             // The revived player's own body still lies (`flag::LYING`): so does this one.
-            // (At least [`MIN_LIE`]: the loser of a duel starts here at its fall, maybe
+            // (At least [`MIN_LIE`]: a knocked-down player starts here at its fall, maybe
             // before its first sample saying it lies has come.)
             Rising::Start { since } if now - since < START_WAIT && (now - since < MIN_LIE || p.samples.back().is_some_and(|(_, s)| s.has(nvf_net::net::flag::LYING))) => {}
             Rising::Start { since } => {
