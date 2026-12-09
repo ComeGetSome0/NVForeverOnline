@@ -628,7 +628,7 @@ fn take_pings(real: Res<Time<Real>>, mut pings: ResMut<Pings>, mut tables: ResMu
 
 /// Where a point of the world is on a `size` screen, as parts of it from the top left, and
 /// whether it is in front of the camera.
-fn on_screen(cam: &Camera, t: &GlobalTransform, size: Vec2, p: [f32; 3]) -> Option<(Vec2, bool)> {
+pub(crate) fn on_screen(cam: &Camera, t: &GlobalTransform, size: Vec2, p: [f32; 3]) -> Option<(Vec2, bool)> {
     let world = space::to_bevy(p);
     let ndc = cam.world_to_ndc(t, world).into_iter().next()?;
     let in_front = ndc.z > 0.0 && ndc.z < 1.0;
@@ -844,7 +844,7 @@ fn draw(
 /// [`OverheadHealth`] read again (module notes): in an online or online game, with the name
 /// tags on.
 #[allow(clippy::too_many_arguments)]
-fn overhead_health(
+pub(crate) fn overhead_health(
     time: Res<Time>,
     tags: Res<NameTags>,
     mates: Res<SocialMates>,
