@@ -4332,6 +4332,8 @@ fn screen_of(t: &nvf_play::terminal::TerminalScreen, reference: FormId) -> Scree
             Page::Hacking(_) => Screen::Hacking,
             Page::LockedOut(_) => Screen::LockedOut,
             Page::Menu(v) => Screen::Menu(v.terminal, v.items.clone(), !v.parents.is_empty(), v.note.is_some()),
+            // An online server's terminal: not one the pilot works.
+            Page::Remote(_) => Screen::Other,
         },
     }
 }

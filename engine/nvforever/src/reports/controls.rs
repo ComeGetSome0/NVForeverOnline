@@ -267,6 +267,11 @@ impl Menus<'_> {
                     hash_debug(&(m.terminal, &m.parents, &m.items, &m.labels, m.selected, &m.result, m.note, m.scroll), hash);
                     name = Some("TerminalMenu".into());
                 }
+                Page::Remote(v) => {
+                    3_u8.hash(hash);
+                    hash_debug(&(&v.page, v.selected, v.scroll, &v.typed), hash);
+                    name = Some("TerminalMenu".into());
+                }
             }
         }
         if let Some(progress) = self.levelup.as_ref().and_then(|m| m.progress()) {

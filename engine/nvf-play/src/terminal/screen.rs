@@ -16,7 +16,7 @@
 //! Lengths are the interface's units (960 to the view's height): the owner's screenshots
 //! show the screen at almost that scale (0.99).
 
-use super::{Hacking, MenuView, Page, Session};
+use super::{Hacking, MenuView, Page, RemoteView, Session};
 use crate::interface::{at, face, line_anchor, plain_font, set_line, set_marked, texture, u, Face};
 use bevy::prelude::*;
 use fnv_font::{Font, Line};
@@ -721,6 +721,7 @@ pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &S
             Page::Hacking(h) => hacking_page(c, &faces.text, &faces.lit, h, cursor_on),
             Page::LockedOut(lines) => lockout_page(c, &faces.text, lines),
             Page::Menu(m) => menu_page(c, &faces.text, &faces.lit, m, game, cursor_on, &mut rows, read),
+            Page::Remote(v) => remote_page(c, &faces.text, &faces.lit, v, session.reference, cursor_on, &mut rows),
         }
         // [design] Over everything on the canvas, under the monitor's glare (§2, §7).
         if let Some(lines) = &faces.scanlines {
@@ -893,49 +894,97 @@ fn menu_page(c: &mut ChildSpawnerCommands, face: &Face, lit_face: &Face, m: &Men
     match m.note {
         Some(n) => {
             let text = game.expand_codes(&note_text(data.notes.get(&n)));
-            let (lines, window) = note_layout(&face.font, n, &text, m.scroll, y);
-            drawn.note = Some(window);
-            for (i, line) in lines.into_iter().skip(window.first).take(window.shown).enumerate() {
-                if !line.glyphs.is_empty() {
-                    typed_set_line(c, face, &line, MENU_X, y + 10.0 + i as f32 * LINE + BASE, bright);
-                }
-            }
+            note_lines(c, face, n, &text, m.scroll, y, drawn);
         }
         None => {
-            let first = m.selected.saturating_sub(LIST_ROWS - 1);
-            for (row, label) in m.labels.iter().enumerate().skip(first).take(LIST_ROWS) {
-                let top = y + (row - first) as f32 * LIST_ROW;
-                let lit = row == m.selected && !m.hidden;
-                rows.push((row, Rect::new(MENU_X, top, MENU_X + LIST_WIDTH, top + LIST_ROW)));
-                c.spawn(at(MENU_X, top, LIST_WIDTH, LIST_ROW)).with_children(|b| {
-                    let s = format!("> {label}");
-                    let s = fit_cjk_line(&face.font, &s, LIST_WIDTH - CHAR);
-                    let w = face.font.width(&s);
-                    if lit {
-                        // [documented] A filled box (224 of 255) behind the chosen row; it types
-                        // out with its text [design].
-                        if let Some(line) = face.font.lines(&s, None).into_iter().next() {
-                            typed_span(b, line.glyphs.len(), w + CHAR, 0.0, |b, x| {
-                                b.spawn((at(x, 2.0, w + CHAR, LIST_ROW - 4.0), BackgroundColor(bright.with_alpha(224.0 / 255.0)), OVER_LINES));
-                                set_marked(b, lit_face, &line, x, (LIST_ROW - LINE) / 2.0 + BASE, lit_text(), ON_FILLS);
-                            });
-                        }
-                    } else {
-                        let was_read = read.zip(m.items.get(row)).is_some_and(|(r, &item)| r.has(m.terminal, item));
-                        text(b, face, &s, 0.0, (LIST_ROW - LINE) / 2.0, if was_read { read_green() } else { bright });
-                    }
-                });
-            }
+            let dim = |row: usize| read.zip(m.items.get(row)).is_some_and(|(r, &item)| r.has(m.terminal, item));
+            list_rows(c, (face, lit_face), &m.labels, (m.selected, m.hidden), y, rows, dim);
         }
     }
-    // The result line at the bottom: the prompt, the last result, the cursor.
+    result_line(c, face, &m.result, cursor_on);
+}
+
+/// A note's lines from line `scroll`, below `y` (a terminal's note, a server's statement).
+fn note_lines(c: &mut ChildSpawnerCommands, face: &Face, note: FormId, text: &str, scroll: usize, y: f32, drawn: &mut Drawn) {
+    let (lines, window) = note_layout(&face.font, note, text, scroll, y);
+    drawn.note = Some(window);
+    for (i, line) in lines.into_iter().skip(window.first).take(window.shown).enumerate() {
+        if !line.glyphs.is_empty() {
+            typed_set_line(c, face, &line, MENU_X, y + 10.0 + i as f32 * LINE + BASE, bright());
+        }
+    }
+}
+
+/// A list's rows below `y`, the `selected` one lit unless `hidden`; the rows `dim` says
+/// drawn dimmer (an entry read, a server's row that cannot be chosen now).
+fn list_rows(c: &mut ChildSpawnerCommands, (face, lit_face): (&Face, &Face), labels: &[String], (selected, hidden): (usize, bool), y: f32, rows: &mut Vec<(usize, Rect)>, dim: impl Fn(usize) -> bool) {
+    let bright = bright();
+    let first = selected.saturating_sub(LIST_ROWS - 1);
+    for (row, label) in labels.iter().enumerate().skip(first).take(LIST_ROWS) {
+        let top = y + (row - first) as f32 * LIST_ROW;
+        let lit = row == selected && !hidden;
+        rows.push((row, Rect::new(MENU_X, top, MENU_X + LIST_WIDTH, top + LIST_ROW)));
+        c.spawn(at(MENU_X, top, LIST_WIDTH, LIST_ROW)).with_children(|b| {
+            let s = format!("> {label}");
+            let s = fit_cjk_line(&face.font, &s, LIST_WIDTH - CHAR);
+            let w = face.font.width(&s);
+            if lit {
+                // [documented] A filled box (224 of 255) behind the chosen row; it types
+                // out with its text [design].
+                if let Some(line) = face.font.lines(&s, None).into_iter().next() {
+                    typed_span(b, line.glyphs.len(), w + CHAR, 0.0, |b, x| {
+                        b.spawn((at(x, 2.0, w + CHAR, LIST_ROW - 4.0), BackgroundColor(bright.with_alpha(224.0 / 255.0)), OVER_LINES));
+                        set_marked(b, lit_face, &line, x, (LIST_ROW - LINE) / 2.0 + BASE, lit_text(), ON_FILLS);
+                    });
+                }
+            } else {
+                text(b, face, &s, 0.0, (LIST_ROW - LINE) / 2.0, if dim(row) { read_green() } else { bright });
+            }
+        });
+    }
+}
+
+/// The result line at the bottom: the prompt, the last result, the cursor.
+fn result_line(c: &mut ChildSpawnerCommands, face: &Face, result: &str, cursor_on: bool) {
+    let bright = bright();
     let top = CANVAS.y - LINE - RESULT_GAP;
     text(c, face, ">", MENU_X, top, bright);
     let result_room = CANVAS.x - 2.0 * MENU_X - RESULT_X - CHAR - BLOCK;
-    let result = fit_cjk_line(&face.font, &m.result, result_room);
-    let w = text(c, face, &result, MENU_X + RESULT_X, top, bright);
-    let x = MENU_X + RESULT_X + if m.result.is_empty() { 0.0 } else { w + CHAR };
+    let shown = fit_cjk_line(&face.font, result, result_room);
+    let w = text(c, face, &shown, MENU_X + RESULT_X, top, bright);
+    let x = MENU_X + RESULT_X + if result.is_empty() { 0.0 } else { w + CHAR };
     c.spawn((Blink, at(x, top + BASE - 18.0, BLOCK, BLOCK), BackgroundColor(bright), OVER_LINES, if cursor_on { Visibility::Inherited } else { Visibility::Hidden }));
+}
+
+/// An online server's terminal (`super::remote`, online-server.md §26.59): its page drawn
+/// as a terminal's menu (the header centred, the body as the welcome text, the rows, a
+/// note instead of them, the result line); before the server's first page, only the result
+/// line saying it connects.
+fn remote_page(c: &mut ChildSpawnerCommands, face: &Face, lit_face: &Face, v: &RemoteView, reference: FormId, cursor_on: bool, drawn: &mut Drawn) {
+    let bright = bright();
+    let Some(p) = &v.page else {
+        result_line(c, face, &v.result(), cursor_on);
+        return;
+    };
+    let mut y = MENU_HEADER_Y;
+    for line in p.header.iter().take(3) {
+        centred(c, face, line, CANVAS.x, y, bright);
+        y += LINE;
+    }
+    let (body, layout) = welcome_layout(&face.font, &p.body.join("\n"));
+    for (i, line) in body.iter().enumerate() {
+        if !line.glyphs.is_empty() {
+            typed_set_line(c, face, line, MENU_X, layout.top + i as f32 * LINE + BASE, bright);
+        }
+    }
+    c.spawn((at(MENU_X, layout.separator_y, layout.widest.max(1.0), 2.0), BackgroundColor(bright), OVER_LINES));
+    if p.note.is_empty() {
+        let labels: Vec<String> = p.rows.iter().map(|r| r.0.clone()).collect();
+        list_rows(c, (face, lit_face), &labels, (v.selected, v.hidden), layout.body_y, &mut drawn.rows, |row| !p.rows.get(row).is_some_and(|r| r.1));
+    } else {
+        note_lines(c, face, reference, &p.note.join("\n"), v.scroll, layout.body_y, drawn);
+    }
+    result_line(c, face, &v.result(), cursor_on);
 }
 
 /// Whether a row's character `index` is drawn lit (tests).

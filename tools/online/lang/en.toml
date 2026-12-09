@@ -1,0 +1,49 @@
+# NVForever online server: texts its own pages show (docs/design/online-server.md §26.59).
+# One file per language (en.toml, ru.toml, ...; the name is the language the player's game
+# chose). A key missing here is shown in English, then as the key itself. `{name}` places
+# are filled by the server. Edit freely: the server keeps your file and reads it again on
+# `lang reload`; a later build adds new keys from its own copy.
+name = "English"
+
+[bank]
+not-working = "This terminal is not working."
+too-far = "You are too far from the terminal."
+closed = "The bank is closed."
+one-at-a-time = "One at a time."
+combat = "Not while you are in combat."
+account-of = "Account of {name}"
+balance = "Balance: {balance} caps"
+held = "Caps on you: {held}"
+frozen = "This account is frozen. Ask an admin."
+menu-deposit = "Deposit caps"
+menu-withdraw = "Withdraw caps"
+menu-statement = "Statement"
+menu-exit = "Exit"
+back = "Back"
+all = "All ({max})"
+other = "Other amount"
+deposit-fee = "Deposit fee: {fee} (at least {min} caps)"
+withdraw-fee = "Withdrawal fee: {fee} (at least {min} caps)"
+ask-deposit = "How much to deposit?"
+ask-withdraw = "How much to withdraw?"
+amount-deposit = "Amount to deposit (1-{max}):"
+amount-withdraw = "Amount to withdraw (1-{max}):"
+statement-head = "The last {n} operations, newest first:"
+statement-line = "{delta}  {kind}  balance {balance}"
+statement-none = "No operations yet."
+statement-back = "Back: Tab"
+deposited = "Deposited {credit}. Balance: {balance}."
+withdrew = "Withdrew {credit}. Balance: {balance}."
+withdrew-fee = "Withdrew {credit} (fee {fee}). Balance: {balance}."
+refused = "Refused: {why}."
+refused-short = "Refused: not enough caps ({held} of {wanted})."
+refused-over = "Refused: the account would hold more than {max}."
+refused-amount = "Refused: {amount} is not an amount."
+refused-eaten = "Refused: the fee of {fee} takes the whole {amount}."
+refused-frozen = "Refused: the account is frozen."
+
+[bank.kind]
+deposit = "deposit"
+withdraw = "withdraw"
+fee = "fee"
+admin = "admin"

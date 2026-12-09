@@ -1,0 +1,26 @@
+# netbot's script for the smoke scenario online-bank (online-server.md §26.59; the steps:
+# engine/nvf-net/src/bin/netbot/script.rs). One bot, Tester1, a game master (--admins) so
+# that it spawns its caps; the server's console puts a bank terminal down in front of it
+# (`bank place Tester1`), and the bot uses it with a player's screen's messages only.
+let caps 0x0000000F
+pace 1
+gm caps 300
+sync
+# The console says this once the terminal is down (the bot's log-in may come late).
+waitchat bank ready
+bank $terminal open
+# Deposit caps, then 100 sent twice under one number: made once.
+bank $terminal row 0
+bank $terminal row 1 x2
+# More than it holds: refused, nothing moved.
+bank $terminal row 0
+bank $terminal amount 999999
+bank $terminal back
+# Withdraw caps, 10 (its fee 1).
+bank $terminal row 1
+bank $terminal row 0
+# The statement, back, and out.
+bank $terminal row 2
+bank $terminal back
+bank $terminal row 3
+sync
