@@ -5682,3 +5682,82 @@ own (`-2`, `-3`...). Smoke: the five online scenarios, save-load and save-write 
 photo-mode-online-hold fails as it did before the rename (photo mode never opens in that
 run). Not checked live: a player logging in to an account with the renamed token (needs
 the player's password).
+
+### 26.59 The bank, stages B0 and B1: caps kept by the server, its terminals (2026-12-09)
+
+Branch `online/bank-0` (from `online/p1-server` at `ce1122d02`). Protocol 185, database
+schema 12. The owner's design "Банковская система онлайн" (stages B0-B4); B0 (the accounts
+and their operations) and B1 (deposits and withdrawals at the bank's terminals) are built,
+transfers, a vault and interest are not (B2-B4).
+
+**The account** is the character's (its public id, §26.57): one caps balance for every
+terminal. It is a holder of the server's operations (`Holder::Bank`, `server::ops`): its
+caps are rows of `items` (owner kind `bank`, owner the character's id), every account read
+into the server's memory at start (`server::bank::Banks`), so an account is there with its
+player away. Its rules are `fnv_game::online::bank`'s (pure, with tests): a fee in hundredths
+of a percent rounded half up, at least `fee-min` caps when above 0; a deposit takes
+`amount` from the pocket and gives `amount - fee`; a withdrawal takes `amount + fee` from the
+account and gives `amount`; nothing above `max-balance` (and no pocket above the game's
+counter); no interest.
+
+**An operation** (a deposit, a withdrawal, an admin's give or take) is one of the server's
+(`server::bank::bank_op`): the player's caps and the account's checked as one and changed
+in one call, kept with its line in `operations` and the account's journal lines
+(`bank_ledger`: account, change, balance after, kind, other side, detail) in one
+transaction (`nvf_store::Store::commit`; a journal line is written only by the operation's
+first commit, so a retry never doubles it). A crash before the commit keeps neither side,
+after it both. The player's answer (its page) goes only once the database keeps it. A
+player's command carries its own number: heard again, it is answered as the first and not
+made again (`terminals: X's bank #n heard again`). A frozen account (`bank freeze`, table
+`bank_frozen`, kept) takes only an admin's operations.
+
+**Settings**: `[bank]` in server.toml (`server::bank::KEYS`; not options: an old file
+without it gets the defaults): `name` ("Mojave Credit Union"), `deposit-fee` 0,
+`withdraw-fee` 2, `transfer-fee` 2 (percent), `fee-min` 1, `max-balance` 1000000000,
+`no-combat` true, `terminal-base` (`bank place`'s terminal: `DefaultDeskTerminalUnlocked`,
+the game's unlocked desk terminal, 0x000E810B [observed: `fnvtool esm inventory`]),
+`terminals` (references of the world that are bank terminals).
+
+**Console** (`help`): `bank <player>` (balance and last lines; a player on the server, a
+kept character's name or `#<id>`), `bank log <player> [N]` (from the database), `bank
+give|take <player> <caps> [reason]` (kind `bank:admin`, the reason in the journal),
+`bank freeze|unfreeze <player> [reason]` (audited), `bank check` (each account's rows
+against its journal's sum and the server's memory), `bank stats` (settings, accounts,
+caps, fees of the last 24 h), `bank place <player> [base]` (a terminal 120 units in
+front of the player, facing it; a run-time reference kept by `placed`, whose rows now
+take terminals as well as containers, and named in the meta `bank-terminals`; a number
+moved at a restore moves with it), `bank remove <reference>|<player>`, `bank terminals`.
+
+**The terminals** (`online::terminals`, `nvf_play::terminal::remote`): after log-in each
+player is told the server's terminals (`repl::Term::Remote`, again when the list changes).
+Activating one opens neither its menu nor hacking: the screen says CONNECTING... and asks
+the server (`Term::Open`); the server's pages (`Term::Page`: header, body, rows with
+whether each can be chosen, the result line, a note, an amount to type) are drawn as a
+terminal's menu (same font, cursor, keys, sounds; Tab or Backspace ask the server's page
+before, Esc leaves; a page that asks for an amount takes digits). The game sends only the
+row chosen or the amount, with the page's number (a stale page's choice is not taken: the
+page again). The server checks every command: one of its terminals, standing, the player
+logged in with its character and stand-in, within `remote_talk::REACH` (600) in the same
+space, not in combat (`no-combat`), not sooner than 120 ms after its last. Pages: the main
+one (the account, its balance, the caps held; Deposit, Withdraw, Statement, Exit), a
+deposit's and a withdrawal's (10, 100, 500, 1000 as far as possible, All, Other amount;
+the fee shown), the statement (the last 10 lines as a note), an amount to type. A page
+numbered 0 closes the screen.
+
+**Texts, in each player's language** (`server::lang`, the owner's ask of 2026-12-09): every
+word a server's page shows is a key (`bank.deposited = "Deposited {credit}. Balance:
+{balance}."`, named places) in `<server.toml's folder>/server/lang/<language>.toml`. The
+build ships `en.toml` and `ru.toml` (tools/online/lang; NVForever's own words, none from the
+original game) and writes them there at the server's start when absent; a file there is
+never overwritten (the owner's edits stay), a key it lacks comes from the build's copy of
+that language, then from English, then the key itself (the log warns once a key). A
+player's game says its language with its log-in (`repl::Account::LogIn`/`Register`'s
+`lang`, the game's `fnv_util::words::language`, protocol 185); the server keeps it by
+session and writes each page in it. The console's `lang reload` reads the files again. Not
+bank-only: a later server page (houses, scripts) takes its keys from the same files. The
+client's own words before the server answers (CONNECTING...) are the game's translations
+(`lang/ru.toml`). Without a server.toml the build's own copies serve (smoke, netbots;
+`NVF_NETBOT_LANG` sets a bot's language).
+
+**Netbot** `bank <terminal> open|close|back|row <n>|amount <n>` (`$terminal`: the first of
+the server's terminals heard); smoke scenario `online-bank` (tools/smoke/fixtures/netbot-bank.txt).

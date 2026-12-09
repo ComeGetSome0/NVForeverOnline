@@ -37084,3 +37084,32 @@ forbid = [
   { re = 'no character known', label = "the bots' characters are kept (their first one sent)" },
   { re = 'authority: player \d+.s change of place refused', label = "no move of a bot refused (none sent before it is put somewhere)" },
 ]
+
+[[scenario]]
+name = "online-bank"
+source = "online-server.md §26.59: the bank (B0, B1): a terminal an admin puts down, a player's deposit and withdrawal through the server's pages, kept as one operation with the account's journal"
+note = "the server starts one netbot (`bots`) named Tester1 (NVF_NETBOT_NAME), a game master (--admins) so it spawns its caps; the console puts a bank terminal down in front of it at 20 s (`bank place Tester1`, the [bank] terminal-base, DefaultDeskTerminalUnlocked); the script is tools/smoke/fixtures/netbot-bank.txt; the console reads the account, checks the bank and its statistics after it"
+areas = ["online"]
+paths = ["engine/nvforever/src/online/terminals.rs", "engine/nvforever/src/online/server/bank.rs", "engine/nvforever/src/online/server/ops.rs", "engine/nvf-store/src/**", "crates/fnv-game/src/online/bank.rs", "engine/nvf-net/src/repl.rs", "engine/nvf-net/src/bin/netbot/**", "tools/smoke/fixtures/netbot-bank.txt"]
+args = ["--play", "--server", "--host", "27994", "--cell", "Goodsprings", "--hour", "12", "--admins", "Tester1", "--first-join", "{repo}/tools/smoke/fixtures/online-first-join.txt", "--spawn-points", "{repo}/tools/smoke/fixtures/online-spawn-points.txt", "--start-kit", "{repo}/tools/smoke/fixtures/online-start-kit.txt"]
+env = { NVFOREVER_HOME = "online-bank-home", NVF_SERVER_TEST_COMMANDS = "6:bots 1 140 2048;20:bank place Tester1;75:bank Tester1;77:bank check;79:bank stats;81:bank log Tester1 5;83:bank terminals", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-bank.txt" }
+run_seconds = 100
+expect = [
+  { re = 'characters: the bank.s \d+ accounts read', label = "the accounts read at start" },
+  { re = 'netbot 1: logged in as Tester1', label = "the bot logs in" },
+  { re = 'NVF-REPLY a bank terminal \(.*\) placed: FF[0-9A-F]+, in front of Tester1', label = "a terminal put down" },
+  { re = 'netbot 1: step \d+ `bank \$terminal open`: answered: .*page \d+: Account of Tester1', label = "the server's main page" },
+  { re = 'terminals: Tester1 deposits 100 at ', label = "a deposit" },
+  { re = 'terminals: Tester1.s bank #\d+ heard again', label = "a deposit sent twice under one number is made once" },
+  { re = "terminals: Tester1's deposit of 999999 refused", label = "more than it holds refused" },
+  { re = 'terminals: Tester1 withdraws 10 at ', label = "a withdrawal" },
+  { re = 'netbot 1: step \d+ `bank \$terminal row 2`: answered: .*note: The last 10 operations', label = "the statement" },
+  { re = 'NVF-REPLY Tester1 \(\d+\): balance \d+ caps', label = "the console reads the account" },
+  { re = 'NVF-REPLY bank check: \d+ accounts, 0 that do not add up', label = "every account adds up" },
+  { re = 'netbot 1: script: \d+ steps reported, \d+ refused, 0 not reached', label = "the script played to its end" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { re = 'ops: operation .* not kept', label = "every write kept" },
+  { re = 'netbot \d: step .*not sent: ', label = "no step left unsent for a value never heard" },
+]
