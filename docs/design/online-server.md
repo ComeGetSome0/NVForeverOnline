@@ -5545,3 +5545,80 @@ They say what they said before.
 and the five online scenarios; a real headless client with a kept character across a
 server restart: it asked for its character again and kept every count (the Stimpak it
 used, 93 to 92; the database the same, worn marks as worn).
+
+### 26.57 Player ids, the rest of step A and step B: a public id on the wire (2026-12-09)
+
+Branch `online/player-ids-1` (from `online/p1-server` at `2c3e8e1bd`). Protocol 183,
+database schema 10.
+
+**Step A, the rest** (`e14f05d04`, `e7501995c`, `9e0142f56`): everything §26.56 left keyed
+by the slot is now keyed by the session: `characters::Kept` (the kept character, saves
+due, returns, intents, shots, crimes, XP...), the operations' `Holder::Player`, stakes,
+trades, the shared stash, lives; the replication stream and its queues, prediction and the
+physics' remote bodies, areas, doors, talk and progress. A slot is turned into its session
+in one place (`Sessions::current`, `Peers::of`/`stand_in` on the server).
+
+**Step B, the public id.**
+
+- *The database* (schema 10, `344e472db`): `characters.id INTEGER`, unique
+  (`characters_by_id`), given from the counter `meta.next-character-id` and never given
+  again, a deleted character's neither. A lookup of a character not kept yet reserves one
+  (`Lookup { row, id }`), its first save keeps it; a kept character keeps its own over
+  every save. A schema 9 file is migrated on open with its `.bak-<date>` beside: its
+  characters take their row order as ids, the counter goes on past them.
+- *The sessions*: `CharacterId` carries the public id; `Sessions::public`, `by_public`;
+  `character_loaded` refuses a public id another live session holds (one character never
+  twice in the world; its account is held already, this is the last word).
+- *The wire* (`f9e7a086a`): `PlayerId = u32`. The link still addresses a guest by its slot
+  (`u8`) and a server keeps it by its `SessionId`; what names a player to the others
+  names it by its public id: `Names` (with `you`, the guest's own id), `State`, `Look`,
+  `Table`, `Anim`, `Progress`, `Revive`, `Bye`, the wagers' `with`, the hits on a player
+  (target `u32::MAX` and the id), the social `Blows` and `DuelOver`, the minigames' blobs
+  (darts, pool, poker, blackjack, roulette, slots, caravan, arm wrestling, drinking,
+  stakes). A player whose character is not loaded is on nobody's list and its moves go to
+  nobody (its id is 0 until then). A kill or hit credit goes to its player only.
+- *The client* keeps its peers by public id and draws each as a local puppet
+  (`PUPPET_REF` + a number given in turn over 1..=254, `Peers::at`); `Session::me()` is
+  its own public id. The server's status line gained `pid`.
+
+Changed golden packets (55 samples, 35 changed, rewritten on purpose with
+`NVF_GOLDEN_WRITE=1`): `Names` (24 → 37 bytes, `you` and u32 ids), `Look`, `Revive`
+(`target`, `by`), the three `Table`, two `Anim`, every `Progress` (23 samples), the three
+`State` and `Bye` (+3 bytes each: the id is a `u32`).
+
+**Stays on the slot, and why**: the link's own addressing (a guest's packets come from
+its slot: `Inputs`, `Reliable`, `Hit`, `Unlocked`, `Door`, `Campfire`, lanes, stalls and
+overflows) and the server's `Peers` keys (slots, behind `SessionId`); the server's log
+lines `player N` (the smoke scenarios read them); an NPC's line (`LineView`) still names a
+listener by slot: a guest shows another player's as "another player" (cosmetic).
+
+**The cap of 250** is not touched. Past it needs: the link's slot widened from `u8`
+(`ConnectionId`, `SessionId`'s slot, `Peer::id`, `MAX_GUESTS`, the lanes and the
+handshake), the guests' events by slot, and a client drawing at most 254 other players at
+once (`PUPPET_REF` + a `u8`).
+
+**Bug fixes on the way** (in the commits above, found by the tests): a guest dropped the
+host's own `Names` and `State` entries (id 0); the Pip-Boy radio key of another player
+was its id under 256 (now its low 20 bits).
+
+**Checked**: clippy in both workspaces; the targeted tests (nvf-net 103, nvf-store 26,
+nvf-play 177, nvforever 187, fnv-game 30), new: a slot taken again names nobody by the old
+id, one character never twice, a hit on a player by id, a public id given once and kept
+over saves, reopening and deletion, migration 9 → 10, a schema 5 file; `smoke verify`
+and the five online scenarios PASS. Live, netbots: Bea1 (id 2) trades with Ana1 and
+leaves; Dan1 takes its slot 2 (id 4); Ana1's hit on id 2 is dropped ("no such player
+here"), Dan1 is not hit; Bea1 comes back in slot 4 with id 2; a stake naming it while
+gone goes to nobody. A real headless client on a schema 9 copy (the `.bak` written, Probe
+given id 6): items kept across a server restart (a Stimpak used, 93 → 92) and a 15 s
+freeze (lost, reconnected), two netbots seen with name tags.
+
+**A/B**, 30 netbots each, two headless servers side by side (`NVF_SERVER_HZ=0`,
+release-quick both, `2c3e8e1bd` against this), two runs with the ports swapped: frame
+mean 12.19 / 12.94 ms and 11.80 / 12.00 ms (median 11.9 / 12.0 and 11.9 / 12.2), sent
+1733 / 1788 and 1728 / 1777 KB/s (+3 %: a `u32` id where a `u8` was), heard +1 %, memory
+the same.
+
+**For the owner in the game** (no window here): two real players, one leaves and a third
+joins in its slot: the name tag, health bar and chat name are the new player's; a trade
+and a duel with the one who left don't reach the newcomer; a minigame table (caravan,
+poker) with two players shows both seats right.
