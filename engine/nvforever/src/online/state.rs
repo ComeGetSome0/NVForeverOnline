@@ -196,7 +196,7 @@ pub(crate) struct ClientPresentation {
     /// the server last said (`standing`, §26.38).
     pub(in crate::online) tag_range: Option<u16>,
     /// The downed player this one was last told it can revive.
-    pub(in crate::online) revive_offer: Option<u8>,
+    pub(in crate::online) revive_offer: Option<nvf_net::net::PlayerId>,
     /// Revived by this player (name), shown on the black until it lifts.
     pub(in crate::online) revived_by: Option<String>,
     /// A guest's: the lines the host's NPCs are saying, and when they came.

@@ -197,7 +197,7 @@ pub enum Who {
     /// This player.
     Me,
     /// Another player (its online id): its puppet on this screen.
-    Peer(u8),
+    Peer(nvf_net::net::PlayerId),
     /// An NPC (its reference).
     Npc(u32),
 }
@@ -227,7 +227,7 @@ pub enum Other {
     /// The game's opponent: its NPC body when one is drawn for it.
     Npc(Option<u32>),
     /// Another player.
-    Player(u8),
+    Player(nvf_net::net::PlayerId),
 }
 
 /// The winner cheers, the other side looks beaten.
@@ -243,7 +243,7 @@ pub fn mood(winner: usize, side: usize) -> Mood {
 /// At another player's board (`joined`, its owner) this player is side 1 and the owner
 /// side 0, whatever `other` says; at one's own, this player is side 0 and `other` side 1.
 /// `None` for practice (no one to beat).
-pub fn sides(joined: Option<u8>, other: Other) -> Option<Vec<(Who, usize)>> {
+pub fn sides(joined: Option<nvf_net::net::PlayerId>, other: Other) -> Option<Vec<(Who, usize)>> {
     if let Some(owner) = joined {
         return Some(vec![(Who::Me, 1), (Who::Peer(owner), 0)]);
     }
@@ -277,7 +277,7 @@ fn two_seat(sides: &[(Who, usize)]) -> (usize, usize) {
 }
 
 /// This player's seat in a players' game: its place in the seat order.
-fn players_seat(players: &[u8], me: Option<u8>) -> (usize, usize) {
+fn players_seat(players: &[nvf_net::net::PlayerId], me: Option<nvf_net::net::PlayerId>) -> (usize, usize) {
     (players.iter().position(|&x| Some(x) == me).unwrap_or(0), players.len().clamp(1, 4))
 }
 
@@ -318,7 +318,7 @@ fn ended(darts: Option<&DartsScreen>, pool: Option<&PoolScreen>, opponent: Optio
 
 /// A players' game of more than two: every player at it, side 0 when it won (alone or
 /// with its team), side 1 when it lost, so that [`mood`] with winner 0 reads it [design].
-pub fn players_sides(players: &[u8], me: Option<u8>, won: impl Fn(u8) -> bool) -> Vec<(Who, usize)> {
+pub fn players_sides(players: &[nvf_net::net::PlayerId], me: Option<nvf_net::net::PlayerId>, won: impl Fn(nvf_net::net::PlayerId) -> bool) -> Vec<(Who, usize)> {
     players.iter().map(|&x| (if Some(x) == me { Who::Me } else { Who::Peer(x) }, usize::from(!won(x)))).collect()
 }
 
@@ -1143,7 +1143,7 @@ fn ends(
 /// A watched arm-wrestling match's end on a watcher's screen: the pair as the bodies there
 /// (another player's puppet, the NPC), side 0 and 1, and the winning side; `None` when
 /// this player (`me`) wrestled in it.
-pub fn watched_end(table: u32, who: [nvf_play::online::minigames::armwrestle::Wrestler; 2], winner: u8, me: Option<u8>) -> Option<Ended> {
+pub fn watched_end(table: u32, who: [nvf_play::online::minigames::armwrestle::Wrestler; 2], winner: u8, me: Option<nvf_net::net::PlayerId>) -> Option<Ended> {
     use nvf_play::online::minigames::armwrestle::Wrestler;
     let as_who = |w: Wrestler| match w {
         Wrestler::Player(p) if Some(p) == me => None,
@@ -1905,8 +1905,8 @@ mod tests {
             }
         }
         // Players' games of 3 and 4: every player, by its own result.
-        for n in [3u8, 4] {
-            let players: Vec<u8> = (0..n).collect();
+        for n in [3u32, 4] {
+            let players: Vec<nvf_net::net::PlayerId> = (0..n).collect();
             let s = players_sides(&players, Some(1), |x| x == 2);
             assert_eq!(s.len(), n as usize);
         }

@@ -1,6 +1,7 @@
 //! How the game's own payloads go over the link (`nvf_net::net` carries them as bytes): a
 //! player's look, a hit and a hurt. Shared by the server and the players.
 
+use nvf_net::net::PlayerId;
 use crate::online::*;
 
 /// A look as it goes over the link: 0 for the player record's own; else 1, the race, sex,
@@ -119,11 +120,27 @@ impl Reader<'_> {
     }
 }
 
+/// The target word of a hit on another player (protocol 183, §26.57): the player's public
+/// id follows it. Its puppet's reference is this screen's only.
+const PLAYER_TARGET: u32 = u32::MAX;
+
 /// A guest's hit as it goes to the host: the target, damage, weapon (0 for none),
 /// location, critical, then 0 or 1 and the limb's condition, share, damage and kind.
 pub(in crate::online) fn encode_hit(h: &RelayedHit) -> Vec<u8> {
-    let mut b = Vec::with_capacity(40);
-    b.extend_from_slice(&h.target.0.to_le_bytes());
+    encode_hit_on(h, None)
+}
+
+/// [`encode_hit`]; on another player (`player`: its public id) the target is
+/// [`PLAYER_TARGET`] and the id.
+pub(in crate::online) fn encode_hit_on(h: &RelayedHit, player: Option<PlayerId>) -> Vec<u8> {
+    let mut b = Vec::with_capacity(44);
+    match player {
+        Some(p) => {
+            b.extend_from_slice(&PLAYER_TARGET.to_le_bytes());
+            b.extend_from_slice(&p.to_le_bytes());
+        }
+        None => b.extend_from_slice(&h.target.0.to_le_bytes()),
+    }
     b.extend_from_slice(&h.dealt.to_le_bytes());
     b.extend_from_slice(&h.weapon.map_or(0, |w| w.0).to_le_bytes());
     b.extend_from_slice(&h.location.to_le_bytes());
@@ -181,8 +198,16 @@ pub(in crate::online) fn decode_hurt(b: &[u8]) -> Option<(Option<FormId>, Relaye
 }
 
 pub(in crate::online) fn decode_hit(b: &[u8]) -> Option<RelayedHit> {
+    decode_hit_on(b).map(|(h, _)| h)
+}
+
+/// [`encode_hit_on`] read back: the hit (target 0 for a player's) and the player hit.
+pub(in crate::online) fn decode_hit_on(b: &[u8]) -> Option<(RelayedHit, Option<PlayerId>)> {
     let mut rd = Reader(b);
-    let target = FormId(rd.u32()?);
+    let (target, player) = match rd.u32()? {
+        PLAYER_TARGET => (FormId(0), Some(rd.u32()?)),
+        t => (FormId(t), None),
+    };
     let dealt = f32::from_bits(rd.u32()?);
     let weapon = Some(rd.u32()?).filter(|&w| w != 0).map(FormId);
     let location = rd.u32()? as i32;
@@ -237,7 +262,7 @@ pub(in crate::online) fn decode_hit(b: &[u8]) -> Option<RelayedHit> {
     } else {
         None
     };
-    (rd.0.is_empty() && dealt.is_finite()).then_some(RelayedHit { target, dealt, weapon, location, critical, limb, armour, taken: matches!(armour_kind, 2 | 3), blast_at })
+    (rd.0.is_empty() && dealt.is_finite()).then_some((RelayedHit { target, dealt, weapon, location, critical, limb, armour, taken: matches!(armour_kind, 2 | 3), blast_at }, player))
 }
 
 #[cfg(test)]
@@ -281,5 +306,17 @@ mod tests {
         assert_eq!((back.dealt, back.armour.map(|a| a.raw)), (12.0, Some(42.5)));
         let bare = decode_hit(&encode_hit(&RelayedHit { armour: None, ..h })).expect("a hit");
         assert!(bare.taken && bare.armour.is_none());
+    }
+
+    /// A hit on another player names it by its public id, never its slot or a puppet of the
+    /// sender's own (§26.57): read back as that id, the target left for the host to find.
+    #[test]
+    fn a_hit_on_a_player_names_its_public_id() {
+        let h = RelayedHit { target: FormId(0xFE00_C003), dealt: 9.0, weapon: Some(FormId(0x1234)), location: 2, critical: true, limb: None, armour: None, taken: false, blast_at: None };
+        let (back, player) = decode_hit_on(&encode_hit_on(&h, Some(70_001))).expect("a hit");
+        assert_eq!((back.target, player, back.dealt, back.weapon, back.critical), (FormId(0), Some(70_001), 9.0, Some(FormId(0x1234)), true));
+        let (npc, none) = decode_hit_on(&encode_hit(&RelayedHit { target: FormId(0x0010_4C1D), ..h })).expect("a hit");
+        assert_eq!((npc.target, none), (FormId(0x0010_4C1D), None));
+        assert!(decode_hit_on(&PLAYER_TARGET.to_le_bytes()).is_none(), "an id cut off");
     }
 }

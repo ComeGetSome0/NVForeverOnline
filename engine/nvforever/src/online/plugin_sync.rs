@@ -209,7 +209,7 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
     }
     let Some(m) = st.manifest.as_ref() else { return };
     // The manifest to each player once (again after its stream started anew).
-    let new: Vec<SessionId> = online_state.peers.keys().filter_map(|id| sessions.session(*id)).filter(|s| !st.sent.contains(s)).collect();
+    let new: Vec<SessionId> = online_state.peers.slots().filter_map(|(id, _)| sessions.session(id)).filter(|s| !st.sent.contains(s)).collect();
     if !new.is_empty() {
         let parts = nvf_net::parts::pack(&plugins::to_bytes(m));
         let total = parts.len() as u16;

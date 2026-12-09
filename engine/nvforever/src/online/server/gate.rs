@@ -110,11 +110,14 @@ const PROGRESS: Rule = row("progress", Class::Action, 200.0, 400.0, 4096);
 /// The sender of `e`, its row of the table and its payload's bytes; `None` for one no
 /// player sends (the server's own, on a player's game).
 pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
+    // The host's events name a player by its slot, some as a `PlayerId` (`net::Event`).
+    let slot = |id: &u32| u8::try_from(*id).ok();
     Some(match e {
-        Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) | Event::RelReset { id } | Event::Stalled { id } | Event::Overflow { id, .. } | Event::QueueHigh { id, .. } => (*id, PRESENCE, 0),
-        Event::State { id, .. } => (*id, STATE, 0),
-        Event::Named { id, name } => (*id, NAME, name.len()),
-        Event::Look { id, look } => (*id, LOOK, look.len()),
+        Event::Joined { id, .. } | Event::Lost(id) | Event::Back(id) | Event::Left(id) => (slot(id)?, PRESENCE, 0),
+        Event::RelReset { id } | Event::Stalled { id } | Event::Overflow { id, .. } | Event::QueueHigh { id, .. } => (*id, PRESENCE, 0),
+        Event::State { id, .. } => (slot(id)?, STATE, 0),
+        Event::Named { id, name } => (slot(id)?, NAME, name.len()),
+        Event::Look { id, look } => (slot(id)?, LOOK, look.len()),
         Event::Inputs { id, frames, .. } => (*id, INPUTS, frames.len()),
         Event::Reliable { id, item } => {
             let r = match item.first().copied() {
@@ -136,9 +139,9 @@ pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
         Event::Unlocked { id, .. } => (*id, UNLOCK, 0),
         Event::Door { id, .. } => (*id, DOOR, 0),
         Event::Campfire { id, .. } => (*id, CAMPFIRE, 0),
-        Event::Table { id, blob, .. } => (*id, TABLE, blob.len()),
-        Event::Anim { id, cue } => (*id, ANIM, cue.edid.len() + cue.clip.len()),
-        Event::Progress { id, what } => (*id, PROGRESS, what.wire_len()),
+        Event::Table { id, blob, .. } => (slot(id)?, TABLE, blob.len()),
+        Event::Anim { id, cue } => (slot(id)?, ANIM, cue.edid.len() + cue.clip.len()),
+        Event::Progress { id, what } => (slot(id)?, PROGRESS, what.wire_len()),
         Event::Welcomed(_)
         | Event::Refused
         | Event::HostLost
@@ -354,7 +357,7 @@ mod tests {
             assert!(t.authenticated(&k, "Six"));
         }
         if phase >= Phase::CharacterLoaded {
-            assert!(t.character_loaded(s, nvf_net::sessions::CharacterId::new("Six")));
+            assert!(t.character_loaded(s, nvf_net::sessions::CharacterId::new("Six", 6)));
         }
         (t, s)
     }
@@ -431,7 +434,7 @@ mod tests {
         sessions.close(s);
         sessions.open(next, later);
         let k = sessions.reserve(next, "Seven").unwrap();
-        assert!(sessions.authenticated(&k, "Seven") && sessions.character_loaded(next, nvf_net::sessions::CharacterId::new("Seven")));
+        assert!(sessions.authenticated(&k, "Seven") && sessions.character_loaded(next, nvf_net::sessions::CharacterId::new("Seven", 7)));
         assert!(g.admit(&door(2), next, &sessions, later));
     }
 

@@ -92,7 +92,7 @@ pub(in crate::online) fn online_areas(
     let mut areas = Vec::new();
     let mut now_list = Vec::new();
     let mut cells = BTreeSet::new();
-    for (&slot, p) in online_state.peers.iter().filter(|(_, p)| !p.lost) {
+    for (slot, p) in online_state.peers.slots().filter(|(_, p)| !p.lost) {
         let (Some((_, s)), Some(id)) = (p.samples.back(), sessions.session(slot)) else { continue };
         let centre = fnv_world::cell_of(s.feet[0], s.feet[1]);
         match s.place {

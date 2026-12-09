@@ -342,14 +342,14 @@ fn set_door(world: &mut fnv_sim::World<'_>, f: &Found, open: bool) {
 
 /// The players in `cell`.
 fn inside(online_state: &OnlineState, cell: FormId) -> Vec<u8> {
-    online_state.peers.iter().filter(|(_, p)| !p.lost && p.samples.back().is_some_and(|(_, s)| s.place == Place::Interior(cell.0))).map(|(&id, _)| id).collect()
+    online_state.peers.slots().filter(|(_, p)| !p.lost && p.samples.back().is_some_and(|(_, s)| s.place == Place::Interior(cell.0))).map(|(id, _)| id).collect()
 }
 
 /// Words to every player: a chat line on Everyone and a notice.
 fn announce(online_state: &OnlineState, text: &str) {
     let Some(link) = online_state.link.as_ref() else { return };
     let line = repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: SPEAKER.into(), text: text.into() });
-    for &id in online_state.peers.keys() {
+    for (id, _) in online_state.peers.slots() {
         link.send_reliable(Some(id), line.clone());
         link.send_reliable(Some(id), repl::pack_notice(text));
     }
@@ -368,7 +368,7 @@ fn move_out(online_state: &mut OnlineState, vet: &mut crate::online::ServerCheck
         }
         link.send_reliable(Some(id), repl::pack_life(&repl::Life::SpawnAt { world, interior, pos, yaw, kit: Vec::new() }));
         link.send_reliable(Some(id), repl::pack_notice(text));
-        info!("event: player {} ({}) moved out of {} to ({:.0}, {:.0}, {:.0})", id + 1, online_state.peers.get(&id).map_or("?", |p| p.name.as_str()), f.title, pos[0], pos[1], pos[2]);
+        info!("event: player {} ({}) moved out of {} to ({:.0}, {:.0}, {:.0})", id + 1, online_state.peers.slot(id).map_or("?", |p| p.name.as_str()), f.title, pos[0], pos[1], pos[2]);
     }
     ids.len()
 }

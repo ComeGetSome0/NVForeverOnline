@@ -123,7 +123,7 @@ use nvf_assets::actor::ActorParts;
 use nvf_assets::model::ModelCtx;
 use crate::locomotion::Dying;
 use crate::residents::{RemotePose, Residents};
-use nvf_net::net::{self, attack, flag, npc_flag, Event, Link, NpcState, Place, PlayerState, Session};
+use nvf_net::net::{self, attack, flag, npc_flag, Event, Link, NpcState, Place, PlayerId, PlayerState, Session};
 use nvf_play::lockpick::{LockOpened, OpenedBy};
 use nvf_play::combat::{ActorHit, CombatStats, RelayedHit, RemoteHit};
 use nvf_play::loading::TravelRequest;
@@ -314,6 +314,10 @@ pub(crate) const HEARING: f32 = 9000.0;
 const HEARING_EVERY: f32 = 0.5;
 /// The puppets' references: plugin index FE, which no FNV load order uses.
 const PUPPET_REF: u32 = 0xFE00_C000;
+
+/// Another player than this one and the host's, where only that is known (an NPC's line
+/// to it, [`lines_in`]): the last puppet number, which no player's puppet gets ([`Peers::at`]).
+const ANOTHER_PLAYER: u32 = PUPPET_REF + 0xFF;
 /// The record a player with a look is drawn from: the player's own, as this game draws
 /// its own body (`player_body.rs`).
 const PLAYER_BASE: u32 = FormId::PLAYER_BASE.0;
@@ -931,8 +935,8 @@ impl OnlineState {
 
     /// The reference player `id`'s puppet is drawn with on this screen (its actor's on
     /// the host, else [`PUPPET_REF`] + its id), for `match_end.rs`.
-    pub(crate) fn puppet_reference(&self, id: u8) -> u32 {
-        self.peers.get(&id).map_or(PUPPET_REF + id as u32, |p| p.reference(id))
+    pub(crate) fn puppet_reference(&self, id: PlayerId) -> u32 {
+        self.peers.get(&id).map_or(PUPPET_REF, |p| p.reference())
     }
 
     fn start_hosting(&mut self, port: u16) {
@@ -980,12 +984,12 @@ impl OnlineState {
     }
 
     fn forget_peers(&mut self, commands: &mut Commands, fighters: &mut Fighters) {
-        for (id, p) in std::mem::take(&mut self.peers.0) {
-            fighters.set_puppet(PUPPET_REF + id as u32, None);
+        for p in std::mem::take(&mut self.peers.0).into_values() {
+            fighters.set_puppet(p.puppet_ref(), None);
             if let Some(e) = p.root {
                 commands.entity(e).despawn();
             }
-            self.strays.extend(p.references(id));
+            self.strays.extend(p.references());
         }
     }
 
@@ -1106,7 +1110,7 @@ fn lobby(
     if online_state.link.is_some() {
         // This player by its character's name, as the others call it (item 19).
         let me = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| online_state.name.clone());
-        let sharing = |_: Option<u8>| -> &'static str { "" };
+        let sharing = |_: Option<PlayerId>| -> &'static str { "" };
         players.push(format!("{me} (you){}", sharing(None)));
         for (&id, p) in &online_state.peers {
             let n = format!("{}{}", label(id, &p.name), sharing(Some(id)));
@@ -1140,10 +1144,10 @@ fn lobby(
 /// server its slot (a network address, turned into its session in one place,
 /// [`Peers::of`], online-server.md §26.56).
 #[derive(Default)]
-pub(in crate::online) struct Peers(BTreeMap<u8, Peer>);
+pub(in crate::online) struct Peers(BTreeMap<PlayerId, Peer>, u8);
 
 impl std::ops::Deref for Peers {
-    type Target = BTreeMap<u8, Peer>;
+    type Target = BTreeMap<PlayerId, Peer>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -1156,18 +1160,53 @@ impl std::ops::DerefMut for Peers {
 }
 
 impl<'a> IntoIterator for &'a Peers {
-    type Item = (&'a u8, &'a Peer);
-    type IntoIter = std::collections::btree_map::Iter<'a, u8, Peer>;
+    type Item = (&'a PlayerId, &'a Peer);
+    type IntoIter = std::collections::btree_map::Iter<'a, PlayerId, Peer>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
     }
 }
 
 impl Peers {
+    /// Player `id`'s entry, made if it is new: a new one gets the next puppet number free
+    /// (round from 1 to 254: one freed is the last given again; the host's player is 0, 255 is
+    /// [`ANOTHER_PLAYER`]). Keys:
+    /// the server's are its slots, a player's game's the public ids (`net::Event`).
+    pub(in crate::online) fn at(&mut self, id: PlayerId) -> &mut Peer {
+        if !self.0.contains_key(&id) {
+            let puppet = if id == 0 {
+                0
+            } else {
+                let used: std::collections::HashSet<u8> = self.0.values().map(|p| p.puppet).collect();
+                let from = self.1;
+                let free = (1..=254u8).map(|i| ((u16::from(from) + u16::from(i) - 1) % 254 + 1) as u8).find(|n| !used.contains(n)).unwrap_or(254);
+                self.1 = free;
+                free
+            };
+            self.0.insert(id, Peer { puppet, ..Peer::default() });
+        }
+        self.0.get_mut(&id).expect("just made")
+    }
+
+    /// The server: the entry of the player in slot `slot`.
+    pub(in crate::online) fn slot(&self, slot: u8) -> Option<&Peer> {
+        self.0.get(&PlayerId::from(slot))
+    }
+
+    /// The server: [`Peers::slot`], to change.
+    pub(in crate::online) fn slot_mut(&mut self, slot: u8) -> Option<&mut Peer> {
+        self.0.get_mut(&PlayerId::from(slot))
+    }
+
+    /// The server: its players by slot (its keys are slots, [`Peers::at`]).
+    pub(in crate::online) fn slots(&self) -> impl Iterator<Item = (u8, &Peer)> + '_ {
+        self.0.iter().filter_map(|(&id, p)| Some((u8::try_from(id).ok()?, p)))
+    }
+
     /// The server: session `s`'s entry (its stand-in in its world), once it has one. The
     /// one place a server's session is turned into its entry here.
     pub(in crate::online) fn of(&self, s: nvf_net::sessions::SessionId) -> Option<&Peer> {
-        self.0.get(&s.slot())
+        self.slot(s.slot())
     }
 
     /// The server: session `s`'s stand-in actor ([`Peers::of`]).
@@ -1190,6 +1229,9 @@ impl Peers {
 
 #[derive(Default)]
 struct Peer {
+    /// Its puppet's number on this screen ([`PUPPET_REF`] + it; [`Peers::at`]): a player's
+    /// public id is too wide for the references kept for puppets.
+    puppet: u8,
     name: String,
     /// States as they came (seconds of `Time`, state), oldest first.
     samples: VecDeque<(f32, PlayerState)>,
@@ -1243,14 +1285,19 @@ struct Peer {
 
 impl Peer {
     /// The reference its puppet is drawn with: its actor's on the host, else
-    /// [`PUPPET_REF`] + its id.
-    fn reference(&self, id: u8) -> u32 {
-        self.actor.map_or(PUPPET_REF + id as u32, |r| r.0)
+    /// [`PUPPET_REF`] + its puppet number.
+    fn reference(&self) -> u32 {
+        self.actor.map_or(self.puppet_ref(), |r| r.0)
+    }
+
+    /// Its puppet's reference ([`PUPPET_REF`] + its puppet number).
+    fn puppet_ref(&self) -> u32 {
+        PUPPET_REF + u32::from(self.puppet)
     }
 
     /// The references its bodies can have: its puppet's, and its actor's on the host.
-    fn references(&self, id: u8) -> impl Iterator<Item = u32> {
-        std::iter::once(PUPPET_REF + id as u32).chain(self.actor.map(|r| r.0))
+    fn references(&self) -> impl Iterator<Item = u32> {
+        std::iter::once(self.puppet_ref()).chain(self.actor.map(|r| r.0))
     }
 
     /// Take its body away, to be drawn anew. Not only the root it knows: a body spawned
@@ -1302,7 +1349,8 @@ fn tables(online_state: Res<OnlineState>, player: Option<Res<Player>>, loc: Opti
         return;
     };
     tables.on = true;
-    tables.me = link.id();
+    // Its public id (§26.57): the others name it so.
+    tables.me = link.me();
     tables.host = link.is_host();
     tables.names = online_state.peers.iter().map(|(&id, p)| (id, p.name.clone())).collect();
     // This player's own name too, for lines about a game it plays in (arm wrestling).
@@ -1334,10 +1382,10 @@ fn peer_emotes(online_state: Res<OnlineState>, loc: Option<Res<Location>>, out: 
     let here = loc.as_deref().map(place_of);
     let want: Vec<(u32, nvf_net::net::EmoteState)> = online_state
         .peers
-        .iter()
-        .filter_map(|(&id, p)| {
+        .values()
+        .filter_map(|p| {
             let &(_, s) = p.samples.back()?;
-            (!p.lost && Some(s.place) == here && s.emote.id != 0).then_some((p.reference(id), s.emote))
+            (!p.lost && Some(s.place) == here && s.emote.id != 0).then_some((p.reference(), s.emote))
         })
         .collect();
     if out.0 != want {
@@ -1352,7 +1400,7 @@ fn social_mates(online_state: Res<OnlineState>, loc: Option<Res<Location>>, mut 
         (Some(link), Some(loc)) => {
             let here = place_of(loc);
             SocialMates {
-                me: link.id(),
+                me: link.me(),
                 interior: loc.interior.is_some(),
                 mates: online_state
                     .peers
@@ -1364,7 +1412,7 @@ fn social_mates(online_state: Res<OnlineState>, loc: Option<Res<Location>>, mut 
                         if s.more & nvf_net::net::more_flag::SERVER != 0 {
                             return None;
                         }
-                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(id), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_net::net::more_flag::CLOAKED != 0, sneaking: s.has(flag::SNEAKING) })
+                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_net::net::more_flag::CLOAKED != 0, sneaking: s.has(flag::SNEAKING) })
                     })
                     .collect(),
             }
@@ -1409,9 +1457,9 @@ fn duel_falls(
     mut corpses: Query<(&RefVisual, &mut crate::ragdoll::Corpse, &GlobalTransform)>,
 ) {
     let now = time.elapsed_secs();
-    let mut falls: Vec<u8> = Vec::new();
+    let mut falls: Vec<PlayerId> = Vec::new();
     social.falls.retain(|&f| {
-        if f == u8::MAX {
+        if f == PlayerId::MAX {
             return true;
         }
         falls.push(f);
@@ -1420,7 +1468,7 @@ fn duel_falls(
     let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
     for id in falls {
         let Some(p) = online_state.peers.get_mut(&id).filter(|p| !p.down) else { continue };
-        let r = p.reference(id);
+        let r = p.reference();
         // Thrown away from this player, as its own game throws it.
         let shove = match (mates.get(id), player.as_deref()) {
             (Some(m), Some(me)) => nvf_play::online::social::duel::throw(m.feet, me.feet),
@@ -1455,7 +1503,7 @@ fn duel_falls(
         }
         p.fall_shove = Some((velocity, now));
         if !p.lying_fell && p.fell_at.is_none() {
-            let r = p.reference(id);
+            let r = p.reference();
             p.fell_at = Some(now);
             p.rising = Some(revive::Rising::Start { since: now });
             g.extra.entry(FormId(r)).or_default().dead = true;
@@ -1479,7 +1527,7 @@ fn duel_falls(
             continue;
         }
         p.lying_fell = true;
-        let r = p.reference(id);
+        let r = p.reference();
         p.fell_at = Some(now);
         p.rising = Some(revive::Rising::Start { since: now });
         g.extra.entry(FormId(r)).or_default().dead = true;
@@ -1508,7 +1556,7 @@ fn duel_falls(
     // The throw: the ragdoll starts with it, or (already in the world) is pushed by it.
     for (&id, p) in online_state.peers.iter_mut() {
         let Some((shove, since)) = p.fall_shove else { continue };
-        let r = p.reference(id);
+        let r = p.reference();
         match corpses.iter_mut().find(|(v, ..)| v.0 == r) {
             Some((_, mut c, _)) if !c.live => {
                 c.velocity = shove;
@@ -1543,7 +1591,7 @@ fn duel_falls(
         }
         p.fell_at = None;
         p.fall_shove = None;
-        let r = p.reference(id);
+        let r = p.reference();
         g.extra.entry(FormId(r)).or_default().dead = false;
         if waiting {
             info!("online: {}'s get-up did not start: drawn standing", label(id, &p.name));
@@ -1559,7 +1607,7 @@ fn duel_falls(
     }
 }
 
-fn label(id: u8, name: &str) -> String {
+fn label(id: PlayerId, name: &str) -> String {
     match (id, name.is_empty()) {
         (0, true) => "The host".into(),
         (_, true) => format!("Player {}", id + 1),
@@ -1628,7 +1676,7 @@ fn pipboy_share(
     // time vats mod but just using the new limb darwing technique instaead of the
     // diamond"]. VATS mode, should the lock's switch be off, keeps the clock running: the
     // clock is everyone's (`nvf_play::vats_mode::VatsMode::shared_clock`).
-    let fellows: Vec<u32> = online_state.peers.iter().flat_map(|(&id, p)| p.references(id)).collect();
+    let fellows: Vec<u32> = online_state.peers.values().flat_map(|p| p.references()).collect();
     if let Some(mut rt) = rt {
         if rt.fellow_players != fellows {
             rt.fellow_players = fellows.clone();
@@ -1657,7 +1705,7 @@ fn pipboy_share(
         }
         let check = Check::from_code(newest.pipboy);
         if check != Check::None && !p.lost {
-            want.insert(p.reference(id), check);
+            want.insert(p.reference(), check);
         }
         if !p.lost {
             let (interior, world) = match newest.place {
@@ -1671,7 +1719,7 @@ fn pipboy_share(
                 world,
                 feet: newest.feet,
                 yaw: newest.yaw,
-                reference: p.reference(id),
+                reference: p.reference(),
                 head: p.head.clone(),
                 combat: more(nvf_net::net::more_flag::COMBAT),
                 no_travel: more(nvf_net::net::more_flag::NO_TRAVEL),
@@ -1870,14 +1918,15 @@ fn leave_world(
     tables: Option<&mut Tables>,
     rt: Option<&mut nvf_play::script::Runtime>,
     sim: Option<&mut nvf_play::sim::SimState>,
-    (id, session): (u8, nvf_net::sessions::SessionId),
+    (id, session): (PlayerId, nvf_net::sessions::SessionId),
     is_host: bool,
 ) {
-    let reference = online_state.peers.get(&id).map_or(PUPPET_REF + id as u32, |p| p.reference(id));
-    fighters.set_puppet(reference, None);
-    if let Some(w) = actor_world {
-        if let Ok(mut looks) = w.looks.lock() {
-            looks.remove(&reference);
+    if let Some(reference) = online_state.peers.get(&id).map(Peer::reference) {
+        fighters.set_puppet(reference, None);
+        if let Some(w) = actor_world {
+            if let Ok(mut looks) = w.looks.lock() {
+                looks.remove(&reference);
+            }
         }
     }
     // Its table games (a new player in its slot is at none).
@@ -1898,7 +1947,7 @@ fn leave_world(
         if let Some(e) = p.root {
             commands.entity(e).despawn();
         }
-        online_state.strays.extend(p.references(id));
+        online_state.strays.extend(p.references());
         if is_host {
             info!("online: {} left", label(id, &p.name));
         }
@@ -1987,7 +2036,7 @@ fn take_events(
                     if let Some((entry, why)) = replaced {
                         warn!("online: {} is in {}'s slot before its end was heard", session, entry.id);
                         let (rt, sim) = (rt.as_deref_mut(), sim.as_deref_mut());
-                        leave_world(&mut commands, online_state, crepl, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, (entry.id.slot(), entry.id), true);
+                        leave_world(&mut commands, online_state, crepl, chars, &mut fighters, actor_world.as_deref(), tables.as_deref_mut(), rt, sim, (entry.id.slot().into(), entry.id), true);
                         sessions::release(online_state, vet, srepl, chars, &mut sessions, &mut persist, &entry, &why);
                     }
                 }
@@ -2028,7 +2077,7 @@ fn take_events(
                 refused = true;
             }
             Event::Joined { id, name, .. } => {
-                let p = online_state.peers.entry(id).or_default();
+                let p = online_state.peers.at(id);
                 // On the server a player's name is its account's (`accounts`).
                 if !name.is_empty() && !is_host {
                     p.name = name;
@@ -2049,7 +2098,7 @@ fn take_events(
                     if chars.characters.place_pending(from) {
                         continue;
                     }
-                    let free = any_move || accounts::is_netbot(&sessions, from, link.peer_addr(id));
+                    let free = any_move || accounts::is_netbot(&sessions, from, link.peer_addr(from.slot()));
                     // A door that leads elsewhere is a way only unlocked here, or with its key
                     // held (`checks`, §26.20).
                     let actor = online_state.peers.stand_in(from);
@@ -2065,21 +2114,21 @@ fn take_events(
                     // The server's watch over its sneaking, attacks and reloads (`hits`, §26.37).
                     vet.hits.observe(from, &state, now);
                 }
-                let p = online_state.peers.entry(id).or_default();
+                let p = online_state.peers.at(id);
                 p.samples.push_back((now, state));
                 while p.samples.len() > 16 {
                     p.samples.pop_front();
                 }
             }
             Event::Lost(id) => {
-                let p = online_state.peers.entry(id).or_default();
+                let p = online_state.peers.at(id);
                 p.lost = true;
                 if is_host {
                     info!("online: {} lost connection, waiting for them", label(id, &p.name));
                 }
             }
             Event::Back(id) => {
-                let p = online_state.peers.entry(id).or_default();
+                let p = online_state.peers.at(id);
                 p.lost = false;
                 if is_host {
                     info!("online: {} reconnected", label(id, &p.name));
@@ -2088,7 +2137,7 @@ fn take_events(
             Event::Named { id, name } => {
                 info!("online: player {} is {name}", id + 1);
                 // The server's word: its account's name (online-server.md §26.10).
-                online_state.peers.entry(id).or_default().name = name;
+                online_state.peers.at(id).name = name;
             }
             Event::Look { id, look } => {
                 // The name in a look is the player's own word: not what it is called by.
@@ -2096,7 +2145,7 @@ fn take_events(
                     warn!("online: {} sent a look this game cannot read", label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone())));
                     continue;
                 };
-                let reference = online_state.peers.get(&id).map_or(PUPPET_REF + id as u32, |p| p.reference(id));
+                let reference = online_state.peers.at(id).reference();
                 if let Some(w) = actor_world.as_deref() {
                     if let Ok(mut looks) = w.looks.lock() {
                         match &look {
@@ -2113,7 +2162,7 @@ fn take_events(
                         };
                     }
                 }
-                let p = online_state.peers.entry(id).or_default();
+                let p = online_state.peers.at(id);
                 if p.head != head {
                     info!("online: {} shows on the map as {}", label(id, &p.name), if head.is_empty() { "the plain Vault Boy" } else { head.as_str() });
                     p.head = head;
@@ -2192,22 +2241,35 @@ fn take_events(
                 }
             }
             // A guest's, as its actor's in this world (module notes).
-            Event::Hit { id, hit } if is_host => match decode_hit(&hit) {
-                Some(mut h) => {
-                    let by = online_state.peers.get(&id).and_then(|p| p.actor).unwrap_or(FormId::PLAYER_REF);
-                    // A guest draws the other players as puppets (`PUPPET_REF` + their
-                    // id) and its hits on them name the puppet: here it is the player
-                    // itself, the host's player or that guest's actor [playtest 119
-                    // item 158: a guest's shots hurt no other player, friendly fire on].
-                    if is_puppet(h.target.0) {
-                        let whose = (h.target.0 - PUPPET_REF) as u8;
-                        match if whose == 0 { Some(FormId::PLAYER_REF) } else { online_state.peers.get(&whose).and_then(|p| p.actor) } {
-                            Some(t) if whose != id => h.target = t,
-                            _ => {
-                                info!("online: player {}'s hit on puppet {} dropped: no such player here", id + 1, h.target);
+            Event::Hit { id, hit } if is_host => match decode_hit_on(&hit) {
+                Some((mut h, player)) => {
+                    let by = online_state.peers.slot(id).and_then(|p| p.actor).unwrap_or(FormId::PLAYER_REF);
+                    // A guest draws the other players as puppets of its own and names one it
+                    // hits by its public id (§26.57): here it is that player's actor [playtest
+                    // 119 item 158: a guest's shots hurt no other player, friendly fire on].
+                    // One gone (a new player may have its slot) is hit by nobody.
+                    if let Some(pid) = player {
+                        // A game hosted by a player (not a server) gives no public ids of its
+                        // own: its players are named by their slots, its own player is 0.
+                        let target = if !server() {
+                            match u8::try_from(pid) {
+                                Ok(0) => Some(FormId::PLAYER_REF),
+                                Ok(slot) if slot != id => online_state.peers.slot(slot).and_then(|p| p.actor),
+                                _ => None,
+                            }
+                        } else {
+                            sessions.by_public(pid).filter(|s| *s != from).and_then(|s| online_state.peers.stand_in(s))
+                        };
+                        match target {
+                            Some(t) => h.target = t,
+                            None => {
+                                info!("online: player {}'s hit on player #{pid} dropped: no such player here", id + 1);
                                 continue;
                             }
                         }
+                    } else if is_puppet(h.target.0) {
+                        info!("online: player {}'s hit on puppet {} dropped: a puppet is its own screen's", id + 1, h.target);
+                        continue;
                     }
                     // Friendly Fire off (item 122): a guest's hit on the host or on another
                     // player hurts nobody.
@@ -2233,7 +2295,7 @@ fn take_events(
                         }
                     };
                     if let Some(session) = act.map(|a| a.session) {
-                        let shown = online_state.peers.get(&id).and_then(|p| p.samples.back()).map_or(0, |&(_, s)| s.weapon);
+                        let shown = online_state.peers.slot(id).and_then(|p| p.samples.back()).map_or(0, |&(_, s)| s.weapon);
                         // Where the target stood over the last moments (lag compensation):
                         // a player's from its states, an NPC's as the server noted it.
                         let past: Vec<[f32; 3]> = match online_state.peers.values().find(|p| p.actor == Some(h.target)) {
@@ -2251,7 +2313,7 @@ fn take_events(
                         // The server's own netbots are let be.
                         if !accounts::is_netbot(&sessions, session, link.peer_addr(id)) {
                             if let (Some(c), Some(sim), Some(rt)) = (combat.as_deref(), sim.as_deref_mut(), rt.as_deref_mut()) {
-                                let history: Vec<(f32, PlayerState)> = online_state.peers.get(&id).map(|p| p.samples.iter().copied().collect()).unwrap_or_default();
+                                let history: Vec<(f32, PlayerState)> = online_state.peers.slot(id).map(|p| p.samples.iter().copied().collect()).unwrap_or_default();
                                 // A sneak attack's target (§26.37): another player's newest
                                 // state, and whether the shooter is cloaked by the server.
                                 let seen = hits::Seen {
@@ -2347,8 +2409,8 @@ fn take_events(
                     // link passes no player's unlock on itself.
                     let mut pass_on = None;
                     if gated {
-                        let actor = online_state.peers.get(&id).and_then(|p| p.actor);
-                        let who = label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone()));
+                        let actor = online_state.peers.slot(id).and_then(|p| p.actor);
+                        let who = label(id.into(), &online_state.peers.slot(id).map_or(String::new(), |p| p.name.clone()));
                         match checks::unlock(&chars.characters, actor, sim, rt, from, FormId(reference), terminal) {
                             Err(why) => {
                                 let what = format!("{} {reference:#010X}{}: {why}", sim.ref_name(None, reference).unwrap_or("?"), if terminal { " (a terminal)" } else { "" });
@@ -2370,7 +2432,7 @@ fn take_events(
                         if pass_on.is_some() {
                             link.send_unlock(reference, terminal);
                         }
-                        info!("online: {} unlocked {reference:#010X}{}{}", label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone())), if terminal { " (a terminal)" } else { "" }, pass_on.map_or(String::new(), |h| format!(", checked: {h}")));
+                        info!("online: {} unlocked {reference:#010X}{}{}", label(id.into(), &online_state.peers.slot(id).map_or(String::new(), |p| p.name.clone())), if terminal { " (a terminal)" } else { "" }, pass_on.map_or(String::new(), |h| format!(", checked: {h}")));
                     }
                 }
             }
@@ -2389,7 +2451,7 @@ fn take_events(
                 }
             }
             Event::Anim { id, cue } => {
-                let reference = online_state.peers.get(&id).map_or(PUPPET_REF + id as u32, |p| p.reference(id));
+                let Some(reference) = online_state.peers.get(&id).map(Peer::reference) else { continue };
                 anims_in.write(crate::consume_anims::PeerAnim { reference, cue });
             }
             // For `progress` (crate::online::progress).
@@ -2402,18 +2464,18 @@ fn take_events(
             Event::MoveAck(ack) => online_state.predict.acks.push(ack),
             // A stream that stopped while its peer was still heard (online-server.md §26.50):
             // the link starts it again (its RelReset follows), here only told.
-            Event::Stalled { id } => warn!("online: the reliable stream with {} stopped while it was still heard: started again", if id == 0 { "the server".to_string() } else { label(id, &online_state.peers.get(&id).map(|p| p.name.clone()).unwrap_or_default()) }),
+            Event::Stalled { id } => warn!("online: the reliable stream with {} stopped while it was still heard: started again", if id == 0 { "the server".to_string() } else { label(id.into(), &online_state.peers.slot(id).map(|p| p.name.clone()).unwrap_or_default()) }),
             // A lane that ran over its limit (online-server.md §26.52): the link has sent the
             // state afresh or dropped the item; a player to be sent away is kicked below.
             Event::Overflow { id, lane, items, bytes, action } => {
-                let who = if id == 0 { "the server".to_string() } else { label(id, &online_state.peers.get(&id).map(|p| p.name.clone()).unwrap_or_default()) };
+                let who = if id == 0 { "the server".to_string() } else { label(id.into(), &online_state.peers.slot(id).map(|p| p.name.clone()).unwrap_or_default()) };
                 warn!("online: the {} queue to {who} ran over ({items} items, {} KB): {}", lane.name(), bytes / 1024, action.name());
                 if action == net::Overflow::Closing && is_host {
                     overflowed.push((id, format!("its connection carries too little: its {} queue did not drain", lane.name())));
                 }
             }
             Event::QueueHigh { id, lane, items, bytes } => {
-                let who = if id == 0 { "the server".to_string() } else { label(id, &online_state.peers.get(&id).map(|p| p.name.clone()).unwrap_or_default()) };
+                let who = if id == 0 { "the server".to_string() } else { label(id.into(), &online_state.peers.slot(id).map(|p| p.name.clone()).unwrap_or_default()) };
                 warn!("online: the {} queue to {who} is near its limit ({items} items, {} KB)", lane.name(), bytes / 1024);
             }
             // For `replication::replicate`.
@@ -2500,11 +2562,11 @@ fn draw(
         online_state.swept_at = now;
     }
     let mut keep: HashMap<u32, Option<Entity>> = online_state.strays.drain(..).map(|r| (r, None)).collect();
-    for (&id, p) in online_state.peers.iter_mut() {
+    for p in online_state.peers.values_mut() {
         if std::mem::take(&mut p.purge) {
-            keep.extend(p.references(id).map(|r| (r, None)));
+            keep.extend(p.references().map(|r| (r, None)));
         } else if sweep && p.root.is_some() {
-            keep.extend(p.references(id).map(|r| (r, p.root)));
+            keep.extend(p.references().map(|r| (r, p.root)));
         }
     }
     // Bodies despawned this frame are still in the queries until its end: never taken
@@ -2558,12 +2620,12 @@ fn draw(
         }
         // Taken away now, before it is spawned again below.
         if std::mem::take(&mut p.purge) {
-            gone.extend(despawn_bodies(&mut commands, &roots, world_root, &p.references(id).map(|r| (r, None)).collect()));
+            gone.extend(despawn_bodies(&mut commands, &roots, world_root, &p.references().map(|r| (r, None)).collect()));
         }
         if p.root.is_some_and(|e| gone.contains(&e)) {
             p.root = None;
         }
-        let reference = p.reference(id);
+        let reference = p.reference();
         let base = if p.look.is_some() { PLAYER_BASE } else { base };
         let who = Who { reference, base, creature: false, scale: 1.0, strafe: true, air: newest.has(flag::AIR), jumped: false, at_once: false };
         let sim_world = sim.as_deref().map(|s| &s.world);
@@ -2695,10 +2757,10 @@ fn stand_ins(
     let mut wears: Vec<(FormId, i32, f32)> = Vec::new();
     if let Some(link) = online_state.link.as_ref() {
         for (by, h) in stats.online_hits.drain(..) {
-            let Some((&id, _)) = online_state.peers.iter().find(|(_, p)| p.actor == Some(h.target)) else { continue };
+            let Some((id, _)) = online_state.peers.slots().find(|(_, p)| p.actor == Some(h.target)) else { continue };
             // A duel does no damage (`nvf_play::online::social`): this player's shots at its
             // opponent are dropped.
-            if by == Some(FormId::PLAYER_REF) && social.as_deref().is_some_and(|s| s.spares(id)) {
+            if by == Some(FormId::PLAYER_REF) && social.as_deref().is_some_and(|s| s.spares(id.into())) {
                 info!("online: a hit on player {} dropped: they are dueling", id + 1);
                 continue;
             }
@@ -2729,7 +2791,7 @@ fn stand_ins(
         if let Ok(c) = sim.world.calendar() {
             link.set_clock(net::ClockView { year: c.year, month: c.month, day: c.day, hour: c.hour, days_passed: c.days_passed, scale: sim.world.time_scale().unwrap_or(0.0) as f32 });
         }
-        let players: HashMap<FormId, u8> = online_state.peers.iter().filter_map(|(&id, p)| Some((p.actor?, id))).collect();
+        let players: HashMap<FormId, u8> = online_state.peers.slots().filter_map(|(id, p)| Some((p.actor?, id))).collect();
         link.set_lines(lines_out(&rt.game.speech, |r| players.get(&r).copied()));
         // Who is cloaked, by the server's word: a Stealth Boy's field (Chameleon 1 or
         // more) on the stand-in, put there by the game's rules when its use was told, and
@@ -2737,13 +2799,13 @@ fn stand_ins(
         if server() {
             let cloaked: HashSet<u8> = online_state
                 .peers
-                .iter()
+                .slots()
                 .filter(|(_, p)| p.actor.is_some_and(|a| !rt.game.is_dead(a) && fnv_game::functions::actor_value_temporary(&rt.game, a, fnv_game::detection::CHAMELEON) >= 1.0))
-                .map(|(&id, _)| id)
+                .map(|(id, _)| id)
                 .collect();
             if cloaked != chars.cloaked {
                 for id in cloaked.symmetric_difference(&chars.cloaked) {
-                    let a = online_state.peers.get(id).and_then(|p| p.actor);
+                    let a = online_state.peers.slot(*id).and_then(|p| p.actor);
                     let chameleon = a.map_or(0.0, |a| fnv_game::functions::actor_value_temporary(&rt.game, a, fnv_game::detection::CHAMELEON));
                     info!("stealth: player {} ({}) {} (Chameleon {chameleon:.0} on its stand-in)", id + 1, sessions.session(*id).map(|s| chars.characters.name_of(s)).unwrap_or_default(), if cloaked.contains(id) { "cloaked" } else { "seen again" });
                 }
@@ -2764,7 +2826,7 @@ fn stand_ins(
     let here = place_of(&loc);
     let now = time.elapsed_secs();
     let cell = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
-    let present: Vec<SessionId> = online_state.peers.keys().filter_map(|id| sessions.session(*id)).collect();
+    let present: Vec<SessionId> = online_state.peers.slots().filter_map(|(id, _)| sessions.session(id)).collect();
     vet.authority.keep(|s| present.contains(&s));
     for (&id, p) in online_state.peers.iter_mut() {
         let (Some((place, feet, yaw, _)), Some(&(_, newest))) = (p.pose(now - DELAY), p.samples.back()) else { continue };
@@ -2789,7 +2851,7 @@ fn stand_ins(
                     // Its look and its puppet go under the new reference.
                     if let Some(w) = actor_world.as_deref() {
                         if let Ok(mut looks) = w.looks.lock() {
-                            if let Some(l) = looks.remove(&(PUPPET_REF + id as u32)) {
+                            if let Some(l) = looks.remove(&p.puppet_ref()) {
                                 looks.insert(r.0, l);
                             }
                         }
@@ -2817,13 +2879,13 @@ fn stand_ins(
         // where it last was right.
         // A predicting server holds the player where its own run of the player's steps
         // put it (`predict`): no wall in that run's way.
-        let held = sessions.session(id).and_then(|s| predict::held_feet(&online_state.predict, phys.as_deref(), s));
+        let held = u8::try_from(id).ok().and_then(|slot| sessions.session(slot)).and_then(|s| predict::held_feet(&online_state.predict, phys.as_deref(), s));
         let feet = held.unwrap_or(feet);
         let walled = server()
             && held.is_none()
             && phys.as_deref_mut().is_some_and(|phys| {
                 let space = space_for(phys, here, place);
-                match (space, sessions.session(id).and_then(|s| vet.authority.last(s))) {
+                match (space, u8::try_from(id).ok().and_then(|slot| sessions.session(slot)).and_then(|s| vet.authority.last(s))) {
                     (Some(space), Some((was, from))) if was == place => authority::through_wall(phys, space, from, feet),
                     _ => false,
                 }
@@ -2834,7 +2896,7 @@ fn stand_ins(
         } else {
             None
         };
-        let taken = !server() || nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some() || sessions.session(id).is_some_and(|s| vet.authority.check_move(s, place, feet, now, walled, floor));
+        let taken = !server() || nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some() || u8::try_from(id).ok().and_then(|slot| sessions.session(slot)).is_some_and(|s| vet.authority.check_move(s, place, feet, now, walled, floor));
         if let Ok(s) = sim.world.get(r).map_err(|_| ()).and_then(|s| if taken { Ok(s) } else { Err(()) }) {
             s.pos = feet;
             s.rot = [0.0, 0.0, yaw];
@@ -2854,7 +2916,7 @@ fn stand_ins(
     if server() {
         for (session, height) in vet.authority.falls() {
             let id = session.slot();
-            let Some(a) = online_state.peers.get(&id).and_then(|p| p.actor) else { continue };
+            let Some(a) = online_state.peers.slot(id).and_then(|p| p.actor) else { continue };
             let rules = nvf_play::falls::FallRules::from_world(&sim.world);
             let dmg = rules.damage(height) * rt.game.fall_damage_mult(a) as f32;
             let who = chars.characters.name_of(session);
@@ -2884,7 +2946,7 @@ fn stand_ins(
     if server() {
         // Nor is what a player says of where it is passed on while that is refused.
         if let Some(link) = online_state.link.as_ref() {
-            link.hold(online_state.peers.keys().copied().filter(|id| sessions.session(*id).is_some_and(|s| vet.authority.is_astray(s))).collect());
+            link.hold(online_state.peers.slots().map(|(id, _)| id).filter(|id| sessions.session(*id).is_some_and(|s| vet.authority.is_astray(s))).collect());
         }
         let back: Vec<_> = vet.authority.pull_backs(now).into_iter().map(|b| (b, "that move was too fast, through a wall or up in the air")).collect();
         let home: Vec<_> = vet.authority.returns(now).into_iter().map(|b| (b, "there is no way there")).collect();
@@ -2892,7 +2954,7 @@ fn stand_ins(
             let Some(link) = online_state.link.as_ref() else { break };
             let id = session.slot();
             vet.authority.expect(session, place, feet, now);
-            let yaw = online_state.peers.get(&id).and_then(|p| p.samples.back()).map_or(0.0, |&(_, s)| s.yaw);
+            let yaw = online_state.peers.slot(id).and_then(|p| p.samples.back()).map_or(0.0, |&(_, s)| s.yaw);
             let (world, interior) = match place {
                 Place::Exterior(w) => (w, 0),
                 Place::Interior(c) => (0, c),
@@ -3151,12 +3213,12 @@ fn share_doors(
         // The server checks a player's door first (`checks`, §26.20), and passes on only
         // what it takes; the link passes no player's door on itself.
         if checked && session != SessionId::SERVER {
-            let actor = online_state.peers.get(&id).and_then(|p| p.actor);
+            let actor = online_state.peers.slot(id).and_then(|p| p.actor);
             let k = &chars.characters;
             let world = &sim.world;
             match checks::door(world, actor, r, open, |key| characters::held_by(k, actor, world, session, key.0).unwrap_or(0) > 0) {
                 Err(why) => {
-                    let who = label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone()));
+                    let who = label(id.into(), &online_state.peers.slot(id).map_or(String::new(), |p| p.name.clone()));
                     let what = format!("{} door {r}: {why}", if open { "opened" } else { "closed" });
                     vet.checks.refuse(chars.characters.store(), &who, session, "door", &what, now);
                     srepl.stream.resend(session, r.0);
@@ -3176,7 +3238,7 @@ fn share_doors(
                 crepl.doors_was.entry(r).or_insert(!open);
             }
             Flag::Open.set(&mut sim.world, r, open);
-            info!("online: {} {} door {:#010X}", if id == 0 { "the host".to_string() } else { label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone())) }, if open { "opened" } else { "closed" }, r.0);
+            info!("online: {} {} door {:#010X}", if id == 0 { "the host".to_string() } else { label(id.into(), &online_state.peers.slot(id).map_or(String::new(), |p| p.name.clone())) }, if open { "opened" } else { "closed" }, r.0);
         }
         online_state.doors_seen.insert(r.0, open);
     }
@@ -3378,11 +3440,17 @@ fn lines_out(speech: &[fnv_game::game::Speech], player: impl Fn(FormId) -> Optio
 }
 
 /// The host's lines as a guest says them, `ago` seconds after they came: each with the
-/// time it has left (those over are gone), this player (`me`) for its own id, the
-/// others' puppets for theirs.
+/// time it has left (those over are gone), this player (`me`, its slot) for its own, the
+/// host's puppet for the host's player, and [`ANOTHER_PLAYER`] for another player's: the
+/// lines name players by the server's slots, which a guest does not know of the others
+/// (§26.57).
 fn lines_in(lines: &[net::LineView], ago: f32, me: Option<u8>) -> Vec<fnv_game::game::Speech> {
     use net::LineView as L;
-    let map = |r: u32| if me.is_some_and(|m| r == L::guest(m)) { FormId::PLAYER_REF } else { FormId(r) };
+    let map = |r: u32| match r {
+        _ if me.is_some_and(|m| r == L::guest(m)) => FormId::PLAYER_REF,
+        _ if r > L::HOST && is_puppet(r) => FormId(ANOTHER_PLAYER),
+        _ => FormId(r),
+    };
     lines
         .iter()
         .filter(|l| l.remaining - ago > 0.0)
@@ -3414,12 +3482,12 @@ fn lines_in(lines: &[net::LineView], ago: f32, me: Option<u8>) -> Vec<fnv_game::
 /// while it is on and the player is in this place.
 /// The other players swimming in their own games: their bodies here swim too
 /// (`swimming.rs`, item 121).
-fn swimmers(online_state: Res<OnlineState>, mut swim: ResMut<crate::swimming::Swimmers>, mut was: Local<HashMap<u8, bool>>) {
+fn swimmers(online_state: Res<OnlineState>, mut swim: ResMut<crate::swimming::Swimmers>, mut was: Local<HashMap<PlayerId, bool>>) {
     let mut now = std::collections::HashSet::new();
     for (&id, p) in online_state.peers.iter() {
         let swims = !p.lost && p.samples.back().is_some_and(|(_, s)| s.more & nvf_net::net::more_flag::SWIMMING != 0);
         if swims {
-            now.extend(p.references(id));
+            now.extend(p.references());
         }
         if was.insert(id, swims).unwrap_or(false) != swims {
             info!("online: {} {} in its own game", label(id, &p.name), if swims { "swims" } else { "is out of the water" });
@@ -3430,7 +3498,7 @@ fn swimmers(online_state: Res<OnlineState>, mut swim: ResMut<crate::swimming::Sw
     }
 }
 
-fn peer_lights(mut commands: Commands, time: Res<Time>, online_state: Res<OnlineState>, loc: Option<Res<Location>>, mut lights: Query<&mut Transform>, mut lit: Local<HashMap<u8, Entity>>) {
+fn peer_lights(mut commands: Commands, time: Res<Time>, online_state: Res<OnlineState>, loc: Option<Res<Location>>, mut lights: Query<&mut Transform>, mut lit: Local<HashMap<PlayerId, Entity>>) {
     let here = loc.as_deref().map(place_of);
     let now = time.elapsed_secs();
     let mut want = HashMap::new();
@@ -3551,14 +3619,14 @@ fn downed_body(
         let down = s.has(flag::DOWN);
         // A player up is never dead here, whatever happened while it was down; except
         // while it lies after losing a duel to this player ([`duel_falls`] stands it up).
-        if !down && !p.down && p.fell_at.is_none() && g.is_dead(FormId(p.reference(id))) {
-            g.extra.entry(FormId(p.reference(id))).or_default().dead = false;
+        if !down && !p.down && p.fell_at.is_none() && g.is_dead(FormId(p.reference())) {
+            g.extra.entry(FormId(p.reference())).or_default().dead = false;
         }
         if down == p.down {
             continue;
         }
         p.down = down;
-        let r = p.reference(id);
+        let r = p.reference();
         g.extra.entry(FormId(r)).or_default().dead = down;
         if down {
             hits.write(ActorHit { form_id: r, died: true, knocked_out: false, location: -1, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 1.0, guard_broken: false, weapon: None });
@@ -3665,7 +3733,7 @@ fn downed_body(
     // A downed player aimed at where the body lies: the crosshair's "Revive" rollover
     // (`nvf_play::online::social::target`); Activate revives them with a Stimpak.
     let aimed = target.0.as_ref().filter(|t| matches!(t.action, nvf_play::activate::outcome::Action::Revive { .. })).map(|t| t.form_id);
-    let near = aimed.and_then(|r| online_state.peers.iter().find(|(&id, p)| p.down && !p.lost && p.reference(id) == r)).map(|(&id, p)| (id, label(id, &p.name)));
+    let near = aimed.and_then(|r| online_state.peers.iter().find(|(_, p)| p.down && !p.lost && p.reference() == r)).map(|(&id, p)| (id, label(id, &p.name)));
     let Some((id, name)) = near else {
         pres.revive_offer = None;
         return;
@@ -3739,13 +3807,13 @@ fn progress(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::onli
     // Joint progression (`nvf_play::online::progress`): this player's id and, on the host,
     // each player's actor in this world.
     p.my_id = online_state.link.as_ref().and_then(|l| l.id());
-    p.peer_actors = online_state.peers.iter().filter_map(|(id, q)| q.actor.map(|a| (*id, a))).collect();
+    p.peer_actors = online_state.peers.slots().filter_map(|(id, q)| q.actor.map(|a| (id, a))).collect();
     // Who is here, who is heard from now, and their names (the host's catch-up for a
     // player that drops and comes back, `nvf_play::online::progress::Returns`).
-    p.present = online_state.peers.keys().copied().collect();
-    p.connected = online_state.peers.iter().filter(|(_, q)| !q.lost).map(|(id, _)| *id).collect();
+    p.present = online_state.peers.slots().map(|(id, _)| id).collect();
+    p.connected = online_state.peers.slots().filter(|(_, q)| !q.lost).map(|(id, _)| id).collect();
     // Kept after a player leaves: its drop is told by its name, not "Player 2".
-    let names: Vec<(u8, String)> = online_state.peers.iter().map(|(id, q)| (*id, label(*id, &q.name))).collect();
+    let names: Vec<(u8, String)> = online_state.peers.slots().map(|(id, q)| (id, label(id.into(), &q.name))).collect();
     p.peer_names.extend(names);
     let out = std::mem::take(&mut p.outbox);
     let Some(link) = online_state.link.as_ref() else { return };
@@ -4224,9 +4292,9 @@ mod tests {
         assert!((heard[0].remaining - 3.5).abs() < 1e-6);
         assert_eq!(heard[1].target, Some(FormId(PUPPET_REF)));
         assert_eq!(heard[2].target, Some(FormId::PLAYER_REF));
-        // On guest 2, the line to guest 1 turns to guest 1's puppet; past its end, gone.
+        // On guest 2, the line to guest 1 is to another player; past its end, gone.
         let other = lines_in(&out, 0.5, Some(2));
-        assert_eq!(other[2].target, Some(FormId(PUPPET_REF + 1)));
+        assert_eq!(other[2].target, Some(FormId(ANOTHER_PLAYER)));
         assert_eq!(lines_in(&out, 1.5, Some(2)).len(), 2);
         assert!(lines_in(&out, 4.5, Some(2)).is_empty());
         // A player's voice goes by the voice table, not here: the host's own lines and its

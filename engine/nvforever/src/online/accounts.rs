@@ -369,7 +369,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
                 info!("accounts: player {} {} {name} (session {})", sid.slot(), if p.register { "registered and logged in as" } else { "logged in as" }, sid.generation);
                 store.audit(what, name, "");
                 link.for_session(sid, |l| l.name_guest(sid.slot(), name));
-                if let Some(peer) = online_state.peers.get_mut(&sid.slot()) {
+                if let Some(peer) = online_state.peers.slot_mut(sid.slot()) {
                     peer.name.clone_from(name);
                 }
                 link.send_to(sid, repl::pack_account(&Account::Answer { name: name.clone(), why: String::new() }));

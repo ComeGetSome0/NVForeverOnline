@@ -26,6 +26,7 @@
 //! Log: `admin: ...`.
 
 use crate::online::OnlineState;
+use nvf_net::net::PlayerId;
 use bevy::prelude::*;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
@@ -163,10 +164,10 @@ const HELP: &str = "commands:
 /// The player `who` names: its number, or the start of its name (one only).
 fn player_named(online_state: &OnlineState, who: &str) -> Result<u8, String> {
     if let Ok(id) = who.parse::<u8>() {
-        return online_state.peers.contains_key(&id).then_some(id).ok_or_else(|| format!("no player {id}"));
+        return online_state.peers.slot(id).is_some().then_some(id).ok_or_else(|| format!("no player {id}"));
     }
     let low = who.to_lowercase();
-    let found: Vec<u8> = online_state.peers.iter().filter(|(_, p)| p.name.to_lowercase().starts_with(&low)).map(|(id, _)| *id).collect();
+    let found: Vec<u8> = online_state.peers.slots().filter(|(_, p)| p.name.to_lowercase().starts_with(&low)).map(|(id, _)| id).collect();
     match found.as_slice() {
         [id] => Ok(*id),
         [] => Err(format!("no player named {who:?}")),
@@ -329,7 +330,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
                 reply("nobody is on the server");
             }
             for q in queues {
-                let name = online_state.peers.get(&q.id).map_or("", |p| p.name.as_str());
+                let name = online_state.peers.slot(q.id).map_or("", |p| p.name.as_str());
                 let [s, o, b] = q.lanes;
                 reply(format!(
                     "{:>3}  {}  state {} / {} KB ({} ms)  operations {} / {} KB ({} ms)  bulk {} / {} KB ({} ms){}",
@@ -400,8 +401,8 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         }
         "say" if !rest.is_empty() => {
             let link = link()?;
-            for id in online_state.peers.keys() {
-                link.send_reliable(Some(*id), nvf_net::repl::pack_notice(&format!("Server: {rest}")));
+            for (id, _) in online_state.peers.slots() {
+                link.send_reliable(Some(id), nvf_net::repl::pack_notice(&format!("Server: {rest}")));
             }
             reply(format!("said to {} players: {rest}", online_state.peers.len()));
         }
@@ -409,11 +410,11 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             let id = player_named(online_state, args[0])?;
             let text = rest[args[0].len()..].trim();
             link()?.send_reliable(Some(id), nvf_net::repl::pack_notice(&format!("Server: {text}")));
-            reply(format!("said to {}: {text}", online_state.peers[&id].name));
+            reply(format!("said to {}: {text}", online_state.peers[&PlayerId::from(id)].name));
         }
         "kick" if args.len() == 1 => {
             let id = player_named(online_state, args[0])?;
-            let name = online_state.peers[&id].name.clone();
+            let name = online_state.peers[&PlayerId::from(id)].name.clone();
             link()?;
             // Its session ends (`sessions::kick`): from now nothing of it is taken, nobody
             // is its admin, and a new player in its slot is another session.
@@ -427,14 +428,14 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         "give" if (2..=3).contains(&args.len()) => {
             let id = player_named(online_state, args[0])?;
             let count: i32 = args.get(2).map_or(Ok(1), |c| c.parse().map_err(|_| format!("not a count: {c}")))?;
-            online_state.peers[&id].actor.ok_or("the player has no body here yet")?;
+            online_state.peers[&PlayerId::from(id)].actor.ok_or("the player has no body here yet")?;
             let (sim, rt) = game(sim, script)?;
             let item = form_named(&rt.game, args[1]).ok_or_else(|| format!("no form {:?}", args[1]))?;
             // On the player's character, the server's truth, as one operation
             // (`server::ops`, §26.45: kept in the database at once); its game is told.
             let session = sessions.session(id).ok_or("the player is leaving")?;
             gm_give(online_state, chars, &mut *persist, sessions, sim, session, item, count, "gm give")?;
-            reply(format!("gave {count} x {} to {}", rt.game.data.name(item), online_state.peers[&id].name));
+            reply(format!("gave {count} x {} to {}", rt.game.data.name(item), online_state.peers[&PlayerId::from(id)].name));
         }
         "spawn" if !args.is_empty() => {
             let (form, more) = (args[0], &args[1..]);
@@ -443,22 +444,22 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
                 None => (1, more),
             };
             let id = match more {
-                [] => *online_state.peers.keys().next().ok_or("nobody is on the server to spawn beside")?,
+                [] => online_state.peers.slots().next().map(|(id, _)| id).ok_or("nobody is on the server to spawn beside")?,
                 ["at", who] => player_named(online_state, who)?,
                 _ => return Err("spawn <form> [count] [at <player>]".into()),
             };
-            let actor = online_state.peers[&id].actor.ok_or("the player has no body here yet")?;
+            let actor = online_state.peers[&PlayerId::from(id)].actor.ok_or("the player has no body here yet")?;
             let (sim, rt) = game(sim, script)?;
             let base = form_named(&rt.game, form).ok_or_else(|| format!("no form {form:?}"))?;
             let made = run_as(rt, sim, actor, &format!("player.PlaceAtMe {base} {count}"))?;
-            reply(format!("spawned {count} x {} beside {}: {made}", rt.game.data.name(base), online_state.peers[&id].name));
+            reply(format!("spawned {count} x {} beside {}: {made}", rt.game.data.name(base), online_state.peers[&PlayerId::from(id)].name));
         }
         "run" if !args.is_empty() => {
             let (actor, line) = match args.as_slice() {
                 ["on", who, ..] => {
                     let id = player_named(online_state, who)?;
                     let skip = rest.find(who).map_or(0, |i| i + who.len());
-                    (Some(online_state.peers[&id].actor.ok_or("the player has no body here yet")?), rest[skip..].trim())
+                    (Some(online_state.peers[&PlayerId::from(id)].actor.ok_or("the player has no body here yet")?), rest[skip..].trim())
                 }
                 _ => (None, rest),
             };
@@ -887,27 +888,29 @@ fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin:
     let (mut q_items, mut q_bytes) = (0usize, 0usize);
     let mut players = Vec::new();
     let (mut up, mut down) = (0u64, 0u64);
-    for (id, p) in &online_state.peers {
-        let (sent, heard) = traffic.get(id).copied().unwrap_or_default();
-        let (was_sent, was_heard) = admin.traffic.get(id).copied().unwrap_or((sent, heard));
+    for (id, p) in online_state.peers.slots() {
+        let (sent, heard) = traffic.get(&id).copied().unwrap_or_default();
+        let (was_sent, was_heard) = admin.traffic.get(&id).copied().unwrap_or((sent, heard));
         let (out, inb) = (sent.saturating_sub(was_sent), heard.saturating_sub(was_heard));
         up += out;
         down += inb;
         let state = p.samples.back().map(|(_, s)| s);
-        let q = queues.get(id).copied().unwrap_or_default();
+        let q = queues.get(&id).copied().unwrap_or_default();
         let [qs, qo, qb] = q.lanes;
         q_items += qs.items + qo.items + qb.items;
         q_bytes += qs.bytes + qo.bytes + qb.bytes;
         players.push(serde_json::json!({
             "id": id,
+            // Its character's public id (§26.57), once its character is loaded.
+            "pid": sessions.session(id).and_then(|s| sessions.public(s)),
             "name": if p.name.is_empty() { "(not logged in)" } else { p.name.as_str() },
             "place": state.map(|s| place_text(s, script)),
             "feet": state.map(|s| [s.feet[0].round(), s.feet[1].round(), s.feet[2].round()]),
             "actor": p.actor.map(|a| format!("{:08X}", a.0)),
             "lost": p.lost,
-            "admin": sessions.session(*id).is_some_and(|s| crate::online::roles::is_admin(sessions, s)),
-            "god": sessions.session(*id).is_some_and(|s| crate::online::roles::is_god(sessions, s)),
-            "session": sessions.session(*id).and_then(|s| sessions.phase(s)).map(|p| p.word()),
+            "admin": sessions.session(id).is_some_and(|s| crate::online::roles::is_admin(sessions, s)),
+            "god": sessions.session(id).is_some_and(|s| crate::online::roles::is_god(sessions, s)),
+            "session": sessions.session(id).and_then(|s| sessions.phase(s)).map(|p| p.word()),
             "kbs_out": tenth(out as f64 / 1024.0 / f64::from(secs)),
             "kbs_in": tenth(inb as f64 / 1024.0 / f64::from(secs)),
             "queue": { "state": [qs.items, qs.bytes], "ops": [qo.items, qo.bytes], "bulk": [qb.items, qb.bytes], "oldest_ms": qs.oldest_ms.max(qo.oldest_ms).max(qb.oldest_ms) },

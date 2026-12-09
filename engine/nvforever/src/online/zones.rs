@@ -157,7 +157,7 @@ pub fn safe_zones_server(mut online_state: ResMut<OnlineState>, sessions: Res<cr
     }
     // Who entered or left one.
     st.told.retain(|s, _| sessions.live(*s));
-    for (&id, p) in &online_state.peers {
+    for (id, p) in online_state.peers.slots() {
         let Some(actor) = p.actor else { continue };
         let Some(session) = sessions.session(id) else { continue };
         let now_in = st.zone_at(&sim.world, actor).map(str::to_string);

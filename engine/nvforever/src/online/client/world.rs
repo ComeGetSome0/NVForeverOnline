@@ -376,8 +376,10 @@ pub(in crate::online) fn follow_npcs(
             if let Some(m) = forge {
                 h.dealt *= m;
             }
-            info!("online: the host gets this game's hit on {} for {:.1}", h.target, h.dealt);
-            link.send_hit(encode_hit(&h));
+            // Another player's puppet goes by that player's public id (§26.57).
+            let player = online_state.peers.iter().find(|(_, p)| p.puppet_ref() == h.target.0 && super::super::is_puppet(h.target.0)).map(|(id, _)| *id);
+            info!("online: the host gets this game's hit on {}{} for {:.1}", h.target, player.map_or(String::new(), |p| format!(" (player #{p})")), h.dealt);
+            link.send_hit(super::super::wire::encode_hit_on(&h, player));
         }
     }
     crepl.npcs.retain(|_, t| t.samples.back().is_some_and(|(at, _)| now - at < NPC_FORGET));

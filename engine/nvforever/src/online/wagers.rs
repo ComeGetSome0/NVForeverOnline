@@ -251,8 +251,8 @@ pub fn wagers_server(
     let here: Vec<SessionId> = sessions.iter().filter(|e| e.closing.is_none() && online_state.peers.of(e.id).is_some()).map(|e| e.id).collect();
     let l = &mut chars.ledger;
     if let Some(mut t) = tables {
-        // The table's rolls name their player by its number: its session now.
-        l.rolls.extend(t.rolls.drain(..).filter_map(|p| Some((sessions.session(p.player)?, i64::from(p.bet), i64::from(p.bet) * i64::from(p.multiple)))));
+        // The table's rolls name their player by its public id (§26.57): its session now.
+        l.rolls.extend(t.rolls.drain(..).filter_map(|p| Some((sessions.by_public(p.player)?, i64::from(p.bet), i64::from(p.bet) * i64::from(p.multiple)))));
     }
     l.rolls.retain(|r| here.contains(&r.0));
     // A player gone leaves its stakes to those it played.
@@ -366,7 +366,7 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
         let amount = if payer == Payer::Npc { worth(sim, item, k) } else { k };
         let character = chars.characters.character_of(id).unwrap_or_default().to_string();
         let key = chars.ledger.new_key();
-        let with = w.with.iter().filter_map(|&n| sessions.current(n)).collect();
+        let with = w.with.iter().filter_map(|&n| sessions.by_public(n)).collect();
         chars.ledger.open.push(Stake { id: Some(id), game: w.game, payer, place, item: w.item, amount, with, at: now, key, character, count: k, first: amount });
         if let Err(why) = own_change(online_state, chars, &mut *persist, sessions, sim, id, who, w, -k, "stake") {
             chars.ledger = before;

@@ -14,7 +14,7 @@ pub(in crate::online) fn share_interest(time: Res<Time>, online_state: Res<Onlin
         return;
     }
     *at = now;
-    let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.iter().filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet))).collect();
+    let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.slots().filter_map(|(id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet))).collect();
     link.set_interest(hearing(&players));
 }
 
@@ -275,7 +275,7 @@ pub(in crate::online) fn share_npcs(
             let mut pitch = 0.0;
             if let Some(f) = far {
                 flags |= npc_flag::DRAWN | if f.weapon.is_some() { npc_flag::AIMING } else { 0 };
-                if let Some(t) = online_state.peers.get(&f.target_player).and_then(|p| p.samples.back()).map(|&(_, s)| s.feet) {
+                if let Some(t) = online_state.peers.slot(f.target_player).and_then(|p| p.samples.back()).map(|&(_, s)| s.feet) {
                     let (dx, dy, dz) = (t[0] - feet[0], t[1] - feet[1], t[2] - feet[2]);
                     let flat = dx.hypot(dy);
                     if flat > 1.0 {

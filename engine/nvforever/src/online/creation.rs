@@ -121,9 +121,9 @@ pub fn make_characters_server(
                 if let Some(s) = store {
                     s.audit("character made", &account, &format!("{:?}, S.P.E.C.I.A.L. {:?}", sheet.name, sheet.special));
                 }
-                chars.characters.made_here(id);
+                let public = chars.characters.made_here(id);
                 // Its character is loaded: its movement is taken, it is let in (`gate`).
-                sessions.character_loaded(session, nvf_net::sessions::CharacterId::new(&account));
+                sessions.character_loaded(session, nvf_net::sessions::CharacterId::new(&account, public));
                 answer(String::new());
             }
             Err(why) => {

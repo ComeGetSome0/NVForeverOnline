@@ -163,7 +163,8 @@ pub struct Kept {
     /// The server: players whose character may be kept (one came back, or its sheet was
     /// taken), and those making one (`online::creation`).
     keeps: std::collections::BTreeSet<SessionId>,
-    making: std::collections::BTreeSet<SessionId>,
+    /// Each with the public id the database gave its character to be (§26.57).
+    making: std::collections::BTreeMap<SessionId, u32>,
     /// The client: the server keeps no character for its account: one is made first
     /// (`online::creation`).
     to_make: bool,
@@ -248,6 +249,8 @@ pub(super) struct Last {
     name: String,
     player: fnv_game::online::character::OnlineCharacter,
     to_put: bool,
+    /// Its character's public id, kept with it (§26.57).
+    public: u32,
 }
 
 /// Take `n` of `item` off `inv`, the units with the mod flags `mods` first (the nearest to
@@ -440,15 +443,16 @@ impl Kept {
 
     /// The server: whether player `id` is making a character (its sheet is wanted).
     pub(super) fn waits_for_sheet(&self, id: SessionId) -> bool {
-        self.making.contains(&id)
+        self.making.contains_key(&id)
     }
 
     /// The server: player `id`'s sheet was taken: its character is kept from now on, and
-    /// it starts at the first-join point (`online::life`).
-    pub(super) fn made_here(&mut self, id: SessionId) {
-        self.making.remove(&id);
+    /// it starts at the first-join point (`online::life`). Its character's public id (0:
+    /// none was given).
+    pub(super) fn made_here(&mut self, id: SessionId) -> u32 {
         self.keeps.insert(id);
         self.new_here.push(id);
+        self.making.remove(&id).unwrap_or(0)
     }
 
     /// The client: a character is to be made before anything is kept.
@@ -631,6 +635,7 @@ pub fn split_items(mut player: fnv_game::online::character::OnlineCharacter) -> 
         items,
         account: None,
         rev: nvf_store::CHARACTER_REV,
+        id: 0,
     }
 }
 
@@ -764,7 +769,7 @@ fn save_by_server(store: &nvf_store::StoreThread, last: &mut Last, server: Optio
     };
     last.player = player.clone();
     let name = last.name.clone();
-    let row = nvf_store::CharacterRow { account: Some(name.clone()), ..split_items(player) };
+    let row = nvf_store::CharacterRow { account: Some(name.clone()), id: last.public, ..split_items(player) };
     info!("characters: the server saves {name}'s character ({why}: {} bytes, {} item rows, level {}, {} XP)", row.state.len(), row.items.len(), row.level, row.xp);
     store.audit("save-server", &name, &format!("{why}: {} bytes, {} item rows", row.state.len(), row.items.len()));
     store.save_character(&name, row);
@@ -1597,8 +1602,9 @@ pub fn keep_characters(
                         (player.actor.cell, player.actor.pos, player.actor.rot) = (Some(cell), pos, rot);
                     }
                     // The stand-in takes the client's parts (it is always current).
-                    k.last.insert(id, Last { name: name.clone(), player: player.clone(), to_put: true });
-                    let row = nvf_store::CharacterRow { account: Some(name.clone()), ..split_items(player) };
+                    let public = sessions.public(id).unwrap_or(0);
+                    k.last.insert(id, Last { name: name.clone(), player: player.clone(), to_put: true, public });
+                    let row = nvf_store::CharacterRow { account: Some(name.clone()), id: public, ..split_items(player) };
                     info!("characters: {name}'s character kept ({} bytes, {} item rows, level {}, {} XP)", row.state.len(), row.items.len(), row.level, row.xp);
                     store.audit("save", &name, &format!("{} bytes, {} item rows", row.state.len(), row.items.len()));
                     store.save_character(&name, row);
@@ -1635,10 +1641,11 @@ pub fn keep_characters(
                 continue;
             }
             let id = l.session;
-            match row.map(|r| join_items(&r).map(|p| (p, r.items.len(), r.rev))) {
+            let public = row.id;
+            match row.row.map(|r| join_items(&r).map(|p| (p, r.items.len(), r.rev))) {
                 Some(Ok((mut player, rows, rev))) => {
                     k.keeps.insert(id);
-                    sessions.character_loaded(l.session, nvf_net::sessions::CharacterId::new(&l.name));
+                    sessions.character_loaded(l.session, nvf_net::sessions::CharacterId::new(&l.name, public));
                     // One made when a name was asked for goes by its account's now (§26.10).
                     player.character.name = Some(l.name.clone());
                     // Kept before the server checked progressions: checked now (stage 3).
@@ -1646,7 +1653,7 @@ pub fn keep_characters(
                         k.to_check.push(id);
                     }
                     // On the player's stand-in, once it is there (module notes).
-                    k.last.insert(id, Last { name: l.name.clone(), player: player.clone(), to_put: true });
+                    k.last.insert(id, Last { name: l.name.clone(), player: player.clone(), to_put: true, public });
                     // Back where it was when it was last kept (its first answer this visit).
                     if let (true, Some(cell)) = (l.first, player.actor.cell) {
                         k.returning.push((id, cell, player.actor.pos, player.actor.rot[2]));
@@ -1662,7 +1669,7 @@ pub fn keep_characters(
                 Some(Err(e)) => error!("characters: {}'s kept character does not read: {e}; none sent", l.name),
                 None => {
                     info!("characters: {} (player {}) is new here: no character kept; it makes one", l.name, id.slot());
-                    k.making.insert(id);
+                    k.making.insert(id, public);
                     if l.first {
                         store.audit("join", &l.name, "new character");
                     }
@@ -1957,7 +1964,7 @@ mod tests {
         assert_eq!(back.actor.inventory.as_ref().map(|i| i.groups().collect::<Vec<_>>()), Some(inv.groups().collect()));
         assert_eq!(back, player);
         // Schema 1's row: its items in its state, no rows.
-        let old = nvf_store::CharacterRow { state: serde_json::to_vec(&player).unwrap(), level: 0, xp: 0.0, items: Vec::new(), account: None, rev: 0 };
+        let old = nvf_store::CharacterRow { state: serde_json::to_vec(&player).unwrap(), level: 0, xp: 0.0, items: Vec::new(), account: None, rev: 0, id: 0 };
         assert_eq!(join_items(&old).unwrap(), player);
     }
 }

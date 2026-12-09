@@ -166,10 +166,10 @@ pub(in crate::online) fn far_fights(
     // The guests' actors here, where they are.
     let guests: Vec<(u8, FormId, Space, [f32; 3])> = online_state
         .peers
-        .iter()
+        .slots()
         // One that is down is no one's target until it is up again.
         .filter(|(_, p)| !p.lost && !p.down)
-        .filter_map(|(&id, p)| Some((id, p.actor?, p.samples.back().map(|(_, s)| (space_of(s.place), s.feet))?)))
+        .filter_map(|(id, p)| Some((id, p.actor?, p.samples.back().map(|(_, s)| (space_of(s.place), s.feet))?)))
         .map(|(id, a, (sp, f))| (id, a, sp, f))
         .collect();
     let undrawn = if guests.is_empty() { Vec::new() } else { residents.simulated_undrawn(&world, &streamer) };

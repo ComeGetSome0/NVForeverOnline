@@ -58,7 +58,7 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
     let heard = std::mem::take(&mut online_state.repl.chat_in);
     let Some(link) = online_state.link.as_ref() else { return };
     let now = time.elapsed_secs();
-    let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.iter().filter_map(|(&id, p)| p.samples.back().map(|&(_, s)| (id, s.place, s.feet))).collect();
+    let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.slots().filter_map(|(id, p)| p.samples.back().map(|&(_, s)| (id, s.place, s.feet))).collect();
     online_state.chats.last.retain(|s, _| sessions.live(*s));
     for (id, m) in heard {
         let Chat::Say { channel, text } = m else { continue };
@@ -81,7 +81,7 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
         let from = p.name.clone();
         let line = repl::pack_chat(&Chat::Line { channel, from: from.clone(), text: text.clone() });
         let to = if channel == chat_channel::GLOBAL {
-            online_state.peers.keys().copied().collect()
+            online_state.peers.slots().map(|(id, _)| id).collect()
         } else {
             let Some(&(_, me)) = p.samples.back() else { continue };
             hearers(channel, (me.place, me.feet), &players)

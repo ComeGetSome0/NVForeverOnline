@@ -92,7 +92,7 @@ pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: Re
     let Some(rt) = script.rt.as_mut() else { return };
     let c = &mut online_state.campfires;
     let peers = &online_state.peers;
-    let name = |id: u8| label(id, &peers.get(&id).map_or(String::new(), |p| p.name.clone()));
+    let name = |id: u8| label(id.into(), &peers.slot(id).map_or(String::new(), |p| p.name.clone()));
     if link.is_host() {
         c.lit.extend(mine);
         let mut asked = std::mem::take(&mut c.asked);
@@ -105,7 +105,7 @@ pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: Re
             let (refused, store) = (&mut vet.checks, chars.characters.store());
             asked.retain(|&(s, r)| {
                 let id = s.slot();
-                let at = peers.get(&id).and_then(|p| p.actor).and_then(|a| checks::spot_of(&sim.world, a));
+                let at = peers.slot(id).and_then(|p| p.actor).and_then(|a| checks::spot_of(&sim.world, a));
                 match checks::within(at, checks::spot_of(&sim.world, FormId(r)), checks::PICK_REACH) {
                     Ok(_) => true,
                     Err(why) => {

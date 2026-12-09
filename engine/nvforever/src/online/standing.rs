@@ -42,7 +42,7 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
             info!("standing: the server's world plays in Hardcore mode {}", if hardcore { "on" } else { "off" });
         }
     }
-    let gods: BTreeSet<FormId> = online_state.peers.iter().filter(|(id, _)| sessions.session(**id).is_some_and(|s| roles::is_god(&sessions, s))).filter_map(|(_, p)| p.actor).collect();
+    let gods: BTreeSet<FormId> = online_state.peers.slots().filter(|(id, _)| sessions.session(*id).is_some_and(|s| roles::is_god(&sessions, s))).filter_map(|(_, p)| p.actor).collect();
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         if rt.game.online_gods != gods {
             info!("standing: stand-ins in godmode: {gods:?}");
@@ -50,7 +50,7 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
         }
     }
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
-    for &id in online_state.peers.keys() {
+    for (id, _) in online_state.peers.slots() {
         // Only a player logged in: before, its stream waits (online-server.md §26.2).
         let Some(s) = sessions.session(id).filter(|s| sessions.account(*s).is_some()) else { continue };
         let now = (hardcore, roles::is_god(&sessions, s));
@@ -58,7 +58,7 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
             continue;
         }
         chars.standing_sent.insert(s, now);
-        info!("standing: {} is told: Hardcore mode {}, godmode {}", online_state.peers[&id].name, if now.0 { "on" } else { "off" }, if now.1 { "on" } else { "off" });
+        info!("standing: {} is told: Hardcore mode {}, godmode {}", online_state.peers[&id.into()].name, if now.0 { "on" } else { "off" }, if now.1 { "on" } else { "off" });
         for item in repl::pack_effects(&[Effect::Standing { hardcore: now.0, god: now.1 }], super::replication::ITEM) {
             link.send_reliable(Some(id), item);
         }
