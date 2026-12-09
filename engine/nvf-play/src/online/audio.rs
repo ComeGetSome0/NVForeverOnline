@@ -33,6 +33,7 @@
 //!   takes it or it moves more than [`CLOCK_SLACK`], `online radio: <station> from the
 //!   host: <info> part <n> at <s> s`, `online radio: <name>'s Pip-Boy plays <station>`.
 
+use crate::online::PlayerId;
 use crate::online::minigames::tables::{game, Tables, R, W};
 use crate::PlaySet;
 use bevy::prelude::*;
@@ -147,7 +148,7 @@ pub struct SharedAudio {
     /// Stations the other games hear, by station base, and until when (host's clock).
     pub asked: HashMap<u32, f64>,
     /// The other players' Pip-Boy stations, by player.
-    pub pipboys: HashMap<u8, u32>,
+    pub pipboys: HashMap<PlayerId, u32>,
     /// Written by `crate::radio` on the host: lines to send.
     pub lines_out: Vec<(u32, HostLine)>,
     /// Written by `crate::radio`: the stations this game hears and its Pip-Boy station.

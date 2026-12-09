@@ -5,6 +5,7 @@
 //! a blob that does not parse is ignored.
 
 use crate::online::minigames::tables::{R, W};
+use crate::online::PlayerId;
 
 /// What an invitation asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -82,6 +83,9 @@ pub const DECK_MAX: usize = 250;
 /// the sender's own player), from, to (whole game units).
 pub type WireShot = (u32, u32, u32, [i32; 3], [i32; 3]);
 
+/// No player: [`Msg::DuelOver`]'s winner, [`Msg::Blows`]' struck.
+pub const NO_PLAYER: PlayerId = PlayerId::MAX;
+
 /// [`Msg::Shots`]: the shots one message carries at most (36 bytes each, under the
 /// wire's table limit).
 pub const SHOTS_MAX: usize = 24;
@@ -99,8 +103,8 @@ pub enum Msg {
     DuelFreeze { nonce: u16, delay_ms: u16 },
     /// Duel: the sender's shot hit.
     DuelHit { nonce: u16 },
-    /// Duel, from the challenger: who won (a player id; 255 nobody).
-    DuelOver { nonce: u16, winner: u8 },
+    /// Duel, from the challenger: who won (a player's public id; [`NO_PLAYER`] nobody).
+    DuelOver { nonce: u16, winner: PlayerId },
     /// Duel, from the loser to every player: its own game threw its body with this
     /// velocity (whole game units a second, game space), so every copy of it is thrown
     /// the same (owner 2026-11-09: "the propulsion should be sent to all players").
@@ -115,10 +119,11 @@ pub enum Msg {
     /// To every player: projectiles the sender's game launched that fly on their own, their
     /// last the velocity (units a second) (online-server.md §26.3).
     Flights { nonce: u16, shots: Vec<WireShot> },
-    /// To every player: blows that landed in the sender's game: the one struck (a player's
-    /// puppet number, `hitvol::PLAYER_PUPPETS`, for a player), the weapon (0: a creature's
-    /// own), who struck, where, which way (thousandths).
-    Blows { nonce: u16, shots: Vec<WireShot> },
+    /// To every player: blows that landed in the sender's game: the one struck (0 for a
+    /// player: its public id is in `struck`, a puppet's number being each game's own), the
+    /// weapon (0: a creature's own), who struck, where, which way (thousandths). `struck`
+    /// goes with `shots`, [`NO_PLAYER`] where no player was struck (protocol 183, §26.57).
+    Blows { nonce: u16, shots: Vec<WireShot>, struck: Vec<PlayerId> },
     /// Trade: send me what you carry.
     TradeBrowse { nonce: u16 },
     /// Trade: what the sender carries (item, count), page `page` of `pages`.
@@ -184,20 +189,24 @@ impl Msg {
             Msg::DuelReady { nonce, ready } => w.u8(10).u16(*nonce).u8(*ready as u8),
             Msg::DuelFreeze { nonce, delay_ms } => w.u8(11).u16(*nonce).u16(*delay_ms),
             Msg::DuelHit { nonce } => w.u8(12).u16(*nonce),
-            Msg::DuelOver { nonce, winner } => w.u8(13).u16(*nonce).u8(*winner),
+            Msg::DuelOver { nonce, winner } => w.u8(13).u16(*nonce).u32(*winner),
             Msg::Thrown { nonce, velocity } => w.u8(14).u16(*nonce).u32(velocity[0] as u32).u32(velocity[1] as u32).u32(velocity[2] as u32),
             Msg::Blast { nonce, explosion, point } => w.u8(15).u16(*nonce).u32(*explosion).u32(point[0] as u32).u32(point[1] as u32).u32(point[2] as u32),
-            Msg::Shots { nonce, shots } | Msg::Flights { nonce, shots } | Msg::Blows { nonce, shots } => {
+            Msg::Shots { nonce, shots } | Msg::Flights { nonce, shots } | Msg::Blows { nonce, shots, .. } => {
                 let kind = match self {
                     Msg::Shots { .. } => 16,
                     Msg::Flights { .. } => 17,
                     _ => 18,
                 };
                 w.u8(kind).u16(*nonce).u8(shots.len().min(SHOTS_MAX) as u8);
-                for (proj, weapon, shooter, from, to) in shots.iter().take(SHOTS_MAX) {
+                let struck = if let Msg::Blows { struck, .. } = self { Some(struck) } else { None };
+                for (i, (proj, weapon, shooter, from, to)) in shots.iter().take(SHOTS_MAX).enumerate() {
                     w.u32(*proj).u32(*weapon).u32(*shooter);
                     for v in from.iter().chain(to) {
                         w.u32(*v as u32);
+                    }
+                    if let Some(struck) = struck {
+                        w.u32(struck.get(i).copied().unwrap_or(NO_PLAYER));
                     }
                 }
                 &mut w
@@ -240,12 +249,13 @@ impl Msg {
             10 => Msg::DuelReady { nonce, ready: r.u8()? != 0 },
             11 => Msg::DuelFreeze { nonce, delay_ms: r.u16()? },
             12 => Msg::DuelHit { nonce },
-            13 => Msg::DuelOver { nonce, winner: r.u8()? },
+            13 => Msg::DuelOver { nonce, winner: r.u32()? },
             14 => Msg::Thrown { nonce, velocity: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
             15 => Msg::Blast { nonce, explosion: r.u32()?, point: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
             16..=18 => {
                 let n = (r.u8()? as usize).min(SHOTS_MAX);
                 let mut shots = Vec::with_capacity(n);
+                let mut struck = Vec::new();
                 for _ in 0..n {
                     let (proj, weapon, shooter) = (r.u32()?, r.u32()?, r.u32()?);
                     let mut v = [0i32; 6];
@@ -253,11 +263,14 @@ impl Msg {
                         *x = r.u32()? as i32;
                     }
                     shots.push((proj, weapon, shooter, [v[0], v[1], v[2]], [v[3], v[4], v[5]]));
+                    if kind == 18 {
+                        struck.push(r.u32()?);
+                    }
                 }
                 match kind {
                     16 => Msg::Shots { nonce, shots },
                     17 => Msg::Flights { nonce, shots },
-                    _ => Msg::Blows { nonce, shots },
+                    _ => Msg::Blows { nonce, shots, struck },
                 }
             }
             20 => Msg::TradeBrowse { nonce },
@@ -305,12 +318,14 @@ mod tests {
             Msg::DuelReady { nonce: 1, ready: true },
             Msg::DuelFreeze { nonce: 1, delay_ms: 6_999 },
             Msg::DuelHit { nonce: 1 },
-            Msg::DuelOver { nonce: 1, winner: 255 },
+            Msg::DuelOver { nonce: 1, winner: NO_PLAYER },
+            Msg::DuelOver { nonce: 1, winner: 70_002 },
             Msg::Thrown { nonce: 1, velocity: [-226, 226, 180] },
             Msg::Blast { nonce: 0, explosion: 0x0010_E2A0, point: [-69_000, 2_446, -8_700] },
             Msg::Shots { nonce: 0, shots: vec![(0x0001_A0AF, 0x0000_434F, 0x14, [-69_000, 2_446, -8_700], [-68_000, 2_500, -8_690]), (0x0002_0001, 0x0000_0002, 0x000F_19D8, [1, 2, 3], [4, 5, 6])] },
             Msg::Flights { nonce: 0, shots: vec![(0x0001_A0AF, 0x0000_434F, 0x14, [-69_000, 2_446, -8_700], [900, -20, 350])] },
-            Msg::Blows { nonce: 0, shots: vec![(0xFE00_C002, 0, 0x000F_19D8, [1, 2, 3], [0, -1000, 0]); SHOTS_MAX] },
+            Msg::Blows { nonce: 0, shots: vec![(0, 0, 0x000F_19D8, [1, 2, 3], [0, -1000, 0]); SHOTS_MAX], struck: vec![70_002; SHOTS_MAX] },
+            Msg::Blows { nonce: 0, shots: vec![(0x0010_4C1D, 0, 0x14, [1, 2, 3], [0, -1000, 0])], struck: vec![NO_PLAYER] },
             Msg::TradeBrowse { nonce: 2 },
             Msg::TradeStock { nonce: 2, page: 0, pages: 2, items: vec![(0x0001_5169, 3), (0xF, 1)] },
             Msg::TradeRequest { nonce: 2, item: 0x0001_5169, count: 2 },

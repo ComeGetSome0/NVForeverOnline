@@ -47,6 +47,7 @@
 pub mod guide;
 pub mod screen;
 
+use crate::online::PlayerId;
 use crate::lockpick::Help;
 use crate::pause::{AidTime, Paused};
 use crate::script::{with_world, ScriptState};
@@ -103,12 +104,12 @@ pub struct PvpWire {
     /// From the other player (moves already in this game's frame).
     pub inbox: Vec<PvpIn>,
     /// A game against another player is open (set by the menu).
-    pub playing: Option<u8>,
+    pub playing: Option<PlayerId>,
 }
 
 #[derive(Debug, Clone)]
 pub struct PvpOpen {
-    pub mate: u8,
+    pub mate: PlayerId,
     pub name: String,
     /// Its reference in this game (the puppet's), for the logs.
     pub reference: FormId,
@@ -141,7 +142,7 @@ pub enum PvpIn {
 /// The game against another player that a [`Session`] plays.
 #[derive(Debug, Clone)]
 pub struct Pvp {
-    pub mate: u8,
+    pub mate: PlayerId,
     pub leads: bool,
     pub seed: u64,
     /// This player's deck, sent.

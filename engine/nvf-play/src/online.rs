@@ -10,3 +10,10 @@ pub mod heads;
 pub mod minigames;
 pub mod progress;
 pub mod social;
+
+/// A player as the other players' games know it: its character's public id (nvf-net's
+/// `net::PlayerId`, online-server.md §26.57), the same over reconnects and server restarts
+/// and never another's; 0 is the host. The tables, the social screens and the minigames'
+/// views name players by it (they go between games: a link's slot is the server's address
+/// of a player only).
+pub type PlayerId = u32;

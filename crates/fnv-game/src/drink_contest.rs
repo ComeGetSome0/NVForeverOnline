@@ -200,7 +200,7 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Who {
     /// A player by online id (0 the host, or the one player alone).
-    Player(u8),
+    Player(u32),
     /// An NPC by reference.
     Npc(u32),
 }

@@ -25,6 +25,7 @@
 //! Message: Charisma, Ferocious Loyalty (0/1), the number of companion perks, each
 //! perk's FormID (4 bytes, little-endian; host and guests load the same plugins).
 
+use crate::online::PlayerId;
 use crate::online::minigames::tables::{game, Tables};
 use crate::script::ScriptState;
 use crate::PlaySet;
@@ -49,12 +50,12 @@ impl Plugin for OnlineCompanionsPlugin {
 struct Seen {
     sent: f64,
     last: Option<(u8, bool)>,
-    others: HashMap<u8, (u8, bool, f64)>,
+    others: HashMap<PlayerId, (u8, bool, f64)>,
     given: fnv_game::online::perks::FromOthers,
     /// The follow perks this player's own companions give, as last sent.
     last_perks: Vec<u32>,
     /// Each other player's companions' follow perks, as last heard.
-    party_perks: HashMap<u8, Vec<FormId>>,
+    party_perks: HashMap<PlayerId, Vec<FormId>>,
     /// Follow perks this player has because another player's companion gives them.
     mirrored: Vec<FormId>,
 }

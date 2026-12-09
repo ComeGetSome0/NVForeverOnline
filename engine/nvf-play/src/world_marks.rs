@@ -32,6 +32,7 @@
 //! Log lines: `world marks: ping at (x, y, z)[ on <name>]` and `world marks: <player>
 //! pinged …`; `world marks: name tags on/off`.
 
+use crate::online::PlayerId;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -218,7 +219,7 @@ impl PingMsg {
 /// until when (real seconds).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ping {
-    pub from: u8,
+    pub from: PlayerId,
     pub msg: PingMsg,
     pub label: String,
     pub at: f32,
@@ -233,7 +234,7 @@ pub struct Pings(pub Vec<Ping>);
 
 impl Pings {
     /// Take `from`'s ping, or away its last (`msg.clear`).
-    pub fn take(&mut self, from: u8, msg: PingMsg, label: String, now: f32) {
+    pub fn take(&mut self, from: PlayerId, msg: PingMsg, label: String, now: f32) {
         self.0.retain(|p| p.from != from);
         if !msg.clear {
             self.0.push(Ping { from, msg, label, at: now, until: now + PING_SECONDS, sounded: false });
@@ -242,7 +243,7 @@ impl Pings {
 
     /// Whether a new ping at `pos` by `from` takes away its last instead
     /// ([`PING_UNDO_SECONDS`]).
-    pub fn undoes(&self, from: u8, pos: [f32; 3], now: f32) -> bool {
+    pub fn undoes(&self, from: PlayerId, pos: [f32; 3], now: f32) -> bool {
         self.0.iter().any(|p| {
             p.from == from && now - p.at <= PING_UNDO_SECONDS && (0..3).map(|k| (p.msg.pos[k] - pos[k]).powi(2)).sum::<f32>() <= PING_UNDO_RANGE * PING_UNDO_RANGE
         })
@@ -852,7 +853,7 @@ fn overhead_health(
     mut script: Option<ResMut<crate::script::ScriptState>>,
     sim: Option<ResMut<SimState>>,
     drawn: Query<&crate::RefVisual, (With<crate::hitvol::ActorBoundsCandidate>, Without<crate::DrawOnly>)>,
-    mut told: Local<Vec<(u8, u8)>>,
+    mut told: Local<Vec<(PlayerId, u8)>>,
     heads: Res<crate::emotes::MateHeads>,
     (feedback, mut phys, player): BarSight,
 ) {
@@ -868,9 +869,9 @@ fn overhead_health(
         return;
     }
     // The other players' health as their states tell it (their bars), when it changes.
-    let mine: Vec<(u8, u8)> = mates.mates.iter().map(|m| (m.id, m.health)).collect();
+    let mine: Vec<(PlayerId, u8)> = mates.mates.iter().map(|m| (m.id, m.health)).collect();
     // Logged when a player comes or goes, or its health becomes told or untold.
-    let known = |v: &[(u8, u8)]| v.iter().map(|(id, h)| (*id, *h <= 100)).collect::<Vec<_>>();
+    let known = |v: &[(PlayerId, u8)]| v.iter().map(|(id, h)| (*id, *h <= 100)).collect::<Vec<_>>();
     if known(&told) != known(&mine) {
         info!("world marks: the other players' health bars: {}", mine.iter().map(|(id, h)| format!("player {} {}", id + 1, if *h <= 100 { format!("{h}%") } else { "not told".into() })).collect::<Vec<_>>().join(", "));
     }

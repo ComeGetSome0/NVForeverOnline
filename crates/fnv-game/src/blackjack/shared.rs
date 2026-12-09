@@ -45,7 +45,7 @@ pub struct SeatLog {
 /// A seat at the shared table.
 #[derive(Debug, Clone)]
 pub struct SharedSeat {
-    pub player: u8,
+    pub player: u32,
     pub bet: u32,
     pub ready: bool,
     /// The chips the player carries beyond those staked, as its game said last.
@@ -115,16 +115,16 @@ impl Shared {
         Shared { rules, shoe, rng, phase: Phase::Betting, round: 0, dealer: Vec::new(), hole_shown: false, seats: Vec::new(), shuffled: false }
     }
 
-    pub fn seat(&self, player: u8) -> Option<&SharedSeat> {
+    pub fn seat(&self, player: u32) -> Option<&SharedSeat> {
         self.seats.iter().find(|s| s.player == player)
     }
 
-    fn seat_mut(&mut self, player: u8) -> Option<&mut SharedSeat> {
+    fn seat_mut(&mut self, player: u32) -> Option<&mut SharedSeat> {
         self.seats.iter_mut().find(|s| s.player == player)
     }
 
     /// Sit `player` down (its next round is the next deal). False when the table is full.
-    pub fn sit(&mut self, player: u8) -> bool {
+    pub fn sit(&mut self, player: u32) -> bool {
         if self.seat(player).is_some() {
             return true;
         }
@@ -137,7 +137,7 @@ impl Shared {
 
     /// `player` gets up: at once between rounds; during one its hands stay and the seat
     /// goes when the round is over.
-    pub fn leave(&mut self, player: u8) {
+    pub fn leave(&mut self, player: u32) {
         if self.phase != Phase::Playing {
             self.seats.retain(|s| s.player != player);
             return;
@@ -148,7 +148,7 @@ impl Shared {
     }
 
     /// `player`'s bet for the next round, `chips` those it carries; ready to be dealt.
-    pub fn bet(&mut self, player: u8, bet: u32, chips: u32) -> Result<(), Refusal> {
+    pub fn bet(&mut self, player: u32, bet: u32, chips: u32) -> Result<(), Refusal> {
         if self.phase == Phase::Playing {
             return Err(Refusal::NotNow);
         }
@@ -213,7 +213,7 @@ impl Shared {
     }
 
     /// The choices `player`'s active hand has now (`chips` beyond those staked).
-    pub fn legal(&self, player: u8) -> super::Legal {
+    pub fn legal(&self, player: u32) -> super::Legal {
         match self.seat(player) {
             Some(s) if !s.done() && s.pending.is_none() => s.table.as_ref().map(|t| t.legal(s.chips)).unwrap_or_default(),
             _ => super::Legal::default(),
@@ -222,7 +222,7 @@ impl Shared {
 
     /// `player`'s choice for its active hand; `chips` the chips it carries beyond those
     /// staked (0: as the owner last heard).
-    pub fn act(&mut self, player: u8, action: Action, chips: u32) -> Result<(), Refusal> {
+    pub fn act(&mut self, player: u32, action: Action, chips: u32) -> Result<(), Refusal> {
         if self.phase != Phase::Playing {
             return Err(Refusal::NotNow);
         }
@@ -414,7 +414,7 @@ mod tests {
     }
 
     /// Each seat's own table, followed from the log, ends as the owner's.
-    fn followed(s: &Shared, player: u8) -> (Table, Vec<Followed>) {
+    fn followed(s: &Shared, player: u32) -> (Table, Vec<Followed>) {
         let mut t = seat_table(rules());
         let mut f = Follow::default();
         let steps = f.follow(&mut t, &s.seat(player).unwrap().log, 1000);

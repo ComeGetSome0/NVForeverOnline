@@ -50,6 +50,7 @@
 
 use crate::darts_foes::{self, DartsOpponent};
 use crate::online::minigames::tables::{game, DartsAction, DartsView, DuelView, FilletAction, FilletView, Tables, DARTS_AI};
+use crate::online::PlayerId;
 use crate::pause::AidTime;
 use crate::script::{with_world, ScriptState};
 use crate::sfx::PcmSound;
@@ -183,7 +184,7 @@ pub const WAITS: [[f32; 3]; 4] = [WAIT, [WAIT[0] - 30.0, WAIT[1] + 12.0, 0.0], [
 pub enum Foe {
     Practice,
     Opponent,
-    Player(u8),
+    Player(PlayerId),
 }
 
 /// A throw being held: when the button went down, the pip, the aim it locked.
@@ -214,7 +215,7 @@ pub struct Darts {
     /// The stake was settled: paid out, lost, or shared after a player left.
     pub bets_done: bool,
     /// The players who left the staked match (each loses its own; the rest share it).
-    pub bets_gone: Vec<u8>,
+    pub bets_gone: Vec<PlayerId>,
     pub foe: Foe,
     pub m: Match,
     /// The aim (board units) before the sway, and since when this turn is.
@@ -231,10 +232,10 @@ pub struct Darts {
     pub throws: u32,
     pub special: (i32, i32),
     /// At another player's board (they keep the match): its owner.
-    pub joined: Option<u8>,
+    pub joined: Option<PlayerId>,
     joined_heard: f32,
     /// Players who asked to throw against this board.
-    pub asking: Vec<u8>,
+    pub asking: Vec<PlayerId>,
     pub settled: bool,
     pub leave: bool,
     /// This player's throws so far.
@@ -259,11 +260,11 @@ pub struct Darts {
     /// A players' match (items 126, 128): the players by seat, the owner first; two teams
     /// (seats 0 and 2 against 1 and 3); this player's side and id; at another player's
     /// board, who throws now as its view says (255: nobody).
-    pub players: Vec<u8>,
+    pub players: Vec<PlayerId>,
     pub teams: bool,
     pub side: usize,
-    pub me: Option<u8>,
-    pub remote_thrower: u8,
+    pub me: Option<PlayerId>,
+    pub remote_thrower: crate::online::PlayerId,
     /// The players' match this board gathers (its owner), or the one the owner's board
     /// gathers (a joined player), and whether this player told it it came.
     pub gather: Option<crate::match_lobby::Gather>,
@@ -282,9 +283,9 @@ impl Darts {
     }
 
     /// The player who throws for the side up now, in a players' match.
-    pub fn thrower(&self) -> Option<u8> {
+    pub fn thrower(&self) -> Option<PlayerId> {
         if self.joined.is_some() {
-            return Some(self.remote_thrower).filter(|p| *p != 255);
+            return Some(self.remote_thrower).filter(|p| *p != crate::online::minigames::tables::NOBODY_THROWS);
         }
         thrower_of(&self.players, self.teams, &self.m)
     }
@@ -300,7 +301,7 @@ impl Darts {
     }
 
     /// The side a player throws for in this board's players' match.
-    pub fn side_of(&self, p: u8) -> Option<usize> {
+    pub fn side_of(&self, p: PlayerId) -> Option<usize> {
         let seat = self.players.iter().position(|q| *q == p)?;
         Some(if self.teams { seat % 2 } else { seat })
     }
@@ -321,11 +322,11 @@ pub enum FPage {
     Bet,
     Play,
     /// Another player near is at this table: watch them.
-    Busy(u8),
+    Busy(PlayerId),
     /// This player's race challenge, open until someone matches it.
     Challenge,
     /// Another player's open challenge at this table ([`Fillet::offer`]).
-    Offer(u8),
+    Offer(PlayerId),
 }
 
 /// A fillet race (online), on this player's side.
@@ -334,7 +335,7 @@ pub struct Duel {
     pub bet: u32,
     pub seed: u64,
     /// The other racer (`None` while the challenge is open).
-    pub foe: Option<u8>,
+    pub foe: Option<PlayerId>,
     /// When the countdown ends (aid seconds).
     pub go_at: f32,
     /// The other racer's table was heard racing this one (and when last).
@@ -351,9 +352,9 @@ pub struct Duel {
     /// challenger's matchers so far; all the other racers once it runs; what each of them
     /// shows and when it was last seen.
     pub want: u8,
-    pub joining: Vec<u8>,
-    pub rivals: Vec<u8>,
-    pub views: Vec<(u8, FilletView, f32)>,
+    pub joining: Vec<PlayerId>,
+    pub rivals: Vec<PlayerId>,
+    pub views: Vec<(PlayerId, FilletView, f32)>,
     /// What this racer won (caps), once settled.
     pub won: u32,
 }
@@ -466,13 +467,13 @@ pub(crate) fn give_caps(rt: &mut crate::script::Runtime, sim: &mut SimState, n: 
 }
 
 /// `players` but this one, for a stake told to an online server (`crate::wager`).
-pub(crate) fn other_players(players: &[u8], me: u8) -> Vec<u8> {
+pub(crate) fn other_players(players: &[PlayerId], me: PlayerId) -> Vec<PlayerId> {
     players.iter().copied().filter(|p| *p != me).collect()
 }
 
 /// The players near and `rivals`: who may win a fillet race's stake (a matcher does not know
 /// the other matchers yet).
-fn near_players(tables: Option<&Tables>, rivals: &[u8]) -> Vec<u8> {
+fn near_players(tables: Option<&Tables>, rivals: &[PlayerId]) -> Vec<PlayerId> {
     let mut v = rivals.to_vec();
     v.extend(tables.into_iter().flat_map(|t| t.near.iter().copied()).filter(|p| !rivals.contains(p)));
     v.truncate(16);
@@ -563,7 +564,7 @@ fn open(
                 teams: false,
                 side: usize::from(joined.is_some()),
                 me: tables.and_then(|t| t.me),
-                remote_thrower: 255,
+                remote_thrower: crate::online::minigames::tables::NOBODY_THROWS,
                 gather: None,
                 lobby: None,
                 arrived: false,
@@ -604,13 +605,13 @@ fn open(
 
 /// A fillet race begins (the bet already paid): the countdown, the same prompts as the
 /// other racer's (the shared seed).
-fn start_race(f: &mut Fillet, bet: u32, seed: u64, foe: u8, now: f32) {
+fn start_race(f: &mut Fillet, bet: u32, seed: u64, foe: PlayerId, now: f32) {
     start_race_of(f, bet, seed, &[foe], 2, now);
 }
 
 /// A race against `rivals` (the challenger's matchers, or the challenger for a matcher,
 /// who learns the others from its view), `want` racers in all.
-fn start_race_of(f: &mut Fillet, bet: u32, seed: u64, rivals: &[u8], want: u8, now: f32) {
+fn start_race_of(f: &mut Fillet, bet: u32, seed: u64, rivals: &[PlayerId], want: u8, now: f32) {
     let foe = rivals[0];
     f.duel = Some(Duel { bet, seed, foe: Some(foe), go_at: now + COUNTDOWN, confirmed: false, foe_seen: now, foe_view: None, next_round_at: None, ended: false, result: None, want, joining: Vec::new(), rivals: rivals.to_vec(), views: Vec::new(), won: 0 });
     f.game = Some(fillet::Game::new(bet, Key::W));
@@ -631,7 +632,7 @@ fn race_mine(f: &Fillet) -> u32 {
 }
 
 /// A players' match against `others` (the players by seat after this one).
-fn start_players(d: &mut Darts, others: &[u8], teams: bool, now: f32) {
+fn start_players(d: &mut Darts, others: &[PlayerId], teams: bool, now: f32) {
     let Some(first) = others.first().copied() else { return };
     d.players = std::iter::once(d.me.unwrap_or(0)).chain(others.iter().copied()).collect();
     d.teams = teams && d.players.len() == 4;
@@ -712,7 +713,7 @@ fn bets_left(d: &mut Darts, gone: usize, rt: Option<&mut crate::script::Runtime>
 /// caps sent once, every other seat's offer heard, and the owner's agreement taken (its
 /// caps held); players gone from the staked match leave their stakes to the rest.
 #[allow(clippy::too_many_arguments)]
-fn guest_bets(d: &mut Darts, b: &crate::online::minigames::tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
+fn guest_bets(d: &mut Darts, b: &crate::online::minigames::tables::StakeView, owner: PlayerId, me: PlayerId, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
     // A new staked match (none yet, or the last one settled): this player's stake, from 0.
     if d.bets.is_none() || (d.bets_done && b.agreed.is_none()) {
         if !in_it || b.agreed.is_some() {
@@ -749,7 +750,7 @@ fn guest_bets(d: &mut Darts, b: &crate::online::minigames::tables::StakeView, ow
         d.status = if v > 0 { format!("Stake agreed: {v} caps each.") } else { "No stake: the match is for nothing.".into() };
         info!("darts: stake agreed: {v} caps each; the player has {} caps", caps(rt, sim));
     }
-    let new: Vec<u8> = b.gone.iter().copied().filter(|p| *p != me && !d.bets_gone.contains(p)).collect();
+    let new: Vec<PlayerId> = b.gone.iter().copied().filter(|p| *p != me && !d.bets_gone.contains(p)).collect();
     if !new.is_empty() {
         d.bets_gone.extend(new);
         let gone = d.bets_gone.len();
@@ -758,7 +759,7 @@ fn guest_bets(d: &mut Darts, b: &crate::online::minigames::tables::StakeView, ow
 }
 
 /// The stake page's card: whose offer is what, and the keys (each lit when it may be pressed).
-pub(crate) fn stake_card(st: &crate::stake::Stake, name: &dyn Fn(u8) -> String) -> (String, String, Vec<crate::match_lobby::MenuRow>) {
+pub(crate) fn stake_card(st: &crate::stake::Stake, name: &dyn Fn(PlayerId) -> String) -> (String, String, Vec<crate::match_lobby::MenuRow>) {
     use crate::bindings::Control;
     use crate::match_lobby::key_row;
     let title = match st.agreed {
@@ -897,7 +898,7 @@ fn darts_keys(
                 d.status = format!("{} needs {} players near the board.", mode.label, mode.players);
                 return;
             }
-            let asked: Vec<u8> = tables.as_deref().map(|t| t.near.clone()).unwrap_or_default();
+            let asked: Vec<PlayerId> = tables.as_deref().map(|t| t.near.clone()).unwrap_or_default();
             info!("darts: a players' match ({}) asked of {:?}", mode.label, asked);
             d.gather = Some(crate::match_lobby::Gather::new(mode, &asked, now));
             d.page = Page::Gather;
@@ -1399,7 +1400,7 @@ fn darts_step(
     }
     // "Waiting for all players..." while the match gathers (the owner's, or the one this
     // player came for).
-    let name = |p: u8| tables.as_deref().map_or_else(|| format!("Player {p}"), |t| t.name(p));
+    let name = |p: PlayerId| tables.as_deref().map_or_else(|| format!("Player {p}"), |t| t.name(p));
     let want = match (d.page, d.gather.as_ref(), d.lobby.as_ref()) {
         (Page::Gather, Some(g), _) => Some((game::DARTS, g.view().still_to_come(&name))),
         (Page::Gather, None, Some(l)) => Some((game::DARTS, l.still_to_come(&name))),
@@ -1728,7 +1729,7 @@ fn fillet_step(
     let me = tables.and_then(|t| t.me).unwrap_or(0);
     let knife = f.knife;
     // Another player's table here, as it shows.
-    let at_knife = |p: u8| tables.and_then(|t| t.view(p)).filter(|v| v.0 == knife && v.1 == game::FILLET).and_then(|v| FilletView::decode(v.2));
+    let at_knife = |p: PlayerId| tables.and_then(|t| t.view(p)).filter(|v| v.0 == knife && v.1 == game::FILLET).and_then(|v| FilletView::decode(v.2));
     if let FPage::Busy(p) = f.page {
         let v = at_knife(p);
         if let Some(d) = v.as_ref().and_then(|v| v.duel).filter(|d| d.foe.is_none()) {
@@ -1973,7 +1974,7 @@ pub fn race_share(bet: u32, vs: &[Ordering]) -> u32 {
 
 /// Who throws for the side up in a players' match: the seat's player, or in two teams the
 /// side's two by turns (seats 0 and 2 for side 0, 1 and 3 for side 1).
-pub fn thrower_of(players: &[u8], teams: bool, m: &Match) -> Option<u8> {
+pub fn thrower_of(players: &[PlayerId], teams: bool, m: &Match) -> Option<PlayerId> {
     if players.is_empty() {
         return None;
     }
@@ -1987,7 +1988,7 @@ pub fn thrower_of(players: &[u8], teams: bool, m: &Match) -> Option<u8> {
 
 /// What this game's table shows the others.
 /// `foe`: the game's opponent at the board, if one plays.
-pub fn darts_view(d: &Darts, me: u8, now: f32, foe: Option<u32>) -> Option<DartsView> {
+pub fn darts_view(d: &Darts, me: PlayerId, now: f32, foe: Option<u32>) -> Option<DartsView> {
     if d.joined.is_some() {
         return None;
     }
@@ -2012,7 +2013,7 @@ pub fn darts_view(d: &Darts, me: u8, now: f32, foe: Option<u32>) -> Option<Darts
         flights: d.flights.iter().map(|(since, (x, z), _)| (((now - since) * 100.0).clamp(0.0, 255.0) as u8, *x, *z)).collect(),
         players: if matches!(d.page, Page::Play | Page::Stake) { d.players.clone() } else { Vec::new() },
         teams: d.teams,
-        thrower: d.thrower().unwrap_or(255),
+        thrower: d.thrower().unwrap_or(crate::online::minigames::tables::NOBODY_THROWS),
         lobby: d.gather.as_ref().map(|g| g.view()),
         bets: d.bets.as_ref().map(|st| crate::online::minigames::tables::StakeView {
             seats: std::iter::once((me, st.funds, st.sent)).filter(|_| d.funds_in).chain(st.others.iter().filter_map(|(p, s)| Some((*p, s.funds?, s.offer)))).collect(),
@@ -2133,7 +2134,7 @@ fn draw(
         commands.entity(e).despawn();
     }
     let now = time.elapsed_secs();
-    let name = |p: u8| tables.as_deref().map_or_else(|| format!("Player {p}"), |t| t.name(p));
+    let name = |p: PlayerId| tables.as_deref().map_or_else(|| format!("Player {p}"), |t| t.name(p));
     if let Some(d) = d.0.as_ref() {
         // The world shows through: the board is the cabinet's own. The menus darken it a little.
         let shade = if d.page == Page::Play && d.frame.is_some() { 0.0 } else { 0.55 };
@@ -2169,7 +2170,7 @@ fn draw(
     }
 }
 
-fn draw_darts(p: &mut ChildSpawnerCommands, d: &Darts, now: f32, name: &dyn Fn(u8) -> String, aim: Option<Vec2>, faces: &crate::casino_hud::CasinoFaces) {
+fn draw_darts(p: &mut ChildSpawnerCommands, d: &Darts, now: f32, name: &dyn Fn(PlayerId) -> String, aim: Option<Vec2>, faces: &crate::casino_hud::CasinoFaces) {
     let k = BOARD_VH / darts::EDGE;
     match d.page {
         Page::Main => {
@@ -2264,12 +2265,12 @@ fn draw_darts(p: &mut ChildSpawnerCommands, d: &Darts, now: f32, name: &dyn Fn(u
 }
 
 /// The timing bar, the chalk scores and the keys' help.
-fn draw_bar_and_chalk(p: &mut ChildSpawnerCommands, d: &Darts, now: f32, name: &dyn Fn(u8) -> String, faces: &crate::casino_hud::CasinoFaces) {
+fn draw_bar_and_chalk(p: &mut ChildSpawnerCommands, d: &Darts, now: f32, name: &dyn Fn(PlayerId) -> String, faces: &crate::casino_hud::CasinoFaces) {
     use crate::bindings::{hint, Control};
     let side_name = |i: usize| -> String {
         // A players' match: the seat's player, or a team's two.
         if !d.players.is_empty() {
-            let who = |p: u8| if Some(p) == d.me { "You".to_string() } else { name(p) };
+            let who = |p: PlayerId| if Some(p) == d.me { "You".to_string() } else { name(p) };
             return match (d.teams, d.players.get(i), d.players.get(i + 2)) {
                 (true, Some(a), Some(b)) => format!("{} & {}", who(*a), who(*b)),
                 (_, Some(a), _) => who(*a),
@@ -2332,7 +2333,7 @@ fn draw_bar_and_chalk(p: &mut ChildSpawnerCommands, d: &Darts, now: f32, name: &
 /// [observed: TableChalk.nif LFFPrompt1..5].
 const GAP_AT: [(f32, f32); 5] = [(-8.773, 4.081), (-6.462, 8.034), (-3.565, 9.525), (-0.223, 9.366), (3.858, 4.769)];
 
-fn draw_fillet(p: &mut ChildSpawnerCommands, f: &Fillet, stage: &FilletStage, now: f32, name: &dyn Fn(u8) -> String, online: bool, faces: &crate::casino_hud::CasinoFaces) {
+fn draw_fillet(p: &mut ChildSpawnerCommands, f: &Fillet, stage: &FilletStage, now: f32, name: &dyn Fn(PlayerId) -> String, online: bool, faces: &crate::casino_hud::CasinoFaces) {
     use crate::bindings::{hint, Control};
     match f.page {
         FPage::Busy(q) => {
@@ -2455,7 +2456,7 @@ fn draw_fillet(p: &mut ChildSpawnerCommands, f: &Fillet, stage: &FilletStage, no
 
 /// A race's own lines over the table: the countdown, both times, the other racer, the
 /// result.
-fn draw_race(p: &mut ChildSpawnerCommands, d: &Duel, g: &fillet::Game, now: f32, name: &dyn Fn(u8) -> String, status: &str, faces: &crate::casino_hud::CasinoFaces) {
+fn draw_race(p: &mut ChildSpawnerCommands, d: &Duel, g: &fillet::Game, now: f32, name: &dyn Fn(PlayerId) -> String, status: &str, faces: &crate::casino_hud::CasinoFaces) {
     use crate::bindings::{hint, Control};
     let foe = name(d.foe.unwrap_or(0));
     if g.state == FState::Ready {

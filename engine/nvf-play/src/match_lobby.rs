@@ -19,6 +19,7 @@
 //!
 //! The words are NVForever's own (LEGAL.md).
 
+use crate::online::PlayerId;
 use crate::online::minigames::tables::{game, Tables, R, W};
 use crate::interface::{amber, at, face, plain_font, Face, Pictures};
 use crate::{PlaySet, PlayState};
@@ -114,14 +115,14 @@ impl Seat {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LobbyView {
     pub mode: u8,
-    pub seats: Vec<(u8, Seat)>,
+    pub seats: Vec<(PlayerId, Seat)>,
 }
 
 impl LobbyView {
     pub fn write(&self, w: &mut W) {
         w.u8(self.mode).u8(self.seats.len().min(8) as u8);
         for (p, s) in self.seats.iter().take(8) {
-            w.u8(*p).u8(s.code());
+            w.u32(*p).u8(s.code());
         }
     }
 
@@ -130,17 +131,17 @@ impl LobbyView {
         let n = r.u8()? as usize;
         let mut seats = Vec::new();
         for _ in 0..n.min(8) {
-            seats.push((r.u8()?, Seat::of(r.u8()?)?));
+            seats.push((r.u32()?, Seat::of(r.u8()?)?));
         }
         Some(LobbyView { mode, seats })
     }
 
-    pub fn seat(&self, p: u8) -> Option<Seat> {
+    pub fn seat(&self, p: PlayerId) -> Option<Seat> {
         self.seats.iter().find(|s| s.0 == p).map(|s| s.1)
     }
 
     /// The waiting screen's second line: who is still to come.
-    pub fn still_to_come(&self, name: &dyn Fn(u8) -> String) -> String {
+    pub fn still_to_come(&self, name: &dyn Fn(PlayerId) -> String) -> String {
         let waiting: Vec<String> = self.seats.iter().filter(|s| matches!(s.1, Seat::Asked | Seat::Yes)).map(|s| name(s.0)).collect();
         if waiting.is_empty() {
             "Starting".into()
@@ -154,7 +155,7 @@ impl LobbyView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gather {
     pub mode: Mode,
-    pub seats: Vec<(u8, Seat)>,
+    pub seats: Vec<(PlayerId, Seat)>,
     /// When the players were asked (aid seconds), and when the seats were filled.
     pub since: f32,
     pub filled: Option<f32>,
@@ -168,7 +169,7 @@ pub enum Off {
 }
 
 impl Gather {
-    pub fn new(mode: Mode, asked: &[u8], now: f32) -> Gather {
+    pub fn new(mode: Mode, asked: &[PlayerId], now: f32) -> Gather {
         Gather { mode, seats: asked.iter().map(|p| (*p, Seat::Asked)).collect(), since: now, filled: None }
     }
 
@@ -182,7 +183,7 @@ impl Gather {
     }
 
     /// An answer from `p`. A yes after the seats are full is a no.
-    pub fn answer(&mut self, p: u8, yes: bool, now: f32) {
+    pub fn answer(&mut self, p: PlayerId, yes: bool, now: f32) {
         let full = self.count(|s| matches!(s, Seat::Yes | Seat::Here)) >= self.needed();
         if let Some(s) = self.seats.iter_mut().find(|s| s.0 == p && s.1 == Seat::Asked) {
             s.1 = if yes && !full { Seat::Yes } else { Seat::No };
@@ -199,14 +200,14 @@ impl Gather {
     }
 
     /// `p` came to the table (it opened it).
-    pub fn arrive(&mut self, p: u8) {
+    pub fn arrive(&mut self, p: PlayerId) {
         if let Some(s) = self.seats.iter_mut().find(|s| s.0 == p && s.1 == Seat::Yes) {
             s.1 = Seat::Here;
         }
     }
 
     /// `p` left (or walked away from the table): its seat is a no.
-    pub fn leave(&mut self, p: u8) {
+    pub fn leave(&mut self, p: PlayerId) {
         if let Some(s) = self.seats.iter_mut().find(|s| s.0 == p) {
             s.1 = Seat::No;
             self.filled = None;
@@ -223,8 +224,8 @@ impl Gather {
     }
 
     /// Everyone is here: the other players, in the order they said yes.
-    pub fn ready(&self) -> Option<Vec<u8>> {
-        let here: Vec<u8> = self.seats.iter().filter(|s| s.1 == Seat::Here).map(|s| s.0).collect();
+    pub fn ready(&self) -> Option<Vec<PlayerId>> {
+        let here: Vec<PlayerId> = self.seats.iter().filter(|s| s.1 == Seat::Here).map(|s| s.0).collect();
         (here.len() >= self.needed()).then(|| here.into_iter().take(self.needed()).collect())
     }
 
@@ -257,8 +258,8 @@ pub fn answer_blob(g: u8, yes: bool) -> Option<Vec<u8>> {
 #[derive(Resource, Default)]
 pub struct Invitation {
     /// The owner, its table, the game, the mode, and what this player is to do.
-    pub shown: Option<(u8, u32, u8, Mode, Seat)>,
-    answered: Vec<(u8, u32)>,
+    pub shown: Option<(PlayerId, u32, u8, Mode, Seat)>,
+    answered: Vec<(PlayerId, u32)>,
 }
 
 /// The invitations in the near players' views: Y or N answers the first.

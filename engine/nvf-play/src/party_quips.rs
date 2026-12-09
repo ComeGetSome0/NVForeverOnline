@@ -31,6 +31,7 @@
 //!   said: <why>` (another quip playing, too soon after the last line, the set has no
 //!   first-person line for it, ...).
 
+use crate::online::PlayerId;
 use crate::online::social::SocialMates;
 use crate::online::minigames::tables::{game, Tables, R, W};
 use crate::player::Player;
@@ -58,7 +59,7 @@ pub struct PartyQuips {
     voices: HashMap<String, Option<PlayerVoice>>,
     /// Per player: its attack counter at the last look, and since when it has aimed at
     /// this player (real seconds).
-    seen: HashMap<u8, (u16, Option<f64>)>,
+    seen: HashMap<PlayerId, (u16, Option<f64>)>,
     pub sent: u64,
     pub heard: u64,
     /// The comment lines said by the game so far, logged.

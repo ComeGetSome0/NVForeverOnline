@@ -138,8 +138,10 @@ pub const MUSIC_HOLD: f64 = 8.0;
 const PIPBOY: u32 = u32::MAX;
 const PIPBOY_STATIC: u32 = u32::MAX - 1;
 const TABLE: u32 = u32::MAX - 2;
-/// Another online player's Pip-Boy: this less the player's id (`crate::online::audio`).
+/// Another online player's Pip-Boy: this less the player's public id, its low 20 bits
+/// (`crate::online::audio`; §26.57), above every reference the world makes at run time.
 const MATE_PIPBOY: u32 = u32::MAX - 16;
+const MATES: u32 = 1 << 20;
 
 /// A station heard at the listener, flat, wherever the player is: the casino's music at
 /// NVForever's poker table (`crate::poker`, docs/design/poker.md §4). While it is set
@@ -1024,7 +1026,7 @@ fn play(
                 let at = [mate.feet[0], mate.feet[1], mate.feet[2] + crate::online::audio::PIPBOY_HEIGHT];
                 let gain = crate::online::audio::pipboy_gain(heard_distance(eye, at));
                 if gain > 0.0 {
-                    heard.push((MATE_PIPBOY - u32::from(mate.id), base, gain, false, Some(at)));
+                    heard.push((MATE_PIPBOY - (mate.id % MATES), base, gain, false, Some(at)));
                 }
             }
         }
@@ -1326,7 +1328,7 @@ fn play(
             PIPBOY => "the Pip-Boy".to_string(),
             PIPBOY_STATIC => "the Pip-Boy's static".to_string(),
             TABLE => "the poker table".to_string(),
-            k if k <= MATE_PIPBOY && k > MATE_PIPBOY - 256 => format!("player {}'s Pip-Boy", MATE_PIPBOY - k),
+            k if k <= MATE_PIPBOY && k > MATE_PIPBOY - MATES => format!("player {}'s Pip-Boy", MATE_PIPBOY - k),
             k => format!("{k:08X}"),
         };
         let what = match (&w.track, w.response) {
@@ -1348,7 +1350,7 @@ fn play(
         match w.key {
             PIPBOY => radio.pipboy_parts += 1,
             PIPBOY_STATIC | TABLE => {}
-            k if k <= MATE_PIPBOY && k > MATE_PIPBOY - 256 => {}
+            k if k <= MATE_PIPBOY && k > MATE_PIPBOY - MATES => {}
             k if rt.game.radio.npc_radios.contains_key(&FormId(k)) => {}
             k => {
                 radio.heard.insert(k);

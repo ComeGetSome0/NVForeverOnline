@@ -8,6 +8,7 @@
 //! caps only when it agrees ([`Trade::buy_heard`]), and the buyer gets the items when told
 //! so ([`Trade::sold`]). Plain state; `super` does the inventory and the wire.
 
+use crate::online::PlayerId;
 use super::wire::{Msg, STOCK_PAGE};
 
 /// The most a price may be, caps for one [design].
@@ -55,7 +56,7 @@ pub enum Sale {
 
 #[derive(Debug, Clone, Default)]
 pub struct Trade {
-    pub with: u8,
+    pub with: PlayerId,
     pub nonce: u16,
     /// What the other carries, as last heard (item, count), and the pages coming in.
     pub stock: Vec<(u32, u16)>,
@@ -67,7 +68,7 @@ pub struct Trade {
 }
 
 impl Trade {
-    pub fn new(with: u8, nonce: u16) -> Trade {
+    pub fn new(with: PlayerId, nonce: u16) -> Trade {
         Trade { with, nonce, ..Default::default() }
     }
 

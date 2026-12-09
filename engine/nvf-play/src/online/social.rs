@@ -47,6 +47,7 @@ pub mod wire;
 
 use crate::bindings::{Control, ControlInput};
 use crate::online::minigames::tables::{game, Tables};
+use crate::online::PlayerId;
 use crate::player::{MoveIntent, Player};
 use crate::sim::SimState;
 use crate::{PlaySet, PlayState};
@@ -81,7 +82,7 @@ pub const SWEEP_FADE: f32 = 0.9;
 /// Another player as this game sees it (filled by nvforever `online.rs`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mate {
-    pub id: u8,
+    pub id: PlayerId,
     pub name: String,
     /// Its puppet's reference here (its actor's on the host).
     pub reference: u32,
@@ -115,14 +116,14 @@ pub struct Mate {
 /// The online session as the wheel needs it.
 #[derive(Resource, Debug, Default, Clone, PartialEq)]
 pub struct SocialMates {
-    pub me: Option<u8>,
+    pub me: Option<PlayerId>,
     /// This player is indoors.
     pub interior: bool,
     pub mates: Vec<Mate>,
 }
 
 impl SocialMates {
-    pub fn get(&self, id: u8) -> Option<&Mate> {
+    pub fn get(&self, id: PlayerId) -> Option<&Mate> {
         self.mates.iter().find(|m| m.id == id)
     }
 }
@@ -172,20 +173,20 @@ pub struct Social {
     pub duel: Option<Duel>,
     pub trade: Option<TradeUi>,
     /// A caravan game: the other player and the session's nonce.
-    pub caravan: Option<(u8, u16)>,
+    pub caravan: Option<(PlayerId, u16)>,
     /// A line shown under the crosshair, until (real seconds).
     pub banner: Option<(String, f32)>,
     /// When the duel's sweep began (real seconds).
     pub sweep_at: Option<f32>,
     /// Players whose puppets fall here (they lost a duel to this player).
-    pub falls: Vec<u8>,
+    pub falls: Vec<PlayerId>,
     /// This player lost a duel and is thrown with this velocity (game units a second):
     /// the knockdown's camera follows the body (`nvforever::player_knockdown`) and takes
     /// this.
     pub thrown: Option<[f32; 3]>,
     /// Players whose own game threw their body (a lost duel), and with what velocity:
     /// every copy of them is thrown the same (`Msg::Thrown`; `nvforever::online`).
-    pub throws: Vec<(u8, [f32; 3])>,
+    pub throws: Vec<(PlayerId, [f32; 3])>,
     /// Explosions other players' games set off: (EXPL, point), for this game's combat to
     /// draw ([`blasts`]).
     pub blasts: Vec<(u32, [f32; 3])>,
@@ -245,7 +246,7 @@ impl Social {
     }
 
     /// Hits on player `id` do nothing now: it is this player's duel opponent.
-    pub fn spares(&self, id: u8) -> bool {
+    pub fn spares(&self, id: PlayerId) -> bool {
         self.duel.as_ref().is_some_and(|d| d.with == id && d.harmless())
     }
 
@@ -401,7 +402,7 @@ fn input(
     let now = real.elapsed_secs();
     let s = &mut *social;
     let playing = *state.get() == PlayState::Playing;
-    let mut out: Vec<(u8, Msg)> = Vec::new();
+    let mut out: Vec<(PlayerId, Msg)> = Vec::new();
     let keys = &input.keys;
     // A question on screen has Accept's and Decline's inputs (A and B, Y and N).
     let staking = s.duel.as_ref().is_some_and(Duel::staking);
@@ -503,7 +504,7 @@ fn input(
         (control.trigger, control.aiming) = (false, false);
     }
     for (to, m) in out {
-        tables.send(to as u32, game::SOCIAL, m.encode());
+        tables.send(to, game::SOCIAL, m.encode());
     }
 }
 
@@ -688,7 +689,7 @@ fn close_trade(s: &mut Social, now: f32) {
 
 /// An accepted invitation: its session starts here.
 #[allow(clippy::too_many_arguments)]
-fn start(s: &mut Social, with: u8, kind: Kind, nonce: u16, inviter: bool, mates: &SocialMates, now: f32, out: &mut Vec<(u8, Msg)>) {
+fn start(s: &mut Social, with: PlayerId, kind: Kind, nonce: u16, inviter: bool, mates: &SocialMates, now: f32, out: &mut Vec<(PlayerId, Msg)>) {
     s.stats.accepted += 1;
     let name = mates.get(with).map_or_else(|| format!("Player {}", with + 1), |m| m.name.clone());
     let me = mates.me.unwrap_or(0);
@@ -875,7 +876,7 @@ fn hold(social: Res<Social>, mut intent: ResMut<MoveIntent>, mut control: ResMut
 fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<SocialMates>, mut wire_cv: ResMut<crate::caravan::PvpWire>, sim: Res<SimState>, mut caravan_gone: Local<Option<u16>>) {
     let now = real.elapsed_secs();
     let s = &mut *social;
-    let mut out: Vec<(u8, Msg)> = Vec::new();
+    let mut out: Vec<(PlayerId, Msg)> = Vec::new();
     let Some(me) = tables.me.filter(|_| tables.on) else {
         // Out of online: everything ends.
         if s.duel.is_some() || s.trade.is_some() || s.caravan.is_some() || s.wheel.is_some() || s.invites.out.is_some() || !s.invites.asked.is_empty() {
@@ -887,7 +888,7 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
     };
     let actions = tables.take_actions(game::SOCIAL);
     for (from, to, blob) in actions {
-        if to != me as u32 {
+        if to != me {
             continue;
         }
         let Some(m) = Msg::decode(&blob) else {
@@ -933,17 +934,19 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
                 let body = mates.get(from).map_or(0, |m| m.reference);
                 s.flights.extend(shots.into_iter().map(|w| heard_shot(w, body, 1.0)));
             }
-            Msg::Blows { shots, .. } => {
+            Msg::Blows { shots, struck, .. } => {
                 let body = mates.get(from).map_or(0, |m| m.reference);
-                let puppets = crate::hitvol::PLAYER_PUPPETS.start;
-                s.blows.extend(shots.into_iter().map(|w| heard_shot(w, body, 1e-3)).map(|(t, w, by, at, d)| {
-                    // The one struck is this player, or another's body here.
-                    let t = match t.0.checked_sub(puppets).filter(|_| crate::hitvol::is_player_puppet(t.0)).map(|id| id as u8) {
-                        Some(id) if mates.me == Some(id) => FormId::PLAYER_REF,
-                        Some(id) => mates.get(id).map_or(t, |m| FormId(m.reference)),
-                        None => t,
+                let struck = struck.into_iter().chain(std::iter::repeat(wire::NO_PLAYER));
+                s.blows.extend(shots.into_iter().zip(struck).filter_map(|(w, id)| {
+                    let (t, w, by, at, d) = heard_shot(w, body, 1e-3);
+                    // The one struck is this player, or another's body here (by its public
+                    // id; one not here now is struck nowhere).
+                    let t = match id {
+                        wire::NO_PLAYER => t,
+                        id if mates.me == Some(id) => FormId::PLAYER_REF,
+                        id => FormId(mates.get(id)?.reference),
                     };
-                    (t, w, by, at, d)
+                    Some((t, w, by, at, d))
                 }));
             }
             Msg::Thrown { velocity, .. } => {
@@ -983,7 +986,7 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
         }
     }
     // A player gone (left, lost): its sessions end.
-    let gone = |id: u8| mates.get(id).is_none_or(|m| m.lost);
+    let gone = |id: PlayerId| mates.get(id).is_none_or(|m| m.lost);
     // Stakes: the player who leaves or disconnects loses its own. One that left the
     // session (removed: its goodbye, or the host dropped it) loses, and this player is
     // paid. A link lost looks the same from both ends, so the session decides: the host
@@ -992,7 +995,7 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
     let host_lost = mates.me.is_none() || (mates.me != Some(0) && mates.get(0).is_some_and(|m| m.lost));
     s.host_lost_since = if host_lost { s.host_lost_since.or(Some(now)) } else { None };
     let dropped = mates.me.is_none() || s.host_lost_since.is_some_and(|t| now - t >= DROPPED_SECONDS);
-    let left = |id: u8| mates.me.is_some() && mates.get(id).is_none();
+    let left = |id: PlayerId| mates.me.is_some() && mates.get(id).is_none();
     for i in s.invites.asked.iter().map(|i| i.with).chain(s.invites.out.map(|o| o.with)).filter(|&i| gone(i)).collect::<Vec<_>>() {
         s.invites.gone(i);
     }
@@ -1022,11 +1025,11 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
         }
     }
     for (to, m) in out {
-        tables.send(to as u32, game::SOCIAL, m.encode());
+        tables.send(to, game::SOCIAL, m.encode());
     }
 }
 
-fn name_of(mates: &SocialMates, id: u8) -> String {
+fn name_of(mates: &SocialMates, id: PlayerId) -> String {
     mates.get(id).map_or_else(|| format!("Player {}", id + 1), |m| m.name.clone())
 }
 
@@ -1039,7 +1042,7 @@ fn invitation_word(kind: Kind) -> &'static str {
 }
 
 /// What the duel asked for.
-fn duel_outs(s: &mut Social, outs: Vec<Out>, mates: &SocialMates, now: f32, out: &mut Vec<(u8, Msg)>) {
+fn duel_outs(s: &mut Social, outs: Vec<Out>, mates: &SocialMates, now: f32, out: &mut Vec<(PlayerId, Msg)>) {
     let Some(with) = s.duel.as_ref().map(|d| d.with) else { return };
     for o in outs {
         match o {
@@ -1049,7 +1052,7 @@ fn duel_outs(s: &mut Social, outs: Vec<Out>, mates: &SocialMates, now: f32, out:
                 info!("online social: duel: the signal to draw");
                 s.sweep_at = Some(now);
             }
-            Out::Thrown => s.falls.push(u8::MAX),
+            Out::Thrown => s.falls.push(PlayerId::MAX),
             Out::TheyFall => {
                 info!("online social: duel: {} falls", name_of(mates, with));
                 s.falls.push(with);
@@ -1077,13 +1080,13 @@ fn duel_step(
 ) {
     let now = real.elapsed_secs();
     let s = &mut *social;
-    let mut out: Vec<(u8, Msg)> = Vec::new();
+    let mut out: Vec<(PlayerId, Msg)> = Vec::new();
     // The stake's caps, this player's only (each game moves its own player's).
     if s.duel_caps != 0 {
         let v = std::mem::take(&mut s.duel_caps);
         let done = if v < 0 { sim.world.remove_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, (-v) as i32).is_ok() } else { sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, v as i32).is_ok() };
         if done {
-            let with: Vec<u8> = s.duel.iter().map(|d| d.with).collect();
+            let with: Vec<PlayerId> = s.duel.iter().map(|d| d.with).collect();
             crate::wager::players(game::SOCIAL, fnv_game::caravan::CAPS, v, &with);
         }
         info!("online social: duel stake: {} {} caps{}; the player has {} caps", if v < 0 { "held" } else { "paid" }, v.abs(), if done { "" } else { " (failed)" }, caps_of(&sim));
@@ -1128,7 +1131,7 @@ fn duel_step(
         }
     }
     // This player lost: knocked down, thrown away from the winner.
-    if let Some(i) = s.falls.iter().position(|&f| f == u8::MAX) {
+    if let Some(i) = s.falls.iter().position(|&f| f == PlayerId::MAX) {
         s.falls.remove(i);
         let winner = s.duel.as_ref().and_then(|d| mates.get(d.with)).map_or(player.feet, |m| m.feet);
         let shove = duel::throw(player.feet, winner);
@@ -1146,7 +1149,7 @@ fn duel_step(
         }
     }
     for (to, m) in out {
-        tables.send(to as u32, game::SOCIAL, m.encode());
+        tables.send(to, game::SOCIAL, m.encode());
     }
 }
 
@@ -1206,7 +1209,7 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
         combat.remote_flights.extend(flights_heard);
         combat.remote_blows.extend(blows_heard);
     }
-    let others: Vec<u8> = mates.mates.iter().map(|m| m.id).filter(|&id| id != me).collect();
+    let others: Vec<PlayerId> = mates.mates.iter().map(|m| m.id).filter(|&id| id != me).collect();
     if others.is_empty() {
         return;
     }
@@ -1219,22 +1222,23 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
         for chunk in shots.chunks(wire::SHOTS_MAX) {
             let m = Msg::Shots { nonce: 0, shots: chunk.iter().map(|(p, w, by, a, b)| (p.0, w.0, by.0, a.map(|v| v.round() as i32), b.map(|v| v.round() as i32))).collect() };
             for &to in &others {
-                tables.send(u32::from(to), game::SOCIAL, m.encode());
+                tables.send(to, game::SOCIAL, m.encode());
             }
         }
     }
     for chunk in flights.chunks(wire::SHOTS_MAX) {
         let m = Msg::Flights { nonce: 0, shots: chunk.iter().map(|s| wire_shot(s, 1.0)).collect() };
         for &to in &others {
-            tables.send(u32::from(to), game::SOCIAL, m.encode());
+            tables.send(to, game::SOCIAL, m.encode());
         }
     }
     for chunk in blows.chunks(wire::SHOTS_MAX) {
-        // A player struck goes by its number (its actor here is another's there).
-        let number = |r: FormId| mates.mates.iter().find(|m| m.reference == r.0).map_or(r, |m| FormId(crate::hitvol::PLAYER_PUPPETS.start + u32::from(m.id)));
-        let m = Msg::Blows { nonce: 0, shots: chunk.iter().map(|&(t, w, by, at, d)| wire_shot(&(number(t), w, by, at, d), 1000.0)).collect() };
+        // A player struck goes by its public id (its actor here is another's there).
+        let player = |r: FormId| mates.mates.iter().find(|m| m.reference == r.0).map(|m| m.id);
+        let struck = chunk.iter().map(|b| player(b.0).unwrap_or(wire::NO_PLAYER)).collect();
+        let m = Msg::Blows { nonce: 0, shots: chunk.iter().map(|&(t, w, by, at, d)| wire_shot(&(if player(t).is_some() { FormId(0) } else { t }, w, by, at, d), 1000.0)).collect(), struck };
         for &to in &others {
-            tables.send(u32::from(to), game::SOCIAL, m.encode());
+            tables.send(to, game::SOCIAL, m.encode());
         }
     }
     for (explosion, point) in mine {
@@ -1244,13 +1248,13 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
         }
         let m = Msg::Blast { nonce: 0, explosion: explosion.0, point: point.map(|v| v.round() as i32) };
         for &to in &others {
-            tables.send(u32::from(to), game::SOCIAL, m.encode());
+            tables.send(to, game::SOCIAL, m.encode());
         }
     }
 }
 
 /// A trade message heard.
-fn trade_heard(s: &mut Social, m: Msg, sim: &SimState, now: f32, out: &mut Vec<(u8, Msg)>) {
+fn trade_heard(s: &mut Social, m: Msg, sim: &SimState, now: f32, out: &mut Vec<(PlayerId, Msg)>) {
     let Some(t) = s.trade.as_mut() else { return };
     let with = t.book.with;
     let have = |item: u32| sim.world.peek(FormId::PLAYER_REF).and_then(|p| p.inventory.as_ref()).map_or(0, |i| i.count(FormId(item)).clamp(0, u16::MAX as i32) as u16);
@@ -1318,7 +1322,7 @@ fn item_name(sim: &SimState, item: u32) -> String {
 fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: ResMut<Tables>, mut sim: ResMut<SimState>) {
     let now = real.elapsed_secs();
     let s = &mut *social;
-    let mut out: Vec<(u8, Msg)> = Vec::new();
+    let mut out: Vec<(PlayerId, Msg)> = Vec::new();
     // Caps given back.
     if s.refund > 0 {
         let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, s.refund as i32);
@@ -1329,7 +1333,7 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
     for (item, count, each) in std::mem::take(&mut s.sales) {
         let _ = sim.world.remove_item(FormId::PLAYER_REF, FormId(item), count as i32);
         let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, (each * count as u32) as i32);
-        let with: Vec<u8> = s.trade.iter().map(|t| t.book.with).collect();
+        let with: Vec<PlayerId> = s.trade.iter().map(|t| t.book.with).collect();
         crate::wager::players(crate::wager::TRADE, FormId(item), -i64::from(count), &with);
         crate::wager::players(crate::wager::TRADE, fnv_game::caravan::CAPS, i64::from(each) * i64::from(count), &[]);
     }
@@ -1359,7 +1363,7 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
         }
     }
     for (to, m) in out {
-        tables.send(to as u32, game::SOCIAL, m.encode());
+        tables.send(to, game::SOCIAL, m.encode());
     }
 }
 
@@ -1388,7 +1392,7 @@ fn trade_screen(
         return;
     };
     let with = t.book.with;
-    let mut out: Vec<(u8, Msg)> = Vec::new();
+    let mut out: Vec<(PlayerId, Msg)> = Vec::new();
     if !t.opened {
         input.clear();
         if active.0.is_none() && *state.get() == PlayState::Playing {
@@ -1446,7 +1450,7 @@ fn trade_screen(
         }
     }
     for (to, m) in out {
-        tables.send(to as u32, game::SOCIAL, m.encode());
+        tables.send(to, game::SOCIAL, m.encode());
     }
 }
 
@@ -1473,7 +1477,7 @@ fn caravan_bridge(mut social: ResMut<Social>, mut tables: ResMut<Tables>, mut wi
             crate::caravan::PvpOut::Bet { funds, offer, agreed } => Msg::CaravanBet { nonce, funds, ante: offer.unwrap_or(wire::NO_OFFER), agreed },
             crate::caravan::PvpOut::Forfeit => Msg::Quit { nonce },
         };
-        tables.send(with as u32, game::SOCIAL, m.encode());
+        tables.send(with, game::SOCIAL, m.encode());
     }
     // The menu closed (or never opened): the session is over.
     if *opened && wire.open.is_none() && wire.playing.is_none() {
@@ -1485,8 +1489,8 @@ fn caravan_bridge(mut social: ResMut<Social>, mut tables: ResMut<Tables>, mut wi
 
 impl Social {
     /// Whether this player asked for session `nonce`: its nonces carry its id.
-    fn asked_by_me(&self, nonce: u16, me: Option<u8>) -> bool {
-        me.is_some_and(|me| (nonce >> 12) as u8 == (me & 0xF))
+    fn asked_by_me(&self, nonce: u16, me: Option<PlayerId>) -> bool {
+        me.is_some_and(|me| u32::from(nonce >> 12) == (me & 0xF))
     }
 }
 

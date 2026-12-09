@@ -37,14 +37,14 @@ pub struct Stake {
     /// This player's caps.
     pub funds: u32,
     /// The other players, by id.
-    pub others: BTreeMap<u8, Seat>,
+    pub others: BTreeMap<u32, Seat>,
     /// This player's last offer sent.
     pub sent: Option<u32>,
     pub agreed: Option<u32>,
 }
 
 impl Stake {
-    pub fn new(leads: bool, funds: u32, others: impl IntoIterator<Item = u8>) -> Stake {
+    pub fn new(leads: bool, funds: u32, others: impl IntoIterator<Item = u32>) -> Stake {
         Stake { leads, funds, others: others.into_iter().map(|id| (id, Seat::default())).collect(), ..Stake::default() }
     }
 
@@ -116,7 +116,7 @@ impl Stake {
 
     /// Player `from`'s caps and its offer, when it made one; `agreed`: the leader's
     /// announcement of the stake.
-    pub fn heard(&mut self, from: u8, funds: u32, offer: Option<u32>, agreed: bool) {
+    pub fn heard(&mut self, from: u32, funds: u32, offer: Option<u32>, agreed: bool) {
         let seat = self.others.entry(from).or_default();
         seat.funds = Some(funds);
         if offer.is_some() {
@@ -135,7 +135,7 @@ impl Stake {
     }
 
     /// A player gone before the stake was agreed (the game may go on without it).
-    pub fn left(&mut self, from: u8) {
+    pub fn left(&mut self, from: u32) {
         self.others.remove(&from);
         if self.open() {
             self.decide();
@@ -174,13 +174,13 @@ mod tests {
     /// The games of players 0 (the leader), 1, 2 ... with these caps, every caps message
     /// passed.
     fn table(caps: &[u32]) -> Vec<Stake> {
-        let ids: Vec<u8> = (0..caps.len() as u8).collect();
-        let mut t: Vec<Stake> = caps.iter().enumerate().map(|(i, &c)| Stake::new(i == 0, c, ids.iter().copied().filter(|&j| j != i as u8))).collect();
+        let ids: Vec<u32> = (0..caps.len() as u32).collect();
+        let mut t: Vec<Stake> = caps.iter().enumerate().map(|(i, &c)| Stake::new(i == 0, c, ids.iter().copied().filter(|&j| j != i as u32))).collect();
         for i in 0..t.len() {
             for j in 0..t.len() {
                 if i != j {
                     let f = t[i].funds;
-                    t[j].heard(i as u8, f, None, false);
+                    t[j].heard(i as u32, f, None, false);
                 }
             }
         }
@@ -194,7 +194,7 @@ mod tests {
         let (f, was) = (t[from].funds, t[0].agreed);
         let agreed = from == 0 && t[0].agreed.is_some();
         for j in (0..t.len()).filter(|&j| j != from) {
-            t[j].heard(from as u8, f, Some(o), agreed);
+            t[j].heard(from as u32, f, Some(o), agreed);
         }
         if was.is_none() {
             if let Some(v) = t[0].agreed {

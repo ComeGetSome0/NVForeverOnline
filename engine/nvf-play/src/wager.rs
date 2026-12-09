@@ -34,7 +34,7 @@ pub struct Wager {
     pub item: u32,
     pub change: i32,
     /// The players who may win a stake.
-    pub with: Vec<u8>,
+    pub with: Vec<u32>,
     /// The fall this makes in the inventory here (less than the stake when the game only
     /// moves the difference at its end).
     pub falls: i32,
@@ -66,7 +66,7 @@ fn note(w: Wager) {
     }
 }
 
-fn simple(game: u8, payer: Payer, place: u32, item: FormId, change: i64, with: &[u8]) {
+fn simple(game: u8, payer: Payer, place: u32, item: FormId, change: i64, with: &[u32]) {
     let change = change.clamp(i64::from(-i32::MAX), i64::from(i32::MAX)) as i32;
     note(Wager { game, payer, place, item: item.0, change, with: with.to_vec(), falls: (-change).max(0) });
 }
@@ -87,7 +87,7 @@ pub fn npc(game: u8, npc: FormId, item: FormId, change: i64) {
 }
 
 /// A thing staked against, or handed to, the players `with` (or won or got of them).
-pub fn players(game: u8, item: FormId, change: i64, with: &[u8]) {
+pub fn players(game: u8, item: FormId, change: i64, with: &[u32]) {
     if change != 0 {
         simple(game, Payer::Players, 0, item, change, with);
     }
@@ -121,7 +121,7 @@ mod tests {
         settled(6, 200, 200);
         let got = take();
         assert_eq!(got.iter().map(|w| (w.change, w.falls)).collect::<Vec<_>>(), [(-20, 20), (40, 0), (-200, 50), (150, 0)]);
-        assert_eq!((got[0].place, got[1].with.as_slice()), (7, &[3u8][..]));
+        assert_eq!((got[0].place, got[1].with.as_slice()), (7, &[3u32][..]));
         house(6, -5);
         set_online(false);
         assert!(take().is_empty(), "off again: nothing left");

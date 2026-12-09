@@ -5,6 +5,7 @@
 //! key.
 //! A slice with a reason it cannot be chosen shows the reason and does nothing.
 
+use crate::online::PlayerId;
 use super::wire::Kind;
 use bevy::math::Vec2;
 
@@ -22,7 +23,7 @@ pub fn slice_at(p: Vec2) -> usize {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wheel {
     /// The player the wheel is for.
-    pub with: u8,
+    pub with: PlayerId,
     pub name: String,
     pub picked: usize,
     pointer: Vec2,
@@ -43,7 +44,7 @@ pub enum Step {
 }
 
 impl Wheel {
-    pub fn new(with: u8, name: String) -> Wheel {
+    pub fn new(with: PlayerId, name: String) -> Wheel {
         Wheel { with, name, picked: 0, pointer: Vec2::ZERO, refusals: [None, None, None] }
     }
 

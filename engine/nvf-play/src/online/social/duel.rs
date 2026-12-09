@@ -15,6 +15,7 @@
 //! winner's game pays it back with the other's, a draw or a duel called off before the draw
 //! gives it back, and a player who leaves during the draw loses it to the one who stays.
 
+use crate::online::PlayerId;
 use super::wire::{Msg, NO_OFFER};
 use crate::stake::Stake;
 
@@ -139,7 +140,7 @@ pub enum Phase {
     /// The signal came at `since`: shoot.
     Draw { since: f32 },
     /// `winner` (a player id; None: nobody) at `since`.
-    Over { winner: Option<u8>, since: f32 },
+    Over { winner: Option<PlayerId>, since: f32 },
     /// Finished: drop it.
     Done,
 }
@@ -173,8 +174,8 @@ pub enum BetKey {
 
 #[derive(Debug, Clone)]
 pub struct Duel {
-    pub with: u8,
-    pub me: u8,
+    pub with: PlayerId,
+    pub me: PlayerId,
     pub nonce: u16,
     /// The challenger: it starts the countdown and judges the hits.
     pub referee: bool,
@@ -194,12 +195,12 @@ pub struct Duel {
 
 impl Duel {
     /// A duel with no stake, straight to the positions.
-    pub fn new(me: u8, with: u8, nonce: u16, referee: bool, now: f32) -> Duel {
+    pub fn new(me: PlayerId, with: PlayerId, nonce: u16, referee: bool, now: f32) -> Duel {
         Duel { with, me, nonce, referee, phase: Phase::Positioning, since: now, mine: Stance::NoPistol, theirs_ready: false, sent_ready: None, both_since: None, hit_sent: false, told: None, stake: Stake::default(), held: 0, funds_sent: true }
     }
 
     /// A duel that first agrees a stake; this player has `funds` caps.
-    pub fn staked(me: u8, with: u8, nonce: u16, referee: bool, now: f32, funds: u32) -> Duel {
+    pub fn staked(me: PlayerId, with: PlayerId, nonce: u16, referee: bool, now: f32, funds: u32) -> Duel {
         Duel { phase: Phase::Staking, stake: Stake::new(referee, funds, [with]), funds_sent: false, ..Duel::new(me, with, nonce, referee, now) }
     }
 
@@ -380,7 +381,7 @@ impl Duel {
             }
             Phase::Draw { since } if now - since >= DRAW_SECONDS => {
                 if self.referee {
-                    out.push(Out::Send(Msg::DuelOver { nonce: self.nonce, winner: 255 }));
+                    out.push(Out::Send(Msg::DuelOver { nonce: self.nonce, winner: super::wire::NO_PLAYER }));
                 }
                 out.extend(self.over(None, now));
             }
@@ -403,7 +404,7 @@ impl Duel {
         }
     }
 
-    fn over(&mut self, winner: Option<u8>, now: f32) -> Vec<Out> {
+    fn over(&mut self, winner: Option<PlayerId>, now: f32) -> Vec<Out> {
         self.phase = Phase::Over { winner, since: now };
         let v = self.held;
         let caps = |line: &str| if v > 0 { format!("{line} and {v} caps") } else { line.to_string() };
@@ -464,7 +465,7 @@ impl Duel {
                 out.extend(self.over(Some(self.with), now));
                 out
             }
-            Msg::DuelOver { winner, .. } if !self.referee && !matches!(self.phase, Phase::Over { .. } | Phase::Done) => self.over((winner != 255).then_some(winner), now),
+            Msg::DuelOver { winner, .. } if !self.referee && !matches!(self.phase, Phase::Over { .. } | Phase::Done) => self.over((winner != super::wire::NO_PLAYER).then_some(winner), now),
             Msg::DuelBet { funds, ante, agreed, .. } if self.staking() => {
                 let was = self.stake.agreed;
                 self.stake.heard(self.with, funds, (ante != NO_OFFER).then_some(ante), agreed);
@@ -643,7 +644,7 @@ mod tests {
         let Phase::Countdown { draw_at } = c.phase else { panic!() };
         c.step(draw_at, Stance::Ready, "B", 0);
         let o = c.step(draw_at + DRAW_SECONDS + 0.01, Stance::Ready, "B", 0);
-        assert!(o.contains(&Out::Send(Msg::DuelOver { nonce: 2, winner: 255 })) && says(&o, "draw"));
+        assert!(o.contains(&Out::Send(Msg::DuelOver { nonce: 2, winner: crate::online::social::wire::NO_PLAYER })) && says(&o, "draw"));
     }
 
     #[test]

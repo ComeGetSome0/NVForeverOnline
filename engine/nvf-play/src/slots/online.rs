@@ -113,7 +113,7 @@ pub(super) fn exchange(
                         play.multiple,
                         if forced.is_some() { " (its test line)" } else { "" }
                     );
-                    out.push((u32::from(from), SlotsAction::Roll(play).encode()));
+                    out.push((from, SlotsAction::Roll(play).encode()));
                 }
                 SlotsAction::Roll(p) if Some(p.player) == me && !host => rolled = Some(p),
                 _ => {}

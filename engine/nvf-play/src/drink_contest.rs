@@ -293,7 +293,7 @@ pub fn npc_drinker(rt: &mut crate::script::Runtime, sim: &mut SimState, r: FormI
 }
 
 /// This player as a drinker (`id` the online id, 0 alone).
-pub fn player_drinker(rt: &mut crate::script::Runtime, sim: &mut SimState, id: u8, name: &str) -> Drinker {
+pub fn player_drinker(rt: &mut crate::script::Runtime, sim: &mut SimState, id: u32, name: &str) -> Drinker {
     let endurance = with_world(rt, sim, |rt| fnv_game::functions::actor_value(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::ENDURANCE).unwrap_or(5.0));
     Drinker { who: Who::Player(id), name: name.into(), endurance: endurance.round().clamp(1.0, 10.0) as u8 }
 }

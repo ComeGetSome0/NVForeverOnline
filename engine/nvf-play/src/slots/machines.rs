@@ -8,6 +8,7 @@
 //! long ago, and the reels turn from the stops last seen [design: the views come every
 //! 0.25 s; a view missed shows the reels at the new stops].
 
+use crate::online::PlayerId;
 use super::{reel_positions, Phase, SlotsScreen, REEL_STOPS};
 use crate::online::minigames::tables::{game, SlotsView, Tables, VIEW_STALE};
 use crate::pause::AidTime;
@@ -23,7 +24,7 @@ pub enum Player {
     /// This player's, the open menu's.
     Me,
     /// Another online player's (its id).
-    Other(u8),
+    Other(PlayerId),
 }
 
 /// A machine in use and where its reels are.

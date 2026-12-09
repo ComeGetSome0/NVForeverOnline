@@ -20,6 +20,7 @@
 //! Every blob here is little-endian, its game's own layout ([`BlackjackView`] and the
 //! others); one that does not parse is ignored.
 
+use crate::online::PlayerId;
 use bevy::prelude::*;
 use fnv_game::blackjack::shared::SeatLog;
 use fnv_game::blackjack::{Action, Card, Outcome, Phase};
@@ -91,21 +92,21 @@ pub const VIEW_STALE: f32 = 3.0;
 pub struct Tables {
     /// An online session is on.
     pub on: bool,
-    /// This player's id in it.
-    pub me: Option<u8>,
+    /// This player's public id in it.
+    pub me: Option<PlayerId>,
     /// This game hosts the session.
     pub host: bool,
-    pub names: HashMap<u8, String>,
+    pub names: HashMap<PlayerId, String>,
     /// The players near this one (same place, within [`WATCH_RANGE`]).
-    pub near: Vec<u8>,
+    pub near: Vec<PlayerId>,
     /// What this player's table shows now (table, game, blob).
     pub out: Option<(u32, u8, Vec<u8>)>,
     /// Actions for other players' tables, to send.
     pub actions_out: Vec<(u32, u8, Vec<u8>)>,
     /// The others' views: table, game, blob, when heard (real seconds).
-    pub seen: HashMap<u8, (u32, u8, Vec<u8>, f32)>,
+    pub seen: HashMap<PlayerId, (u32, u8, Vec<u8>, f32)>,
     /// Actions from the others for this player's tables: from, table, game, blob.
-    pub actions_in: Vec<(u8, u32, u8, Vec<u8>)>,
+    pub actions_in: Vec<(PlayerId, u32, u8, Vec<u8>)>,
     /// An online server's: the slots it rolled for its players (`online::wagers` pays only
     /// what they paid).
     pub rolls: Vec<SlotsPlay>,
@@ -120,28 +121,28 @@ impl Tables {
     }
 
     /// The view of `player`'s table, if fresh.
-    pub fn view(&self, player: u8) -> Option<(u32, u8, &[u8])> {
+    pub fn view(&self, player: PlayerId) -> Option<(u32, u8, &[u8])> {
         self.seen.get(&player).map(|(t, g, b, _)| (*t, *g, b.as_slice()))
     }
 
     /// The game `player` is at, if any.
-    pub fn at_table(&self, player: u8) -> Option<u8> {
+    pub fn at_table(&self, player: PlayerId) -> Option<u8> {
         self.view(player).map(|v| v.1)
     }
 
     /// A near player whose view is of `table` at `game`, and the view (the first found).
     /// Every nearby player at `table` playing `game`, with its view (a table with three or
     /// four players has the owner and its joined players all there).
-    pub fn near_at_all(&self, table: u32, game: u8) -> impl Iterator<Item = (u8, &[u8])> + '_ {
+    pub fn near_at_all(&self, table: u32, game: u8) -> impl Iterator<Item = (PlayerId, &[u8])> + '_ {
         self.near.iter().filter_map(move |p| self.view(*p).filter(|v| v.0 == table && v.1 == game).map(|v| (*p, v.2)))
     }
 
-    pub fn near_at(&self, table: u32, game: u8) -> Option<(u8, &[u8])> {
+    pub fn near_at(&self, table: u32, game: u8) -> Option<(PlayerId, &[u8])> {
         self.near.iter().find_map(|p| self.view(*p).filter(|v| v.0 == table && v.1 == game).map(|v| (*p, v.2)))
     }
 
     /// Take the actions sent for this game's tables.
-    pub fn take_actions(&mut self, game: u8) -> Vec<(u8, u32, Vec<u8>)> {
+    pub fn take_actions(&mut self, game: u8) -> Vec<(PlayerId, u32, Vec<u8>)> {
         let mut out = Vec::new();
         self.actions_in.retain(|(from, table, g, blob)| {
             if *g == game {
@@ -154,7 +155,7 @@ impl Tables {
         out
     }
 
-    pub fn name(&self, player: u8) -> String {
+    pub fn name(&self, player: PlayerId) -> String {
         self.names.get(&player).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| if player == 0 { "Host".into() } else { format!("Player {player}") })
     }
 }
@@ -330,7 +331,7 @@ pub struct HandView {
 /// A seat at a blackjack table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeatView {
-    pub player: u8,
+    pub player: PlayerId,
     pub bet: u32,
     pub ready: bool,
     pub waiting: bool,
@@ -343,7 +344,7 @@ pub struct SeatView {
 /// A blackjack table: its owner's (shared, `fnv_game::blackjack::shared`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlackjackView {
-    pub owner: u8,
+    pub owner: PlayerId,
     pub round: u32,
     pub phase: Phase,
     pub dealer: Vec<Card>,
@@ -356,11 +357,11 @@ pub struct BlackjackView {
 impl BlackjackView {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::default();
-        w.u8(self.owner).u32(self.round).u8(phase_code(self.phase)).u8(u8::from(self.hole_shown)).u32(self.min_bet).u32(self.max_bet);
+        w.u32(self.owner).u32(self.round).u8(phase_code(self.phase)).u8(u8::from(self.hole_shown)).u32(self.min_bet).u32(self.max_bet);
         cards(&mut w, &self.dealer);
         w.u8(self.seats.len() as u8);
         for s in &self.seats {
-            w.u8(s.player).u32(s.bet).u8(u8::from(s.ready) | u8::from(s.waiting) << 1 | u8::from(s.chose) << 2);
+            w.u32(s.player).u32(s.bet).u8(u8::from(s.ready) | u8::from(s.waiting) << 1 | u8::from(s.chose) << 2);
             w.u32(s.log.round).u32(s.log.bet);
             cards(&mut w, &s.log.cards);
             w.u8(s.log.actions.len() as u8);
@@ -378,7 +379,7 @@ impl BlackjackView {
 
     pub fn decode(b: &[u8]) -> Option<BlackjackView> {
         let mut r = R(b);
-        let owner = r.u8()?;
+        let owner = r.u32()?;
         let round = r.u32()?;
         let phase = phase_of(r.u8()?)?;
         let hole_shown = r.u8()? != 0;
@@ -390,7 +391,7 @@ impl BlackjackView {
         }
         let mut seats = Vec::with_capacity(n);
         for _ in 0..n {
-            let player = r.u8()?;
+            let player = r.u32()?;
             let bet = r.u32()?;
             let flags = r.u8()?;
             let log_round = r.u32()?;
@@ -411,7 +412,7 @@ impl BlackjackView {
         r.done().then_some(BlackjackView { owner, round, phase, dealer, hole_shown, min_bet, max_bet, seats })
     }
 
-    pub fn of(owner: u8, t: &fnv_game::blackjack::shared::Shared) -> BlackjackView {
+    pub fn of(owner: PlayerId, t: &fnv_game::blackjack::shared::Shared) -> BlackjackView {
         BlackjackView {
             owner,
             round: t.round,
@@ -481,7 +482,7 @@ pub struct RouletteView {
     pub chips: u32,
     /// The player whose wheel it is (`crate::roulette::OnlineSeat`): this one, or the owner
     /// it bets at.
-    pub owner: u8,
+    pub owner: PlayerId,
     /// The owner's spins so far (a new one starts the others' wheels).
     pub spin: u32,
     /// The spin's sequence (1–3) and how far in it is, seconds.
@@ -498,7 +499,7 @@ impl RouletteView {
         for (p, n) in self.bets.iter().take(60) {
             w.str(p).u32(*n);
         }
-        w.u8(self.owner).u32(self.spin).u8(self.clip).f32(self.elapsed).u8(u8::from(self.done));
+        w.u32(self.owner).u32(self.spin).u8(self.clip).f32(self.elapsed).u8(u8::from(self.done));
         w.0
     }
 
@@ -512,7 +513,7 @@ impl RouletteView {
         for _ in 0..n {
             bets.push((r.str()?, r.u32()?));
         }
-        let (owner, spin, clip, elapsed, done) = (r.u8()?, r.u32()?, r.u8()?, r.f32()?, r.u8()? != 0);
+        let (owner, spin, clip, elapsed, done) = (r.u32()?, r.u32()?, r.u8()?, r.f32()?, r.u8()? != 0);
         r.done().then_some(RouletteView { bets, spinning, pocket, chips, owner, spin, clip, elapsed, done })
     }
 }
@@ -525,7 +526,7 @@ impl RouletteView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotsPlay {
     pub machine: u32,
-    pub player: u8,
+    pub player: PlayerId,
     pub spin: u32,
     pub bet: u32,
     pub to: [u8; 3],
@@ -554,7 +555,7 @@ impl SlotsAction {
                 };
             }
             SlotsAction::Roll(p) => {
-                w.u8(1).u32(p.machine).u8(p.player).u32(p.spin).u32(p.bet).u8(p.to[0]).u8(p.to[1]).u8(p.to[2]).u32(p.multiple);
+                w.u8(1).u32(p.machine).u32(p.player).u32(p.spin).u32(p.bet).u8(p.to[0]).u8(p.to[1]).u8(p.to[2]).u32(p.multiple);
             }
         }
         w.0
@@ -572,7 +573,7 @@ impl SlotsAction {
                 };
                 SlotsAction::Spin { machine, casino, spin, bet, forced }
             }
-            1 => SlotsAction::Roll(SlotsPlay { machine: r.u32()?, player: r.u8()?, spin: r.u32()?, bet: r.u32()?, to: [r.u8()?, r.u8()?, r.u8()?], multiple: r.u32()? }),
+            1 => SlotsAction::Roll(SlotsPlay { machine: r.u32()?, player: r.u32()?, spin: r.u32()?, bet: r.u32()?, to: [r.u8()?, r.u8()?, r.u8()?], multiple: r.u32()? }),
             _ => return None,
         };
         r.done().then_some(a)
@@ -622,14 +623,17 @@ impl SlotsView {
 }
 
 /// Who throws for a darts side: a player, or [`DARTS_AI`].
-pub const DARTS_AI: u8 = 255;
+pub const DARTS_AI: PlayerId = PlayerId::MAX;
+
+/// Nobody throws (a players' match between turns): [`DartsView::thrower`].
+pub const NOBODY_THROWS: PlayerId = PlayerId::MAX;
 
 /// A darts board: the sides (who, score, this turn's darts as hit codes), whose turn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DartsView {
-    pub owner: u8,
+    pub owner: PlayerId,
     pub stake: u32,
-    pub sides: Vec<(u8, u32, Vec<fnv_game::darts::Hit>)>,
+    pub sides: Vec<(PlayerId, u32, Vec<fnv_game::darts::Hit>)>,
     pub up: u8,
     pub turn_over: bool,
     pub winner: Option<u8>,
@@ -650,11 +654,11 @@ pub struct DartsView {
     /// weapon away as the thrower's game does.
     pub foe: u32,
     /// A players' match (items 126, 128): the players by seat (the owner first), whether
-    /// they play as two teams (seats 0 and 2 against 1 and 3), and who throws now (255:
-    /// nobody). Empty for a match against the game's opponent or practice.
-    pub players: Vec<u8>,
+    /// they play as two teams (seats 0 and 2 against 1 and 3), and who throws now
+    /// ([`NOBODY_THROWS`]: nobody). Empty for a match against the game's opponent or practice.
+    pub players: Vec<PlayerId>,
     pub teams: bool,
-    pub thrower: u8,
+    pub thrower: PlayerId,
     /// A match being gathered at the board ([`crate::match_lobby`]).
     pub lobby: Option<crate::match_lobby::LobbyView>,
     /// A players' match's stake ([`StakeView`]): from the gathering's end until the match
@@ -678,9 +682,9 @@ fn read_hit(r: &mut R) -> Option<fnv_game::darts::Hit> {
 /// (each loses its own; the others share it).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StakeView {
-    pub seats: Vec<(u8, u32, Option<u32>)>,
+    pub seats: Vec<(PlayerId, u32, Option<u32>)>,
     pub agreed: Option<u32>,
-    pub gone: Vec<u8>,
+    pub gone: Vec<PlayerId>,
 }
 
 /// No offer yet, on the wire.
@@ -690,12 +694,12 @@ impl StakeView {
     pub fn write(&self, w: &mut W) {
         w.u8(self.seats.len().min(4) as u8);
         for (p, funds, offer) in self.seats.iter().take(4) {
-            w.u8(*p).u32(*funds).u32(offer.unwrap_or(NO_OFFER));
+            w.u32(*p).u32(*funds).u32(offer.unwrap_or(NO_OFFER));
         }
         w.u32(self.agreed.unwrap_or(NO_OFFER));
         w.u8(self.gone.len().min(4) as u8);
         for p in self.gone.iter().take(4) {
-            w.u8(*p);
+            w.u32(*p);
         }
     }
 
@@ -706,7 +710,7 @@ impl StakeView {
         }
         let mut seats = Vec::new();
         for _ in 0..n {
-            seats.push((r.u8()?, r.u32()?, Some(r.u32()?).filter(|o| *o != NO_OFFER)));
+            seats.push((r.u32()?, r.u32()?, Some(r.u32()?).filter(|o| *o != NO_OFFER)));
         }
         let agreed = Some(r.u32()?).filter(|o| *o != NO_OFFER);
         let ng = r.u8()? as usize;
@@ -715,7 +719,7 @@ impl StakeView {
         }
         let mut gone = Vec::new();
         for _ in 0..ng {
-            gone.push(r.u8()?);
+            gone.push(r.u32()?);
         }
         Some(StakeView { seats, agreed, gone })
     }
@@ -724,11 +728,11 @@ impl StakeView {
 impl DartsView {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::default();
-        w.u8(self.owner).u32(self.stake).u8(self.up).u8(u8::from(self.turn_over) | u8::from(self.open_seat) << 1).u8(self.winner.unwrap_or(255));
+        w.u32(self.owner).u32(self.stake).u8(self.up).u8(u8::from(self.turn_over) | u8::from(self.open_seat) << 1).u8(self.winner.unwrap_or(255));
         w.f32(self.aim.0).f32(self.aim.1);
         w.u8(self.sides.len() as u8);
         for (who, score, darts) in &self.sides {
-            w.u8(*who).u32(*score).u8(darts.len() as u8);
+            w.u32(*who).u32(*score).u8(darts.len() as u8);
             for h in darts {
                 hit_code(&mut w, *h);
             }
@@ -747,9 +751,9 @@ impl DartsView {
         if !self.players.is_empty() || self.lobby.is_some() || self.bets.is_some() {
             w.u8(self.players.len().min(4) as u8);
             for p in self.players.iter().take(4) {
-                w.u8(*p);
+                w.u32(*p);
             }
-            w.u8(u8::from(self.teams)).u8(self.thrower);
+            w.u8(u8::from(self.teams)).u32(self.thrower);
             match &self.lobby {
                 Some(l) => {
                     w.u8(1);
@@ -769,7 +773,7 @@ impl DartsView {
 
     pub fn decode(b: &[u8]) -> Option<DartsView> {
         let mut r = R(b);
-        let owner = r.u8()?;
+        let owner = r.u32()?;
         let stake = r.u32()?;
         let up = r.u8()?;
         let flags = r.u8()?;
@@ -781,7 +785,7 @@ impl DartsView {
         }
         let mut sides = Vec::new();
         for _ in 0..n {
-            let who = r.u8()?;
+            let who = r.u32()?;
             let score = r.u32()?;
             let nd = r.u8()? as usize;
             let mut darts = Vec::new();
@@ -802,14 +806,14 @@ impl DartsView {
             flights.push((r.u8()?, r.f32()?, r.f32()?));
         }
         let foe = r.u32()?;
-        let (mut players, mut teams, mut thrower, mut lobby) = (Vec::new(), false, 255, None);
+        let (mut players, mut teams, mut thrower, mut lobby) = (Vec::new(), false, NOBODY_THROWS, None);
         if !r.done() {
             let np = r.u8()? as usize;
             for _ in 0..np.min(4) {
-                players.push(r.u8()?);
+                players.push(r.u32()?);
             }
             teams = r.u8()? != 0;
-            thrower = r.u8()?;
+            thrower = r.u32()?;
             if r.u8()? != 0 {
                 lobby = Some(crate::match_lobby::LobbyView::read(&mut r)?);
             }
@@ -866,7 +870,7 @@ impl DartsAction {
 }
 
 /// No player (a fillet challenge nobody has matched yet).
-const NOBODY: u8 = 255;
+const NOBODY: PlayerId = PlayerId::MAX;
 
 /// A five finger fillet table as its player plays it.
 #[derive(Debug, Clone, PartialEq)]
@@ -892,29 +896,29 @@ pub struct DuelView {
     /// The prompts' seed, the same for both racers.
     pub seed: u64,
     /// The other racer; `None` while the challenge is open.
-    pub foe: Option<u8>,
+    pub foe: Option<PlayerId>,
     /// Seconds raced (in the rounds).
     pub seconds: f32,
     /// A race of up to four (item 128): the racers it is for, this one counted, and all
     /// the other racers once it runs ([`NOBODY`] for an empty place).
     pub want: u8,
-    pub rivals: [u8; 3],
+    pub rivals: [PlayerId; 3],
 }
 
 impl DuelView {
     /// The other racers of a race under way.
-    pub fn rivals(&self) -> impl Iterator<Item = u8> + '_ {
+    pub fn rivals(&self) -> impl Iterator<Item = PlayerId> + '_ {
         self.rivals.iter().copied().filter(|r| *r != NOBODY)
     }
 
     /// Whether it races `p`.
-    pub fn races(&self, p: u8) -> bool {
+    pub fn races(&self, p: PlayerId) -> bool {
         self.foe == Some(p) || self.rivals().any(|r| r == p)
     }
 }
 
 /// The places of [`DuelView::rivals`], from a list.
-pub fn rival_places(list: &[u8]) -> [u8; 3] {
+pub fn rival_places(list: &[PlayerId]) -> [PlayerId; 3] {
     let mut out = [NOBODY; 3];
     for (o, r) in out.iter_mut().zip(list) {
         *o = *r;
@@ -955,10 +959,10 @@ impl FilletView {
         match self.duel {
             None => w.u8(0),
             Some(d) => {
-                w.u8(1).u32(d.bet).u32(d.seed as u32).u32((d.seed >> 32) as u32).u8(d.foe.unwrap_or(NOBODY)).f32(d.seconds);
+                w.u8(1).u32(d.bet).u32(d.seed as u32).u32((d.seed >> 32) as u32).u32(d.foe.unwrap_or(NOBODY)).f32(d.seconds);
                 // A race of more than two: a trailing part.
                 if d.want > 2 || d.rivals().count() > 1 {
-                    w.u8(d.want).u8(d.rivals[0]).u8(d.rivals[1]).u8(d.rivals[2]);
+                    w.u8(d.want).u32(d.rivals[0]).u32(d.rivals[1]).u32(d.rivals[2]);
                 }
                 &mut w
             }
@@ -980,13 +984,13 @@ impl FilletView {
             state: r.u8()?,
             duel: match r.u8()? {
                 0 => None,
-                _ => Some(DuelView { bet: r.u32()?, seed: r.u32()? as u64 | (r.u32()? as u64) << 32, foe: Some(r.u8()?).filter(|f| *f != NOBODY), seconds: r.f32()?, want: 2, rivals: [NOBODY; 3] }),
+                _ => Some(DuelView { bet: r.u32()?, seed: r.u32()? as u64 | (r.u32()? as u64) << 32, foe: Some(r.u32()?).filter(|f| *f != NOBODY), seconds: r.f32()?, want: 2, rivals: [NOBODY; 3] }),
             },
         };
         let mut v = v;
         if let (Some(d), false) = (v.duel.as_mut(), r.done()) {
             d.want = r.u8()?;
-            d.rivals = [r.u8()?, r.u8()?, r.u8()?];
+            d.rivals = [r.u32()?, r.u32()?, r.u32()?];
             if let (NOBODY, Some(f)) = (d.rivals[0], d.foe) {
                 d.rivals[0] = f;
             }
@@ -1207,7 +1211,7 @@ pub(crate) fn publish(
         out = p.online_view(&tables).map(|(id, blob)| (id, game::POKER, blob));
     }
     if let Some(mate) = pvp.and_then(|w| w.playing) {
-        at = Some((game::CARAVAN, mate as u32));
+        at = Some((game::CARAVAN, mate));
     }
     // An arm wrestling match this game decides (`crate::online::minigames::armwrestle`), when no other
     // table of this player's is open.
@@ -1377,7 +1381,7 @@ mod tests {
             foe: 0x0015_D787,
             players: Vec::new(),
             teams: false,
-            thrower: 255,
+            thrower: NOBODY_THROWS,
             lobby: None,
             bets: None,
         };

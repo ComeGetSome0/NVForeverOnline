@@ -11,11 +11,15 @@
 //! - Caps: each player's buy-in and settling stay their own (`settle`, at leaving); a
 //!   guest leaves with its stack as the owner's table last showed it.
 
+use crate::online::PlayerId;
 use crate::online::minigames::tables::{R, W};
 use fnv_game::poker::{Action, Card, HandValue, Legal, Seat, Street, Style, Table};
 
 /// `player` of a seat no person sits in.
-pub const NOBODY: u8 = 255;
+pub const NOBODY: PlayerId = PlayerId::MAX;
+
+/// No seat: [`TableView::to_act`] on the wire.
+const NO_SEAT: u8 = 255;
 /// A card the view does not show.
 const HIDDEN: u8 = 255;
 /// Seconds a guest's or owner's view may go unheard before the other counts it gone
@@ -27,7 +31,7 @@ pub const JOIN_EVERY: f32 = 1.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeatView {
     pub name: String,
-    pub player: u8,
+    pub player: PlayerId,
     pub stack: u32,
     pub bet: u32,
     pub put_in: u32,
@@ -42,7 +46,7 @@ pub struct SeatView {
 /// The owner's table, as the others see it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableView {
-    pub owner: u8,
+    pub owner: PlayerId,
     /// The casino's deck letter (`Casino::deck`).
     pub casino: char,
     pub hand: u32,
@@ -66,7 +70,7 @@ pub struct TableView {
 pub enum PeerView {
     Table(TableView),
     /// A guest at `owner`'s table.
-    Guest { owner: u8 },
+    Guest { owner: PlayerId },
 }
 
 const TAG_TABLE: u8 = 0;
@@ -103,10 +107,10 @@ impl PeerView {
         let mut w = W::default();
         match self {
             PeerView::Guest { owner } => {
-                w.u8(TAG_GUEST).u8(*owner);
+                w.u8(TAG_GUEST).u32(*owner);
             }
             PeerView::Table(v) => {
-                w.u8(TAG_TABLE).u8(v.owner).u8(v.casino as u8).u32(v.hand).u8(v.button).u8(street_code(v.street)).u8(v.to_act.unwrap_or(NOBODY));
+                w.u8(TAG_TABLE).u32(v.owner).u8(v.casino as u8).u32(v.hand).u8(v.button).u8(street_code(v.street)).u8(v.to_act.unwrap_or(NO_SEAT));
                 w.u32(v.current_bet).u32(v.min_raise).u8(v.showdown as u8);
                 w.u8(v.community.len() as u8);
                 for c in &v.community {
@@ -129,7 +133,7 @@ impl PeerView {
                 w.u8(v.seats.len() as u8);
                 for s in &v.seats {
                     let flags = s.folded as u8 | (s.all_in as u8) << 1 | (s.out as u8) << 2;
-                    w.str(&s.name).u8(s.player).u32(s.stack).u32(s.bet).u32(s.put_in).u8(flags).str(s.last.as_deref().unwrap_or(""));
+                    w.str(&s.name).u32(s.player).u32(s.stack).u32(s.bet).u32(s.put_in).u8(flags).str(s.last.as_deref().unwrap_or(""));
                     w.u8(s.hole.len() as u8);
                     for c in &s.hole {
                         w.u8(c.map_or(HIDDEN, |c| c.0));
@@ -143,14 +147,14 @@ impl PeerView {
     pub fn decode(b: &[u8]) -> Option<PeerView> {
         let mut r = R(b);
         let v = match r.u8()? {
-            TAG_GUEST => PeerView::Guest { owner: r.u8()? },
+            TAG_GUEST => PeerView::Guest { owner: r.u32()? },
             TAG_TABLE => {
-                let owner = r.u8()?;
+                let owner = r.u32()?;
                 let casino = r.u8()? as char;
                 let hand = r.u32()?;
                 let button = r.u8()?;
                 let street = street_of(r.u8()?)?;
-                let to_act = Some(r.u8()?).filter(|&s| s != NOBODY);
+                let to_act = Some(r.u8()?).filter(|&s| s != NO_SEAT);
                 let current_bet = r.u32()?;
                 let min_raise = r.u32()?;
                 let showdown = r.u8()? != 0;
@@ -185,7 +189,7 @@ impl PeerView {
                 let mut seats = Vec::new();
                 for _ in 0..n {
                     let name = r.str()?;
-                    let player = r.u8()?;
+                    let player = r.u32()?;
                     let (stack, bet, put_in) = (r.u32()?, r.u32()?, r.u32()?);
                     let flags = r.u8()?;
                     let last = Some(r.str()?).filter(|s| !s.is_empty());
@@ -210,7 +214,7 @@ impl PeerView {
 impl TableView {
     /// The owner's table: `players[i]` is the person at seat `i` ([`NOBODY`] for an
     /// opponent); `name` names the owner's own seat (its table calls it "You").
-    pub fn of(owner: u8, casino: char, t: &Table, players: &[u8], owner_name: &str, ended: Option<&str>) -> TableView {
+    pub fn of(owner: PlayerId, casino: char, t: &Table, players: &[PlayerId], owner_name: &str, ended: Option<&str>) -> TableView {
         let over = t.street == Street::Over;
         let seats = t
             .seats
@@ -252,7 +256,7 @@ impl TableView {
     }
 
     /// The seat `player` sits in.
-    pub fn seat_of(&self, player: u8) -> Option<usize> {
+    pub fn seat_of(&self, player: PlayerId) -> Option<usize> {
         self.seats.iter().position(|s| s.player == player)
     }
 
@@ -264,7 +268,7 @@ impl TableView {
 /// The table as `me` sees it: turned so `me`'s seat is seat 0 (unseated: as it is, with
 /// seat 0's cards not drawn until a showdown, since seat 0's are drawn face up); hidden cards are stand-ins the view draws face down. With
 /// the turn: owner's seat `i` is the mirror's `(i + n - turn) % n`.
-pub fn mirror(v: &TableView, me: u8, blinds: (u32, u32)) -> (Table, usize) {
+pub fn mirror(v: &TableView, me: PlayerId, blinds: (u32, u32)) -> (Table, usize) {
     let n = v.seats.len();
     let seated = v.seat_of(me);
     let turn = seated.unwrap_or(0);
@@ -303,14 +307,14 @@ pub fn mirror(v: &TableView, me: u8, blinds: (u32, u32)) -> (Table, usize) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PokerAction {
     /// A seat at the next hand, with this buy-in.
-    Join { owner: u8, buy_in: u32 },
+    Join { owner: PlayerId, buy_in: u32 },
     /// The guest's choice in the hand number given (a late one is dropped).
-    Act { owner: u8, hand: u32, action: Action },
-    Leave { owner: u8 },
+    Act { owner: PlayerId, hand: u32, action: Action },
+    Leave { owner: PlayerId },
 }
 
 impl PokerAction {
-    pub fn owner(&self) -> u8 {
+    pub fn owner(&self) -> PlayerId {
         match *self {
             PokerAction::Join { owner, .. } | PokerAction::Act { owner, .. } | PokerAction::Leave { owner } => owner,
         }
@@ -320,7 +324,7 @@ impl PokerAction {
         let mut w = W::default();
         match *self {
             PokerAction::Join { owner, buy_in } => {
-                w.u8(0).u8(owner).u32(buy_in);
+                w.u8(0).u32(owner).u32(buy_in);
             }
             PokerAction::Act { owner, hand, action } => {
                 let (code, to) = match action {
@@ -330,10 +334,10 @@ impl PokerAction {
                     Action::Raise(to) => (3, to),
                     Action::AllIn => (4, 0),
                 };
-                w.u8(1).u8(owner).u32(hand).u8(code).u32(to);
+                w.u8(1).u32(owner).u32(hand).u8(code).u32(to);
             }
             PokerAction::Leave { owner } => {
-                w.u8(2).u8(owner);
+                w.u8(2).u32(owner);
             }
         }
         w.0
@@ -342,9 +346,9 @@ impl PokerAction {
     pub fn decode(b: &[u8]) -> Option<PokerAction> {
         let mut r = R(b);
         let a = match r.u8()? {
-            0 => PokerAction::Join { owner: r.u8()?, buy_in: r.u32()? },
+            0 => PokerAction::Join { owner: r.u32()?, buy_in: r.u32()? },
             1 => {
-                let owner = r.u8()?;
+                let owner = r.u32()?;
                 let hand = r.u32()?;
                 let action = match (r.u8()?, r.u32()?) {
                     (0, _) => Action::Fold,
@@ -356,7 +360,7 @@ impl PokerAction {
                 };
                 PokerAction::Act { owner, hand, action }
             }
-            2 => PokerAction::Leave { owner: r.u8()? },
+            2 => PokerAction::Leave { owner: r.u32()? },
             _ => return None,
         };
         r.done().then_some(a)

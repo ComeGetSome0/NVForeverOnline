@@ -31,6 +31,7 @@
 //!
 //! The words on the screen are NVForever's own (the mod's are not transcribed).
 
+use crate::online::PlayerId;
 use crate::online::minigames::tables::{game, Tables, R, W};
 use crate::minigames::{caps, give_caps, seed, PlayFile};
 use crate::pause::AidTime;
@@ -179,16 +180,16 @@ pub struct TableStake {
     pub held: u32,
     /// Paid out, lost, or shared after a player left.
     pub done: bool,
-    pub gone: Vec<u8>,
+    pub gone: Vec<PlayerId>,
 }
 
 impl TableStake {
-    fn fresh(leads: bool, others: impl IntoIterator<Item = u8>) -> TableStake {
+    fn fresh(leads: bool, others: impl IntoIterator<Item = PlayerId>) -> TableStake {
         TableStake { bets: Some(crate::stake::Stake::new(leads, 0, others)), ..TableStake::default() }
     }
 
     /// The owner's view of it: every seat's caps and offer, its own first.
-    pub fn view(&self, me: u8) -> Option<crate::online::minigames::tables::StakeView> {
+    pub fn view(&self, me: PlayerId) -> Option<crate::online::minigames::tables::StakeView> {
         let st = self.bets.as_ref()?;
         Some(crate::online::minigames::tables::StakeView {
             seats: std::iter::once((me, st.funds, st.sent)).filter(|_| self.funds_in).chain(st.others.iter().filter_map(|(x, s)| Some((*x, s.funds?, s.offer)))).collect(),
@@ -213,7 +214,7 @@ pub fn mode_rules(code: u8) -> pool::Mode {
 pub enum Foe {
     Practice,
     Opponent,
-    Player(u8),
+    Player(PlayerId),
 }
 
 /// A shot under way: the layout it was struck from and what the rules need of it.
@@ -267,7 +268,7 @@ pub struct Pool {
     pub ai: Option<AiTurn>,
     pub status: String,
     /// At another player's table (they keep the game): its owner.
-    pub joined: Option<u8>,
+    pub joined: Option<PlayerId>,
     joined_heard: f32,
     /// A joined player's shot sent at this many shots, waiting for the owner to strike it.
     sent_at: Option<(u16, f32)>,
@@ -275,7 +276,7 @@ pub struct Pool {
     placed: Option<[f32; 2]>,
     last_aim_sent: f32,
     /// Players who asked for a game at this table.
-    pub asking: Vec<u8>,
+    pub asking: Vec<PlayerId>,
     /// The other player's aim (their way, power), as they last sent it.
     pub remote_aim: Option<([f32; 2], f32)>,
     /// The other player's white from the hand, as they last sent it: where they are
@@ -288,9 +289,9 @@ pub struct Pool {
     /// game being gathered (the owner), or the owner's (a joined player), and whether this
     /// player told it it came; players near the table, this one counted.
     pub multi: Option<MultiGame>,
-    pub players: Vec<u8>,
+    pub players: Vec<PlayerId>,
     pub seat: usize,
-    pub me: Option<u8>,
+    pub me: Option<PlayerId>,
     pub gather: Option<Gather>,
     pub lobby: Option<LobbyView>,
     pub arrived: bool,
@@ -328,7 +329,7 @@ impl Pool {
     }
 
     /// The seat a player plays in this table's players' game.
-    pub fn seat_of(&self, p: u8) -> Option<usize> {
+    pub fn seat_of(&self, p: PlayerId) -> Option<usize> {
         self.players.iter().position(|q| *q == p)
     }
 
@@ -509,7 +510,7 @@ fn open(
 }
 
 /// A players' game against `others` (the players by seat after this one), by its rules.
-fn start_players(p: &mut Pool, others: &[u8], rules: pool::Mode, files: &mut MessageWriter<PlayFile>) {
+fn start_players(p: &mut Pool, others: &[PlayerId], rules: pool::Mode, files: &mut MessageWriter<PlayFile>) {
     let Some(first) = others.first().copied() else { return };
     p.stake = 0;
     p.gather = None;
@@ -589,7 +590,7 @@ fn stake_left(p: &mut Pool, gone: usize, rt: Option<&mut crate::script::Runtime>
 
 /// A guest's stake, from the owner's view `b` (as darts' `guest_bets`).
 #[allow(clippy::too_many_arguments)]
-fn guest_stake(p: &mut Pool, b: &crate::online::minigames::tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
+fn guest_stake(p: &mut Pool, b: &crate::online::minigames::tables::StakeView, owner: PlayerId, me: PlayerId, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
     if p.stakes.bets.is_none() || (p.stakes.done && b.agreed.is_none()) {
         if !in_it || b.agreed.is_some() {
             return;
@@ -625,7 +626,7 @@ fn guest_stake(p: &mut Pool, b: &crate::online::minigames::tables::StakeView, ow
         p.status = if v > 0 { format!("Stake agreed: {v} caps each.") } else { "No stake: the game is for nothing.".into() };
         info!("pool: stake agreed: {v} caps each; the player has {} caps", caps(rt, sim));
     }
-    let new: Vec<u8> = b.gone.iter().copied().filter(|x| *x != me && !p.stakes.gone.contains(x)).collect();
+    let new: Vec<PlayerId> = b.gone.iter().copied().filter(|x| *x != me && !p.stakes.gone.contains(x)).collect();
     if !new.is_empty() {
         p.stakes.gone.extend(new);
         let gone = p.stakes.gone.len();
@@ -820,7 +821,7 @@ fn keys(
                 p.status = format!("{} needs {} players near the table.", mode.label, mode.players);
                 return;
             }
-            let asked: Vec<u8> = tables.as_deref().map(|t| t.near.clone()).unwrap_or_default();
+            let asked: Vec<PlayerId> = tables.as_deref().map(|t| t.near.clone()).unwrap_or_default();
             info!("pool: a players' game ({}) asked of {:?}", mode.label, asked);
             p.gather = Some(Gather::new(mode, &asked, now));
             p.page = Page::Gather;
@@ -997,7 +998,7 @@ fn step(
     // Players near; "Waiting for all players..." while a game gathers here.
     if let Some(t) = tables.as_deref() {
         p.at_hand = 1 + t.near.iter().filter(|x| t.at_table(**x).is_none_or(|g| g == game::POOL)).count();
-        let name = |x: u8| t.name(x);
+        let name = |x: PlayerId| t.name(x);
         let want = match (p.page, p.gather.as_ref(), p.lobby.as_ref()) {
             (Page::Gather, Some(g), _) => Some((game::POOL, g.view().still_to_come(&name))),
             (Page::Gather, None, Some(l)) => Some((game::POOL, l.still_to_come(&name))),
@@ -1283,7 +1284,7 @@ fn multi_notice(m: &MultiGame, mine: usize, shooter: usize, who: &dyn Fn(usize) 
 
 /// A joined player's game: the owner's, as their view and its replay have it.
 #[allow(clippy::too_many_arguments)]
-fn follow(p: &mut Pool, owner: u8, watch: &PoolWatch, mut tables: Option<&mut Tables>, now: f32, files: &mut MessageWriter<PlayFile>, mut rt: Option<&mut crate::script::Runtime>, sim: &mut SimState) {
+fn follow(p: &mut Pool, owner: PlayerId, watch: &PoolWatch, mut tables: Option<&mut Tables>, now: f32, files: &mut MessageWriter<PlayFile>, mut rt: Option<&mut crate::script::Runtime>, sim: &mut SimState) {
     let me = tables.as_deref().and_then(|t| t.me);
     let Some(r) = watch.0.get(&owner).filter(|r| r.table_ref == p.table_ref) else {
         if now - p.joined_heard > OWNER_GONE {
@@ -1447,8 +1448,8 @@ fn close(mut screen: ResMut<PoolScreen>) {
 // ---- online ---------------------------------------------------------------------------
 
 /// The second side as a table's view names it: the opponent, practice, or a player.
-pub const POOL_AI: u8 = 255;
-pub const POOL_PRACTICE: u8 = 254;
+pub const POOL_AI: PlayerId = PlayerId::MAX;
+pub const POOL_PRACTICE: PlayerId = PlayerId::MAX - 1;
 
 const NOTICES: [Notice; 9] = [Notice::Break, Notice::OwnPotted, Notice::OneLeft, Notice::NextTurn, Notice::OtherPotted, Notice::WrongFirst, Notice::NoContact, Notice::Scratch, Notice::BlackPotted];
 
@@ -1463,9 +1464,9 @@ pub struct ShotView {
 /// A pool table as its owner plays it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoolView {
-    pub owner: u8,
+    pub owner: PlayerId,
     /// [`POOL_AI`], [`POOL_PRACTICE`] or the player playing the second side.
-    pub foe: u8,
+    pub foe: PlayerId,
     pub stake: u32,
     /// A game is on (not the menus).
     pub playing: bool,
@@ -1485,7 +1486,7 @@ pub struct PoolView {
     pub aim: Option<([f32; 2], f32)>,
     /// A players' game (items 126, 128): the players by seat (the owner first), its rules
     /// when more than two play, and a game being gathered (`match_lobby`).
-    pub players: Vec<u8>,
+    pub players: Vec<PlayerId>,
     pub multi: Option<MultiGame>,
     pub lobby: Option<LobbyView>,
     /// A players' game's stake ([`TableStake::view`]).
@@ -1497,7 +1498,7 @@ impl PoolView {
         let mut w = W::default();
         let flags = u8::from(self.playing) | u8::from(self.in_hand) << 1 | u8::from(self.break_shot) << 2 | u8::from(self.shot.is_some()) << 3 | u8::from(self.aim.is_some()) << 4;
         let notice = NOTICES.iter().position(|n| *n == self.notice).unwrap_or(0) as u8;
-        w.u8(self.owner).u8(self.foe).u32(self.stake).u8(flags).u8(self.turn).u8(self.shots_left).u8(self.groups[0] | self.groups[1] << 4).u8(self.winner.unwrap_or(255)).u8(notice).u16(self.seq);
+        w.u32(self.owner).u32(self.foe).u32(self.stake).u8(flags).u8(self.turn).u8(self.shots_left).u8(self.groups[0] | self.groups[1] << 4).u8(self.winner.unwrap_or(255)).u8(notice).u16(self.seq);
         let mask = self.balls.iter().enumerate().fold(0u16, |m, (i, b)| m | u16::from(b.is_some()) << i);
         w.u16(mask);
         for b in self.balls.iter().flatten() {
@@ -1513,7 +1514,7 @@ impl PoolView {
         if !self.players.is_empty() || self.lobby.is_some() || self.bets.is_some() {
             w.u8(self.players.len().min(4) as u8);
             for x in self.players.iter().take(4) {
-                w.u8(*x);
+                w.u32(*x);
             }
             match &self.multi {
                 Some(m) => {
@@ -1544,7 +1545,7 @@ impl PoolView {
 
     pub fn decode(b: &[u8]) -> Option<PoolView> {
         let mut r = R(b);
-        let (owner, foe, stake, flags, turn, shots_left, groups, winner, notice, seq) = (r.u8()?, r.u8()?, r.u32()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u16()?);
+        let (owner, foe, stake, flags, turn, shots_left, groups, winner, notice, seq) = (r.u32()?, r.u32()?, r.u32()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u16()?);
         let mask = r.u16()?;
         let mut balls = [None; 16];
         for (i, b) in balls.iter_mut().enumerate() {
@@ -1558,7 +1559,7 @@ impl PoolView {
         if !r.done() {
             let n = r.u8()? as usize;
             for _ in 0..n.min(4) {
-                players.push(r.u8()?);
+                players.push(r.u32()?);
             }
             if r.u8()? != 0 {
                 let mut b = [0u8; pool::MULTI_BYTES];
@@ -1597,7 +1598,7 @@ impl PoolView {
 }
 
 /// What this player's table shows the others (none at another player's table).
-pub fn pool_view(p: &Pool, me: u8, now: f32) -> Option<PoolView> {
+pub fn pool_view(p: &Pool, me: PlayerId, now: f32) -> Option<PoolView> {
     if p.joined.is_some() {
         return None;
     }
@@ -1729,7 +1730,7 @@ pub struct Replay {
 /// The pool tables of the players near, replayed ([`Replay`]); nvforever `pool_world.rs`
 /// draws them.
 #[derive(Resource, Default)]
-pub struct PoolWatch(pub HashMap<u8, Replay>);
+pub struct PoolWatch(pub HashMap<PlayerId, Replay>);
 
 /// Each near player's pool table: a new shot replayed from its strike (caught up to its
 /// age), the balls rolled on, the layout taken from the view once at rest.
@@ -1741,8 +1742,8 @@ fn watch(mut w: ResMut<PoolWatch>, tables: Option<Res<Tables>>, screen: Res<Pool
     };
     let dt = time.delta_secs();
     let joined = screen.0.as_ref().and_then(|p| p.joined);
-    let mut live: Vec<u8> = Vec::new();
-    let mut players: Vec<u8> = t.near.iter().copied().chain(joined).collect();
+    let mut live: Vec<PlayerId> = Vec::new();
+    let mut players: Vec<PlayerId> = t.near.iter().copied().chain(joined).collect();
     players.sort_unstable();
     players.dedup();
     for p in players {
@@ -1860,7 +1861,7 @@ fn draw(
     }
     let Some(p) = screen.0.as_ref() else { return };
     let now = time.elapsed_secs();
-    let name = |x: u8| tables.as_deref().map_or_else(|| format!("Player {x}"), |t| t.name(x));
+    let name = |x: PlayerId| tables.as_deref().map_or_else(|| format!("Player {x}"), |t| t.name(x));
     let shade = if p.page == Page::Play && p.frame.is_some() { 0.0 } else { 0.55 };
     let root = commands.spawn((PoolRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgba(0.02, 0.02, 0.02, shade)), GlobalZIndex(25))).id();
     let proj = windows.single().ok().zip(cams.single().ok()).zip(p.frame);

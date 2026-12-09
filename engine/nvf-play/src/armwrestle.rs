@@ -31,6 +31,7 @@
 //!
 //! Log lines start `arm wrestle:`.
 
+use crate::online::PlayerId;
 use crate::online::minigames::armwrestle::{ArmBodies, ArmSeat, Wrestler, TABLE_KEY};
 use crate::bindings::{mode_key, Control};
 use crate::casino_hud::CasinoFaces;
@@ -130,7 +131,7 @@ pub struct Arm {
     pub foe_strength: f32,
     /// The opponent is another player (its online id): both get up together, and its
     /// puppet reacts in the end view.
-    pub foe_player: Option<u8>,
+    pub foe_player: Option<PlayerId>,
     pub foe_state: Foe,
     /// When he sat down (aid seconds).
     pub foe_seated_at: Option<f32>,
@@ -168,7 +169,7 @@ pub struct ArmEnded {
     /// The NPC opponent's reference.
     pub opponent: Option<u32>,
     /// The other player's online id, when it was a player.
-    pub peer: Option<u8>,
+    pub peer: Option<PlayerId>,
 }
 
 #[derive(Component)]

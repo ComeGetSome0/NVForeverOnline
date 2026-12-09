@@ -41,6 +41,7 @@
 
 pub mod screen;
 
+use crate::online::PlayerId;
 use crate::lockpick::Help;
 use crate::pause::{AidTime, Paused};
 use crate::script::{with_world, ScriptState};
@@ -139,9 +140,9 @@ pub struct Session {
     sounds: Vec<(f32, UiEvent)>,
     /// Hands won to show as highlights when their time comes (item 125): who (`None` this
     /// player, else another player at a shared table) and whether it was a blackjack.
-    wins: Vec<(f32, Option<u8>, bool)>,
+    wins: Vec<(f32, Option<PlayerId>, bool)>,
     /// Hands lost, for the beaten idle when their time comes (item 127): whose.
-    losses: Vec<(f32, Option<u8>)>,
+    losses: Vec<(f32, Option<PlayerId>)>,
     /// The round took the earnings to the max: the menu closes then.
     pub banned_at: Option<f32>,
     pub leaving: Option<(f32, &'static str)>,
@@ -167,7 +168,7 @@ pub struct Session {
 /// sequences and sounds as this player's ([`follow_shared`]) [design].
 #[derive(Debug, Clone)]
 pub struct OtherSeat {
-    pub player: u8,
+    pub player: PlayerId,
     /// Where the seat is, counted from this player's: −1 the next on the left, 1 the next
     /// on the right (the owner's seat order, the same on every screen).
     pub place: i32,
@@ -224,8 +225,8 @@ fn after_discard(discard: &Option<(f32, Vec<Shown>)>, t: f32) -> f32 {
 #[derive(Debug, Clone)]
 pub struct SharedSeat {
     /// The table's owner (this player, when it is this game's [`SharedBlackjack`]).
-    pub owner: u8,
-    pub me: u8,
+    pub owner: PlayerId,
+    pub me: PlayerId,
     follow: Follow,
     /// The table as this player shows it to the others (the owner's view).
     pub view: Option<Vec<u8>>,
@@ -991,7 +992,7 @@ fn follow_shared(
     let log = seat.log.clone();
     // Who the round waits on (item 156): the others' bets once this seat has bet; the
     // others' picks once this seat has picked or is done.
-    let name = |p: u8| tables.as_deref().map_or_else(|| format!("Player {}", p + 1), |t| t.name(p));
+    let name = |p: PlayerId| tables.as_deref().map_or_else(|| format!("Player {}", p + 1), |t| t.name(p));
     let others = v.seats.iter().filter(|o| o.player != sh.me);
     let line = if v.phase != Phase::Playing {
         let late: Vec<String> = others.filter(|o| !o.ready).map(|o| name(o.player)).collect();
@@ -1044,7 +1045,7 @@ fn follow_shared(
 
 /// The other seats of the owner's table: each played on a table of its own from its log,
 /// its cards put on the felt at its place one after another as this player's are.
-fn follow_others(s: &mut Session, v: &SharedView, me: u8, my_round: u32, now: f32) {
+fn follow_others(s: &mut Session, v: &SharedView, me: PlayerId, my_round: u32, now: f32) {
     let mine = v.seats.iter().position(|x| x.player == me).unwrap_or(0) as i32;
     s.others.retain(|o| v.seats.iter().any(|x| x.player == o.player && x.player != me));
     let n_others = v.seats.iter().filter(|x| x.player != me).count() as f32;
@@ -1108,8 +1109,8 @@ fn follow_others(s: &mut Session, v: &SharedView, me: u8, my_round: u32, now: f3
 }
 
 /// Hands won to show (when, whose, a blackjack) and hands lost (when, whose).
-type WinLog = Vec<(f32, Option<u8>, bool)>;
-type LossLog = Vec<(f32, Option<u8>)>;
+type WinLog = Vec<(f32, Option<PlayerId>, bool)>;
+type LossLog = Vec<(f32, Option<PlayerId>)>;
 
 /// Another seat's events on the felt: its cards at its place, and the dealer's that this
 /// player's own hands did not draw (they were bust or settled) [design].
@@ -1267,7 +1268,7 @@ fn lost(outcomes: &[(Outcome, u32)]) -> bool {
 }
 
 /// The highlight of a hand won (item 125): this player's (`None`) or another's.
-fn win_flourish(who: Option<u8>, natural: bool, tables: Option<&Tables>) -> Flourish {
+fn win_flourish(who: Option<PlayerId>, natural: bool, tables: Option<&Tables>) -> Flourish {
     let what = if natural { "BLACKJACK" } else { "WINS THE HAND" };
     let text = match who {
         None if natural => "BLACKJACK".to_string(),
@@ -1280,7 +1281,7 @@ fn win_flourish(who: Option<u8>, natural: bool, tables: Option<&Tables>) -> Flou
 /// The hands won that came at the same moment, as one highlight: one winner's own words,
 /// several named together ("YOU AND ALICE WIN"), so their banners never lie over each
 /// other (owner, playtest 119, item 148).
-fn wins_flourish(wins: &[(Option<u8>, bool)], tables: Option<&Tables>) -> Option<Flourish> {
+fn wins_flourish(wins: &[(Option<PlayerId>, bool)], tables: Option<&Tables>) -> Option<Flourish> {
     match wins {
         [] => None,
         [(who, natural)] => Some(win_flourish(*who, *natural, tables)),

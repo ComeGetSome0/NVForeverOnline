@@ -28,6 +28,7 @@ pub mod online;
 pub mod screen;
 pub mod sound;
 
+use crate::online::PlayerId;
 use crate::pause::{AidTime, Paused};
 use crate::sim::SimState;
 use crate::{PlaySet, PlayState};
@@ -183,7 +184,7 @@ pub struct Session {
     pub wins: Vec<(f32, String)>,
     /// The people's reactions to the last hand, when their time comes (item 127): who
     /// (`None` this player) and whether they won it.
-    pub moods: Vec<(f32, Option<u8>, bool)>,
+    pub moods: Vec<(f32, Option<PlayerId>, bool)>,
     /// Hands played and won by the player, for the summary.
     hands: u32,
     won: u32,
@@ -197,14 +198,14 @@ pub struct Session {
 
 /// An online table's side (`online`).
 pub enum OnlineRole {
-    Owner { me: u8, humans: Vec<Human>, waiting: Vec<(u8, u32)> },
+    Owner { me: PlayerId, humans: Vec<Human>, waiting: Vec<(PlayerId, u32)> },
     Guest(Guest),
 }
 
 /// A person at the owner's table.
 pub struct Human {
     pub seat: usize,
-    pub player: u8,
+    pub player: PlayerId,
     /// When their view was last heard (aid seconds).
     pub seen: f32,
     pub left: bool,
@@ -212,8 +213,8 @@ pub struct Human {
 
 /// A guest at another player's table.
 pub struct Guest {
-    pub owner: u8,
-    pub me: u8,
+    pub owner: PlayerId,
+    pub me: PlayerId,
     /// The owner's seat this player sits in.
     pub seat: Option<usize>,
     /// What this player may do, on its turn (the owner's table says).
@@ -228,7 +229,7 @@ pub struct Guest {
 impl Session {
     /// The people at the table this screen knows, by seat: (seat, `None` for this player,
     /// else the player's id). The owner knows every person; a guest itself and the owner.
-    pub fn people(&self) -> Vec<(usize, Option<u8>)> {
+    pub fn people(&self) -> Vec<(usize, Option<PlayerId>)> {
         match &self.online {
             None => vec![(PLAYER, None)],
             Some(OnlineRole::Owner { humans, .. }) => std::iter::once((PLAYER, None)).chain(humans.iter().filter(|h| !h.left).map(|h| (h.seat, Some(h.player)))).collect(),

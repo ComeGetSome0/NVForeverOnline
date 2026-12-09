@@ -36,6 +36,7 @@
 //!
 //! A `flourish:` line in the log for each one.
 
+use crate::online::PlayerId;
 use crate::casino_hud::CasinoFaces;
 use crate::interface::{amber, at, bc_supported, set_marked, Picture, Pictures};
 use crate::minigames::DartsScreen;
@@ -58,7 +59,7 @@ use std::f32::consts::PI;
 /// so every screen at the table sends the same ones [design].
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandMood {
-    pub who: Option<u8>,
+    pub who: Option<PlayerId>,
     pub won: bool,
 }
 

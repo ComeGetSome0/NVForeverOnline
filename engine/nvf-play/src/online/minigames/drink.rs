@@ -39,13 +39,14 @@
 
 use crate::online::minigames::tables::{R, W};
 use crate::stake::Stake;
+use crate::online::PlayerId;
 
 /// The Goodsprings saloon's bottle (drink-c, `fnv_game::drink_table`): the same reference
 /// on every game.
 pub const SALOON_BOTTLE: u32 = 0xFF7F_A102;
 
 /// The host's online id.
-pub const HOST: u8 = 0;
+pub const HOST: PlayerId = 0;
 
 /// The stake's range and step, caps [design]. Every player game's stake starts at 0, in
 /// case nobody wants to bet (owner rule, via parity 2026-11-11): at 0 the contest plays
@@ -73,7 +74,7 @@ pub const MAX_DRINKERS: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entrant {
     /// Its online id.
-    pub id: u8,
+    pub id: PlayerId,
     /// Its Endurance (eases the pushes, `crate::drink_contest`).
     pub endurance: u8,
     /// It has staked (its game took the stake from its caps).
@@ -92,7 +93,7 @@ pub enum DrinkPhase {
     /// Under way: its seed and the deciding game's tick.
     Running { seed: u64, tick: u32 },
     /// Over: the winner (none: a draw, stakes back) and the pot.
-    Over { seed: u64, winner: Option<u8>, pot: u32 },
+    Over { seed: u64, winner: Option<PlayerId>, pot: u32 },
 }
 
 /// One drinker's circle as the deciding game has it.
@@ -116,7 +117,7 @@ pub struct SlotView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrinkView {
     /// The player whose game decides it.
-    pub owner: u8,
+    pub owner: PlayerId,
     /// Bumps with each new lobby at the bottle.
     pub round: u32,
     /// The stake: agreed once `agreed` (the leader's word), else 0.
@@ -128,7 +129,7 @@ pub struct DrinkView {
     /// Each slot's circle (empty in the lobby).
     pub slots: Vec<SlotView>,
     /// The players who passed out, first first.
-    pub out_order: Vec<u8>,
+    pub out_order: Vec<PlayerId>,
 }
 
 fn q(v: f32) -> i16 {
@@ -150,7 +151,7 @@ fn uq8(v: u8) -> f32 {
 impl DrinkView {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::default();
-        w.u8(self.owner).u32(self.round).u32(self.stake).u8(self.agreed as u8);
+        w.u32(self.owner).u32(self.round).u32(self.stake).u8(self.agreed as u8);
         match self.phase {
             DrinkPhase::Lobby { left } => {
                 w.u8(0).f32(left);
@@ -159,33 +160,36 @@ impl DrinkView {
                 w.u8(1).u32(seed as u32).u32((seed >> 32) as u32).u32(tick);
             }
             DrinkPhase::Over { seed, winner, pot } => {
-                w.u8(2).u32(seed as u32).u32((seed >> 32) as u32).u8(winner.unwrap_or(255)).u32(pot);
+                w.u8(2).u32(seed as u32).u32((seed >> 32) as u32).u32(winner.unwrap_or(PlayerId::MAX)).u32(pot);
             }
         }
         w.u8(self.entrants.len().min(MAX_DRINKERS) as u8);
         for e in self.entrants.iter().take(MAX_DRINKERS) {
-            w.u8(e.id).u8(e.endurance).u8(e.staked as u8).u32(e.caps).u32(e.offer.unwrap_or(u32::MAX));
+            w.u32(e.id).u8(e.endurance).u8(e.staked as u8).u32(e.caps).u32(e.offer.unwrap_or(u32::MAX));
         }
         w.u8(self.slots.len().min(MAX_DRINKERS) as u8);
         for s in self.slots.iter().take(MAX_DRINKERS) {
             w.u16(q(s.pos[0]) as u16).u16(q(s.pos[1]) as u16).u16(q(s.drift[0]) as u16).u16(q(s.drift[1]) as u16).u16(q(s.radius) as u16).u8(s.stage).u32(s.out.unwrap_or(u32::MAX)).u8(s.why).u8(q8(s.steer[0])).u8(q8(s.steer[1]));
         }
-        let order: Vec<u8> = self.out_order.iter().copied().take(MAX_DRINKERS).collect();
-        w.bytes(&order);
+        let order: Vec<PlayerId> = self.out_order.iter().copied().take(MAX_DRINKERS).collect();
+        w.u8(order.len() as u8);
+        for p in order {
+            w.u32(p);
+        }
         w.0
     }
 
     pub fn decode(b: &[u8]) -> Option<DrinkView> {
         let mut r = R(b);
-        let (owner, round, stake, agreed) = (r.u8()?, r.u32()?, r.u32()?, r.u8()? != 0);
+        let (owner, round, stake, agreed) = (r.u32()?, r.u32()?, r.u32()?, r.u8()? != 0);
         let seed = |r: &mut R| -> Option<u64> { Some(r.u32()? as u64 | (r.u32()? as u64) << 32) };
         let phase = match r.u8()? {
             0 => DrinkPhase::Lobby { left: r.f32()?.max(0.0) },
             1 => DrinkPhase::Running { seed: seed(&mut r)?, tick: r.u32()? },
             2 => {
                 let s = seed(&mut r)?;
-                let w = r.u8()?;
-                DrinkPhase::Over { seed: s, winner: (w != 255).then_some(w), pot: r.u32()? }
+                let w = r.u32()?;
+                DrinkPhase::Over { seed: s, winner: (w != PlayerId::MAX).then_some(w), pot: r.u32()? }
             }
             _ => return None,
         };
@@ -195,7 +199,7 @@ impl DrinkView {
         }
         let mut entrants = Vec::with_capacity(n);
         for _ in 0..n {
-            let (id, endurance, staked, caps, offer) = (r.u8()?, r.u8()?, r.u8()? != 0, r.u32()?, r.u32()?);
+            let (id, endurance, staked, caps, offer) = (r.u32()?, r.u8()?, r.u8()? != 0, r.u32()?, r.u32()?);
             entrants.push(Entrant { id, endurance, staked, caps, offer: (offer != u32::MAX).then_some(offer) });
         }
         let n = r.u8()? as usize;
@@ -212,12 +216,19 @@ impl DrinkView {
             let (sx, sy) = (r.u8()?, r.u8()?);
             slots.push(SlotView { pos: [px, py], drift: [dx, dy], radius: rad.max(0.0), stage, out: (out != u32::MAX).then_some(out), why, steer: [uq8(sx), uq8(sy)] });
         }
-        let out_order = r.bytes()?.to_vec();
+        let n = usize::from(r.u8()?);
+        if n > MAX_DRINKERS {
+            return None;
+        }
+        let mut out_order = Vec::with_capacity(n);
+        for _ in 0..n {
+            out_order.push(r.u32()?);
+        }
         r.done().then_some(DrinkView { owner, round, stake, agreed, phase, entrants, slots, out_order })
     }
 
     /// The slot `id` drinks in, once running.
-    pub fn slot_of(&self, id: u8) -> Option<usize> {
+    pub fn slot_of(&self, id: PlayerId) -> Option<usize> {
         self.entrants.iter().position(|e| e.id == id)
     }
 
@@ -303,7 +314,7 @@ impl DrinkAction {
 pub enum BookPhase {
     Lobby { opened: f32 },
     Running { seed: u64, started: f32 },
-    Over { seed: u64, winner: Option<u8>, at: f32 },
+    Over { seed: u64, winner: Option<PlayerId>, at: f32 },
 }
 
 /// The lobby and the contest at one bottle, as the deciding game keeps them.
@@ -317,11 +328,11 @@ pub struct Book {
     pub agreed: bool,
     pub phase: BookPhase,
     pub entrants: Vec<Entrant>,
-    pub out_order: Vec<u8>,
+    pub out_order: Vec<PlayerId>,
     /// Players dropped mid-contest (left or lost), for the screen to pass out.
-    pub dropped: Vec<u8>,
+    pub dropped: Vec<PlayerId>,
     /// The latest steer each remote drinker sent, and when (this game's clock).
-    pub steer: Vec<(u8, [f32; 2], f32)>,
+    pub steer: Vec<(PlayerId, [f32; 2], f32)>,
 }
 
 /// What [`Book::open`] did.
@@ -342,14 +353,14 @@ impl Book {
         Book { bottle, round, stake: STAKE_MIN, agreed: false, phase: BookPhase::Lobby { opened: now }, entrants: Vec::new(), out_order: Vec::new(), dropped: Vec::new(), steer: Vec::new() }
     }
 
-    pub fn entrant(&self, id: u8) -> Option<&Entrant> {
+    pub fn entrant(&self, id: PlayerId) -> Option<&Entrant> {
         self.entrants.iter().find(|e| e.id == id)
     }
 
     /// `id` opens the bottle: joins the lobby (unstaked). A finished contest makes way for
     /// a new lobby (the caller makes it with [`Book::new`] when this says `Busy` and the
     /// book is over).
-    pub fn open(&mut self, id: u8, endurance: u8, caps: u32) -> Opened {
+    pub fn open(&mut self, id: PlayerId, endurance: u8, caps: u32) -> Opened {
         if !matches!(self.phase, BookPhase::Lobby { .. }) {
             return Opened::Busy;
         }
@@ -371,13 +382,13 @@ impl Book {
     }
 
     /// The one who leads the stake: the first in the lobby.
-    pub fn leader(&self) -> Option<u8> {
+    pub fn leader(&self) -> Option<PlayerId> {
         self.entrants.first().map(|e| e.id)
     }
 
     /// `id`'s stake offer; from the leader with `agreed`, the stake. Offers after that are
     /// not taken (the stake stays). True when something changed.
-    pub fn offer(&mut self, id: u8, offer: u32, caps: u32, agreed: bool) -> bool {
+    pub fn offer(&mut self, id: PlayerId, offer: u32, caps: u32, agreed: bool) -> bool {
         if !matches!(self.phase, BookPhase::Lobby { .. }) {
             return false;
         }
@@ -399,7 +410,7 @@ impl Book {
 
     /// `id` staked in lobby `round` (paid the agreed stake). False for another round, a
     /// player not in it, or before the stake is agreed.
-    pub fn stake(&mut self, id: u8, round: u32, endurance: u8, caps: u32) -> bool {
+    pub fn stake(&mut self, id: PlayerId, round: u32, endurance: u8, caps: u32) -> bool {
         if round != self.round || !self.agreed || !matches!(self.phase, BookPhase::Lobby { .. }) {
             return false;
         }
@@ -414,7 +425,7 @@ impl Book {
         }
     }
 
-    pub fn caps(&mut self, id: u8, caps: u32) {
+    pub fn caps(&mut self, id: PlayerId, caps: u32) {
         if let Some(e) = self.entrants.iter_mut().find(|e| e.id == id) {
             e.caps = caps;
         }
@@ -422,7 +433,7 @@ impl Book {
 
     /// Whether the lobby can start now: everyone in it staked, and every other player near
     /// the bottle (`near`, not counting those in it) has joined, or [`JOIN_SECONDS`] went by.
-    pub fn ready(&self, near: &[u8], now: f32) -> bool {
+    pub fn ready(&self, near: &[PlayerId], now: f32) -> bool {
         let BookPhase::Lobby { opened } = self.phase else { return false };
         if self.entrants.is_empty() || !self.entrants.iter().all(|e| e.staked) {
             return false;
@@ -451,7 +462,7 @@ impl Book {
 
     /// `id` leaves: from the lobby it is gone (its game gives its stake back); from a
     /// contest it counts as passed out (true then).
-    pub fn drop_player(&mut self, id: u8) -> bool {
+    pub fn drop_player(&mut self, id: PlayerId) -> bool {
         match self.phase {
             BookPhase::Lobby { .. } => {
                 self.entrants.retain(|e| e.id != id);
@@ -470,21 +481,21 @@ impl Book {
     }
 
     /// The screen passed `id` out.
-    pub fn passed_out(&mut self, id: u8) {
+    pub fn passed_out(&mut self, id: PlayerId) {
         if !self.out_order.contains(&id) {
             self.out_order.push(id);
         }
         self.dropped.retain(|d| *d != id);
     }
 
-    pub fn finish(&mut self, winner: Option<u8>, now: f32) {
+    pub fn finish(&mut self, winner: Option<PlayerId>, now: f32) {
         if let BookPhase::Running { seed, .. } = self.phase {
             self.phase = BookPhase::Over { seed, winner, at: now };
         }
     }
 
     /// A remote drinker's steer.
-    pub fn steer_from(&mut self, id: u8, round: u32, steer: [f32; 2], now: f32) {
+    pub fn steer_from(&mut self, id: PlayerId, round: u32, steer: [f32; 2], now: f32) {
         if round != self.round || self.entrant(id).is_none() {
             return;
         }
@@ -495,7 +506,7 @@ impl Book {
     }
 
     /// The drinkers still conscious.
-    pub fn conscious(&self) -> Vec<u8> {
+    pub fn conscious(&self) -> Vec<PlayerId> {
         self.entrants.iter().map(|e| e.id).filter(|id| !self.out_order.contains(id)).collect()
     }
 
@@ -509,7 +520,7 @@ impl Book {
     }
 
     /// The view for the others, with the screen's slots (empty before the start).
-    pub fn view(&self, owner: u8, now: f32, tick: u32, slots: Vec<SlotView>) -> DrinkView {
+    pub fn view(&self, owner: PlayerId, now: f32, tick: u32, slots: Vec<SlotView>) -> DrinkView {
         let phase = match self.phase {
             BookPhase::Lobby { .. } => DrinkPhase::Lobby { left: self.join_left(now) },
             BookPhase::Running { seed, .. } => DrinkPhase::Running { seed, tick },
@@ -526,12 +537,12 @@ impl Book {
 /// The stake page's [`Stake`] hears the lobby: who leads (the first in it), the others' caps
 /// and offers, and the leader's word once the stake is `agreed`. Alone, the leader's own
 /// offer is the stake (the shared `Stake` agrees only with others).
-pub fn feed(bet: &mut Stake, me: u8, entrants: &[Entrant], agreed: bool, stake: u32) {
+pub fn feed(bet: &mut Stake, me: PlayerId, entrants: &[Entrant], agreed: bool, stake: u32) {
     let leader = entrants.first().map(|e| e.id);
     if bet.open() {
         bet.leads = leader.is_none_or(|l| l == me);
     }
-    let gone: Vec<u8> = bet.others.keys().copied().filter(|id| !entrants.iter().any(|e| e.id == *id)).collect();
+    let gone: Vec<PlayerId> = bet.others.keys().copied().filter(|id| !entrants.iter().any(|e| e.id == *id)).collect();
     for id in gone {
         bet.left(id);
     }
@@ -550,7 +561,7 @@ pub fn feed(bet: &mut Stake, me: u8, entrants: &[Entrant], agreed: bool, stake: 
 /// The players a lobby waits for: the others near and, in online play, the deciding game's own
 /// player (it may be at the bottle and not yet have activated it; [`JOIN_SECONDS`] ends
 /// the wait when it does not).
-pub fn waiting_for(near: &[u8], me: u8, on: bool) -> Vec<u8> {
+pub fn waiting_for(near: &[PlayerId], me: PlayerId, on: bool) -> Vec<PlayerId> {
     near.iter().copied().chain(on.then_some(me)).collect()
 }
 
@@ -566,7 +577,7 @@ pub fn my_offer(bet: &Stake) -> Option<(u32, bool)> {
 
 /// The caps a contest's end moves to `me`'s own game: the pot to the winner, its stake back
 /// to each in a draw, nothing to the others (their stakes were taken when they staked).
-pub fn payout(me: u8, winner: Option<u8>, stake: u32, drinkers: usize) -> u32 {
+pub fn payout(me: PlayerId, winner: Option<PlayerId>, stake: u32, drinkers: usize) -> u32 {
     match winner {
         Some(w) if w == me => stake.saturating_mul(drinkers as u32),
         Some(_) => 0,
@@ -577,8 +588,8 @@ pub fn payout(me: u8, winner: Option<u8>, stake: u32, drinkers: usize) -> u32 {
 /// The winner when the deciding game is gone (the host's link dropped): it counts as passed
 /// out; with one other drinker conscious, that one wins; with more, nobody does yet (the
 /// contest goes on with no host: called a draw, stakes back).
-pub fn winner_without(owner: u8, conscious: &[u8]) -> Option<u8> {
-    let left: Vec<u8> = conscious.iter().copied().filter(|p| *p != owner).collect();
+pub fn winner_without(owner: PlayerId, conscious: &[PlayerId]) -> Option<PlayerId> {
+    let left: Vec<PlayerId> = conscious.iter().copied().filter(|p| *p != owner).collect();
     (left.len() == 1).then(|| left[0])
 }
 
@@ -593,7 +604,7 @@ pub fn smooth(shown: [f32; 2], target: [f32; 2], k: f32, dt: f32) -> [f32; 2] {
 }
 
 /// The watch panel's line for a contest.
-pub fn summary(name_of: impl Fn(u8) -> String, v: &DrinkView) -> String {
+pub fn summary(name_of: impl Fn(PlayerId) -> String, v: &DrinkView) -> String {
     let names: Vec<String> = v.entrants.iter().map(|e| name_of(e.id)).collect();
     match v.phase {
         DrinkPhase::Lobby { .. } => {
@@ -684,7 +695,7 @@ pub struct DrinkWatch(pub Option<DrinkView>);
 struct Ticket {
     key: u32,
     round: u32,
-    owner: u8,
+    owner: PlayerId,
     stake: u32,
     /// The drinkers by slot (players by online id; NPCs after them).
     drinkers: Vec<Who>,
@@ -709,7 +720,7 @@ pub struct DrinkOnline {
     open_at: f32,
     offer_at: f32,
     stake_at: f32,
-    caps_logged: Vec<(u8, u32)>,
+    caps_logged: Vec<(PlayerId, u32)>,
     /// Slots already handed to the screen to pass out.
     dropped_sent: Vec<usize>,
     /// The contest this game decides without drinking in it (no screen).
@@ -817,7 +828,7 @@ fn name_of(t: Option<&Tables>, who: Who, sim: &crate::sim::SimState) -> String {
 }
 
 /// The deciding game's view of the contest at `key`, from the others near (guests).
-fn heard_view(t: &Tables, key: u32) -> Option<(u8, DrinkView)> {
+fn heard_view(t: &Tables, key: u32) -> Option<(PlayerId, DrinkView)> {
     t.seen.keys().copied().collect::<Vec<_>>().into_iter().find_map(|p| t.view(p).filter(|(k, g, _)| *k == key && *g == game::DRINK).and_then(|(_, _, b)| DrinkView::decode(b)).filter(|v| v.owner == p).map(|v| (p, v)))
 }
 
@@ -852,7 +863,7 @@ fn run(
     // A contest under way stays with the game deciding it (a host walking off does not hand
     // it over).
     let here = online.ticket.as_ref().filter(|k| !k.settled).map_or_else(|| decides_here(tables.as_deref().filter(|t| t.on)), |k| k.here);
-    let near: Vec<u8> = tables.as_deref().filter(|t| t.on).map(|t| t.near.clone()).unwrap_or_default();
+    let near: Vec<PlayerId> = tables.as_deref().filter(|t| t.on).map(|t| t.near.clone()).unwrap_or_default();
 
     // ---- the screen's events: pass-outs and the winner -------------------------------
     let mut evs: Vec<(u32, CEvent)> = events.read().map(|e| (e.tick, e.event)).collect();
@@ -878,7 +889,7 @@ fn run(
                 let winner = slot.and_then(|s| tk.drinkers.get(s).copied());
                 let wid = match winner {
                     Some(Who::Player(p)) => Some(p),
-                    Some(Who::Npc(_)) => Some(u8::MAX),
+                    Some(Who::Npc(_)) => Some(PlayerId::MAX),
                     None => None,
                 };
                 if tk.here {
@@ -1118,7 +1129,7 @@ fn run(
             // a while and no longer near: passed out.
             if matches!(b.phase, BookPhase::Running { .. }) && on {
                 let t = tables.as_deref().unwrap();
-                let lost: Vec<u8> = b
+                let lost: Vec<PlayerId> = b
                     .entrants
                     .iter()
                     .map(|e| e.id)
@@ -1250,7 +1261,7 @@ fn run(
                             // last one conscious wins, or with more it is a draw.
                             tk.winner_given = true;
                             say(&mut corner, format!("{} lost the connection and counts as passed out.", t.name(tk.owner)));
-                            let conscious: Vec<u8> = screen.0.as_ref().map(|d| d.contest.slots.iter().zip(&tk.drinkers).filter(|(s, _)| s.out.is_none()).filter_map(|(_, w)| if let Who::Player(p) = w { Some(*p) } else { None }).collect()).unwrap_or_default();
+                            let conscious: Vec<PlayerId> = screen.0.as_ref().map(|d| d.contest.slots.iter().zip(&tk.drinkers).filter(|(s, _)| s.out.is_none()).filter_map(|(_, w)| if let Who::Player(p) = w { Some(*p) } else { None }).collect()).unwrap_or_default();
                             let w = winner_without(tk.owner, &conscious);
                             link.winner = Some(w.and_then(|w| tk.drinkers.iter().position(|x| *x == Who::Player(w))));
                         }
@@ -1337,8 +1348,8 @@ fn run(
 
 /// Logs the caps every player in a view has, when they change (the check that every screen
 /// shows the same).
-fn log_caps(logged: &mut Vec<(u8, u32)>, v: &DrinkView, t: &Tables) {
-    let now: Vec<(u8, u32)> = v.entrants.iter().map(|e| (e.id, e.caps)).collect();
+fn log_caps(logged: &mut Vec<(PlayerId, u32)>, v: &DrinkView, t: &Tables) {
+    let now: Vec<(PlayerId, u32)> = v.entrants.iter().map(|e| (e.id, e.caps)).collect();
     if *logged != now {
         info!("drink: caps {}", now.iter().map(|(id, c)| format!("{} {c}", t.name(*id))).collect::<Vec<_>>().join(", "));
         *logged = now;
@@ -1429,7 +1440,7 @@ pub fn aid_steer(pos: [f32; 2], drift: [f32; 2], skill: f32) -> [f32; 2] {
 }
 
 /// The deciding game's slots for the view, with the steer each was ticked with.
-fn slots_of(c: &Contest, drinkers: &[Who], me: u8, my_steer: [f32; 2], b: &Book) -> (u32, Vec<SlotView>) {
+fn slots_of(c: &Contest, drinkers: &[Who], me: PlayerId, my_steer: [f32; 2], b: &Book) -> (u32, Vec<SlotView>) {
     let slots = c
         .slots
         .iter()
@@ -1521,7 +1532,7 @@ fn watch_overlay(mut commands: Commands, watch: Res<DrinkWatch>, tables: Option<
         commands.entity(e).despawn();
     }
     let Some(v) = watch.0.as_ref() else { return };
-    let name = |id: u8| tables.as_deref().map_or_else(|| format!("Player {id}"), |t| t.name(id));
+    let name = |id: PlayerId| tables.as_deref().map_or_else(|| format!("Player {id}"), |t| t.name(id));
     let head = match v.phase {
         DrinkPhase::Over { winner: Some(w), pot, .. } if pot > 0 => format!("{} wins {pot} caps", name(w)),
         DrinkPhase::Over { winner: Some(w), .. } => format!("{} wins", name(w)),
@@ -1861,7 +1872,7 @@ mod tests {
         let (mut host, mut guest) = (Stake::new(true, 500, std::iter::empty()), Stake::new(true, 300, std::iter::empty()));
         b.open(0, 5, 500);
         b.open(1, 5, 300);
-        let sync = |b: &mut Book, s: &mut Stake, me: u8, caps: u32| {
+        let sync = |b: &mut Book, s: &mut Stake, me: PlayerId, caps: u32| {
             feed(s, me, &b.entrants, b.agreed, b.stake);
             if let Some((v, word)) = my_offer(s) {
                 b.offer(me, v, caps, word);
@@ -1905,17 +1916,17 @@ mod tests {
 
     #[test]
     fn the_watch_line() {
-        let name = |p: u8| if p == 0 { "Ann".to_string() } else { "Bo".to_string() };
+        let name = |p: PlayerId| if p == 0 { "Ann".to_string() } else { "Bo".to_string() };
         assert!(summary(name, &running_view()).contains("1 of 2 still standing, pot 100"));
         let over = DrinkView { phase: DrinkPhase::Over { seed: 1, winner: Some(0), pot: 100 }, ..running_view() };
         assert_eq!(summary(name, &over), "Ann wins the drinking contest and 100 caps");
     }
 
-    fn drinkers(ids: &[u8]) -> Vec<Drinker> {
+    fn drinkers(ids: &[PlayerId]) -> Vec<Drinker> {
         ids.iter().map(|&id| Drinker { who: Who::Player(id), name: format!("P{id}"), endurance: 5 }).collect()
     }
 
-    fn staked_book(ids: &[u8], seed: u64) -> Book {
+    fn staked_book(ids: &[PlayerId], seed: u64) -> Book {
         let mut b = Book::new(SALOON_BOTTLE, 1, 0.0);
         for &id in ids {
             b.open(id, 5, 500);
@@ -1957,11 +1968,11 @@ mod tests {
                 match e {
                     CEvent::PassedOut { slot, .. } => {
                         out.push(slot);
-                        b.passed_out(slot as u8);
+                        b.passed_out(slot as PlayerId);
                     }
                     CEvent::Winner { slot, .. } => {
                         winner = Some(slot);
-                        b.finish(slot.map(|s| s as u8), t);
+                        b.finish(slot.map(|s| s as PlayerId), t);
                     }
                     _ => {}
                 }
@@ -1978,7 +1989,7 @@ mod tests {
                 }
             }
             if let Some(w) = winner {
-                assert_eq!(v.phase, DrinkPhase::Over { seed, winner: w.map(|s| s as u8), pot: 100 });
+                assert_eq!(v.phase, DrinkPhase::Over { seed, winner: w.map(|s| s as PlayerId), pot: 100 });
             }
         }
         assert_eq!(winner, Some(Some(1)), "the host's player, steering badly, passes out first");

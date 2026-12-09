@@ -20,6 +20,7 @@
 //! ignored. No new net message: the table views and actions carry it (protocol 129).
 
 use crate::online::minigames::tables::{game, Tables, R, W};
+use crate::online::PlayerId;
 use bevy::prelude::*;
 use fnv_game::armwrestle::{Bout, NpcTapper, Phase as BoutPhase, COUNTDOWN, TIME_LIMIT};
 use std::collections::HashMap;
@@ -28,7 +29,7 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Wrestler {
     /// A player, by its online id.
-    Player(u8),
+    Player(PlayerId),
     /// An NPC, by its reference.
     Npc(u32),
 }
@@ -36,20 +37,20 @@ pub enum Wrestler {
 impl Wrestler {
     fn write(self, w: &mut W) {
         match self {
-            Wrestler::Player(p) => w.u8(0).u32(p as u32),
+            Wrestler::Player(p) => w.u8(0).u32(p),
             Wrestler::Npc(r) => w.u8(1).u32(r),
         };
     }
 
     fn read(r: &mut R) -> Option<Wrestler> {
         Some(match (r.u8()?, r.u32()?) {
-            (0, p) if p < 256 => Wrestler::Player(p as u8),
+            (0, p) => Wrestler::Player(p),
             (1, n) => Wrestler::Npc(n),
             _ => return None,
         })
     }
 
-    pub fn player(self) -> Option<u8> {
+    pub fn player(self) -> Option<PlayerId> {
         match self {
             Wrestler::Player(p) => Some(p),
             Wrestler::Npc(_) => None,
@@ -83,7 +84,7 @@ pub struct ArmSide {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArmView {
     /// The player whose game decides it.
-    pub owner: u8,
+    pub owner: PlayerId,
     /// Bumps with each new match at the table.
     pub round: u32,
     /// As `fnv_game::armwrestle::Bout::meter`: +1 side 0 has won .. 0 even .. -1 side 1
@@ -96,7 +97,7 @@ pub struct ArmView {
 impl ArmView {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::default();
-        w.u8(self.owner).u32(self.round).f32(self.meter);
+        w.u32(self.owner).u32(self.round).f32(self.meter);
         match self.phase {
             ArmPhase::Ready(t) => w.u8(0).f32(t),
             ArmPhase::Pulling(t) => w.u8(1).f32(t),
@@ -111,7 +112,7 @@ impl ArmView {
 
     pub fn decode(b: &[u8]) -> Option<ArmView> {
         let mut r = R(b);
-        let owner = r.u8()?;
+        let owner = r.u32()?;
         let round = r.u32()?;
         let meter = r.f32()?.clamp(-1.0, 1.0);
         let (p, t) = (r.u8()?, r.f32()?);
@@ -128,7 +129,7 @@ impl ArmView {
     }
 
     /// The view of `bout` at `now` (the deciding game's clock).
-    pub fn of(owner: u8, round: u32, bout: &Bout, now: f32, who: [Wrestler; 2]) -> ArmView {
+    pub fn of(owner: PlayerId, round: u32, bout: &Bout, now: f32, who: [Wrestler; 2]) -> ArmView {
         let phase = match (bout.phase, bout.winner) {
             (BoutPhase::Countdown, _) => ArmPhase::Ready(bout.countdown_left(now)),
             (BoutPhase::Pull, _) => ArmPhase::Pulling(bout.time_left(now)),
@@ -286,7 +287,7 @@ pub struct Decided {
     /// A player seated alone asked for the NPC opponent: the stool it is wanted on, until
     /// the deciding game seats one there ([`Decider::wants_npc`]).
     pub want_npc: Option<u8>,
-    counts: HashMap<u8, TapCount>,
+    counts: HashMap<PlayerId, TapCount>,
 }
 
 /// The matches this game decides (the host's, or a guest's own far from the host).
@@ -347,7 +348,7 @@ impl Decider {
 
     /// Player `from` asks for the NPC opponent at `table`: wanted on the free stool when
     /// it sits there alone.
-    pub fn ask_npc(&mut self, from: u8, table: u32) {
+    pub fn ask_npc(&mut self, from: PlayerId, table: u32) {
         if let Some(d) = self.tables.iter_mut().find(|d| d.table == table) {
             let mine = d.seats.iter().position(|s| s.is_some_and(|(w, _)| w == Wrestler::Player(from)));
             if let Some(side) = mine.filter(|s| d.seats[1 - s].is_none()) {
@@ -399,7 +400,7 @@ impl Decider {
     }
 
     /// Player `from`'s running count of taps in match `round`: the new ones go to its side.
-    pub fn taps(&mut self, from: u8, round: u32, total: u32, now: f32) {
+    pub fn taps(&mut self, from: PlayerId, round: u32, total: u32, now: f32) {
         for d in &mut self.tables {
             let Some(side) = d.who.iter().position(|w| *w == Wrestler::Player(from)) else { continue };
             if round != d.round {
@@ -427,7 +428,7 @@ impl Decider {
     }
 
     /// The view to send: the table with the newest match (one view per player goes out).
-    pub fn view(&self, owner: u8, now: f32) -> Option<(u32, ArmView)> {
+    pub fn view(&self, owner: PlayerId, now: f32) -> Option<(u32, ArmView)> {
         self.tables.iter().filter_map(|d| d.bout.as_ref().map(|b| (d, b))).max_by_key(|(d, _)| d.round).map(|(d, b)| (d.table, ArmView::of(owner, d.round, b, now, d.who)))
     }
 }
@@ -437,7 +438,7 @@ pub const SHOW_RESULT: f32 = 6.0;
 
 /// Which game decides a match: the host when it is in the session and near the table,
 /// otherwise the game of the player who starts it.
-pub fn decider_of(host_near: bool, me: u8, host: u8) -> u8 {
+pub fn decider_of(host_near: bool, me: PlayerId, host: PlayerId) -> PlayerId {
     if host_near {
         host
     } else {
@@ -483,7 +484,7 @@ pub struct ArmBodies {
     pub table: Option<u32>,
     /// A player wrestling here: this game's stool for it, and whether its match is under
     /// way (not yet won).
-    pub players: HashMap<u8, (u32, bool)>,
+    pub players: HashMap<PlayerId, (u32, bool)>,
     /// An NPC wrestling here: this game's stool for it.
     pub npcs: HashMap<u32, u32>,
 }
@@ -491,7 +492,7 @@ pub struct ArmBodies {
 impl ArmBodies {
     /// The furniture to seat player `id`'s body on, from what its game says (`f`, 0 for
     /// none): this game's stool while it wrestles here.
-    pub fn player_furniture(&self, id: u8, f: u32) -> u32 {
+    pub fn player_furniture(&self, id: PlayerId, f: u32) -> u32 {
         match self.players.get(&id) {
             Some(&(stool, live)) if f != 0 || live => stool,
             _ => f,
@@ -532,7 +533,7 @@ pub const TABLE_KEY: u32 = 0x0010_6185;
 
 
 /// The host's online id ([`nvf_net`]'s `Session::id`).
-pub const HOST: u8 = 0;
+pub const HOST: PlayerId = 0;
 /// How often a wrestler's running count of taps goes out while it changes, and again
 /// while it stays the same (seconds) [design: a tap shows on the other screens within a
 /// tenth of a second plus the link's delay].
@@ -573,7 +574,7 @@ pub struct ArmSeat {
 
 impl ArmSeat {
     /// This player's side in the match drawn, if it wrestles in it.
-    pub fn my_side(&self, me: u8) -> Option<u8> {
+    pub fn my_side(&self, me: PlayerId) -> Option<u8> {
         self.bout.as_ref().and_then(|(_, _, who)| who.iter().position(|w| *w == Wrestler::Player(me))).map(|s| s as u8)
     }
 }

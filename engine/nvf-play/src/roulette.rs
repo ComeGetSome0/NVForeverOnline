@@ -41,6 +41,7 @@
 
 pub mod screen;
 
+use crate::online::PlayerId;
 use crate::lockpick::Help;
 use crate::pause::{AidTime, Paused};
 use crate::script::ScriptState;
@@ -77,8 +78,8 @@ pub const GONE_SECONDS: f32 = 4.0;
 /// In online play: the wheel this player bets at; its owner spins it for everyone at it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OnlineSeat {
-    pub owner: u8,
-    pub me: u8,
+    pub owner: PlayerId,
+    pub me: PlayerId,
     pub owner_name: String,
     /// The owner's spins: counted by the owner; at a guest, the last one followed.
     pub spins: u32,
@@ -95,7 +96,7 @@ impl OnlineSeat {
 /// Another player's bets at this wheel, as that player's view shows them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OtherBets {
-    pub player: u8,
+    pub player: PlayerId,
     pub name: String,
     pub bets: Vec<(String, u32)>,
     /// Done betting for this spin (pressed Finish Bet).
@@ -844,7 +845,7 @@ fn follow_wheel(time: AidTime, tables: Option<Res<Tables>>, mut screen: ResMut<R
     let Some(t) = tables.as_deref().filter(|t| t.on) else { return };
     let now = time.elapsed_secs();
     let casino = s.casino.0;
-    let views: Vec<(u8, TableRoulette)> = t
+    let views: Vec<(PlayerId, TableRoulette)> = t
         .near
         .iter()
         .filter(|p| **p != c.me)
