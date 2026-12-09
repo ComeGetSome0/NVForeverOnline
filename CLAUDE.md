@@ -63,7 +63,7 @@ runs them): cargo deny when a Cargo file or `deny.toml` changed (`cargo install 
 root tests and clippy when `crates/` (or the root Cargo files, `schemas/`) changed, engine
 tests and clippy (the Bevy workspace: viewer and game) when `engine/` or `crates/` changed,
 a Python suite when its folder changed (`tools/release/tests`: `.github/workflows/` too;
-`tools/terms/tests`, the old online terminology "co-op", on any change).
+`tools/terms/tests`, the old name of online play, on any change).
 They are the commands CI runs, in its order (`tools/smoke/tests/test_check_lists.py` keeps
 this list, CONTRIBUTING.md, docs/development.md, the `[[check]]` entries and ci.yml the same).
 

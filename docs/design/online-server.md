@@ -5622,3 +5622,46 @@ the same.
 joins in its slot: the name tag, health bar and chat name are the new player's; a trade
 and a duel with the one who left don't reach the newcomer; a minigame table (caravan,
 poker) with two players shows both seats right.
+
+### 26.58 Stage 9: co-op becomes online everywhere, one-shot migrations, TOML settings (2026-12-09)
+
+Branch `online/stage9-0` (from `online/p1-server` at `d9903cf47`). Protocol 184, magic
+`NVFO`, database schema 11, save container 2. The owner asked for one release that ends
+the old name in client, server, launcher and tools, converts old installs once, and moves
+the server's settings to TOML; git history and published builds are not rewritten.
+
+**The names** (old → new; how an old install is converted):
+
+| Old | New | Conversion |
+|---|---|---|
+| save key `coop`, `coop_map_head` (header and body), container 1 | `online`, `online_map_head`, container 2 | `fnv_save::rename_migration`, at start: each save converted on the serde tree (unknown fields kept), read back and compared, the old file kept in `saves/before-online-rename/` |
+| world snapshots in the database | the same, container 2 | schema 11 (`nvf-store`, `rename_world`), in the migration's transaction; the file's `.bak-<date>` beside it |
+| `coop-token.txt` | `online-token.txt` | renamed in the home at start |
+| INI `PipBoyLiveInCoop` | `PipBoyLiveOnline` | rewritten in NVForever.ini, `NVForever.ini.before-online-rename` kept |
+| `coop-assets/` | `online-assets/` | moved beside the exe at start (removed when the new one is there) |
+| `NVF_COOP_*` | `NVF_ONLINE_*` | none: test aids, set by hand |
+| `--coop-base` | `--remote-player-base` | none: no old alias |
+| `fnvtool coop quests` | `fnvtool online quests`; `fnvtool online migrate <home>` | the command runs the home's migration by hand |
+| `fnv.coop.online-quests/1` | `fnv.online.quests/1` | none: written anew |
+| perks `NVFCoopHealingHands`, `NVFCoopQuackSurgeon` | `NVFOnline...` | none: kept by form id |
+| `nvforever-coop.exe`, `<home> Co-op` | `nvforever-online.exe`, `<home> Online` | the launcher (`tidy_old_online`), at start: the old home moved whole when no new one exists; with both there an empty old one is removed, one still holding files kept and named in the window; nothing deleted or overwritten. The old exe is never deleted (no hash list to check the new one against): the log says it is no longer used |
+| firewall rule `NVForever Co-Op` | `NVForever Online` | only when the player presses the launcher's firewall button, as before: one elevated script (Windows' own UAC prompt) removes the rules of exactly these two names and adds the new; a refused prompt changes nothing and the status line says the rule is missing |
+| magic `NVCO`, protocol 183 | `NVFO`, 184 | none: another build's packets are counted (`GuardCounts::other_builds`) and logged, never answered |
+| `server.ini`, `events.txt`, `loot.txt`, `vendors.txt` | `server.toml`, `events.toml`, `loot.toml`, `vendors.toml` | `config_migration`, at the server's start or when a file is named: values and comments kept, the paths it names moved to `.toml`, the result read back and compared, the old file renamed to a free `.bak` name (never deleted), an existing `.toml` never overwritten, a failed conversion changes nothing; only beside the file named |
+
+No `serde(alias)` and no old command-line name stays in the runtime: an old save is read
+only after the migration converted it (`SaveError::Unmigrated` otherwise).
+
+**What a player sees**: nothing to do. The first start of the new build converts the
+home (a line in the log for each file); an old server or client is not compatible (an old
+client's packets are dropped; a new client that a server never answers says the server is
+off, out of reach or of another version).
+
+**What a server's owner sees**: the first start converts `server.ini` (and the files it
+names) to TOML beside it, the old ones kept as `.bak`; the server window opens
+`server.toml`. TOML: text in quotes (`'...'` keeps backslashes), lists in `[ ]`.
+
+**The check** (`tools/terms`, in CI on every pull request, a `[[check]]` on any change):
+the old words in a tracked file's name or lines fail unless its allowlist names the place
+and why (third-party sources, dated history: `docs/handoff/`, this file's §20-26, the
+parity runs' names `slots-coop-...`; the migrations' own lines).
