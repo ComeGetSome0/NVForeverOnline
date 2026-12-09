@@ -53,14 +53,15 @@ pub(in crate::online) fn kick(online_state: &mut OnlineState, sessions: &mut Ses
 pub(in crate::online) fn release(online_state: &mut OnlineState, vet: &mut crate::online::ServerChecks, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &mut Sessions, persist: &mut crate::online::PersistenceQueue, entry: &Entry, why: &Closed) {
     let slot = entry.id.slot();
     let other = |id: u8| id != slot;
+    let other_session = |s: SessionId| s != entry.id;
     sessions.accounts.forget(slot);
     sessions.gate.forget(entry.id);
     chars.characters.forget(slot);
     chars.creation.forget(slot);
-    vet.checks.keep(other);
-    vet.hits.keep(other);
-    chars.needs.keep(other);
-    vet.authority.keep(other);
+    vet.checks.keep(other_session);
+    vet.hits.keep(other_session);
+    chars.needs.keep(other_session);
+    vet.authority.keep(other_session);
     online_state.predict.keep(other);
     online_state.chats.forget(entry.id);
     online_state.gm.forget(entry.id);

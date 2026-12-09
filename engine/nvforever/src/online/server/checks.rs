@@ -44,6 +44,7 @@
 
 use bevy::prelude::*;
 use fnv_sim::FormId;
+use nvf_net::sessions::SessionId;
 use std::collections::BTreeMap;
 
 /// How far the player's stand-in may stand from what it takes, unlocks or opens (units):
@@ -176,22 +177,22 @@ pub(in crate::online) fn unlock(k: &crate::online::characters::Kept, actor: Opti
 /// The refusals of each player and kind (module notes): how many, when last logged.
 #[derive(Default)]
 pub struct Checks {
-    refused: BTreeMap<(u8, &'static str), (u32, f32)>,
+    refused: BTreeMap<(SessionId, &'static str), (u32, f32)>,
 }
 
 impl Checks {
     /// Forget players that left.
-    pub fn keep(&mut self, here: impl Fn(u8) -> bool) {
+    pub fn keep(&mut self, here: impl Fn(SessionId) -> bool) {
         self.refused.retain(|(id, _), _| here(*id));
     }
 
     /// Player `id`'s `kind` refused for `why`: logged (and audited in `store`) at most once
     /// a second a player and kind.
-    pub fn refuse(&mut self, store: Option<&nvf_store::StoreThread>, who: &str, id: u8, kind: &'static str, why: &str, now: f32) {
+    pub fn refuse(&mut self, store: Option<&nvf_store::StoreThread>, who: &str, id: SessionId, kind: &'static str, why: &str, now: f32) {
         let e = self.refused.entry((id, kind)).or_insert((0, f32::MIN));
         e.0 += 1;
         if now - e.1 >= 1.0 {
-            warn!("checks: player {} ({who})'s {kind} refused ({} so far): {why}", id + 1, e.0);
+            warn!("checks: {id} ({who})'s {kind} refused ({} so far): {why}", e.0);
             e.1 = now;
             if let Some(s) = store {
                 s.audit(&format!("refused-{kind}"), who, why);

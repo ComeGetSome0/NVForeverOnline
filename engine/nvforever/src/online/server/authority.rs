@@ -53,6 +53,7 @@ use bevy::prelude::*;
 use fnv_sim::FormId;
 use super::passages::{near, Passages, ARRIVE};
 use nvf_net::net::Place;
+use nvf_net::sessions::SessionId;
 use std::collections::{BTreeMap, VecDeque};
 
 /// The fastest a player may move, game units a second [design: a sprinting player with
@@ -172,29 +173,29 @@ struct Air {
 #[derive(Default)]
 pub struct Authority {
     /// Each player's hits in the last second (when), and its last right move.
-    hits: BTreeMap<u8, VecDeque<f32>>,
-    moves: BTreeMap<u8, Move>,
+    hits: BTreeMap<SessionId, VecDeque<f32>>,
+    moves: BTreeMap<SessionId, Move>,
     /// Players whose moves are being refused: since when, and when last pulled back.
-    held: BTreeMap<u8, (f32, f32)>,
+    held: BTreeMap<SessionId, (f32, f32)>,
     /// Each player's last state taken (§26.6), where the server last put it and when, and
     /// those whose state is refused: since when, and when last put back.
-    at: BTreeMap<u8, (Place, [f32; 3], f32)>,
-    expected: BTreeMap<u8, (Place, [f32; 3], f32)>,
-    astray: BTreeMap<u8, (f32, f32)>,
+    at: BTreeMap<SessionId, (Place, [f32; 3], f32)>,
+    expected: BTreeMap<SessionId, (Place, [f32; 3], f32)>,
+    astray: BTreeMap<SessionId, (f32, f32)>,
     /// Refusals by player and kind: how many, and when last logged.
-    refused: BTreeMap<(u8, &'static str), (u32, f32)>,
+    refused: BTreeMap<(SessionId, &'static str), (u32, f32)>,
     /// The NPCs' recent places (when, feet), for lag compensation, and when last noted.
     trail: std::collections::HashMap<u32, VecDeque<(f32, [f32; 3])>>,
     trail_at: f32,
     /// Players in the air, and the falls ended (player, height) not yet taken
     /// ([`Authority::falls`]).
-    air: BTreeMap<u8, Air>,
-    landed: Vec<(u8, f32)>,
+    air: BTreeMap<SessionId, Air>,
+    landed: Vec<(SessionId, f32)>,
 }
 
 impl Authority {
     /// Forget players that left.
-    pub(in crate::online) fn keep(&mut self, here: impl Fn(u8) -> bool) {
+    pub(in crate::online) fn keep(&mut self, here: impl Fn(SessionId) -> bool) {
         self.hits.retain(|id, _| here(*id));
         self.moves.retain(|id, _| here(*id));
         self.held.retain(|id, _| here(*id));
@@ -208,7 +209,7 @@ impl Authority {
 
     /// The server puts player `id` at `feet` in `place` (module notes): its arrival there
     /// is right.
-    pub(in crate::online) fn expect(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32) {
+    pub(in crate::online) fn expect(&mut self, id: SessionId, place: Place, feet: [f32; 3], now: f32) {
         self.expected.insert(id, (place, feet, now));
     }
 
@@ -216,7 +217,7 @@ impl Authority {
     /// `passable`: whether the player may pass a door that leads elsewhere (unlocked here,
     /// or its key held: `checks::passable`).
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::online) fn judge_place(&mut self, ways: Option<&Passages>, passable: &dyn Fn(FormId) -> bool, id: u8, place: Place, feet: [f32; 3], now: f32) -> bool {
+    pub(in crate::online) fn judge_place(&mut self, ways: Option<&Passages>, passable: &dyn Fn(FormId) -> bool, id: SessionId, place: Place, feet: [f32; 3], now: f32) -> bool {
         if !feet.iter().all(|x| x.is_finite()) {
             return false;
         }
@@ -248,7 +249,7 @@ impl Authority {
             };
         if ok {
             if let Some(how) = how {
-                info!("authority: player {} is in {place:?} at ({:.0}, {:.0}, {:.0}): {how}", id + 1, feet[0], feet[1], feet[2]);
+                info!("authority: {id} is in {place:?} at ({:.0}, {:.0}, {:.0}): {how}", feet[0], feet[1], feet[2]);
             }
             self.at.insert(id, (place, feet, now));
             self.astray.remove(&id);
@@ -265,13 +266,13 @@ impl Authority {
     }
 
     /// Whether player `id`'s states are being refused for where they are.
-    pub(in crate::online) fn is_astray(&self, id: u8) -> bool {
+    pub(in crate::online) fn is_astray(&self, id: SessionId) -> bool {
         self.astray.contains_key(&id)
     }
 
     /// The players to put back for a change of place refused ([`Authority::judge_place`]):
     /// where the server last had them, or where it is sending them.
-    pub(in crate::online) fn returns(&mut self, now: f32) -> Vec<(u8, Place, [f32; 3])> {
+    pub(in crate::online) fn returns(&mut self, now: f32) -> Vec<(SessionId, Place, [f32; 3])> {
         let mut out = Vec::new();
         for (&id, (since, put)) in self.astray.iter_mut() {
             // A joining player's game says where it started until the trip is made.
@@ -292,11 +293,11 @@ impl Authority {
     }
 
     /// Log a refusal (once a second a player and kind, with how many since).
-    fn refuse(&mut self, id: u8, kind: &'static str, why: &str, now: f32) {
+    fn refuse(&mut self, id: SessionId, kind: &'static str, why: &str, now: f32) {
         let e = self.refused.entry((id, kind)).or_insert((0, f32::MIN));
         e.0 += 1;
         if now - e.1 >= 1.0 {
-            warn!("authority: player {}'s {kind} refused ({} so far): {why}", id + 1, e.0);
+            warn!("authority: {id}'s {kind} refused ({} so far): {why}", e.0);
             e.1 = now;
         }
     }
@@ -327,7 +328,7 @@ impl Authority {
     /// weapon its state shows in hand, 0 for none; `past` where its target stood over the
     /// last [`LAG_BACK`]) may be taken (module notes).
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::online) fn check_hit(&mut self, c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, id: u8, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, past: &[[f32; 3]], now: f32) -> bool {
+    pub(in crate::online) fn check_hit(&mut self, c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, id: SessionId, by: FormId, shown: u32, h: &nvf_play::combat::RelayedHit, past: &[[f32; 3]], now: f32) -> bool {
         match judge_hit(c, world, by, shown, h, past, self.hits.entry(id).or_default(), now) {
             Ok(()) => true,
             Err(why) => {
@@ -343,7 +344,7 @@ impl Authority {
     /// right ([`through_wall`], [`Authority::last`]); `floor`: how far above the ground
     /// its feet are in the server's physics space ([`floor_below`]), `None` in water or
     /// where that is not known.
-    pub(in crate::online) fn check_move(&mut self, id: u8, place: Place, feet: [f32; 3], now: f32, walled: bool, floor: Option<f32>) -> bool {
+    pub(in crate::online) fn check_move(&mut self, id: SessionId, place: Place, feet: [f32; 3], now: f32, walled: bool, floor: Option<f32>) -> bool {
         let last = self.moves.get(&id).copied();
         // In the air since when (the place's own, a jump or change of place starts over).
         let aloft = floor.is_some_and(|f| f > GROUND_GAP);
@@ -423,19 +424,19 @@ impl Authority {
 impl Authority {
     /// The falls the players' taken moves ended (player, height from the top of the fall
     /// to where it landed), for the server's fall damage (`hits::falls`).
-    pub(in crate::online) fn falls(&mut self) -> Vec<(u8, f32)> {
+    pub(in crate::online) fn falls(&mut self) -> Vec<(SessionId, f32)> {
         std::mem::take(&mut self.landed)
     }
 
     /// Where player `id` last was right (its place and feet), if anywhere yet.
-    pub(in crate::online) fn last(&self, id: u8) -> Option<(Place, [f32; 3])> {
+    pub(in crate::online) fn last(&self, id: SessionId) -> Option<(Place, [f32; 3])> {
         self.moves.get(&id).map(|m| (m.place, m.feet))
     }
 
     /// The players to pull back (module notes, P8): moves refused for [`PULL_AFTER`] seconds
     /// on end, at most once every [`PULL_EVERY`]: where each last was right (its place and
     /// feet), where the server holds its actor.
-    pub(in crate::online) fn pull_backs(&mut self, now: f32) -> Vec<(u8, Place, [f32; 3])> {
+    pub(in crate::online) fn pull_backs(&mut self, now: f32) -> Vec<(SessionId, Place, [f32; 3])> {
         let mut out = Vec::new();
         for (&id, h) in self.held.iter_mut() {
             if h.0 != f32::MAX && now - h.0 >= PULL_AFTER && now - h.1 >= PULL_EVERY {
@@ -570,26 +571,30 @@ fn judge_hit(c: &nvf_play::combat::Combat, world: &fnv_sim::World<'_>, by: FormI
 mod tests {
     use super::*;
 
+    fn who(n: u8) -> SessionId {
+        SessionId::new(n, 1)
+    }
+
     #[test]
     fn a_run_is_taken_a_rush_refused_a_door_taken() {
         let mut a = Authority::default();
         let p = Place::Exterior(1);
-        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false, None));
-        assert!(a.check_move(0, p, [300.0, 0.0, 0.0], 1.0, false, None), "a run");
-        assert!(!a.check_move(0, p, [2300.0, 0.0, 0.0], 2.0, false, None), "2000 units in a second");
+        assert!(a.check_move(who(0), p, [0.0, 0.0, 0.0], 0.0, false, None));
+        assert!(a.check_move(who(0), p, [300.0, 0.0, 0.0], 1.0, false, None), "a run");
+        assert!(!a.check_move(who(0), p, [2300.0, 0.0, 0.0], 2.0, false, None), "2000 units in a second");
         // Refused: judged from the last right place.
-        assert!(a.check_move(0, p, [700.0, 0.0, 0.0], 3.0, false, None));
-        assert!(a.check_move(0, p, [90_000.0, 0.0, 0.0], 3.1, false, None), "a fast travel's jump");
-        assert!(a.check_move(0, Place::Interior(7), [5.0, 5.0, 0.0], 3.2, false, None), "another place");
+        assert!(a.check_move(who(0), p, [700.0, 0.0, 0.0], 3.0, false, None));
+        assert!(a.check_move(who(0), p, [90_000.0, 0.0, 0.0], 3.1, false, None), "a fast travel's jump");
+        assert!(a.check_move(who(0), Place::Interior(7), [5.0, 5.0, 0.0], 3.2, false, None), "another place");
         // Settling after the jump: taken for SETTLE seconds, then judged again.
-        assert!(a.check_move(0, Place::Interior(7), [400.0, 5.0, 0.0], 3.25, false, None), "pushed out where it landed");
-        assert!(!a.check_move(0, Place::Interior(7), [3400.0, 5.0, 0.0], 5.0, false, None), "a rush once settled");
+        assert!(a.check_move(who(0), Place::Interior(7), [400.0, 5.0, 0.0], 3.25, false, None), "pushed out where it landed");
+        assert!(!a.check_move(who(0), Place::Interior(7), [3400.0, 5.0, 0.0], 5.0, false, None), "a rush once settled");
         // Through a wall (P8): refused at a walking pace too, but not while settling.
-        assert!(!a.check_move(0, Place::Interior(7), [500.0, 5.0, 0.0], 5.2, true, None), "through a wall");
-        assert_eq!(a.last(0), Some((Place::Interior(7), [400.0, 5.0, 0.0])), "held where it last was right");
-        assert!(a.check_move(0, Place::Interior(8), [0.0, 0.0, 0.0], 5.3, true, None), "another place is a door's trip");
-        assert!(a.check_move(0, Place::Interior(8), [100.0, 0.0, 0.0], 5.4, true, None), "settling after it");
-        assert!(!a.check_move(0, Place::Interior(8), [100.0, 0.0, 2000.0], 5.5, false, None), "but not flown up while settling (§26.31)");
+        assert!(!a.check_move(who(0), Place::Interior(7), [500.0, 5.0, 0.0], 5.2, true, None), "through a wall");
+        assert_eq!(a.last(who(0)), Some((Place::Interior(7), [400.0, 5.0, 0.0])), "held where it last was right");
+        assert!(a.check_move(who(0), Place::Interior(8), [0.0, 0.0, 0.0], 5.3, true, None), "another place is a door's trip");
+        assert!(a.check_move(who(0), Place::Interior(8), [100.0, 0.0, 0.0], 5.4, true, None), "settling after it");
+        assert!(!a.check_move(who(0), Place::Interior(8), [100.0, 0.0, 2000.0], 5.5, false, None), "but not flown up while settling (§26.31)");
     }
 
     /// A change of place is taken by a way there or the server's word only (§26.6).
@@ -599,25 +604,25 @@ mod tests {
         let ways = Passages::of(vec![((out, [0.0; 3]), (shop, [50.0, 0.0, 0.0]))], Vec::new(), Vec::new());
         let mut a = Authority::default();
         // Its character's place first: the game's own start is not taken.
-        a.expect(0, out, [100.0, 0.0, 0.0], 0.0);
-        assert!(!a.judge_place(Some(&ways), &|_| true, 0, out, [-60_000.0, 0.0, 0.0], 0.1));
+        a.expect(who(0), out, [100.0, 0.0, 0.0], 0.0);
+        assert!(!a.judge_place(Some(&ways), &|_| true, who(0), out, [-60_000.0, 0.0, 0.0], 0.1));
         assert!(a.returns(1.0).is_empty(), "its trip is under way");
-        assert_eq!(a.returns(9.0), vec![(0, out, [100.0, 0.0, 0.0])], "sent again");
-        assert!(a.judge_place(Some(&ways), &|_| true, 0, out, [120.0, 0.0, 0.0], 9.5));
-        assert!(!a.is_astray(0));
+        assert_eq!(a.returns(9.0), vec![(who(0), out, [100.0, 0.0, 0.0])], "sent again");
+        assert!(a.judge_place(Some(&ways), &|_| true, who(0), out, [120.0, 0.0, 0.0], 9.5));
+        assert!(!a.is_astray(who(0)));
         // A run, then the door.
-        assert!(a.judge_place(Some(&ways), &|_| true, 0, out, [400.0, 0.0, 0.0], 10.0));
-        assert!(a.judge_place(Some(&ways), &|_| true, 0, shop, [50.0, 0.0, 0.0], 12.0), "the door");
+        assert!(a.judge_place(Some(&ways), &|_| true, who(0), out, [400.0, 0.0, 0.0], 10.0));
+        assert!(a.judge_place(Some(&ways), &|_| true, who(0), shop, [50.0, 0.0, 0.0], 12.0), "the door");
         // Elsewhere with no way: refused, and put back where it was.
-        assert!(!a.judge_place(Some(&ways), &|_| true, 0, Place::Interior(9), [0.0; 3], 13.0));
-        assert!(!a.judge_place(Some(&ways), &|_| true, 0, Place::Interior(9), [0.0; 3], 14.0));
-        assert_eq!(a.returns(14.0), vec![(0, shop, [50.0, 0.0, 0.0])]);
+        assert!(!a.judge_place(Some(&ways), &|_| true, who(0), Place::Interior(9), [0.0; 3], 13.0));
+        assert!(!a.judge_place(Some(&ways), &|_| true, who(0), Place::Interior(9), [0.0; 3], 14.0));
+        assert_eq!(a.returns(14.0), vec![(who(0), shop, [50.0, 0.0, 0.0])]);
         assert!(a.returns(15.0).is_empty(), "not again so soon");
-        assert!(a.judge_place(Some(&ways), &|_| true, 0, shop, [55.0, 0.0, 0.0], 15.0), "back");
+        assert!(a.judge_place(Some(&ways), &|_| true, who(0), shop, [55.0, 0.0, 0.0], 15.0), "back");
         // A jump in one place, then one long silence a run explains.
-        assert!(!a.judge_place(Some(&ways), &|_| true, 0, shop, [9_000.0, 0.0, 0.0], 15.1));
-        assert!(a.judge_place(Some(&ways), &|_| true, 0, shop, [9_000.0, 0.0, 0.0], 25.0));
-        assert!(!a.judge_place(Some(&ways), &|_| true, 0, shop, [f32::NAN, 0.0, 0.0], 26.0));
+        assert!(!a.judge_place(Some(&ways), &|_| true, who(0), shop, [9_000.0, 0.0, 0.0], 15.1));
+        assert!(a.judge_place(Some(&ways), &|_| true, who(0), shop, [9_000.0, 0.0, 0.0], 25.0));
+        assert!(!a.judge_place(Some(&ways), &|_| true, who(0), shop, [f32::NAN, 0.0, 0.0], 26.0));
     }
 
     /// A door that leads elsewhere is no way while it is locked to the player (§26.20).
@@ -626,9 +631,9 @@ mod tests {
         let (out, shop) = (Place::Exterior(1), Place::Interior(7));
         let ways = Passages::of(vec![((out, [0.0; 3]), (shop, [50.0, 0.0, 0.0]))], Vec::new(), Vec::new());
         let mut a = Authority::default();
-        assert!(a.judge_place(Some(&ways), &|_| false, 0, out, [100.0, 0.0, 0.0], 0.0));
-        assert!(!a.judge_place(Some(&ways), &|_| false, 0, shop, [50.0, 0.0, 0.0], 1.0), "locked, no key");
-        assert!(a.judge_place(Some(&ways), &|_| true, 0, shop, [50.0, 0.0, 0.0], 2.0), "unlocked, or its key held");
+        assert!(a.judge_place(Some(&ways), &|_| false, who(0), out, [100.0, 0.0, 0.0], 0.0));
+        assert!(!a.judge_place(Some(&ways), &|_| false, who(0), shop, [50.0, 0.0, 0.0], 1.0), "locked, no key");
+        assert!(a.judge_place(Some(&ways), &|_| true, who(0), shop, [50.0, 0.0, 0.0], 2.0), "unlocked, or its key held");
     }
 
     /// A grenade's damage is its explosion's, the weapon's own is 1 (§26.9).
@@ -666,42 +671,42 @@ mod tests {
     fn a_rise_beyond_a_jump_and_hanging_in_the_air_are_refused() {
         let mut a = Authority::default();
         let p = Place::Exterior(1);
-        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false, Some(0.0)));
-        assert!(a.check_move(0, p, [0.0, 0.0, 60.0], 2.0, false, Some(60.0)), "a jump");
-        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 2.5, false, Some(0.0)), "landed");
-        assert!(a.check_move(0, p, [200.0, 0.0, 150.0], 3.0, false, Some(0.0)), "up the stairs");
-        assert!(!a.check_move(0, p, [200.0, 0.0, 1150.0], 3.1, false, Some(1000.0)), "flown up");
-        assert_eq!(a.last(0), Some((p, [200.0, 0.0, 150.0])));
+        assert!(a.check_move(who(0), p, [0.0, 0.0, 0.0], 0.0, false, Some(0.0)));
+        assert!(a.check_move(who(0), p, [0.0, 0.0, 60.0], 2.0, false, Some(60.0)), "a jump");
+        assert!(a.check_move(who(0), p, [0.0, 0.0, 0.0], 2.5, false, Some(0.0)), "landed");
+        assert!(a.check_move(who(0), p, [200.0, 0.0, 150.0], 3.0, false, Some(0.0)), "up the stairs");
+        assert!(!a.check_move(who(0), p, [200.0, 0.0, 1150.0], 3.1, false, Some(1000.0)), "flown up");
+        assert_eq!(a.last(who(0)), Some((p, [200.0, 0.0, 150.0])));
         // A slow rise, then hanging: taken until HANGING seconds in the air.
-        assert!(a.check_move(0, p, [200.0, 0.0, 300.0], 3.5, false, Some(150.0)));
-        assert!(a.check_move(0, p, [200.0, 0.0, 400.0], 4.5, false, Some(250.0)));
-        assert!(!a.check_move(0, p, [200.0, 0.0, 400.0], 5.6, false, Some(250.0)), "hanging");
-        assert_eq!(a.last(0), Some((p, [200.0, 0.0, 150.0])), "pulled back to where it left the ground");
+        assert!(a.check_move(who(0), p, [200.0, 0.0, 300.0], 3.5, false, Some(150.0)));
+        assert!(a.check_move(who(0), p, [200.0, 0.0, 400.0], 4.5, false, Some(250.0)));
+        assert!(!a.check_move(who(0), p, [200.0, 0.0, 400.0], 5.6, false, Some(250.0)), "hanging");
+        assert_eq!(a.last(who(0)), Some((p, [200.0, 0.0, 150.0])), "pulled back to where it left the ground");
         // Falling is free, and the fall is kept: from its top (400) to the ground (-500).
-        assert!(a.check_move(0, p, [250.0, 0.0, -100.0], 6.0, false, Some(400.0)));
-        assert!(a.check_move(0, p, [260.0, 0.0, -500.0], 6.3, false, Some(0.0)));
-        assert_eq!(a.falls(), vec![(0, 900.0)]);
+        assert!(a.check_move(who(0), p, [250.0, 0.0, -100.0], 6.0, false, Some(400.0)));
+        assert!(a.check_move(who(0), p, [260.0, 0.0, -500.0], 6.3, false, Some(0.0)));
+        assert_eq!(a.falls(), vec![(who(0), 900.0)]);
         assert!(a.falls().is_empty());
         // In water or with no ground known: let be.
-        assert!(a.check_move(0, p, [260.0, 0.0, -400.0], 6.5, false, None));
-        assert!(a.check_move(0, p, [260.0, 0.0, -400.0], 9.5, false, None));
+        assert!(a.check_move(who(0), p, [260.0, 0.0, -400.0], 6.5, false, None));
+        assert!(a.check_move(who(0), p, [260.0, 0.0, -400.0], 9.5, false, None));
     }
 
     #[test]
     fn a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while() {
         let mut a = Authority::default();
         let p = Place::Exterior(1);
-        assert!(a.check_move(0, p, [0.0, 0.0, 0.0], 0.0, false, None));
-        assert!(a.check_move(0, p, [100.0, 0.0, 0.0], 2.0, false, None));
+        assert!(a.check_move(who(0), p, [0.0, 0.0, 0.0], 0.0, false, None));
+        assert!(a.check_move(who(0), p, [100.0, 0.0, 0.0], 2.0, false, None));
         // Rushing on from 2.0: refused, and pulled back once it has been refused long enough.
-        assert!(!a.check_move(0, p, [3000.0, 0.0, 0.0], 2.1, false, None));
+        assert!(!a.check_move(who(0), p, [3000.0, 0.0, 0.0], 2.1, false, None));
         assert!(a.pull_backs(2.5).is_empty(), "not yet");
-        assert!(!a.check_move(0, p, [3200.0, 0.0, 0.0], 2.9, false, None));
-        assert_eq!(a.pull_backs(2.9), vec![(0, p, [100.0, 0.0, 0.0])]);
-        assert!(!a.check_move(0, p, [3400.0, 0.0, 0.0], 3.8, false, None));
+        assert!(!a.check_move(who(0), p, [3200.0, 0.0, 0.0], 2.9, false, None));
+        assert_eq!(a.pull_backs(2.9), vec![(who(0), p, [100.0, 0.0, 0.0])]);
+        assert!(!a.check_move(who(0), p, [3400.0, 0.0, 0.0], 3.8, false, None));
         assert!(a.pull_backs(4.0).is_empty(), "not again so soon");
         // Back where it was right: taken, and nothing to pull.
-        assert!(a.check_move(0, p, [110.0, 0.0, 0.0], 5.0, false, None));
+        assert!(a.check_move(who(0), p, [110.0, 0.0, 0.0], 5.0, false, None));
         assert!(a.pull_backs(9.0).is_empty());
     }
 

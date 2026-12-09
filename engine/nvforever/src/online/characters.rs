@@ -1524,6 +1524,7 @@ pub fn keep_characters(
                 continue;
             }
             let Some(whole) = k.parts.take(id, serial, index, total, bytes) else { continue };
+            let Some(session) = session else { continue };
             // Only a character that came back, or whose sheet the server took.
             if !k.keeps.contains(&id) {
                 continue;
@@ -1552,14 +1553,14 @@ pub fn keep_characters(
                             // The needs (§26.31): the server's, and the player's word on them
                             // only as the world allows (`needs`).
                             let (ours, theirs) = (super::needs::of_extra(&server.extra), super::needs::of_extra(&sent.extra));
-                            let (kept, not) = super::needs::merge(ours, theirs, chars.needs.allow(id, now));
+                            let (kept, not) = super::needs::merge(ours, theirs, chars.needs.allow(session, now));
                             super::needs::set_extra(&mut player.extra, kept);
                             for (code, why) in not {
                                 let i = super::needs::ORDER.iter().position(|c| *c == code).unwrap_or(0);
-                                chars.needs.refuse(Some(store), id, &name, code, theirs[i], kept[i], why, now);
+                                chars.needs.refuse(Some(store), session, &name, code, theirs[i], kept[i], why, now);
                             }
                             let parted = kept.iter().zip(theirs).any(|(a, b)| (a - b).abs() > super::needs::PARTED);
-                            if chars.needs.tell(id, parted, super::server_hardcore(), now) {
+                            if chars.needs.tell(session, parted, super::server_hardcore(), now) {
                                 k.serial = k.serial.wrapping_add(1);
                                 let body = SyncBody { items: super::holdings::counts(player.actor.inventory.as_ref()), needs: Some(kept), ..SyncBody::default() };
                                 out.extend(sync_parts(id, k.serial, &body));
@@ -1698,11 +1699,12 @@ pub fn keep_characters(
             out.extend(server_progress(k, &actors, rt, sim, progress));
             // The needs (§26.31): the Hardcore needs rise on the stand-ins, and each player is
             // told the server's now and then.
-            let placed: Vec<(u8, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| a.map(|a| (*id, a))).collect();
+            let placed: Vec<(nvf_net::sessions::SessionId, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| Some((sessions.session(*id)?, (*a)?))).collect();
             let hardcore = super::server_hardcore();
             super::needs::tick(&mut chars.needs, &placed, hardcore, rt, sim, now);
-            for &(id, a) in &placed {
-                if !chars.needs.tell(id, false, hardcore, now) {
+            for &(session, a) in &placed {
+                let id = session.slot();
+                if !chars.needs.tell(session, false, hardcore, now) {
                     continue;
                 }
                 let needs = nvf_play::script::with_world(rt, sim, |rt| super::needs::of(&mut rt.game, a));

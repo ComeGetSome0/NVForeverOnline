@@ -28,6 +28,7 @@
 use bevy::prelude::*;
 use fnv_game::aid::{DEHYDRATION, HUNGER, RAD_LEVEL, SLEEP_DEPRIVATION};
 use fnv_sim::FormId;
+use nvf_net::sessions::SessionId;
 use std::collections::BTreeMap;
 
 /// The needs in the order [`merge`] takes them (radiation, dehydration, hunger, sleep
@@ -52,16 +53,16 @@ pub const TELL_EVERY: f32 = 30.0;
 #[derive(Default)]
 pub struct Needs {
     /// When each stand-in last stood near placed water, and near furniture.
-    water: BTreeMap<u8, f32>,
-    bed: BTreeMap<u8, f32>,
+    water: BTreeMap<SessionId, f32>,
+    bed: BTreeMap<SessionId, f32>,
     /// When each player's game last said its needs, and was last told the server's.
-    said: BTreeMap<u8, f32>,
-    told: BTreeMap<u8, f32>,
+    said: BTreeMap<SessionId, f32>,
+    told: BTreeMap<SessionId, f32>,
     /// The last frame's time, and the last look round.
     last: Option<f32>,
     looked: f32,
     /// Refusals logged, by player and need: how many, when last logged.
-    refused: BTreeMap<(u8, u16), (u32, f32)>,
+    refused: BTreeMap<(SessionId, u16), (u32, f32)>,
 }
 
 /// What may lower or raise the server's values with the player's word ([`merge`]).
@@ -150,7 +151,7 @@ pub fn set(g: &mut fnv_game::Game, r: FormId, v: [f64; 4]) {
 
 impl Needs {
     /// Forget players that left.
-    pub fn keep(&mut self, here: impl Fn(u8) -> bool) {
+    pub fn keep(&mut self, here: impl Fn(SessionId) -> bool) {
         self.water.retain(|id, _| here(*id));
         self.bed.retain(|id, _| here(*id));
         self.said.retain(|id, _| here(*id));
@@ -159,20 +160,20 @@ impl Needs {
     }
 
     /// What player `id`'s word at `now` may change ([`merge`]); its word is noted.
-    pub fn allow(&mut self, id: u8, now: f32) -> Allow {
+    pub fn allow(&mut self, id: SessionId, now: f32) -> Allow {
         let since = self.said.insert(id, now).map_or(f64::from(NEAR_KEEP), |t| f64::from(now - t));
-        let near = |m: &BTreeMap<u8, f32>| m.get(&id).is_some_and(|t| now - t <= NEAR_KEEP);
+        let near = |m: &BTreeMap<SessionId, f32>| m.get(&id).is_some_and(|t| now - t <= NEAR_KEEP);
         Allow { secs: since, water: near(&self.water), bed: near(&self.bed) }
     }
 
     /// Log player `id`'s need `code` not taken (once a second a player and need).
     #[allow(clippy::too_many_arguments)]
-    pub fn refuse(&mut self, store: Option<&nvf_store::StoreThread>, id: u8, who: &str, code: u16, theirs: f64, ours: f64, why: &str, now: f32) {
+    pub fn refuse(&mut self, store: Option<&nvf_store::StoreThread>, id: SessionId, who: &str, code: u16, theirs: f64, ours: f64, why: &str, now: f32) {
         let e = self.refused.entry((id, code)).or_insert((0, f32::MIN));
         e.0 += 1;
         if now - e.1 >= 1.0 {
             e.1 = now;
-            warn!("needs: player {} ({who})'s {} {theirs:.0} not taken ({} so far; the server's {ours:.0}): {why}", id + 1, name(code), e.0);
+            warn!("needs: {id} ({who})'s {} {theirs:.0} not taken ({} so far; the server's {ours:.0}): {why}", name(code), e.0);
             if let Some(s) = store {
                 s.audit("refused-needs", who, &format!("{} {theirs:.0} (the server's {ours:.0}): {why}", name(code)));
             }
@@ -181,7 +182,7 @@ impl Needs {
 
     /// Whether player `id` is to be told the server's needs now: they part from its
     /// game's by more than [`PARTED`] (`parted`), or [`TELL_EVERY`] passed in Hardcore.
-    pub fn tell(&mut self, id: u8, parted: bool, hardcore: bool, now: f32) -> bool {
+    pub fn tell(&mut self, id: SessionId, parted: bool, hardcore: bool, now: f32) -> bool {
         let due = parted || (hardcore && self.told.get(&id).is_none_or(|t| now - t >= TELL_EVERY));
         if due {
             self.told.insert(id, now);
@@ -192,7 +193,7 @@ impl Needs {
 
 /// The server, each frame (module notes): the Hardcore needs of each stand-in rise by the
 /// game's rates, and where each stand-in stands near placed water or furniture is noted.
-pub fn tick(n: &mut Needs, stand_ins: &[(u8, FormId)], hardcore: bool, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, now: f32) {
+pub fn tick(n: &mut Needs, stand_ins: &[(SessionId, FormId)], hardcore: bool, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, now: f32) {
     let dt = f64::from(n.last.replace(now).map_or(0.0, |t| (now - t).clamp(0.0, 1.0)));
     if hardcore && dt > 0.0 {
         nvf_play::script::with_world(rt, sim, |rt| {
@@ -283,13 +284,13 @@ mod tests {
     #[test]
     fn the_player_is_told_when_its_needs_part_or_now_and_then() {
         let mut n = Needs::default();
-        assert!(n.tell(1, false, true, 0.0), "the first in Hardcore");
-        assert!(!n.tell(1, false, true, 10.0));
-        assert!(n.tell(1, true, true, 11.0), "parted");
-        assert!(n.tell(1, false, true, 11.0 + TELL_EVERY));
-        assert!(!n.tell(2, false, false, 0.0), "outside Hardcore only when parted");
-        let a = n.allow(1, 100.0);
+        assert!(n.tell(SessionId::new(1, 1), false, true, 0.0), "the first in Hardcore");
+        assert!(!n.tell(SessionId::new(1, 1), false, true, 10.0));
+        assert!(n.tell(SessionId::new(1, 1), true, true, 11.0), "parted");
+        assert!(n.tell(SessionId::new(1, 1), false, true, 11.0 + TELL_EVERY));
+        assert!(!n.tell(SessionId::new(2, 1), false, false, 0.0), "outside Hardcore only when parted");
+        let a = n.allow(SessionId::new(1, 1), 100.0);
         assert!(!a.water && !a.bed);
-        assert_eq!(n.allow(1, 130.0).secs, 30.0);
+        assert_eq!(n.allow(SessionId::new(1, 1), 130.0).secs, 30.0);
     }
 }

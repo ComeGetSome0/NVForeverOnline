@@ -216,10 +216,10 @@ fn spawn_at(world: &fnv_sim::World<'_>, point: Option<FormId>, fell: Option<(For
 }
 
 /// The server sends player `id` where `m` says: its arrival there is right (`authority`).
-fn expect(authority: &mut super::authority::Authority, id: u8, m: &Life, now: f32) {
-    if let Life::SpawnAt { world, interior, pos, .. } = m {
+fn expect(authority: &mut super::authority::Authority, session: Option<nvf_net::sessions::SessionId>, m: &Life, now: f32) {
+    if let (Some(s), Life::SpawnAt { world, interior, pos, .. }) = (session, m) {
         let place = if *interior != 0 { nvf_net::net::Place::Interior(*interior) } else { nvf_net::net::Place::Exterior(*world) };
-        authority.expect(id, place, *pos, now);
+        authority.expect(s, place, *pos, now);
     }
 }
 
@@ -280,7 +280,7 @@ pub(in crate::online) fn lives_server(
             let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
             let session = sessions.current(id);
             super::server::ops::give_player(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
-            expect(&mut vet.authority, id, &m, now);
+            expect(&mut vet.authority, sessions.session(id), &m, now);
             link.send_reliable(Some(id), repl::pack_life(&m));
         }
     }
@@ -292,7 +292,7 @@ pub(in crate::online) fn lives_server(
         };
         info!("life: {} comes back where it was: {cell} at ({:.0}, {:.0}, {:.0})", name(id), pos[0], pos[1], pos[2]);
         let m = Life::SpawnAt { world: w, interior, pos, yaw, kit: Vec::new() };
-        expect(&mut vet.authority, id, &m, now);
+        expect(&mut vet.authority, sessions.session(id), &m, now);
         link.send_reliable(Some(id), repl::pack_life(&m));
     }
     // Deaths are the server's word (module notes): a stand-in out of health.
@@ -406,7 +406,7 @@ pub(in crate::online) fn lives_server(
                 if let Some(store) = chars.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                 }
-                expect(&mut vet.authority, id, &m, now);
+                expect(&mut vet.authority, sessions.session(id), &m, now);
                 link.send_reliable(Some(id), repl::pack_life(&m));
                 persist.ops.done(act);
             }

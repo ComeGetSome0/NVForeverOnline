@@ -49,6 +49,7 @@
 use bevy::prelude::*;
 use fnv_sim::FormId;
 use nvf_play::combat::RelayedHit;
+use nvf_net::sessions::SessionId;
 use std::collections::BTreeMap;
 
 /// A shooter's eyes above its feet, standing and crouching, and a target's body above its
@@ -108,28 +109,28 @@ const POWER_FRESH: f32 = 2.5;
 pub struct Hits {
     /// Rounds (or throws) paid by the player's spending and not yet hit, by player and
     /// form; below 0, hits not yet paid.
-    paid: BTreeMap<(u8, u32), f32>,
+    paid: BTreeMap<(SessionId, u32), f32>,
     /// When a form was last spent by a player.
-    spent_at: BTreeMap<(u8, u32), f32>,
+    spent_at: BTreeMap<(SessionId, u32), f32>,
     /// Each player's criticals: (expected, variance, seen) over its recent hits.
-    crits: BTreeMap<u8, (f32, f32, f32)>,
+    crits: BTreeMap<SessionId, (f32, f32, f32)>,
     /// Refusals by player and kind: how many, and when last logged.
-    refused: BTreeMap<(u8, &'static str), (u32, f32)>,
+    refused: BTreeMap<(SessionId, &'static str), (u32, f32)>,
     /// Each player's states as they come (§26.37): sneaking since when; its newest attack
     /// (counter, kind, when it began) and reload (counter, when).
-    sneak_since: BTreeMap<u8, f32>,
-    swings: BTreeMap<u8, (u16, u8, f32)>,
-    reloads: BTreeMap<u8, (u16, f32)>,
+    sneak_since: BTreeMap<SessionId, f32>,
+    swings: BTreeMap<SessionId, (u16, u8, f32)>,
+    reloads: BTreeMap<SessionId, (u16, f32)>,
     /// Each player's power swing last taken: its counter, when it began, its first hit and
     /// the targets it struck.
-    power: BTreeMap<u8, (u16, f32, f32, Vec<u32>)>,
+    power: BTreeMap<SessionId, (u16, f32, f32, Vec<u32>)>,
     /// Hits taken, by (attacker, target) actor: when last.
     struck: BTreeMap<(u32, u32), f32>,
 }
 
 impl Hits {
     /// Forget players that left.
-    pub(in crate::online) fn keep(&mut self, here: impl Fn(u8) -> bool) {
+    pub(in crate::online) fn keep(&mut self, here: impl Fn(SessionId) -> bool) {
         self.paid.retain(|(id, _), _| here(*id));
         self.spent_at.retain(|(id, _), _| here(*id));
         self.crits.retain(|id, _| here(*id));
@@ -142,7 +143,7 @@ impl Hits {
 
     /// Player `id`'s state as it came (§26.37): when it began sneaking, its newest attack
     /// and reload.
-    pub(in crate::online) fn observe(&mut self, id: u8, s: &nvf_net::net::PlayerState, now: f32) {
+    pub(in crate::online) fn observe(&mut self, id: SessionId, s: &nvf_net::net::PlayerState, now: f32) {
         if s.has(nvf_net::net::flag::SNEAKING) {
             self.sneak_since.entry(id).or_insert(now);
         } else {
@@ -165,7 +166,7 @@ impl Hits {
 
     /// Whether player `id`'s power attack is taken for a hit at `now`: a fresh swing
     /// marked a power attack, not sooner than [`POWER_GAP`] after its last (module notes).
-    pub(in crate::online) fn power_swing(&mut self, id: u8, target: FormId, now: f32) -> Result<(), String> {
+    pub(in crate::online) fn power_swing(&mut self, id: SessionId, target: FormId, now: f32) -> Result<(), String> {
         use nvf_net::net::attack;
         let Some(&(c, kind, began)) = self.swings.get(&id) else { return Err("no attack seen".into()) };
         if kind < attack::POWER {
@@ -194,7 +195,7 @@ impl Hits {
     }
 
     /// How long player `id` has been sneaking at `now` (0: not).
-    pub(in crate::online) fn sneaking_for(&self, id: u8, now: f32) -> f32 {
+    pub(in crate::online) fn sneaking_for(&self, id: SessionId, now: f32) -> f32 {
         self.sneak_since.get(&id).map_or(0.0, |t| now - t)
     }
 
@@ -205,7 +206,7 @@ impl Hits {
 
     /// The kind of `choices` player `id`'s gun is loaded with, as far as the server knows:
     /// the one it spent last, unless it reloaded since (module notes).
-    pub(in crate::online) fn loaded(&self, id: u8, choices: &[u32]) -> Option<u32> {
+    pub(in crate::online) fn loaded(&self, id: SessionId, choices: &[u32]) -> Option<u32> {
         let (form, at) = choices.iter().filter_map(|f| self.spent_at.get(&(id, *f)).map(|t| (*f, *t))).max_by(|a, b| a.1.total_cmp(&b.1))?;
         // Its spend is told a moment after the shots ([`super::holdings::HOLD`]): a reload
         // since the shots it tells may have put in another kind.
@@ -214,7 +215,7 @@ impl Hits {
     }
 
     /// What the players spent, as their intents told (`Kept::spent_in`).
-    pub(in crate::online) fn spent(&mut self, list: Vec<(u8, u32, i32)>, now: f32) {
+    pub(in crate::online) fn spent(&mut self, list: Vec<(SessionId, u32, i32)>, now: f32) {
         for (id, form, n) in list {
             *self.paid.entry((id, form)).or_default() += n as f32;
             self.spent_at.insert((id, form), now);
@@ -222,11 +223,11 @@ impl Hits {
     }
 
     /// Log and audit a refusal (once a second a player and kind, with how many since).
-    pub(in crate::online) fn refuse(&mut self, store: Option<&nvf_store::StoreThread>, id: u8, who: &str, kind: &'static str, why: &str, now: f32) {
+    pub(in crate::online) fn refuse(&mut self, store: Option<&nvf_store::StoreThread>, id: SessionId, who: &str, kind: &'static str, why: &str, now: f32) {
         let e = self.refused.entry((id, kind)).or_insert((0, f32::MIN));
         e.0 += 1;
         if now - e.1 >= 1.0 {
-            warn!("hits: player {} ({who})'s {kind} refused ({} so far): {why}", id + 1, e.0);
+            warn!("hits: {id} ({who})'s {kind} refused ({} so far): {why}", e.0);
             if let Some(s) = store {
                 s.audit("refused-hit", who, &format!("{kind}: {why}"));
             }
@@ -236,7 +237,7 @@ impl Hits {
 
     /// Whether player `id`'s critical is taken, its chance `p` (0..=1) this hit: the
     /// expected count and its spread over its recent hits (module notes).
-    pub(in crate::online) fn critical(&mut self, id: u8, p: f32, critical: bool) -> bool {
+    pub(in crate::online) fn critical(&mut self, id: SessionId, p: f32, critical: bool) -> bool {
         let p = p.clamp(0.0, 1.0);
         let e = self.crits.entry(id).or_default();
         *e = (e.0 * CRIT_FADE + p, e.1 * CRIT_FADE + p * (1.0 - p), e.2 * CRIT_FADE);
@@ -253,7 +254,7 @@ impl Hits {
     /// Pay a shot's hit: `choices` the weapon's ammunition, each with what the stand-in
     /// holds; `cost` rounds; `cap` the most rounds spent and not hit kept to pay later.
     /// The rounds to take off the stand-in (form, count), or why it is refused.
-    pub(in crate::online) fn pay(&mut self, id: u8, choices: &[(u32, i32)], cost: f32, cap: f32) -> Result<Option<(u32, i32)>, String> {
+    pub(in crate::online) fn pay(&mut self, id: SessionId, choices: &[(u32, i32)], cost: f32, cap: f32) -> Result<Option<(u32, i32)>, String> {
         let paid = |h: &Hits, f: u32| h.paid.get(&(id, f)).copied().unwrap_or(0.0);
         // The kind paid most, else one held.
         let Some(&(form, held)) = choices.iter().filter(|(f, n)| paid(self, *f) >= cost || *n > 0).max_by(|a, b| paid(self, a.0).total_cmp(&paid(self, b.0)).then(a.1.cmp(&b.1))) else {
@@ -276,7 +277,7 @@ impl Hits {
     }
 
     /// Whether a blast's or a throw's hit is paid: `choices` held or spent lately.
-    pub(in crate::online) fn has_spent(&self, id: u8, choices: &[(u32, i32)], now: f32, window: f32) -> bool {
+    pub(in crate::online) fn has_spent(&self, id: SessionId, choices: &[(u32, i32)], now: f32, window: f32) -> bool {
         choices.iter().any(|(f, n)| *n > 0 || self.paid.get(&(id, *f)).is_some_and(|p| *p > 0.0) || self.spent_at.get(&(id, *f)).is_some_and(|t| now - t <= window))
     }
 }
@@ -303,13 +304,15 @@ pub(in crate::online) fn judge(
     mut phys: Option<&mut nvf_play::phys::PhysState>,
     parts: Option<&nvf_play::hitvol::ActorParts>,
     space: Option<u8>,
-    (id, by, history): (u8, FormId, &[(f32, nvf_net::net::PlayerState)]),
+    (session, by, history): (SessionId, FormId, &[(f32, nvf_net::net::PlayerState)]),
     seen: Seen,
     h: &mut RelayedHit,
     past: &[[f32; 3]],
     now: f32,
 ) -> Result<(), (&'static str, String)> {
     use nvf_net::net::{attack, flag};
+    // Its character is still kept by its slot (`characters`).
+    let id = session.slot();
     let state = history.last().map(|(_, s)| *s);
     let weapon = h.weapon.or(c.fists_id()).ok_or(("hit", "no weapon".to_string()))?;
     let base = c.forms.weapons.get(&weapon).ok_or(("hit", format!("{weapon} is no weapon")))?.clone();
@@ -363,20 +366,20 @@ pub(in crate::online) fn judge(
     let kinds: Vec<FormId> = c.forms.ammo_choices(&ws);
     if thrown {
         let choices = [(weapon.0, held(weapon.0))];
-        if !hits.has_spent(id, &choices, now, THROWN_WINDOW) {
+        if !hits.has_spent(session, &choices, now, THROWN_WINDOW) {
             return Err(("hit", format!("thrown {name}: none held or thrown lately")));
         }
     } else if !melee {
         let choices: Vec<(u32, i32)> = kinds.iter().map(|a| (a.0, held(a.0))).collect();
         if !choices.is_empty() {
             if blast {
-                if !hits.has_spent(id, &choices, now, THROWN_WINDOW) {
+                if !hits.has_spent(session, &choices, now, THROWN_WINDOW) {
                     return Err(("hit", format!("blast of {name}: no ammunition held or spent")));
                 }
             } else {
                 let cost = ws.ammo_use.max(1) as f32 / ws.projectile_count.max(1) as f32;
                 let cap = ws.clip_size.max(1) as f32 * PAID_CLIPS;
-                match hits.pay(id, &choices, cost, cap) {
+                match hits.pay(session, &choices, cost, cap) {
                     Ok(None) => {}
                     Ok(Some((form, n))) => {
                         // Off its stand-in at once (one side only: the shot spends it; kept
@@ -404,8 +407,8 @@ pub(in crate::online) fn judge(
     // player (the server's detection of an NPC; for a player, not fighting it lately and
     // not facing it, unless it is cloaked).
     let sneaking = if state.is_some_and(|s| s.has(flag::SNEAKING)) {
-        let why = if hits.sneaking_for(id, now) < SNEAK_SETTLE {
-            Some(format!("sneaking {:.2} s, at least {SNEAK_SETTLE} s", hits.sneaking_for(id, now)))
+        let why = if hits.sneaking_for(session, now) < SNEAK_SETTLE {
+            Some(format!("sneaking {:.2} s, at least {SNEAK_SETTLE} s", hits.sneaking_for(session, now)))
         } else if hits.fighting(by, h.target, now) {
             Some(format!("{} fought the player in the last {FIGHT_MEMORY:.0} s", h.target))
         } else if rt.game.detection.get(h.target, by).is_some_and(|d| d.band == fnv_game::detection::Band::Detected) {
@@ -417,7 +420,7 @@ pub(in crate::online) fn judge(
         };
         match why {
             Some(why) => {
-                hits.refuse(kept.store(), id, &kept.name_of(id), "sneak attack", &format!("on {} with {name}: {why}", h.target), now);
+                hits.refuse(kept.store(), session, &kept.name_of(id), "sneak attack", &format!("on {} with {name}: {why}", h.target), now);
                 false
             }
             None => true,
@@ -427,10 +430,10 @@ pub(in crate::online) fn judge(
     };
     // A power attack (§26.37): a fresh swing marked so, not sooner than the last.
     let power = if melee && state.is_some_and(|s| s.attack_kind >= attack::POWER) {
-        match hits.power_swing(id, h.target, now) {
+        match hits.power_swing(session, h.target, now) {
             Ok(()) => nvf_play::combat::power_most(c, &ws),
             Err(why) => {
-                hits.refuse(kept.store(), id, &kept.name_of(id), "power attack", &format!("on {} with {name}: {why}", h.target), now);
+                hits.refuse(kept.store(), session, &kept.name_of(id), "power attack", &format!("on {} with {name}: {why}", h.target), now);
                 1.0
             }
         }
@@ -442,9 +445,9 @@ pub(in crate::online) fn judge(
     // reloaded since, §26.37), else the most of the kinds held or paid.
     let ammo: Vec<Option<FormId>> = {
         let held = |f: u32| crate::online::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
-        let usable: Vec<FormId> = kinds.iter().copied().filter(|a| held(a.0) > 0 || hits.paid.get(&(id, a.0)).is_some_and(|p| *p > -1.0)).collect();
+        let usable: Vec<FormId> = kinds.iter().copied().filter(|a| held(a.0) > 0 || hits.paid.get(&(session, a.0)).is_some_and(|p| *p > -1.0)).collect();
         let raw: Vec<u32> = usable.iter().map(|a| a.0).collect();
-        match hits.loaded(id, &raw) {
+        match hits.loaded(session, &raw) {
             Some(l) => vec![Some(FormId(l))],
             None if usable.is_empty() => vec![None],
             None => usable.into_iter().map(Some).collect(),
@@ -459,19 +462,19 @@ pub(in crate::online) fn judge(
     };
     let plain = reckon(false, sim, rt).map_err(|e| ("hit", e))?;
     // Its critical: within what its chance gives, or a sneak attack's.
-    let critical = claimed && (sneaking || hits.critical(id, plain.crit_chance / 100.0, true));
+    let critical = claimed && (sneaking || hits.critical(session, plain.crit_chance / 100.0, true));
     if !claimed {
-        hits.critical(id, plain.crit_chance / 100.0, false);
+        hits.critical(session, plain.crit_chance / 100.0, false);
     }
     if claimed && !critical {
         h.critical = false;
-        hits.refuse(kept.store(), id, &kept.name_of(id), "critical", &format!("on {}: more criticals than a {:.1} % chance gives", h.target, plain.crit_chance), now);
+        hits.refuse(kept.store(), session, &kept.name_of(id), "critical", &format!("on {}: more criticals than a {:.1} % chance gives", h.target, plain.crit_chance), now);
     }
     let d = if critical { reckon(true, sim, rt).map_err(|e| ("hit", e))? } else { plain };
     let part = side.part.as_ref().map(|p| if p.damage_mult > 0.0 { p.damage_mult } else { 1.0 }).or(object.then_some(1.0));
     if let Some(why) = bound(h, &d, part, ws.limb_dmg_mult) {
         let who = kept.name_of(id);
-        hits.refuse(kept.store(), id, &who, "damage", &format!("on {} with {name}: taken, cut to the rules' damage with their slack ({why})", h.target), now);
+        hits.refuse(kept.store(), session, &who, "damage", &format!("on {} with {name}: taken, cut to the rules' damage with their slack ({why})", h.target), now);
     }
     // The limb's damage is the server's (§26.31): its rules' at the body part, as much of
     // it as of the damage taken; the client's is not used.
@@ -597,16 +600,20 @@ pub fn bound(h: &mut RelayedHit, d: &fnv_combat::damage::Damage, part: Option<f3
 mod tests {
     use super::*;
 
+    fn who(n: u8) -> SessionId {
+        SessionId::new(n, 1)
+    }
+
     #[test]
     fn criticals_are_taken_as_often_as_their_chance_gives() {
         let mut h = Hits::default();
         // A 5 % chance: a few in a row pass, a streak of many does not.
-        let taken: Vec<bool> = (0..20).map(|_| h.critical(1, 0.05, true)).collect();
+        let taken: Vec<bool> = (0..20).map(|_| h.critical(SessionId::new(1, 1), 0.05, true)).collect();
         assert!(taken[0] && taken[1], "the first criticals are free");
         assert!(!taken[19], "twenty criticals in twenty hits at 5 %");
         // At 100 % every one is taken.
         let mut h = Hits::default();
-        assert!((0..50).all(|_| h.critical(2, 1.0, true)));
+        assert!((0..50).all(|_| h.critical(SessionId::new(2, 1), 1.0, true)));
         assert!(crit_within(10.0, 9.0, 18.0) && !crit_within(10.0, 9.0, 22.0));
     }
 
@@ -625,23 +632,23 @@ mod tests {
         let mut h = Hits::default();
         let ammo = 0xA0;
         // Spent 2, two hits paid.
-        h.spent(vec![(1, ammo, 2)], 0.0);
-        assert_eq!(h.pay(1, &[(ammo, 0)], 1.0, 24.0), Ok(None));
-        assert_eq!(h.pay(1, &[(ammo, 0)], 1.0, 24.0), Ok(None));
+        h.spent(vec![(who(1), ammo, 2)], 0.0);
+        assert_eq!(h.pay(who(1), &[(ammo, 0)], 1.0, 24.0), Ok(None));
+        assert_eq!(h.pay(who(1), &[(ammo, 0)], 1.0, 24.0), Ok(None));
         // None held, none paid: refused.
-        assert!(h.pay(1, &[(ammo, 0)], 1.0, 24.0).is_err());
+        assert!(h.pay(who(1), &[(ammo, 0)], 1.0, 24.0).is_err());
         // Held but not told: each hit's round is spent off the stand-in at once.
         let held = [(ammo, 10)];
-        assert_eq!(h.pay(1, &held, 1.0, 24.0), Ok(Some((ammo, 1))));
-        assert_eq!(h.pay(1, &held, 1.0, 24.0), Ok(Some((ammo, 1))));
+        assert_eq!(h.pay(who(1), &held, 1.0, 24.0), Ok(Some((ammo, 1))));
+        assert_eq!(h.pay(who(1), &held, 1.0, 24.0), Ok(Some((ammo, 1))));
         // A shotgun's pellet: a fifth of a round each, one round spent for five.
-        assert_eq!(h.pay(1, &[(0xA1, 3)], 0.2, 24.0), Ok(Some((0xA1, 1))));
+        assert_eq!(h.pay(who(1), &[(0xA1, 3)], 0.2, 24.0), Ok(Some((0xA1, 1))));
         for _ in 0..4 {
-            assert_eq!(h.pay(1, &[(0xA1, 2)], 0.2, 24.0), Ok(None));
+            assert_eq!(h.pay(who(1), &[(0xA1, 2)], 0.2, 24.0), Ok(None));
         }
         // A blast's or throw's: held or spent lately.
-        assert!(h.has_spent(1, &held, 0.0, THROWN_WINDOW));
-        assert!(!h.has_spent(2, &[(0xB0, 0)], 0.0, THROWN_WINDOW));
+        assert!(h.has_spent(who(1), &held, 0.0, THROWN_WINDOW));
+        assert!(!h.has_spent(who(2), &[(0xB0, 0)], 0.0, THROWN_WINDOW));
     }
 
     /// A power swing is taken fresh and once a [`POWER_GAP`]; one swing's hits within a
@@ -651,33 +658,33 @@ mod tests {
         use nvf_net::net::{attack, flag, Place, PlayerState};
         let mut h = Hits::default();
         let mut s = PlayerState::at(Place::Interior(1), [0.0; 3], 0.0);
-        h.observe(1, &s, 0.0);
+        h.observe(who(1), &s, 0.0);
         s.attacks = 1;
         s.attack_kind = attack::POWER;
-        h.observe(1, &s, 1.0);
-        assert_eq!(h.power_swing(1, FormId(7), 1.3), Ok(()));
-        assert!(h.power_swing(1, FormId(7), 1.4).is_err(), "the same swing, the same target again");
-        assert_eq!(h.power_swing(1, FormId(8), 1.5), Ok(()), "the same swing's second target");
-        assert!(h.power_swing(1, FormId(9), 2.6).is_err(), "the same swing's hits too far apart");
+        h.observe(who(1), &s, 1.0);
+        assert_eq!(h.power_swing(who(1), FormId(7), 1.3), Ok(()));
+        assert!(h.power_swing(who(1), FormId(7), 1.4).is_err(), "the same swing, the same target again");
+        assert_eq!(h.power_swing(who(1), FormId(8), 1.5), Ok(()), "the same swing's second target");
+        assert!(h.power_swing(who(1), FormId(9), 2.6).is_err(), "the same swing's hits too far apart");
         s.attacks = 2;
-        h.observe(1, &s, 1.4);
-        assert!(h.power_swing(1, FormId(7), 1.6).is_err(), "two power swings 0.4 s apart");
+        h.observe(who(1), &s, 1.4);
+        assert!(h.power_swing(who(1), FormId(7), 1.6).is_err(), "two power swings 0.4 s apart");
         s.attacks = 3;
-        h.observe(1, &s, 2.5);
-        assert_eq!(h.power_swing(1, FormId(7), 2.7), Ok(()));
-        assert!(h.power_swing(1, FormId(7), 6.0).is_err(), "a hit long after its swing");
+        h.observe(who(1), &s, 2.5);
+        assert_eq!(h.power_swing(who(1), FormId(7), 2.7), Ok(()));
+        assert!(h.power_swing(who(1), FormId(7), 6.0).is_err(), "a hit long after its swing");
         s.attacks = 4;
         s.attack_kind = attack::SWING;
-        h.observe(1, &s, 7.0);
-        assert!(h.power_swing(1, FormId(7), 7.2).is_err(), "no power swing");
+        h.observe(who(1), &s, 7.0);
+        assert!(h.power_swing(who(1), FormId(7), 7.2).is_err(), "no power swing");
         // Sneaking: since its first state so.
         s.flags = flag::SNEAKING;
-        h.observe(1, &s, 10.0);
-        assert!(h.sneaking_for(1, 10.2) < SNEAK_SETTLE);
-        assert!(h.sneaking_for(1, 10.6) >= SNEAK_SETTLE);
+        h.observe(who(1), &s, 10.0);
+        assert!(h.sneaking_for(who(1), 10.2) < SNEAK_SETTLE);
+        assert!(h.sneaking_for(who(1), 10.6) >= SNEAK_SETTLE);
         s.flags = 0;
-        h.observe(1, &s, 11.0);
-        assert_eq!(h.sneaking_for(1, 11.0), 0.0);
+        h.observe(who(1), &s, 11.0);
+        assert_eq!(h.sneaking_for(who(1), 11.0), 0.0);
         // Facing: north is +y; one behind is not seen, one in front is.
         assert!(facing(0.0, [0.0; 3], [0.0, 500.0, 0.0]).is_some());
         assert!(facing(0.0, [0.0; 3], [0.0, -500.0, 0.0]).is_none());
@@ -691,16 +698,16 @@ mod tests {
         use nvf_net::net::{Place, PlayerState};
         let mut h = Hits::default();
         let mut s = PlayerState::at(Place::Interior(1), [0.0; 3], 0.0);
-        h.observe(1, &s, 0.0);
-        h.spent(vec![(1, 0xA0, 5)], 3.0);
-        h.spent(vec![(1, 0xA1, 5)], 5.0);
-        assert_eq!(h.loaded(1, &[0xA0, 0xA1]), Some(0xA1));
-        assert_eq!(h.loaded(1, &[0xA0]), Some(0xA0));
+        h.observe(who(1), &s, 0.0);
+        h.spent(vec![(who(1), 0xA0, 5)], 3.0);
+        h.spent(vec![(who(1), 0xA1, 5)], 5.0);
+        assert_eq!(h.loaded(who(1), &[0xA0, 0xA1]), Some(0xA1));
+        assert_eq!(h.loaded(who(1), &[0xA0]), Some(0xA0));
         s.reloads = 1;
-        h.observe(1, &s, 6.0);
-        assert_eq!(h.loaded(1, &[0xA0, 0xA1]), None, "reloaded since: maybe another kind");
-        h.spent(vec![(1, 0xA0, 3)], 8.0);
-        assert_eq!(h.loaded(1, &[0xA0, 0xA1]), Some(0xA0));
+        h.observe(who(1), &s, 6.0);
+        assert_eq!(h.loaded(who(1), &[0xA0, 0xA1]), None, "reloaded since: maybe another kind");
+        h.spent(vec![(who(1), 0xA0, 3)], 8.0);
+        assert_eq!(h.loaded(who(1), &[0xA0, 0xA1]), Some(0xA0));
     }
 
     #[test]

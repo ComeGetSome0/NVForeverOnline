@@ -75,7 +75,7 @@ impl Shared {
 }
 
 /// Campfires in online play (module notes).
-pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, chars: Res<crate::online::ServerCharacters>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, chars: Res<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>, time: Res<Time>, sim: Option<ResMut<nvf_play::sim::SimState>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let vet = &mut *vet;
     let chars = &*chars;
     let now = time.elapsed_secs();
@@ -107,7 +107,9 @@ pub(super) fn share_campfires(mut online_state: ResMut<OnlineState>, mut vet: Re
                 match checks::within(at, checks::spot_of(&sim.world, FormId(r)), checks::PICK_REACH) {
                     Ok(_) => true,
                     Err(why) => {
-                        refused.refuse(store, &name(id), id, "campfire", &format!("{r:#010X}: {why}"), now);
+                        if let Some(s) = sessions.session(id) {
+                            refused.refuse(store, &name(id), s, "campfire", &format!("{r:#010X}: {why}"), now);
+                        }
                         false
                     }
                 }
