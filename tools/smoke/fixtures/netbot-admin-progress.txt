@@ -1,0 +1,26 @@
+# netbot's script for the smoke scenario online-admin-progress (online-server.md §26.66; the
+# steps: engine/nvf-net/src/bin/netbot/script.rs). One bot, Tester1, an admin (--admins):
+# it gives itself XP and perks in the chat; the server runs them on the character it holds
+# and answers in its chat. The console checks what was kept after.
+pace 2
+sync
+# The console says this once the bot's character is the server's (its log-in may come late).
+waitchat progress ready
+say /xp 250
+waitchat XP (was
+say /perk Toughness
+waitchat rank 1 of
+say /perks
+waitchat perk(s):
+say /level 4
+waitchat XP (was
+# Wrong ones are answered, nothing changed.
+say /perk NoSuchPerkAtAll
+waitchat no perk
+say /xp @Nobody 10
+waitchat no player named
+say /unperk Toughness
+waitchat taken away
+say /perk Toughness
+waitchat rank 1 of
+sync

@@ -236,6 +236,23 @@ pub struct Kept {
     leaving: Vec<(Last, Option<fnv_game::online::character::OnlineCharacter>)>,
     /// The server: when it last saved its players itself.
     saved_at: Option<Instant>,
+    /// The server: players an admin's grant changed (`Kept::grant`, §26.66), whose whole
+    /// character is to be sent them.
+    resync: Vec<SessionId>,
+}
+
+/// What an admin changes on a player's character (the console's `xp`, `level`, `perk`,
+/// `unperk`, an admin's `/xp`... in the chat; online-server.md §26.66).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::online) enum Grant {
+    /// XP added (below 0: taken, never under what its level needed).
+    Xp(f64),
+    /// XP up to what `level` needs (never down): its game levels up as by any XP.
+    Level(i32),
+    /// One rank more of a perk (or a trait), up to its ranks.
+    Perk(FormId),
+    /// A perk taken away, every rank of it.
+    Unperk(FormId),
 }
 
 /// What a player took or opened that another may own ([`Kept::crime`]).
@@ -280,6 +297,71 @@ pub(in crate::online) fn take_like(inv: &mut fnv_sim::Inventory, item: FormId, n
 }
 
 impl Kept {
+    /// The server: an admin's `grant` on player `id`'s character, by the game's rules on
+    /// the character the server holds (its stand-in `actor`'s while it is on it): kept in
+    /// the database soon (`save_soon`) and audited ("admin"), its whole character sent to
+    /// the player next frame. What it is now, for the admin.
+    pub(in crate::online) fn grant(&mut self, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, grant: Grant, by: &str) -> Result<String, String> {
+        let done = on_character(self, id, actor, rt, sim, |g| {
+            let level = g.player_level() as i32;
+            let floor = fnv_game::experience::xp_for_level(g, level);
+            match grant {
+                Grant::Xp(_) | Grant::Level(_) => {
+                    let before = g.player.xp;
+                    let after = match grant {
+                        Grant::Level(to) => {
+                            let max = fnv_game::experience::max_level(g);
+                            if to > max {
+                                return Err(format!("the highest level is {max}"));
+                            }
+                            let need = fnv_game::experience::xp_for_level(g, to);
+                            if need <= before {
+                                return Err(format!("{before} XP is level {to}'s already (it needs {need}); a level is never taken away"));
+                            }
+                            need
+                        }
+                        Grant::Xp(n) => (before + n.trunc()).max(floor),
+                        _ => unreachable!("an XP grant"),
+                    };
+                    if after == before {
+                        return Err(format!("{before} XP, unchanged (level {level} needs {floor})"));
+                    }
+                    g.player.xp = after;
+                    Ok(format!("{after} XP (was {before}, level {level})"))
+                }
+                Grant::Perk(p) => {
+                    let d = g.data.perks.get(&p).ok_or_else(|| format!("{p} is not a perk"))?;
+                    let (name, max) = (d.name.clone(), d.ranks.max(1));
+                    let had = g.player.perks.get(&p).copied().unwrap_or(0);
+                    if had >= max {
+                        return Err(format!("{name}: has every rank of it already ({max})"));
+                    }
+                    let now = fnv_game::perks::gain_rank(g, p);
+                    Ok(format!("{name}, rank {now} of {max}"))
+                }
+                Grant::Unperk(p) => {
+                    let name = g.data.perks.get(&p).map_or_else(|| p.to_string(), |d| d.name.clone());
+                    let had = g.player.perks.remove(&p).ok_or_else(|| format!("{name}: not one of its perks"))?;
+                    Ok(format!("{name} taken away ({had} rank(s))"))
+                }
+            }
+        })?;
+        self.save_soon(id);
+        self.resync.push(id);
+        let who = self.last.get(&id).map_or_else(|| format!("player {}", id.slot() + 1), |l| l.name.clone());
+        info!("characters: {by} changed {who}'s character: {grant:?}: {done}");
+        if let Some(store) = self.store.as_ref() {
+            store.audit("admin", &who, &format!("{by}: {grant:?}: {done}"));
+        }
+        Ok(done)
+    }
+
+    /// The server: player `id`'s character as it holds it: level, XP, and its perks
+    /// (form, rank), once one is known.
+    pub(in crate::online) fn progression_of(&self, id: SessionId) -> Option<&fnv_game::online::character::Character> {
+        self.last.get(&id).map(|l| &l.player.character)
+    }
+
     /// The server: player `id`'s items (its stand-in `actor`'s inventory, or its last kept
     /// character's while that is not on it): where the server's operations
     /// (`server::ops`) move them, at once, with the other side of each move. `None` before
@@ -1329,6 +1411,14 @@ fn server_progress(
                 k.serial = k.serial.wrapping_add(1);
                 out.extend(sync_parts(id, k.serial, &SyncBody::of(&p)));
             }
+        }
+    }
+    // Characters an admin changed (`Kept::grant`): sent whole.
+    for id in std::mem::take(&mut k.resync) {
+        if let Some(p) = server_character(k, id, actors.get(&id).and_then(|a| a.0), rt, sim) {
+            k.serial = k.serial.wrapping_add(1);
+            k.xp_due.remove(&id);
+            out.extend(sync_parts(id, k.serial, &SyncBody::of(&p)));
         }
     }
     // The XP the server holds, once nothing more came for a while.
