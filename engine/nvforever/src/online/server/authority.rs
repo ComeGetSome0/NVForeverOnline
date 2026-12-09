@@ -249,7 +249,7 @@ impl Authority {
             };
         if ok {
             if let Some(how) = how {
-                info!("authority: {id} is in {place:?} at ({:.0}, {:.0}, {:.0}): {how}", feet[0], feet[1], feet[2]);
+                info!("authority: player {} is in {place:?} at ({:.0}, {:.0}, {:.0}): {how}", id.slot() + 1, feet[0], feet[1], feet[2]);
             }
             self.at.insert(id, (place, feet, now));
             self.astray.remove(&id);
@@ -297,7 +297,7 @@ impl Authority {
         let e = self.refused.entry((id, kind)).or_insert((0, f32::MIN));
         e.0 += 1;
         if now - e.1 >= 1.0 {
-            warn!("authority: {id}'s {kind} refused ({} so far): {why}", e.0);
+            warn!("authority: player {}'s {kind} refused ({} so far): {why}", id.slot() + 1, e.0);
             e.1 = now;
         }
     }

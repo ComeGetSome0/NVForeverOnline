@@ -227,7 +227,7 @@ impl Hits {
         let e = self.refused.entry((id, kind)).or_insert((0, f32::MIN));
         e.0 += 1;
         if now - e.1 >= 1.0 {
-            warn!("hits: {id} ({who})'s {kind} refused ({} so far): {why}", e.0);
+            warn!("hits: player {} ({who})'s {kind} refused ({} so far): {why}", id.slot() + 1, e.0);
             if let Some(s) = store {
                 s.audit("refused-hit", who, &format!("{kind}: {why}"));
             }

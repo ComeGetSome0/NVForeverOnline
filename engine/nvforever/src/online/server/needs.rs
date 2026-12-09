@@ -173,7 +173,7 @@ impl Needs {
         e.0 += 1;
         if now - e.1 >= 1.0 {
             e.1 = now;
-            warn!("needs: {id} ({who})'s {} {theirs:.0} not taken ({} so far; the server's {ours:.0}): {why}", name(code), e.0);
+            warn!("needs: player {} ({who})'s {} {theirs:.0} not taken ({} so far; the server's {ours:.0}): {why}", id.slot() + 1, name(code), e.0);
             if let Some(s) = store {
                 s.audit("refused-needs", who, &format!("{} {theirs:.0} (the server's {ours:.0}): {why}", name(code)));
             }

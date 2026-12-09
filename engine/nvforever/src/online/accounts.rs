@@ -233,7 +233,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
         for s in due {
             st.kick_at.remove(&s);
             if sessions.live(s) {
-                info!("accounts: {s} was sent away: its plugins are not the server's");
+                info!("accounts: player {} was sent away: its plugins are not the server's", s.slot());
                 kicks.push((s, "its plugins are not the server's".into()));
             }
         }
