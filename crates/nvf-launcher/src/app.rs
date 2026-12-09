@@ -218,8 +218,15 @@ impl App {
         };
         // Once: the online home and program of the builds before online stage 9 (§26.58).
         if let Some(h) = app.home.as_ref() {
-            for n in launch::tidy_old_online(&h.root) {
+            let notes = launch::tidy_old_online(&h.root);
+            for (n, _) in &notes {
                 eprintln!("launcher: {n}");
+            }
+            // What the player should look at (two online homes both holding files, a move
+            // that failed) is shown in the window too.
+            let look: Vec<&str> = notes.iter().filter(|(_, look)| *look).map(|(n, _)| n.as_str()).collect();
+            if !look.is_empty() {
+                app.message = Some((look.join(" "), true));
             }
         }
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {

@@ -41,25 +41,38 @@ pub fn online_home(main: &Path) -> PathBuf {
 }
 
 /// Once, at the launcher's start: the online build's home of the builds before online stage
-/// 9 (`<home> Co-op`) becomes [`online_home`] when there is none yet (its saves, settings and
-/// mods kept; the game converts their insides at its start), and the old online program
-/// beside the launcher goes once the new one is there. What it did, a line each.
-pub fn tidy_old_online(main: &Path) -> Vec<String> {
+/// 9 (`<home> Co-op`) becomes [`online_home`], moved whole (saves, token, settings, mods,
+/// the server's content; the game converts their insides at its start). Nothing a player
+/// owns is ever deleted or overwritten: when an online home is there already, an empty old
+/// one is removed (an empty folder only) and one that still holds files is left as it is,
+/// said in a note. The old online program beside the launcher is never deleted (this
+/// package has no list of hashes to check the new one against): a note says it is no
+/// longer used. What it found, a line each, `true` when the player should look.
+pub fn tidy_old_online(main: &Path) -> Vec<(String, bool)> {
+    tidy_old_online_in(main, std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).as_deref())
+}
+
+fn tidy_old_online_in(main: &Path, here: Option<&Path>) -> Vec<(String, bool)> {
     let mut notes = Vec::new();
     if let Some(n) = main.file_name() {
         let old = main.with_file_name(format!("{}{OLD_HOME_SUFFIX}", n.to_string_lossy()));
         let new = online_home(main);
         if old.is_dir() && !new.exists() {
             match std::fs::rename(&old, &new) {
-                Ok(()) => notes.push(format!("The online home is now {}", new.display())),
-                Err(e) => notes.push(format!("{} could not be renamed {}: {e}", old.display(), new.display())),
+                Ok(()) => notes.push((format!("The online home is now {} (moved from {}).", new.display(), old.display()), false)),
+                Err(e) => notes.push((format!("{} could not be moved to {}: {e}. Nothing was changed.", old.display(), new.display()), true)),
+            }
+        } else if old.is_dir() {
+            // remove_dir takes an empty folder only: a file in it keeps it.
+            if std::fs::remove_dir(&old).is_err() {
+                notes.push((format!("{} (the online home of older builds) still holds files and {} is there too: both are kept; move what you need by hand.", old.display(), new.display()), true));
             }
         }
     }
-    if let Some(here) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        let (old, new) = (here.join(OLD_ONLINE_EXE), here.join(ONLINE_EXE));
-        if old.is_file() && new.is_file() && std::fs::remove_file(&old).is_ok() {
-            notes.push(format!("{} removed: {} took its place", old.display(), ONLINE_EXE));
+    if let Some(here) = here {
+        let old = here.join(OLD_ONLINE_EXE);
+        if old.is_file() {
+            notes.push((format!("{} is no longer used ({} took its place); you may delete it.", old.display(), ONLINE_EXE), false));
         }
     }
     notes
@@ -237,7 +250,7 @@ mod tests {
     }
 
     /// The home of the builds before online stage 9 becomes the online home, with what it
-    /// holds; an online home already there is never replaced.
+    /// holds; an online home already there is never replaced, and no file is deleted.
     #[test]
     fn the_old_online_home_is_renamed_once() {
         let root = std::env::temp_dir().join(format!("nvf-launcher-home-{}", std::process::id()));
@@ -246,10 +259,29 @@ mod tests {
         let old = root.join(format!("NVForever{OLD_HOME_SUFFIX}"));
         std::fs::create_dir_all(old.join("saves")).unwrap();
         std::fs::write(old.join("saves").join("a.nvfsave"), b"x").unwrap();
-        assert_eq!(tidy_old_online(&main).len(), 1);
+        assert_eq!(tidy_old_online_in(&main, None).len(), 1);
         assert!(online_home(&main).join("saves").join("a.nvfsave").is_file());
+        assert!(!old.exists(), "moved whole");
+        // Both there, the old one empty: the empty folder goes.
         std::fs::create_dir_all(&old).unwrap();
-        assert!(tidy_old_online(&main).is_empty(), "an online home is there: the old one is left alone");
+        assert!(tidy_old_online_in(&main, None).is_empty());
+        assert!(!old.exists());
+        // Both there, both with files: nothing is deleted or overwritten, and a note says so.
+        std::fs::create_dir_all(old.join("saves")).unwrap();
+        std::fs::write(old.join("saves").join("a.nvfsave"), b"old").unwrap();
+        let notes = tidy_old_online_in(&main, None);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].1, "the player should look");
+        assert_eq!(std::fs::read(old.join("saves").join("a.nvfsave")).unwrap(), b"old");
+        assert_eq!(std::fs::read(online_home(&main).join("saves").join("a.nvfsave")).unwrap(), b"x");
+        // The old program beside the launcher is kept, with a note.
+        let here = root.join("package");
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(here.join(OLD_ONLINE_EXE), b"exe").unwrap();
+        std::fs::write(here.join(ONLINE_EXE), b"exe").unwrap();
+        let notes = tidy_old_online_in(&main, Some(&here));
+        assert!(notes.iter().any(|(n, _)| n.contains("no longer used")));
+        assert!(here.join(OLD_ONLINE_EXE).is_file(), "never deleted");
         let _ = std::fs::remove_dir_all(&root);
     }
 
