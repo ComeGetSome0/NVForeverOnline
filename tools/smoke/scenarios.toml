@@ -37046,6 +37046,8 @@ args = ["--play", "--server", "--host", "27993", "--cell", "Goodsprings", "--hou
 env = { NVFOREVER_HOME = "online-actions-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 200 2048", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-actions.txt" }
 run_seconds = 170
 expect = [
+  { re = 'stash: Tester\d told of \d+ containers or bodies near it', label = "the server tells a player what lies near (§26.65)" },
+  { re = 'netbot \d: .*glance of 0x[0-9A-F]{8} page 1/', label = "a bot hears a glance (§26.65)" },
   { text = "NVF-REPLY 2 bots join for 200 s, 2048 units apart", label = "the bots start" },
   { re = 'netbot 1: logged in as Tester1', label = "a bot logs in as a player (its plugins told)" },
   { re = 'characters: Tester1 \(player \d+\) (is new here|comes back)', label = "its character is made or comes back" },
