@@ -150,6 +150,16 @@ const HELP: &str = "commands:
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
   bots stop                         the bots leave
   save                              keep the world in the database now
+  bank <player>                     a character's bank account: its balance and last lines (also a kept character's name, or #<id>)
+  bank log <player> [N]             its journal's last N lines (10), from the database
+  bank give|take <player> <caps> [reason]  put caps in or take them out of an account (kept, with the reason)
+  bank freeze|unfreeze <player> [reason]   no deposits or withdrawals on an account, or again
+  bank check                        each account's caps against its journal and the server's
+  bank stats                        the bank's settings, accounts, caps and fees of the last day
+  bank place <player> [base]        put a bank terminal down in front of a player (kept; base: [bank] terminal-base)
+  bank remove <reference>|<player>  take a placed bank terminal away (a player: the nearest within 300 units)
+  bank terminals                    the bank's terminals: where they stand
+  lang reload                       read the server's page texts (server/lang/*.toml) again
   orphans                           the containers' rows no container has now (none is deleted)
   orphans clear confirm             delete those rows, the database copied beside it first
   suspects                          characters kept before whose progression the rules do not fit
@@ -568,6 +578,37 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             admin.bots.push(child);
             reply(format!("{count} bots join for {secs} s, {spacing} units apart"));
         }
+        "bank" if !args.is_empty() => {
+            use crate::online::server::bank;
+            // The account named: a player on the server first (its number, the start of
+            // its name), else the bank's own names (`bank::Banks::account_named`).
+            let who = match args[0].to_ascii_lowercase().as_str() {
+                "log" | "give" | "take" | "freeze" | "unfreeze" => args.get(1).copied(),
+                "check" | "stats" | "place" | "remove" | "terminals" => None,
+                _ => Some(args[0]),
+            };
+            let online = who.and_then(|w| player_named(online_state, w).ok()).and_then(|id| sessions.session(id)).and_then(|s| chars.characters.public_of(s).map(|a| (s, a)));
+            let actors = crate::online::server::ops::Live::actors_of(&online_state.peers, sessions);
+            match args[0].to_ascii_lowercase().as_str() {
+                "place" | "remove" | "terminals" => {
+                    let (sim, rt) = game(sim, script)?;
+                    for l in bank_terminals(&args, online_state, chars, sim, rt)? {
+                        reply(l);
+                    }
+                    return Ok(None);
+                }
+                _ => {}
+            }
+            let world = sim.map(|s| &mut s.world);
+            for l in bank::command(&args, bank::Console { ops: &mut persist.ops, kept: &mut chars.characters, world, actors, online })? {
+                reply(l);
+            }
+        }
+        "lang" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("reload")) => {
+            for line in super::lang::reload() {
+                reply(line);
+            }
+        }
         "save" => {
             persist.snapshot.now = true;
             reply("the world is kept in the database now");
@@ -587,6 +628,76 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         _ => return Err(format!("{line:?}: not a command, or not its arguments (help lists them)")),
     }
     Ok(None)
+}
+
+/// `bank place`, `bank remove` and `bank terminals` (§26.59): a terminal put down is a
+/// run-time reference of the world, kept by `placed` (a terminal's row), and named among
+/// the bank's (`Banks::placed`, the database's meta `bank-terminals`).
+fn bank_terminals(args: &[&str], online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime) -> Result<Vec<String>, String> {
+    use crate::online::server::bank;
+    let banks = &mut chars.characters.banks;
+    let at = |sim: &nvf_play::sim::SimState, r: FormId| sim.world.peek(r).map(|s| (s.cell, s.pos, s.rot)).or_else(|| sim.world.placed.get(r).map(|p| (p.cell, p.pos, p.rot)));
+    match (args[0].to_ascii_lowercase().as_str(), args.len()) {
+        ("terminals", 1) => {
+            let refs = online_state.terminals.refs().to_vec();
+            let mut out = vec![format!("{} bank terminals ({} placed by bank place)", refs.len(), banks.placed.len())];
+            for r in refs {
+                let where_ = at(sim, FormId(r)).map_or("not in the world".to_string(), |(c, p, _)| format!("in {} at ({:.0}, {:.0}, {:.0})", c.map_or("?".to_string(), |c| sim.ref_name(None, c.0).map_or(format!("{c}"), str::to_string)), p[0], p[1], p[2]));
+                out.push(format!("  {r:08X} {}{}", where_, if banks.placed.contains(&r) { " (placed)" } else { "" }));
+            }
+            Ok(out)
+        }
+        ("place", 2..=3) => {
+            let id = player_named(online_state, args[1])?;
+            let actor = online_state.peers[&PlayerId::from(id)].actor.ok_or("the player has no body here yet")?;
+            let settings = bank::settings();
+            let base_name = args.get(2).copied().unwrap_or(settings.terminal_base.as_str());
+            if base_name.is_empty() {
+                return Err("bank place <player> <base>: no base given and [bank] terminal-base is empty".into());
+            }
+            let base = form_named(&rt.game, base_name).ok_or_else(|| format!("no form {base_name:?}"))?;
+            if sim.forms.sig(base) != Some(*b"TERM") {
+                return Err(format!("{base_name:?} is not a terminal (TERM)"));
+            }
+            let (cell, pos, rot) = at(sim, actor).ok_or("the player's body is not in the world")?;
+            let yaw = rot[2];
+            let pos = [pos[0] + 120.0 * yaw.sin(), pos[1] + 120.0 * yaw.cos(), pos[2]];
+            let made = sim.world.place(base, cell, pos, [0.0, 0.0, yaw + std::f32::consts::PI], 1).map_err(|e| format!("{e:?}"))?;
+            banks.placed.insert(made.0);
+            banks.rev += 1;
+            if let Some(store) = chars.characters.store() {
+                store.set_meta(bank::META_TERMINALS, chars.characters.banks.placed_meta());
+                store.audit("bank place", "admin", &format!("{:08X} ({}) at ({:.0}, {:.0}, {:.0})", made.0, rt.game.data.name(base), pos[0], pos[1], pos[2]));
+            }
+            info!("bank: a terminal {} placed: {made} in front of {}", rt.game.data.name(base), online_state.peers[&PlayerId::from(id)].name);
+            Ok(vec![format!("a bank terminal ({}) placed: {:08X}, in front of {}", rt.game.data.name(base), made.0, online_state.peers[&PlayerId::from(id)].name)])
+        }
+        ("remove", 2) => {
+            let r = match u32::from_str_radix(args[1].trim_start_matches("0x").trim_start_matches("0X"), 16).ok().filter(|r| banks.placed.contains(r)) {
+                Some(r) => r,
+                None => {
+                    let id = player_named(online_state, args[1]).map_err(|_| format!("{:?}: not a placed bank terminal's number nor a player", args[1]))?;
+                    let actor = online_state.peers[&PlayerId::from(id)].actor.ok_or("the player has no body here yet")?;
+                    let (cell, p, _) = at(sim, actor).ok_or("the player's body is not in the world")?;
+                    let near = |r: &u32| at(sim, FormId(*r)).filter(|(c, q, _)| *c == cell && (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f32>() <= 300.0f32.powi(2));
+                    banks.placed.iter().copied().filter(|r| near(r).is_some()).min_by(|a, b| {
+                        let d = |r: u32| at(sim, FormId(r)).map_or(f32::MAX, |(_, q, _)| (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f32>());
+                        d(*a).total_cmp(&d(*b))
+                    }).ok_or("no placed bank terminal within 300 units of the player")?
+                }
+            };
+            let _ = sim.world.set_deleted(FormId(r), true);
+            banks.placed.remove(&r);
+            banks.rev += 1;
+            if let Some(store) = chars.characters.store() {
+                store.set_meta(bank::META_TERMINALS, chars.characters.banks.placed_meta());
+                store.audit("bank remove", "admin", &format!("{r:08X}"));
+            }
+            info!("bank: the terminal {r:08X} taken away");
+            Ok(vec![format!("the bank terminal {r:08X} is taken away")])
+        }
+        _ => Err(bank::USAGE.into()),
+    }
 }
 
 /// The game's date and hour, in words.
@@ -958,7 +1069,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "orphans", "suspects", "npc", "net", "restart", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "restart", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

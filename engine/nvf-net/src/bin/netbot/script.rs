@@ -37,9 +37,12 @@
 //!   door's other side puts it; walk to the door first)
 //! - `talk <npc>`, `choose <n>`, `leave`, `door <reference> open|close`,
 //!   `unlock <reference> [terminal]`, `gm <item> <n>` (a game master's spawn)
+//! - `bank <terminal> open|close|back|row <n>|amount <n>` (a server's terminal, §26.59:
+//!   the screen's messages, the page's number the last the server sent; `$terminal` is the
+//!   first of the server's terminals heard)
 
 use nvf_net::net::{self, flag, intent, npc_flag, Event, Place, PlayerId, PlayerState, Progress, Session};
-use nvf_net::repl::{self, chat_channel, Chat, Gm, Life, Loose, Stash, Trade, Wager};
+use nvf_net::repl::{self, chat_channel, Chat, Gm, Life, Loose, Stash, Term, Trade, Wager};
 use std::collections::{BTreeMap, HashMap};
 
 /// How fast a bot walks to a point (game units a second: a run).
@@ -118,6 +121,18 @@ enum Cmd {
     Enter(Place, [f32; 3]),
     Unlock(Val, bool),
     Gm(Val, i32),
+    /// A server's terminal: what its screen sends.
+    Bank(Val, BankDo),
+}
+
+/// What a `bank` step sends.
+#[derive(Clone, Copy, Debug)]
+enum BankDo {
+    Open,
+    Close,
+    Back,
+    Row(u16),
+    Amount(u32),
 }
 
 /// One line of the script.
@@ -241,6 +256,18 @@ fn parse_cmd(words: &[&str], rest: &str) -> Result<Cmd, String> {
         "door" => { need(1)?; Cmd::Door(val(a[0])?, a.get(1) != Some(&"close")) }
         "unlock" => { need(1)?; Cmd::Unlock(val(a[0])?, a.get(1) == Some(&"terminal")) }
         "gm" => { need(2)?; Cmd::Gm(val(a[0])?, int(a[1])?) }
+        "bank" => {
+            need(2)?;
+            let what = match (a[1], a.get(2)) {
+                ("open", _) => BankDo::Open,
+                ("close", _) => BankDo::Close,
+                ("back", _) => BankDo::Back,
+                ("row", Some(n)) => BankDo::Row(num(n)? as u16),
+                ("amount", Some(n)) => BankDo::Amount(num(n)?),
+                (w, _) => return Err(format!("bank: open, close, back, row <n> or amount <n>, not {w}")),
+            };
+            Cmd::Bank(val(a[0])?, what)
+        }
         w => return Err(format!("no such step: {w}")),
     })
 }
@@ -483,6 +510,7 @@ impl Runner {
             }
             Cmd::Craft { uses, makes, .. } => uses.iter().chain(makes).for_each(|(i, _)| add(i)),
             Cmd::Hit { weapon: Some(w), .. } => add(w),
+            Cmd::Bank(..) => add(&Val::Num(0x0000_000F)),
             _ => {}
         }
         forms.iter().map(|f| format!("{f:#010X}={}", self.items.get(f).copied().unwrap_or(0))).collect::<Vec<_>>().join(" ")
@@ -797,6 +825,20 @@ impl Runner {
                 let form = self.get(item)?;
                 reliable(s, repl::pack_gm(&Gm::Spawn { form, count: *n }));
             }
+            Cmd::Bank(t, what) => {
+                let reference = self.get(t)?;
+                let page = self.vars.get("#bankpage").copied().unwrap_or(0);
+                self.serial += 1;
+                let serial = self.serial;
+                let m = match *what {
+                    BankDo::Open => Term::Open { reference },
+                    BankDo::Close => Term::Close { reference },
+                    BankDo::Back => Term::Choose { reference, page, row: repl::TERM_BACK, serial },
+                    BankDo::Row(row) => Term::Choose { reference, page, row, serial },
+                    BankDo::Amount(value) => Term::Amount { reference, page, value, serial },
+                };
+                reliable(s, repl::pack_term(&m));
+            }
         }
         Ok(None)
     }
@@ -1019,6 +1061,22 @@ impl Runner {
             self.note(format!("notice \"{text}\""), refused);
         } else if let Some(Gm::Role { admin }) = repl::unpack_gm(item) {
             self.note(format!("game master: {admin}"), false);
+        } else if let Some(t) = repl::unpack_term(item) {
+            match t {
+                Term::Remote { references } => {
+                    if let Some(first) = references.first() {
+                        self.vars.insert("terminal".into(), *first);
+                    }
+                    self.note(format!("the server's terminals: {}", references.iter().map(|r| format!("{r:#010X}")).collect::<Vec<_>>().join(" ")), false);
+                }
+                Term::Page(p) => {
+                    self.vars.insert("#bankpage".into(), p.page);
+                    let refused = p.result.starts_with("Refused") || p.result.contains("too far") || p.result.contains("not working") || p.result.contains("closed");
+                    let rows: Vec<String> = p.rows.iter().map(|(r, on)| if *on { r.clone() } else { format!("({r})") }).collect();
+                    self.note(format!("page {}: {} | {} | {}{}", p.page, p.body.join("; "), rows.join(", "), p.result, if p.note.is_empty() { String::new() } else { format!(" | note: {}", p.note.join(" / ")) }), refused);
+                }
+                _ => {}
+            }
         }
     }
 

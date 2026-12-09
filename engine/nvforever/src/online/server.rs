@@ -7,6 +7,8 @@ use super::*;
 pub mod admin;
 pub(super) mod areas;
 pub(super) mod authority;
+pub(crate) mod bank;
+pub(crate) mod lang;
 pub(super) mod checks;
 pub mod events;
 pub mod loot;
@@ -65,6 +67,8 @@ pub(super) fn add(app: &mut App) {
                 // godmode (`standing`, §26.25); drops and pickups (`replication`, §26.41).
                 chat::chat_server,
                 gm::gm_server,
+                // The server's own terminals: the bank's pages (`terminals`, §26.59).
+                super::terminals::terminals_server,
                 trade::trades_server,
                 wagers::wagers_server,
                 zones::safe_zones_server,

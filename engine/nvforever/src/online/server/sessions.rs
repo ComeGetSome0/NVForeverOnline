@@ -64,6 +64,8 @@ pub(in crate::online) fn release(online_state: &mut OnlineState, vet: &mut crate
     online_state.predict.keep(other_session);
     online_state.chats.forget(entry.id);
     online_state.gm.forget(entry.id);
+    online_state.terminals.forget(entry.id);
+    online_state.langs.remove(&entry.id);
     online_state.plugin_sync.forget(entry.id);
     chars.standing_sent.remove(&entry.id);
     online_state.stash.forget(entry.id);

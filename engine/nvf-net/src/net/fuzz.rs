@@ -236,7 +236,7 @@ mod tests {
         let mut rng = Rng(0xD1B5_4A32_D192_ED03);
         let seeds: Vec<Vec<u8>> = vec![
             repl::pack_chat(&repl::Chat::Say { channel: repl::chat_channel::GLOBAL, text: "hello".into() }),
-            repl::pack_account(&repl::Account::LogIn { name: "six".into(), password: "pw".into() }),
+            repl::pack_account(&repl::Account::LogIn { name: "six".into(), password: "pw".into(), lang: "en".into() }),
             repl::pack_account(&repl::Account::PluginsPart { serial: 1, index: 0, total: 1, bytes: vec![1, 2] }),
             repl::pack_wager(&repl::Wager { game: 1, payer: 3, place: 7, item: 15, change: -20, with: vec![2, 3] }),
             repl::pack_stash(&repl::Stash::Steal { serial: 1, victim: 7, item: 15, count: 3, put: false }),

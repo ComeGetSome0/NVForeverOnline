@@ -162,6 +162,8 @@ pub(super) struct Repl {
     pub chat_in: Vec<(SessionId, repl::Chat)>,
     /// An online server's game master messages heard, by sender (`online::gm`).
     pub gm_in: Vec<(SessionId, repl::Gm)>,
+    /// An online server's own terminals' messages heard, by sender (`online::terminals`).
+    pub term_in: Vec<(SessionId, repl::Term)>,
     /// An online server's deaths and respawns heard, by sender (`online::life`).
     pub life_in: Vec<(SessionId, repl::Life)>,
     /// An online server's accounts' messages heard, by sender (`online::accounts`).
@@ -753,6 +755,8 @@ fn host_inbox(online_state: &mut OnlineState, vet: &mut crate::online::ServerChe
                     r.chat_in.push((id, m));
                 } else if let Some(m) = repl::unpack_gm(&item) {
                     r.gm_in.push((id, m));
+                } else if let Some(m) = repl::unpack_term(&item) {
+                    r.term_in.push((id, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((id, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
@@ -1218,6 +1222,8 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, pres: &mu
                     r.chat_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_gm(&item) {
                     r.gm_in.push((SessionId::SERVER, m));
+                } else if let Some(m) = repl::unpack_term(&item) {
+                    r.term_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
@@ -2180,6 +2186,7 @@ impl Repl {
         self.wager_in.retain(|(id, _)| *id != slot);
         self.chat_in.retain(|(id, _)| *id != slot);
         self.gm_in.retain(|(id, _)| *id != slot);
+        self.term_in.retain(|(id, _)| *id != slot);
         self.life_in.retain(|(id, _)| *id != slot);
         self.account_in.retain(|(id, _)| *id != slot);
     }

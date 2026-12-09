@@ -226,6 +226,8 @@ pub struct Kept {
     /// with the server's parts), its account's name, and whether it is still to be put on
     /// the player's stand-in (module notes).
     last: std::collections::BTreeMap<SessionId, Last>,
+    /// The server: the bank's accounts (`server::bank`, §26.59), read with the database.
+    pub(in crate::online) banks: super::server::bank::Banks,
     /// The server: players who left, their characters as last kept and as their stand-ins
     /// had them then.
     leaving: Vec<(Last, Option<fnv_game::online::character::OnlineCharacter>)>,
@@ -286,6 +288,11 @@ impl Kept {
     /// The server: the name player `id`'s character is kept by, once one is known.
     pub(super) fn character_of(&self, id: SessionId) -> Option<&str> {
         self.last.get(&id).map(|l| l.name.as_str())
+    }
+
+    /// The public id of `id`'s character (§26.57), once it came: its bank account.
+    pub(super) fn public_of(&self, id: SessionId) -> Option<u32> {
+        self.last.get(&id).map(|l| l.public).filter(|p| *p != 0)
     }
 
     /// The client: a hit of `n` whose armour step the server took is coming: its fall in
@@ -698,6 +705,11 @@ fn open_store(k: &mut Kept) {
                     k.kept_facts = Some((facts, days.and_then(|d| d.parse().ok())));
                 }
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => error!("characters: the world's facts could not be read: {e}"),
+            }
+            // Every bank account, read now: an account is there with its player away (§26.59).
+            match k.banks.load(&s) {
+                Ok(()) => info!("characters: the bank's {} accounts read ({} caps in all)", k.banks.accounts().count(), k.banks.total()),
+                Err(e) => error!("characters: the bank's accounts could not be read: {e} (the bank is closed this run)"),
             }
             k.store = Some(nvf_store::StoreThread::spawn(s));
         }
@@ -1606,6 +1618,7 @@ pub fn keep_characters(
                     }
                     // The stand-in takes the client's parts (it is always current).
                     let public = sessions.public(id).unwrap_or(0);
+                    k.banks.named(public, &name);
                     k.last.insert(id, Last { name: name.clone(), player: player.clone(), to_put: true, public });
                     let row = nvf_store::CharacterRow { account: Some(name.clone()), id: public, ..split_items(player) };
                     info!("characters: {name}'s character kept ({} bytes, {} item rows, level {}, {} XP)", row.state.len(), row.items.len(), row.level, row.xp);
@@ -1656,6 +1669,7 @@ pub fn keep_characters(
                         k.to_check.push(id);
                     }
                     // On the player's stand-in, once it is there (module notes).
+                    k.banks.named(public, &l.name);
                     k.last.insert(id, Last { name: l.name.clone(), player: player.clone(), to_put: true, public });
                     // Back where it was when it was last kept (its first answer this visit).
                     if let (true, Some(cell)) = (l.first, player.actor.cell) {

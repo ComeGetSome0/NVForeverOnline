@@ -68,6 +68,8 @@ pub(in crate::online) enum Holder {
     /// A reference's inventory in the server's world (a container, a body, a merchant's
     /// goods, a pocket).
     Container(FormId),
+    /// A character's bank account, by its public id (`server::bank`, §26.59): its caps.
+    Bank(u32),
 }
 
 /// Which units a take or a give is (module notes, step 4).
@@ -138,11 +140,13 @@ pub(in crate::online) struct Command {
     /// Holders whose rows it keeps besides those its plan names (a change the game's rules
     /// made, [`Ops::keep`]).
     pub rows: Vec<Holder>,
+    /// The bank's journal lines it writes (`server::bank`), kept in the same operation.
+    pub ledger: Vec<nvf_store::LedgerRow>,
 }
 
 impl Command {
     pub fn new(kind: &'static str, who: &str, detail: String, plan: Plan<Holder>) -> Command {
-        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), reply: None, loose: Vec::new(), stakes: Vec::new(), stakes_gone: Vec::new(), rows: Vec::new() }
+        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), reply: None, loose: Vec::new(), stakes: Vec::new(), stakes_gone: Vec::new(), rows: Vec::new(), ledger: Vec::new() }
     }
 
     /// Keeping holder `h`'s rows as they are once made.
@@ -162,6 +166,12 @@ impl Command {
     pub fn book(mut self, put: Vec<nvf_store::StakeRow>, gone: Vec<String>) -> Command {
         self.stakes = put;
         self.stakes_gone = gone;
+        self
+    }
+
+    /// With the bank's journal lines `lines` (their operation's key is set as it is kept).
+    pub fn ledger(mut self, lines: Vec<nvf_store::LedgerRow>) -> Command {
+        self.ledger = lines;
         self
     }
 
@@ -253,6 +263,7 @@ impl Holdings for Live<'_, '_> {
                 self.kept.inventory_mut(self.world, id, actor)
             }
             Holder::Container(c) => self.world.inventory_mut(c).ok(),
+            Holder::Bank(a) => Some(self.kept.banks.account_mut(a)),
         }
     }
 
@@ -264,6 +275,7 @@ impl Holdings for Live<'_, '_> {
         match h {
             Holder::Player(id) => self.kept.character_of(id).map(str::to_string),
             Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
+            Holder::Bank(a) => Some(a.to_string()),
         }
     }
 
@@ -278,7 +290,7 @@ impl Holdings for Live<'_, '_> {
     fn placed(&self, h: Holder) -> Option<nvf_store::PlacedRow> {
         match h {
             Holder::Container(c) => crate::online::server::placed::row_of(self.world, c),
-            Holder::Player(_) => None,
+            Holder::Player(_) | Holder::Bank(_) => None,
         }
     }
 }
@@ -424,7 +436,7 @@ impl Ops {
     pub fn unsaved_containers(&self) -> BTreeSet<u32> {
         self.pending.iter().flat_map(|p| p.holders.iter()).filter_map(|(h, _)| match h {
             Holder::Container(c) => Some(c.0),
-            Holder::Player(_) => None,
+            Holder::Player(_) | Holder::Bank(_) => None,
         }).collect()
     }
 
@@ -524,7 +536,7 @@ impl Ops {
         for id in cmd.stakes.iter().map(|s| &s.id).chain(&cmd.stakes_gone) {
             self.book.insert(id.clone(), seq);
         }
-        let mut op = nvf_store::Operation { op: key, kind: cmd.kind.to_string(), who: cmd.who, detail: cmd.detail, stakes: cmd.stakes, stakes_gone: cmd.stakes_gone, ..Default::default() };
+        let mut op = nvf_store::Operation { op: key, kind: cmd.kind.to_string(), who: cmd.who, detail: cmd.detail, stakes: cmd.stakes, stakes_gone: cmd.stakes_gone, ledger: cmd.ledger, ..Default::default() };
         fill(h, &mut op, &holders, &loose, false);
         let answer = h.commit(op.clone()).map(Mutex::new);
         let saved = answer.is_none();
@@ -616,7 +628,7 @@ impl Ops {
                         continue;
                     }
                     // Again, with the rows as they are now.
-                    let mut op = nvf_store::Operation { containers: Vec::new(), characters: Vec::new(), loose: Vec::new(), loose_gone: Vec::new(), placed: Vec::new(), ..p.op.clone() };
+                    let mut op = nvf_store::Operation { containers: Vec::new(), characters: Vec::new(), loose: Vec::new(), loose_gone: Vec::new(), placed: Vec::new(), banks: Vec::new(), ..p.op.clone() };
                     fill(h, &mut op, &p.holders, &p.loose, true);
                     let book = &self.book;
                     op.stakes.retain(|s| book.get(&s.id) == Some(&p.seq));
@@ -660,6 +672,7 @@ fn fill(h: &mut impl Holdings, op: &mut nvf_store::Operation, holders: &[(Holder
         let rows = rows(inv);
         match hd {
             Holder::Player(_) => op.characters.push((name.clone(), rows)),
+            Holder::Bank(a) => op.banks.push((*a, rows)),
             Holder::Container(_) => {
                 op.containers.push((name.clone(), rows));
                 // A container the server made: its row with its items (§26.46).
@@ -815,6 +828,7 @@ mod tests {
             match h {
                 Holder::Player(id) => self.names.get(&id).cloned(),
                 Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
+                Holder::Bank(a) => Some(a.to_string()),
             }
         }
         fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>> {
@@ -879,6 +893,7 @@ mod tests {
             A => (nvf_store::OWNER_CHARACTER, "Arcade".to_string()),
             Holder::Player(_) => (nvf_store::OWNER_CHARACTER, "Boone".to_string()),
             Holder::Container(c) => (nvf_store::OWNER_CONTAINER, crate::online::stash::owner(c.0)),
+            Holder::Bank(a) => (nvf_store::OWNER_BANK, a.to_string()),
         };
         s.items_of(kind, &owner).unwrap().iter().filter(|r| r.form == f).map(|r| r.count).sum()
     }

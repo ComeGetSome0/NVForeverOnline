@@ -150,6 +150,27 @@ snapshot-minutes = 5
 # How long a dead player's body stays, minutes.
 corpse-minutes = 30
 
+[bank]
+# The bank (one caps balance for each character, at the bank terminals; online-server.md
+# section 26.59). Each key may be left out: its default is given.
+# The bank's name on its terminals.
+name = "Mojave Credit Union"
+# Fees in percent of the amount (0 to 100), at least fee-min caps when above 0.
+deposit-fee = 0
+withdraw-fee = 2
+transfer-fee = 2
+fee-min = 1
+# No account above this many caps.
+max-balance = 1000000000
+# No bank use while the player is in combat.
+no-combat = true
+# The terminal the server's command bank place puts down when given none (an Editor ID or a
+# FormID): the game's unlocked desk terminal by default.
+terminal-base = "DefaultDeskTerminalUnlocked"
+# References of the world that are bank terminals (Editor IDs or FormIDs), a list. Terminals
+# placed with bank place are kept by the server and need no line here.
+terminals = []
+
 [experiments]
 # The server predicts players' movement from their key presses: on or off.
 predict = 'off'

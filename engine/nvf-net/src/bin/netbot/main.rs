@@ -34,6 +34,7 @@
 //! walks where told) instead of walking its circle. `NVF_NETBOT_NAME=<name>` names the bots
 //! `<name>1`, `<name>2`... (`NetBot` by default; the server lets its own `NetBot`s be in its
 //! hit and place checks, so a bot that should be judged as a player takes another name).
+//! `NVF_NETBOT_LANG=<id>`: the language its log-in says (`en` by default).
 //! `NVF_NETBOT_SILENT=<at>:<for>`: the first bot sends and reads nothing from second `at`
 //! for `for` seconds, then goes on with the same socket and token (a dropout it rides out,
 //! online-server.md §26.50); every bot prints when its stream with the server starts again
@@ -122,6 +123,8 @@ fn main() {
     let (chat_every, flood) = (aid("NVF_NETBOT_CHAT"), aid("NVF_NETBOT_FLOOD").map_or(0, |n| n as u32));
     let no_account = aid("NVF_NETBOT_NO_ACCOUNT").map_or(0, |k| k as usize);
     let password = std::env::var("NVF_NETBOT_PASSWORD").unwrap_or_else(|_| "netbot-password".to_string());
+    // The language its log-in says (the server's pages are written in it; online-server.md §26.59).
+    let lang = std::env::var("NVF_NETBOT_LANG").ok().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| "en".to_string());
     let prefix = std::env::var("NVF_NETBOT_NAME").ok().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| "NetBot".to_string());
     let noise = match std::env::var("NVF_NETBOT_NOISE").ok().filter(|v| !v.trim().is_empty()).map(|v| Noise::parse(&v)) {
         Some(Ok(n)) => {
@@ -254,7 +257,7 @@ fn main() {
             }
             if *login == Login::Ask && s.id().is_some() && told[i] {
                 *login = Login::Registering;
-                s.send_reliable(None, repl::pack_account(&Account::Register { name: format!("{prefix}{}", i + 1), password: password.clone() }));
+                s.send_reliable(None, repl::pack_account(&Account::Register { name: format!("{prefix}{}", i + 1), password: password.clone(), lang: lang.clone() }));
             }
             s.tick(now);
             for e in s.take_events() {
@@ -299,7 +302,7 @@ fn main() {
                                 // The name is taken (an earlier run's): log in to it.
                                 (Login::Registering, true) => {
                                     *login = Login::LoggingIn;
-                                    s.send_reliable(None, repl::pack_account(&Account::LogIn { name: format!("{prefix}{}", i + 1), password: password.clone() }));
+                                    s.send_reliable(None, repl::pack_account(&Account::LogIn { name: format!("{prefix}{}", i + 1), password: password.clone(), lang: lang.clone() }));
                                 }
                                 (_, true) => println!("netbot {}: not logged in: {why}", i + 1),
                             }
