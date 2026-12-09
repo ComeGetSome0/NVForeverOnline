@@ -978,9 +978,13 @@ impl Stashes {
 const GLANCE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 /// Containers told of to one player at most a look round.
 const GLANCE_BATCH: usize = 24;
-/// A player is told of more only while its operations lane holds at most this many
-/// items (a quarter of the default limit, 2,048): a crowded cell never sends it away.
-const GLANCE_QUEUE: usize = 512;
+/// A player is told of more only while its operations lane has room for this many more
+/// items (`Link::room` counts each at the largest item's bytes): 352 x 1,100 bytes is about
+/// three quarters of the default lane's 512 KB, so glances go out only while the lane
+/// holds under about a quarter of it, and a crowded cell never sends the player away.
+/// (512 asked for more room than the default lane has at all: no glance ever went out;
+/// found by the batch-1 live check, §26.69.)
+const GLANCE_ROOM: usize = 352;
 
 /// A container's contents as told: sorted, nothing of none.
 fn told(items: BTreeMap<u32, i32>) -> Vec<(u32, i32)> {
@@ -1056,7 +1060,7 @@ pub(in crate::online) fn glance_server(st: &mut Stashes, link: &nvf_net::net::Li
         }
         let mut sent = 0;
         for c in near {
-            if sent >= GLANCE_BATCH || !link.room(s.slot(), nvf_net::rel::Lane::Ops, GLANCE_QUEUE) {
+            if sent >= GLANCE_BATCH || !link.room(s.slot(), nvf_net::rel::Lane::Ops, GLANCE_ROOM) {
                 break;
             }
             if unsaved.contains(&c.0) || locked(sim, c.0) || sim.world.peek(c).is_some_and(|r| r.deleted()) || !sim.world.is_enabled(c).unwrap_or(true) {
