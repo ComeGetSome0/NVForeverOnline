@@ -5665,3 +5665,20 @@ names) to TOML beside it, the old ones kept as `.bak`; the server window opens
 the old words in a tracked file's name or lines fail unless its allowlist names the place
 and why (third-party sources, dated history: `docs/handoff/`, this file's §20-26, the
 parity runs' names `slots-coop-...`; the migrations' own lines).
+
+**Checked** (2026-12-09, release-quick): on copies of the owner's `home-server`
+(schema 9, saves of container 1), `server.ini` (with `server/*.txt`) and `home-player`
+(`coop-token.txt`, `PipBoyLiveInCoop`): the first start converted `server.ini` and the
+three data files to TOML (`.bak` beside each), the two world saves (old copies in
+`before-online-rename/`), the database 9 → 11 (its two world snapshots converted); the
+characters, accounts and items the same after as before (2262 item rows, 180010 in all,
+the same hash of every row); two netbots joined, a headless client was welcomed (its home
+converted: `online-token.txt`); a second start read the TOML, and the server named by
+`server.toml` too; a bot of the build before (protocol 183) got no answer and the server
+logged it. `fnvtool online migrate` converts a home once (a second run finds nothing).
+Found and fixed on the way: a database already migrated the same day got no copy before
+stage 9's change (`.bak-<date>` was there): every schema change now keeps a copy of its
+own (`-2`, `-3`...). Smoke: the five online scenarios, save-load and save-write pass;
+photo-mode-online-hold fails as it did before the rename (photo mode never opens in that
+run). Not checked live: a player logging in to an account with the renamed token (needs
+the player's password).
