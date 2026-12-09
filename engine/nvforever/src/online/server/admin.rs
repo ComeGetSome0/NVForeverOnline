@@ -432,7 +432,8 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             let item = form_named(&rt.game, args[1]).ok_or_else(|| format!("no form {:?}", args[1]))?;
             // On the player's character, the server's truth, as one operation
             // (`server::ops`, §26.45: kept in the database at once); its game is told.
-            gm_give(online_state, chars, &mut *persist, sim, id, item, count, "gm give")?;
+            let session = sessions.session(id).ok_or("the player is leaving")?;
+            gm_give(online_state, chars, &mut *persist, sessions, sim, session, item, count, "gm give")?;
             reply(format!("gave {count} x {} to {}", rt.game.data.name(item), online_state.peers[&id].name));
         }
         "spawn" if !args.is_empty() => {
@@ -782,7 +783,7 @@ impl Active<'_> {
 /// spawn, `online::gm`): an item only, one operation on its character (`server::ops`),
 /// its game told the server's count.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::online) fn gm_give(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, id: u8, item: FormId, count: i32, kind: &'static str) -> Result<(), String> {
+pub(in crate::online) fn gm_give(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, id: nvf_net::sessions::SessionId, item: FormId, count: i32, kind: &'static str) -> Result<(), String> {
     use crate::online::server::ops::{give_player, Outcome};
     if sim.forms.item(item).is_none() {
         return Err(format!("{item} is not an item"));
@@ -790,7 +791,8 @@ pub(in crate::online) fn gm_give(online_state: &mut OnlineState, chars: &mut cra
     if count <= 0 {
         return Err(format!("not a count: {count}"));
     }
-    match give_player(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, (id, None), kind, &[(item.0, count)]) {
+    let actors = crate::online::server::ops::Live::actors_of(&online_state.peers, sessions);
+    match give_player(&mut persist.ops, &mut chars.characters, actors, &mut sim.world, (id, false), kind, &[(item.0, count)]) {
         Outcome::Done(_) | Outcome::Repeat(_) => {
             chars.characters.recount(id, item.0);
             Ok(())

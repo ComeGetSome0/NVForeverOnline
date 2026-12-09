@@ -240,7 +240,7 @@ pub(in crate::online) fn vendors_server(time: Res<Time>, mut online_state: ResMu
         // operation, the container's rows as they are now and its line (§26.45).
         {
             use super::ops::{Command, Holder, Live};
-            let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
+            let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Default::default() };
             let detail = format!("{:#010X} ({}): {line}", k.merchant.0, rule.name);
             persist.ops.keep(&mut live, Command::new("restock", "server", detail, fnv_game::online::ops::Plan::new()).rows_of(Holder::Container(k.stock)));
         }

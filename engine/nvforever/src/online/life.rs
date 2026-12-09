@@ -269,7 +269,7 @@ pub(in crate::online) fn lives_server(
         st.resolved = Some(r);
     }
     let res = st.resolved.clone().unwrap_or_default();
-    let name = |id: u8| online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
+    let name = |id: nvf_net::sessions::SessionId| online_state.peers.of(id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {}", id.slot()));
     // Characters new here start at the first-join list's point.
     for id in chars.characters.take_new_here() {
         let Some(first) = res.first.first().copied() else { continue };
@@ -278,10 +278,10 @@ pub(in crate::online) fn lives_server(
             // The kit is the server's gift: on the player's character, one operation
             // (`server::ops`), kept at once.
             let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
-            let session = sessions.current(id);
-            super::server::ops::give_player(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
-            expect(&mut vet.authority, sessions.session(id), &m, now);
-            link.send_reliable(Some(id), repl::pack_life(&m));
+            let actors = super::server::ops::Live::actors_of(&online_state.peers, &sessions);
+            super::server::ops::give_player(&mut persist.ops, &mut chars.characters, actors, &mut sim.world, (id, sessions.live(id)), "kit", &kit);
+            expect(&mut vet.authority, sessions.if_live(id), &m, now);
+            link.send_to(id, repl::pack_life(&m));
         }
     }
     // Characters that came back go back where they were.
@@ -292,16 +292,16 @@ pub(in crate::online) fn lives_server(
         };
         info!("life: {} comes back where it was: {cell} at ({:.0}, {:.0}, {:.0})", name(id), pos[0], pos[1], pos[2]);
         let m = Life::SpawnAt { world: w, interior, pos, yaw, kit: Vec::new() };
-        expect(&mut vet.authority, sessions.session(id), &m, now);
-        link.send_reliable(Some(id), repl::pack_life(&m));
+        expect(&mut vet.authority, sessions.if_live(id), &m, now);
+        link.send_to(id, repl::pack_life(&m));
     }
     // Deaths are the server's word (module notes): a stand-in out of health.
     // Held while its session is open (closing or not), as its stand-in is.
     st.dead.retain(|s| sessions.get(*s).is_some());
     let mut died = Vec::new();
-    for (&id, q) in &online_state.peers {
-        let Some(session) = sessions.in_slot(nvf_net::sessions::ConnectionId(id)) else { continue };
-        let Some(r) = q.actor.filter(|_| !st.dead.contains(&session) && chars.characters.on_stand_in(id)) else { continue };
+    for (session, (actor, _)) in online_state.peers.stand_ins(&sessions) {
+        let id = session;
+        let Some(r) = actor.filter(|_| !st.dead.contains(&session) && chars.characters.on_stand_in(id)) else { continue };
         if sim.world.peek(r).is_none() {
             continue;
         }
@@ -334,7 +334,7 @@ pub(in crate::online) fn lives_server(
         // operation (`server::ops`), both sides at once, the units as they were, kept in the
         // database as one.
         let mut carried: std::collections::BTreeMap<u32, i64> = std::collections::BTreeMap::new();
-        let mut live = super::server::ops::Live { world: &mut sim.world, kept: &mut chars.characters, actors: super::server::ops::Live::actors_of(&online_state.peers) };
+        let mut live = super::server::ops::Live { world: &mut sim.world, kept: &mut chars.characters, actors: super::server::ops::Live::actors_of(&online_state.peers, &sessions) };
         use super::server::ops::Holdings;
         let held: Vec<(FormId, i32)> = live.inventory(super::server::ops::Holder::Player(id)).map(|i| i.free_iter().collect()).unwrap_or_default();
         for (item, n) in held {
@@ -357,11 +357,11 @@ pub(in crate::online) fn lives_server(
         }
         // Its character as it died goes to the database soon (§26.54).
         chars.characters.save_soon(id);
-        link.send_reliable(Some(id), repl::pack_life(&Life::Body { container: body.0, points }));
+        link.send_to(id, repl::pack_life(&Life::Body { container: body.0, points }));
     }
     for (id, m) in heard {
         // The session it is held dead in, if any.
-        let dead = sessions.session(id).filter(|s| st.dead.contains(s));
+        let dead = sessions.if_live(id).filter(|s| st.dead.contains(s));
         match m {
             // Only a hint of where (module notes): the server says when a player dies.
             Life::Fell { cell, pos, yaw } => {
@@ -374,7 +374,7 @@ pub(in crate::online) fn lives_server(
             // checks (held dead, somewhere to go), then applied (whole again, the kit as an
             // operation of its own), then its answer.
             Life::Respawn { choice } => {
-                let act = match persist.ops.begin(sessions.current(id), "respawn") {
+                let act = match persist.ops.begin(sessions.if_live(id), "respawn") {
                     Ok(a) => a,
                     Err(why) => {
                         warn!("life: {} asks to come back: {why}", name(id));
@@ -397,17 +397,17 @@ pub(in crate::online) fn lives_server(
                 info!("life: {} comes back at {what} ({cell}) with {} stacks", name(id), res.kit.len());
                 // Whole again (stage 2).
                 st.dead.remove(&dead);
-                if let Some(a) = online_state.peers.get(&id).and_then(|q| q.actor) {
+                if let Some(a) = online_state.peers.stand_in(id) {
                     super::holdings::heal_whole(&mut rt.game, a);
                 }
                 let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
-                let session = sessions.current(id);
-                super::server::ops::give_player(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, (id, session), "kit", &kit);
+                let actors = super::server::ops::Live::actors_of(&online_state.peers, &sessions);
+                super::server::ops::give_player(&mut persist.ops, &mut chars.characters, actors, &mut sim.world, (id, sessions.live(id)), "kit", &kit);
                 if let Some(store) = chars.characters.store() {
                     store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
                 }
-                expect(&mut vet.authority, sessions.session(id), &m, now);
-                link.send_reliable(Some(id), repl::pack_life(&m));
+                expect(&mut vet.authority, sessions.if_live(id), &m, now);
+                link.send_to(id, repl::pack_life(&m));
                 persist.ops.done(act);
             }
             _ => {}

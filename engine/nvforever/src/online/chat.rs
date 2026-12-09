@@ -62,8 +62,8 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
     online_state.chats.last.retain(|s, _| sessions.live(*s));
     for (id, m) in heard {
         let Chat::Say { channel, text } = m else { continue };
-        let Some(p) = online_state.peers.get(&id) else { continue };
-        let Some(session) = sessions.session(id) else { continue };
+        let Some(session) = sessions.if_live(id) else { continue };
+        let Some(p) = online_state.peers.of(session) else { continue };
         let text = match take_line(&text, online_state.chats.last.get(&session).copied(), now) {
             Ok(t) => t,
             Err(why) => {
@@ -73,9 +73,9 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
         };
         online_state.chats.last.insert(session, now);
         if let Some(words) = text.strip_prefix('/') {
-            let answer = admin_line(&sessions, id, words);
+            let answer = admin_line(&sessions, session, words);
             info!("chat: {}: /{words}: {answer}", p.name);
-            link.send_reliable(Some(id), repl::pack_notice(&answer));
+            link.send_to(session, repl::pack_notice(&answer));
             continue;
         }
         let from = p.name.clone();
@@ -94,8 +94,8 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
 }
 
 /// An admin's command from the chat (module notes): the answer for its screen.
-fn admin_line(sessions: &super::Sessions, id: u8, words: &str) -> String {
-    let Some(account) = sessions.account_in(id) else { return "Not logged in".into() };
+fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, words: &str) -> String {
+    let Some(account) = sessions.name(id) else { return "Not logged in".into() };
     if !super::roles::is_admin_name(account) {
         return "Only an admin can use commands".into();
     }

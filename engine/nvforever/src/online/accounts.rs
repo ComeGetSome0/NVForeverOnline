@@ -121,7 +121,7 @@ pub struct Accounts {
     creds: Option<Client>,
     creds_read: bool,
     /// New characters' sheets and their answers heard, for `online::creation`.
-    sheets: Vec<(u8, Account)>,
+    sheets: Vec<(nvf_net::sessions::SessionId, Account)>,
     pub answered: Option<Result<String, String>>,
     /// The server: how long a player may stay logged in to no account (module notes), and
     /// when each player joined.
@@ -129,7 +129,7 @@ pub struct Accounts {
     joined: BTreeMap<nvf_net::sessions::SessionId, Instant>,
     /// The server: the plugins' lists under way, and what each player's says of its game:
     /// the same as the server's, or why not (`online::plugins`).
-    plugin_parts: nvf_net::parts::Reassembly,
+    plugin_parts: nvf_net::parts::Reassembly<nvf_net::sessions::SessionId>,
     plugins: BTreeMap<nvf_net::sessions::SessionId, Result<(), String>>,
     /// The server: players whose plugins were refused, sent away at this time.
     kick_at: BTreeMap<nvf_net::sessions::SessionId, Instant>,
@@ -143,24 +143,23 @@ fn netbot(name: &str, from: Option<IpAddr>) -> bool {
     from.is_some_and(|a| a.is_loopback()) && name.strip_prefix("NetBot").is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
-/// The server: whether the session live in slot `id` is one of its own netbots
-/// (`authority` does not judge where they stand: they are put round the world to load it).
-pub(super) fn is_netbot(sessions: &super::Sessions, id: u8, from: Option<std::net::SocketAddr>) -> bool {
-    sessions.account_in(id).is_some_and(|n| netbot(n, from.map(|a| a.ip())))
+/// The server: whether session `s` is one of its own netbots (`authority` does not judge
+/// where they stand: they are put round the world to load it).
+pub(super) fn is_netbot(sessions: &super::Sessions, s: nvf_net::sessions::SessionId, from: Option<std::net::SocketAddr>) -> bool {
+    sessions.name(s).is_some_and(|n| netbot(n, from.map(|a| a.ip())))
 }
 
 impl Accounts {
     /// A closed session's share (`online::server::sessions::release`): its check under
     /// way (its answer, should it come, is for nobody), its plugins' word, its times.
     pub(super) fn forget(&mut self, s: nvf_net::sessions::SessionId) {
-        let slot = s.slot();
         self.pending.retain(|p| p.ticket.session != s);
         self.told.remove(&s);
         self.plugins.remove(&s);
-        self.plugin_parts.retain(|id| id != slot);
+        self.plugin_parts.retain(|id| id != s);
         self.kick_at.remove(&s);
         self.joined.remove(&s);
-        self.sheets.retain(|(id, _)| *id != slot);
+        self.sheets.retain(|(id, _)| *id != s);
     }
 
     /// The client was welcomed anew (a server that started again knows it no more): it
@@ -176,7 +175,7 @@ impl Accounts {
     }
 
     /// The sheets heard since last asked (`online::creation`).
-    pub(super) fn take_sheets(&mut self) -> Vec<(u8, Account)> {
+    pub(super) fn take_sheets(&mut self) -> Vec<(nvf_net::sessions::SessionId, Account)> {
         std::mem::take(&mut self.sheets)
     }
 
@@ -267,7 +266,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
     let ip = |s: nvf_net::sessions::SessionId| link.for_session(s, |l| l.peer_addr(s.slot())).flatten().map(|a| a.ip());
     for (id, m) in heard {
         // The session these came from (its leaving released what it had not read).
-        let Some(sid) = sessions.current(id) else { continue };
+        let Some(sid) = sessions.if_live(id) else { continue };
         let refuse = |why: &str| link.send_to(sid, repl::pack_account(&Account::Answer { name: String::new(), why: why.to_string() }));
         let register = matches!(m, Account::Register { .. });
         match m {

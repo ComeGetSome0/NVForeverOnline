@@ -62,9 +62,9 @@ const HEARD: usize = 16384;
 /// Who holds items in an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::online) enum Holder {
-    /// A player's character, by its slot (its stand-in, or its last kept character while
-    /// it is not on one: `characters::Kept::inventory_mut`).
-    Player(u8),
+    /// A player's character, by its session (its stand-in, or its last kept character
+    /// while it is not on one: `characters::Kept::inventory_mut`).
+    Player(SessionId),
     /// A reference's inventory in the server's world (a container, a body, a merchant's
     /// goods, a pocket).
     Container(FormId),
@@ -234,14 +234,14 @@ pub(in crate::online) trait Holdings {
 pub(in crate::online) struct Live<'w, 'a> {
     pub world: &'w mut fnv_sim::World<'a>,
     pub kept: &'w mut Kept,
-    /// Each player's stand-in, by slot.
-    pub actors: BTreeMap<u8, Option<FormId>>,
+    /// Each player's stand-in, by session.
+    pub actors: BTreeMap<SessionId, Option<FormId>>,
 }
 
 impl Live<'_, '_> {
-    /// The stand-ins of `peers`.
-    pub fn actors_of(peers: &BTreeMap<u8, crate::online::Peer>) -> BTreeMap<u8, Option<FormId>> {
-        peers.iter().map(|(id, p)| (*id, p.actor)).collect()
+    /// The stand-ins of the live sessions (`OnlineState::stand_ins`).
+    pub fn actors_of(peers: &crate::online::Peers, sessions: &nvf_net::sessions::Sessions) -> BTreeMap<SessionId, Option<FormId>> {
+        peers.stand_ins(sessions).into_iter().map(|(s, (a, _))| (s, a)).collect()
     }
 }
 
@@ -715,9 +715,9 @@ fn apply(h: &mut impl Holdings, plan: &Plan<Holder>, how: &BTreeMap<(Holder, u32
 /// The server gives player `id` `items` of its own (a starting kit, an event's reward):
 /// one operation, on its character at once and kept. Nothing given when it names nothing.
 ///
-/// A player whose character is not here yet (`session` names its session) gets it once it
-/// is ([`give_waiting`]), as one operation then.
-pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, peers: &BTreeMap<u8, crate::online::Peer>, world: &mut fnv_sim::World<'_>, (id, session): (u8, Option<SessionId>), kind: &'static str, items: &[(u32, i32)]) -> Outcome {
+/// A player whose character is not here yet gets it once it is, when `wait` ([`give_waiting`]),
+/// as one operation then. `actors`: the stand-ins ([`Live::actors_of`]).
+pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, actors: BTreeMap<SessionId, Option<FormId>>, world: &mut fnv_sim::World<'_>, (id, wait): (SessionId, bool), kind: &'static str, items: &[(u32, i32)]) -> Outcome {
     let who = kept.name_of(id);
     let items: Vec<(u32, i32)> = items.iter().copied().filter(|&(f, n)| f != 0 && n > 0).collect();
     let mut plan = Plan::new();
@@ -729,14 +729,12 @@ pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, peers: &BTr
     if plan.is_empty() {
         return Outcome::Refused(Refusal::Nothing);
     }
-    if kept.character_of(id).is_none() {
-        if let Some(session) = session {
-            info!("ops: {who}'s {kind} waits for its character");
-            ops.waiting.push(Gift { session, kind, items });
-            return Outcome::Refused(Refusal::NoHolder(Holder::Player(id)));
-        }
+    if wait && kept.character_of(id).is_none() {
+        info!("ops: {who}'s {kind} waits for its character");
+        ops.waiting.push(Gift { session: id, kind, items });
+        return Outcome::Refused(Refusal::NoHolder(Holder::Player(id)));
     }
-    let mut live = Live { world, kept, actors: Live::actors_of(peers) };
+    let mut live = Live { world, kept, actors };
     let out = ops.execute(&mut live, Command::new(kind, &who, format!("{items:?}"), plan));
     if let Outcome::Refused(why) = &out {
         warn!("ops: {who}'s {kind} not given: {why}");
@@ -746,15 +744,15 @@ pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, peers: &BTr
 
 /// The gifts whose players' characters came (each frame on the server): given, each one
 /// operation; those of sessions no longer live are dropped.
-fn give_waiting(ops: &mut Ops, kept: &mut Kept, peers: &BTreeMap<u8, crate::online::Peer>, world: &mut fnv_sim::World<'_>, live: impl Fn(SessionId) -> bool) {
+fn give_waiting(ops: &mut Ops, kept: &mut Kept, actors: &BTreeMap<SessionId, Option<FormId>>, world: &mut fnv_sim::World<'_>, live: impl Fn(SessionId) -> bool) {
     for g in std::mem::take(&mut ops.waiting) {
-        let id = g.session.slot();
+        let id = g.session;
         if !live(g.session) {
             info!("ops: {} ended before its character came: its {} not given", g.session, g.kind);
         } else if kept.character_of(id).is_none() {
             ops.waiting.push(g);
         } else {
-            give_player(ops, kept, peers, world, (id, None), g.kind, &g.items);
+            give_player(ops, kept, actors.clone(), world, (id, false), g.kind, &g.items);
         }
     }
 }
@@ -768,11 +766,11 @@ pub(in crate::online) fn ops_server(mut online_state: ResMut<crate::online::Onli
         return;
     }
     let Some(sim) = sim.as_deref_mut() else { return };
+    let actors = Live::actors_of(&online_state.peers, &sessions);
     if persist.ops.waiting() > 0 {
         let sessions = &sessions;
-        give_waiting(&mut persist.ops, &mut chars.characters, &online_state.peers, &mut sim.world, |s| sessions.current(s.slot()) == Some(s));
+        give_waiting(&mut persist.ops, &mut chars.characters, &actors, &mut sim.world, |s| sessions.current(s.slot()) == Some(s));
     }
-    let actors = Live::actors_of(&online_state.peers);
     let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors };
     let sessions = &sessions;
     let link = online_state.link.as_ref();
@@ -794,13 +792,13 @@ mod tests {
     const STIMPAK: u32 = 0x0001_5169;
     const PISTOL: u32 = 0x0000_0E3D;
     const BOX: Holder = Holder::Container(FormId(0x0010_4C40));
-    const A: Holder = Holder::Player(1);
-    const B: Holder = Holder::Player(2);
+    const A: Holder = Holder::Player(SessionId::new(1, 1));
+    const B: Holder = Holder::Player(SessionId::new(2, 1));
 
     /// Inventories by holder, character names, and a real database.
     struct World {
         inv: BTreeMap<Holder, Inventory>,
-        names: BTreeMap<u8, String>,
+        names: BTreeMap<SessionId, String>,
         store: Option<nvf_store::StoreThread>,
         /// Loose references by number (the world's snapshot is a copy of it).
         ground: loose::tests::Ground,
@@ -857,7 +855,7 @@ mod tests {
         inv.insert(A, a);
         inv.insert(B, b);
         inv.insert(BOX, bx);
-        World { inv, names: BTreeMap::from([(1, "Arcade".into()), (2, "Boone".into())]), store: Some(nvf_store::StoreThread::spawn(store)), ground: loose::tests::Ground(BTreeMap::new(), 0xFF00_0100) }
+        World { inv, names: BTreeMap::from([(SessionId::new(1, 1), "Arcade".into()), (SessionId::new(2, 1), "Boone".into())]), store: Some(nvf_store::StoreThread::spawn(store)), ground: loose::tests::Ground(BTreeMap::new(), 0xFF00_0100) }
     }
 
     fn session(slot: u8, generation: u32) -> SessionId {
@@ -878,7 +876,7 @@ mod tests {
     fn kept(path: &std::path::Path, h: Holder, f: u32) -> i32 {
         let s = nvf_store::Store::open(path).unwrap();
         let (kind, owner) = match h {
-            Holder::Player(1) => (nvf_store::OWNER_CHARACTER, "Arcade".to_string()),
+            A => (nvf_store::OWNER_CHARACTER, "Arcade".to_string()),
             Holder::Player(_) => (nvf_store::OWNER_CHARACTER, "Boone".to_string()),
             Holder::Container(c) => (nvf_store::OWNER_CONTAINER, crate::online::stash::owner(c.0)),
         };
@@ -1336,10 +1334,10 @@ mod tests {
         let mut ops = Ops::default();
         let s = session(1, 2);
         let take = |serial: u32, item: u32, count: i32| {
-            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (1, false), (0x0010_4C40, item, count), Ok(())).1
+            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (session(1, 1), false), (0x0010_4C40, item, count), Ok(())).1
         };
         let put = |serial: u32, item: u32, count: i32| {
-            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (1, true), (0x0010_4C40, item, count), Ok(())).1
+            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (session(1, 1), true), (0x0010_4C40, item, count), Ok(())).1
         };
         let key = |serial| Key { session: s, kind: "stash", serial };
         // The pistol taken whole: no answer, twice.
@@ -1360,7 +1358,7 @@ mod tests {
         }
         assert_eq!((count(&w, A, STIMPAK), count(&w, BOX, STIMPAK)), (0, 2));
         // Out of reach: refused, and the copy refused the same without a check.
-        let far = |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(key(4)), "Arcade", (1, false), (0x0010_4C40, STIMPAK, 1), Err("out of reach".into())).1;
+        let far = |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(key(4)), "Arcade", (session(1, 1), false), (0x0010_4C40, STIMPAK, 1), Err("out of reach".into())).1;
         let refused = heard(&mut ops, &mut w, key(4), far);
         assert!(refused.is_some());
         assert_eq!(heard(&mut ops, &mut w, key(4), |_, _| panic!("made again")), refused);
@@ -1379,14 +1377,14 @@ mod tests {
         let mut w = world(&path);
         let mut ops = Ops::default();
         let (a, b) = (session(1, 1), session(2, 1));
-        let first = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 1 }), "Arcade", (1, false), (0x0010_4C40, CAPS, 6), Ok(()));
-        let second = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 1 }), "Boone", (2, false), (0x0010_4C40, CAPS, 6), Ok(()));
+        let first = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 1 }), "Arcade", (session(1, 1), false), (0x0010_4C40, CAPS, 6), Ok(()));
+        let second = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 1 }), "Boone", (session(2, 1), false), (0x0010_4C40, CAPS, 6), Ok(()));
         assert_eq!((first.0, second.0), (6, 4), "the first takes 6, the second what is left");
         assert!(first.1.is_none() && second.1.is_some(), "the second is told of the 2 it did not get");
         assert_eq!((count(&w, A, CAPS), count(&w, B, CAPS), count(&w, BOX, CAPS)), (106, 54, 0));
         // The pistol: one takes it, the other's take in the same frame is refused whole.
-        let p1 = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 2 }), "Boone", (2, false), (0x0010_4C40, PISTOL, 1), Ok(()));
-        let p2 = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 2 }), "Arcade", (1, false), (0x0010_4C40, PISTOL, 1), Ok(()));
+        let p1 = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 2 }), "Boone", (session(2, 1), false), (0x0010_4C40, PISTOL, 1), Ok(()));
+        let p2 = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 2 }), "Arcade", (session(1, 1), false), (0x0010_4C40, PISTOL, 1), Ok(()));
         assert_eq!((p1.0, p2.0), (1, 0));
         assert_eq!((count(&w, A, PISTOL), count(&w, B, PISTOL), count(&w, BOX, PISTOL)), (0, 1, 0));
         settle(&mut ops, &mut w, |_| true);
@@ -1430,7 +1428,7 @@ mod tests {
                     let who = if slot == 1 { "Arcade" } else { "Boone" };
                     let reply = match ops.replay(Some(key)) {
                         Some(again) => again,
-                        None => stash_move(&mut ops, &mut w, Some(key), who, (slot, put), (0x0010_4C40, item, n), Ok(())).1,
+                        None => stash_move(&mut ops, &mut w, Some(key), who, (session(slot, 1), put), (0x0010_4C40, item, n), Ok(())).1,
                     };
                     answers.push((slot, serial, reply));
                     next += 1;

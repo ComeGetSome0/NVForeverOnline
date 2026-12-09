@@ -191,7 +191,6 @@ pub fn share_containers_server(
     mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
-    progress: Option<Res<nvf_play::online::progress::OnlineProgress>>,
 ) {
     let srepl = &mut *srepl;
     let chars = &mut *chars;
@@ -320,7 +319,7 @@ pub fn share_containers_server(
     });
     let mut changed: BTreeSet<u32> = BTreeSet::new();
     let mut views_for: Vec<(u32, SessionId)> = Vec::new();
-    let name = |id: u8| online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
+    let name = |id: nvf_net::sessions::SessionId| online_state.peers.of(id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {}", id.slot()));
     for (id, m) in heard {
         // A reference no player stood near yet has no state here: made now (its
         // contents rolled, as a cell's loading would), so it can be read and reached.
@@ -348,12 +347,12 @@ pub fn share_containers_server(
                 if let Some(s) = sim.world.peek(FormId(container)) {
                     info!("stash: {} opened {} {container:#010X} (base {}, cell {:?}, placed {}): {} stacks here", name(id), sim.ref_name(None, container).unwrap_or("?"), s.base, s.cell, sim.world.placed.get(FormId(container)).is_some(), s.inventory.as_ref().map_or(0, |i| i.len()));
                 }
-                let Some(session) = sessions.session(id) else { continue };
+                let Some(session) = sessions.if_live(id) else { continue };
                 st.watchers.entry(container).or_default().insert(session);
                 views_for.push((container, session));
             }
             Stash::Close { container } => {
-                if let (Some(w), Some(session)) = (st.watchers.get_mut(&container), sessions.session(id)) {
+                if let (Some(w), Some(session)) = (st.watchers.get_mut(&container), sessions.if_live(id)) {
                     w.remove(&session);
                 }
             }
@@ -361,14 +360,14 @@ pub fn share_containers_server(
                 let put = matches!(m, Stash::Put { .. });
                 // The command's own number (§26.46): heard again, answered as the first
                 // (its refusal again, or nothing) and not checked or made again.
-                let key = sessions.current(id).map(|session| Key { session, kind: "stash", serial });
+                let key = sessions.if_live(id).map(|session| Key { session, kind: "stash", serial });
                 if let Some(again) = persist.ops.replay(key) {
                     if let Some(r) = again {
-                        link.send_reliable(Some(id), r);
+                        link.send_to(id, r);
                     }
                     continue;
                 }
-                let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
+                let actor = online_state.peers.stand_in(id);
                 // The reach read from the server's world itself, not lent to the scripts
                 // (stage 5: the same rule, `fnv_game::online_fns::in_reach_of`).
                 let reach = match (actor, script.as_deref().and_then(|s| s.rt.as_ref())) {
@@ -384,7 +383,7 @@ pub fn share_containers_server(
                 };
                 // Locked here: its lock was not opened (§26.20).
                 let reach = reach.and_then(|d| if locked(sim, container) { Err("locked here".to_string()) } else { Ok(d) });
-                let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
+                let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, &sessions) };
                 let (done, reply, why) = stash_move(&mut persist.ops, &mut live, key, &name(id), (id, put), (container, item, count), reach.map(|_| ()));
                 if !why.is_empty() {
                     warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
@@ -409,21 +408,21 @@ pub fn share_containers_server(
                     info!("stash: {} took {count} of {} from {c}, gone already (another player was first): given back", name(id), sim.name(i).unwrap_or("?"));
                 }
                 if let Some(r) = reply {
-                    link.send_reliable(Some(id), r);
+                    link.send_to(id, r);
                 }
             }
             Stash::Steal { serial, victim, item, count, put } => {
-                let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
-                let sneaks = online_state.peers.get(&id).and_then(|p| p.samples.back()).is_some_and(|(_, s)| s.has(nvf_net::net::flag::SNEAKING));
-                let who = sessions.current(id).and_then(|s| sessions.name(s)).map_or_else(|| name(id), str::to_string);
+                let actor = online_state.peers.stand_in(id);
+                let sneaks = online_state.peers.of(id).and_then(|p| p.samples.back()).is_some_and(|(_, s)| s.has(nvf_net::net::flag::SNEAKING));
+                let who = sessions.if_live(id).and_then(|s| sessions.name(s)).map_or_else(|| name(id), str::to_string);
                 let (v, i) = (FormId(victim), FormId(item));
                 // The steal's own number (its serial): heard again, answered as the first,
                 // never rolled or made again.
-                let key = sessions.current(id).map(|session| Key { session, kind: "steal", serial });
+                let key = sessions.if_live(id).map(|session| Key { session, kind: "steal", serial });
                 if let Some(e) = key.and_then(|k| persist.ops.seen(&k)) {
                     info!("stash: {}'s steal #{serial} heard again: {:?}", name(id), e.state);
                     if let (State::Saved | State::Refused(_), Some(r)) = (&e.state, &e.reply) {
-                        link.send_reliable(Some(id), r.clone());
+                        link.send_to(id, r.clone());
                     }
                     continue;
                 }
@@ -432,7 +431,7 @@ pub fn share_containers_server(
                 // Answered once saved (`server::ops`): a steal that came off.
                 let mut answered = false;
                 if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                    let held = super::characters::held_by(&chars.characters, online_state.peers.get(&id).and_then(|p| p.actor), &sim.world, id, item).unwrap_or(0);
+                    let held = super::characters::held_by(&chars.characters, online_state.peers.stand_in(id), &sim.world, id, item).unwrap_or(0);
                     let there = shown(sim, Some(rt), victim).get(&item).copied().unwrap_or(0);
                     why = match actor {
                         None => "no actor for the player here".into(),
@@ -470,7 +469,7 @@ pub fn share_containers_server(
                                     let detail = format!("{count} of {item:#010X}, {victim:#010X}: {roll} against {chance}");
                                     let reply = repl::pack_stash(&Stash::Stolen { serial, how: repl::stolen::DONE });
                                     let cmd = Command::new(if put { "plant" } else { "steal" }, &name(id), detail, plan).keyed(key).reply(reply);
-                                    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
+                                    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, &sessions) };
                                     match persist.ops.execute(&mut live, cmd) {
                                         Outcome::Done(_) => {
                                             how = repl::stolen::DONE;
@@ -507,7 +506,7 @@ pub fn share_containers_server(
                     if let Some(k) = key {
                         persist.ops.remember(k, if why.is_empty() { "caught".into() } else { why.clone() }, Some(reply.clone()));
                     }
-                    link.send_reliable(Some(id), reply);
+                    link.send_to(id, reply);
                 }
             }
             _ => {}
@@ -567,7 +566,7 @@ pub fn share_containers_server(
 /// it: the count moved, the refusal of the rest to send (`gone`: within reach and still
 /// short, another player took it first), and why none moved (empty: some did, or none was
 /// there to take). The answer is kept under `key`, so a copy heard again gets it again.
-pub(in crate::online) fn stash_move(ops: &mut super::server::ops::Ops, h: &mut impl Holdings, key: Option<Key>, who: &str, (id, put): (u8, bool), (container, item, count): (u32, u32, i32), reach: Result<(), String>) -> (i32, Option<Vec<u8>>, String) {
+pub(in crate::online) fn stash_move(ops: &mut super::server::ops::Ops, h: &mut impl Holdings, key: Option<Key>, who: &str, (id, put): (nvf_net::sessions::SessionId, bool), (container, item, count): (u32, u32, i32), reach: Result<(), String>) -> (i32, Option<Vec<u8>>, String) {
     let reached = reach.is_ok();
     let (player, there) = (Holder::Player(id), Holder::Container(FormId(container)));
     let (from, to) = if put { (player, there) } else { (there, player) };

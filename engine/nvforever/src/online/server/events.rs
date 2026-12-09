@@ -475,7 +475,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                         // rows as they are now (§26.45).
                         if !filled.is_empty() {
                             use super::ops::{Command, Holder, Live};
-                            let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
+                            let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Default::default() };
                             let mut cmd = Command::new("loot", "server", format!("{}: {} containers from presets", f.title, filled.len()), fnv_game::online::ops::Plan::new());
                             for r in &filled {
                                 cmd = cmd.rows_of(Holder::Container(*r));

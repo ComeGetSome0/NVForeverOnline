@@ -46,6 +46,7 @@ use fnv_sim::FormId;
 use nvf_net::repl;
 use nvf_play::online::minigames::tables::game;
 use nvf_play::wager::{Payer, TRADE};
+use nvf_net::sessions::SessionId;
 use std::collections::BTreeMap;
 
 /// The most caps an account may win of the house in an hour [design].
@@ -70,13 +71,17 @@ fn best(g: u8) -> Option<i64> {
 /// A stake put up.
 #[derive(Clone, Debug)]
 struct Stake {
-    id: u8,
+    /// Its player's session; none once that player is gone (its stakes stay for those it
+    /// played).
+    id: Option<SessionId>,
     game: u8,
     payer: Payer,
     place: u32,
     item: u32,
     amount: i64,
-    with: Vec<u8>,
+    /// The players it was put up against, by session (the wire names them by their
+    /// number, turned into sessions as the stake is taken).
+    with: Vec<SessionId>,
     at: f32,
     /// Its row in the database (module notes): its id, its character, how many of `item`
     /// were taken off it and the amount they made then (against an NPC, their worth).
@@ -87,13 +92,13 @@ struct Stake {
 }
 
 impl Stake {
-    fn is(&self, id: u8, g: u8, payer: Payer, place: u32) -> bool {
-        self.id == id && self.game == g && self.payer == payer && self.place == place
+    fn is(&self, id: SessionId, g: u8, payer: Payer, place: u32) -> bool {
+        self.id == Some(id) && self.game == g && self.payer == payer && self.place == place
     }
 
     /// Whether player `id` may be paid of it.
-    fn pays(&self, id: u8, g: u8, item: u32) -> bool {
-        self.payer == Payer::Players && self.game == g && self.item == item && (self.id == id || self.with.contains(&id))
+    fn pays(&self, id: SessionId, g: u8, item: u32) -> bool {
+        self.payer == Payer::Players && self.game == g && self.item == item && (self.id == Some(id) || self.with.contains(&id))
     }
 }
 
@@ -107,11 +112,11 @@ pub struct Ledger {
     serial: u64,
     open: Vec<Stake>,
     /// Wins of other players' stakes that wait for them.
-    waiting: Vec<(u8, repl::Wager, f32)>,
+    waiting: Vec<(SessionId, repl::Wager, f32)>,
     /// What each account won of the house, and since when.
     house: BTreeMap<String, (f32, i64)>,
     /// The server's rolls at the slots not yet paid: player, bet, what it pays.
-    rolls: Vec<(u8, i64, i64)>,
+    rolls: Vec<(SessionId, i64, i64)>,
 }
 
 impl Ledger {
@@ -151,12 +156,12 @@ impl Ledger {
     }
 
     /// What player `id` has up at `g` there.
-    fn up(&self, id: u8, g: u8, payer: Payer, place: u32) -> i64 {
+    fn up(&self, id: SessionId, g: u8, payer: Payer, place: u32) -> i64 {
         self.open.iter().filter(|s| s.is(id, g, payer, place)).map(|s| s.amount).sum()
     }
 
     /// Take player `id`'s stakes of `g` there out of the book: how much they were.
-    fn own(&mut self, id: u8, g: u8, payer: Payer, place: u32) -> i64 {
+    fn own(&mut self, id: SessionId, g: u8, payer: Payer, place: u32) -> i64 {
         let sum = self.up(id, g, payer, place);
         self.open.retain(|s| !s.is(id, g, payer, place));
         sum
@@ -164,13 +169,13 @@ impl Ledger {
 
     /// Take `n` of `item` out of player `id`'s own stakes of `g` and those put up against it;
     /// `false` (and nothing taken) when they come to less.
-    fn pot(&mut self, id: u8, g: u8, item: u32, n: i64) -> bool {
+    fn pot(&mut self, id: SessionId, g: u8, item: u32, n: i64) -> bool {
         if self.in_pot(id, g, item) < n {
             return false;
         }
         let mut left = n;
         for own in [true, false] {
-            for s in self.open.iter_mut().filter(|s| s.pays(id, g, item) && (s.id == id) == own) {
+            for s in self.open.iter_mut().filter(|s| s.pays(id, g, item) && (s.id == Some(id)) == own) {
                 let k = s.amount.min(left);
                 s.amount -= k;
                 left -= k;
@@ -181,7 +186,7 @@ impl Ledger {
     }
 
     /// What [`Ledger::pot`] could take.
-    fn in_pot(&self, id: u8, g: u8, item: u32) -> i64 {
+    fn in_pot(&self, id: SessionId, g: u8, item: u32) -> i64 {
         self.open.iter().filter(|s| s.pays(id, g, item)).map(|s| s.amount).sum()
     }
 
@@ -242,24 +247,26 @@ pub fn wagers_server(
         chars.ledger = Ledger::default();
         return;
     }
-    let here: Vec<u8> = online_state.peers.keys().copied().collect();
+    // The players here: each live session with its stand-in.
+    let here: Vec<SessionId> = sessions.iter().filter(|e| e.closing.is_none() && online_state.peers.of(e.id).is_some()).map(|e| e.id).collect();
     let l = &mut chars.ledger;
     if let Some(mut t) = tables {
-        l.rolls.extend(t.rolls.drain(..).map(|p| (p.player, i64::from(p.bet), i64::from(p.bet) * i64::from(p.multiple))));
+        // The table's rolls name their player by its number: its session now.
+        l.rolls.extend(t.rolls.drain(..).filter_map(|p| Some((sessions.session(p.player)?, i64::from(p.bet), i64::from(p.bet) * i64::from(p.multiple)))));
     }
     l.rolls.retain(|r| here.contains(&r.0));
-    // A player gone leaves its stakes to those it played (its id may be another's later).
-    l.open.retain(|s| now - s.at < STAKE_KEEP && (here.contains(&s.id) || s.with.iter().any(|w| here.contains(w))));
-    for s in l.open.iter_mut().filter(|s| !here.contains(&s.id)) {
-        s.id = u8::MAX;
+    // A player gone leaves its stakes to those it played.
+    l.open.retain(|s| now - s.at < STAKE_KEEP && (s.id.is_some_and(|i| here.contains(&i)) || s.with.iter().any(|w| here.contains(w))));
+    for s in l.open.iter_mut().filter(|s| s.id.is_some_and(|i| !here.contains(&i))) {
+        s.id = None;
     }
-    let mut due: Vec<(u8, repl::Wager, f32)> = heard.into_iter().map(|(id, w)| (id, w, now)).collect();
+    let mut due: Vec<(SessionId, repl::Wager, f32)> = heard.into_iter().map(|(id, w)| (id, w, now)).collect();
     due.extend(std::mem::take(&mut l.waiting));
     due.retain(|d| here.contains(&d.0));
     if due.is_empty() {
         // The book's own changes (stakes run out, players gone), kept.
         if let Some(sim) = sim.as_deref_mut() {
-            keep_book(online_state, chars, &mut persist, &mut sim.world);
+            keep_book(online_state, chars, &mut persist, &sessions, &mut sim.world);
         }
         return;
     }
@@ -269,8 +276,8 @@ pub fn wagers_server(
         return;
     };
     for (id, w, since) in due {
-        let who = sessions.account_in(id).unwrap_or("?").to_string();
-        match one(online_state, chars, &mut persist, sim, rt, id, &who, &w, now) {
+        let who = sessions.name(id).unwrap_or("?").to_string();
+        match one(online_state, chars, &mut persist, &sessions, sim, rt, id, &who, &w, now) {
             Ok(Some(line)) => {
                 info!("wagers: {who} {line}");
                 if let Some(store) = chars.characters.store() {
@@ -289,7 +296,7 @@ pub fn wagers_server(
         }
     }
     // What changed the book alone this frame (a stake lost), kept.
-    keep_book(online_state, chars, &mut persist, &mut sim.world);
+    keep_book(online_state, chars, &mut persist, &sessions, &mut sim.world);
 }
 
 /// [`one`]'s refusal of a win whose stakes may still come.
@@ -298,7 +305,7 @@ const LATE: &str = "no such stakes against it";
 /// One move of player `id` (module notes): what was done in words (`None`: nothing), or why
 /// not.
 #[allow(clippy::too_many_arguments)]
-fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: u8, who: &str, w: &repl::Wager, now: f32) -> Result<Option<String>, String> {
+fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: SessionId, who: &str, w: &repl::Wager, now: f32) -> Result<Option<String>, String> {
     let caps = nvf_play::menu::model::CAPS;
     let payer = match w.payer {
         0 => Payer::Casino,
@@ -327,7 +334,7 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
     };
     let npc = FormId(place);
     if payer == Payer::Npc {
-        let actor = online_state.peers.get(&id).and_then(|p| p.actor).ok_or("no body here yet")?;
+        let actor = online_state.peers.stand_in(id).ok_or("no body here yet")?;
         // The reach read from the server's world itself (stage 5, `in_reach_of`).
         fnv_game::online_fns::in_reach_of(&sim.world, actor, npc)?;
         if rt.game.is_dead(npc) || rt.game.is_online_actor(npc) {
@@ -359,8 +366,9 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
         let amount = if payer == Payer::Npc { worth(sim, item, k) } else { k };
         let character = chars.characters.character_of(id).unwrap_or_default().to_string();
         let key = chars.ledger.new_key();
-        chars.ledger.open.push(Stake { id, game: w.game, payer, place, item: w.item, amount, with: w.with.clone(), at: now, key, character, count: k, first: amount });
-        if let Err(why) = own_change(online_state, chars, &mut *persist, sim, id, who, w, -k, "stake") {
+        let with = w.with.iter().filter_map(|&n| sessions.current(n)).collect();
+        chars.ledger.open.push(Stake { id: Some(id), game: w.game, payer, place, item: w.item, amount, with, at: now, key, character, count: k, first: amount });
+        if let Err(why) = own_change(online_state, chars, &mut *persist, sessions, sim, id, who, w, -k, "stake") {
             chars.ledger = before;
             return Err(why);
         }
@@ -399,7 +407,7 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
             // leaves the stake up.
             let before = chars.ledger.clone();
             chars.ledger.own(id, w.game, payer, place);
-            if let Err(why) = own_change(online_state, chars, &mut *persist, sim, id, who, w, n, "win") {
+            if let Err(why) = own_change(online_state, chars, &mut *persist, sessions, sim, id, who, w, n, "win") {
                 chars.ledger = before;
                 return Err(why);
             }
@@ -419,7 +427,7 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
             let l = &mut chars.ledger;
             l.own(id, w.game, payer, place);
             l.house_paid(who, n - staked);
-            if let Err(why) = own_change(online_state, chars, &mut *persist, sim, id, who, w, n, "win") {
+            if let Err(why) = own_change(online_state, chars, &mut *persist, sessions, sim, id, who, w, n, "win") {
                 chars.ledger = before;
                 return Err(why);
             }
@@ -441,7 +449,7 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
                     left -= k;
                 }
                 l.open.retain(|s| s.amount > 0);
-                if let Err(why) = own_change(online_state, chars, &mut *persist, sim, id, who, w, n, "win") {
+                if let Err(why) = own_change(online_state, chars, &mut *persist, sessions, sim, id, who, w, n, "win") {
                     chars.ledger = before;
                     return Err(why);
                 }
@@ -457,7 +465,7 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
             let paid = nvf_play::caravan::pay(&mut sim.world, sim.forms, &holders, owed);
             let got = (n - i64::from(paid.short)).max(0);
             if got > 0 {
-                own_change(online_state, chars, &mut *persist, sim, id, who, w, got, "win")?;
+                own_change(online_state, chars, &mut *persist, sessions, sim, id, who, w, got, "win")?;
             }
             if got < n {
                 chars.characters.recount(id, w.item);
@@ -484,7 +492,7 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
             if house > 0 {
                 l.house_paid(who, house);
             }
-            if let Err(why) = own_change(online_state, chars, &mut *persist, sim, id, who, w, n, "win") {
+            if let Err(why) = own_change(online_state, chars, &mut *persist, sessions, sim, id, who, w, n, "win") {
                 chars.ledger = before;
                 return Err(why);
             }
@@ -498,7 +506,7 @@ fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacte
 /// made at once, kept in the database) with the book's change made before it (module
 /// notes). Why not, if not: the caller puts the book back as it was.
 #[allow(clippy::too_many_arguments)]
-fn own_change(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, id: u8, who: &str, w: &repl::Wager, change: i64, kind: &'static str) -> Result<(), String> {
+fn own_change(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, id: SessionId, who: &str, w: &repl::Wager, change: i64, kind: &'static str) -> Result<(), String> {
     use super::server::ops::{Command, Holder, Live, Outcome};
     let mut plan = fnv_game::online::ops::Plan::new();
     if change < 0 {
@@ -508,7 +516,7 @@ fn own_change(online_state: &mut OnlineState, chars: &mut crate::online::ServerC
     }
     let detail = format!("{change} of {:#010X} ({}, payer {}, at {:#010X})", w.item, word(w.game), w.payer, w.place);
     let (put, gone) = chars.ledger.diff();
-    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
+    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, sessions) };
     match persist.ops.execute(&mut live, Command::new(kind, who, detail, plan).book(put, gone)) {
         Outcome::Done(_) | Outcome::Repeat(_) => {
             chars.ledger.saved();
@@ -520,14 +528,14 @@ fn own_change(online_state: &mut OnlineState, chars: &mut crate::online::ServerC
 
 /// What changed the book alone this frame (a stake lost, a player gone, a stake run out),
 /// kept as one operation of its own (module notes).
-fn keep_book(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, world: &mut fnv_sim::World<'_>) {
+fn keep_book(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, world: &mut fnv_sim::World<'_>) {
     use super::server::ops::{Command, Live};
     let (put, gone) = chars.ledger.diff();
     if put.is_empty() && gone.is_empty() {
         return;
     }
     let detail = format!("{} stakes up or changed, {} out", put.len(), gone.len());
-    let mut live = Live { world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
+    let mut live = Live { world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, sessions) };
     persist.ops.keep(&mut live, Command::new("book", "server", detail, fnv_game::online::ops::Plan::new()).book(put, gone));
     chars.ledger.saved();
 }
@@ -542,14 +550,14 @@ fn worth(sim: &nvf_play::sim::SimState, item: FormId, k: i64) -> i64 {
 }
 
 /// Player `id`'s stakes of `g` there are lost: how much. A casino's keeps count.
-fn lost(chars: &mut crate::online::ServerCharacters, id: u8, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
+fn lost(chars: &mut crate::online::ServerCharacters, id: SessionId, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
     let gone = lost_book(&mut chars.ledger, id, g, payer, place, limit);
     lost_kept(chars, id, place, limit, gone);
     gone
 }
 
 /// [`lost`]'s side in the book: the stakes out, the slots' roll done with.
-fn lost_book(l: &mut Ledger, id: u8, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
+fn lost_book(l: &mut Ledger, id: SessionId, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
     let gone = l.own(id, g, payer, place);
     if limit.is_some() && gone > 0 {
         // Its roll (one that paid nothing) is done with.
@@ -561,7 +569,7 @@ fn lost_book(l: &mut Ledger, id: u8, g: u8, payer: Payer, place: u32, limit: Opt
 }
 
 /// [`lost`]'s side on the character: a casino's keeps count.
-fn lost_kept(chars: &mut crate::online::ServerCharacters, id: u8, place: u32, limit: Option<u32>, gone: i64) {
+fn lost_kept(chars: &mut crate::online::ServerCharacters, id: SessionId, place: u32, limit: Option<u32>, gone: i64) {
     if let (Some(max), true) = (limit, gone > 0) {
         chars.characters.casino_won(id, FormId(place), -gone, max);
     }
@@ -570,14 +578,14 @@ fn lost_kept(chars: &mut crate::online::ServerCharacters, id: u8, place: u32, li
 impl Ledger {
     /// A closed session's share (`server::sessions::release`): its stakes go to those it
     /// played (as when it leaves), and a new player in its slot is none of theirs.
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
+    pub(in crate::online) fn forget(&mut self, slot: SessionId) {
         for s in &mut self.open {
-            if s.id == slot {
-                s.id = u8::MAX;
+            if s.id == Some(slot) {
+                s.id = None;
             }
             s.with.retain(|w| *w != slot);
         }
-        self.open.retain(|s| s.id != u8::MAX || !s.with.is_empty());
+        self.open.retain(|s| s.id.is_some() || !s.with.is_empty());
         self.waiting.retain(|w| w.0 != slot);
         self.rolls.retain(|r| r.0 != slot);
     }
@@ -587,19 +595,23 @@ impl Ledger {
 mod tests {
     use super::*;
 
+    fn who(n: u8) -> SessionId {
+        SessionId::new(n, 1)
+    }
+
     fn stake(id: u8, amount: i64, with: &[u8]) -> Stake {
-        Stake { id, game: game::CARAVAN, payer: Payer::Players, place: 0, item: 15, amount, with: with.to_vec(), at: 0.0, key: format!("k{id}"), character: format!("c{id}"), count: amount, first: amount }
+        Stake { id: Some(who(id)), game: game::CARAVAN, payer: Payer::Players, place: 0, item: 15, amount, with: with.iter().map(|&w| who(w)).collect(), at: 0.0, key: format!("k{id}"), character: format!("c{id}"), count: amount, first: amount }
     }
 
     #[test]
     fn a_pot_pays_only_what_was_put_in_it() {
         let mut l = Ledger { open: vec![stake(1, 50, &[2]), stake(2, 50, &[1]), stake(3, 900, &[4])], ..Default::default() };
-        assert!(!l.pot(1, game::CARAVAN, 15, 101), "more than both stakes");
-        assert!(!l.pot(1, game::DARTS, 15, 10), "another game's");
-        assert!(l.pot(1, game::CARAVAN, 15, 100));
-        assert!(!l.pot(2, game::CARAVAN, 15, 1), "the loser finds nothing left");
+        assert!(!l.pot(who(1), game::CARAVAN, 15, 101), "more than both stakes");
+        assert!(!l.pot(who(1), game::DARTS, 15, 10), "another game's");
+        assert!(l.pot(who(1), game::CARAVAN, 15, 100));
+        assert!(!l.pot(who(2), game::CARAVAN, 15, 1), "the loser finds nothing left");
         assert_eq!(l.open.len(), 1, "strangers' stakes are not touched");
-        assert!(l.pot(3, game::CARAVAN, 15, 900), "a stake taken back");
+        assert!(l.pot(who(3), game::CARAVAN, 15, 900), "a stake taken back");
     }
 
     #[test]
@@ -624,7 +636,7 @@ mod tests {
         assert_eq!(l.diff(), (Vec::new(), Vec::new()), "nothing new");
         // An NPC's: 4 notes worth 40; 25 of it paid out: 1 note's worth left (15 of 40).
         l.open.push(Stake { payer: Payer::Npc, item: 0x99, count: 4, first: 40, amount: 15, key: "n".into(), ..stake(3, 15, &[]) });
-        assert!(l.pot(1, game::CARAVAN, 15, 100));
+        assert!(l.pot(who(1), game::CARAVAN, 15, 100));
         let (put, gone) = l.diff();
         assert_eq!(gone, vec!["k1".to_string(), "k2".to_string()]);
         assert_eq!((put.len(), put[0].form, put[0].count), (1, 0x99, 1));
@@ -634,9 +646,9 @@ mod tests {
     #[test]
     fn a_stake_is_taken_once() {
         let s = Stake { payer: Payer::House, game: game::DARTS, ..stake(1, 30, &[]) };
-        let mut l = Ledger { open: vec![s.clone(), Stake { id: 2, ..s }], ..Default::default() };
-        assert_eq!(l.own(1, game::DARTS, Payer::House, 0), 30);
-        assert_eq!(l.own(1, game::DARTS, Payer::House, 0), 0);
+        let mut l = Ledger { open: vec![s.clone(), Stake { id: Some(who(2)), ..s }], ..Default::default() };
+        assert_eq!(l.own(who(1), game::DARTS, Payer::House, 0), 30);
+        assert_eq!(l.own(who(1), game::DARTS, Payer::House, 0), 0);
         assert_eq!(l.open.len(), 1);
     }
 }

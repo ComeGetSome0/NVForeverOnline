@@ -236,25 +236,25 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
     let mut later = Vec::new();
     for (id, file, offset) in asks {
         // Only before its log-in (`sessions`).
-        let Some(session) = sessions.current(id) else { continue };
+        let Some(session) = sessions.if_live(id) else { continue };
         if sessions.account(session).is_some() {
             continue;
         }
         let Some((name, size, _)) = plugins::item(m, file).filter(|(_, size, _)| plugins::item_shared(m, file) && offset < *size) else {
-            warn!("plugins: player {id} asked for file {file} at {offset}, which the server does not hand out");
+            warn!("plugins: player {} asked for file {file} at {offset}, which the server does not hand out", id.slot());
             continue;
         };
         let n = WINDOW.min(size - offset);
         // A window its bulk queue has no room for now waits for the next frame
         // (online-server.md §26.52): a slow player's files hold nothing else back.
-        if !link.room(id, nvf_net::rel::Lane::Bulk, (n as usize).div_ceil(repl::FILE_CHUNK)) {
+        if !link.room(id.slot(), nvf_net::rel::Lane::Bulk, (n as usize).div_ceil(repl::FILE_CHUNK)) {
             later.push((id, Account::FileAsk { file: file as u16, offset }));
             continue;
         }
         let served = st.served.entry(session).or_default();
         *served += n;
         if *served > budget {
-            warn!("plugins: player {id} asked for {} of plugins, more than there is to fetch: sent away", plugins::megabytes(*served));
+            warn!("plugins: player {} asked for {} of plugins, more than there is to fetch: sent away", id.slot(), plugins::megabytes(*served));
             // Sent away: its session is closing at once (`server::sessions::kick`).
             sessions.closing(session, nvf_net::sessions::Closed::Kicked("asked for more plugins than there are".into()));
             link.kick_session(session);
@@ -267,14 +267,14 @@ pub fn plugin_sync_server(mut online_state: ResMut<OnlineState>, mut sessions: R
         match read {
             Ok(bytes) => {
                 if offset == 0 {
-                    info!("plugins: player {id} fetches {name} ({}) over the game's link", plugins::megabytes(size));
+                    info!("plugins: player {} fetches {name} ({}) over the game's link", id.slot(), plugins::megabytes(size));
                 }
                 for (k, chunk) in bytes.chunks(repl::FILE_CHUNK).enumerate() {
                     let at = offset + (k * repl::FILE_CHUNK) as u64;
-                    link.send_reliable(Some(id), repl::pack_account(&Account::FileChunk { file: file as u16, offset: at, bytes: chunk.to_vec() }));
+                    link.send_to(id, repl::pack_account(&Account::FileChunk { file: file as u16, offset: at, bytes: chunk.to_vec() }));
                 }
             }
-            Err(why) => warn!("plugins: {name} cannot be read for player {id}: {why}"),
+            Err(why) => warn!("plugins: {name} cannot be read for player {}: {why}", id.slot()),
         }
     }
     online_state.repl.account_in.extend(later);
@@ -510,7 +510,7 @@ pub fn plugin_sync_client(
     let st = &mut online_state.plugin_sync;
     online_state.repl.account_in.retain(|(id, a)| match a {
         Account::ManifestPart { serial, index, total, bytes } => {
-            manifests.extend(st.parts.take(*id, *serial, *index, *total, bytes.clone()));
+            manifests.extend(st.parts.take(id.slot(), *serial, *index, *total, bytes.clone()));
             false
         }
         Account::FileChunk { file, offset, bytes } => {

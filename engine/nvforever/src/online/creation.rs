@@ -48,7 +48,7 @@ pub struct Creation {
     serial: u32,
     stopped: bool,
     /// The server: sheets in parts, by sender.
-    parts: nvf_net::parts::Reassembly,
+    parts: nvf_net::parts::Reassembly<nvf_net::sessions::SessionId>,
 }
 
 /// The test aid's sheet over the menus' (module notes).
@@ -94,10 +94,10 @@ pub fn make_characters_server(
     for (id, m) in heard {
         let Account::SheetPart { serial, index, total, bytes } = m else { continue };
         // A session logged in (`sessions`): the sheet is its account's.
-        let Some(session) = sessions.current(id) else { continue };
+        let Some(session) = sessions.if_live(id) else { continue };
         let Some(account) = sessions.name(session).map(str::to_string) else { continue };
         let Some(whole) = st.parts.take(id, serial, index, total, bytes) else { continue };
-        let answer = |why: String| link.send_reliable(Some(id), repl::pack_account(&Account::SheetAnswer { why }));
+        let answer = |why: String| link.send_to(id, repl::pack_account(&Account::SheetAnswer { why }));
         if !chars.characters.waits_for_sheet(id) {
             warn!("creation: {account} sent a sheet, and has a character or is making none here: not taken");
             continue;
@@ -262,7 +262,7 @@ pub fn make_characters_client(
 
 impl Creation {
     /// A closed session's share (`server::sessions::release`): its sheet's parts.
-    pub(in crate::online) fn forget(&mut self, slot: u8) {
+    pub(in crate::online) fn forget(&mut self, slot: nvf_net::sessions::SessionId) {
         self.parts.retain(|id| id != slot);
     }
 }

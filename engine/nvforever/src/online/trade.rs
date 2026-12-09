@@ -80,7 +80,7 @@ fn most_paid(world: &fnv_sim::World<'_>, prices: &Prices, stock: FormId, [buy_m,
 /// `[buying, selling]`, by its character's Barter skill on the server and the merchant's
 /// multipliers in the vendors file. Selling never fetches more than buying costs, so no
 /// multiplier makes caps out of nothing.
-fn prices_for(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: u8, actor: Option<FormId>, merchant: u32) -> Result<[f32; 2], String> {
+fn prices_for(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: nvf_net::sessions::SessionId, actor: Option<FormId>, merchant: u32) -> Result<[f32; 2], String> {
     let skill = super::characters::as_character(&chars.characters, id, actor, rt, sim, |g| fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, fnv_game::actor_values::BARTER))? as f32;
     let p = Prices::from_settings(sim.forms);
     let [vb, vs] = super::server::vendors::mults(merchant);
@@ -138,7 +138,7 @@ pub fn trades_client(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
 }
 
 /// The server, each frame (module notes): the barter and crafting its players ask for.
-pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, progress: Option<Res<nvf_play::online::progress::OnlineProgress>>) {
+pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let chars = &mut *chars;
     let online_state = &mut *online_state;
     if online_state.link.is_none() {
@@ -152,10 +152,10 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
         return;
     }
     for (id, m) in heard {
-        let who = online_state.peers.get(&id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {id}"));
+        let who = online_state.peers.of(id).map(|q| q.name.clone()).unwrap_or_else(|| format!("player {}", id.slot()));
         // A barter's or a recipe's own number (its serial, `server::ops`): heard again, it
         // is answered as the first and never made again.
-        let key = |kind: &'static str, serial: u32| sessions.current(id).map(|session| Key { session, kind, serial });
+        let key = |kind: &'static str, serial: u32| sessions.if_live(id).map(|session| Key { session, kind, serial });
         let keyed = match &m {
             Trade::Barter { serial, .. } => key("barter", *serial),
             Trade::Craft { serial, .. } => key("craft", *serial),
@@ -164,30 +164,30 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
         if let Some(e) = keyed.and_then(|k| persist.ops.seen(&k)) {
             info!("trade: {who}'s trade #{} heard again: {:?}", keyed.map_or(0, |k| k.serial), e.state);
             if let (State::Saved | State::Refused(_), Some(r), Some(link)) = (&e.state, &e.reply, online_state.link.as_ref()) {
-                link.send_reliable(Some(id), r.clone());
+                link.send_to(id, r.clone());
             }
             continue;
         }
         let (serial, answer) = match m {
             Trade::Barter { serial, merchant, stock, sell, buy, paid } => {
-                let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
-                let answer = barter(online_state, chars, &mut persist, sim, script.as_deref_mut(), (id, keyed, serial), &who, actor, (merchant, stock), &sell, &buy, paid);
+                let actor = online_state.peers.stand_in(id);
+                let answer = barter(online_state, chars, &mut persist, &sessions, sim, script.as_deref_mut(), (id, keyed, serial), &who, actor, (merchant, stock), &sell, &buy, paid);
                 (serial, answer)
             }
-            Trade::Craft { serial, recipe, times, uses, makes } => (serial, craft(online_state, chars, &mut persist, sim, script.as_deref_mut(), (id, keyed, serial), &who, recipe, times, &uses, &makes)),
+            Trade::Craft { serial, recipe, times, uses, makes } => (serial, craft(online_state, chars, &mut persist, &sessions, sim, script.as_deref_mut(), (id, keyed, serial), &who, recipe, times, &uses, &makes)),
             Trade::Open { merchant, stock } => {
-                let actor = progress.as_deref().and_then(|p| p.peer_actors.get(&id).copied());
+                let actor = online_state.peers.stand_in(id);
                 match open(chars, sim, script.as_deref_mut(), id, actor, merchant) {
                     Ok((own, [buy, sell])) => {
                         if own != stock {
                             info!("trade: {who}'s game has {merchant:#010X}'s goods in {stock:#010X}, the server's are in {own:#010X}");
                         }
                         info!("trade: {who} opened barter with {} ({merchant:#010X}): buying {buy:.3}, selling {sell:.3} a unit of value", sim.ref_name(None, merchant).unwrap_or("?"));
-                        if let Some(session) = sessions.session(id) {
+                        if let Some(session) = sessions.if_live(id) {
                             online_state.stash.watch(own, session);
                         }
                         if let Some(link) = online_state.link.as_ref() {
-                            link.send_reliable(Some(id), repl::pack_trade(&Trade::Prices { merchant, stock: own, buy, sell }));
+                            link.send_to(id, repl::pack_trade(&Trade::Prices { merchant, stock: own, buy, sell }));
                         }
                     }
                     Err(why) => info!("trade: {who} opened barter with {merchant:#010X}: nothing sent ({why})"),
@@ -204,7 +204,7 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
             persist.ops.remember(k, why, Some(reply.clone()));
         }
         if let Some(link) = online_state.link.as_ref() {
-            link.send_reliable(Some(id), reply);
+            link.send_to(id, reply);
         }
     }
 }
@@ -223,7 +223,7 @@ fn refused_in_words(why: &Refusal<Holder>, stock: Option<FormId>) -> &'static st
 
 /// A barter menu opened (module notes): the server's container of `merchant`'s goods
 /// (made now if no player stood near it yet) and the player's prices.
-fn open(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, id: u8, actor: Option<FormId>, merchant: u32) -> Result<(u32, [f32; 2]), String> {
+fn open(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, id: nvf_net::sessions::SessionId, actor: Option<FormId>, merchant: u32) -> Result<(u32, [f32; 2]), String> {
     let actor = actor.ok_or("no body for the player here yet")?;
     let script = script.ok_or("the server is not ready")?;
     script.rt.as_ref().ok_or("the server is not ready")?;
@@ -238,7 +238,7 @@ fn open(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimSta
 
 /// The server's barter (module notes): `Ok` made, else why not.
 #[allow(clippy::too_many_arguments)]
-fn barter(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (u8, Option<Key>, u32), who: &str, actor: Option<FormId>, (merchant, stock): (u32, u32), sell: &[(u32, i32)], buy: &[(u32, i32)], paid: i32) -> Result<(), String> {
+fn barter(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (nvf_net::sessions::SessionId, Option<Key>, u32), who: &str, actor: Option<FormId>, (merchant, stock): (u32, u32), sell: &[(u32, i32)], buy: &[(u32, i32)], paid: i32) -> Result<(), String> {
     let refuse = |why: &str| Err(why.to_string());
     // Each side's lines made whole first: a form named twice is one total (module notes).
     let whole = |lines: &[(u32, i32)]| if lines.is_empty() { Ok(BTreeMap::new()) } else { normalize::<Holder>(lines) };
@@ -294,7 +294,7 @@ fn barter(online_state: &mut OnlineState, chars: &mut crate::online::ServerChara
     }
     let detail = format!("{merchant:#010X}: sold {sell:?}, bought {buy:?}, {paid} caps");
     let cmd = Command::new("barter", who, detail, plan).keyed(key).reply(repl::pack_trade(&Trade::Done { serial }));
-    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
+    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, sessions) };
     match persist.ops.execute(&mut live, cmd) {
         Outcome::Done(_) => {}
         Outcome::Repeat(_) => return Ok(()),
@@ -311,7 +311,7 @@ fn barter(online_state: &mut OnlineState, chars: &mut crate::online::ServerChara
     // With no session to answer once saved (none known), it is answered now.
     if key.is_none() {
         if let Some(link) = online_state.link.as_ref() {
-            link.send_reliable(Some(id), repl::pack_trade(&Trade::Done { serial }));
+            link.send_to(id, repl::pack_trade(&Trade::Done { serial }));
         }
     }
     online_state.stash.moves += 1;
@@ -323,7 +323,7 @@ fn barter(online_state: &mut OnlineState, chars: &mut crate::online::ServerChara
 
 /// The server's crafting (module notes): `Ok` made, else why not.
 #[allow(clippy::too_many_arguments)]
-fn craft(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (u8, Option<Key>, u32), who: &str, recipe: u32, times: i32, uses: &[(u32, i32)], makes: &[(u32, i32)]) -> Result<(), String> {
+fn craft(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (nvf_net::sessions::SessionId, Option<Key>, u32), who: &str, recipe: u32, times: i32, uses: &[(u32, i32)], makes: &[(u32, i32)]) -> Result<(), String> {
     if !(1..=10_000).contains(&times) {
         return Err("That cannot be made".into());
     }
@@ -353,7 +353,7 @@ fn craft(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharac
     }
     let detail = format!("{times} x {recipe:#010X}: used {used:?}, made {made:?}");
     let cmd = Command::new("craft", who, detail, plan).keyed(key).reply(repl::pack_trade(&Trade::Done { serial }));
-    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers) };
+    let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, sessions) };
     match persist.ops.execute(&mut live, cmd) {
         Outcome::Done(_) | Outcome::Repeat(_) => {}
         Outcome::Refused(why) => {
@@ -366,7 +366,7 @@ fn craft(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharac
     }
     if key.is_none() {
         if let Some(link) = online_state.link.as_ref() {
-            link.send_reliable(Some(id), repl::pack_trade(&Trade::Done { serial }));
+            link.send_to(id, repl::pack_trade(&Trade::Done { serial }));
         }
     }
     info!("trade: {who} made {times} x {name:?}");

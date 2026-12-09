@@ -63,6 +63,7 @@ use fnv_sim::FormId;
 use nvf_net::net;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Mutex;
+use nvf_net::sessions::SessionId;
 use std::time::{Duration, Instant};
 
 /// The weapon a player's state names with nothing in hand (`0x000001F4`): no item of its
@@ -116,13 +117,13 @@ pub struct Kept {
     store: Option<nvf_store::StoreThread>,
     store_tried: bool,
     /// The server: players whose request was answered (or is being read), by id.
-    answered: std::collections::BTreeSet<u8>,
+    answered: std::collections::BTreeSet<SessionId>,
     /// The server: reads under way.
     lookups: Vec<Lookup>,
     /// Parts heard, by sender (`nvf_net::parts`: limited in count, size and inflation).
-    parts: nvf_net::parts::Reassembly,
+    parts: nvf_net::parts::Reassembly<SessionId>,
     /// Heard, for [`keep_characters`].
-    pub heard: Vec<(u8, net::Progress)>,
+    pub heard: Vec<(SessionId, net::Progress)>,
     /// The client: the server answered (a character put on, or none kept), and when this
     /// client last sent its own.
     ready: Option<Instant>,
@@ -153,16 +154,16 @@ pub struct Kept {
     kept_facts: Option<(Vec<nvf_store::FactRow>, Option<f64>)>,
     /// The server: players whose character is saved soon (XP, a level, a death came:
     /// `server::revisions::SAVE_SOON`), since when.
-    save_due: std::collections::BTreeMap<u8, Instant>,
+    save_due: std::collections::BTreeMap<SessionId, Instant>,
     /// The server: players with no character kept here, for `online::life`'s first join.
-    new_here: Vec<u8>,
+    new_here: Vec<SessionId>,
     /// The server: players whose kept character came back, with where it was last (cell,
     /// feet, yaw), for `online::life` to put them there.
-    returning: Vec<(u8, FormId, [f32; 3], f32)>,
+    returning: Vec<(SessionId, FormId, [f32; 3], f32)>,
     /// The server: players whose character may be kept (one came back, or its sheet was
     /// taken), and those making one (`online::creation`).
-    keeps: std::collections::BTreeSet<u8>,
-    making: std::collections::BTreeSet<u8>,
+    keeps: std::collections::BTreeSet<SessionId>,
+    making: std::collections::BTreeSet<SessionId>,
     /// The client: the server keeps no character for its account: one is made first
     /// (`online::creation`).
     to_make: bool,
@@ -170,23 +171,23 @@ pub struct Kept {
     /// parted in a row, the worn items told of that its stand-in does not hold (logged
     /// once), and its shots and ammunition spent since its last checksum
     /// (`online::holdings`).
-    intents_seen: std::collections::BTreeMap<u8, u32>,
-    parted: std::collections::BTreeMap<u8, u8>,
-    worn_told: std::collections::BTreeSet<(u8, u32)>,
-    shots: std::collections::BTreeMap<u8, (u16, i64)>,
+    intents_seen: std::collections::BTreeMap<SessionId, u32>,
+    parted: std::collections::BTreeMap<SessionId, u8>,
+    worn_told: std::collections::BTreeSet<(SessionId, u32)>,
+    shots: std::collections::BTreeMap<SessionId, (u16, i64)>,
     /// The server: what each player spent (ammunition fired, a grenade thrown), as its
     /// intents told it, for its hits (`online::server::hits`, §26.22): player, form, count;
     /// and what the server spent itself for hits its game did not tell, which the
     /// player's intents of the same, when they come, do not take again.
-    pub(super) spent_in: Vec<(u8, u32, i32)>,
-    pub(super) advanced: std::collections::BTreeMap<(u8, u32), i32>,
+    pub(super) spent_in: Vec<(SessionId, u32, i32)>,
+    pub(super) advanced: std::collections::BTreeMap<(SessionId, u32), i32>,
     /// The server: item mods each player spent (put on a weapon not in hand), not yet
     /// told on a weapon's mods (`intent::MODS`, §26.37).
-    mod_credit: std::collections::BTreeMap<(u8, u32), i32>,
+    mod_credit: std::collections::BTreeMap<(SessionId, u32), i32>,
     /// The server: the fall damage it took off each player's stand-in itself (§26.31),
     /// and when: the player's own hurts of its world within [`FALL_HURT_WINDOW`] are put
     /// down to it first and not taken again.
-    pub(super) fall_credit: std::collections::BTreeMap<u8, (f32, Instant)>,
+    pub(super) fall_credit: std::collections::BTreeMap<SessionId, (f32, Instant)>,
     /// The client: its watch over its items (`online::holdings`), and the forged item of a
     /// test (`NVF_COOP_TEST_FORGE`) added.
     tracker: super::holdings::Tracker,
@@ -198,32 +199,32 @@ pub struct Kept {
     /// The server: when each reference last gave a player a harvest (`Progress::Gain`).
     harvested: std::collections::BTreeMap<u32, Instant>,
     /// The server: each player's health checks that parted from its stand-in's in a row.
-    health_parted: std::collections::BTreeMap<u8, u8>,
+    health_parted: std::collections::BTreeMap<SessionId, u8>,
     /// The server: the XP and karma its events gave each player, not yet on its character
     /// (stage 3); the attribute points perks gave, not yet given; the ingestibles each
     /// used lately (for a use's gain, an empty bottle); the characters to check at their
     /// first load by this build, and those found suspect (name, what).
-    progress_in: Vec<(u8, f64, f64)>,
+    progress_in: Vec<(SessionId, f64, f64)>,
     /// The server: players whose XP is to be told them again, and since when
     /// ([`XP_TOLD_AFTER`]).
-    xp_due: std::collections::BTreeMap<u8, Instant>,
+    xp_due: std::collections::BTreeMap<SessionId, Instant>,
     /// The server: thefts to judge (player, victim, item, count).
-    stolen: Vec<(u8, FormId, FormId, i32)>,
+    stolen: Vec<(SessionId, FormId, FormId, i32)>,
     /// The server: what players took or opened that another may own (`online::server::checks`),
     /// judged by the game's crime rules on their characters.
-    crimes: Vec<(u8, Crime)>,
+    crimes: Vec<(SessionId, Crime)>,
     /// The server: counts to tell again (player, form), [`Kept::recount`].
-    recounts: Vec<(u8, u32)>,
-    special_points: std::collections::BTreeMap<u8, u8>,
-    used: std::collections::BTreeMap<(u8, u32), Instant>,
-    to_check: Vec<u8>,
+    recounts: Vec<(SessionId, u32)>,
+    special_points: std::collections::BTreeMap<SessionId, u8>,
+    used: std::collections::BTreeMap<(SessionId, u32), Instant>,
+    to_check: Vec<SessionId>,
     pub(super) suspects: Vec<(String, Vec<String>)>,
     /// The client: its attributes as last seen (stage 3).
     special_seen: Option<[i32; 7]>,
     /// The server: each player's character as last kept (read back, or sent and composed
     /// with the server's parts), its account's name, and whether it is still to be put on
     /// the player's stand-in (module notes).
-    last: std::collections::BTreeMap<u8, Last>,
+    last: std::collections::BTreeMap<SessionId, Last>,
     /// The server: players who left, their characters as last kept and as their stand-ins
     /// had them then.
     leaving: Vec<(Last, Option<fnv_game::online::character::OnlineCharacter>)>,
@@ -275,12 +276,12 @@ impl Kept {
     /// character's while that is not on it): where the server's operations
     /// (`server::ops`) move them, at once, with the other side of each move. `None` before
     /// any character of the player is known here.
-    pub(super) fn inventory_mut<'w>(&'w mut self, world: &'w mut fnv_sim::World<'_>, id: u8, actor: Option<FormId>) -> Option<&'w mut fnv_sim::Inventory> {
+    pub(super) fn inventory_mut<'w>(&'w mut self, world: &'w mut fnv_sim::World<'_>, id: SessionId, actor: Option<FormId>) -> Option<&'w mut fnv_sim::Inventory> {
         truth(&mut self.last, world, id, actor)
     }
 
     /// The server: the name player `id`'s character is kept by, once one is known.
-    pub(super) fn character_of(&self, id: u8) -> Option<&str> {
+    pub(super) fn character_of(&self, id: SessionId) -> Option<&str> {
         self.last.get(&id).map(|l| l.name.as_str())
     }
 
@@ -292,7 +293,7 @@ impl Kept {
 
     /// The server: one of its events gave player `to` `xp` experience (before its perks)
     /// and `karma`: on its character by the game's rules (module notes).
-    pub(super) fn earned(&mut self, to: u8, xp: f64, karma: f64) {
+    pub(super) fn earned(&mut self, to: SessionId, xp: f64, karma: f64) {
         // The server's XP multiplier (`--xp-multiplier`, §26.25); a loss is not multiplied.
         let xp = if xp > 0.0 { xp * super::xp_multiplier() } else { xp };
         if xp != 0.0 || karma != 0.0 {
@@ -308,18 +309,18 @@ impl Kept {
         self.sent = None;
     }
 
-    pub(super) fn recount(&mut self, id: u8, form: u32) {
+    pub(super) fn recount(&mut self, id: SessionId, form: u32) {
         self.recounts.push((id, form));
     }
 
     /// The server: player `id`'s net winnings at `casino`.
-    pub(super) fn casino_net(&self, id: u8, casino: FormId) -> i64 {
+    pub(super) fn casino_net(&self, id: SessionId, casino: FormId) -> i64 {
         self.last.get(&id).and_then(|l| l.player.character.casino_earnings.get(&casino)).copied().unwrap_or(0)
     }
 
     /// The server: player `id` won `net` (lost, below 0) at `casino`, whose limit is `max`:
     /// kept with its character.
-    pub(super) fn casino_won(&mut self, id: u8, casino: FormId, net: i64, max: u32) {
+    pub(super) fn casino_won(&mut self, id: SessionId, casino: FormId, net: i64, max: u32) {
         let Some(l) = self.last.get_mut(&id) else { return };
         let c = &mut l.player.character;
         let e = c.casino_earnings.entry(casino).or_insert(0);
@@ -331,20 +332,20 @@ impl Kept {
 
     /// The server: player `id` stole `count` of `item` from `victim`'s pocket unnoticed: its
     /// karma is judged by the game's rules.
-    pub(super) fn stole(&mut self, id: u8, victim: u32, item: u32, count: i32) {
+    pub(super) fn stole(&mut self, id: SessionId, victim: u32, item: u32, count: i32) {
         self.stolen.push((id, FormId(victim), FormId(item), count));
     }
 
     /// The server: player `id` took or opened what another may own (`online::server::checks`):
     /// judged by the game's crime rules (karma; the owner's side that sees it) on its
     /// character.
-    pub(super) fn crime(&mut self, id: u8, c: Crime) {
+    pub(super) fn crime(&mut self, id: SessionId, c: Crime) {
         self.crimes.push((id, c));
     }
 
     /// The server: player `id`'s character is on its stand-in (its health and items there
     /// are the truth).
-    pub(super) fn on_stand_in(&self, id: u8) -> bool {
+    pub(super) fn on_stand_in(&self, id: SessionId) -> bool {
         self.last.get(&id).is_some_and(|l| !l.to_put)
     }
 
@@ -356,7 +357,7 @@ impl Kept {
 
     /// The server: player `id` left; `copy` is its character as its stand-in had it (read
     /// before the stand-in goes), saved by [`keep_characters`].
-    pub(super) fn left(&mut self, id: u8, copy: Option<fnv_game::online::character::OnlineCharacter>) {
+    pub(super) fn left(&mut self, id: SessionId, copy: Option<fnv_game::online::character::OnlineCharacter>) {
         if self.keeps.contains(&id) {
             if let Some(last) = self.last.remove(&id) {
                 self.leaving.push((last, copy));
@@ -367,10 +368,10 @@ impl Kept {
     /// A closed session's share (`online::server::sessions::release`): everything kept of
     /// slot `slot`'s player but its character on its way to the database (`left`, before),
     /// so a new player in the slot starts with nothing of it.
-    pub(super) fn forget(&mut self, slot: u8) {
-        let other = |id: &u8| *id != slot;
+    pub(super) fn forget(&mut self, slot: SessionId) {
+        let other = |id: &SessionId| *id != slot;
         self.answered.remove(&slot);
-        self.lookups.retain(|l| l.session.slot() != slot);
+        self.lookups.retain(|l| l.session != slot);
         self.parts.retain(|id| id != slot);
         self.heard.retain(|(id, _)| other(id));
         self.new_here.retain(other);
@@ -422,8 +423,8 @@ impl Kept {
     }
 
     /// The server: player `id`'s account's name (its number when none is known).
-    pub(super) fn name_of(&self, id: u8) -> String {
-        self.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone())
+    pub(super) fn name_of(&self, id: SessionId) -> String {
+        self.last.get(&id).map_or_else(|| format!("player {}", id.slot() + 1), |l| l.name.clone())
     }
 
     /// The server's database, once open.
@@ -433,18 +434,18 @@ impl Kept {
 
     /// The server: whether player `id` is yet to be sent to its place (its first join's or
     /// where it was), `online::life`'s next frame.
-    pub(super) fn place_pending(&self, id: u8) -> bool {
+    pub(super) fn place_pending(&self, id: SessionId) -> bool {
         self.new_here.contains(&id) || self.returning.iter().any(|r| r.0 == id)
     }
 
     /// The server: whether player `id` is making a character (its sheet is wanted).
-    pub(super) fn waits_for_sheet(&self, id: u8) -> bool {
+    pub(super) fn waits_for_sheet(&self, id: SessionId) -> bool {
         self.making.contains(&id)
     }
 
     /// The server: player `id`'s sheet was taken: its character is kept from now on, and
     /// it starts at the first-join point (`online::life`).
-    pub(super) fn made_here(&mut self, id: u8) {
+    pub(super) fn made_here(&mut self, id: SessionId) {
         self.making.remove(&id);
         self.keeps.insert(id);
         self.new_here.push(id);
@@ -469,12 +470,12 @@ impl Kept {
     }
 
     /// The players new here since last asked (`online::life`).
-    pub(super) fn take_new_here(&mut self) -> Vec<u8> {
+    pub(super) fn take_new_here(&mut self) -> Vec<SessionId> {
         std::mem::take(&mut self.new_here)
     }
 
     /// The players back since last asked, with where they were (`online::life`).
-    pub(super) fn take_returning(&mut self) -> Vec<(u8, FormId, [f32; 3], f32)> {
+    pub(super) fn take_returning(&mut self) -> Vec<(SessionId, FormId, [f32; 3], f32)> {
         std::mem::take(&mut self.returning)
     }
 
@@ -495,7 +496,7 @@ impl Kept {
     }
 
     /// The server: player `id`'s character is saved soon (§26.54).
-    pub(super) fn save_soon(&mut self, id: u8) {
+    pub(super) fn save_soon(&mut self, id: SessionId) {
         self.save_due.entry(id).or_insert_with(Instant::now);
     }
 
@@ -515,13 +516,13 @@ fn clock() -> f32 {
 /// What the server holds of player `id`'s item `form` (module notes): its stand-in's
 /// count (its last kept character's while that is not on it yet); `None` before any
 /// character of the player is known here.
-pub(super) fn held(online_state: &OnlineState, chars: &crate::online::ServerCharacters, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
-    held_by(&chars.characters, online_state.peers.get(&id).and_then(|p| p.actor), world, id, form)
+pub(super) fn held(online_state: &OnlineState, chars: &crate::online::ServerCharacters, world: &fnv_sim::World<'_>, id: SessionId, form: u32) -> Option<i32> {
+    held_by(&chars.characters, online_state.peers.stand_in(id), world, id, form)
 }
 
 /// [`held`], with the player's stand-in `actor`.
 /// The mod flags of the unit of `weapon` player `id`'s stand-in has in use (§26.37).
-pub(super) fn mods_held(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_>, id: u8, weapon: FormId) -> u8 {
+pub(super) fn mods_held(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_>, id: SessionId, weapon: FormId) -> u8 {
     let Some(last) = k.last.get(&id) else { return 0 };
     let inv = match actor.filter(|_| !last.to_put).and_then(|a| world.peek(a)) {
         Some(s) => s.inventory.as_ref(),
@@ -530,7 +531,7 @@ pub(super) fn mods_held(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<
     inv.map_or(0, |i| i.mods_in_use(weapon))
 }
 
-pub(super) fn held_by(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_>, id: u8, form: u32) -> Option<i32> {
+pub(super) fn held_by(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_>, id: SessionId, form: u32) -> Option<i32> {
     let last = k.last.get(&id)?;
     let inv = match actor.filter(|_| !last.to_put).and_then(|a| world.peek(a)) {
         Some(s) => s.inventory.as_ref(),
@@ -545,7 +546,8 @@ pub(in crate::online) fn store_path() -> Option<std::path::PathBuf> {
 }
 
 /// `bytes` as the parts of `serial` for player `to` (`nvf_net::parts`).
-fn parts(to: u8, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
+fn parts(to: SessionId, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
+    let to = to.slot();
     let chunks = nvf_net::parts::pack(bytes);
     let total = chunks.len() as u16;
     chunks.into_iter().enumerate().map(|(i, c)| net::Progress::CharacterPart { to, serial, index: i as u16, total, bytes: c }).collect()
@@ -596,7 +598,8 @@ impl SyncBody {
 }
 
 /// A [`SyncBody`] as the parts of a `CharSync` (`online::holdings`).
-fn sync_parts(to: u8, serial: u32, body: &SyncBody) -> Vec<net::Progress> {
+fn sync_parts(to: SessionId, serial: u32, body: &SyncBody) -> Vec<net::Progress> {
+    let to = to.slot();
     let bytes = body.to_bytes();
     let chunks = nvf_net::parts::pack(&bytes);
     let total = chunks.len() as u16;
@@ -712,7 +715,7 @@ fn own_parts(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: Option<&mut 
     let bytes = serde_json::to_vec(&p).unwrap_or_default();
     k.serial = k.serial.wrapping_add(1);
     info!("characters: this player's character sent to the server ({} bytes before packing)", bytes.len());
-    parts(0, k.serial, &bytes)
+    parts(SessionId::SERVER, k.serial, &bytes)
 }
 
 /// Put `p` on stand-in `r` (module notes), keeping what the stand-in itself sets on its
@@ -769,12 +772,12 @@ fn save_by_server(store: &nvf_store::StoreThread, last: &mut Last, server: Optio
 
 /// The server saves every player it keeps a character for, from their stand-ins.
 pub(super) fn save_all_by_server(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
-    let actors: Vec<(u8, Option<FormId>)> = online_state.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
+    let actors: Vec<(SessionId, Option<FormId>)> = chars.characters.last.keys().map(|id| (*id, online_state.peers.stand_in(*id))).collect();
     save_these_by_server(&mut chars.characters, &actors, rt, sim, why);
 }
 
 /// [`save_all_by_server`] of the players `actors` names, with their stand-ins.
-fn save_these_by_server(k: &mut Kept, actors: &[(u8, Option<FormId>)], rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
+fn save_these_by_server(k: &mut Kept, actors: &[(SessionId, Option<FormId>)], rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, why: &str) {
     let Some(store) = k.store.as_ref() else { return };
     for &(id, actor) in actors {
         let Some(last) = k.last.get_mut(&id).filter(|_| k.keeps.contains(&id)) else { continue };
@@ -790,7 +793,7 @@ fn save_these_by_server(k: &mut Kept, actors: &[(u8, Option<FormId>)], rt: &mut 
 }
 
 /// A stand-in's inventory, or the last kept character's while it is not on its stand-in.
-fn truth<'a>(k: &'a mut std::collections::BTreeMap<u8, Last>, world: &'a mut fnv_sim::World<'_>, id: u8, actor: Option<FormId>) -> Option<&'a mut fnv_sim::Inventory> {
+fn truth<'a>(k: &'a mut std::collections::BTreeMap<SessionId, Last>, world: &'a mut fnv_sim::World<'_>, id: SessionId, actor: Option<FormId>) -> Option<&'a mut fnv_sim::Inventory> {
     let last = k.get_mut(&id)?;
     match actor.filter(|_| !last.to_put) {
         Some(a) => world.inventory_mut(a).ok(),
@@ -814,23 +817,23 @@ fn truth<'a>(k: &'a mut std::collections::BTreeMap<u8, Last>, world: &'a mut fnv
 #[allow(clippy::too_many_arguments)]
 fn server_holdings(
     k: &mut Kept,
-    (ops, sessions): (&mut super::server::ops::Ops, &nvf_net::sessions::Sessions),
-    actors: &std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)>,
+    ops: &mut super::server::ops::Ops,
+    actors: &std::collections::BTreeMap<SessionId, (Option<FormId>, Option<net::PlayerState>)>,
     rt: &mut nvf_play::script::Runtime,
     sim: &mut nvf_play::sim::SimState,
-    heard: Vec<(u8, net::Progress)>,
+    heard: Vec<(SessionId, net::Progress)>,
 ) -> Vec<net::Progress> {
     use super::server::ops::{Command, Holder, Key, Live};
     use nvf_net::net::intent;
-    let stand_ins: std::collections::BTreeMap<u8, Option<FormId>> = actors.iter().map(|(id, a)| (*id, a.0)).collect();
+    let stand_ins: std::collections::BTreeMap<SessionId, Option<FormId>> = actors.iter().map(|(id, a)| (*id, a.0)).collect();
     let mut out = Vec::new();
-    let name = |k: &Kept, id: u8| k.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone());
+    let name = |k: &Kept, id: SessionId| k.last.get(&id).map_or_else(|| format!("player {}", id.slot() + 1), |l| l.name.clone());
     // The server's own moves of the player's items are on it already: each made whole, with
     // its other side, by `server::ops` (stage 4).
     for (id, form) in std::mem::take(&mut k.recounts) {
         let actor = actors.get(&id).and_then(|a| a.0);
         if let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) {
-            out.push(net::Progress::CharDelta { to: id, items: vec![(form, inv.count(FormId(form)))], health: None, xp: None });
+            out.push(net::Progress::CharDelta { to: id.slot(), items: vec![(form, inv.count(FormId(form)))], health: None, xp: None });
         }
     }
     let mut checks = Vec::new();
@@ -838,11 +841,9 @@ fn server_holdings(
         match what {
             net::Progress::Intents { serial, list } => {
                 // Once (module notes): a copy of the message heard again takes nothing.
-                if let Some(s) = sessions.current(id) {
-                    if !ops.first(Key { session: s, kind: "intents", serial }) {
-                        info!("holdings: {}'s intents #{serial} heard again: not taken again", name(k, id));
-                        continue;
-                    }
+                if !ops.first(Key { session: id, kind: "intents", serial }) {
+                    info!("holdings: {}'s intents #{serial} heard again: not taken again", name(k, id));
+                    continue;
                 }
                 let seen = k.intents_seen.entry(id).or_default();
                 *seen = (*seen).max(serial);
@@ -952,7 +953,7 @@ fn server_holdings(
                         // (not read yet) it knows no count, and 0 would take the item off the
                         // player's game (§26.53).
                         if let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) {
-                            out.push(net::Progress::CharDelta { to: id, items: vec![(form, inv.count(f))], health: None, xp: None });
+                            out.push(net::Progress::CharDelta { to: id.slot(), items: vec![(form, inv.count(f))], health: None, xp: None });
                         }
                     }
                 }
@@ -1032,7 +1033,7 @@ fn server_holdings(
                             store.audit("refused-gain", &who, &why);
                         }
                         if let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) {
-                            out.push(net::Progress::CharDelta { to: id, items: vec![(form, inv.count(FormId(form)))], health: None, xp: None });
+                            out.push(net::Progress::CharDelta { to: id.slot(), items: vec![(form, inv.count(FormId(form)))], health: None, xp: None });
                         }
                     }
                 }
@@ -1079,7 +1080,7 @@ fn server_holdings(
                     if *n >= 2 {
                         k.health_parted.remove(&id);
                         info!("holdings: {}'s health shows {} %, the server's is {ours:.0} % ({now:.0}): the server's is sent", name(k, id), st.health);
-                        out.push(net::Progress::CharDelta { to: id, items: Vec::new(), health: Some(now as f32), xp: None });
+                        out.push(net::Progress::CharDelta { to: id.slot(), items: Vec::new(), health: Some(now as f32), xp: None });
                     }
                 } else {
                     k.health_parted.remove(&id);
@@ -1108,7 +1109,7 @@ fn server_holdings(
 
 /// The server's copy of player `id`'s whole character: its stand-in's (when it is on it)
 /// with the character the server keeps, else its last kept.
-fn server_character(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) -> Option<fnv_game::online::character::OnlineCharacter> {
+fn server_character(k: &Kept, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) -> Option<fnv_game::online::character::OnlineCharacter> {
     let last = k.last.get(&id)?;
     match actor.filter(|_| !last.to_put).and_then(|a| copy_of_stand_in(rt, sim, a)) {
         Some(c) => Some(fnv_game::online::character::OnlineCharacter { character: last.player.character.clone(), heading_deg: last.player.heading_deg, pitch_deg: last.player.pitch_deg, ..c }),
@@ -1119,7 +1120,7 @@ fn server_character(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::
 /// The chance (percent) player `id` moves things worth `value` and weighing `weight` in or
 /// out of `victim`'s pocket unnoticed, by the game's rules with its character as the player.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn pocket_chance(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, victim: FormId, value: f64, weight: f64) -> Result<i32, String> {
+pub(super) fn pocket_chance(k: &Kept, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, victim: FormId, value: f64, weight: f64) -> Result<i32, String> {
     let base = server_character(k, id, actor, rt, sim).ok_or("no character known")?;
     nvf_play::script::with_world(rt, sim, |rt| {
         base.as_player(&mut rt.game, |g| match g.pickpocket_overhaul(victim) {
@@ -1133,14 +1134,14 @@ pub(super) fn pocket_chance(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nv
 /// `f` on player `id`'s character as the game's player (`OnlineCharacter::as_player`), which
 /// keeps nothing of what `f` does to it: a reading of its skills and items by the game's
 /// rules (`online::server::checks`).
-pub(super) fn as_character<R>(k: &Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> R) -> Result<R, String> {
+pub(super) fn as_character<R>(k: &Kept, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> R) -> Result<R, String> {
     let base = server_character(k, id, actor, rt, sim).ok_or("no character known")?;
     nvf_play::script::with_world(rt, sim, |rt| base.as_player(&mut rt.game, f)).map(|r| r.0)
 }
 
 /// `f` on player `id`'s character by the game's rules (`OnlineCharacter::as_player`): taken
 /// when it is `Ok` (put on the stand-in again), left as it was when not.
-fn on_character<R>(k: &mut Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> Result<R, String>) -> Result<R, String> {
+fn on_character<R>(k: &mut Kept, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> Result<R, String>) -> Result<R, String> {
     let base = server_character(k, id, actor, rt, sim).ok_or("no character known")?;
     let (r, after) = nvf_play::script::with_world(rt, sim, |rt| base.as_player(&mut rt.game, f))?;
     let r = r?;
@@ -1156,13 +1157,13 @@ fn on_character<R>(k: &mut Kept, id: u8, actor: Option<FormId>, rt: &mut nvf_pla
 /// character. What to send.
 fn server_progress(
     k: &mut Kept,
-    actors: &std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)>,
+    actors: &std::collections::BTreeMap<SessionId, (Option<FormId>, Option<net::PlayerState>)>,
     rt: &mut nvf_play::script::Runtime,
     sim: &mut nvf_play::sim::SimState,
-    heard: Vec<(u8, net::Progress)>,
+    heard: Vec<(SessionId, net::Progress)>,
 ) -> Vec<net::Progress> {
     let mut out = Vec::new();
-    let name = |k: &Kept, id: u8| k.last.get(&id).map_or_else(|| format!("player {}", id + 1), |l| l.name.clone());
+    let name = |k: &Kept, id: SessionId| k.last.get(&id).map_or_else(|| format!("player {}", id.slot() + 1), |l| l.name.clone());
     for id in std::mem::take(&mut k.to_check) {
         let Some(last) = k.last.get(&id) else { continue };
         let who = last.name.clone();
@@ -1289,11 +1290,11 @@ fn server_progress(
         }
     }
     // The XP the server holds, once nothing more came for a while.
-    let due: Vec<u8> = k.xp_due.iter().filter(|(_, t)| t.elapsed() >= XP_TOLD_AFTER).map(|(id, _)| *id).collect();
+    let due: Vec<SessionId> = k.xp_due.iter().filter(|(_, t)| t.elapsed() >= XP_TOLD_AFTER).map(|(id, _)| *id).collect();
     for id in due {
         k.xp_due.remove(&id);
         if let Some(last) = k.last.get(&id) {
-            out.push(net::Progress::CharDelta { to: id, items: Vec::new(), health: None, xp: Some(last.player.character.xp as i32) });
+            out.push(net::Progress::CharDelta { to: id.slot(), items: Vec::new(), health: None, xp: Some(last.player.character.xp as i32) });
         }
     }
     out
@@ -1301,12 +1302,12 @@ fn server_progress(
 
 /// The client (module notes, `online::holdings`): the server's counts taken as they are, its
 /// own uses told, its checksum sent, and a test's forged item added.
-fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(u8, net::Progress)>, levelups: Vec<fnv_game::online::rules::LevelUpChoice>, out: &mut Vec<net::Progress>) {
+fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(SessionId, net::Progress)>, levelups: Vec<fnv_game::online::rules::LevelUpChoice>, out: &mut Vec<net::Progress>) {
     let p = FormId::PLAYER_REF;
     for (_, what) in heard {
         let (items, whole) = match what {
             net::Progress::CharSync { to, serial, index, total, bytes } if Some(to) == me => {
-                let Some(whole) = k.parts.take(0, serial, index, total, bytes) else { continue };
+                let Some(whole) = k.parts.take(SessionId::SERVER, serial, index, total, bytes) else { continue };
                 match SyncBody::from_bytes(&whole) {
                     Ok(body) => {
                         // The server's progression is the player's (stage 3).
@@ -1505,16 +1506,17 @@ pub fn keep_characters(
         let (heard, intents): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         for (id, what) in heard {
             let net::Progress::CharacterPart { serial, index, total, bytes, .. } = what else { continue };
-            let session = sessions.current(id);
-            let Some(name) = session.and_then(|s| sessions.name(s)).map(str::to_string) else {
-                if session.is_some_and(|s| sessions.accounts.tell_needs_account(s)) {
-                    info!("characters: player {id} is logged in to no account: nothing is kept for it until it is");
+            // Heard from its session (`take_events`), which is still open: what each session
+            // sent goes as it closes (`Kept::forget`).
+            let session = id;
+            let Some(name) = sessions.name(session).map(str::to_string) else {
+                if sessions.accounts.tell_needs_account(session) {
+                    info!("characters: player {} is logged in to no account: nothing is kept for it until it is", id.slot());
                 }
                 continue;
             };
             // A player asks for its kept character.
             if total == 0 {
-                let Some(session) = session else { continue };
                 if k.lookups.iter().any(|l| l.session == session) {
                     continue;
                 }
@@ -1524,7 +1526,6 @@ pub fn keep_characters(
                 continue;
             }
             let Some(whole) = k.parts.take(id, serial, index, total, bytes) else { continue };
-            let Some(session) = session else { continue };
             // Only a character that came back, or whose sheet the server took.
             if !k.keeps.contains(&id) {
                 continue;
@@ -1537,7 +1538,7 @@ pub fn keep_characters(
                     // actor, `online::authority`, not as its game says: where it comes back;
                     // its items, stage 1), else from its last kept character.
                     let on_stand_in = k.last.get(&id).is_some_and(|l| !l.to_put);
-                    let stand_in = online_state.peers.get(&id).and_then(|p| p.actor).filter(|_| on_stand_in);
+                    let stand_in = online_state.peers.stand_in(id).filter(|_| on_stand_in);
                     let server_copy = match (stand_in, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
                         (Some(a), Some(rt), Some(sim)) => copy_of_stand_in(rt, sim, a).map(|c| fnv_game::online::character::OnlineCharacter { character: k.last.get(&id).map(|l| l.player.character.clone()).unwrap_or_default(), ..c }),
                         _ => None,
@@ -1591,7 +1592,7 @@ pub fn keep_characters(
                         // `online::creation`) [design].
                         None => info!("characters: {name}'s first character here is as its game made it"),
                     }
-                    let place = online_state.peers.get(&id).and_then(|p| p.actor).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
+                    let place = online_state.peers.stand_in(id).and_then(|a| sim.as_deref().and_then(|s| s.world.peek(a)).and_then(|s| Some((s.cell?, s.pos, s.rot))));
                     if let (None, Some((cell, pos, rot))) = (stand_in, place) {
                         (player.actor.cell, player.actor.pos, player.actor.rot) = (Some(cell), pos, rot);
                     }
@@ -1602,7 +1603,7 @@ pub fn keep_characters(
                     store.audit("save", &name, &format!("{} bytes, {} item rows", row.state.len(), row.items.len()));
                     store.save_character(&name, row);
                 }
-                Err(_) => warn!("characters: player {id} sent a character that does not read back: not kept"),
+                Err(_) => warn!("characters: player {} sent a character that does not read back: not kept", id.slot()),
             }
         }
         // Reads that came back: each player's kept character, or none.
@@ -1633,7 +1634,7 @@ pub fn keep_characters(
                 info!("characters: {}'s character was read after {} ended: not sent", l.name, l.session);
                 continue;
             }
-            let id = l.session.slot();
+            let id = l.session;
             match row.map(|r| join_items(&r).map(|p| (p, r.items.len(), r.rev))) {
                 Some(Ok((mut player, rows, rev))) => {
                     k.keeps.insert(id);
@@ -1651,7 +1652,7 @@ pub fn keep_characters(
                         k.returning.push((id, cell, player.actor.pos, player.actor.rot[2]));
                     }
                     let bytes = serde_json::to_vec(&player).unwrap_or_default();
-                    info!("characters: {} (player {}) comes back: {} bytes, {rows} item rows", l.name, id, bytes.len());
+                    info!("characters: {} (player {}) comes back: {} bytes, {rows} item rows", l.name, id.slot(), bytes.len());
                     if l.first {
                         store.audit("join", &l.name, "kept character sent");
                     }
@@ -1660,12 +1661,12 @@ pub fn keep_characters(
                 }
                 Some(Err(e)) => error!("characters: {}'s kept character does not read: {e}; none sent", l.name),
                 None => {
-                    info!("characters: {} (player {}) is new here: no character kept; it makes one", l.name, id);
+                    info!("characters: {} (player {}) is new here: no character kept; it makes one", l.name, id.slot());
                     k.making.insert(id);
                     if l.first {
                         store.audit("join", &l.name, "new character");
                     }
-                    out.push(net::Progress::CharacterPart { to: id, serial: 0, index: 0, total: 0, bytes: Vec::new() });
+                    out.push(net::Progress::CharacterPart { to: id.slot(), serial: 0, index: 0, total: 0, bytes: Vec::new() });
                 }
             }
         }
@@ -1682,7 +1683,7 @@ pub fn keep_characters(
         // Characters to put on their players' stand-ins, once those exist.
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             for (id, last) in k.last.iter_mut().filter(|(_, l)| l.to_put) {
-                let Some(r) = online_state.peers.get(id).and_then(|p| p.actor).filter(|r| sim.world.peek(*r).is_some()) else { continue };
+                let Some(r) = online_state.peers.stand_in(*id).filter(|r| sim.world.peek(*r).is_some()) else { continue };
                 match nvf_play::script::with_world(rt, sim, |rt| put_on_stand_in(&mut rt.game, r, &last.player)) {
                     Ok(()) => debug!("characters: {}'s character is on its stand-in {r}", last.name),
                     Err(e) => warn!("characters: {}'s character could not be put on its stand-in {r}: {e}", last.name),
@@ -1693,17 +1694,17 @@ pub fn keep_characters(
         // The server's own moves, then the players' intents and checksums (module notes,
         // `online::holdings`).
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-            let actors: std::collections::BTreeMap<u8, (Option<FormId>, Option<net::PlayerState>)> = online_state.peers.iter().map(|(id, p)| (*id, (p.actor, p.samples.back().map(|s| s.1)))).collect();
+            let actors = online_state.peers.stand_ins(&sessions);
             let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
-            out.extend(server_holdings(k, (&mut persist.ops, &sessions), &actors, rt, sim, intents));
+            out.extend(server_holdings(k, &mut persist.ops, &actors, rt, sim, intents));
             out.extend(server_progress(k, &actors, rt, sim, progress));
             // The needs (§26.31): the Hardcore needs rise on the stand-ins, and each player is
             // told the server's now and then.
-            let placed: Vec<(nvf_net::sessions::SessionId, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| Some((sessions.session(*id)?, (*a)?))).collect();
+            let placed: Vec<(nvf_net::sessions::SessionId, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| Some((*id, (*a)?))).collect();
             let hardcore = super::server_hardcore();
             super::needs::tick(&mut chars.needs, &placed, hardcore, rt, sim, now);
             for &(session, a) in &placed {
-                let id = session.slot();
+                let id = session;
                 if !chars.needs.tell(session, false, hardcore, now) {
                     continue;
                 }
@@ -1714,13 +1715,13 @@ pub fn keep_characters(
             }
         }
         // Characters whose XP, level or life changed, a little after (§26.54).
-        let soon: Vec<u8> = k.save_due.iter().filter(|(_, t)| t.elapsed() >= super::server::revisions::SAVE_SOON).map(|(id, _)| *id).collect();
+        let soon: Vec<SessionId> = k.save_due.iter().filter(|(_, t)| t.elapsed() >= super::server::revisions::SAVE_SOON).map(|(id, _)| *id).collect();
         if !soon.is_empty() {
             for id in &soon {
                 k.save_due.remove(id);
             }
             if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-                let actors: Vec<(u8, Option<FormId>)> = soon.iter().map(|id| (*id, online_state.peers.get(id).and_then(|p| p.actor))).collect();
+                let actors: Vec<(SessionId, Option<FormId>)> = soon.iter().map(|id| (*id, online_state.peers.stand_in(*id))).collect();
                 save_these_by_server(k, &actors, rt, sim, "its progress changed");
             }
         }
@@ -1728,7 +1729,7 @@ pub fn keep_characters(
         if k.saved_at.get_or_insert_with(Instant::now).elapsed() >= SAVE_EVERY {
             k.saved_at = Some(Instant::now());
             if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-                let actors: Vec<(u8, Option<FormId>)> = online_state.peers.iter().map(|(id, p)| (*id, p.actor)).collect();
+                let actors: Vec<(SessionId, Option<FormId>)> = k.last.keys().map(|id| (*id, online_state.peers.stand_in(*id))).collect();
                 save_these_by_server(k, &actors, rt, sim, "every minute");
             }
         }
@@ -1751,7 +1752,7 @@ pub fn keep_characters(
                 k.to_make = true;
                 continue;
             }
-            let Some(whole) = k.parts.take(0, serial, index, total, bytes) else { continue };
+            let Some(whole) = k.parts.take(SessionId::SERVER, serial, index, total, bytes) else { continue };
             let player = serde_json::from_slice::<fnv_game::online::character::OnlineCharacter>(&whole).ok();
             let put = match (player, sim.as_deref_mut()) {
                 (Some(p), Some(sim)) => nvf_play::script::with_world(rt, sim, |rt| p.put_on_game(&mut rt.game)),
@@ -1893,7 +1894,7 @@ mod tests {
     #[test]
     fn a_character_goes_in_parts_and_comes_back_whole_in_any_order() {
         let bytes: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
-        let sent = parts(3, 9, &bytes);
+        let sent = parts(SessionId::new(3, 1), 9, &bytes);
         assert!(sent.len() > 1);
         let mut r = nvf_net::parts::Reassembly::default();
         let mut whole = None;
@@ -1921,7 +1922,7 @@ mod tests {
         let mut r = nvf_net::parts::Reassembly::default();
         let mut whole = None;
         let body = SyncBody { items: counts.clone(), ..Default::default() };
-        for p in sync_parts(2, 5, &body) {
+        for p in sync_parts(SessionId::new(2, 1), 5, &body) {
             if let net::Progress::CharSync { serial, index, total, bytes, .. } = p {
                 whole = r.take(0, serial, index, total, bytes).or(whole);
             }

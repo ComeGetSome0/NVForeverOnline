@@ -311,8 +311,8 @@ pub(in crate::online) fn judge(
     now: f32,
 ) -> Result<(), (&'static str, String)> {
     use nvf_net::net::{attack, flag};
-    // Its character is still kept by its slot (`characters`).
-    let id = session.slot();
+    // Its character is kept by its session (`characters`).
+    let id = session;
     let state = history.last().map(|(_, s)| *s);
     let weapon = h.weapon.or(c.fists_id()).ok_or(("hit", "no weapon".to_string()))?;
     let base = c.forms.weapons.get(&weapon).ok_or(("hit", format!("{weapon} is no weapon")))?.clone();
@@ -388,7 +388,7 @@ pub(in crate::online) fn judge(
                             inv.remove(FormId(form), n);
                         }
                         *kept.advanced.entry((id, form)).or_default() += n;
-                        info!("hits: player {} hit with {name} beyond what its game told it spent: the server spends {n} of {form:#010X} off its stand-in", id + 1);
+                        info!("hits: player {} hit with {name} beyond what its game told it spent: the server spends {n} of {form:#010X} off its stand-in", id.slot() + 1);
                     }
                     Err(why) => return Err(("hit", format!("{} with {name}: {why}", h.target))),
                 }
@@ -481,7 +481,7 @@ pub(in crate::online) fn judge(
     let share = h.armour.map_or(1.0, |a| (a.raw / d.armour_in.raw.max(1e-3)).clamp(0.0, 1.0));
     let ours = server_limb(nvf_play::combat::rules_limb(side.part.as_ref(), &d, &ws), share);
     if h.limb.map(|l| (l.condition, l.damage.round())) != ours.map(|l| (l.condition, l.damage.round())) {
-        debug!("hits: player {}'s limb damage on {} is the server's: {:?} (its game said {:?})", id + 1, h.target, ours.map(|l| (l.condition, l.damage)), h.limb.map(|l| (l.condition, l.damage)));
+        debug!("hits: player {}'s limb damage on {} is the server's: {:?} (its game said {:?})", id.slot() + 1, h.target, ours.map(|l| (l.condition, l.damage)), h.limb.map(|l| (l.condition, l.damage)));
     }
     h.limb = ours;
     Ok(())

@@ -47,28 +47,27 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate:
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.gm_in);
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
-    let ids: Vec<u8> = online_state.peers.keys().copied().collect();
-    for id in ids {
-        // Only a session logged in (`sessions`).
-        let Some(s) = sessions.session(id).filter(|s| sessions.account(*s).is_some()) else { continue };
+    // Only a session logged in, with its stand-in (`sessions`).
+    let ids: Vec<nvf_net::sessions::SessionId> = sessions.iter().filter(|e| e.closing.is_none() && e.account.is_some()).map(|e| e.id).filter(|s| online_state.peers.of(*s).is_some()).collect();
+    for s in ids {
         let now = roles::is_admin(&sessions, s);
         if online_state.gm.told.get(&s) != Some(&now) {
-            link.send_reliable(Some(id), repl::pack_gm(&Gm::Role { admin: now }));
+            link.send_to(s, repl::pack_gm(&Gm::Role { admin: now }));
             if now || online_state.gm.told.contains_key(&s) {
-                info!("gm: {} is told it is {}a game master", online_state.peers[&id].name, if now { "" } else { "no longer " });
+                info!("gm: {} is told it is {}a game master", online_state.peers.of(s).map_or("?", |p| p.name.as_str()), if now { "" } else { "no longer " });
             }
             online_state.gm.told.insert(s, now);
         }
     }
     // Answers sent once every spawn is made (the link is the server's state's too).
-    let mut notices: Vec<(u8, String)> = Vec::new();
+    let mut notices: Vec<(nvf_net::sessions::SessionId, String)> = Vec::new();
     for (id, m) in heard {
         let Gm::Spawn { form, count } = m else { continue };
-        let Some(p) = online_state.peers.get(&id) else { continue };
-        let who = sessions.account_in(id).unwrap_or(p.name.as_str()).to_string();
+        let Some(p) = online_state.peers.of(id) else { continue };
+        let who = sessions.name(id).unwrap_or(p.name.as_str()).to_string();
         let item = FormId(form);
         let is_item = sim.as_deref().is_some_and(|s| s.forms.item(item).is_some());
-        let count = match checked_count(sessions.session(id).is_some_and(|s| roles::is_admin(&sessions, s)), is_item, count) {
+        let count = match checked_count(sessions.live(id) && roles::is_admin(&sessions, id), is_item, count) {
             Ok(c) => c,
             Err(why) => {
                 warn!("gm: {who} asked for {count} x {form:08X}, refused: {why}");
@@ -79,7 +78,7 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate:
         let name = sim.as_deref().and_then(|s| s.forms.get(item)).and_then(|b| b.name.clone().or_else(|| b.edid.clone())).unwrap_or_else(|| format!("{form:08X}"));
         let body = p.actor;
         let done = match (body, sim.as_deref_mut()) {
-            (Some(_), Some(sim)) => admin::gm_give(online_state, chars, &mut persist, sim, id, item, count, "gm spawn"),
+            (Some(_), Some(sim)) => admin::gm_give(online_state, chars, &mut persist, &sessions, sim, id, item, count, "gm spawn"),
             (None, _) => Err("your character has no body on the server yet".into()),
             _ => Err("the server's world is not running yet".into()),
         };
@@ -96,7 +95,7 @@ pub fn gm_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate:
     }
     if let Some(link) = online_state.link.as_ref() {
         for (id, text) in notices {
-            link.send_reliable(Some(id), repl::pack_notice(&text));
+            link.send_to(id, repl::pack_notice(&text));
         }
     }
 }
