@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn the_co_op_perks_need_medicine_and_charisma() {
+    fn the_online_perks_need_medicine_and_charisma() {
         let p = perk("x", "y", "z");
         assert_eq!((p.min_level, p.ranks, p.playable), (LEVEL, 1, true));
         let c = p.conditions.unwrap();

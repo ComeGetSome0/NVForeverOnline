@@ -176,7 +176,7 @@ local units, times the reference's scale.
 ## 9. NVForever's own choices [design]
 
 Implemented in `crates/fnv-game/src/pool.rs` (rules, physics, opponent), nvf-play
-`pool.rs` (the screen, co-op) and nvforever `pool_world.rs` (models).
+`pool.rs` (the screen, online) and nvforever `pool_world.rs` (models).
 
 - The menu is keys, not the mod's clickable panel: 1 challenge, 2 practice, Q/E the bet,
   Space start, Tab leave. The words on screen are NVForever's.
@@ -187,7 +187,7 @@ Implemented in `crates/fnv-game/src/pool.rs` (rules, physics, opponent), nvf-pla
 - As a table opens the player steps beside its nearest long rail (112 table units from
   the middle), facing the cloth, so their body is not over the table in the view from
   above; the mod leaves the player where they stood.
-- Co-op: the owner's table publishes the layout at rest and each shot's strike; other
+- Online: the owner's table publishes the layout at rest and each shot's strike; other
   players replay the shot with the same fixed-step physics. A second player who opens the
   same table can take the second side in place of the opponent, with no stake.
 - A lamp over a table while it is played or watched [design: owner 2026-11-06]: a warm

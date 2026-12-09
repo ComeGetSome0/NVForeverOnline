@@ -299,7 +299,7 @@ modifier; each is taken once every button is up. A stick direction is taken at o
 ## 2b. The screens' own controls (owner 2026-11-22)
 
 [design] Every key a world screen reads is a control with a row on both devices
-(`bindings::MODE_CONTROLS`, `MODE_PADS`): the co-op questions (Accept, Decline), the
+(`bindings::MODE_CONTROLS`, `MODE_PADS`): the online questions (Accept, Decline), the
 minigames (Start / Next, Leave, Choice 1-5, Bet Less/More, Back to the Menu, Throw, the
 knife race), a stake between two players, and the keys inside Photo Mode.
 

@@ -2,7 +2,7 @@
 
 NVForever's own mini-game [design: owner 2026-11-11; the original game has no drinking
 contest]. This page covers where its pieces stand. The contest itself and its screen are
-`crates/fnv-game/src/drink_contest.rs` and `engine/nvf-play/src/drink_contest.rs`. Co-op
+`crates/fnv-game/src/drink_contest.rs` and `engine/nvf-play/src/drink_contest.rs`. Online
 and stakes are `engine/nvf-play/src/online/minigames/drink.rs`. The prop is
 `crates/fnv-game/src/drink_table.rs`, the world side `engine/nvf-play/src/drink_world.rs`,
 and the win shot's camera and light `engine/nvforever/src/drink_stage.rs`.

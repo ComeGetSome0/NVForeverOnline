@@ -1915,7 +1915,7 @@ fn a_goodbye_whose_begin_script_makes_its_speaker_say_a_line_stays_in_the_conver
 /// gear back on the weather station guard's begin script and took it again after his end
 /// script started it anew (owner, 2026-11-15; `Game::talk_held_quests`).
 #[test]
-fn in_co_op_a_quest_a_line_names_waits_for_the_conversation_to_end() {
+fn in_online_a_quest_a_line_names_waits_for_the_conversation_to_end() {
     let mut f = fixture();
     f.data.infos.get_mut(&FormId(S_DEAD_END)).unwrap().choices = vec![FormId(T_HOLD_Q)];
     let mut g = game(&f);

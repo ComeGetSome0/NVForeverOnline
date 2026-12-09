@@ -123,7 +123,7 @@ read off the pictures by eye [observed]; the code names the rectangles.
   table), a controller's buttons, the sounds of the player's own moves (cards dealt, chips
   bet), chips of the casino instead of caps.
 
-## 7. Co-op (nvf-play `poker/coop.rs`)
+## 7. Online (nvf-play `poker/online.rs`)
 
 [design] One table, played by its owner's game; the others see it and send choices.
 

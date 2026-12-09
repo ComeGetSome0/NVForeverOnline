@@ -1,6 +1,6 @@
-# Player voices: co-op characters that talk like companions
+# Player voices: online characters that talk like companions
 
-Status: **phases 0-5 built (2026-11-06)**: the voice set format and `fnvtool voice set-draft`/`set-places`/`set-check`; nine voices in the MO2 mod `NVForever Player Voices`, four vanilla (Cass, Boone, Raul, Arcade) and five from Nexus followers (Willow, Delilah, Niner, Cook, Molerat), the Nexus lines carried with their own sound and subtitle; the creator's Voice row with a preview; first-person combat quips at the set's rate; the two Gameplay settings; co-op quips heard from the speaker's character (phase 2); reactions to the other players and the companion 50/50 (phase 3); place and quest comments (phase 4). What phases 2-4 built differs from the plan below in places: §10.
+Status: **phases 0-5 built (2026-11-06)**: the voice set format and `fnvtool voice set-draft`/`set-places`/`set-check`; nine voices in the MO2 mod `NVForever Player Voices`, four vanilla (Cass, Boone, Raul, Arcade) and five from Nexus followers (Willow, Delilah, Niner, Cook, Molerat), the Nexus lines carried with their own sound and subtitle; the creator's Voice row with a preview; first-person combat quips at the set's rate; the two Gameplay settings; online quips heard from the speaker's character (phase 2); reactions to the other players and the companion 50/50 (phase 3); place and quest comments (phase 4). What phases 2-4 built differs from the plan below in places: §10.
 
 The owner's outline (2026-11-05): "A new option in the character creator for voice. We pull
 voice files from nexus mods or other companions in game (and would probably use tools to
@@ -39,7 +39,7 @@ Decisions taken with the owner (2026-11-05 planning session):
 - **Combat barks** `crates/fnv-game/src/combat_lines.rs`: Hit, HealthHalf/Quarter,
   Crippled, Death and DeathResponse, Attack, NoAmmo, OnFire, Poisoned, the detection
   changes, with the game's own chances and timers.
-- **Co-op lines** `engine/nvf-net/src/net.rs`: `Msg::Lines` sends `LineView { speaker,
+- **Online lines** `engine/nvf-net/src/net.rs`: `Msg::Lines` sends `LineView { speaker,
   target, topic, info, remaining, flags }` from the host to guests. Players already have
   speaker ids (`LineView::HOST`, `LineView::guest(id)`). Looks travel as `Msg::Look`
   (`encode_look` in `engine/nvforever/src/online.rs`). The protocol is at `VERSION` 15.
@@ -51,7 +51,7 @@ Decisions taken with the owner (2026-11-05 planning session):
 - Not wired anywhere yet: the PLAYER* reaction topics (PLAYERFIREWEAPON,
   PLAYERTHROWGRENADE, PLAYERLAYMINE, PLAYERINIRONSITES, PLAYERLOCKEDOBJECT).
 - Guest-side NPC voice range and repeat bugs from the 2026-11-05 playtest are being fixed
-  on the coop-progression branch. Player voices build on that fixed path. They start
+  on an earlier online branch. Player voices build on that fixed path. They start
   after it merges.
 
 ## 2. The voices
@@ -142,9 +142,9 @@ so a set does not depend on the load order.
   Nexus voice the folder also holds the extracted files the map uses
   (`sound/voice/<plugin>/<voice type>/...`, with their `.lip`) and `mods-used.txt`
   (credits). The base-game sets (`vanilla.*`, FormID and tag lists, no text, no audio) are
-  committed in `coop-assets/nvforever/voices/` and ship beside `nvforever-coop.exe` in
-  `coop-assets
-vforeveroices`, read like the co-op icons (owner decision 2026-11-23: base-game
+  committed in `online-assets/nvforever/voices/` and ship beside `nvforever-online.exe` in
+  `online-assets
+vforeveroices`, read like the online icons (owner decision 2026-11-23: base-game
   voice sets ship; no Nexus set or file ships). The Nexus sets stay in the private mod folder.
 - The menu name and personality blurb are NVForever's own words (LEGAL.md).
 - **A Nexus voice's lines carry their sound and subtitle** (phase 5, decided 2026-11-06).
@@ -160,7 +160,7 @@ vforeveroices`, read like the co-op icons (owner decision 2026-11-23: base-game
   `info` then only says where the line came from. When the script data is built, each
   such line becomes an INFO of its own, numbered from `0xFE000000` (a load-order index no
   plugin has) in set id order, then line order, so two games with the same sets number
-  them alike (co-op). Its one response has the subtitle; `GameData::voice_files` names
+  them alike (online). Its one response has the subtitle; `GameData::voice_files` names
   its sound, which plays from the data (the MO2 folder), lasts its file's length and has
   its `.lip` beside it (`fnv_game::player_voice::add_packed_lines`). The subtitle is the
   mod author's text, credited in `mods-used.txt` with the mod, its page and the files
@@ -178,7 +178,7 @@ vforeveroices`, read like the co-op icons (owner decision 2026-11-23: base-game
 
 ## 4. Events
 
-Tags, with who decides them in co-op:
+Tags, with who decides them in online play:
 
 | Tag | When | Decided by |
 |---|---|---|
@@ -203,9 +203,9 @@ Barks follow the game's own chances and timers (`combat_lines.rs`). On top of th
 A `quest.stage` comment is given to one player: a random player in hearing range whose voice
 has a line for it.
 
-## 5. Co-op
+## 5. Online
 
-- **Same data on every machine.** Co-op already needs one load order. The Nexus voice mods
+- **Same data on every machine.** Online already needs one load order. The Nexus voice mods
   and `NVForever Player Voices` join the shared MO2 list (`C:\NVForever\mods`). The lobby
   check refuses a voice set a peer doesn't have: that player is heard silently, with
   subtitles only.
@@ -271,7 +271,7 @@ has a line for it.
    character, the rate and lip scaling, the three settings. *Done when:* in single
    player, First Person Quips on, a fight gives Cass-at-1.06 barks with subtitles; a smoke
    scenario checks the log lines.
-2. **Co-op.** `Msg::Quip`, relay, puppet playback with range, pan, subtitles and lip sync,
+2. **Online.** `Msg::Quip`, relay, puppet playback with range, pan, subtitles and lip sync,
    the lobby's check for missing sets, the group cooldown. *Done when:* in a two-game
    session the guest hears the host's quips from the host's body and loses them out of
    range.
@@ -300,8 +300,8 @@ has a line for it.
 
 ## 10. Phases 2-4 as built (2026-11-06)
 
-- **Co-op transport** [design]: a quip is a table action of the co-op tables
-  (`nvf-play/src/coop_tables.rs`, game `VOICE` = 10, table 0): the set's id and the INFO,
+- **Online transport** [design]: a quip is a table action of the online tables
+  (`nvf-play/src/online/minigames/tables.rs`, game `VOICE` = 10, table 0): the set's id and the INFO,
   sent to everyone through the host, each copy taken once. No new `Msg` and no protocol
   bump. The receiver resolves the set itself (same sets and load order on every machine),
   refuses a line that is not one of the set's, and plays it at the speaker's feet plus
@@ -311,7 +311,7 @@ has a line for it.
   check for a missing set (the receiver logs it and stays silent), lip sync on the puppet,
   the voice filter and reverb for another player's quip (`engine/nvf-play/src/party_quips.rs`).
 - **Who picks what** (`fnv_game::player_voice`): alone, a quip is picked among the
-  first-person lines only. In co-op (`QuipSettings::coop`, set while others are in the
+  first-person lines only. In online play (`QuipSwitches::party`, set while others are in the
   session) it is picked among all the voice's lines and sent; this player hears it only
   when it is a first-person line and First Person Quips is on, else it says its usual
   line. The group cooldown: while another player's quip plays, plus `GROUP_COOLDOWN` (2 s),
@@ -342,7 +342,7 @@ has a line for it.
   conditions name was just set (`Game::note_stage_for_voice`), tested as a place comment.
   Built, but no set has one in use: the vanilla `quest` lines are conversation replies and
   the Nexus ones depend on the follower's own quest variables. Each player's own game
-  decides its comments (not the host, as planned): quest stages are shared in co-op.
+  decides its comments (not the host, as planned): quest stages are shared in online play.
 - **Chattiness**: Normal only; there is no setting, and no `idle` comments.
 
 
@@ -390,7 +390,7 @@ the gender of the character" [owner 2026-11-06].
 
 ## 12. How often the voice speaks (overnight item 64, 2026-11-07)
 
-The owner heard almost no chatter in co-op and none solo (2026-11-06 late playtest).
+The owner heard almost no chatter in online play and none solo (2026-11-06 late playtest).
 Why, from the code and the installed sets [observed]:
 - Solo, only first-person lines are heard. The sets' biggest pools are not: the `idle`
   lines (109-273 per vanilla set) wait for review (`use_line` false) and nothing triggers
@@ -415,7 +415,7 @@ Still open (owner): the `idle` lines are the one large pool that could make the 
 talk out of a fight; they need a review pass (which are fine said by the player, alone or
 to the others) before an idle timer can use them.
 
-## 13. Co-op: every player's voice from its own state, heard by all (item 106, 2026-11-09)
+## 13. Online: every player's voice from its own state, heard by all (item 106, 2026-11-09)
 
 The owner: some lines played only on the speaker's machine, and some fired from another
 player's flags. What each trigger did [observed, both the normal and the replication

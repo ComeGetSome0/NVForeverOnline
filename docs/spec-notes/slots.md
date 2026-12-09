@@ -202,7 +202,7 @@ observed: the five casinos]:
     loss leaves it on the reels. Every move eases in and out (smootherstep). While the
     camera is nearer the reels than halfway to third person the player's body is out of
     its view (it came between the camera and the reels, ship4 2026-11-11).
-  - Co-op: each player's slots view names the machine, the stops, the spin's number and how
+  - Online: each player's slots view names the machine, the stops, the spin's number and how
     long it has turned (`nvf_play::online::minigames::tables::SlotsView`), so the others see the same
     reels turn and stop on that machine, and hear its pull and its win or loss there.
 - **The flat reels** (the fallback): three reels side by side, each a window three symbols
@@ -239,9 +239,9 @@ observed: the five casinos]:
   scripts call only `ShowSlotMachineMenuParams`, no fade or image-space modifier;
   hypothesis: closing the original's menu draws no black] [design: ship17 laptop run,
   2026-11-12, the screen went almost black between the cheer and getting up].
-- **Co-op**: the stool goes out as furniture; the idle in the emote's place (ids 240 to
+- **Online**: the stool goes out as furniture; the idle in the emote's place (ids 240 to
   242), played on the puppet's upper body.
-- **Co-op, the host decides the reels** (item 170, nvf-play `slots/coop.rs`) [design]: each
+- **Online, the host decides the reels** (item 170, nvf-play `slots/online.rs`) [design]: each
   player plays their own machine with their own chips. A guest's pull takes its bet and asks
   the host for the roll (`online::minigames::tables::SlotsAction::Spin`, its table the machine); the host
   rolls with its own generator (or to the test aid's line the spin carries) and answers with

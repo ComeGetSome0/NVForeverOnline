@@ -598,7 +598,7 @@ fn the_fixed_ground_leaves_out_dynamic_bodies() {
 }
 
 #[test]
-fn a_co_op_guests_copy_of_a_host_moved_object_is_not_written_back() {
+fn an_online_guests_copy_of_a_host_moved_object_is_not_written_back() {
     let d = play_data();
     let (mut sim, id, _) = sim_with_crate();
     let mut p = state(true);

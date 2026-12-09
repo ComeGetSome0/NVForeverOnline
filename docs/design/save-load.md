@@ -387,7 +387,7 @@ and Lonesome Road dropped, 36 more by the game layer; the base game's changes ba
   loaded and why (none in unattended runs; the log line `load: <why>; opening the main
   menu` carries it). The same for `--load` given by hand and for a load while playing
   (smoke `load-handoff-refused`). All that the restore itself checks (the formats of the
-  body, game, simulation and engine parts, both random-number positions, the co-op
+  body, game, simulation and engine parts, both random-number positions, the online
   players) is asked as the save is read, before the world starts at its place
   [design: `nvf_play::save::read_for_load`, `GameSnapshot::check`; smoke
   `save-refused-write`, `save-refused-load`]. No game ever goes on from a save that failed:
@@ -435,12 +435,12 @@ and Lonesome Road dropped, 36 more by the game layer; the base game's changes ba
   next one shows where it stopped. The GRA boxes showing again after this load is
   expected: `save-write` saves before that quest shows them.
 
-### 6.0 Co-op players (2026-10-26)
+### 6.0 Online players (2026-10-26)
 
-Saves keep players 2–4 of a co-op game beside the game's own player: each one's actor
+Saves keep players 2–4 of an online game beside the game's own player: each one's actor
 (inventory, place), actor values and health, character progression, effects and engine
 state; quests and the world stay shared. Optional fields, so the format versions stay.
-Design: [coop-save](online-save.md).
+Design: [online-save](online-save.md).
 
 ### 6.1 Deleting a save (2026-10-19)
 

@@ -1,12 +1,12 @@
-# Real-time VATS (co-op, and solo by choice)
+# Real-time VATS (online, and solo by choice)
 
 **The owner's direction, 2026-11-12:** "it should be based on the real time vats mod but just
 using the new limb darwing technique instaead of the diamond", and for single player "only if
 solo vats mode is selected as real time vats". Then, on switching targets: "make switch
 targets the ads button or someting". Folded into one choice the same day: solo picks it in
-the V.A.T.S. style list, co-op is always real time. So:
+the V.A.T.S. style list, online is always real time. So:
 
-- V is this lock in every co-op session, always, and solo when the V.A.T.S. style is
+- V is this lock in every online session, always, and solo when the V.A.T.S. style is
   "Real time" (settings page, Menus → V.A.T.S. style: Classic / Mark and Fire / Real time;
   Classic by default). Solo classic VATS (the world stopped) is unchanged
   (docs/design/vats-classic.md).
@@ -18,11 +18,11 @@ the V.A.T.S. style list, co-op is always real time. So:
   (§3a).
 - The other players are never targets.
 
-This replaces the note of earlier that day, which had co-op V be the classic style with the
+This replaces the note of earlier that day, which had online V be the classic style with the
 clock running.
 
 
-Queue item 196 (owner, 2026-11-10): "replacing how vats works in co-op with this real time
+Queue item 196 (owner, 2026-11-10): "replacing how vats works in online play with this real time
 vats system", with the archive of the mod RealtimeVatsNV 1.0.0.
 
 ## 1. Sources and what was not read
@@ -40,10 +40,10 @@ vats system", with the archive of the mod RealtimeVatsNV 1.0.0.
 - Solo, V (`Control::Vats`) is NVForever's VATS mode (`nvf-play` `vats_mode`,
   docs/design/vats-mode.md): the clock slows to 0.05 while marks are made and to 0.5 while
   they fire. It is not the original's VATS [design: combat is not a parity target].
-- Before this change VATS mode had no co-op rule at all: in a session V slowed the clock
+- Before this change VATS mode had no online rule at all: in a session V slowed the clock
   of the player's own window only (`script::time_multiplier`), while the other players and
   the host's world went on at full speed.
-- Now, in a session (`RtVats::allowed`, set by the co-op link for the host and every
+- Now, in a session (`RtVats::allowed`, set by the online link for the host and every
   guest), and solo with the V.A.T.S. style Real time (`RtVats::solo`), V is the lock's and
   VATS mode cannot be entered. Solo otherwise is unchanged. The two share
   only helpers (the hit chance, the Action Points, the limb's point), so keeping solo as it
@@ -141,7 +141,7 @@ vats system", with the archive of the mod RealtimeVatsNV 1.0.0.
   mark].
 - Sounds: the base game's `UIVATS*` records, as VATS mode [design].
 
-## 8. Co-op
+## 8. Online
 
 - Each player's lock is their own; the other players see nothing of it.
 - A guest's lock-on shots and hits go to the host as its other shots do: the guest works
@@ -153,8 +153,8 @@ vats system", with the archive of the mod RealtimeVatsNV 1.0.0.
 
 - `[RealtimeVats]` of NVForever.ini holds every value under the mod's names; a missing
   section is written with the defaults at start.
-- The settings page: Menus → V.A.T.S. style "Real time" for single player; co-op is always
-  real time, with no switch. The old switch "Real-time VATS in co-op" (`realtime-vats` under
+- The settings page: Menus → V.A.T.S. style "Real time" for single player; online is always
+  real time, with no switch. The old switch "Real-time VATS in online" (`realtime-vats` under
   `[Settings]`) is retired: an old INI's value is read, logged as retired, and ignored.
 
 ## 10. Open

@@ -41,7 +41,7 @@ Code: `crates/fnv-actor/src/b42.rs` (folders, rules), `engine/nvforever/src/cons
   The engine reads those two kinds only [design].
 - Crafting: `meshes\b42interact\awr\edid\<Recipe EditorID>\1st\*.kf` [observed].
 
-## Co-op [design]
+## Online [design]
 
 Every aid item used (and each interact/crafting clip played) is sent as an `AnimCue`
 (kind, a style code for the fallback, power armour, item, EditorID, the clip path).

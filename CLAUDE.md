@@ -62,7 +62,8 @@ Run only the ones your change calls for (`python tools/smoke plan` lists them; `
 runs them): cargo deny when a Cargo file or `deny.toml` changed (`cargo install cargo-deny`),
 root tests and clippy when `crates/` (or the root Cargo files, `schemas/`) changed, engine
 tests and clippy (the Bevy workspace: viewer and game) when `engine/` or `crates/` changed,
-a Python suite when its folder changed (`tools/release/tests`: `.github/workflows/` too).
+a Python suite when its folder changed (`tools/release/tests`: `.github/workflows/` too;
+`tools/terms/tests`, the old online terminology "co-op", on any change).
 They are the commands CI runs, in its order (`tools/smoke/tests/test_check_lists.py` keeps
 this list, CONTRIBUTING.md, docs/development.md, the `[[check]]` entries and ci.yml the same).
 
@@ -79,6 +80,7 @@ python -m unittest discover -s tools/smoke/tests
 python -m unittest discover -s tools/stress/tests
 python -m unittest discover -s tools/profile/tests
 python -m unittest discover -s tools/release/tests
+python -m unittest discover -s tools/terms/tests
 ```
 
 With game data available (owner's install, read-only): build `fnvtool`, set

@@ -65,11 +65,11 @@ description. This page is the summary.
   the view for 2.5 s. The corner messages (items added, quests) wait, hidden and with
   their clocks stopped, until photo mode closes, as behind a menu.
 
-## Solo and co-op
+## Solo and online
 
 - **Solo**: the game pauses as under a menu (`PlayState::Menu`), and so does the picture
   (the virtual clock, as `tfc 1` does).
-- **Co-op**: nothing pauses. The world, NPCs, combat, the other players and the clock go
+- **Online**: nothing pauses. The world, NPCs, combat, the other players and the clock go
   on in every game, and enemies can still attack the player taking the photo. Only this
   player's view holds still: each frame, after transforms are propagated, everything that
   moved is drawn where it was when photo mode opened, and the live transform is put back
@@ -83,8 +83,8 @@ description. This page is the summary.
   particles, rain and snow, faces and lip sync, vertex morphs, light flicker, material
   clips and ripples (`nvf_play::photo_mode::view_live`). On close the view goes live at
   once. Known limits: the colour grade's own weather and hour changes, and the screen's
-  per-frame noise, keep running. The test aid's `open-coop` opens it this way in one
-  window (smoke `photo-mode-coop-hold`).
+  per-frame noise, keep running. The test aid's `open-online` opens it this way in one
+  window (smoke `photo-mode-online-hold`).
   A hit on the player shows a warning at the top of the panel for 4 s, and a fight keeps
   a warning there while it lasts. Photo mode stays open.
 
@@ -142,14 +142,14 @@ the engine's dynamic point and spot lights, with the game's attenuation
 
 ## Not in this version
 
-Frames, filters, poses, time of day, and a co-op mark for players in photo mode.
+Frames, filters, poses, time of day, and an online mark for players in photo mode.
 
 ## Tests
 
 Unit tests in `photo_mode.rs` cover the options (defaults, range, steps, choices going
 round, reset, text, tabs, what reaches the grade), the
 FOV conversion, the file name and the place's safe form, unique names, the capture's pixel
-order, PNG writing, the test aid and solo/co-op. The smoke scenario `photo-mode`
+order, PNG writing, the test aid and solo/online. The smoke scenario `photo-mode`
 (`NVF_PLAY_TEST_PHOTO`) opens it alone, moves the camera, sets two sliders, saves a photo
 and closes it; `photo-mode-options` flies the free camera and turns the new options on;
 `photo-mode-lights` adds, colours, moves, aims and widens two lights with the camera held,

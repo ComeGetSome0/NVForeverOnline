@@ -138,7 +138,7 @@ used.
   `Bip01 Spine2`, apart from what is weighted to the arms, neck and head; 12 sectors,
   links every ~5 units. The bandana, bags and hats keep their shape [design].
 
-## 7. Co-op
+## 7. Online
 
 Every machine simulates the actors it draws; nothing of the physics is sent. A guest's
 copy of the host's player and of NPCs moves by the replicated animation and its cloth

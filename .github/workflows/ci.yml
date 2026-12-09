@@ -202,6 +202,8 @@ jobs:
       - name: Workflow permissions and action pins
         if: needs.changes.outputs.code == 'true'
         run: python -m unittest discover -s tools/release/tests -v
+      - name: Old online terminology (co-op)
+        run: python -m unittest discover -s tools/terms/tests -v
 
   # The one required status check: passes when every job above passed or was skipped
   # (a docs-only pull request skips core, engine and the Windows lint), fails when any failed or was

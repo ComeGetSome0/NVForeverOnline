@@ -695,7 +695,7 @@ tracks that are not transforms) on `Fallout - Meshes.bsa` and `Update.bsa`.
     observer check 167 covers it. Synthetic regressions are in `weapons.rs` and
     `attack_anims.rs`, with the game smoke `npc-launcher-round`.
 
-- Parts that rest hidden (2026-11-15): an NPC's or co-op puppet's weapon shape under a
+- Parts that rest hidden (2026-11-15): an NPC's or online puppet's weapon shape under a
   `##` node the model's own controllers hide at rest (Another Millenia's revolvers'
   `##SpeedLoader`, a child of `##swmCylinder` 2.15 units behind it [observed:
   `SW38SSB.nif`]) spawns hidden and carries `nvf_play::StaysHidden`: a change to the

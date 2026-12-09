@@ -103,6 +103,7 @@ people building the same thing:
    python -m unittest discover -s tools/stress/tests
    python -m unittest discover -s tools/profile/tests
    python -m unittest discover -s tools/release/tests
+   python -m unittest discover -s tools/terms/tests
    ```
 
    These are the commands CI runs (the cargo deny ones need `cargo install cargo-deny`).

@@ -1360,7 +1360,7 @@ fn allies_stay_out_of_a_fight_a_script_forced_until_the_target_fights_back() {
 }
 
 #[test]
-fn a_forced_fight_with_another_co_op_player_brings_no_allies() {
+fn a_forced_fight_with_another_online_player_brings_no_allies() {
     // Overnight item 73 (2026-11-07 online playtest): at the end of the Silver Rush scene
     // the Van Graffs attacked the guest. Soren's StartCombat on the player sets him on
     // the guest's actor too (another player is attacked whenever the player would be),

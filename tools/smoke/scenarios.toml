@@ -238,6 +238,11 @@ name = "workflow permissions and pins"
 paths = [".github/workflows/", "tools/release/"]
 cmd = ["python", "-m", "unittest", "discover", "-s", "tools/release/tests"]
 
+[[check]]
+name = "old online terminology"
+paths = ["**"]
+cmd = ["python", "-m", "unittest", "discover", "-s", "tools/terms/tests"]
+
 # ------------------------------------------------------------------ renderer, sky, image space
 
 [[scenario]]

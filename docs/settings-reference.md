@@ -927,7 +927,7 @@ Each control is one of the Controls tab's own rows (`controls:bind:` and its nam
 Questions, Minigames, Minigame Stakes and Photo Mode, in that order. The two entries below
 cover them all.
 
-The last four hold the screens' own controls (owner 2026-11-22): answering a co-op question
+The last four hold the screens' own controls (owner 2026-11-22): answering an online question
 (Accept Y / A, Decline N / B), the minigames (Start / Next Space / A, Leave Tab / B, the
 numbered choices 1-5 / D-pad and Y, bets Q E / LB RB, Back to the Menu R / X, Throw the left
 button / RT, the knife race W A S D / Y X A B), a stake between two players (W A F R /

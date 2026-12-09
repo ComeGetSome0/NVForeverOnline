@@ -3798,7 +3798,7 @@ mod tests {
     }
 
     #[test]
-    fn a_co_op_head_is_drawn_whole_and_large_over_the_location_icons_and_off_the_arrow() {
+    fn an_online_head_is_drawn_whole_and_large_over_the_location_icons_and_off_the_arrow() {
         // The head's row listed first, so the file's order would draw the icon over it.
         let head = MarkerShown { icon: crate::online::heads::PLAIN.into(), head: true, ..marker(7, [0.3, 0.3], false) };
         let (mut ui, mut t) = (tree_changed(with_world), MapTiles::default());
@@ -3818,7 +3818,7 @@ mod tests {
     }
 
     #[test]
-    fn a_co_op_head_on_the_players_arrow_is_moved_beside_it_so_both_show() {
+    fn an_online_head_on_the_players_arrow_is_moved_beside_it_so_both_show() {
         // The guest a few metres from the host at world scale: the same spot as the arrow (0.5, 0.5).
         let head = MarkerShown { icon: crate::online::heads::PLAIN.into(), head: true, ..marker(7, [0.5, 0.5], false) };
         let (mut ui, mut t) = (tree_changed(with_world), MapTiles::default());

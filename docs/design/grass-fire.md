@@ -37,7 +37,7 @@ Code: `engine/nvf-play/src/grass_fire.rs` (the model, the ignition, the actors),
   kept, as burnt out (a patch still burning too), with its ground's height
   (`Fires::kept`). The next time the cell loads, those patches are ash and scorched
   ground again, even where no grass grows on this game, and do not burn twice
-  [design: owner 2026-11-15 via parity: grass burnt while a co-op player was elsewhere
+  [design: owner 2026-11-15 via parity: grass burnt while an online player was elsewhere
   must be burnt when that player arrives or joins]. Burnt grass lasts for the session; it
   is not kept in saves. Log: `grass fire: cell (x, y) loaded again: <n> patches burnt
   before are burnt here again (<m> kept elsewhere)`.
@@ -113,7 +113,7 @@ Code: `engine/nvf-play/src/grass_fire.rs` (the model, the ignition, the actors),
   `grass fire fx: <n> drawn (cap 200), <m> near (cap 24 within 400), …`. (The ambient `fxfiresmall01.nif` holds no particle
   system or shape of its own and drew nothing.)
 
-## 6a. Co-op
+## 6a. Online
 
 - The host decides [design]: only the host lights, spreads and puts out fires and burns
   NPCs. Each patch the host lights goes to every guest as a reliable `GrassFire` effect

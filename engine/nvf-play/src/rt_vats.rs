@@ -948,7 +948,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_lock_takes_the_vats_key_in_co_op_or_with_the_real_time_style() {
+    fn the_lock_takes_the_vats_key_in_online_or_with_the_real_time_style() {
         let mut rt = RtVats::default();
         assert!(!rt.active(), "solo keeps VATS mode");
         // Solo with the V.A.T.S. style Real time: the lock.

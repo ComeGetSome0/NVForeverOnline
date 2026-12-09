@@ -184,7 +184,7 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   at about 60 frames a second, some shots left in the pull's frame from the last clip's
   fading pose: 9 of 15 left-gun shots left part way to the right gun [observed:
   NVForever run of 2026-11-10].
-- **NPCs and co-op puppets holding a weapon** (`engine/nvforever/src/anim_overrides.rs`)
+- **NPCs and online puppets holding a weapon** (`engine/nvforever/src/anim_overrides.rs`)
   take the third-person (`_male`) files of the entries that name the weapon and have no
   condition, sorted as the player's are (priority, then load order) [hypothesis: a guest's
   puppet has no actor on the guest's side, so conditions cannot be tested for it; the
@@ -206,7 +206,7 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   while the actor is hurt; kNVSE's page names a `Hurt` folder for crippled legs];
   `_A`/`_B`/`_1`/`_2` variants of an attack are not picked at random, as the page says
   kNVSE does (the plain file plays; a WEAP attack animation naming the variant plays it).
-- NPCs and co-op puppets take only an entry's base files: its `Mod1`–`Mod3` buckets and
+- NPCs and online puppets take only an entry's base files: its `Mod1`–`Mod3` buckets and
   `chances.txt` picks, resolved game-side for an actor (`Game::anim_overrides` /
   `Game::anim_overrides_now`), are not given to them (`Game::weapon_anim_files`).
 - The group of a file from its sequence name instead of its file name, and engine-side

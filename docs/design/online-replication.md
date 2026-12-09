@@ -1,7 +1,7 @@
-# Co-op: engine-level replication (design proposal)
+# Online: engine-level replication (design proposal)
 
 Status: **proposal for the owner's decision** (2026-11-07). Nothing here is built yet.
-Private co-op fork only.
+Private online fork only.
 
 ## 1. Why
 
@@ -24,7 +24,7 @@ each machine, so it can differ. These overnight-queue items are all that one fau
 
 Each one is fixed by adding another special case.
 
-The goal is **Dying Light-style co-op at engine level.** The host's game is the one world.
+The goal is **Dying Light-style online at engine level.** The host's game is the one world.
 A guest's game is a view of it, plus the guest's own player. Bandwidth and processing stay
 small enough for home connections and the same PCs that run the game today.
 
@@ -34,7 +34,7 @@ small enough for home connections and the same PCs that run the game today.
   byte-identical.
 - **R2. Scripts act exactly as they do now, on the host.** Every quest, object, effect and
   extender script keeps running in the host's `Game::tick` (game.rs:3394), unchanged. Its
-  results become the world every player sees. No script is rewritten for co-op, and mod
+  results become the world every player sees. No script is rewritten for online, and mod
   scripts (Qwib, Burning Campfire, JIP/NVSE functions) work as they do solo.
 - **R3. A guest's game runs no world logic.** That means no quest, object or OnLoad
   scripts on world refs, no AI, no leveled rolls for world refs and no spawns. Its world
@@ -58,7 +58,7 @@ times (`HIT_COPIES`) and de-duplicated, and state is re-sent until it lands.
 - there is no delta encoding;
 - 29 NPCs fit in a packet.
 
-**Guest world logic still running.** `Game::tick` has no co-op gate, so the guest runs
+**Guest world logic still running.** `Game::tick` has no online gate, so the guest runs
 quest GameMode, object scripts, OnLoad, carried-item scripts and OnOpen/OnClose. Then the
 host's state overwrites the results afterwards: presence, doors, positions, deaths,
 speech. AI is off on the guest (`actors_ai_off`).
@@ -109,8 +109,8 @@ Still local on the guest:
 | Cosmetics: particles, debris, ragdoll settle, footsteps, ambient loops from replicated state | Each game | Local, never replicated |
 
 Scripts that name `player` still mean the host's player, as now. A guest's action that runs
-a script reaches it as its stand-in actor (`coop_actors`, `as_player`), which the AI and
-conditions already treat as a player. That is the one place co-op touches script meaning,
+a script reaches it as its stand-in actor (`online_actors`, `as_player`), which the AI and
+conditions already treat as a player. That is the one place online touches script meaning,
 and it already exists.
 
 ## 5. Layer 1: determinism (zero bytes for what both can compute)
@@ -276,7 +276,7 @@ of them are already `EventKind` or `ScriptEffect` values:
 | Effect visuals (shaders, explosions, projectiles) | effect, ref or position | Partly |
 
 **Which players see a player-facing effect.** Scripts address `player` (the host). For
-co-op, the rule is a table per effect kind:
+online, the rule is a table per effect kind:
 
 - World effects (sound at a ref, an explosion) go to everyone in range.
 - Story presentation (fades, cinematic cameras, DLC intros, quest messages) goes to
@@ -310,7 +310,7 @@ are it'll come up once that menu closes".
   Jed's 250-unit greeting). Guests not within sight are left where they are, and the
   host waits for them until each is near (`Repl::wait_for`). The move itself is not held
   (a MoveTo runs mid-script).
-- **The prompts** are the co-op invitation's banner (`nvf_play::online::social::StoryPrompt`):
+- **The prompts** are the online invitation's banner (`nvf_play::online::social::StoryPrompt`):
   the host's "WAITING FOR PLAYERS..." with no keys; a far guest's "<HOST> IS WAITING FOR
   YOU" with only "Y) Teleport to the host" (refused in combat), which neither lapses nor
   can be declined. A prompt shows only while that player is in `PlayState::Playing` and
@@ -334,7 +334,7 @@ are it'll come up once that menu closes".
   7 s before). EnablePlayerControls still lets every group go, and the 3 s rule stands.
 - **Not held**: add-on starts that are no conversation (the DM signal, the Lonesome Road
   tunnel): the far guests are left behind and waited for, but the start itself goes on.
-- Log: `co-op: story wait: …`; checked by the laptop runs story-near-3, story-far-3 and
+- Log: `online: story wait: …`; checked by the laptop runs story-near-3, story-far-3 and
   story-far-3b (2026-11-09); the menu hold by the unit test
   `a_menu_holds_the_teleport_offer_until_it_closes`.
 
@@ -371,8 +371,8 @@ OnAdd, OnEquip, OnHit and so on) as the host's own player:
     allowed result scripts (open barter, swap chips) run there as R2 requires, and the
     guest's menu shows the lines the host sends.
   - Forced greetings and scripted conversations never start with a guest, as now
-    (`coop_guest` in dialogue.rs).
-  - **The host's own conversation holds the quests its lines name (2026-11-15).** In co-op
+    (`online_guest` in dialogue.rs).
+  - **The host's own conversation holds the quests its lines name (2026-11-15).** In online
     the world does not pause for the host's conversation (`Game::no_pause`), so quest
     GameMode blocks kept running in it, which they never do in the original: a
     conversation is a menu, and GameMode does not run while one is open

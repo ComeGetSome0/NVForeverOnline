@@ -3865,7 +3865,7 @@ mod tests {
     }
 
     #[test]
-    fn a_co_op_session_gets_the_classic_style_with_the_clock_running() {
+    fn an_online_session_gets_the_classic_style_with_the_clock_running() {
         // Solo: the settings' style and slowdown.
         assert_eq!(entry_style(false, VatsStyle::DeadEye, 1.0), (VatsStyle::DeadEye, classic::clock_scale(1.0)));
         assert_eq!(entry_style(false, VatsStyle::Classic, 1.0), (VatsStyle::Classic, 0.0));

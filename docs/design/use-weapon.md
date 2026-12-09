@@ -98,7 +98,7 @@ During Combat, read from the use's own package as `Game::package_def` gives it):
   President Kimball dies only by his script's `OnHit` block for that sniper (VHDKimballScript,
   SCPT 0x0013259F, KillActor); until 2026-11-10 a harmless hit ran no block and the
   assassination never happened (overnight item 171)]. The target does not react to it
-  otherwise [hypothesis]. On a co-op guest NPCs' hits stay the host's.
+  otherwise [hypothesis]. On an online guest NPCs' hits stay the host's.
 - **Targets** [design, #2652; `use_weapon::target_place`]: drawn actors keep their posed
   chest aim point. Any other present reference uses its current position
   (`fnv_ai::goal::place_of_ref`) plus the base OBND centre, or the position itself

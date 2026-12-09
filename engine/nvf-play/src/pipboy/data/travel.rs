@@ -627,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn co_op_trips_pass_no_time() {
+    fn online_trips_pass_no_time() {
         assert_eq!(trip_hours(3.5, 0), 3.5, "solo: the walk's hours");
         assert_eq!(trip_hours(3.5, 1), 0.0);
         assert_eq!(trip_hours(3.5, 3), 0.0);
