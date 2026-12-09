@@ -191,6 +191,7 @@ pub fn share_containers_server(
     mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut scripts: Option<NonSendMut<super::scripting::Scripts>>,
 ) {
     let srepl = &mut *srepl;
     let chars = &mut *chars;
@@ -395,6 +396,18 @@ pub fn share_containers_server(
                 };
                 // Locked here: its lock was not opened (§26.20).
                 let reach = reach.and_then(|d| if locked(sim, container) { Err("locked here".to_string()) } else { Ok(d) });
+                // The scripts' `can_take` hook (§26.63): a script may keep an item in.
+                let reach = match (put, reach.is_ok(), sessions.if_live(id), scripts.as_deref_mut().filter(|s| s.hooks("can_take")), script.as_deref().and_then(|s| s.rt.as_ref())) {
+                    (false, true, Some(session), Some(sc), Some(rt)) => {
+                        let ed = |f: u32| rt.game.data.edid_of.get(&FormId(f)).cloned().unwrap_or_else(|| format!("{f:08X}"));
+                        let item_ed = ed(item);
+                        match sc.hook(&nvf_lua::Hook::CanTake { who: super::scripting::who_in(&online_state.peers, &sessions, session), container: ed(container), item: item_ed }) {
+                            Some(nvf_lua::Answer::Allow(Err(why))) => Err(why),
+                            _ => reach,
+                        }
+                    }
+                    _ => reach,
+                };
                 let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, &sessions) };
                 let (done, reply, why) = stash_move(&mut persist.ops, &mut live, key, &name(id), (id, put), (container, item, count), reach.map(|_| ()));
                 if !why.is_empty() {

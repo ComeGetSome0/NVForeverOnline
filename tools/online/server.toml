@@ -150,6 +150,22 @@ snapshot-minutes = 5
 # How long a dead player's body stays, minutes.
 corpse-minutes = 30
 
+[scripts]
+# The server's Lua scripts (online-server.md 26.63): a folder of packages, a folder each
+# with its main.luau and package.toml (the examples and their README: tools/online/scripts).
+# The scripts run on the server only. Empty: none.
+scripts = ''
+# The scripts' time a frame, all packages together, in milliseconds; past it the rest wait
+# for the next frame.
+lua-budget-ms = 2
+# The longest one script's call may run (ms): past it the call is cut, and a package cut
+# three times in a minute is turned off until `lua reload <package>`.
+lua-call-ms = 5
+# The longest one hook may run (ms): the chat filter, damage, XP... wait for its answer.
+lua-hook-ms = 0.5
+# Each package's memory, in MB.
+lua-memory-mb = 64
+
 [bank]
 # The bank (one caps balance for each character, at the bank terminals; online-server.md
 # section 26.59). Each key may be left out: its default is given.

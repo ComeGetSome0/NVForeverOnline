@@ -43,7 +43,7 @@ pub mod kind {
     /// Both ways: an online server's own terminals, their pages drawn by the player's game
     /// ([`Term`]).
     pub const TERM: u8 = 14;
-    /// Both ways: a window an online server's script shows ([`Window`], §26.61).
+    /// Both ways: a window an online server's script shows ([`Window`], §26.63).
     pub const WINDOW: u8 = 15;
 }
 
@@ -222,7 +222,7 @@ pub fn unpack_gm(item: &[u8]) -> Option<Gm> {
     r.0.is_empty().then_some(m)
 }
 
-/// A window an online server's script shows its player (online-server.md §26.61): the
+/// A window an online server's script shows its player (online-server.md §26.63): the
 /// server says what is in it, the client draws it with its own widgets, a press goes back
 /// with the window's and button's ids (and the line picked, the words typed). No code
 /// travels: the client knows only these few kinds of content.

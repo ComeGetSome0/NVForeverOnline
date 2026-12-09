@@ -1,0 +1,12 @@
+# A daily reward (online-server.md 26.63): once a day of real time, each character gets
+# caps and an item when it comes into the world, or with /daily.
+enabled = true
+permissions = ["items", "chat"]
+
+[config]
+# Hours of real time between two rewards of one character.
+hours = 20
+caps = 100
+# An item's Editor ID ('' for none) and how many.
+item = "Stimpak"
+count = 2

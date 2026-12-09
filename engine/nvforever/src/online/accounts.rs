@@ -212,7 +212,7 @@ fn fail(map: &mut BTreeMap<String, (u32, Instant)>, key: &str, now: Instant) {
 }
 
 /// The server, each frame (module notes).
-pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut sessions: ResMut<crate::online::Sessions>) {
+pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut sessions: ResMut<crate::online::Sessions>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
     let chars = &*chars;
     let online_state = &mut *online_state;
     let (sheets, heard): (Vec<_>, Vec<_>) = std::mem::take(&mut online_state.repl.account_in).into_iter().partition(|(_, m)| matches!(m, Account::SheetPart { .. } | Account::SheetAnswer { .. }));
@@ -284,6 +284,16 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
                     if let Some(why) = why {
                         info!("accounts: player {}'s {} as {name:?} refused: {why} (session {})", sid.slot(), if register { "registration" } else { "log-in" }, sid.generation);
                         store.audit("plugins refused", &name, &why);
+                        refuse(&why);
+                        continue;
+                    }
+                }
+                // The scripts' `can_login` hook (§26.63): a script may refuse it.
+                if let Some(sc) = scripts.as_deref_mut().filter(|s| s.hooks("can_login")) {
+                    let address = from.map_or(String::new(), |a| a.to_string());
+                    if let Some(nvf_lua::Answer::Allow(Err(why))) = sc.hook(&nvf_lua::Hook::CanLogin { account: name.clone(), address }) {
+                        info!("accounts: player {}'s {} as {name:?} refused by a script: {why} (session {})", sid.slot(), if register { "registration" } else { "log-in" }, sid.generation);
+                        store.audit("log-in refused", &name, &format!("by a script: {why}"));
                         refuse(&why);
                         continue;
                     }

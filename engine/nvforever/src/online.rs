@@ -157,6 +157,7 @@ mod content_http;
 mod zip;
 mod wagers;
 mod terminals;
+mod script_windows;
 mod replication;
 mod leave;
 pub mod predict;
@@ -172,7 +173,7 @@ pub use server::admin::note_load_order;
 use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
-pub use server::{admin, events, loot, respawn, snapshot, vendors};
+pub use server::{admin, events, loot, respawn, scripting, snapshot, vendors};
 pub(crate) use server::bank;
 pub(crate) use server::lang;
 use server::{areas, authority, checks, far_combat, gate, hits, holdings, needs, ownership, passages, sessions};
@@ -524,7 +525,7 @@ impl Plugin for OnlinePlugin {
         } else if let Some(join) = c.join.clone() {
             online_state.start_joining(&join);
         }
-        app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::online::progress::OnlineProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin, nvf_play::chat::ChatPlugin, nvf_play::gm_window::GmWindowPlugin))
+        app.add_plugins((nvf_play::lobby::LobbyPlugin, nvf_play::online::progress::OnlineProgressPlugin, nvf_play::account_screen::AccountScreenPlugin, nvf_play::special_window::SpecialWindowPlugin, nvf_play::joining::JoiningPlugin, nvf_play::chat::ChatPlugin, nvf_play::gm_window::GmWindowPlugin, nvf_play::script_window::ScriptWindowPlugin))
             .insert_resource(online_state)
             .insert_resource(sessions)
             .init_resource::<PersistenceQueue>()
@@ -1910,7 +1911,7 @@ fn take_events(
     (mut sim, mut script, _quest_lines): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::quest_messages::QuestMessages>>),
     (mut opened, real, mut tables, mut anims_out, mut anims_in): (MessageReader<LockOpened>, Res<Time<Real>>, Option<ResMut<Tables>>, MessageReader<crate::consume_anims::SendAnim>, MessageWriter<crate::consume_anims::PeerAnim>),
     (joined, mut knock, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
-    (mut phys, parts, loc, mut zones, mut fires): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>, ResMut<zones::Zones>, ResMut<campfires::Shared>),
+    (mut phys, parts, loc, mut zones, mut fires, mut scripts): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>, ResMut<zones::Zones>, ResMut<campfires::Shared>, Option<NonSendMut<server::scripting::Scripts>>),
 ) {
     let crepl = &mut *crepl;
     let pres = &mut *pres;
@@ -2301,6 +2302,23 @@ fn take_events(
                         if zones.zone_of_hit(&sim.world, by, h.target, now).is_some() {
                             refuse(&mut persist.ops);
                             continue;
+                        }
+                    }
+                    // The scripts' `can_damage` and `damage` hooks on a player's hit on a
+                    // player (§26.63): refused, or its damage changed.
+                    if let (true, Some(attacker), Some(sc)) = (on_player, act.map(|a| a.session), scripts.as_deref_mut().filter(|s| s.hooks("can_damage") || s.hooks("damage"))) {
+                        if let Some(victim) = online_state.peers.stand_ins(&sessions).into_iter().find(|(_, (a, _))| *a == Some(h.target)).map(|(s, _)| s) {
+                            let (aw, vw) = (server::scripting::who(online_state, &sessions, attacker), server::scripting::who(online_state, &sessions, victim));
+                            if let Some(nvf_lua::Answer::Allow(Err(why))) = sc.hook(&nvf_lua::Hook::CanDamage { attacker: aw.clone(), victim: vw.clone() }) {
+                                info!("online: {}'s hit on {} refused by a script: {why}", aw.name, vw.name);
+                                refuse(&mut persist.ops);
+                                continue;
+                            }
+                            if let Some(nvf_lua::Answer::Number(n)) = sc.hook(&nvf_lua::Hook::Damage { attacker: aw, victim: vw, amount: f64::from(h.dealt) }) {
+                                if n.is_finite() {
+                                    h.dealt = n.clamp(0.0, 1.0e6) as f32;
+                                }
+                            }
                         }
                     }
                     info!("online: player {} ({by}) hit {} for {:.1}", id + 1, h.target, h.dealt);
@@ -3713,7 +3731,7 @@ fn downed_body(
 /// save by anyone saving everyone, everyone down loading the last shared save): this
 /// game's role, whether every player is down (the host's view), what was heard and what
 /// to send.
-fn progress(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut p: ResMut<nvf_play::online::progress::OnlineProgress>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
+fn progress(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut p: ResMut<nvf_play::online::progress::OnlineProgress>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut scripts: Option<NonSendMut<server::scripting::Scripts>>) {
     let chars = &mut *chars;
     use nvf_play::online::progress::Role;
     let online_state = &mut *online_state;
@@ -3776,6 +3794,30 @@ fn progress(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::onli
                 }
             }
             continue;
+        }
+        // The scripts' `xp_reward` hook and `kill` event (§26.63): the XP a kill or an
+        // event's reward gives may be changed (the character and the player's screen get
+        // the same number).
+        let mut what = what;
+        if server() {
+            match &mut what {
+                nvf_play::online::progress::Shared::KillCredit { to, xp, killer, target, target_base, .. } => {
+                    if let Some(s) = sessions.current(*to) {
+                        if let Some(sc) = scripts.as_deref_mut() {
+                            *xp = server::scripting::xp_hook(sc, server::scripting::who(online_state, &sessions, s), *xp, "kill");
+                        }
+                        if *killer {
+                            server::scripting::kill(Some(s), *target, *target_base);
+                        }
+                    }
+                }
+                nvf_play::online::progress::Shared::OnlineReward { to, xp, .. } => {
+                    if let (Some(s), Some(sc)) = (sessions.current(*to), scripts.as_deref_mut()) {
+                        *xp = server::scripting::xp_hook(sc, server::scripting::who(online_state, &sessions, s), *xp, "reward");
+                    }
+                }
+                _ => {}
+            }
         }
         // The XP and karma the server's events give are on the player's character there
         // (`characters`, stage 3).

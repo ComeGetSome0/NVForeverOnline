@@ -5053,6 +5053,7 @@ dependencies = [
  "libloading",
  "nvf-assets",
  "nvf-dlss-files",
+ "nvf-lua",
  "nvf-net",
  "nvf-play",
  "nvf-store",

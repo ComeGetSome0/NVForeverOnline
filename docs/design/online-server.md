@@ -5892,3 +5892,86 @@ What the merge had to decide, where the bank and the review changed the same lin
 
 **Checked**: clippy (`nvforever`, `nvf-play`, `nvf-net`, `nvf-store`, `--all-targets
 -D warnings`) only; no build, tests or live check (the owner asked to merge and push now).
+
+### 26.63 Lua on the server: the owner's scripts, run by the server only (2026-12-09)
+
+The design (owner-approved, 2026-12-09): an online server runs its owner's scripts in
+Luau, embedded by `mlua` (the `luau` feature: Luau's own sandbox, its interrupt and memory
+limit; no C library on the players' side). The players' games get no script and run none;
+the protocol carries no code. A script acts only by asking for an action that the server
+makes through its own paths. The owner's answers to the design's questions: only the
+owner and the admins write scripts, but each package still names its permissions; Luau;
+native now (no WASM); the first scripts are a daily reward, `/online` and a PvP arena;
+`events.toml`, `loot.toml` and `vendors.toml` stay; a reload is a console command (a
+watcher later); the bank's Lua API comes later.
+
+**The host** (`engine/nvf-lua`, no Bevy): a package is a folder of the scripts' folder
+(server.toml `scripts`), its `main.luau` and `package.toml` (`enabled`, `permissions`,
+`[config]`), its own Lua state, globals and memory limit. The sandbox: `io`, `os`, `debug`,
+`loadstring`, `getfenv`, `setfenv` are not there; `require` loads only the package's own
+files; `print` goes to the log. Limits (server.toml `lua-budget-ms` 2, `lua-call-ms` 5,
+`lua-hook-ms` 0.5, `lua-memory-mb` 64): a call past its time is cut by Luau's interrupt;
+events wait for the next frame once the frame's budget is spent; three failures (errors or
+cuts) in a minute turn a package off and tell the admins (console and chat). A reload
+reads the package again and keeps the old one when the new one fails. The API (types in
+`tools/online/scripts/nvf.d.luau`, the owners' README beside it): events (`nvf.on`, 22 of
+them plus `ui`), hooks (`nvf.hook`: `chat_filter`, `can_login`, `can_damage`, `damage`,
+`xp_reward`, `barter_price`, `can_take`, each package asked in turn with the value the one
+before gave), commands, timers (`after`, `every`, `at` a game hour), players (a handle by
+session: a player who left answers `nil` with a warning), the world, the chat, the
+events, a key-value store kept in the database (schema 13, `script_kv`, by package; JSON
+values of at most 64 KB), quest rules, windows. Permissions: `chat`, `players.write`,
+`items`, `world.write`, `world.console`, `quests`, `hooks`; an action without its
+permission is an error at its call. 12 unit tests (actions, permissions, a cut endless
+loop turning its package off, the sandbox, hooks in turn, commands and the store across a
+reload, a failed reload, timers, stale handles, windows and quest rules, the memory limit,
+the examples).
+
+**On the server** (`online/server/scripting.rs`, a non-`Send` resource, after `Simulate`,
+before `Commit`): started once the database is read and the world is up; joins, readiness,
+leaving, cells, levels and XP are read off the server's own tables; other systems note
+their events in a queue (`scripting::emit`: chat lines, commands, kills, deaths and
+respawns, item operations, the events' doors, the respawn's objects, quest starts, window
+buttons). The view the scripts read (players with level, XP, health, cell, place,
+inventory by Editor ID; the events' states; the game hour) is made when a script will run.
+The actions are made the way the operator's own are: items through the operations
+(`server::ops`, kind `script:<package>`, in the journal and the database), a kick through
+the sessions, a teleport through `life` with the authority's expected arrival, chat lines
+and notices their own way, everything else (heal, kill, actor values, spawns, locks, a
+quest's start and stage) as console lines on the server's game. The hooks are asked in
+the middle of their systems: the chat (`chat_filter`, then the `chat` event; `/name` runs
+a script's command, an admin's only for admins), the accounts (`can_login`), a player's hit
+on a player (`can_damage`, `damage`: after the safe zones, so only with `pvp = 'on'`),
+the progression (`xp_reward` on a kill's and an event reward's XP: the character and the
+player's screen get the same number; the `kill` event), the barter (`barter_price` when the
+barter opens, on the price of a unit of value; the factor kept for that player and merchant
+so the server's check of the barter uses the same prices), the shared containers
+(`can_take`).
+
+**Quests**: quests stay GECK quests; `nvf.quests.rule(edid, {cooldown, per, min_players,
+message})` sets a rule on the server's game (`fnv_game::quest_rules`): `start_quest` and
+`set_stage` of a quest held by its rule do nothing (the log says `online_quest_rule`), the
+player is told why, the start's time is kept in the store (package `_quests`) so a restart
+keeps the cooldown.
+
+**Windows** (protocol 186, reliable item kind 15 `WINDOW`, on the operations' lane): the
+server sends a window's content (title, text, a list, buttons, an input line), the
+player's game draws it with its own widgets (`nvf_play::script_window`: Up/Down a line,
+Left/Right a button, Enter, Escape closes as `close`; the keyboard held while it is up) and
+sends back the press; the package that showed it hears it (the window's own `on`, else
+`ui` listeners).
+
+**The console**: `lua` (each package: on or off, time, memory, calls, errors, cuts,
+commands), `lua reload [<package>|all]`, `lua off <package>`, `lua run <package> <code>`,
+a script's command by its name; `help` lists the scripts' commands; `NVF-STATUS` has
+`lua_ms` (the most and the average a frame in the last second). `stop` and `restart` let
+the scripts hear `server_stop`/`server_restart` in the same frame and their store's writes
+go to the database before the server quits.
+
+**Examples** (`tools/online/scripts`): `daily-reward` (caps and an item once every 20 h of
+real time, by character, kept in the store; `/daily`), `online` (`/online` in a window),
+`arena` (players hurt one another only in the arena's cell, set in its `package.toml`; a
+win pays caps; `/arena top`, `join`, admins' `open`/`close`).
+
+Merged with the bank (§26.59): `script_kv` is schema 13 after the bank's 12, the windows'
+kind 15 and protocol 186 after the bank's terminal kind 14 and 185.

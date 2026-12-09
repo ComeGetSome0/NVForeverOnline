@@ -466,7 +466,7 @@ impl Ops {
             return Outcome::Refused(why);
         }
         let taken = apply(h, &cmd.plan, &cmd.how);
-        // The Lua scripts hear each player's change (`item_op`, §26.61).
+        // The Lua scripts hear each player's change (`item_op`, §26.63).
         if super::scripting::on() {
             let mut by: BTreeMap<SessionId, Vec<(u32, i64)>> = BTreeMap::new();
             for ((h, f), n) in cmd.plan.net() {

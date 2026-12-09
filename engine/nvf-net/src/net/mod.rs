@@ -190,7 +190,7 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 185 (26.59, the bank's stage B1): an online server's own terminals (`repl::Term`,
 /// reliable item kind `repl::kind::TERM`): the server names them, the player's game draws
 /// the server's pages and sends back the row chosen.
-/// 186 (26.61, Lua on the server): a script's windows (`repl::Window`, reliable item kind
+/// 186 (26.63, Lua on the server): a script's windows (`repl::Window`, reliable item kind
 /// `repl::kind::WINDOW`).
 pub const VERSION: u16 = 186;
 

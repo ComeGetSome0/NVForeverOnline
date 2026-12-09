@@ -1,0 +1,11 @@
+# The server's Lua scripts (online-server.md §26.63, smoke online-lua-scripts): their commands
+# in the chat, a line for everyone past the chat filter, a PvP hit the arena example refuses.
+wait 10
+say /online
+say /daily
+say /daily
+say /arena top
+say hello from a bot
+@2 wait 14
+@2 hit player Tester1 5
+@2 say /online

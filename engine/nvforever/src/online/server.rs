@@ -25,7 +25,7 @@ pub(super) mod placed;
 pub mod respawn;
 pub(super) mod revisions;
 pub mod roles;
-pub(super) mod scripting;
+pub mod scripting;
 pub(super) mod sessions;
 pub mod snapshot;
 pub mod vendors;
@@ -97,7 +97,7 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, (characters::keep_characters, (placed::placed_server, snapshot::take_snapshots)).chain().in_set(Commit))
         // Replicate: what the stream carries of this frame, before it is written.
         .add_systems(Update, (replication::dismember_out, replication::grass_fire_out, replication::corpses_out).before(replication::replicate).in_set(Replicate))
-        // §26.61: the server's Lua scripts, after the world's frame and before it is kept.
+        // §26.63: the server's Lua scripts, after the world's frame and before it is kept.
         .add_systems(Update, scripting::scripts_server.after(Simulate).before(Commit))
         .add_systems(Last, leave::host_ends);
     app.insert_non_send(scripting::Scripts::default());

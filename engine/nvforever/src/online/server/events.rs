@@ -224,6 +224,13 @@ pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
 static ASKED: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
 /// Each event's state in words, for `events`.
 static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Each event's name and whether it is open, for the scripts (§26.63).
+static STATES: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+/// Each event's name and whether it is open (the scripts' `nvf.events.list`).
+pub(in crate::online) fn states() -> Vec<(String, bool)> {
+    STATES.lock().map(|s| s.clone()).unwrap_or_default()
+}
 
 /// `event open|close <name>` (admin): `Err` when no event has that name.
 pub(in crate::online) fn ask(name: &str, open: bool) -> Result<String, String> {
@@ -443,6 +450,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
     let asked: Vec<(String, bool)> = ASKED.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
     let Some(running) = ev.running.as_mut() else { return };
     let mut shown = Vec::new();
+    let mut states = Vec::new();
     for run in running.iter_mut() {
         let Some(f) = run.found.clone() else {
             shown.push(format!("{}: not running (its door or cell was not found; see the log)", run.rule.name));
@@ -513,6 +521,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                     run.said.clear();
                     announce(online_state, &words(&rule.say_open, &f.title, rule.open));
                     info!("event: {} open: door {} unlocked", f.title, f.door);
+                    super::scripting::emit(nvf_lua::Event::EventOpen { name: rule.name.clone() });
                 }
             }
             Phase::Open { shuts, next } => {
@@ -528,10 +537,12 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                     run.said.clear();
                     announce(online_state, &words(&rule.say_close, &f.title, 0.0));
                     info!("event: {} shut: door {} locked, {moved} players moved out, {} still inside", f.title, f.door, inside(online_state, f.cell).len());
+                    super::scripting::emit(nvf_lua::Event::EventClose { name: rule.name.clone() });
                 }
             }
         }
         let inside_now = inside(online_state, f.cell).len();
+        states.push((rule.name.clone(), matches!(run.phase, Phase::Open { .. })));
         shown.push(match run.phase {
             Phase::Shut { opens } => format!("{} ({}): shut, opens in {:.1} min; {inside_now} players inside", rule.name, f.title, left(opens, now)),
             Phase::Open { shuts, .. } => format!("{} ({}): open, shuts in {:.1} min; {inside_now} players inside", rule.name, f.title, left(shuts, now)),
@@ -539,6 +550,9 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
     }
     if let Ok(mut s) = SHOWN.lock() {
         *s = shown;
+    }
+    if let Ok(mut s) = STATES.lock() {
+        *s = states;
     }
 }
 

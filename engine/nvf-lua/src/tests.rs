@@ -275,3 +275,25 @@ fn the_memory_limit_holds() {
     let st = h.status();
     assert_eq!(st[0].errors + st[0].cuts, 1, "{:?}", h.take_log());
 }
+
+/// The examples in tools/online/scripts load, and do what their README says: /online shows
+/// a window, the daily reward gives once a day, the arena refuses a hit outside it.
+#[test]
+fn the_example_packages_load_and_work() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/scripts");
+    let mut h = Host::new(&dir, Limits::default());
+    assert_eq!(h.load_all(), vec!["arena".to_string(), "daily-reward".to_string(), "online".to_string()], "{:?}", h.take_log());
+    h.set_view(one_player());
+    h.emit(Event::Command { who: Some(who(7, "Ann")), package: "online".into(), name: "online".into(), args: vec![], line: String::new() });
+    h.emit(Event::Command { who: Some(who(7, "Ann")), package: "daily-reward".into(), name: "daily".into(), args: vec![], line: String::new() });
+    h.emit(Event::Command { who: Some(who(7, "Ann")), package: "daily-reward".into(), name: "daily".into(), args: vec![], line: String::new() });
+    h.tick(clock(1.0), 8.0);
+    let acts: Vec<Action> = h.take_actions().into_iter().map(|a| a.2).collect();
+    assert!(matches!(&acts[0], Action::Window { window, .. } if window.list.len() == 1 && window.list[0].starts_with("Ann, level 3")), "{acts:?}");
+    let gives = acts.iter().filter(|a| matches!(a, Action::Give { .. })).count();
+    assert_eq!(gives, 2, "caps and the item, once: {acts:?}");
+    assert!(matches!(acts.last(), Some(Action::Notify { text, .. }) if text.starts_with("Your daily reward is ready again in")), "{acts:?}");
+    let refused = h.hook(&Hook::CanDamage { attacker: who(7, "Ann"), victim: who(7, "Ann") });
+    assert!(matches!(refused, Some(Answer::Allow(Err(_)))), "{refused:?}");
+    assert!(h.take_store_writes().iter().any(|(p, k, _)| p == "daily-reward" && k == "last:Ann-1"));
+}

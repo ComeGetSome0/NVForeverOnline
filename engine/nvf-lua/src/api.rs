@@ -1,4 +1,4 @@
-//! The `nvf` table a package's scripts call (docs/design/online-server.md §26.61; the types
+//! The `nvf` table a package's scripts call (docs/design/online-server.md §26.63; the types
 //! for editors: tools/online/scripts/nvf.d.luau). Every name is NVForever's own.
 
 use crate::*;
@@ -386,9 +386,9 @@ pub(crate) fn ask_hook(lua: &Lua, f: &Function, h: &Hook, before: Option<&Answer
             let was = was_num(*amount);
             num(f.call((player(lua, who)?, was, why.clone()))?, was)
         }
-        Hook::BarterPrice { who, item, price, buying } => {
+        Hook::BarterPrice { who, merchant, price, buying } => {
             let was = was_num(*price);
-            num(f.call((player(lua, who)?, item.clone(), was, *buying))?, was)
+            num(f.call((player(lua, who)?, merchant.clone(), was, *buying))?, was)
         }
     }
 }

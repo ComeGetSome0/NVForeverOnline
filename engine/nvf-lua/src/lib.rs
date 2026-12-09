@@ -1,4 +1,4 @@
-//! An online server's Lua scripts (private fork, docs/design/online-server.md §26.61): the
+//! An online server's Lua scripts (private fork, docs/design/online-server.md §26.63): the
 //! server owner's packages of Luau scripts, run on the server only (no client gets or runs
 //! them), acting on the world only through the server's own ways.
 //!
@@ -163,6 +163,9 @@ struct Package {
     cuts: u64,
 }
 
+/// A package's store and the keys written since the database last took them.
+type Shared = (Rc<RefCell<Store>>, Rc<RefCell<BTreeSet<String>>>);
+
 /// The scripts on a server (module notes).
 pub struct Host {
     dir: PathBuf,
@@ -174,7 +177,7 @@ pub struct Host {
     /// The game hour of the last frame (for `nvf.at`).
     last_hour: Option<f32>,
     ids: Rc<Cell<u64>>,
-    stores: BTreeMap<String, (Rc<RefCell<Store>>, Rc<RefCell<BTreeSet<String>>>)>,
+    stores: BTreeMap<String, Shared>,
     log: Rc<RefCell<Vec<LogLine>>>,
     actions: Vec<(String, u64, Action)>,
     /// The milliseconds spent last frame (all packages), and in the window of the status.
@@ -225,7 +228,21 @@ impl Host {
         }
     }
 
-    fn store_of(&mut self, package: &str) -> (Rc<RefCell<Store>>, Rc<RefCell<BTreeSet<String>>>) {
+    /// The host's own values in the store under `package` (a name no package folder has,
+    /// such as one starting with `_`): key, value (JSON).
+    pub fn store_values(&self, package: &str) -> Vec<(String, String)> {
+        self.stores.get(package).map(|(s, _)| s.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
+    }
+
+    /// Keep the host's own value (JSON) under `package` and `key`; the database gets it with
+    /// the scripts' writes ([`Host::take_store_writes`]).
+    pub fn store_put(&mut self, package: &str, key: &str, value: &str) {
+        let (s, d) = self.store_of(package);
+        s.borrow_mut().insert(key.to_string(), value.to_string());
+        d.borrow_mut().insert(key.to_string());
+    }
+
+    fn store_of(&mut self, package: &str) -> Shared {
         self.stores.entry(package.to_string()).or_default().clone()
     }
 

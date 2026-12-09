@@ -1,5 +1,5 @@
 //! An online server's rules for quests that its Lua scripts set (private fork,
-//! docs/design/online-server.md §26.61): a quest of the server's plugin stays an ordinary
+//! docs/design/online-server.md §26.63): a quest of the server's plugin stays an ordinary
 //! GECK quest (stages, objectives, dialogue, its journal in the Pip-Boy); what GECK has no
 //! field for, a cooldown, the fewest players, is a rule by the quest's Editor ID that a
 //! script names (`nvf.quests.rule`). The server holds a start to it:

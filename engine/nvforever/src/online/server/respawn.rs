@@ -163,6 +163,10 @@ pub(in crate::online) fn seen(placed: &fnv_sim::refs::RefTable, players: &[(Plac
 
 /// A reset done: its log line, and its database rows forgotten.
 pub(in crate::online) fn after_reset(chars: &crate::online::ServerCharacters, game: &fnv_game::Game<'_>, r: &ObjectReset, why: &str) {
+    if super::scripting::on() {
+        let reference = game.data.edid_of.get(&r.reference).cloned().unwrap_or_else(|| format!("{:08X}", r.reference.0));
+        super::scripting::emit(nvf_lua::Event::ObjectRespawn { reference });
+    }
     let what = match r.kind {
         ClockKind::Died | ClockKind::Unique => "back alive at its place",
         ClockKind::Opened => "back to its contents",

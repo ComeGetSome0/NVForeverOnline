@@ -38,7 +38,7 @@
 //!   transaction as the rows (`Operation::banks`, `Operation::ledger`), so the sum of an
 //!   account's lines is its balance ([`Store::bank_check`]). A frozen account is a row of
 //!   `bank_frozen`.
-//! - **Script stores** (schema 13, §26.61): each Lua package's `nvf.store` values, as JSON
+//! - **Script stores** (schema 13, §26.63): each Lua package's `nvf.store` values, as JSON
 //!   by package and key ([`Store::script_rows`], [`Store::set_script`]).
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
@@ -238,7 +238,7 @@ pub const MIGRATIONS: &[&str] = &[
         reason   TEXT NOT NULL
     );
 ",
-    // 13 (online, Lua scripts, §26.61): each script package's key-value store
+    // 13 (online, Lua scripts, §26.63): each script package's key-value store
     // (`nvf.store`): its values as JSON, by package and key.
     "
     CREATE TABLE IF NOT EXISTS script_kv (
@@ -812,7 +812,7 @@ impl Store {
         self.db.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0)).optional()
     }
 
-    /// The script packages' stores (schema 13, §26.61): package, key, value (JSON).
+    /// The script packages' stores (schema 13, §26.63): package, key, value (JSON).
     pub fn script_rows(&self) -> Result<Vec<(String, String, String)>, Error> {
         let mut st = self.db.prepare("SELECT package, key, value FROM script_kv ORDER BY package, key")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;

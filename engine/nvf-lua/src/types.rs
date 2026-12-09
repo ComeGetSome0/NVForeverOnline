@@ -182,8 +182,10 @@ pub enum Hook {
     Damage { attacker: Who, victim: Who, amount: f64 },
     /// XP a player earns (`why`: "kill", "quest", "reward"): the number.
     XpReward { who: Who, amount: f64, why: String },
-    /// A price at a merchant (`buying`: the player buys): the number.
-    BarterPrice { who: Who, item: String, price: f64, buying: bool },
+    /// A player's prices at a merchant (its reference as hex), asked when the barter
+    /// opens: `price` is what one unit of an item's value costs the player (`buying`) or
+    /// fetches (selling); the number. Selling never pays more than buying costs.
+    BarterPrice { who: Who, merchant: String, price: f64, buying: bool },
     /// May a player take `item` out of `container` (a reference's Editor ID or hex id)?
     CanTake { who: Who, container: String, item: String },
 }

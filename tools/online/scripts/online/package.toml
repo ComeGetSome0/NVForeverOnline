@@ -1,0 +1,3 @@
+# /online (online-server.md 26.63): who is on the server, in a window.
+enabled = true
+permissions = []

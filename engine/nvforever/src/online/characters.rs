@@ -152,7 +152,7 @@ pub struct Kept {
     /// The server: the world's facts the database keeps and the days kept with the
     /// characters (§26.54), read at start, for `server::revisions`.
     kept_facts: Option<(Vec<nvf_store::FactRow>, Option<f64>)>,
-    /// The server: the Lua packages' stores the database keeps (§26.61), read at start, for
+    /// The server: the Lua packages' stores the database keeps (§26.63), read at start, for
     /// `server::scripting`.
     kept_scripts: Option<Vec<(String, String, String)>>,
     /// The server: players whose character is saved soon (XP, a level, a death came:
