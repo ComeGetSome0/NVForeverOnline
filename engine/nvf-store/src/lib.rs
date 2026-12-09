@@ -38,6 +38,8 @@
 //!   transaction as the rows (`Operation::banks`, `Operation::ledger`), so the sum of an
 //!   account's lines is its balance ([`Store::bank_check`]). A frozen account is a row of
 //!   `bank_frozen`.
+//! - **Script stores** (schema 13, §26.63): each Lua package's `nvf.store` values, as JSON
+//!   by package and key ([`Store::script_rows`], [`Store::set_script`]).
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
 //!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
@@ -234,6 +236,17 @@ pub const MIGRATIONS: &[&str] = &[
         at       INTEGER NOT NULL,
         who      TEXT NOT NULL,
         reason   TEXT NOT NULL
+    );
+",
+    // 13 (online, Lua scripts, §26.63): each script package's key-value store
+    // (`nvf.store`): its values as JSON, by package and key.
+    "
+    CREATE TABLE IF NOT EXISTS script_kv (
+        package TEXT NOT NULL,
+        key     TEXT NOT NULL,
+        value   TEXT NOT NULL,
+        at      INTEGER NOT NULL,
+        PRIMARY KEY (package, key)
     );
 ",
 ];
@@ -799,6 +812,18 @@ impl Store {
         self.db.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0)).optional()
     }
 
+    /// The script packages' stores (schema 13, §26.63): package, key, value (JSON).
+    pub fn script_rows(&self) -> Result<Vec<(String, String, String)>, Error> {
+        let mut st = self.db.prepare("SELECT package, key, value FROM script_kv ORDER BY package, key")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    /// A script package's value kept, or deleted (`None`).
+    pub fn set_script(&mut self, package: &str, key: &str, value: Option<&str>) -> Result<(), Error> {
+        set_script_in(&self.db, package, key, value)
+    }
+
     /// The stakes up (schema 7), by id.
     pub fn stakes(&self) -> Result<Vec<StakeRow>, Error> {
         let mut st = self.db.prepare("SELECT id, character, form, count, detail FROM stakes ORDER BY id")?;
@@ -927,6 +952,15 @@ impl Store {
         bank_check_in(&self.db)
     }
 
+    /// Every journal line of kind `kind` written at or after `since` (seconds since 1970),
+    /// oldest first: the transfers sent in the last day, for their limit after a restart
+    /// (§26.61).
+    pub fn bank_lines_since(&self, kind: &str, since: i64) -> Result<Vec<LedgerRow>, Error> {
+        let mut st = self.db.prepare("SELECT op, at, account, delta, balance_after, kind, other, detail FROM bank_ledger WHERE kind = ?1 AND at >= ?2 ORDER BY id")?;
+        let rows = st.query_map(params![kind, since], ledger_row)?;
+        rows.collect()
+    }
+
     /// The frozen accounts.
     pub fn bank_frozen(&self) -> Result<Vec<u32>, Error> {
         let mut st = self.db.prepare("SELECT account FROM bank_frozen ORDER BY account")?;
@@ -1016,6 +1050,11 @@ impl Store {
                 Op::Meta { key, value } => {
                     if let Err(e) = set_meta_in(&tx, &key, &value) {
                         errors.push(format!("the store's {key} could not be kept: {e}"));
+                    }
+                }
+                Op::Script { package, key, value } => {
+                    if let Err(e) = set_script_in(&tx, &package, &key, value.as_deref()) {
+                        errors.push(format!("script {package}'s {key} could not be kept: {e}"));
                     }
                 }
                 Op::AddAccount { name, hash, reply } => accounts.push((reply, add_account_in(&tx, &name, &hash).unwrap_or_else(|e| Err(format!("the account could not be made ({e})"))))),
@@ -1232,6 +1271,14 @@ fn fact_in(db: &Connection, f: &FactRow) -> Result<(), Error> {
     Ok(())
 }
 
+fn set_script_in(db: &Connection, package: &str, key: &str, value: Option<&str>) -> Result<(), Error> {
+    match value {
+        Some(v) => db.execute("INSERT OR REPLACE INTO script_kv (package, key, value, at) VALUES (?1, ?2, ?3, ?4)", params![package, key, v, now()])?,
+        None => db.execute("DELETE FROM script_kv WHERE package = ?1 AND key = ?2", params![package, key])?,
+    };
+    Ok(())
+}
+
 fn set_meta_in(db: &Connection, key: &str, value: &str) -> Result<(), Error> {
     db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, value])?;
     Ok(())
@@ -1427,6 +1474,8 @@ pub enum Op {
     Fact(FactRow),
     /// [`Store::set_meta`].
     Meta { key: String, value: String },
+    /// [`Store::set_script`].
+    Script { package: String, key: String, value: Option<String> },
     /// An account whose password was hashed off this thread ([`StoreThread::register`]):
     /// made unless its name is taken, answered once committed.
     AddAccount { name: String, hash: String, reply: Sender<AccountAnswer> },
@@ -1622,6 +1671,11 @@ impl StoreThread {
     /// [`Store::set_meta`].
     pub fn set_meta(&self, key: &str, value: String) {
         self.send(Op::Meta { key: key.to_string(), value });
+    }
+
+    /// [`Store::set_script`], queued.
+    pub fn set_script(&self, package: &str, key: &str, value: Option<String>) {
+        self.send(Op::Script { package: package.to_string(), key: key.to_string(), value });
     }
 
     pub fn audit(&self, kind: &str, who: &str, detail: &str) {

@@ -142,11 +142,14 @@ pub(in crate::online) struct Command {
     pub rows: Vec<Holder>,
     /// The bank's journal lines it writes (`server::bank`), kept in the same operation.
     pub ledger: Vec<nvf_store::LedgerRow>,
+    /// Messages to other sessions sent with its answer, once kept (a transfer's notice
+    /// to its recipient, §26.61); not sent again to a copy heard again.
+    pub also: Vec<(SessionId, Vec<u8>)>,
 }
 
 impl Command {
     pub fn new(kind: &'static str, who: &str, detail: String, plan: Plan<Holder>) -> Command {
-        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), reply: None, loose: Vec::new(), stakes: Vec::new(), stakes_gone: Vec::new(), rows: Vec::new(), ledger: Vec::new() }
+        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), reply: None, loose: Vec::new(), stakes: Vec::new(), stakes_gone: Vec::new(), rows: Vec::new(), ledger: Vec::new(), also: Vec::new() }
     }
 
     /// Keeping holder `h`'s rows as they are once made.
@@ -172,6 +175,12 @@ impl Command {
     /// With the bank's journal lines `lines` (their operation's key is set as it is kept).
     pub fn ledger(mut self, lines: Vec<nvf_store::LedgerRow>) -> Command {
         self.ledger = lines;
+        self
+    }
+
+    /// Send `bytes` to `session` too once kept.
+    pub fn also(mut self, session: SessionId, bytes: Vec<u8>) -> Command {
+        self.also.push((session, bytes));
         self
     }
 
@@ -309,6 +318,7 @@ struct Pending {
     holders: Vec<(Holder, Option<String>)>,
     key: Option<Key>,
     reply: Option<(SessionId, Vec<u8>)>,
+    also: Vec<(SessionId, Vec<u8>)>,
     /// In a mutex: the server's state is shared between systems' threads.
     answer: Option<Mutex<Receiver<nvf_store::CommitAnswer>>>,
     tries: u32,
@@ -466,6 +476,18 @@ impl Ops {
             return Outcome::Refused(why);
         }
         let taken = apply(h, &cmd.plan, &cmd.how);
+        // The Lua scripts hear each player's change (`item_op`, §26.63).
+        if super::scripting::on() {
+            let mut by: BTreeMap<SessionId, Vec<(u32, i64)>> = BTreeMap::new();
+            for ((h, f), n) in cmd.plan.net() {
+                if let Holder::Player(s) = h {
+                    by.entry(s).or_default().push((f, n));
+                }
+            }
+            for (s, lines) in by {
+                super::scripting::item_op(s, cmd.kind, lines);
+            }
+        }
         self.saving(h, cmd, taken)
     }
 
@@ -548,7 +570,7 @@ impl Ops {
             // No database: applied is all there is; answered at the next poll.
             self.saved += 1;
         }
-        self.pending.push(Pending { op, loose, seq, holders, key: cmd.key, reply, answer, tries: 1, again_at: None });
+        self.pending.push(Pending { op, loose, seq, holders, key: cmd.key, reply, also: cmd.also, answer, tries: 1, again_at: None });
         Outcome::Done(taken)
     }
 
@@ -610,6 +632,11 @@ impl Ops {
                             send(s, bytes);
                         } else {
                             info!("ops: {} ({}) saved; {s} has gone, not told", p.op.kind, p.op.who);
+                        }
+                    }
+                    for (s, bytes) in std::mem::take(&mut p.also) {
+                        if live(s) {
+                            send(s, bytes);
                         }
                     }
                 }
@@ -751,6 +778,27 @@ pub(in crate::online) fn give_player(ops: &mut Ops, kept: &mut Kept, actors: BTr
     let out = ops.execute(&mut live, Command::new(kind, &who, format!("{items:?}"), plan));
     if let Outcome::Refused(why) = &out {
         warn!("ops: {who}'s {kind} not given: {why}");
+    }
+    out
+}
+
+/// The server takes `items` from player `id` (a script's `p:take`): one operation, kept;
+/// refused whole when it holds less of any.
+pub(in crate::online) fn take_player(ops: &mut Ops, kept: &mut Kept, actors: BTreeMap<SessionId, Option<FormId>>, world: &mut fnv_sim::World<'_>, id: SessionId, kind: &'static str, items: &[(u32, i32)]) -> Outcome {
+    let who = kept.name_of(id);
+    let mut plan = Plan::new();
+    match fnv_game::online::ops::normalize::<Holder>(items) {
+        Ok(whole) => {
+            for (f, n) in whole {
+                plan.take(Holder::Player(id), f, n);
+            }
+        }
+        Err(why) => return Outcome::Refused(why),
+    }
+    let mut live = Live { world, kept, actors };
+    let out = ops.execute(&mut live, Command::new(kind, &who, format!("{items:?}"), plan));
+    if let Outcome::Refused(why) = &out {
+        info!("ops: {who}'s {kind} not taken: {why}");
     }
     out
 }

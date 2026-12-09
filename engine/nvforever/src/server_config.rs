@@ -155,6 +155,11 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("events", "--events", Kind::File),
     ("loot", "--loot", Kind::File),
     ("vendors", "--vendors", Kind::File),
+    ("scripts", "--scripts", Kind::File),
+    ("lua-budget-ms", "--lua-budget-ms", Kind::Value),
+    ("lua-call-ms", "--lua-call-ms", Kind::Value),
+    ("lua-hook-ms", "--lua-hook-ms", Kind::Value),
+    ("lua-memory-mb", "--lua-memory-mb", Kind::Value),
 ];
 
 /// The settings file the command line names (`--server-config <file>` or

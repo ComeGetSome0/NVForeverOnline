@@ -1,0 +1,126 @@
+# Server scripts (Lua)
+
+An NVForever online server runs its owner's scripts in [Luau](https://luau.org), on the
+server only (online-server.md §26.63). No player's game gets or runs a script, and the
+protocol carries none: a script acts only through the server's own operations (an item
+given goes through the same path, journal and database as the console's `give`), and the
+players see what it did the way they see anything else the server does.
+
+## Turning them on
+
+In `server.toml`:
+
+```toml
+scripts = 'scripts'      # this folder, beside server.toml
+lua-budget-ms = 2        # all packages' time a frame
+lua-call-ms = 5          # one call, before it is cut
+lua-hook-ms = 0.5        # one hook (chat filter, damage...)
+lua-memory-mb = 64       # each package's memory
+```
+
+Each folder in it is a **package**: its `main.luau` and its `package.toml`. A folder whose
+name starts with `.` or `_` is left out.
+
+```toml
+enabled = true
+permissions = ["items", "chat"]   # what it may do (below)
+[config]                          # anything: nvf.config in the script
+caps = 100
+```
+
+## The console
+
+| Command | What it does |
+|---|---|
+| `lua` | every package: on or off, time, memory, calls, errors, cuts, commands |
+| `lua reload <package>` | read it again without a restart; if the new one fails, the old one runs on |
+| `lua reload all` | every package again |
+| `lua off <package>` | turn it off until it is reloaded |
+| `lua run <package> <code>` | run a line in the package (its answer printed) |
+| `<command> ...` | a script's command typed at the console (its player is `nil`) |
+
+`help` lists the scripts' commands too. The status line (`NVF-STATUS`) has `lua_ms`: the
+most and the average milliseconds a frame in the last second.
+
+## Limits
+
+A script cannot read or write files, load code, or reach the network (`io`, `os`,
+`loadstring`, `getfenv` are not there; `require` loads only the package's own files). One
+call running past `lua-call-ms` is cut; a package that fails or is cut three times in a
+minute is turned off and the admins are told (console and chat). Events wait for the next
+frame when the frame's budget is spent. A handle on a player who left answers `nil` and
+warns.
+
+## Permissions
+
+| Permission | Lets it |
+|---|---|
+| (none) | listen, read players and the world, tell or notify one player, show windows, keep its store, make commands, set timers |
+| `chat` | `nvf.chat.broadcast`, `nvf.chat.notify_all` |
+| `players.write` | `kick`, `teleport`, `heal`, `kill`, `set_av` |
+| `items` | `give`, `take` |
+| `world.write` | `nvf.world.spawn`, `lock`, `unlock`, `respawn`, `nvf.events.open`, `close` |
+| `world.console` | `nvf.world.run`: any console line on the server's game |
+| `quests` | `nvf.quests.rule`, `start`, `stage`, `participant` |
+| `hooks` | `nvf.hook` |
+
+## The API (types: `nvf.d.luau`)
+
+**Events** `nvf.on(name, fn)`: `load`, `unload`, `server_start`, `server_stop`,
+`server_restart`, `player_join(p)`, `player_ready(p)` (in the world), `player_leave(p, why)`,
+`chat(p, text, channel)`, `kill(killer?, victim)` (victim: `reference`, `base`, `edid`,
+`name`), `death(p, killer?)`, `respawn(p)`, `cell_enter(p, cell, from)`, `level_up(p, level)`,
+`xp(p, amount)`, `item_op(p, kind, lines)`, `event_open(name)`, `event_close(name)`,
+`object_respawn(reference)`, `quest_start(p?, quest)`, `quest_refused(p?, quest, why)`,
+`action_done(id, ok, why)` (every action returns an id), `ui(p, window, button, selected,
+input)`.
+
+**Hooks** `nvf.hook(name, fn)` (permission `hooks`), each package asked in turn:
+`chat_filter(p, text, channel)` → text, `false` (drop) or `nil` (keep);
+`can_login(account, address)`, `can_damage(attacker, victim)`, `can_take(p, container, item)`
+→ `true`, or `false, "why"`; `damage(attacker, victim, amount)`, `xp_reward(p, amount, why)`,
+`barter_price(p, merchant, price, buying)` → a number or `nil`. `can_damage` and `damage`
+are asked of a player's hit on a player, so only with the server's `pvp = 'on'`.
+
+**Commands** `nvf.command(name, {admin = bool, help = text}, fn(p, args, line))`: `/name`
+in the chat (an admin's only for admins) or `name` at the console (`p` nil).
+
+**Timers** `nvf.after(seconds, fn)`, `nvf.every(seconds, fn)` (0.05 s at least),
+`nvf.at(game_hour, fn)`, `nvf.cancel(id)`.
+
+**Players** `nvf.players.all()`, `count()`, `max()`, `get(name)`, `by_character(id)`. A
+player `p`: `name`, `character_id`, `account`, `is_admin`, `ready`, `level`, `xp`, `hp`,
+`hp_max`, `dead`, `cell`, `cell_name`, `interior`, `pos`, `valid`; `p:inventory()`,
+`p:count(item)`, `p:tell(text)` (chat), `p:notify(text)` (screen), `p:window{...}`,
+`p:close_window(id)`, `p:give(item, count, why)`, `p:take(...)`, `p:teleport(place)` (a
+player or a reference's Editor ID), `p:heal(amount?)`, `p:kill()`, `p:set_av(name, value)`,
+`p:kick(why)`.
+
+**Windows** `p:window{id, title, text, list = {...}, buttons = {"ok", {id=, label=}},
+input = "hint", on = fn(p, button, selected, input)}`: drawn by the player's game with its
+own widgets (Up/Down a line, Left/Right a button, Enter, Esc closes as `close`). A press
+closes the window.
+
+**World** `nvf.world.spawn(form, count, place)`, `lock(reference, level)`,
+`unlock(reference)`, `respawn(reference)`, `run(line, p?)`, `hour()`, `days()`;
+`nvf.events.list()`, `open(name)`, `close(name)`; `nvf.chat.broadcast(text, from?)`,
+`notify_all(text)`, `admins(text)`.
+
+**Quests** `nvf.quests.rule(edid, {cooldown = seconds, per = "player"|"server",
+min_players = n, message = "... {time}"})`: the server's game holds a start of that quest to
+the rule (its starts' times kept across restarts); `start(edid)`, `stage(edid, n)`,
+`participant(edid, p)`. Quests themselves stay in the GECK; a rule names them by Editor ID.
+
+**Store** `nvf.store.get(key)`, `set(key, value)` (`nil` deletes; numbers, text, tables;
+64 KB a value), `keys(prefix?)`: kept in the server's database, by package.
+
+**Other** `nvf.config`, `nvf.package`, `nvf.log(...)`, `nvf.warn(...)`, `print(...)`,
+`nvf.time.real()`, `uptime()`, `game_hour()`, `game_days()`.
+
+## The examples
+
+- `daily-reward`: caps and an item once every 20 h of real time, by character; `/daily`.
+- `online`: `/online` shows who is on, their levels and places, in a window.
+- `arena`: players hurt one another only in the arena's cell (set `cell` in its
+  `package.toml`, and `pvp = 'on'` in server.toml); a win pays caps; `/arena top`,
+  `/arena join`, and for admins `/arena open|close`.

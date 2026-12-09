@@ -1,0 +1,15 @@
+# A PvP arena (online-server.md 26.63): players hurt one another only inside the arena's
+# cell; a win there pays caps; /arena top shows the best. Needs pvp = 'on' in server.toml
+# (with it off no player's hit on another reaches a script).
+enabled = true
+permissions = ["hooks", "items", "chat", "players.write"]
+
+[config]
+# The arena's cell, by Editor ID (an interior; '' for none: then no player hurts another
+# anywhere), and the marker players are sent to (a
+# placed reference's Editor ID, '' for none: /arena join then only tells them where).
+cell = ""
+marker = ""
+# Caps for a win; the damage taken inside, times this.
+prize = 50
+damage = 1.0

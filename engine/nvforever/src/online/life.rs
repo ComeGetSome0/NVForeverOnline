@@ -352,6 +352,7 @@ pub(in crate::online) fn lives_server(
         }
         st.bodies.push((body, name(id), now));
         info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; {} spawn points offered", name(id), carried.len(), points.len());
+        super::scripting::emit(nvf_lua::Event::Death { who: super::scripting::who(online_state, &sessions, id), killer: None });
         if let Some(store) = chars.characters.store() {
             store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], carried.len()));
         }
@@ -395,6 +396,7 @@ pub(in crate::online) fn lives_server(
                 };
                 let what = point.map_or_else(|| "where it fell (no spawn points)".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
                 info!("life: {} comes back at {what} ({cell}) with {} stacks", name(id), res.kit.len());
+                super::scripting::emit(nvf_lua::Event::Respawn { who: super::scripting::who(online_state, &sessions, dead) });
                 // Whole again (stage 2).
                 st.dead.remove(&dead);
                 if let Some(a) = online_state.peers.stand_in(id) {

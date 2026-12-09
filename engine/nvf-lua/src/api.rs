@@ -1,0 +1,735 @@
+//! The `nvf` table a package's scripts call (docs/design/online-server.md §26.63; the types
+//! for editors: tools/online/scripts/nvf.d.luau). Every name is NVForever's own.
+
+use crate::*;
+use mlua::{AnyUserData, LuaSerdeExt, MultiValue, Table, UserData, UserDataFields, UserDataMethods};
+
+/// The longest value `nvf.store.set` keeps (JSON bytes), and key.
+const STORE_VALUE_MAX: usize = 64 * 1024;
+const STORE_KEY_MAX: usize = 200;
+/// The shortest `nvf.every` (seconds).
+const EVERY_MIN: f64 = 0.05;
+/// The longest text a script sends a player or the chat (bytes).
+const TEXT_MAX: usize = 1000;
+
+fn ctx(lua: &Lua) -> mlua::Result<mlua::AppDataRefMut<'_, Ctx>> {
+    lua.app_data_mut::<Ctx>().ok_or_else(|| mlua::Error::runtime("no package"))
+}
+
+fn view(lua: &Lua) -> Rc<View> {
+    lua.app_data_ref::<Ctx>().map(|c| c.view.clone()).unwrap_or_default()
+}
+
+/// Ask for an action (its id), or an error: in a hook, or without its permission.
+fn act(lua: &Lua, a: Action) -> mlua::Result<u64> {
+    let mut c = ctx(lua)?;
+    if !c.acting {
+        return Err(mlua::Error::runtime("a hook only answers: ask for actions in an event, a timer or a command"));
+    }
+    if let Some(need) = a.permission() {
+        if !c.perms.contains(need) {
+            return Err(mlua::Error::runtime(format!("needs the permission {need:?} in its package.toml")));
+        }
+    }
+    let id = c.next_id();
+    c.actions.push((id, a));
+    Ok(id)
+}
+
+fn need(lua: &Lua, perm: &str) -> mlua::Result<()> {
+    if ctx(lua)?.perms.contains(perm) {
+        Ok(())
+    } else {
+        Err(mlua::Error::runtime(format!("needs the permission {perm:?} in its package.toml")))
+    }
+}
+
+fn text(s: String) -> String {
+    if s.len() <= TEXT_MAX {
+        return s;
+    }
+    let mut end = TEXT_MAX;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+/// A player as a script holds it: by its session (module notes of [`crate::types::Who`]).
+#[derive(Clone)]
+pub(crate) struct PlayerRef {
+    session: u64,
+    character: String,
+    name: String,
+}
+
+/// A handle on player `w`.
+pub(crate) fn player(lua: &Lua, w: &Who) -> mlua::Result<AnyUserData> {
+    lua.create_userdata(PlayerRef { session: w.session, character: w.character.clone(), name: w.name.clone() })
+}
+
+fn player_of(lua: &Lua, p: &PlayerView) -> mlua::Result<AnyUserData> {
+    lua.create_userdata(PlayerRef { session: p.session, character: p.character.clone(), name: p.name.clone() })
+}
+
+impl PlayerRef {
+    /// Its view this frame; none once it left (a stale handle, warned once a call).
+    fn get<R>(&self, lua: &Lua, f: impl FnOnce(&PlayerView) -> R) -> Option<R> {
+        let v = view(lua);
+        v.player(self.session).map(f)
+    }
+
+    fn live(&self, lua: &Lua, what: &str) -> mlua::Result<bool> {
+        if view(lua).player(self.session).is_some() {
+            return Ok(true);
+        }
+        ctx(lua)?.log(true, format!("{what} on {} who has left: nothing done", self.name));
+        Ok(false)
+    }
+}
+
+/// A teleport's or a spawn's place: a player handle or a reference's Editor ID.
+fn target(v: Value) -> mlua::Result<Target> {
+    match v {
+        Value::UserData(u) => Ok(Target::Player(u.borrow::<PlayerRef>()?.session)),
+        Value::String(s) => Ok(Target::Reference(s.to_str()?.to_string())),
+        Value::Integer(n) => Ok(Target::Reference(format!("{n:08X}"))),
+        _ => Err(mlua::Error::runtime("a place is a player or a reference's Editor ID")),
+    }
+}
+
+impl UserData for PlayerRef {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("name", |_, p| Ok(p.name.clone()));
+        fields.add_field_method_get("character_id", |_, p| Ok(p.character.clone()));
+        fields.add_field_method_get("session", |_, p| Ok(p.session));
+        fields.add_field_method_get("valid", |lua, p| Ok(p.get(lua, |_| ()).is_some()));
+        fields.add_field_method_get("account", |lua, p| Ok(p.get(lua, |v| v.account.clone())));
+        fields.add_field_method_get("slot", |lua, p| Ok(p.get(lua, |v| v.slot)));
+        fields.add_field_method_get("is_admin", |lua, p| Ok(p.get(lua, |v| v.admin)));
+        fields.add_field_method_get("ready", |lua, p| Ok(p.get(lua, |v| v.ready)));
+        fields.add_field_method_get("level", |lua, p| Ok(p.get(lua, |v| v.level)));
+        fields.add_field_method_get("xp", |lua, p| Ok(p.get(lua, |v| v.xp)));
+        fields.add_field_method_get("hp", |lua, p| Ok(p.get(lua, |v| v.health)));
+        fields.add_field_method_get("hp_max", |lua, p| Ok(p.get(lua, |v| v.health_max)));
+        fields.add_field_method_get("dead", |lua, p| Ok(p.get(lua, |v| v.dead)));
+        fields.add_field_method_get("cell", |lua, p| Ok(p.get(lua, |v| v.cell.clone())));
+        fields.add_field_method_get("cell_name", |lua, p| Ok(p.get(lua, |v| v.cell_name.clone())));
+        fields.add_field_method_get("interior", |lua, p| Ok(p.get(lua, |v| v.interior)));
+        fields.add_field_method_get("pos", |lua, p| match p.get(lua, |v| v.pos) {
+            Some([x, y, z]) => {
+                let t = lua.create_table()?;
+                t.set("x", x)?;
+                t.set("y", y)?;
+                t.set("z", z)?;
+                Ok(Value::Table(t))
+            }
+            None => Ok(Value::Nil),
+        });
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method("__tostring", |_, p, ()| Ok(format!("player {}", p.name)));
+        methods.add_meta_method("__eq", |_, p, o: AnyUserData| Ok(o.borrow::<PlayerRef>().is_ok_and(|o| o.session == p.session)));
+        methods.add_method("inventory", |lua, p, ()| {
+            let Some(items) = p.get(lua, |v| v.items.clone()) else { return Ok(Value::Nil) };
+            let t = lua.create_table()?;
+            for (k, n) in items {
+                t.set(k, n)?;
+            }
+            Ok(Value::Table(t))
+        });
+        methods.add_method("count", |lua, p, item: String| Ok(p.get(lua, |v| v.items.iter().filter(|(k, _)| k.eq_ignore_ascii_case(&item)).map(|(_, n)| *n).sum::<i32>())));
+        methods.add_method("tell", |lua, p, t: String| {
+            if !p.live(lua, "tell")? {
+                return Ok(None);
+            }
+            act(lua, Action::Tell { session: p.session, text: text(t) }).map(Some)
+        });
+        methods.add_method("notify", |lua, p, t: String| {
+            if !p.live(lua, "notify")? {
+                return Ok(None);
+            }
+            act(lua, Action::Notify { session: p.session, text: text(t) }).map(Some)
+        });
+        methods.add_method("kick", |lua, p, why: Option<String>| {
+            if !p.live(lua, "kick")? {
+                return Ok(None);
+            }
+            act(lua, Action::Kick { session: p.session, why: why.unwrap_or_else(|| "by a script".into()) }).map(Some)
+        });
+        methods.add_method("give", |lua, p, (item, count, why): (String, Option<i32>, Option<String>)| {
+            if !p.live(lua, "give")? {
+                return Ok(None);
+            }
+            let count = count.unwrap_or(1);
+            if count <= 0 {
+                return Err(mlua::Error::runtime("give: a count above 0"));
+            }
+            act(lua, Action::Give { session: p.session, item, count, why: why.unwrap_or_default() }).map(Some)
+        });
+        methods.add_method("take", |lua, p, (item, count, why): (String, Option<i32>, Option<String>)| {
+            if !p.live(lua, "take")? {
+                return Ok(None);
+            }
+            let count = count.unwrap_or(1);
+            if count <= 0 {
+                return Err(mlua::Error::runtime("take: a count above 0"));
+            }
+            act(lua, Action::Take { session: p.session, item, count, why: why.unwrap_or_default() }).map(Some)
+        });
+        methods.add_method("teleport", |lua, p, to: Value| {
+            if !p.live(lua, "teleport")? {
+                return Ok(None);
+            }
+            act(lua, Action::Teleport { session: p.session, to: target(to)? }).map(Some)
+        });
+        methods.add_method("heal", |lua, p, amount: Option<f32>| {
+            if !p.live(lua, "heal")? {
+                return Ok(None);
+            }
+            act(lua, Action::Heal { session: p.session, amount }).map(Some)
+        });
+        methods.add_method("kill", |lua, p, ()| {
+            if !p.live(lua, "kill")? {
+                return Ok(None);
+            }
+            act(lua, Action::Kill { session: p.session }).map(Some)
+        });
+        methods.add_method("set_av", |lua, p, (av, value): (String, f32)| {
+            if !p.live(lua, "set_av")? {
+                return Ok(None);
+            }
+            act(lua, Action::SetAv { session: p.session, av, value }).map(Some)
+        });
+        methods.add_method("window", |lua, p, spec: Table| {
+            if !p.live(lua, "window")? {
+                return Ok(None);
+            }
+            let w = window(&spec)?;
+            let on: Option<Function> = spec.get("on")?;
+            {
+                let mut c = ctx(lua)?;
+                c.windows.insert((p.session, w.id.clone()));
+                match on {
+                    Some(f) => c.window_fns.insert((p.session, w.id.clone()), f),
+                    None => c.window_fns.remove(&(p.session, w.id.clone())),
+                };
+            }
+            act(lua, Action::Window { session: p.session, window: w }).map(Some)
+        });
+        methods.add_method("close_window", |lua, p, id: String| {
+            {
+                let mut c = ctx(lua)?;
+                c.windows.remove(&(p.session, id.clone()));
+                c.window_fns.remove(&(p.session, id.clone()));
+            }
+            act(lua, Action::CloseWindow { session: p.session, id }).map(Some)
+        });
+    }
+}
+
+/// A window from a script's table (`p:window{...}`).
+fn window(t: &Table) -> mlua::Result<Window> {
+    let id: String = t.get::<Option<String>>("id")?.unwrap_or_else(|| "main".into());
+    if id.is_empty() || id.len() > 64 {
+        return Err(mlua::Error::runtime("window: an id of 1 to 64 characters"));
+    }
+    let mut buttons = Vec::new();
+    if let Some(bs) = t.get::<Option<Table>>("buttons")? {
+        for b in bs.sequence_values::<Value>() {
+            match b? {
+                Value::String(s) => {
+                    let s = s.to_str()?.to_string();
+                    buttons.push((s.clone(), s));
+                }
+                Value::Table(b) => {
+                    let id: String = b.get("id")?;
+                    let label: Option<String> = b.get("label")?;
+                    buttons.push((id.clone(), label.unwrap_or(id)));
+                }
+                _ => return Err(mlua::Error::runtime("window: a button is a word or {id=..., label=...}")),
+            }
+        }
+    }
+    let list: Vec<String> = match t.get::<Option<Table>>("list")? {
+        Some(l) => l.sequence_values::<String>().collect::<mlua::Result<_>>()?,
+        None => Vec::new(),
+    };
+    if buttons.len() > 8 || list.len() > 64 {
+        return Err(mlua::Error::runtime("window: at most 8 buttons and 64 lines"));
+    }
+    if buttons.is_empty() {
+        buttons.push(("close".into(), "Close".into()));
+    }
+    Ok(Window {
+        id,
+        title: text(t.get::<Option<String>>("title")?.unwrap_or_default()),
+        text: text(t.get::<Option<String>>("text")?.unwrap_or_default()),
+        list: list.into_iter().map(text).collect(),
+        buttons,
+        input: t.get::<Option<String>>("input")?,
+    })
+}
+
+/// A value for the console.
+pub(crate) fn show(v: &Value) -> String {
+    match v {
+        Value::Nil => "nil".into(),
+        Value::Boolean(b) => b.to_string(),
+        Value::Integer(n) => n.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.to_string_lossy(),
+        Value::UserData(u) => u.borrow::<PlayerRef>().map(|p| format!("player {}", p.name)).unwrap_or_else(|_| "userdata".into()),
+        Value::Table(t) => {
+            let mut parts = Vec::new();
+            for (k, v) in t.pairs::<Value, Value>().flatten().take(20) {
+                parts.push(format!("{}={}", show(&k), show(&v)));
+            }
+            format!("{{{}}}", parts.join(", "))
+        }
+        other => other.type_name().to_string(),
+    }
+}
+
+/// An event's arguments for its listeners (`nvf.on`).
+pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
+    let p = |w: &Who| -> mlua::Result<Value> { Ok(Value::UserData(player(lua, w)?)) };
+    let s = |t: &str| -> mlua::Result<Value> { Ok(Value::String(lua.create_string(t)?)) };
+    let opt = |w: &Option<Who>| -> mlua::Result<Value> { w.as_ref().map_or(Ok(Value::Nil), p) };
+    Ok(match e {
+        Event::ServerStart | Event::ServerStop { .. } => vec![],
+        Event::PlayerJoin { who } | Event::PlayerReady { who } | Event::Respawn { who } => vec![p(who)?],
+        Event::PlayerLeave { who, why } => vec![p(who)?, s(why)?],
+        Event::Chat { who, channel, text } => vec![p(who)?, s(text)?, s(channel)?],
+        Event::Command { .. } | Event::Ui { .. } => vec![],
+        Event::Kill { killer, victim } => {
+            let t = lua.create_table()?;
+            t.set("reference", victim.reference)?;
+            t.set("base", victim.base)?;
+            t.set("edid", victim.edid.clone())?;
+            t.set("name", victim.name.clone())?;
+            vec![opt(killer)?, Value::Table(t)]
+        }
+        Event::Death { who, killer } => vec![p(who)?, killer.as_deref().map_or(Ok(Value::Nil), s)?],
+        Event::CellEnter { who, cell, from } => vec![p(who)?, s(cell)?, s(from)?],
+        Event::LevelUp { who, level } => vec![p(who)?, Value::Integer(i64::from(*level))],
+        Event::Xp { who, amount } => vec![p(who)?, Value::Number(*amount)],
+        Event::ItemOp { who, kind, lines } => {
+            let t = lua.create_table()?;
+            for (i, (item, n)) in lines.iter().enumerate() {
+                let l = lua.create_table()?;
+                l.set("item", item.clone())?;
+                l.set("count", *n)?;
+                t.set(i + 1, l)?;
+            }
+            vec![p(who)?, s(kind)?, Value::Table(t)]
+        }
+        Event::EventOpen { name } | Event::EventClose { name } => vec![s(name)?],
+        Event::ObjectRespawn { reference } => vec![s(reference)?],
+        Event::QuestStart { who, quest } => vec![opt(who)?, s(quest)?],
+        Event::QuestRefused { who, quest, why } => vec![opt(who)?, s(quest)?, s(why)?],
+        Event::ActionDone { id, ok, why, .. } => vec![Value::Integer(*id as i64), Value::Boolean(*ok), s(why)?],
+    })
+}
+
+/// Ask hook function `f` about `h`, the value so far `before` (module notes of
+/// [`crate::Host::hook`]).
+pub(crate) fn ask_hook(lua: &Lua, f: &Function, h: &Hook, before: Option<&Answer>) -> mlua::Result<Answer> {
+    let num = |v: Value, was: f64| -> mlua::Result<Answer> {
+        Ok(Answer::Number(match v {
+            Value::Nil => was,
+            Value::Integer(n) => n as f64,
+            Value::Number(n) if n.is_finite() => n,
+            _ => return Err(mlua::Error::runtime("this hook answers a number or nil")),
+        }))
+    };
+    let allow = |r: MultiValue| -> mlua::Result<Answer> {
+        let mut it = r.into_iter();
+        Ok(match it.next() {
+            Some(Value::Boolean(false)) => {
+                let why = match it.next() {
+                    Some(Value::String(s)) => s.to_str()?.to_string(),
+                    _ => "refused by a script".into(),
+                };
+                Answer::Allow(Err(why))
+            }
+            _ => Answer::Allow(Ok(())),
+        })
+    };
+    let was_num = |d: f64| match before {
+        Some(Answer::Number(n)) => *n,
+        _ => d,
+    };
+    match h {
+        Hook::ChatFilter { who, channel, text } => {
+            let now = match before {
+                Some(Answer::Text(Some(t))) => t.clone(),
+                _ => text.clone(),
+            };
+            let r: Value = f.call((player(lua, who)?, now.clone(), channel.clone()))?;
+            Ok(Answer::Text(match r {
+                Value::Nil | Value::Boolean(true) => Some(now),
+                Value::Boolean(false) => None,
+                Value::String(s) => Some(self::text(s.to_str()?.to_string())),
+                _ => return Err(mlua::Error::runtime("chat_filter answers a text, false or nil")),
+            }))
+        }
+        Hook::CanLogin { account, address } => allow(f.call((account.clone(), address.clone()))?),
+        Hook::CanDamage { attacker, victim } => allow(f.call((player(lua, attacker)?, player(lua, victim)?))?),
+        Hook::CanTake { who, container, item } => allow(f.call((player(lua, who)?, container.clone(), item.clone()))?),
+        Hook::Damage { attacker, victim, amount } => {
+            let was = was_num(*amount);
+            num(f.call((player(lua, attacker)?, player(lua, victim)?, was))?, was)
+        }
+        Hook::XpReward { who, amount, why } => {
+            let was = was_num(*amount);
+            num(f.call((player(lua, who)?, was, why.clone()))?, was)
+        }
+        Hook::BarterPrice { who, merchant, price, buying } => {
+            let was = was_num(*price);
+            num(f.call((player(lua, who)?, merchant.clone(), was, *buying))?, was)
+        }
+    }
+}
+
+/// A command's name as kept: lower case, without its `/`, letters, digits, `_` and `-`.
+fn command_name(n: &str) -> mlua::Result<String> {
+    let n = n.trim().trim_start_matches('/').to_ascii_lowercase();
+    if n.is_empty() || n.len() > 32 || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(mlua::Error::runtime("a command's name: letters, digits, _ and -, at most 32"));
+    }
+    Ok(n)
+}
+
+/// A module's name for `require`: letters, digits, `_`, `-` and `/` between them.
+fn module_path(dir: &Path, name: &str) -> mlua::Result<PathBuf> {
+    let ok = !name.is_empty() && name.split('/').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+    if !ok {
+        return Err(mlua::Error::runtime(format!("require {name:?}: a module of the package's own folder (letters, digits, _, - and /)")));
+    }
+    let base = name.strip_prefix("./").unwrap_or(name);
+    for ext in ["luau", "lua"] {
+        let p = dir.join(format!("{base}.{ext}"));
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    Err(mlua::Error::runtime(format!("require {name:?}: no {name}.luau in the package's folder")))
+}
+
+/// Put the `nvf` table and the package's `require` in `lua`'s globals (before its sandbox).
+pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    g.raw_set("loadstring", Value::Nil)?;
+    g.raw_set("getfenv", Value::Nil)?;
+    g.raw_set("setfenv", Value::Nil)?;
+    g.raw_set(
+        "require",
+        lua.create_function(|lua, name: String| {
+            if let Some(v) = ctx(lua)?.modules.get(&name).cloned() {
+                return Ok(v);
+            }
+            let (path, pkg) = {
+                let c = ctx(lua)?;
+                (module_path(&c.dir, &name)?, c.package.clone())
+            };
+            let source = std::fs::read_to_string(&path).map_err(|e| mlua::Error::runtime(format!("require {name:?}: {e}")))?;
+            let v: Value = lua.load(source).set_name(format!("@{pkg}/{name}")).call(())?;
+            let v = if v.is_nil() { Value::Boolean(true) } else { v };
+            ctx(lua)?.modules.insert(name, v.clone());
+            Ok(v)
+        })?,
+    )?;
+    // `print` goes to the server's log.
+    g.raw_set(
+        "print",
+        lua.create_function(|lua, args: MultiValue| {
+            let line = args.iter().map(show).collect::<Vec<_>>().join("\t");
+            ctx(lua)?.log(false, line);
+            Ok(())
+        })?,
+    )?;
+    let nvf = lua.create_table()?;
+    nvf.set("version", "1")?;
+    nvf.set(
+        "on",
+        lua.create_function(|lua, (name, f): (String, Function)| {
+            let name = name.to_ascii_lowercase();
+            if !EVENTS.contains(&name.as_str()) && name != "ui" {
+                return Err(mlua::Error::runtime(format!("nvf.on: no event {name:?} (there are {}, ui)", EVENTS.join(", "))));
+            }
+            ctx(lua)?.listeners.entry(name).or_default().push(f);
+            Ok(())
+        })?,
+    )?;
+    nvf.set(
+        "hook",
+        lua.create_function(|lua, (name, f): (String, Function)| {
+            need(lua, "hooks")?;
+            let name = name.to_ascii_lowercase();
+            if !HOOKS.contains(&name.as_str()) {
+                return Err(mlua::Error::runtime(format!("nvf.hook: no hook {name:?} (there are {})", HOOKS.join(", "))));
+            }
+            ctx(lua)?.hooks.insert(name, f);
+            Ok(())
+        })?,
+    )?;
+    nvf.set(
+        "command",
+        lua.create_function(|lua, (name, a, b): (String, Value, Option<Function>)| {
+            let name = command_name(&name)?;
+            let (opts, f) = match (a, b) {
+                (Value::Function(f), None) => (None, f),
+                (Value::Table(t), Some(f)) => (Some(t), f),
+                (Value::Nil, Some(f)) => (None, f),
+                _ => return Err(mlua::Error::runtime("nvf.command(name, [options], function)")),
+            };
+            let admin = opts.as_ref().map(|o| o.get::<Option<bool>>("admin")).transpose()?.flatten().unwrap_or(false);
+            let help = opts.as_ref().map(|o| o.get::<Option<String>>("help")).transpose()?.flatten().unwrap_or_default();
+            ctx(lua)?.commands.insert(name, Command { admin, help, f });
+            Ok(())
+        })?,
+    )?;
+    let timer = |lua: &Lua, due: f64, every: Option<f64>, at_hour: Option<f32>, f: Function| -> mlua::Result<u64> {
+        let mut c = ctx(lua)?;
+        let id = c.next_id();
+        let due = c.clock.uptime + due;
+        c.timers.push(Timer { id, due, every, at_hour, f });
+        Ok(id)
+    };
+    nvf.set(
+        "after",
+        lua.create_function(move |lua, (secs, f): (f64, Function)| {
+            if !secs.is_finite() || secs < 0.0 {
+                return Err(mlua::Error::runtime("nvf.after: seconds, 0 or more"));
+            }
+            timer(lua, secs, None, None, f)
+        })?,
+    )?;
+    nvf.set(
+        "every",
+        lua.create_function(move |lua, (secs, f): (f64, Function)| {
+            if !secs.is_finite() || secs < EVERY_MIN {
+                return Err(mlua::Error::runtime(format!("nvf.every: seconds, at least {EVERY_MIN}")));
+            }
+            timer(lua, secs, Some(secs), None, f)
+        })?,
+    )?;
+    nvf.set(
+        "at",
+        lua.create_function(move |lua, (hour, f): (f32, Function)| {
+            if !(0.0..24.0).contains(&hour) {
+                return Err(mlua::Error::runtime("nvf.at: a game hour, 0 to 24"));
+            }
+            timer(lua, 0.0, None, Some(hour), f)
+        })?,
+    )?;
+    nvf.set(
+        "cancel",
+        lua.create_function(|lua, id: u64| {
+            let mut c = ctx(lua)?;
+            let before = c.timers.len();
+            c.timers.retain(|t| t.id != id);
+            Ok(c.timers.len() != before)
+        })?,
+    )?;
+    nvf.set(
+        "log",
+        lua.create_function(|lua, args: MultiValue| {
+            let line = args.iter().map(show).collect::<Vec<_>>().join(" ");
+            ctx(lua)?.log(false, line);
+            Ok(())
+        })?,
+    )?;
+    nvf.set(
+        "warn",
+        lua.create_function(|lua, args: MultiValue| {
+            let line = args.iter().map(show).collect::<Vec<_>>().join(" ");
+            ctx(lua)?.log(true, line);
+            Ok(())
+        })?,
+    )?;
+    let config = {
+        let c = ctx(lua)?;
+        lua.to_value(&c.config)?
+    };
+    nvf.set("config", config)?;
+    nvf.set("package", ctx(lua)?.package.clone())?;
+
+    // nvf.players
+    let players = lua.create_table()?;
+    players.set(
+        "all",
+        lua.create_function(|lua, ()| {
+            let v = view(lua);
+            let t = lua.create_table()?;
+            for (i, p) in v.players.iter().enumerate() {
+                t.set(i + 1, player_of(lua, p)?)?;
+            }
+            Ok(t)
+        })?,
+    )?;
+    players.set("count", lua.create_function(|lua, ()| Ok(view(lua).players.len()))?)?;
+    players.set("max", lua.create_function(|lua, ()| Ok(view(lua).max_players))?)?;
+    players.set(
+        "get",
+        lua.create_function(|lua, name: String| {
+            let v = view(lua);
+            let low = name.to_lowercase();
+            if let Some(p) = v.players.iter().find(|p| p.name.to_lowercase() == low) {
+                return Ok(Some(player_of(lua, p)?));
+            }
+            let starts: Vec<&PlayerView> = v.players.iter().filter(|p| p.name.to_lowercase().starts_with(&low)).collect();
+            match starts.as_slice() {
+                [p] => Ok(Some(player_of(lua, p)?)),
+                _ => Ok(None),
+            }
+        })?,
+    )?;
+    players.set(
+        "by_character",
+        lua.create_function(|lua, id: String| {
+            let v = view(lua);
+            v.players.iter().find(|p| p.character == id).map(|p| player_of(lua, p)).transpose()
+        })?,
+    )?;
+    nvf.set("players", players)?;
+
+    // nvf.world
+    let world = lua.create_table()?;
+    world.set(
+        "spawn",
+        lua.create_function(|lua, (form, count, at): (String, Option<u32>, Value)| {
+            let count = count.unwrap_or(1).clamp(1, 50);
+            act(lua, Action::Spawn { form, count, at: target(at)? })
+        })?,
+    )?;
+    world.set("lock", lua.create_function(|lua, (r, level): (String, Option<u32>)| act(lua, Action::Lock { reference: r, level: level.unwrap_or(0).min(100) }))?)?;
+    world.set("unlock", lua.create_function(|lua, r: String| act(lua, Action::Unlock { reference: r }))?)?;
+    world.set("respawn", lua.create_function(|lua, r: String| act(lua, Action::Respawn { reference: r }))?)?;
+    world.set(
+        "run",
+        lua.create_function(|lua, (line, on): (String, Option<AnyUserData>)| {
+            let on = on.map(|u| u.borrow::<PlayerRef>().map(|p| p.session)).transpose()?;
+            act(lua, Action::Run { line, on })
+        })?,
+    )?;
+    world.set("hour", lua.create_function(|lua, ()| Ok(view(lua).game_hour))?)?;
+    world.set("days", lua.create_function(|lua, ()| Ok(view(lua).game_days))?)?;
+    nvf.set("world", world)?;
+
+    // nvf.chat
+    let chat = lua.create_table()?;
+    chat.set(
+        "broadcast",
+        lua.create_function(|lua, (t, from): (String, Option<String>)| act(lua, Action::Broadcast { from: from.unwrap_or_else(|| "Server".into()), text: text(t) }))?,
+    )?;
+    chat.set("notify_all", lua.create_function(|lua, t: String| act(lua, Action::NotifyAll { text: text(t) }))?)?;
+    chat.set("admins", lua.create_function(|lua, t: String| act(lua, Action::AdminNotice { text: text(t) }))?)?;
+    nvf.set("chat", chat)?;
+
+    // nvf.events
+    let events = lua.create_table()?;
+    events.set("open", lua.create_function(|lua, name: String| act(lua, Action::EventOpen { name }))?)?;
+    events.set("close", lua.create_function(|lua, name: String| act(lua, Action::EventClose { name }))?)?;
+    events.set(
+        "list",
+        lua.create_function(|lua, ()| {
+            let t = lua.create_table()?;
+            for (name, open) in &view(lua).events {
+                t.set(name.clone(), *open)?;
+            }
+            Ok(t)
+        })?,
+    )?;
+    nvf.set("events", events)?;
+
+    // nvf.store
+    let store = lua.create_table()?;
+    store.set(
+        "get",
+        lua.create_function(|lua, key: String| {
+            let json = ctx(lua)?.store.borrow().get(&key).cloned();
+            let Some(json) = json else { return Ok(Value::Nil) };
+            let v: serde_json::Value = serde_json::from_str(&json).map_err(mlua::Error::external)?;
+            lua.to_value_with(&v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))
+        })?,
+    )?;
+    store.set(
+        "set",
+        lua.create_function(|lua, (key, v): (String, Value)| {
+            if key.is_empty() || key.len() > STORE_KEY_MAX {
+                return Err(mlua::Error::runtime(format!("nvf.store.set: a key of 1 to {STORE_KEY_MAX} bytes")));
+            }
+            let c = ctx(lua)?;
+            if v.is_nil() {
+                c.store.borrow_mut().remove(&key);
+            } else {
+                let json: serde_json::Value = lua.from_value(v)?;
+                let text = serde_json::to_string(&json).map_err(mlua::Error::external)?;
+                if text.len() > STORE_VALUE_MAX {
+                    return Err(mlua::Error::runtime(format!("nvf.store.set: a value of at most {STORE_VALUE_MAX} bytes as JSON")));
+                }
+                c.store.borrow_mut().insert(key.clone(), text);
+            }
+            c.dirty.borrow_mut().insert(key);
+            Ok(())
+        })?,
+    )?;
+    store.set(
+        "keys",
+        lua.create_function(|lua, prefix: Option<String>| {
+            let keys: Vec<String> = ctx(lua)?.store.borrow().keys().filter(|k| prefix.as_ref().is_none_or(|p| k.starts_with(p.as_str()))).cloned().collect();
+            lua.create_sequence_from(keys)
+        })?,
+    )?;
+    nvf.set("store", store)?;
+
+    // nvf.time
+    let time = lua.create_table()?;
+    time.set("real", lua.create_function(|lua, ()| Ok(ctx(lua)?.clock.real))?)?;
+    time.set("uptime", lua.create_function(|lua, ()| Ok(ctx(lua)?.clock.uptime))?)?;
+    time.set("frame", lua.create_function(|lua, ()| Ok(ctx(lua)?.clock.frame))?)?;
+    time.set("game_hour", lua.create_function(|lua, ()| Ok(view(lua).game_hour))?)?;
+    time.set("game_days", lua.create_function(|lua, ()| Ok(view(lua).game_days))?)?;
+    nvf.set("time", time)?;
+
+    // nvf.quests
+    let quests = lua.create_table()?;
+    quests.set(
+        "rule",
+        lua.create_function(|lua, (quest, opts): (String, Option<Table>)| {
+            need(lua, "quests")?;
+            let mut r = QuestRule { quest: quest.clone(), per_player: true, ..Default::default() };
+            if let Some(o) = opts {
+                r.cooldown = o.get::<Option<f64>>("cooldown")?.filter(|c| c.is_finite() && *c > 0.0);
+                r.per_player = match o.get::<Option<String>>("per")?.as_deref() {
+                    None | Some("player") => true,
+                    Some("server") => false,
+                    Some(other) => return Err(mlua::Error::runtime(format!("nvf.quests.rule: per = \"player\" or \"server\", not {other:?}"))),
+                };
+                r.min_players = o.get::<Option<u32>>("min_players")?.unwrap_or(0);
+                r.message = o.get::<Option<String>>("message")?;
+            }
+            let mut c = ctx(lua)?;
+            r.package = c.package.clone();
+            c.rules.retain(|q| !q.quest.eq_ignore_ascii_case(&quest));
+            c.rules.push(r);
+            Ok(())
+        })?,
+    )?;
+    quests.set("start", lua.create_function(|lua, quest: String| act(lua, Action::QuestStart { quest }))?)?;
+    quests.set("stage", lua.create_function(|lua, (quest, stage): (String, u32)| act(lua, Action::QuestStage { quest, stage }))?)?;
+    quests.set(
+        "participant",
+        lua.create_function(|lua, (quest, p): (String, AnyUserData)| {
+            let session = p.borrow::<PlayerRef>()?.session;
+            act(lua, Action::QuestParticipant { quest, session })
+        })?,
+    )?;
+    nvf.set("quests", quests)?;
+
+    g.raw_set("nvf", nvf)?;
+    Ok(())
+}

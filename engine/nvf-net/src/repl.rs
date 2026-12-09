@@ -43,6 +43,8 @@ pub mod kind {
     /// Both ways: an online server's own terminals, their pages drawn by the player's game
     /// ([`Term`]).
     pub const TERM: u8 = 14;
+    /// Both ways: a window an online server's script shows ([`Window`], §26.63).
+    pub const WINDOW: u8 = 15;
 }
 
 /// The lane an item goes on (`crate::rel`, online-server.md §26.52): the operations that
@@ -55,7 +57,7 @@ pub fn lane_of(item: &[u8], from_host: bool) -> crate::rel::Lane {
     use crate::rel::Lane;
     match item {
         [kind::ACCOUNT, 6 | 8, ..] if from_host => Lane::Bulk,
-        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT | kind::TERM, ..] => Lane::Ops,
+        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT | kind::TERM | kind::WINDOW, ..] => Lane::Ops,
         _ => Lane::State,
     }
 }
@@ -215,6 +217,144 @@ pub fn unpack_gm(item: &[u8]) -> Option<Gm> {
     let m = match r.u8()? {
         0 => Gm::Role { admin: r.u8()? != 0 },
         1 => Gm::Spawn { form: r.u32()?, count: r.u32()? as i32 },
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// A window an online server's script shows its player (online-server.md §26.63): the
+/// server says what is in it, the client draws it with its own widgets, a press goes back
+/// with the window's and button's ids (and the line picked, the words typed). No code
+/// travels: the client knows only these few kinds of content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Window {
+    /// Server to client: show this window (one of that id open before is replaced).
+    Show(WindowView),
+    /// Server to client: close window `id` (when open).
+    Close { id: String },
+    /// Client to server: button `button` of window `id` pressed (`selected`: the list's
+    /// line picked, from 0; `input`: the words typed, when the window asks for some).
+    Press { id: String, button: String, selected: Option<u32>, input: Option<String> },
+}
+
+/// What a script's window holds (its sizes are cut at [`WINDOW_TEXT_MAX`] and the like).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct WindowView {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    /// Lines to pick one of (none: no list).
+    pub list: Vec<String>,
+    /// Buttons: id, label.
+    pub buttons: Vec<(String, String)>,
+    /// A line to type into, with this hint (none: no line).
+    pub input: Option<String>,
+}
+
+/// The longest id, title, label or list line of a window, bytes.
+pub const WINDOW_SHORT_MAX: usize = 120;
+/// The longest text of a window, bytes.
+pub const WINDOW_TEXT_MAX: usize = 4000;
+/// The most lines and buttons of a window.
+pub const WINDOW_LINES_MAX: usize = 64;
+pub const WINDOW_BUTTONS_MAX: usize = 8;
+
+fn put_str16(b: &mut Vec<u8>, s: &str, max: usize) {
+    let s = cut(s, max);
+    b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+    b.extend_from_slice(s.as_bytes());
+}
+
+fn get_str16(r: &mut Reader, max: usize) -> Option<String> {
+    let n = r.u16()? as usize;
+    (n <= max).then_some(())?;
+    Some(String::from_utf8_lossy(r.take(n)?).into_owned())
+}
+
+pub fn pack_window(m: &Window) -> Vec<u8> {
+    let mut b = vec![kind::WINDOW];
+    let short = |b: &mut Vec<u8>, s: &str| put_str16(b, s, WINDOW_SHORT_MAX);
+    match m {
+        Window::Show(w) => {
+            b.push(0);
+            short(&mut b, &w.id);
+            short(&mut b, &w.title);
+            put_str16(&mut b, &w.text, WINDOW_TEXT_MAX);
+            let list = &w.list[..w.list.len().min(WINDOW_LINES_MAX)];
+            b.push(list.len() as u8);
+            for l in list {
+                short(&mut b, l);
+            }
+            let buttons = &w.buttons[..w.buttons.len().min(WINDOW_BUTTONS_MAX)];
+            b.push(buttons.len() as u8);
+            for (id, label) in buttons {
+                short(&mut b, id);
+                short(&mut b, label);
+            }
+            match &w.input {
+                Some(h) => {
+                    b.push(1);
+                    short(&mut b, h);
+                }
+                None => b.push(0),
+            }
+        }
+        Window::Close { id } => {
+            b.push(1);
+            short(&mut b, id);
+        }
+        Window::Press { id, button, selected, input } => {
+            b.push(2);
+            short(&mut b, id);
+            short(&mut b, button);
+            b.extend_from_slice(&selected.map_or(u32::MAX, |s| s.min(u32::MAX - 1)).to_le_bytes());
+            match input {
+                Some(t) => {
+                    b.push(1);
+                    put_str16(&mut b, t, WINDOW_SHORT_MAX * 2);
+                }
+                None => b.push(0),
+            }
+        }
+    }
+    b
+}
+
+pub fn unpack_window(item: &[u8]) -> Option<Window> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::WINDOW {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let short = |r: &mut Reader| get_str16(r, WINDOW_SHORT_MAX);
+    let m = match r.u8()? {
+        0 => {
+            let (id, title) = (short(&mut r)?, short(&mut r)?);
+            let text = get_str16(&mut r, WINDOW_TEXT_MAX)?;
+            let n = r.u8()? as usize;
+            (n <= WINDOW_LINES_MAX).then_some(())?;
+            let list = (0..n).map(|_| short(&mut r)).collect::<Option<Vec<_>>>()?;
+            let n = r.u8()? as usize;
+            (n <= WINDOW_BUTTONS_MAX).then_some(())?;
+            let buttons = (0..n).map(|_| Some((short(&mut r)?, short(&mut r)?))).collect::<Option<Vec<_>>>()?;
+            let input = match r.u8()? {
+                0 => None,
+                1 => Some(short(&mut r)?),
+                _ => return None,
+            };
+            Window::Show(WindowView { id, title, text, list, buttons, input })
+        }
+        1 => Window::Close { id: short(&mut r)? },
+        2 => {
+            let (id, button) = (short(&mut r)?, short(&mut r)?);
+            let selected = Some(r.u32()?).filter(|s| *s != u32::MAX);
+            let input = match r.u8()? {
+                0 => None,
+                1 => Some(get_str16(&mut r, WINDOW_SHORT_MAX * 2)?),
+                _ => return None,
+            };
+            Window::Press { id, button, selected, input }
+        }
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -1845,6 +1985,17 @@ pub fn fnv1a(b: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A script's windows read back as they went; a cut one does not parse.
+    #[test]
+    fn windows_round_trip() {
+        let v = WindowView { id: "daily".into(), title: "Награда".into(), text: "Take it".into(), list: vec!["a".into(), "b".into()], buttons: vec![("ok".into(), "OK".into())], input: Some("name".into()) };
+        for m in [Window::Show(v), Window::Show(WindowView::default()), Window::Close { id: "daily".into() }, Window::Press { id: "daily".into(), button: "ok".into(), selected: Some(1), input: Some("x".into()) }, Window::Press { id: "w".into(), button: "b".into(), selected: None, input: None }] {
+            let b = pack_window(&m);
+            assert_eq!(unpack_window(&b), Some(m));
+            assert_eq!(unpack_window(&b[..b.len() - 1]), None);
+        }
+    }
 
     /// A server terminal's messages read back as they went; a cut one does not parse; a page
     /// whose note would not fit one item is cut to fit.

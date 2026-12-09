@@ -54,6 +54,11 @@ pub fn hosting(port: u16, max: usize) {
     let _ = PORT.set((port, max));
 }
 
+/// The server's cap of players (0 before it hosts).
+pub(in crate::online) fn max_players() -> u32 {
+    PORT.get().map_or(0, |p| p.1 as u32)
+}
+
 /// The test aid's variable (module notes).
 const COMMANDS_ENV: &str = "NVF_SERVER_TEST_COMMANDS";
 
@@ -112,7 +117,7 @@ fn stop_bots(bots: &mut Vec<std::process::Child>) {
 }
 
 /// An answer to the operator (module notes).
-fn reply(text: impl AsRef<str>) {
+pub(in crate::online) fn reply(text: impl AsRef<str>) {
     for line in text.as_ref().lines() {
         println!("{REPLY} {line}");
         info!("admin: {line}");
@@ -168,6 +173,10 @@ const HELP: &str = "commands:
   orphans clear confirm             delete those rows, the database copied beside it first
   suspects                          characters kept before whose progression the rules do not fit
   admins                            the admins (server.toml's admins and this run's)
+  lua                               the server's Lua packages: on or off, time, memory, errors, commands
+  lua reload [<package>|all]        read a package (or all) again without a restart; a broken one leaves the old running
+  lua off <package>                 turn a package off until it is reloaded
+  lua run <package> <code>          run a line of Lua in a package (its answer printed)
   admin <player> on|off             make a player an admin, or not, for this run
   god <player> [on|off]             godmode for an admin: no damage (without on/off: switch it)
   npc                               the NPCs' strength: health and damage multipliers
@@ -267,10 +276,12 @@ pub(in crate::online) fn admin(
         match command(line, online_state, chars, &mut sessions, &mut persist, admin, sim.as_deref_mut(), script.as_deref_mut()) {
             Ok(Some(Stop { restart: false })) => {
                 reply("the server stops");
+                super::scripting::stopping(false);
                 stop_bots(&mut admin.bots);
                 exit.write(AppExit::Success);
             }
             Ok(Some(Stop { restart: true })) if admin.restart.is_none() => {
+                super::scripting::stopping(true);
                 persist.snapshot.now = true;
                 admin.restart = Some((now, persist.snapshot.taken));
                 reply("the server restarts: the world is kept first, then the players are told to wait for it");
@@ -334,7 +345,13 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
     let args: Vec<&str> = rest.split_whitespace().collect();
     let link = || online_state.link.as_ref().filter(|l| l.is_host()).ok_or("the server is not hosting yet");
     match word.to_ascii_lowercase().as_str() {
-        "help" | "?" => reply(HELP),
+        "help" | "?" => {
+            reply(HELP);
+            for (name, admin_only, help) in super::scripting::commands() {
+                reply(format!("  {name:<33} {help}{} (a script's)", if admin_only { "" } else { "; players too, /" }));
+            }
+        }
+        "lua" => super::scripting::console(line),
         "status" => {
             reply(format!("{} of {} players, {} bots started", online_state.peers.len(), PORT.get().map_or(0, |p| p.1), admin.bots.len()));
             reply(format!("script cells loaded {}; memory {} MB", script.as_ref().and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.loaded_cells.len()), crate::online::areas::private_mb().unwrap_or(0)));
@@ -645,6 +662,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         }
         "stop" | "quit" | "exit" => return Ok(Some(Stop { restart: false })),
         "restart" => return Ok(Some(Stop { restart: true })),
+        w if super::scripting::command(w).is_some() => super::scripting::console(line),
         _ => return Err(format!("{line:?}: not a command, or not its arguments (help lists them)")),
     }
     Ok(None)
@@ -1069,6 +1087,7 @@ fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin:
         "queued_items": q_items,
         "queued_kb": q_bytes / 1024,
         "bots": admin.bots.len(),
+        "lua_ms": super::scripting::status_ms().map(|(most, avg)| serde_json::json!({ "most": tenth(most * 10.0) / 10.0, "avg": tenth(avg * 10.0) / 10.0 })),
         "predict": crate::online::predict::predicting(),
         "drawn_squares": active.streamer.map_or(0, |s| s.loaded.len()),
         "physics_cells": active.phys.map_or(0, |p| p.cells.len()),
@@ -1090,7 +1109,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "restart", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

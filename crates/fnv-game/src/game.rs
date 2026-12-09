@@ -1898,6 +1898,9 @@ pub struct Game<'a> {
     /// An online server's `quests = own` (`crate::quest_gate`): the official masters'
     /// quests that neither start nor take stages. `None` everywhere else.
     pub quest_gate: Option<crate::quest_gate::QuestGate>,
+    /// An online server's quest rules its Lua scripts set (`crate::quest_rules`): a start
+    /// of a quest of a rule is held to it. `None` everywhere else.
+    pub quest_rules: Option<crate::quest_rules::QuestRules>,
     /// A player of an online server (its host's player is a ghost, nvforever `online.rs`):
     /// service lines are offered though their quest does not run (`crate::dialogue`,
     /// `line_verdict`). False everywhere else.
@@ -3066,6 +3069,7 @@ impl<'a> Game<'a> {
             online_talk_kill: true,
             story_plugins: Vec::new(),
             quest_gate: None,
+            quest_rules: None,
             online_services: false,
             online_server: false,
             no_player: false,
@@ -3440,6 +3444,11 @@ impl<'a> Game<'a> {
         if self.quest_barred(q, "started") {
             return true;
         }
+        // An online server's quest rule (`crate::quest_rules`): a start it refuses does not
+        // happen (the player is told why).
+        if !self.quest(q).running && !self.quest_rule_allows(q) {
+            return true;
+        }
         let s = self.quest(q);
         if !s.running {
             s.running = true;
@@ -3461,6 +3470,13 @@ impl<'a> Game<'a> {
             self.quest_event(q, true);
         }
         true
+    }
+
+    /// Whether an online server's quest rule lets `q` start now for this script's player
+    /// (`crate::quest_rules`); true without rules.
+    fn quest_rule_allows(&mut self, q: FormId) -> bool {
+        let subject = self.subject;
+        self.quest_rules.as_mut().is_none_or(|r| r.check(q, subject))
     }
 
     pub fn stop_quest(&mut self, q: FormId) -> bool {
@@ -3506,6 +3522,11 @@ impl<'a> Game<'a> {
         };
         if self.quest(q).stages_done.contains(&stage) && !def.repeated_stages() {
             self.emit(EventKind::StageIgnored { quest: q, stage, reason: "already_done" });
+            return false;
+        }
+        // A stage that would start the quest is a start held to its online rule.
+        if !self.quest(q).running && !self.quest(q).completed && !self.quest_rule_allows(q) {
+            self.emit(EventKind::StageIgnored { quest: q, stage, reason: "online_quest_rule" });
             return false;
         }
         if !self.quest(q).completed {

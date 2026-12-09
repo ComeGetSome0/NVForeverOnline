@@ -58,6 +58,7 @@ toml = { version = "1", default-features = false, features = ["parse", "display"
 uuid = { version = "1", features = ["v4"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 nvf-store = { path = "../nvf-store" }
+nvf-lua = { path = "../nvf-lua" }
 png = "0.18"
 rayon = "1"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }

@@ -872,6 +872,23 @@ struct Args {
     /// tools/online/vendors.toml.
     #[arg(long, requires = "server")]
     vendors: Option<std::path::PathBuf>,
+    /// Online server (online-server.md §26.63): the folder of the server's Lua script
+    /// packages (a folder each, its `main.luau` and `package.toml`); none: no scripts.
+    /// tools/online/scripts holds the examples.
+    #[arg(long, requires = "server")]
+    scripts: Option<std::path::PathBuf>,
+    /// Online server (§26.63): the scripts' time a frame, all packages (ms).
+    #[arg(long, default_value_t = 2.0, requires = "server")]
+    lua_budget_ms: f64,
+    /// Online server (§26.63): the longest one script's call may run before it is cut (ms).
+    #[arg(long, default_value_t = 5.0, requires = "server")]
+    lua_call_ms: f64,
+    /// Online server (§26.63): the longest one hook (chat filter, damage...) may run (ms).
+    #[arg(long, default_value_t = 0.5, requires = "server")]
+    lua_hook_ms: f64,
+    /// Online server (§26.63): each package's memory (MB).
+    #[arg(long, default_value_t = 64, requires = "server")]
+    lua_memory_mb: u32,
     /// Online server: keep the hidden window and the GPU (rendering what is loaded), as
     /// before P8's headless server, for a check that needs them.
     #[arg(long, requires = "server")]
@@ -1821,6 +1838,10 @@ fn main() -> AppExit {
                 error!("online server: events: {e}");
                 std::process::exit(2);
             }
+        }
+        if let Err(e) = online::scripting::set_settings(args.scripts.clone(), args.lua_budget_ms, args.lua_call_ms, args.lua_hook_ms, args.lua_memory_mb) {
+            error!("online server: scripts: {e}");
+            std::process::exit(2);
         }
     }
     // An online server's `quests = own` (online-server.md §4): the masters' quests do not

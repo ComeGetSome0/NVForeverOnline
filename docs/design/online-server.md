@@ -5892,3 +5892,142 @@ What the merge had to decide, where the bank and the review changed the same lin
 
 **Checked**: clippy (`nvforever`, `nvf-play`, `nvf-net`, `nvf-store`, `--all-targets
 -D warnings`) only; no build, tests or live check (the owner asked to merge and push now).
+
+### 26.63 Lua on the server: the owner's scripts, run by the server only (2026-12-09)
+
+The design (owner-approved, 2026-12-09): an online server runs its owner's scripts in
+Luau, embedded by `mlua` (the `luau` feature: Luau's own sandbox, its interrupt and memory
+limit; no C library on the players' side). The players' games get no script and run none;
+the protocol carries no code. A script acts only by asking for an action that the server
+makes through its own paths. The owner's answers to the design's questions: only the
+owner and the admins write scripts, but each package still names its permissions; Luau;
+native now (no WASM); the first scripts are a daily reward, `/online` and a PvP arena;
+`events.toml`, `loot.toml` and `vendors.toml` stay; a reload is a console command (a
+watcher later); the bank's Lua API comes later.
+
+**The host** (`engine/nvf-lua`, no Bevy): a package is a folder of the scripts' folder
+(server.toml `scripts`), its `main.luau` and `package.toml` (`enabled`, `permissions`,
+`[config]`), its own Lua state, globals and memory limit. The sandbox: `io`, `os`, `debug`,
+`loadstring`, `getfenv`, `setfenv` are not there; `require` loads only the package's own
+files; `print` goes to the log. Limits (server.toml `lua-budget-ms` 2, `lua-call-ms` 5,
+`lua-hook-ms` 0.5, `lua-memory-mb` 64): a call past its time is cut by Luau's interrupt;
+events wait for the next frame once the frame's budget is spent; three failures (errors or
+cuts) in a minute turn a package off and tell the admins (console and chat). A reload
+reads the package again and keeps the old one when the new one fails. The API (types in
+`tools/online/scripts/nvf.d.luau`, the owners' README beside it): events (`nvf.on`, 22 of
+them plus `ui`), hooks (`nvf.hook`: `chat_filter`, `can_login`, `can_damage`, `damage`,
+`xp_reward`, `barter_price`, `can_take`, each package asked in turn with the value the one
+before gave), commands, timers (`after`, `every`, `at` a game hour), players (a handle by
+session: a player who left answers `nil` with a warning), the world, the chat, the
+events, a key-value store kept in the database (schema 13, `script_kv`, by package; JSON
+values of at most 64 KB), quest rules, windows. Permissions: `chat`, `players.write`,
+`items`, `world.write`, `world.console`, `quests`, `hooks`; an action without its
+permission is an error at its call. 12 unit tests (actions, permissions, a cut endless
+loop turning its package off, the sandbox, hooks in turn, commands and the store across a
+reload, a failed reload, timers, stale handles, windows and quest rules, the memory limit,
+the examples).
+
+**On the server** (`online/server/scripting.rs`, a non-`Send` resource, after `Simulate`,
+before `Commit`): started once the database is read and the world is up; joins, readiness,
+leaving, cells, levels and XP are read off the server's own tables; other systems note
+their events in a queue (`scripting::emit`: chat lines, commands, kills, deaths and
+respawns, item operations, the events' doors, the respawn's objects, quest starts, window
+buttons). The view the scripts read (players with level, XP, health, cell, place,
+inventory by Editor ID; the events' states; the game hour) is made when a script will run.
+The actions are made the way the operator's own are: items through the operations
+(`server::ops`, kind `script:<package>`, in the journal and the database), a kick through
+the sessions, a teleport through `life` with the authority's expected arrival, chat lines
+and notices their own way, everything else (heal, kill, actor values, spawns, locks, a
+quest's start and stage) as console lines on the server's game. The hooks are asked in
+the middle of their systems: the chat (`chat_filter`, then the `chat` event; `/name` runs
+a script's command, an admin's only for admins), the accounts (`can_login`), a player's hit
+on a player (`can_damage`, `damage`: after the safe zones, so only with `pvp = 'on'`),
+the progression (`xp_reward` on a kill's and an event reward's XP: the character and the
+player's screen get the same number; the `kill` event), the barter (`barter_price` when the
+barter opens, on the price of a unit of value; the factor kept for that player and merchant
+so the server's check of the barter uses the same prices), the shared containers
+(`can_take`).
+
+**Quests**: quests stay GECK quests; `nvf.quests.rule(edid, {cooldown, per, min_players,
+message})` sets a rule on the server's game (`fnv_game::quest_rules`): `start_quest` and
+`set_stage` of a quest held by its rule do nothing (the log says `online_quest_rule`), the
+player is told why, the start's time is kept in the store (package `_quests`) so a restart
+keeps the cooldown.
+
+**Windows** (protocol 186, reliable item kind 15 `WINDOW`, on the operations' lane): the
+server sends a window's content (title, text, a list, buttons, an input line), the
+player's game draws it with its own widgets (`nvf_play::script_window`: Up/Down a line,
+Left/Right a button, Enter, Escape closes as `close`; the keyboard held while it is up) and
+sends back the press; the package that showed it hears it (the window's own `on`, else
+`ui` listeners).
+
+**The console**: `lua` (each package: on or off, time, memory, calls, errors, cuts,
+commands), `lua reload [<package>|all]`, `lua off <package>`, `lua run <package> <code>`,
+a script's command by its name; `help` lists the scripts' commands; `NVF-STATUS` has
+`lua_ms` (the most and the average a frame in the last second). `stop` and `restart` let
+the scripts hear `server_stop`/`server_restart` in the same frame and their store's writes
+go to the database before the server quits.
+
+**Examples** (`tools/online/scripts`): `daily-reward` (caps and an item once every 20 h of
+real time, by character, kept in the store; `/daily`), `online` (`/online` in a window),
+`arena` (players hurt one another only in the arena's cell, set in its `package.toml`; a
+win pays caps; `/arena top`, `join`, admins' `open`/`close`).
+
+**Checked** (2026-12-09, release-quick): clippy on every crate touched; nvf-lua's 12 tests;
+the windows' round trip and golden packets. Live, on a copy of the owner's test server
+(its server.toml and database, schema 12 → 13, the bank B2 merged): the three examples
+loaded; two netbots got the daily reward at once and a second `/daily` was refused with
+the time left; `/online` and `/arena top` from the chat; a bot's punch on the other
+refused by the arena's hook outside the arena; the console's `lua` (each package's calls
+and memory, 574-636 KB), `online`, `lua reload online`, `lua run online return
+nvf.players.count()` (2), `lua off arena`, `lua reload arena`; `lua_ms` at most 0.15 ms a
+frame. A headless player's game: a new account and character, the reward, `/online`
+opened its window ("1 lines, 1 buttons") and the window's `close` pressed went back to the
+server. Smoke `online-lua-scripts` (fixture `tools/smoke/fixtures/netbot-lua.txt`) passes.
+
+Merged with the bank (§26.59): `script_kv` is schema 13 after the bank's 12, the windows'
+kind 15 and protocol 186 after the bank's terminal kind 14 and 185.
+
+### 26.64 The bank, stage B2: transfers between players (2026-12-09)
+
+(Written on `online/bank-1` as a second §26.61; its code notes on `/pay` still say §26.61.)
+
+Branch `online/bank-1` (from `online/bank-0`). (§26.60 is the after-review work on its own
+branch.) No protocol or schema change: protocol 185 and schema 12 carry it.
+
+**A transfer** is one operation of the server's (`server::bank::bank_op_also`,
+`Kind::Transfer`): the sender's account gives `amount + fee`, the recipient's account takes
+`amount`, the fee leaves the game; one plan, one transaction with three journal lines
+(`transfer-out` and `fee` on the sender's, `transfer-in` on the recipient's, each naming the
+other side as `#<id> <name>`). The recipient need not be on the server: every account is in
+the server's memory. The sender's answer and the recipient's notice (in each one's language)
+go only once the database keeps it (`ops::Command::also`), and a copy of the command heard
+again is answered as the first, with no second notice. Refused: to its own account, to no
+kept character's or a frozen account, more than the account holds with its fee, more than
+the recipient's ceiling, a frozen sender. Fee: `[bank] transfer-fee` (2%, at least
+`fee-min` 1). A free transfer between one player's own characters is not built: an account
+has one character today.
+
+**At a terminal**: the main page has Transfer caps (rows: Deposit, Withdraw, Transfer,
+Statement, Exit). Its page lists the players on the server and the account's last 5
+recipients (kept in memory, read back from the journal at start), at most 10; then the
+amounts (10, 100, 500, 1000 as far as possible, All, Other amount) and a page that shows
+the amount, its fee and the total taken before Confirm. No name is typed at a terminal
+(it types only numbers): a recipient not listed is reached with `/pay`.
+
+**`/pay <name> <caps>`** in the chat (any player; not sent to the chat): the name is a
+player on the server or any kept character's; only within reach of one of the bank's
+terminals unless `[bank] pay-anywhere = true`; not in combat (`no-combat`). Its answer and
+refusals are notices.
+
+**Limits and alerts** (`[bank]`): `daily-transfer-limit` (caps one account may send in 24
+hours, 0 none; counted from the journal after a restart), `alert-over` (a transfer of that
+many caps or more is a warning `bank: ALERT: ...` in the log and the window, 10000 by
+default), and more than 20 transfers from one account in an hour is one too.
+
+**Texts**: `bank.menu-transfer`, `bank.confirm-*`, `bank.sent`, `bank.paid`,
+`bank.received`, `bank.refused-limit` and the others in `server/lang/en.toml` and `ru.toml`.
+
+**Netbot and smoke**: `waitchat` hears notices too (a console's `say`, the bank's);
+`online-bank` runs two bots: Tester1 deposits, withdraws, transfers 10 to Tester2 at the
+terminal and 5 with `/pay`, a `/pay` to itself is refused, Tester2 hears both notices.

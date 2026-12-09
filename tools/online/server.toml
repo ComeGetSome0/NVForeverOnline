@@ -150,6 +150,22 @@ snapshot-minutes = 5
 # How long a dead player's body stays, minutes.
 corpse-minutes = 30
 
+[scripts]
+# The server's Lua scripts (online-server.md 26.63): a folder of packages, a folder each
+# with its main.luau and package.toml (the examples and their README: tools/online/scripts).
+# The scripts run on the server only. Empty: none.
+scripts = ''
+# The scripts' time a frame, all packages together, in milliseconds; past it the rest wait
+# for the next frame.
+lua-budget-ms = 2
+# The longest one script's call may run (ms): past it the call is cut, and a package cut
+# three times in a minute is turned off until `lua reload <package>`.
+lua-call-ms = 5
+# The longest one hook may run (ms): the chat filter, damage, XP... wait for its answer.
+lua-hook-ms = 0.5
+# Each package's memory, in MB.
+lua-memory-mb = 64
+
 [bank]
 # The bank (one caps balance for each character, at the bank terminals; online-server.md
 # section 26.59). Each key may be left out: its default is given.
@@ -170,6 +186,15 @@ terminal-base = "DefaultDeskTerminalUnlocked"
 # References of the world that are bank terminals (Editor IDs or FormIDs), a list. Terminals
 # placed with bank place are kept by the server and need no line here.
 terminals = []
+# Transfers between players (section 26.61): the most caps one account may send in 24 hours
+# (0: no limit).
+daily-transfer-limit = 0
+# The chat's /pay <name> <caps> works anywhere (true) or only within reach of a bank
+# terminal (false).
+pay-anywhere = false
+# A transfer of this many caps or more is a warning in the log and the window (0: none); more
+# than 20 transfers from one account in an hour is one too.
+alert-over = 10000
 
 [experiments]
 # The server predicts players' movement from their key presses: on or off.

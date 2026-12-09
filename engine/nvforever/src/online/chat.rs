@@ -11,6 +11,8 @@
 //!   screen.
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
+//! - **`/pay <name> <caps>`** from any player goes to the bank (`online::terminals`,
+//!   §26.61), not to the chat.
 
 use super::OnlineState;
 use bevy::prelude::*;
@@ -58,12 +60,14 @@ fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]
 }
 
 /// The server, each frame (module notes).
-pub fn chat_server(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut chats: ResMut<Chats>, sessions: Res<crate::online::Sessions>) {
+pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, mut chats: ResMut<Chats>, sessions: Res<crate::online::Sessions>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
     let heard = std::mem::take(&mut chats.inbox);
     let Some(link) = online_state.link.as_ref() else { return };
     let now = time.elapsed_secs();
     let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.slots().filter_map(|(id, p)| p.samples.back().map(|&(_, s)| (id, s.place, s.feet))).collect();
     chats.last.retain(|s, _| sessions.live(*s));
+    // `/pay` lines, for the bank once the link is let go.
+    let mut pays = Vec::new();
     for (id, m) in heard {
         let Chat::Say { channel, text } = m else { continue };
         let Some(session) = sessions.if_live(id) else { continue };
@@ -77,10 +81,49 @@ pub fn chat_server(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut ch
         };
         chats.last.insert(session, now);
         if let Some(words) = text.strip_prefix('/') {
+            // `/pay <name> <caps>`: any player's, the bank's (`online::terminals`, §26.61).
+            let mut it = words.splitn(2, char::is_whitespace);
+            if it.next().is_some_and(|w| w.eq_ignore_ascii_case("pay")) {
+                let rest = it.next().unwrap_or("").trim().to_string();
+                info!("chat: {}: /pay {rest}", p.name);
+                pays.push((session, rest));
+                continue;
+            }
+            // A script's command (§26.63): its package hears it; an admin's only for admins.
+            let (name, rest) = words.split_once(char::is_whitespace).map_or((words, ""), |(n, r)| (n, r.trim()));
+            if let Some((admin_only, package)) = super::scripting::command(name) {
+                if admin_only && !sessions.name(session).is_some_and(super::roles::is_admin_name) {
+                    link.send_to(session, repl::pack_notice("Only an admin can use that command"));
+                    continue;
+                }
+                info!("chat: {}: /{words} (script {package})", p.name);
+                let who = super::scripting::who(&online_state, &sessions, session);
+                super::scripting::emit(nvf_lua::Event::Command { who: Some(who), package, name: name.to_ascii_lowercase(), args: rest.split_whitespace().map(str::to_string).collect(), line: rest.to_string() });
+                continue;
+            }
             let answer = admin_line(&sessions, session, words);
             info!("chat: {}: /{words}: {answer}", p.name);
             link.send_to(session, repl::pack_notice(&answer));
             continue;
+        }
+        // The scripts' chat filter, then their `chat` event (§26.63).
+        let ch = if channel == chat_channel::GLOBAL { "global" } else { "near" };
+        let text = match scripts.as_deref_mut().filter(|s| s.hooks("chat_filter")) {
+            Some(sc) => {
+                let who = super::scripting::who(&online_state, &sessions, session);
+                match sc.hook(&nvf_lua::Hook::ChatFilter { who, channel: ch.into(), text: text.clone() }) {
+                    Some(nvf_lua::Answer::Text(None)) => {
+                        info!("chat: {}'s line dropped by a script: {text}", p.name);
+                        continue;
+                    }
+                    Some(nvf_lua::Answer::Text(Some(t))) => t,
+                    _ => text,
+                }
+            }
+            None => text,
+        };
+        if super::scripting::on() {
+            super::scripting::emit(nvf_lua::Event::Chat { who: super::scripting::who(&online_state, &sessions, session), channel: ch.into(), text: text.clone() });
         }
         let from = p.name.clone();
         let line = repl::pack_chat(&Chat::Line { channel, from: from.clone(), text: text.clone() });
@@ -95,13 +138,16 @@ pub fn chat_server(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut ch
         }
         info!("chat: [{}] {from}: {text} ({} heard it)", if channel == chat_channel::GLOBAL { "Everyone" } else { "Nearby" }, to.len());
     }
+    online_state.terminals.pays.extend(pays);
 }
 
 /// An admin's command from the chat (module notes): the answer for its screen.
 fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, words: &str) -> String {
     let Some(account) = sessions.name(id) else { return "Not logged in".into() };
     if !super::roles::is_admin_name(account) {
-        return "Only an admin can use commands".into();
+        // The scripts' commands for every player (§26.63), if any.
+        let open: Vec<String> = super::scripting::commands().into_iter().filter(|c| !c.1).map(|c| format!("/{}", c.0)).collect();
+        return if open.is_empty() { "Only an admin can use commands".into() } else { format!("Commands: {}", open.join(", ")) };
     }
     let mut it = words.split_whitespace();
     match it.next().map(str::to_ascii_lowercase).as_deref() {
@@ -116,7 +162,13 @@ fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, word
                 Err(e) => e,
             }
         }
-        _ => "Commands: /god [on|off]".into(),
+        _ => {
+            let mut t = "Commands: /god [on|off]".to_string();
+            for (name, _, _) in super::scripting::commands() {
+                t.push_str(&format!(", /{name}"));
+            }
+            t
+        }
     }
 }
 

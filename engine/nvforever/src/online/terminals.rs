@@ -1,5 +1,6 @@
 //! An online server's own terminals, their network side (docs/design/online-server.md
-//! §26.59, the bank's stage B1; the player's screen is `nvf_play::terminal::remote`).
+//! §26.59, the bank's stage B1, and §26.61, its transfers, B2; the player's screen is
+//! `nvf_play::terminal::remote`).
 //!
 //! - **Which**: the references `[bank] terminals` names (Editor IDs or FormIDs) and the
 //!   ones an admin put down (`bank place`, kept by the server: `server::bank::Banks::placed`,
@@ -7,23 +8,29 @@
 //!   ([`Term::Remote`]) and again when it changes.
 //! - **Pages**: the server keeps each player's open screen ([`Screen`]: which page, its
 //!   number) and makes every page: the bank's name, the account's balance, the caps the
-//!   character holds, the rows. A player's game sends only the row chosen or the amount
-//!   typed, with the page's number: a choice on a page the server no longer shows is not
-//!   taken (the page is sent again).
+//!   character holds, the rows, in the player's language (`server::lang`). A player's game
+//!   sends only the row chosen or the amount typed, with the page's number: a choice on a
+//!   page the server no longer shows is not taken (the page is sent again).
 //! - **Checks**, on every command: the terminal is one of the server's and stands in the
 //!   world, the player is logged in with its character and stand-in, within
 //!   [`fnv_game::remote_talk::REACH`] of it in the same space, not in combat (`[bank]
 //!   no-combat`), and not faster than [`GAP`] since its last command. A refusal is the
 //!   page again with why at the bottom.
-//! - **A deposit or a withdrawal** is one operation of the server's (`server::bank::bank_op`):
-//!   its page is the answer, sent only once the database keeps it.
+//! - **A deposit, a withdrawal or a transfer** is one operation of the server's
+//!   (`server::bank::bank_op`): its page is the answer, sent only once the database keeps
+//!   it. A transfer (B2) goes from the account to another (a player on the server, one of
+//!   the account's last recipients; the chat's `/pay <name> <caps>` names any kept
+//!   character), asked on a page that shows its fee and total first; its recipient on the
+//!   server gets a notice once it is kept. `[bank] daily-transfer-limit` caps what an
+//!   account sends in 24 hours; a large transfer (`alert-over`) or more than
+//!   [`bank::ALERTS_PER_HOUR`] in an hour is a warning in the log.
 //!
-//! Log: `terminals: ...`.
+//! Log: `terminals: ...`, the transfers' `bank: ...`.
 
+use super::lang;
 use super::server::bank::{self, Ask, Done, Kind, Refused};
 use super::server::ops::{Holder, Holdings, Key, Live};
 use super::OnlineState;
-use super::lang;
 use bevy::prelude::*;
 use fnv_game::online::bank::{offered, Rules, CAPS};
 use fnv_sim::FormId;
@@ -39,15 +46,31 @@ pub(in crate::online) const GAP: Duration = Duration::from_millis(120);
 /// Statement lines on its page.
 const STATEMENT: usize = 10;
 
+/// Recipients a transfer's page lists at most [design: a terminal's screen of rows].
+const RECIPIENTS: usize = 10;
+
+/// Where caps go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    Deposit,
+    Withdraw,
+    /// To this account.
+    Transfer(u32),
+}
+
 /// Which of the bank's pages a screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum At {
     Main,
-    Deposit,
-    Withdraw,
+    /// The amounts to choose.
+    Pick(Move),
     Statement,
-    /// An amount to type, to deposit (`true`) or withdraw.
-    Amount(bool),
+    /// An amount to type.
+    Amount(Move),
+    /// The recipients to choose (a transfer).
+    Recipients,
+    /// A transfer of this many caps to this account, shown before it is made.
+    Confirm(u32, i64),
 }
 
 /// A player's open screen of a server's terminal.
@@ -55,6 +78,8 @@ struct Screen {
     at: At,
     page: u32,
     result: String,
+    /// The accounts the recipients' page listed, by row.
+    recipients: Vec<u32>,
 }
 
 /// The server's terminals (module notes), and a player's game's side of none.
@@ -69,6 +94,10 @@ pub struct Terminals {
     open: BTreeMap<(SessionId, u32), Screen>,
     last: BTreeMap<SessionId, Instant>,
     next_page: u32,
+    /// The chat's `/pay` lines heard (`online::chat`), each player's words after `/pay`.
+    pub(in crate::online) pays: Vec<(SessionId, String)>,
+    /// The number of the next `/pay` (its operation's key).
+    pay_serial: u32,
 }
 
 impl Terminals {
@@ -77,6 +106,7 @@ impl Terminals {
         self.told.remove(&s);
         self.last.remove(&s);
         self.open.retain(|(o, _), _| *o != s);
+        self.pays.retain(|(o, _)| *o != s);
     }
 
     /// The server's terminals now.
@@ -128,6 +158,8 @@ fn refused_text(l: &str, why: &Refused) -> String {
         Refused::Rule(Refusal::BadAmount(n)) => lang::text(l, "bank.refused-amount", &[("amount", n)]),
         Refused::Rule(Refusal::Eaten { amount, fee }) => lang::text(l, "bank.refused-eaten", &[("amount", amount), ("fee", fee)]),
         Refused::Frozen => lang::text(l, "bank.refused-frozen", &[]),
+        Refused::ToSelf => lang::text(l, "bank.refused-self", &[]),
+        Refused::NoRecipient => lang::text(l, "bank.refused-recipient", &[]),
         other => lang::text(l, "bank.refused", &[("why", other)]),
     }
 }
@@ -140,11 +172,30 @@ struct Seen {
     held: i64,
     frozen: bool,
     rules: Rules,
+    /// A transfer's recipient: its name and balance.
+    to: Option<(String, i64)>,
+    /// The recipients' page's names, by row.
+    choices: Vec<String>,
+    /// What the account may still send today (`None`: no limit).
+    left_today: Option<i64>,
+}
+
+impl Seen {
+    /// The most this page lets move.
+    fn max(&self, m: Move) -> i64 {
+        match m {
+            Move::Deposit => self.rules.max_deposit(self.held, self.balance),
+            Move::Withdraw => self.rules.max_withdraw(self.held, self.balance),
+            Move::Transfer(_) => {
+                let most = self.rules.max_transfer(self.balance, self.to.as_ref().map_or(0, |t| t.1));
+                self.left_today.map_or(most, |l| most.min(l.max(0)))
+            }
+        }
+    }
 }
 
 /// Page `n` of terminal `reference` as screen `at` shows it, in language `l`
 /// (`server::lang`'s `bank.*` texts).
-#[allow(clippy::too_many_arguments)]
 fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, statement: &[nvf_store::LedgerRow], l: &str) -> TermPage {
     let t = |key: &str, with: &[(&str, &dyn std::fmt::Display)]| lang::text(l, key, with);
     let mut body = vec![t("bank.account-of", &[("name", &s.name)]), t("bank.balance", &[("balance", &s.balance)]), t("bank.held", &[("held", &s.held)])];
@@ -160,25 +211,41 @@ fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, statement: &[nvf
         rows.push((t("bank.other", &[]), max > 0));
         rows
     };
+    let to_name = s.to.as_ref().map_or_else(String::new, |t| t.0.clone());
     let or = |key: &str| if result.is_empty() { t(key, &[]) } else { result.to_string() };
     let (rows, note, amount, result) = match at {
         At::Main => (
-            vec![(t("bank.menu-deposit", &[]), open && s.held > 0), (t("bank.menu-withdraw", &[]), open && s.balance > 0), (t("bank.menu-statement", &[]), true), (t("bank.menu-exit", &[]), true)],
+            vec![
+                (t("bank.menu-deposit", &[]), open && s.held > 0),
+                (t("bank.menu-withdraw", &[]), open && s.balance > 0),
+                (t("bank.menu-transfer", &[]), open && s.balance > 0),
+                (t("bank.menu-statement", &[]), true),
+                (t("bank.menu-exit", &[]), true),
+            ],
             Vec::new(),
             None,
             result.to_string(),
         ),
-        At::Deposit => {
-            body.extend(fee(s.rules.deposit_fee, "bank.deposit-fee"));
-            let mut rows = amounts(s.rules.max_deposit(s.held, s.balance));
+        At::Pick(m) => {
+            let ask = match m {
+                Move::Deposit => {
+                    body.extend(fee(s.rules.deposit_fee, "bank.deposit-fee"));
+                    "bank.ask-deposit"
+                }
+                Move::Withdraw => {
+                    body.extend(fee(s.rules.withdraw_fee, "bank.withdraw-fee"));
+                    "bank.ask-withdraw"
+                }
+                Move::Transfer(_) => {
+                    body.push(t("bank.transfer-to", &[("name", &to_name)]));
+                    body.extend(fee(s.rules.transfer_fee, "bank.transfer-fee"));
+                    body.extend(s.left_today.map(|left| t("bank.left-today", &[("left", &left.max(0))])));
+                    "bank.ask-transfer"
+                }
+            };
+            let mut rows = amounts(s.max(m));
             rows.push(back);
-            (rows, Vec::new(), None, or("bank.ask-deposit"))
-        }
-        At::Withdraw => {
-            body.extend(fee(s.rules.withdraw_fee, "bank.withdraw-fee"));
-            let mut rows = amounts(s.rules.max_withdraw(s.held, s.balance));
-            rows.push(back);
-            (rows, Vec::new(), None, or("bank.ask-withdraw"))
+            (rows, Vec::new(), None, or(ask))
         }
         At::Statement => {
             let kind = |k: &str| lang::find(l, &format!("bank.kind.{k}"), &[]).unwrap_or_else(|| k.to_string());
@@ -189,11 +256,31 @@ fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, statement: &[nvf
             note.insert(0, t("bank.statement-head", &[("n", &STATEMENT)]));
             (Vec::new(), note, None, or("bank.statement-back"))
         }
-        At::Amount(deposit) => {
-            let max = if deposit { s.rules.max_deposit(s.held, s.balance) } else { s.rules.max_withdraw(s.held, s.balance) };
-            let max = u32::try_from(max.max(0)).unwrap_or(u32::MAX);
-            let prompt = t(if deposit { "bank.amount-deposit" } else { "bank.amount-withdraw" }, &[("max", &max)]);
+        At::Amount(m) => {
+            let max = u32::try_from(s.max(m).max(0)).unwrap_or(u32::MAX);
+            let key = match m {
+                Move::Deposit => "bank.amount-deposit",
+                Move::Withdraw => "bank.amount-withdraw",
+                Move::Transfer(_) => {
+                    body.push(t("bank.transfer-to", &[("name", &to_name)]));
+                    "bank.amount-transfer"
+                }
+            };
+            let prompt = t(key, &[("max", &max)]);
             (Vec::new(), Vec::new(), Some((1, max, 0)), if result.is_empty() { prompt } else { format!("{result} {prompt}") })
+        }
+        At::Recipients => {
+            let mut rows: Vec<(String, bool)> = s.choices.iter().map(|c| (c.clone(), true)).collect();
+            let note = if rows.is_empty() { vec![t("bank.no-recipients", &[])] } else { Vec::new() };
+            rows.push(back);
+            (rows, note, None, or("bank.ask-recipient"))
+        }
+        At::Confirm(_, amount) => {
+            let quote = s.rules.transfer(amount, s.balance, s.to.as_ref().map_or(0, |t| t.1));
+            let (fee, total) = quote.map_or((0, amount), |q| (q.fee, q.debit));
+            body.push(t("bank.confirm-send", &[("amount", &amount), ("name", &to_name)]));
+            body.push(t("bank.confirm-fee", &[("fee", &fee), ("total", &total)]));
+            (vec![(t("bank.confirm", &[]), open), back], Vec::new(), None, or("bank.confirm-ask"))
         }
     };
     TermPage { reference, page: n, header: vec![s.bank.clone()], body, rows, result, note, amount }
@@ -211,6 +298,85 @@ enum Asked {
     Amount(u32),
 }
 
+/// A transfer asked by a player (a terminal's confirmed page or the chat's `/pay`).
+struct Send<'a> {
+    id: SessionId,
+    who: &'a str,
+    account: u32,
+    to: u32,
+    amount: i64,
+    key: Key,
+    frozen: bool,
+}
+
+/// Why a transfer is not made before its operation: the daily limit (what is left).
+enum Before {
+    Refused(Refused),
+    Limit(i64),
+}
+
+impl Before {
+    fn text(&self, l: &str) -> String {
+        match self {
+            Before::Refused(r) => refused_text(l, r),
+            Before::Limit(left) => lang::text(l, "bank.refused-limit", &[("left", &(*left).max(0))]),
+        }
+    }
+}
+
+/// The session of the player whose character has `account`, when on the server.
+fn session_of(chars: &crate::online::ServerCharacters, sessions: &crate::online::Sessions, account: u32) -> Option<SessionId> {
+    sessions.iter().filter(|e| e.closing.is_none()).map(|e| e.id).find(|s| chars.characters.public_of(*s) == Some(account))
+}
+
+/// Make a transfer (module notes): the checks only the bank knows (its recipient, the daily
+/// limit), the operation, then its notes and alerts. `reply` makes the sender's answer.
+#[allow(clippy::too_many_arguments)]
+fn transfer(
+    s: Send<'_>,
+    settings: &bank::Settings,
+    chars: &mut crate::online::ServerCharacters,
+    persist: &mut crate::online::PersistenceQueue,
+    world: &mut fnv_sim::World<'_>,
+    actors: BTreeMap<SessionId, Option<FormId>>,
+    to_session: Option<(SessionId, String)>,
+    reply: impl FnOnce(&Done) -> Option<Vec<u8>>,
+) -> Result<Done, Before> {
+    let banks = &mut chars.characters.banks;
+    if s.to == s.account {
+        return Err(Before::Refused(Refused::ToSelf));
+    }
+    if !banks.known(s.to) || banks.frozen(s.to) {
+        return Err(Before::Refused(Refused::NoRecipient));
+    }
+    if settings.daily_limit > 0 {
+        let (sent, _) = banks.sent_within(s.account, 86_400);
+        if sent + s.amount > settings.daily_limit {
+            return Err(Before::Limit(settings.daily_limit - sent));
+        }
+    }
+    let (from_name, to_name) = (banks.name_of(s.account), banks.name_of(s.to));
+    let ask = Ask { kind: Kind::Transfer(s.to), amount: s.amount, account: s.account, player: Some(s.id), who: s.who.to_string(), other: format!("#{} {to_name}", s.to), key: Some(s.key), frozen: s.frozen, from_name: format!("#{} {from_name}", s.account) };
+    let also = |d: &Done| -> Vec<(SessionId, Vec<u8>)> {
+        let Some((to, l)) = to_session else { return Vec::new() };
+        let balance = d.lines.iter().find(|x| x.kind == bank::RECEIVED).map_or(0, |x| x.balance_after);
+        vec![(to, repl::pack_notice(&lang::text(&l, "bank.received", &[("name", &from_name), ("amount", &d.quote.credit), ("balance", &balance)])))]
+    };
+    let mut live = Live { world, kept: &mut chars.characters, actors };
+    let done = bank::bank_op_also(&mut persist.ops, &mut live, &settings.rules, ask, reply, also).map_err(Before::Refused)?;
+    let banks = &mut chars.characters.banks;
+    banks.noted(&done.lines);
+    info!("bank: {} sent {} caps to {to_name} (fee {}): balance {}", s.who, done.quote.amount, done.quote.fee, done.balance);
+    if settings.alert_over > 0 && s.amount >= settings.alert_over {
+        warn!("bank: ALERT: {} sent {} caps to {to_name}, at or over alert-over {}", s.who, s.amount, settings.alert_over);
+    }
+    let (_, n) = banks.sent_within(s.account, 3600);
+    if n > bank::ALERTS_PER_HOUR {
+        warn!("bank: ALERT: {} made {n} transfers in the last hour (more than {})", s.who, bank::ALERTS_PER_HOUR);
+    }
+    Ok(done)
+}
+
 /// The server, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn terminals_server(
@@ -223,6 +389,7 @@ pub(in crate::online) fn terminals_server(
 ) {
     let online_state = &mut *online_state;
     let chars = &mut *chars;
+    let persist = &mut *persist;
     let heard = std::mem::take(&mut online_state.repl.term_in);
     if online_state.link.as_ref().is_none_or(|l| !l.is_host()) {
         return;
@@ -255,7 +422,60 @@ pub(in crate::online) fn terminals_server(
         link.send_to(e.id, repl::pack_term(&Term::Remote { references: t.refs.clone() }));
         t.told.insert(e.id, t.refs.clone());
     }
+    let langs = &online_state.langs;
+    let lang_of = |s: SessionId| langs.get(&s).map_or(lang::ENGLISH, String::as_str).to_string();
+    let actors = Live::actors_of(&online_state.peers, &sessions);
     let now = Instant::now();
+    // The chat's `/pay <name> <caps>` (module notes).
+    for (id, words) in std::mem::take(&mut t.pays) {
+        let l = lang_of(id);
+        let who = sessions.name(id).unwrap_or("?").to_string();
+        let tell = |text: String| {
+            link.send_to(id, repl::pack_notice(&text));
+        };
+        let (Some(actor), Some(account), true) = (online_state.peers.stand_in(id), chars.characters.public_of(id), sessions.live(id)) else { continue };
+        let mut parts: Vec<&str> = words.split_whitespace().collect();
+        let amount = parts.pop().and_then(|a| a.parse::<i64>().ok());
+        let name = parts.join(" ");
+        let (Some(amount), false) = (amount, name.is_empty()) else {
+            tell(lang::text(&l, "bank.pay-usage", &[]));
+            continue;
+        };
+        if !chars.characters.banks.loaded {
+            tell(lang::text(&l, "bank.closed", &[]));
+            continue;
+        }
+        if !settings.pay_anywhere && t.refs.iter().all(|r| out_of_reach(&sim.world, actor, *r).is_some()) {
+            info!("terminals: {who}'s /pay {words}: no bank terminal within reach");
+            tell(lang::text(&l, "bank.pay-terminal", &[]));
+            continue;
+        }
+        if settings.rules.no_combat && rt.is_some_and(|rt| rt.game.awareness.hunted(actor)) {
+            tell(lang::text(&l, "bank.combat", &[]));
+            continue;
+        }
+        // A player on the server by its name, else a kept character's.
+        let low = name.to_lowercase();
+        let on = online_state.peers.slots().filter(|(_, p)| p.name.to_lowercase() == low).find_map(|(slot, _)| sessions.iter().find(|e| e.id.slot() == slot && e.closing.is_none()).and_then(|e| chars.characters.public_of(e.id)));
+        let Some(to) = on.or_else(|| chars.characters.banks.account_named(&name)) else {
+            tell(lang::text(&l, "bank.refused-recipient", &[]));
+            continue;
+        };
+        t.pay_serial = t.pay_serial.wrapping_add(1);
+        let key = Key { session: id, kind: "pay", serial: t.pay_serial };
+        let frozen = chars.characters.banks.frozen(account);
+        let to_session = session_of(chars, &sessions, to).map(|s| (s, lang_of(s)));
+        let to_name = chars.characters.banks.name_of(to);
+        let reply = |d: &Done| Some(repl::pack_notice(&lang::text(&l, "bank.paid", &[("amount", &d.quote.amount), ("name", &to_name), ("fee", &d.quote.fee), ("balance", &d.balance)])));
+        let ask = Send { id, who: &who, account, to, amount, key, frozen };
+        if let Err(why) = transfer(ask, &settings, chars, persist, &mut sim.world, actors.clone(), to_session, reply) {
+            info!("terminals: {who}'s /pay {words} refused: {}", match &why {
+                Before::Refused(r) => r.to_string(),
+                Before::Limit(left) => format!("over the daily limit ({left} left)"),
+            });
+            tell(why.text(&l));
+        }
+    }
     for (id, m) in heard {
         let (reference, page_no, asked, serial) = match m {
             Term::Open { reference } => (reference, None, Asked::Open, 0),
@@ -268,7 +488,8 @@ pub(in crate::online) fn terminals_server(
             Term::Remote { .. } | Term::Page(_) => continue,
         };
         let who = sessions.name(id).unwrap_or("?").to_string();
-        let l = online_state.langs.get(&id).map_or(lang::ENGLISH, String::as_str);
+        let l = lang_of(id);
+        let l = l.as_str();
         let send = |p: TermPage| {
             link.send_to(id, repl::pack_term(&Term::Page(p)));
         };
@@ -294,22 +515,40 @@ pub(in crate::online) fn terminals_server(
             send(closing(reference));
             continue;
         };
+        // The players on the server, for the recipients' page: account and name.
+        let online: Vec<(u32, String)> = sessions.iter().filter(|e| e.closing.is_none() && e.id != id).filter_map(|e| chars.characters.public_of(e.id).map(|a| (a, chars.characters.banks.name_of(a)))).collect();
         // What the page shows, read now.
-        let actors = Live::actors_of(&online_state.peers, &sessions);
-        let seen = |chars: &mut crate::online::ServerCharacters, world: &mut fnv_sim::World<'_>, actors: &BTreeMap<SessionId, Option<FormId>>| -> Seen {
-            let banks = &chars.characters.banks;
+        let seen = |chars: &mut crate::online::ServerCharacters, world: &mut fnv_sim::World<'_>, at: At, screen: &mut Screen| -> Seen {
+            let banks = &mut chars.characters.banks;
             let (balance, frozen, name) = (banks.balance(account), banks.frozen(account), banks.name_of(account));
+            let to = match at {
+                At::Pick(Move::Transfer(to)) | At::Amount(Move::Transfer(to)) | At::Confirm(to, _) => Some((banks.name_of(to), banks.balance(to))),
+                _ => None,
+            };
+            let left_today = (settings.daily_limit > 0).then(|| settings.daily_limit - banks.sent_within(account, 86_400).0);
+            let mut choices = Vec::new();
+            if at == At::Recipients {
+                let mut list: Vec<u32> = online.iter().map(|(a, _)| *a).collect();
+                for r in banks.recipients(account) {
+                    if !list.contains(&r) && r != account {
+                        list.push(r);
+                    }
+                }
+                list.truncate(RECIPIENTS);
+                choices = list.iter().map(|a| banks.name_of(*a)).collect();
+                screen.recipients = list;
+            }
             let mut live = Live { world, kept: &mut chars.characters, actors: actors.clone() };
             let held = live.inventory(Holder::Player(id)).map_or(0, |i| i64::from(i.free_count(FormId(CAPS))));
-            Seen { name, bank: settings.name.clone(), balance, held, frozen, rules: settings.rules }
+            Seen { name, bank: settings.name.clone(), balance, held, frozen, rules: settings.rules, to, choices, left_today }
         };
         let statement = |chars: &crate::online::ServerCharacters| chars.characters.banks.recent(account, STATEMENT);
         let n = t.page_number();
-        let screen = t.open.entry((id, reference)).or_insert(Screen { at: At::Main, page: 0, result: String::new() });
+        let screen = t.open.entry((id, reference)).or_insert(Screen { at: At::Main, page: 0, result: String::new(), recipients: Vec::new() });
         let refuse = |screen: &mut Screen, why: &str, chars: &mut crate::online::ServerCharacters, world: &mut fnv_sim::World<'_>| {
             screen.page = n;
             screen.result = why.to_string();
-            let s = seen(chars, world, &actors);
+            let s = seen(chars, world, screen.at, screen);
             send(page(screen.at, n, reference, &s, why, &statement(chars), l));
         };
         if !chars.characters.banks.loaded {
@@ -333,9 +572,9 @@ pub(in crate::online) fn terminals_server(
             continue;
         }
         let rules = settings.rules;
-        let held_now = seen(chars, &mut sim.world, &actors);
+        let held_now = seen(chars, &mut sim.world, screen.at, screen);
         // What the choice is: a page to go to, an amount to move, or out.
-        let mv: Option<(bool, i64)> = match (asked, screen.at) {
+        let mv: Option<(Move, i64)> = match (asked, screen.at) {
             (Asked::Open, _) => {
                 info!("terminals: {who} opens the bank at {reference:08X} (balance {})", held_now.balance);
                 screen.at = At::Main;
@@ -347,10 +586,11 @@ pub(in crate::online) fn terminals_server(
                 send(closing(reference));
                 continue;
             }
-            (Asked::Row(repl::TERM_BACK), _) => {
-                screen.at = match screen.at {
-                    At::Amount(true) => At::Deposit,
-                    At::Amount(false) => At::Withdraw,
+            (Asked::Row(repl::TERM_BACK), at) => {
+                screen.at = match at {
+                    At::Amount(m) => At::Pick(m),
+                    At::Pick(Move::Transfer(_)) => At::Recipients,
+                    At::Confirm(to, _) => At::Pick(Move::Transfer(to)),
                     _ => At::Main,
                 };
                 screen.result.clear();
@@ -359,9 +599,10 @@ pub(in crate::online) fn terminals_server(
             (Asked::Row(row), At::Main) => {
                 screen.result.clear();
                 match row {
-                    0 => screen.at = At::Deposit,
-                    1 => screen.at = At::Withdraw,
-                    2 => screen.at = At::Statement,
+                    0 => screen.at = At::Pick(Move::Deposit),
+                    1 => screen.at = At::Pick(Move::Withdraw),
+                    2 => screen.at = At::Recipients,
+                    3 => screen.at = At::Statement,
                     _ => {
                         t.open.remove(&(id, reference));
                         send(closing(reference));
@@ -370,38 +611,67 @@ pub(in crate::online) fn terminals_server(
                 }
                 None
             }
-            (Asked::Row(row), At::Deposit | At::Withdraw) => {
-                let deposit = screen.at == At::Deposit;
-                let max = if deposit { rules.max_deposit(held_now.held, held_now.balance) } else { rules.max_withdraw(held_now.held, held_now.balance) };
+            (Asked::Row(row), At::Recipients) => {
+                screen.result.clear();
+                screen.at = match screen.recipients.get(usize::from(row)) {
+                    Some(to) => At::Pick(Move::Transfer(*to)),
+                    None => At::Main,
+                };
+                None
+            }
+            (Asked::Row(row), At::Pick(m)) => {
+                let max = held_now.max(m);
                 let presets = offered(max);
                 let row = usize::from(row);
-                if row < presets.len() {
-                    Some((deposit, presets[row]))
+                let chosen = if row < presets.len() {
+                    Some(presets[row])
                 } else if row == presets.len() {
-                    Some((deposit, max))
+                    Some(max)
                 } else if row == presets.len() + 1 {
-                    screen.at = At::Amount(deposit);
+                    screen.at = At::Amount(m);
                     screen.result.clear();
                     None
                 } else {
-                    screen.at = At::Main;
+                    screen.at = match m {
+                        Move::Transfer(_) => At::Recipients,
+                        _ => At::Main,
+                    };
                     screen.result.clear();
                     None
+                };
+                match (chosen, m) {
+                    // A transfer is shown with its fee before it is made.
+                    (Some(a), Move::Transfer(to)) => {
+                        screen.at = At::Confirm(to, a);
+                        screen.result.clear();
+                        None
+                    }
+                    (Some(a), m) => Some((m, a)),
+                    (None, _) => None,
                 }
             }
-            (Asked::Amount(v), At::Amount(deposit)) => Some((deposit, i64::from(v))),
-            // An amount typed on a deposit's or a withdrawal's page goes as well.
-            (Asked::Amount(v), At::Deposit | At::Withdraw) => Some((screen.at == At::Deposit, i64::from(v))),
+            (Asked::Amount(v), At::Amount(Move::Transfer(to)) | At::Pick(Move::Transfer(to))) => {
+                screen.at = At::Confirm(to, i64::from(v));
+                screen.result.clear();
+                None
+            }
+            (Asked::Amount(v), At::Amount(m) | At::Pick(m)) => Some((m, i64::from(v))),
+            (Asked::Row(0), At::Confirm(to, a)) => Some((Move::Transfer(to), a)),
+            (Asked::Row(_), At::Confirm(to, _)) => {
+                screen.at = At::Pick(Move::Transfer(to));
+                screen.result.clear();
+                None
+            }
             _ => {
                 let r = screen.result.clone();
                 refuse(screen, &r, chars, &mut sim.world);
                 continue;
             }
         };
-        let Some((deposit, amount)) = mv else {
+        let Some((m, amount)) = mv else {
             let (at, r) = (screen.at, screen.result.clone());
             screen.page = n;
-            let s = seen(chars, &mut sim.world, &actors);
+            let s = seen(chars, &mut sim.world, at, screen);
             send(page(at, n, reference, &s, &r, &statement(chars), l));
             continue;
         };
@@ -409,38 +679,57 @@ pub(in crate::online) fn terminals_server(
             refuse(screen, &lang::text(l, "bank.combat", &[]), chars, &mut sim.world);
             continue;
         }
-        let kind = if deposit { Kind::Deposit } else { Kind::Withdraw };
-        let ask = Ask { kind, amount, account, player: Some(id), who: who.clone(), other: format!("{reference:08X}"), key: Some(key), frozen: held_now.frozen };
         let base = held_now;
-        let reply = |d: &Done| {
-            let key = if deposit {
-                "bank.deposited"
-            } else if d.quote.fee > 0 {
-                "bank.withdrew-fee"
-            } else {
-                "bank.withdrew"
+        let result = |d: &Done| -> String {
+            let key = match m {
+                Move::Deposit => "bank.deposited",
+                Move::Withdraw if d.quote.fee > 0 => "bank.withdrew-fee",
+                Move::Withdraw => "bank.withdrew",
+                Move::Transfer(_) => "bank.sent",
             };
-            let text = lang::text(l, key, &[("credit", &d.quote.credit), ("fee", &d.quote.fee), ("balance", &d.balance)]);
-            let s = Seen { balance: d.balance, held: d.held, name: base.name.clone(), bank: base.bank.clone(), frozen: base.frozen, rules: base.rules };
-            Some(repl::pack_term(&Term::Page(page(At::Main, n, reference, &s, &text, &[], l))))
+            let to = base.to.as_ref().map_or_else(String::new, |t| t.0.clone());
+            lang::text(l, key, &[("credit", &d.quote.credit), ("amount", &d.quote.amount), ("fee", &d.quote.fee), ("balance", &d.balance), ("name", &to)])
         };
-        let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: actors.clone() };
-        match bank::bank_op(&mut persist.ops, &mut live, &rules, ask, reply) {
+        let reply = |d: &Done| {
+            let s = Seen { balance: d.balance, held: d.held, name: base.name.clone(), bank: base.bank.clone(), frozen: base.frozen, rules: base.rules, to: None, choices: Vec::new(), left_today: None };
+            Some(repl::pack_term(&Term::Page(page(At::Main, n, reference, &s, &result(d), &[], l))))
+        };
+        let outcome = match m {
+            Move::Transfer(to) => {
+                let to_session = session_of(chars, &sessions, to).map(|s| (s, lang_of(s)));
+                let ask = Send { id, who: &who, account, to, amount, key, frozen: base.frozen };
+                transfer(ask, &settings, chars, persist, &mut sim.world, actors.clone(), to_session, reply)
+            }
+            _ => {
+                let kind = if m == Move::Deposit { Kind::Deposit } else { Kind::Withdraw };
+                let ask = Ask { kind, amount, account, player: Some(id), who: who.clone(), other: format!("{reference:08X}"), key: Some(key), frozen: base.frozen, from_name: String::new() };
+                let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: actors.clone() };
+                bank::bank_op(&mut persist.ops, &mut live, &rules, ask, reply).inspect(|done| chars.characters.banks.noted(&done.lines)).map_err(Before::Refused)
+            }
+        };
+        let what = match m {
+            Move::Deposit => "deposit",
+            Move::Withdraw => "withdrawal",
+            Move::Transfer(_) => "transfer",
+        };
+        match outcome {
             Ok(done) => {
-                chars.characters.banks.noted(&done.lines);
                 chars.characters.recount(id, CAPS);
-                info!("terminals: {who} {} {} at {reference:08X}: balance {}, caps on the character {}", if deposit { "deposits" } else { "withdraws" }, done.quote.amount, done.balance, done.held);
+                info!("terminals: {who} {} {} at {reference:08X}: balance {}, caps on the character {}", match m { Move::Deposit => "deposits", Move::Withdraw => "withdraws", Move::Transfer(_) => "transfers" }, done.quote.amount, done.balance, done.held);
                 screen.at = At::Main;
                 screen.page = n;
                 screen.result.clear();
             }
-            Err(Refused::Repeat) => {
+            Err(Before::Refused(Refused::Repeat)) => {
                 let r = screen.result.clone();
                 refuse(screen, &r, chars, &mut sim.world);
             }
             Err(why) => {
-                info!("terminals: {who}'s {} of {amount} refused: {why}", if deposit { "deposit" } else { "withdrawal" });
-                refuse(screen, &refused_text(l, &why), chars, &mut sim.world);
+                info!("terminals: {who}'s {what} of {amount} refused: {}", match &why {
+                    Before::Refused(r) => r.to_string(),
+                    Before::Limit(left) => format!("over the daily limit ({left} left)"),
+                });
+                refuse(screen, &why.text(l), chars, &mut sim.world);
             }
         }
     }

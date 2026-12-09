@@ -84,9 +84,35 @@ fn prices_for(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::
     let skill = super::characters::as_character(&chars.characters, id, actor, rt, sim, |g| fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, fnv_game::actor_values::BARTER))? as f32;
     let p = Prices::from_settings(sim.forms);
     let [vb, vs] = super::server::vendors::mults(merchant);
-    let buy = p.buying(skill, 0) * vb;
-    let sell = (p.selling(skill, 0) * vs).min(buy);
+    let [sb, ss] = SCRIPT_MULTS.lock().ok().and_then(|m| m.get(&(id, merchant)).copied()).unwrap_or([1.0, 1.0]);
+    let buy = p.buying(skill, 0) * vb * sb;
+    let sell = (p.selling(skill, 0) * vs * ss).min(buy);
     Ok([buy, sell])
+}
+
+/// What the scripts' `barter_price` hook made of a player's prices with a merchant when the
+/// barter opened (§26.63): factors on buying and selling, kept for its barters.
+static SCRIPT_MULTS: std::sync::Mutex<std::collections::BTreeMap<(nvf_net::sessions::SessionId, u32), [f32; 2]>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The `barter_price` hook on prices `[buy, sell]` just made (module notes): the prices sent.
+fn script_prices(scripts: Option<&mut super::scripting::Scripts>, who: nvf_lua::Who, id: nvf_net::sessions::SessionId, merchant: u32, [buy, sell]: [f32; 2]) -> [f32; 2] {
+    let Some(sc) = scripts.filter(|s| s.hooks("barter_price")) else { return [buy, sell] };
+    let (old_b, old_s) = SCRIPT_MULTS.lock().ok().and_then(|mut m| m.remove(&(id, merchant))).map_or((1.0, 1.0), |f| (f[0], f[1]));
+    // The prices without the factor kept from before.
+    let (base_b, base_s) = (buy / old_b, sell / old_s);
+    let mut ask = |price: f32, buying: bool| match sc.hook(&nvf_lua::Hook::BarterPrice { who: who.clone(), merchant: format!("{merchant:08X}"), price: f64::from(price), buying }) {
+        Some(nvf_lua::Answer::Number(n)) if n.is_finite() && n > 0.0 => (n as f32).clamp(0.001, 1000.0),
+        _ => price,
+    };
+    let nb = ask(base_b, true);
+    let ns = ask(base_s, false).min(nb);
+    if let Ok(mut m) = SCRIPT_MULTS.lock() {
+        m.retain(|(s, _), _| *s != id);
+        if (nb, ns) != (base_b, base_s) {
+            m.insert((id, merchant), [nb / base_b.max(1e-6), ns / base_s.max(1e-6)]);
+        }
+    }
+    [nb, ns]
 }
 
 /// A player's game, each frame (module notes): its barter and crafting asked of the
@@ -138,7 +164,7 @@ pub fn trades_client(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
 }
 
 /// The server, each frame (module notes): the barter and crafting its players ask for.
-pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
     let chars = &mut *chars;
     let online_state = &mut *online_state;
     if online_state.link.is_none() {
@@ -178,7 +204,9 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
             Trade::Open { merchant, stock } => {
                 let actor = online_state.peers.stand_in(id);
                 match open(chars, sim, script.as_deref_mut(), id, actor, merchant) {
-                    Ok((own, [buy, sell])) => {
+                    Ok((own, prices)) => {
+                        let w = super::scripting::who(online_state, &sessions, id);
+                        let [buy, sell] = script_prices(scripts.as_deref_mut(), w, id, merchant, prices);
                         if own != stock {
                             info!("trade: {who}'s game has {merchant:#010X}'s goods in {stock:#010X}, the server's are in {own:#010X}");
                         }

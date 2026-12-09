@@ -48,12 +48,34 @@ pub struct Settings {
     pub terminal_base: String,
     /// References of the world that are bank terminals (Editor IDs or FormIDs).
     pub terminals: Vec<String>,
+    /// The most caps one account may send in 24 hours (0: no limit), §26.61.
+    pub daily_limit: i64,
+    /// `/pay` anywhere, not only within reach of a bank terminal.
+    pub pay_anywhere: bool,
+    /// A transfer of this many caps or more is logged as a warning (0: none).
+    pub alert_over: i64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rules: Rules::default(), name: "Mojave Credit Union".into(), terminal_base: TERMINAL_BASE.into(), terminals: Vec::new() }
+        Settings { rules: Rules::default(), name: "Mojave Credit Union".into(), terminal_base: TERMINAL_BASE.into(), terminals: Vec::new(), daily_limit: 0, pay_anywhere: false, alert_over: ALERT_OVER }
     }
+}
+
+/// A transfer this large is a warning in the log by default [design: well above a day's
+/// trading in the Mojave's prices].
+pub const ALERT_OVER: i64 = 10_000;
+
+/// More transfers than this from one account in an hour is a warning in the log [design:
+/// the owner's "more than 20 an hour"].
+pub const ALERTS_PER_HOUR: usize = 20;
+
+/// Recipients a terminal offers again, per account [design: the owner's "last 5"].
+pub const LAST_RECIPIENTS: usize = 5;
+
+/// Seconds since 1970 (the journal's time).
+pub(in crate::online) fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The terminal `bank place` puts down by default: the game's unlocked desk terminal
@@ -84,7 +106,19 @@ pub const KEYS: &[(&str, &str)] = &[
     ("no-combat", "no bank use while the player is in combat (true by default)"),
     ("terminal-base", "the terminal `bank place` puts down when given none"),
     ("terminals", "references of the world that are bank terminals"),
+    ("daily-transfer-limit", "the most caps one account may send in 24 hours (0: no limit, the default)"),
+    ("pay-anywhere", "the chat's /pay works anywhere, not only within reach of a bank terminal (false by default)"),
+    ("alert-over", "a transfer of this many caps or more is a warning in the log (10000 by default; 0: none)"),
 ];
+
+/// A setting that is on or off.
+fn on_off(v: &str, what: &str) -> Result<bool, String> {
+    match v.to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" | "1" => Ok(true),
+        "false" | "off" | "no" | "0" => Ok(false),
+        v => Err(format!("[bank] {what} is on or off, got {v:?}")),
+    }
+}
 
 /// `[bank]`'s keys (module notes) as settings: an unknown key or a bad value is an error
 /// naming it. A key may be written with `_` for `-`.
@@ -102,15 +136,12 @@ pub fn settings_from(keys: &[(String, crate::server_config::Val)]) -> Result<Set
             "transfer-fee" => transfer = number("transfer-fee")?,
             "fee-min" => min = one()?.parse().ok().filter(|m: &i64| *m >= 0).ok_or("[bank] fee-min is a whole number, 0 or more")?,
             "max-balance" => s.rules.max_balance = one()?.parse().ok().filter(|m: &i64| *m >= 1).ok_or("[bank] max-balance is a whole number above 0")?,
-            "no-combat" => {
-                s.rules.no_combat = match one()?.to_ascii_lowercase().as_str() {
-                    "true" | "on" | "yes" | "1" => true,
-                    "false" | "off" | "no" | "0" => false,
-                    v => return Err(format!("[bank] no-combat is on or off, got {v:?}")),
-                }
-            }
+            "no-combat" => s.rules.no_combat = on_off(one()?, "no-combat")?,
             "terminal-base" => s.terminal_base = one()?.to_string(),
             "terminals" => s.terminals = val.items(crate::server_config::list_items)?,
+            "daily-transfer-limit" => s.daily_limit = one()?.parse().ok().filter(|m: &i64| *m >= 0).ok_or("[bank] daily-transfer-limit is a whole number, 0 or more")?,
+            "alert-over" => s.alert_over = one()?.parse().ok().filter(|m: &i64| *m >= 0).ok_or("[bank] alert-over is a whole number, 0 or more")?,
+            "pay-anywhere" => s.pay_anywhere = on_off(one()?, "pay-anywhere")?,
             _ => return Err(format!("unknown key [bank] {key:?} (known: {})", KEYS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
         }
     }
@@ -130,13 +161,16 @@ pub fn shown(s: &Settings) -> String {
     let r = &s.rules;
     let fee = |f: Fee| if f.basis == 0 { "none".to_string() } else { format!("{} (min {})", f.shown(), f.min) };
     format!(
-        "{}: deposit fee {}, withdraw fee {}, transfer fee {}, at most {} caps an account, {} in combat",
+        "{}: deposit fee {}, withdraw fee {}, transfer fee {}, at most {} caps an account, {} in combat; transfers {} a day, /pay {}, alert at {}",
         s.name,
         fee(r.deposit_fee),
         fee(r.withdraw_fee),
         fee(r.transfer_fee),
         r.ceiling(),
-        if r.no_combat { "not" } else { "also" }
+        if r.no_combat { "not" } else { "also" },
+        if s.daily_limit > 0 { format!("at most {}", s.daily_limit) } else { "no limit".into() },
+        if s.pay_anywhere { "anywhere" } else { "at a terminal" },
+        if s.alert_over > 0 { s.alert_over.to_string() } else { "none".into() },
     )
 }
 
@@ -159,6 +193,20 @@ pub(in crate::online) struct Banks {
     pub rev: u64,
     /// Read from the database.
     pub loaded: bool,
+    /// Each account's transfers sent in the last 24 hours: (seconds since 1970, amount),
+    /// oldest first (its daily limit and its alerts, §26.61).
+    sent: BTreeMap<u32, VecDeque<(i64, i64)>>,
+    /// Each account's last recipients, newest first ([`LAST_RECIPIENTS`]).
+    recipients: BTreeMap<u32, VecDeque<u32>>,
+}
+
+/// The journal's line kinds of a transfer (§26.61).
+pub(in crate::online) const SENT: &str = "transfer-out";
+pub(in crate::online) const RECEIVED: &str = "transfer-in";
+
+/// The account a transfer line names on its other side (`#<id> <name>`).
+fn other_account(other: &str) -> Option<u32> {
+    other.strip_prefix('#')?.split_whitespace().next()?.parse().ok()
 }
 
 /// The database's meta key of the terminals `bank place` put down.
@@ -174,6 +222,18 @@ impl Banks {
         self.recent = s.bank_recent(RECENT)?.into_iter().map(|(a, l)| (a, l.into())).collect();
         self.frozen = s.bank_frozen()?.into_iter().collect();
         self.names = s.character_ids()?.into_iter().collect();
+        let day = now_secs() - 86_400;
+        for l in s.bank_lines_since(SENT, day)? {
+            self.sent.entry(l.account).or_default().push_back((l.at, -l.delta));
+        }
+        for (a, lines) in &self.recent {
+            for to in lines.iter().filter(|l| l.kind == SENT).filter_map(|l| other_account(&l.other)) {
+                let r = self.recipients.entry(*a).or_default();
+                if !r.contains(&to) && r.len() < LAST_RECIPIENTS {
+                    r.push_back(to);
+                }
+            }
+        }
         self.placed = s.meta(META_TERMINALS)?.map(|v| v.split(',').filter_map(|r| u32::from_str_radix(r.trim().trim_start_matches("0x"), 16).ok()).collect()).unwrap_or_default();
         self.loaded = true;
         Ok(())
@@ -216,13 +276,44 @@ impl Banks {
         self.recent.get(&account).map(|l| l.iter().take(n).cloned().collect()).unwrap_or_default()
     }
 
-    /// An operation's lines, now applied (newest last in `lines`).
+    /// An operation's lines, now applied (newest last in `lines`): the statement's, and a
+    /// transfer's sum for the daily limit and its recipient among the last ones.
     pub fn noted(&mut self, lines: &[LedgerRow]) {
+        let now = now_secs();
         for l in lines {
             let r = self.recent.entry(l.account).or_default();
             r.push_front(l.clone());
             r.truncate(RECENT);
+            if l.kind == SENT {
+                self.sent.entry(l.account).or_default().push_back((now, -l.delta));
+                if let Some(to) = other_account(&l.other) {
+                    let r = self.recipients.entry(l.account).or_default();
+                    r.retain(|a| *a != to);
+                    r.push_front(to);
+                    r.truncate(LAST_RECIPIENTS);
+                }
+            }
         }
+    }
+
+    /// Caps `account` sent in the last `secs` seconds, and how many transfers.
+    pub fn sent_within(&mut self, account: u32, secs: i64) -> (i64, usize) {
+        let now = now_secs();
+        let Some(q) = self.sent.get_mut(&account) else { return (0, 0) };
+        while q.front().is_some_and(|(at, _)| *at < now - 86_400) {
+            q.pop_front();
+        }
+        q.iter().filter(|(at, _)| *at >= now - secs).fold((0, 0), |(s, n), (_, a)| (s + a, n + 1))
+    }
+
+    /// `account`'s last recipients, newest first.
+    pub fn recipients(&self, account: u32) -> Vec<u32> {
+        self.recipients.get(&account).map(|r| r.iter().copied().collect()).unwrap_or_default()
+    }
+
+    /// Whether `account` is a kept character's (one a transfer may go to).
+    pub fn known(&self, account: u32) -> bool {
+        self.names.contains_key(&account)
     }
 
     /// A character's name is `name` (a player whose character came).
@@ -262,6 +353,8 @@ pub(in crate::online) enum Kind {
     Give,
     /// An admin takes caps away (a fine, a dupe undone).
     Take,
+    /// The account sends caps to another account (§26.61), the player there or not.
+    Transfer(u32),
 }
 
 impl Kind {
@@ -271,6 +364,7 @@ impl Kind {
             Kind::Deposit => "bank:deposit",
             Kind::Withdraw => "bank:withdraw",
             Kind::Give | Kind::Take => "bank:admin",
+            Kind::Transfer(_) => "bank:transfer",
         }
     }
 }
@@ -290,6 +384,8 @@ pub(in crate::online) struct Ask {
     pub key: Option<Key>,
     /// The account is frozen (only an admin's operation goes).
     pub frozen: bool,
+    /// A transfer's sender as its recipient's journal names it (`#<id> <name>`); else empty.
+    pub from_name: String,
 }
 
 /// What a bank operation came to, as applied.
@@ -315,6 +411,10 @@ pub(in crate::online) enum Refused {
     Rule(fnv_game::online::bank::Refusal),
     /// Not made: a player's operation on a frozen account.
     Frozen,
+    /// Not made: a transfer to its own account.
+    ToSelf,
+    /// Not made: a transfer to an account no kept character has, or a frozen one.
+    NoRecipient,
 }
 
 impl std::fmt::Display for Refused {
@@ -324,6 +424,8 @@ impl std::fmt::Display for Refused {
             Refused::No(why) => f.write_str(why),
             Refused::Rule(r) => write!(f, "{r}"),
             Refused::Frozen => f.write_str("the account is frozen"),
+            Refused::ToSelf => f.write_str("a transfer to its own account"),
+            Refused::NoRecipient => f.write_str("no such account to send to (or it is frozen)"),
         }
     }
 }
@@ -331,12 +433,21 @@ impl std::fmt::Display for Refused {
 /// Check, apply and keep a bank operation (module notes): `reply` makes its answer from
 /// what it came to (sent once kept). A refusal changes nothing.
 pub(in crate::online) fn bank_op(ops: &mut Ops, h: &mut impl Holdings, rules: &Rules, ask: Ask, reply: impl FnOnce(&Done) -> Option<Vec<u8>>) -> Result<Done, Refused> {
+    bank_op_also(ops, h, rules, ask, reply, |_| Vec::new())
+}
+
+/// [`bank_op`] with messages to other sessions sent once it is kept (`also`: a transfer's
+/// notice to its recipient).
+pub(in crate::online) fn bank_op_also(ops: &mut Ops, h: &mut impl Holdings, rules: &Rules, ask: Ask, reply: impl FnOnce(&Done) -> Option<Vec<u8>>, also: impl FnOnce(&Done) -> Vec<(SessionId, Vec<u8>)>) -> Result<Done, Refused> {
     let caps = fnv_sim::FormId(CAPS);
     if ask.account == 0 {
         return Err(Refused::No("no character's account".into()));
     }
-    if ask.frozen && matches!(ask.kind, Kind::Deposit | Kind::Withdraw) {
+    if ask.frozen && matches!(ask.kind, Kind::Deposit | Kind::Withdraw | Kind::Transfer(_)) {
         return Err(Refused::Frozen);
+    }
+    if ask.kind == Kind::Transfer(ask.account) {
+        return Err(Refused::ToSelf);
     }
     let bank = Holder::Bank(ask.account);
     let balance = h.inventory(bank).map_or(0, |i| i64::from(i.count(caps)));
@@ -345,7 +456,12 @@ pub(in crate::online) fn bank_op(ops: &mut Ops, h: &mut impl Holdings, rules: &R
         Some(p) => Some(h.inventory(p).map(|i| i64::from(i.free_count(caps))).ok_or_else(|| Refused::No("the player's character is not here".into()))?),
         None => None,
     };
+    let to_balance = match ask.kind {
+        Kind::Transfer(to) => h.inventory(Holder::Bank(to)).map_or(0, |i| i64::from(i.count(caps))),
+        _ => 0,
+    };
     let quote = match (ask.kind, held) {
+        (Kind::Transfer(_), _) => rules.transfer(ask.amount, balance, to_balance),
         (Kind::Deposit, Some(held)) => rules.deposit(ask.amount, held, balance),
         (Kind::Withdraw, Some(held)) => rules.withdraw(ask.amount, held, balance),
         (Kind::Deposit | Kind::Withdraw, None) => return Err(Refused::No("no player".into())),
@@ -381,12 +497,29 @@ pub(in crate::online) fn bank_op(ops: &mut Ops, h: &mut impl Holdings, rules: &R
             lines.push(line(-quote.debit, balance - quote.debit, "admin", format!("admin take {}", quote.debit)));
             (balance - quote.debit, 0)
         }
+        Kind::Transfer(to) => {
+            // One account to the other; the fee leaves the game.
+            plan.take(bank, CAPS, quote.debit).give(Holder::Bank(to), CAPS, quote.credit);
+            lines.push(line(-quote.amount, balance - quote.amount, SENT, format!("transfer {} to #{to}", quote.amount)));
+            if quote.fee > 0 {
+                lines.push(line(-quote.fee, balance - quote.debit, "fee", format!("transfer fee {}", quote.fee)));
+            }
+            let from = ask.account;
+            let mut got = line(quote.credit, to_balance + quote.credit, RECEIVED, format!("transfer {} from #{from}", quote.credit));
+            got.account = to;
+            got.other = ask.from_name.clone();
+            lines.push(got);
+            (balance - quote.debit, held.unwrap_or(0))
+        }
     };
     let done = Done { quote, balance: after, held: held_after, lines };
     let detail = format!("account {} ({}): {}", ask.account, ask.other, done.lines.iter().map(|l| l.detail.as_str()).collect::<Vec<_>>().join(", "));
     let mut cmd = Command::new(ask.kind.op(), &ask.who, detail, plan).keyed(ask.key).ledger(done.lines.clone());
     if let Some(r) = reply(&done) {
         cmd = cmd.reply(r);
+    }
+    for (s, b) in also(&done) {
+        cmd = cmd.also(s, b);
     }
     match ops.execute(h, cmd) {
         Outcome::Done(_) => Ok(done),
@@ -484,7 +617,7 @@ pub(in crate::online) fn command(args: &[&str], c: Console<'_, '_>) -> Result<Ve
             let world = c.world.ok_or("no world yet")?;
             let name = banks.name_of(account);
             let kind = if w(0) == Some("give") { Kind::Give } else { Kind::Take };
-            let ask = Ask { kind, amount: n, account, player: None, who: "admin".into(), other: reason.clone(), key: None, frozen: false };
+            let ask = Ask { kind, amount: n, account, player: None, who: "admin".into(), other: reason.clone(), key: None, frozen: false, from_name: String::new() };
             if !c.kept.banks.loaded {
                 return Err("the bank is closed: its accounts were not read from the database".into());
             }
@@ -594,7 +727,7 @@ mod tests {
     }
 
     fn ask(kind: Kind, amount: i64, serial: u32) -> Ask {
-        Ask { kind, amount, account: ACCOUNT, player: Some(P), who: "Benny".into(), other: "0xFF000100".into(), key: Some(Key { session: P, kind: "bank", serial }), frozen: false }
+        Ask { kind, amount, account: ACCOUNT, player: Some(P), who: "Benny".into(), other: "0xFF000100".into(), key: Some(Key { session: P, kind: "bank", serial }), frozen: false, from_name: String::new() }
     }
 
     fn settle(ops: &mut Ops, w: &mut World, live: impl Fn(SessionId) -> bool + Copy) -> Vec<(SessionId, Vec<u8>)> {
@@ -717,13 +850,50 @@ mod tests {
         assert!(no(bank_op(&mut ops, &mut w, &r, Ask { account: 0, ..ask(Kind::Deposit, 10, 7) }, |_| None)), "no account");
         assert!(no(bank_op(&mut ops, &mut w, &r, ask(Kind::Deposit, 0, 8), |_| None)), "no amount");
         // An admin's operation goes on a frozen account; its take refuses what is not there.
-        let admin = |kind, n| Ask { kind, amount: n, account: ACCOUNT, player: None, who: "admin".into(), other: "test".into(), key: None, frozen: true };
+        let admin = |kind, n| Ask { kind, amount: n, account: ACCOUNT, player: None, who: "admin".into(), other: "test".into(), key: None, frozen: true, from_name: String::new() };
         assert!(bank_op(&mut ops, &mut w, &r, admin(Kind::Take, 150), |_| None).is_ok());
         assert!(no(bank_op(&mut ops, &mut w, &r, admin(Kind::Take, 300), |_| None)));
         assert!(no(bank_op(&mut ops, &mut w, &r, admin(Kind::Give, 200), |_| None)), "past the ceiling, an admin's too");
         settle(&mut ops, &mut w, |_| true);
         assert_eq!((w.player.count(FormId(CAPS)), w.banks.balance(ACCOUNT)), (100, 250));
         assert_eq!(kept(&path), (100, 250, 250));
+    }
+
+    /// B2: a transfer to an account whose player is away (only its account here): one
+    /// operation, the fee out of the game, both journals, the recipient's notice only once
+    /// kept and only once; to itself, more than it holds, frozen: refused, nothing moved.
+    #[test]
+    fn a_transfer_moves_caps_between_accounts_once() {
+        const TO: u32 = 9;
+        const Q: SessionId = SessionId::new(2, 1);
+        let path = temp("transfer");
+        let mut w = world(&path, 500);
+        let mut ops = Ops::default();
+        let r = rules();
+        assert!(bank_op(&mut ops, &mut w, &r, ask(Kind::Deposit, 300, 1), |_| None).is_ok());
+        let send = |serial| Ask { from_name: "#7 Benny".into(), other: "#9 Cass".into(), ..ask(Kind::Transfer(TO), 100, serial) };
+        let done = bank_op_also(&mut ops, &mut w, &r, send(2), |_| Some(b"sent".to_vec()), |_| vec![(Q, b"got".to_vec())]).unwrap();
+        assert_eq!((done.quote.fee, done.balance, w.banks.balance(ACCOUNT), w.banks.balance(TO)), (2, 198, 198, 100));
+        assert_eq!(done.lines.iter().map(|l| (l.account, l.delta, l.kind.as_str())).collect::<Vec<_>>(), vec![(ACCOUNT, -100, SENT), (ACCOUNT, -2, "fee"), (TO, 100, RECEIVED)]);
+        // Heard again: not made again, no second notice.
+        assert_eq!(bank_op_also(&mut ops, &mut w, &r, send(2), |_| None, |_| vec![(Q, b"got".to_vec())]), Err(Refused::Repeat));
+        let sent = settle(&mut ops, &mut w, |_| true);
+        assert_eq!(sent.iter().filter(|(s, _)| *s == Q).count(), 1, "the recipient told once, once kept");
+        assert!(sent.iter().any(|(s, b)| *s == P && b == b"sent"));
+        // Refused: to itself, more than the account holds, a frozen sender.
+        assert_eq!(bank_op(&mut ops, &mut w, &r, Ask { kind: Kind::Transfer(ACCOUNT), ..send(3) }, |_| None), Err(Refused::ToSelf));
+        assert!(matches!(bank_op(&mut ops, &mut w, &r, Ask { amount: 197, ..send(4) }, |_| None), Err(Refused::Rule(_))));
+        assert_eq!(bank_op(&mut ops, &mut w, &r, Ask { frozen: true, ..send(5) }, |_| None), Err(Refused::Frozen));
+        assert_eq!((w.banks.balance(ACCOUNT), w.banks.balance(TO)), (198, 100));
+        let s = nvf_store::Store::open(&path).unwrap();
+        let check = s.bank_check().unwrap();
+        assert!(check.iter().all(|c| c.balance == c.ledger), "{check:?}");
+        assert_eq!(check.iter().find(|c| c.account == TO).map(|c| c.balance), Some(100));
+        // The limit's count reads back after a restart.
+        assert_eq!(s.bank_lines_since(SENT, 0).unwrap().iter().map(|l| -l.delta).sum::<i64>(), 100);
+        let mut b = Banks::default();
+        b.load(&s).unwrap();
+        assert_eq!((b.sent_within(ACCOUNT, 86_400), b.recipients(ACCOUNT)), ((100, 1), vec![TO]));
     }
 
     #[test]

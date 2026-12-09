@@ -152,6 +152,9 @@ pub struct Kept {
     /// The server: the world's facts the database keeps and the days kept with the
     /// characters (§26.54), read at start, for `server::revisions`.
     kept_facts: Option<(Vec<nvf_store::FactRow>, Option<f64>)>,
+    /// The server: the Lua packages' stores the database keeps (§26.63), read at start, for
+    /// `server::scripting`.
+    kept_scripts: Option<Vec<(String, String, String)>>,
     /// The server: players whose character is saved soon (XP, a level, a death came:
     /// `server::revisions::SAVE_SOON`), since when.
     save_due: std::collections::BTreeMap<SessionId, Instant>,
@@ -283,6 +286,21 @@ impl Kept {
     /// any character of the player is known here.
     pub(super) fn inventory_mut<'w>(&'w mut self, world: &'w mut fnv_sim::World<'_>, id: SessionId, actor: Option<FormId>) -> Option<&'w mut fnv_sim::Inventory> {
         truth(&mut self.last, world, id, actor)
+    }
+
+    /// The server: whether its database was opened (or tried), and the Lua packages' stores
+    /// it kept (once: `server::scripting` takes them).
+    pub(super) fn store_opened(&self) -> bool {
+        self.store_tried
+    }
+
+    pub(super) fn take_script_rows(&mut self) -> Vec<(String, String, String)> {
+        self.kept_scripts.take().unwrap_or_default()
+    }
+
+    /// The server: player `id`'s level and XP as its character holds them.
+    pub(super) fn progress_of(&self, id: SessionId) -> Option<(i32, f64)> {
+        self.last.get(&id).map(|l| (l.player.character.level.unwrap_or(1), l.player.character.xp))
     }
 
     /// The server: the name player `id`'s character is kept by, once one is known.
@@ -705,6 +723,10 @@ fn open_store(k: &mut Kept) {
                     k.kept_facts = Some((facts, days.and_then(|d| d.parse().ok())));
                 }
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => error!("characters: the world's facts could not be read: {e}"),
+            }
+            match s.script_rows() {
+                Ok(rows) => k.kept_scripts = Some(rows),
+                Err(e) => error!("characters: the scripts' stores could not be read: {e}"),
             }
             // Every bank account, read now: an account is there with its player away (§26.59).
             match k.banks.load(&s) {
