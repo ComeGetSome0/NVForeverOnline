@@ -5457,3 +5457,91 @@ answers within a frame differs. A real headless client with a kept character (th
 reconnect check of §26.53) on the new server: it took items off and put them on, the
 server was restarted, the client asked for its character again and kept every count
 (92, 1, 1, 1 before and after; the database has the same, worn marks as worn).
+
+### 26.56 Player ids, step A: the server's tables by session, not by slot (2026-12-09)
+
+Branch `online/player-ids-0` (from `online/p1-server` at the build-speed merge). No
+protocol, database or save change.
+
+**The rule.** A slot is the link's address of a player and nothing more: a number the
+link gives the next player once the last one in it is gone. What the server keeps of a
+player is kept by its `SessionId` (the slot and the link's generation for the player in
+it, §26.43), so a new player in the same slot never meets what was left of the last one,
+whatever order the frame's events come in. A slot is turned into its live session only
+by the sessions table (`Sessions::session` / `current`), where a message, a state or a
+step is taken; what goes to a player goes to its session's slot (`SessionId::slot`).
+Every table released by `sessions::release` with the session, never by "who is here now".
+
+**Done** (`16bf1eb4d`, `cda341242`, `5c8be92b1`):
+
+- the refusals (`checks`), the paid rounds, criticals, sneak and swing watch (`hits`),
+  the movement authority's places, trips, holds and falls (`authority`), the Hardcore
+  needs' timers (`needs`);
+- what the server sent a player of its plugins and the bytes it served (`plugin_sync`),
+  who watches each shared container and the views owed (`stash`; a watcher is kept while
+  its session is live), the campfires asked for (`campfires`);
+- the accounts' per-player state: told it needs an account, when it joined (the log-in
+  limit), its plugins' word, when a refused game is sent away; a check under way is
+  released by its own session.
+
+Already by session before (§26.43-§26.54): the gate's buckets, the operations' journal and
+replies, chat, GM notices, zones, deaths and respawns, standing.
+
+**Left of step A** (each still keyed by the slot, each released by `release` with the
+session, so no stale entry is reachable today; they are what makes the rest long):
+
+- `characters::Kept` (about 25 tables, 74 uses: the kept character, its saves due,
+  returns, intents, shots, crimes, XP, SPECIAL points...) and `server::ops::Holder::Player`
+  (an operation names a player's holdings by slot): one change, ~1 day, with its tests;
+- `wagers::Ledger`: a stake names its players by the wire's slot (`repl::Wager::with`),
+  so it moves with step B;
+- the replication stream and areas (`replication` shadows, sent times, poses, interest;
+  `server::areas`), `predict` (its queues and the physics' remote characters,
+  `nvf_play::phys::remote`, keyed by slot): per-connection state of the stream itself,
+  ~half a day;
+- `creation`, the `*_in` queues (`stash_in`, `trade_in`, ... shared with the client's
+  game, which fills them with 0), `talk_in`, `doors_in`, `progress_in`, `cloaked`;
+- `OnlineState::peers`: the one table both sides share (a puppet's reference is
+  `PUPPET_REF + slot` on a player's game). It is the network-address table today and
+  becomes the public id's in step B.
+
+**Step B, planned, not started** (protocol 183; estimate 2-3 days with the rest of A):
+
+- *The public id is the character's.* Checked: a `CharacterId` is a character's row in
+  `characters`, keyed by its name (`TEXT PRIMARY KEY COLLATE NOCASE`, one character an
+  account, the account's name); no number. The wire needs a small one: a new column
+  `id INTEGER` (schema 10, auto-migration with its `.bak` as schema 9), given once from a
+  counter in `meta` and never used again, sent as a `u32`.
+- *Before a character is loaded* a player is in the link's presence (joined, its name,
+  lost and back), but its look and movement go to nobody before its log-in and its
+  character (`gate`, `Session::admit`): nothing of it is drawn. Those presence events
+  would carry no public id (the others are told of a player once it is let in, with its
+  id); the joining player's own game knows itself by its session until then.
+- *One character never twice in the world*: an account is held by one session from its
+  password's check until that session closes (`Sessions::reserve`), and a character is
+  its account's, so a second log-in is refused ("that account is playing already"); a
+  public id from the character is unique among the players in the world.
+- *Netbots* log in to accounts of their own (`NetBotN`) and are kept characters like any
+  player: each gets its id the same way; `netbot` reads the id where it reads the slot.
+- *The player limit* is already a `server.ini` setting (`max-players`, the owner's 150);
+  the cap of 250 is the link's `u8` slots (`MAX_GUESTS`). Past 250 needs the link's
+  address widened too: a separate change, not needed for 150.
+- Golden bytes of every message that names a player (state, hits, wagers, chat, notices,
+  presence) rewritten on purpose; tests; A/B with 30 bots.
+
+**Build speed** (`30c679e9f`, merged on the owner's word): `release-quick` builds
+nvforever, nvf-play, nvf-net and nvf-store at opt-level 1. The one full rebuild after it:
+686 s. Its cost, the same commit both ways, two headless servers side by side with 30
+netbots each, `NVF_SERVER_HZ=0`: frame mean 6.17 ms (opt-level 3) and 6.48 ms (1), +5 %;
+idle 5.76 and 6.02 ms; memory the same. The test builds for players are `release-quick`,
+so they carry that 5 %. A client's frame rate was not measured.
+
+**Found on the way** (`883724b68`): parts 1 and 3 had the checks', hits', authority's,
+needs' and accounts' log lines name the session where they said `player N` (the slot + 1);
+the smoke scenario `online-netbot-actions` reads `authority: player N is in ...: a door`.
+They say what they said before.
+
+**Checked**: clippy after each part; the tests of the changed modules (87); `smoke verify`
+and the five online scenarios; a real headless client with a kept character across a
+server restart: it asked for its character again and kept every count (the Stimpak it
+used, 93 to 92; the database the same, worn marks as worn).
