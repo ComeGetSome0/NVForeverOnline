@@ -952,6 +952,15 @@ impl Store {
         bank_check_in(&self.db)
     }
 
+    /// Every journal line of kind `kind` written at or after `since` (seconds since 1970),
+    /// oldest first: the transfers sent in the last day, for their limit after a restart
+    /// (§26.61).
+    pub fn bank_lines_since(&self, kind: &str, since: i64) -> Result<Vec<LedgerRow>, Error> {
+        let mut st = self.db.prepare("SELECT op, at, account, delta, balance_after, kind, other, detail FROM bank_ledger WHERE kind = ?1 AND at >= ?2 ORDER BY id")?;
+        let rows = st.query_map(params![kind, since], ledger_row)?;
+        rows.collect()
+    }
+
     /// The frozen accounts.
     pub fn bank_frozen(&self) -> Result<Vec<u32>, Error> {
         let mut st = self.db.prepare("SELECT account FROM bank_frozen ORDER BY account")?;

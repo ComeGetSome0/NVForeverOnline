@@ -186,6 +186,15 @@ terminal-base = "DefaultDeskTerminalUnlocked"
 # References of the world that are bank terminals (Editor IDs or FormIDs), a list. Terminals
 # placed with bank place are kept by the server and need no line here.
 terminals = []
+# Transfers between players (section 26.61): the most caps one account may send in 24 hours
+# (0: no limit).
+daily-transfer-limit = 0
+# The chat's /pay <name> <caps> works anywhere (true) or only within reach of a bank
+# terminal (false).
+pay-anywhere = false
+# A transfer of this many caps or more is a warning in the log and the window (0: none); more
+# than 20 transfers from one account in an hour is one too.
+alert-over = 10000
 
 [experiments]
 # The server predicts players' movement from their key presses: on or off.

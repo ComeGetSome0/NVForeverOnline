@@ -5975,3 +5975,47 @@ win pays caps; `/arena top`, `join`, admins' `open`/`close`).
 
 Merged with the bank (§26.59): `script_kv` is schema 13 after the bank's 12, the windows'
 kind 15 and protocol 186 after the bank's terminal kind 14 and 185.
+
+### 26.64 The bank, stage B2: transfers between players (2026-12-09)
+
+(Written on `online/bank-1` as a second §26.61; its code notes on `/pay` still say §26.61.)
+
+Branch `online/bank-1` (from `online/bank-0`). (§26.60 is the after-review work on its own
+branch.) No protocol or schema change: protocol 185 and schema 12 carry it.
+
+**A transfer** is one operation of the server's (`server::bank::bank_op_also`,
+`Kind::Transfer`): the sender's account gives `amount + fee`, the recipient's account takes
+`amount`, the fee leaves the game; one plan, one transaction with three journal lines
+(`transfer-out` and `fee` on the sender's, `transfer-in` on the recipient's, each naming the
+other side as `#<id> <name>`). The recipient need not be on the server: every account is in
+the server's memory. The sender's answer and the recipient's notice (in each one's language)
+go only once the database keeps it (`ops::Command::also`), and a copy of the command heard
+again is answered as the first, with no second notice. Refused: to its own account, to no
+kept character's or a frozen account, more than the account holds with its fee, more than
+the recipient's ceiling, a frozen sender. Fee: `[bank] transfer-fee` (2%, at least
+`fee-min` 1). A free transfer between one player's own characters is not built: an account
+has one character today.
+
+**At a terminal**: the main page has Transfer caps (rows: Deposit, Withdraw, Transfer,
+Statement, Exit). Its page lists the players on the server and the account's last 5
+recipients (kept in memory, read back from the journal at start), at most 10; then the
+amounts (10, 100, 500, 1000 as far as possible, All, Other amount) and a page that shows
+the amount, its fee and the total taken before Confirm. No name is typed at a terminal
+(it types only numbers): a recipient not listed is reached with `/pay`.
+
+**`/pay <name> <caps>`** in the chat (any player; not sent to the chat): the name is a
+player on the server or any kept character's; only within reach of one of the bank's
+terminals unless `[bank] pay-anywhere = true`; not in combat (`no-combat`). Its answer and
+refusals are notices.
+
+**Limits and alerts** (`[bank]`): `daily-transfer-limit` (caps one account may send in 24
+hours, 0 none; counted from the journal after a restart), `alert-over` (a transfer of that
+many caps or more is a warning `bank: ALERT: ...` in the log and the window, 10000 by
+default), and more than 20 transfers from one account in an hour is one too.
+
+**Texts**: `bank.menu-transfer`, `bank.confirm-*`, `bank.sent`, `bank.paid`,
+`bank.received`, `bank.refused-limit` and the others in `server/lang/en.toml` and `ru.toml`.
+
+**Netbot and smoke**: `waitchat` hears notices too (a console's `say`, the bank's);
+`online-bank` runs two bots: Tester1 deposits, withdraws, transfers 10 to Tester2 at the
+terminal and 5 with `/pay`, a `/pay` to itself is refused, Tester2 hears both notices.

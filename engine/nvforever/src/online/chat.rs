@@ -11,6 +11,8 @@
 //!   screen.
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
+//! - **`/pay <name> <caps>`** from any player goes to the bank (`online::terminals`,
+//!   §26.61), not to the chat.
 
 use super::OnlineState;
 use bevy::prelude::*;
@@ -58,12 +60,14 @@ fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]
 }
 
 /// The server, each frame (module notes).
-pub fn chat_server(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut chats: ResMut<Chats>, sessions: Res<crate::online::Sessions>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
+pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, mut chats: ResMut<Chats>, sessions: Res<crate::online::Sessions>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
     let heard = std::mem::take(&mut chats.inbox);
     let Some(link) = online_state.link.as_ref() else { return };
     let now = time.elapsed_secs();
     let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.slots().filter_map(|(id, p)| p.samples.back().map(|&(_, s)| (id, s.place, s.feet))).collect();
     chats.last.retain(|s, _| sessions.live(*s));
+    // `/pay` lines, for the bank once the link is let go.
+    let mut pays = Vec::new();
     for (id, m) in heard {
         let Chat::Say { channel, text } = m else { continue };
         let Some(session) = sessions.if_live(id) else { continue };
@@ -77,6 +81,14 @@ pub fn chat_server(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut ch
         };
         chats.last.insert(session, now);
         if let Some(words) = text.strip_prefix('/') {
+            // `/pay <name> <caps>`: any player's, the bank's (`online::terminals`, §26.61).
+            let mut it = words.splitn(2, char::is_whitespace);
+            if it.next().is_some_and(|w| w.eq_ignore_ascii_case("pay")) {
+                let rest = it.next().unwrap_or("").trim().to_string();
+                info!("chat: {}: /pay {rest}", p.name);
+                pays.push((session, rest));
+                continue;
+            }
             // A script's command (§26.63): its package hears it; an admin's only for admins.
             let (name, rest) = words.split_once(char::is_whitespace).map_or((words, ""), |(n, r)| (n, r.trim()));
             if let Some((admin_only, package)) = super::scripting::command(name) {
@@ -126,6 +138,7 @@ pub fn chat_server(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut ch
         }
         info!("chat: [{}] {from}: {text} ({} heard it)", if channel == chat_channel::GLOBAL { "Everyone" } else { "Nearby" }, to.len());
     }
+    online_state.terminals.pays.extend(pays);
 }
 
 /// An admin's command from the chat (module notes): the answer for its screen.

@@ -203,6 +203,16 @@ impl Rules {
         best
     }
 
+    /// The most an account of `from` may send to one of `to`: the largest amount whose
+    /// amount and fee `from` holds and that `to` has room for (0: none).
+    pub fn max_transfer(&self, from: i64, to: i64) -> i64 {
+        let mut best = from.min(self.ceiling() - to).max(0);
+        while best > 0 && self.transfer(best, from, to).is_err() {
+            best = self.step_down(best, |a| self.transfer(a, from, to).is_ok());
+        }
+        best
+    }
+
     /// The largest amount below `from` that `ok` takes, found by halving (the fee only
     /// grows with the amount, so what passes is everything below a line).
     fn step_down(&self, from: i64, ok: impl Fn(i64) -> bool) -> i64 {
@@ -295,6 +305,10 @@ mod tests {
         assert_eq!(r.transfer(500, 505, 0), Err(Refusal::Short { wanted: 510, held: 505 }));
         let low = Rules { max_balance: 600, ..r };
         assert_eq!(low.transfer(500, 1000, 200), Err(Refusal::Over { would: 700, max: 600 }));
+        // The most it may send: its amount and 2% fee within 1000; the room of the other.
+        assert_eq!(r.max_transfer(1000, 0), 980);
+        assert!(r.transfer(980, 1000, 0).is_ok() && r.transfer(981, 1000, 0).is_err());
+        assert_eq!((low.max_transfer(1000, 200), low.max_transfer(1000, 600), r.max_transfer(0, 0), r.max_transfer(1, 0)), (400, 0, 0, 0));
     }
 
     #[test]

@@ -1,7 +1,8 @@
-# netbot's script for the smoke scenario online-bank (online-server.md §26.59; the steps:
-# engine/nvf-net/src/bin/netbot/script.rs). One bot, Tester1, a game master (--admins) so
-# that it spawns its caps; the server's console puts a bank terminal down in front of it
-# (`bank place Tester1`), and the bot uses it with a player's screen's messages only.
+# netbot's script for the smoke scenario online-bank (online-server.md §26.59, §26.61; the
+# steps: engine/nvf-net/src/bin/netbot/script.rs). Two bots, Tester1 and Tester2, game
+# masters (--admins) so that Tester1 spawns its caps; the server's console puts a bank
+# terminal down in front of Tester1 (`bank place Tester1`), and the bots use it with a
+# player's screen's and chat's messages only.
 let caps 0x0000000F
 pace 1
 gm caps 300
@@ -19,8 +20,26 @@ bank $terminal back
 # Withdraw caps, 10 (its fee 1).
 bank $terminal row 1
 bank $terminal row 0
-# The statement, back, and out.
+# Transfer caps (B2): to the first player listed (Tester2), 10, shown with its fee, then
+# confirmed: 10 to Tester2, 11 off the account.
 bank $terminal row 2
-bank $terminal back
+bank $terminal row 0
+bank $terminal row 0
+bank $terminal row 0
+# The statement, back, and out.
 bank $terminal row 3
+bank $terminal back
+bank $terminal row 4
+# The chat's /pay, near the terminal: 5 to Tester2; then to itself: refused.
+say /pay Tester2 5
+wait 2
+say /pay Tester1 5
+wait 2
 sync
+@2 let caps 0x0000000F
+@2 pace 1
+@2 sync
+# The recipient hears both transfers as notices.
+@2 waitchat Tester1 sent you 10
+@2 waitchat Tester1 sent you 5
+@2 sync
