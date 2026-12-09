@@ -980,6 +980,12 @@ impl Runner {
                     let list: Vec<String> = items.iter().take(8).map(|(f, n)| format!("{f:#010X}x{n}")).collect();
                     self.note(format!("view of {container:#010X} page {}/{pages}: {} stacks {}{}", page + 1, items.len(), list.join(" "), if items.len() > 8 { " ..." } else { "" }), false);
                 }
+                // What lies near, sent unasked (§26.64).
+                Stash::Glance { container, items, page, pages, .. } => {
+                    self.vars.insert("glance".into(), container);
+                    let list: Vec<String> = items.iter().take(8).map(|(f, n)| format!("{f:#010X}x{n}")).collect();
+                    self.note(format!("glance of {container:#010X} page {}/{pages}: {} stacks {}{}", page + 1, items.len(), list.join(" "), if items.len() > 8 { " ..." } else { "" }), false);
+                }
                 Stash::Refused { container, item, count, put, gone } => {
                     // Given back, as a menu would.
                     *self.items.entry(item).or_default() += if put { count } else { -count };

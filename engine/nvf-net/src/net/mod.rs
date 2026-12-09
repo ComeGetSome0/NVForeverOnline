@@ -190,7 +190,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 185 (26.59, the bank's stage B1): an online server's own terminals (`repl::Term`,
 /// reliable item kind `repl::kind::TERM`): the server names them, the player's game draws
 /// the server's pages and sends back the row chosen.
-pub const VERSION: u16 = 185;
+/// 187 (26.64): the server tells each player the contents of the containers and bodies
+/// near it, and their changes (`repl::Stash::Glance`). (186 is the Lua windows' branch,
+/// `online/lua-0`.)
+pub const VERSION: u16 = 187;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

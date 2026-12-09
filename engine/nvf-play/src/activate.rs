@@ -323,6 +323,7 @@ pub(crate) fn find_target(
     talk: Option<Res<crate::online::dialogue::talk::TalkGuard>>,
     parts: Option<Res<crate::hitvol::ActorParts>>,
     combat: Option<Res<crate::combat::Combat>>,
+    online: Option<Res<crate::menu::OnlineTrade>>,
 ) {
     let Some(player) = player else { return };
     let crosshair = control.as_deref().and_then(|c| c.crosshair);
@@ -524,7 +525,8 @@ pub(crate) fn find_target(
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let new = chosen.map(|(Pick { form_id, distance, source }, (name, action))| {
         let crime = owned_by_other(game, &sim, form_id, &action);
-        let empty = holds_nothing(game, &mut sim, form_id, &action);
+        let held = online.as_deref().filter(|o| o.on).map(|o| &o.held);
+        let empty = holds_nothing(game, &mut sim, form_id, &action, held);
         Targeted { form_id, name, action, distance, source, crime, empty, through }
     });
     // GetCrosshairRef reads what the prompt targets when there is one: a body the ray
@@ -755,7 +757,12 @@ pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form
 /// rolled here if it has not been touched yet, as opening it would roll them; a locked
 /// one is not looked into. A body's weapon lying beside it (`World::dropped_beside`) is
 /// listed in its loot menu, so it counts too (#1032).
-pub(crate) fn holds_nothing(game: Option<&fnv_game::Game>, sim: &mut SimState, form_id: u32, action: &Action) -> bool {
+///
+/// `held`: an online server's player (nvforever `online::stash`, online-server.md
+/// §26.64): the contents the server told of, by container. Its own game's roll is not
+/// the server's, so a container or body the server has not told of is not said to be
+/// empty, and one it has is judged by what the server holds.
+pub(crate) fn holds_nothing(game: Option<&fnv_game::Game>, sim: &mut SimState, form_id: u32, action: &Action, held: Option<&std::collections::BTreeMap<u32, Vec<(u32, i32)>>>) -> bool {
     let holder = match action {
         Action::Search => game.and_then(|g| g.ash_pile_source(FormId(form_id))).unwrap_or(FormId(form_id)),
         Action::Open if sim.base_of(form_id).and_then(|b| sim.forms.get(b)).is_some_and(|b| matches!(b.data, BaseData::Container(_))) => FormId(form_id),
@@ -763,9 +770,16 @@ pub(crate) fn holds_nothing(game: Option<&fnv_game::Game>, sim: &mut SimState, f
     };
     let forms = sim.forms;
     let unlisted = |item: FormId| !crate::menu::model::shown(forms, item, false);
-    let Ok(s) = sim.world.get(holder) else { return false };
-    if !s.inventory.as_ref().is_none_or(|inv| inv.iter().all(|(item, _)| unlisted(item))) {
-        return false;
+    if let Some(held) = held {
+        let Some(items) = held.get(&holder.0) else { return false };
+        if !items.iter().all(|&(item, n)| n <= 0 || unlisted(FormId(item))) {
+            return false;
+        }
+    } else {
+        let Ok(s) = sim.world.get(holder) else { return false };
+        if !s.inventory.as_ref().is_none_or(|inv| inv.iter().all(|(item, _)| unlisted(item))) {
+            return false;
+        }
     }
     sim.world.dropped_beside(holder).into_iter().all(|r| sim.world.peek(r).is_none_or(|d| unlisted(d.base)))
 }
