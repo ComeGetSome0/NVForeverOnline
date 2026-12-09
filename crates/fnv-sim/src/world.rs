@@ -834,6 +834,13 @@ impl<'a> World<'a> {
         (self.unlocked_doors, self.unlocked_containers) = (doors, containers);
     }
 
+    /// Whether a lock of `level` on a door (`door`) or a container opens for anyone by
+    /// [`World::set_unlocked`]: every lock of that kind but a key-only one
+    /// ([`KEY_ONLY_LEVEL`]), as [`World::activate`] opens it.
+    pub fn opens_for_anyone(&self, door: bool, level: u8) -> bool {
+        (if door { self.unlocked_doors } else { self.unlocked_containers }) && level != KEY_ONLY_LEVEL
+    }
+
     pub fn power_armor_training(&self) -> bool {
         self.power_armor_training
     }
