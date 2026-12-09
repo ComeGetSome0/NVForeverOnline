@@ -191,6 +191,16 @@ pub const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX facts_by_rev ON facts (rev);
 ",
+    // 10 (online, player ids step B, §26.57): each character's public id, the number the
+    // players know it by on the wire (`nvf_net::net::PlayerId`): given once from a counter
+    // ([`META_NEXT_CHARACTER_ID`]) and never given again, also after the character is gone.
+    // The characters kept before get theirs from their rows' order.
+    "
+    ALTER TABLE characters ADD COLUMN id INTEGER;
+    UPDATE characters SET id = rowid;
+    CREATE UNIQUE INDEX characters_by_id ON characters (id);
+    INSERT OR REPLACE INTO meta (key, value) SELECT 'next-character-id', CAST(COALESCE(MAX(id), 0) + 1 AS TEXT) FROM characters;
+",
 ];
 
 /// [`Store::meta`]'s key: the loose items' rows were first filled from the world (§26.45:
@@ -204,6 +214,10 @@ pub const META_PLACED_SEEDED: &str = "placed-seeded";
 /// [`Store::meta`]'s key: the run-time references' numbers reserved (§26.46): the server
 /// gives no number below it to a new reference after a restart ([`Store::reserve_refs`]).
 pub const META_NEXT_REF: &str = "next-ref";
+
+/// [`Store::meta`]'s key: the next character's public id (schema 10, §26.57); none is given
+/// twice ([`CharacterRow::id`]).
+pub const META_NEXT_CHARACTER_ID: &str = "next-character-id";
 
 /// [`Store::meta`]'s key: the world's game days passed (GameDaysPassed) as last kept with
 /// the characters (§26.54): a world restored from an older snapshot has its clock moved on
@@ -327,6 +341,18 @@ pub struct CharacterRow {
     pub account: Option<String>,
     /// The character's version ([`CHARACTER_REV`]; 0 before schema 5).
     pub rev: i64,
+    /// Its public id (schema 10, §26.57): read back as kept; on a save, the one reserved for
+    /// a new character ([`Lookup::id`]), or 0 for the next one. A kept character keeps its
+    /// own whatever a save says.
+    pub id: u32,
+}
+
+/// A character looked up for a player who logs in ([`Op::LoadCharacter`]): the one kept, or
+/// none (a new one) with the public id reserved for it, which its first save keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lookup {
+    pub row: Option<CharacterRow>,
+    pub id: u32,
 }
 
 /// A reference of the world the players' hands changed, as kept (schema 7, §26.45).
@@ -380,8 +406,8 @@ pub struct StakeRow {
     pub detail: String,
 }
 
-/// The answer to a [`Op::LoadCharacter`]: the character, none kept, or the error.
-pub type Loaded = Result<Option<CharacterRow>, String>;
+/// The answer to a [`Op::LoadCharacter`]: the character or none kept, or the error.
+pub type Loaded = Result<Lookup, String>;
 
 /// A server's operation on items as kept ([`Store::commit`]): its key (unique), what it
 /// was, by whom, and the rows of every container (`0x` and eight hex digits) and character
@@ -834,7 +860,7 @@ impl Store {
                         errors.push(format!("the run-time numbers below {next:#010X} could not be reserved: {e}"));
                     }
                 }
-                Op::LoadCharacter { name, reply } => answers.push((reply, load_character_in(&tx, &name).map_err(|e| e.to_string()))),
+                Op::LoadCharacter { name, reply } => answers.push((reply, lookup_in(&tx, &name).map_err(|e| e.to_string()))),
                 Op::Flush(done) => flushes.push(done),
                 forget @ Op::ForgetOwners { .. } => forgets.push(forget),
                 Op::Register { name, password, reply } => accounts.push((reply, register_in(&tx, &name, &password).unwrap_or_else(|e| Err(format!("the account could not be made ({e})"))))),
@@ -899,10 +925,17 @@ impl Store {
 }
 
 fn save_character_in(db: &Connection, name: &str, row: &CharacterRow) -> Result<(), Error> {
+    // A kept character keeps its public id; a new one takes the one reserved for it, or the
+    // next.
+    let id = match db.query_row("SELECT id FROM characters WHERE name = ?1", params![name], |r| r.get::<_, Option<u32>>(0)).optional()? {
+        Some(Some(id)) => id,
+        _ if row.id != 0 => row.id,
+        _ => reserve_character_id_in(db)?,
+    };
     db.execute(
-        "INSERT INTO characters (name, state, created, updated, level, xp, account, rev) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(name) DO UPDATE SET state = excluded.state, updated = excluded.updated, level = excluded.level, xp = excluded.xp, account = COALESCE(excluded.account, characters.account), rev = excluded.rev",
-        params![name, row.state, now(), row.level, row.xp, row.account, row.rev],
+        "INSERT INTO characters (name, state, created, updated, level, xp, account, rev, id) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(name) DO UPDATE SET state = excluded.state, updated = excluded.updated, level = excluded.level, xp = excluded.xp, account = COALESCE(excluded.account, characters.account), rev = excluded.rev, id = excluded.id",
+        params![name, row.state, now(), row.level, row.xp, row.account, row.rev, id],
     )?;
     save_items_in(db, OWNER_CHARACTER, name, &row.items)
 }
@@ -1014,15 +1047,37 @@ fn set_meta_in(db: &Connection, key: &str, value: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// The next character's public id, taken from the counter (schema 10): never given again.
+fn reserve_character_id_in(db: &Connection) -> Result<u32, Error> {
+    let kept: Option<u32> = db.query_row("SELECT value FROM meta WHERE key = ?1", params![META_NEXT_CHARACTER_ID], |r| r.get::<_, String>(0)).optional()?.and_then(|v| v.parse().ok());
+    // No counter (it is made with schema 10; a file it was lost from): past every id kept.
+    let next = match kept {
+        Some(n) => n,
+        None => db.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM characters", [], |r| r.get(0))?,
+    }
+    .max(1);
+    let after = next.checked_add(1).ok_or_else(|| Error::InvalidParameterName("every character public id is given".into()))?;
+    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![META_NEXT_CHARACTER_ID, after.to_string()])?;
+    Ok(next)
+}
+
+/// [`Op::LoadCharacter`]: the character kept, or a public id reserved for a new one.
+fn lookup_in(db: &Connection, name: &str) -> Result<Lookup, Error> {
+    match load_character_in(db, name)? {
+        Some(row) => Ok(Lookup { id: row.id, row: Some(row) }),
+        None => Ok(Lookup { row: None, id: reserve_character_id_in(db)? }),
+    }
+}
+
 fn load_character_in(db: &Connection, name: &str) -> Result<Option<CharacterRow>, Error> {
-    let Some((state, level, xp, account, rev)) = db.query_row("SELECT state, level, xp, account, rev FROM characters WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()? else {
+    let Some((state, level, xp, account, rev, id)) = db.query_row("SELECT state, level, xp, account, rev, id FROM characters WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, Option<u32>>(5)?))).optional()? else {
         return Ok(None);
     };
     let mut st = db.prepare_cached("SELECT form, count, condition, item_owner, equipped, mods, live FROM items WHERE owner_kind = ?1 AND owner = ?2 ORDER BY id")?;
     let items = st
         .query_map(params![OWNER_CHARACTER, name], |r| Ok(ItemRow { form: r.get(0)?, count: r.get(1)?, condition: r.get(2)?, owner: r.get(3)?, equipped: r.get(4)?, mods: r.get(5)?, live: r.get(6)? }))?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Some(CharacterRow { state, level, xp, items, account, rev }))
+    Ok(Some(CharacterRow { state, level, xp, items, account, rev, id: id.unwrap_or(0) }))
 }
 
 fn commit_in(db: &Connection, op: &Operation) -> Result<Committed, Error> {
@@ -1484,7 +1539,7 @@ mod tests {
     }
 
     fn row(state: &[u8], items: Vec<ItemRow>) -> CharacterRow {
-        CharacterRow { state: state.to_vec(), level: 3, xp: 450.0, items, account: None, rev: CHARACTER_REV }
+        CharacterRow { state: state.to_vec(), level: 3, xp: 450.0, items, account: None, rev: CHARACTER_REV, id: 0 }
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
@@ -1502,9 +1557,9 @@ mod tests {
         let pistol = ItemRow { form: 0x0000_0E3D, count: 1, condition: Some(0.5), owner: None, equipped: true, mods: 3, live: false };
         let caps = ItemRow { form: 0x0000_000F, count: 120, ..Default::default() };
         s.save_character("Courier", &row(b"one", vec![pistol.clone(), caps.clone()])).unwrap();
-        assert_eq!(s.load_character("courier").unwrap(), Some(row(b"one", vec![pistol, caps.clone()])));
+        assert_eq!(s.load_character("courier").unwrap(), Some(CharacterRow { id: 1, ..row(b"one", vec![pistol, caps.clone()]) }));
         s.save_character("COURIER", &row(b"two", vec![caps.clone()])).unwrap();
-        assert_eq!(s.load_character("Courier").unwrap(), Some(row(b"two", vec![caps])));
+        assert_eq!(s.load_character("Courier").unwrap(), Some(CharacterRow { id: 1, ..row(b"two", vec![caps]) }));
         assert_eq!(s.characters().unwrap(), vec!["Courier".to_string()]);
     }
 
@@ -1532,7 +1587,7 @@ mod tests {
         db.execute("INSERT INTO characters (name, state, created, updated) VALUES ('Benny', x'01', 0, 0)", []).unwrap();
         let s = Store::with(db).unwrap();
         assert_eq!(s.version().unwrap(), MIGRATIONS.len() as i64);
-        assert_eq!(s.load_character("Benny").unwrap(), Some(CharacterRow { state: vec![1], level: 0, xp: 0.0, items: Vec::new(), account: None, rev: 0 }));
+        assert_eq!(s.load_character("Benny").unwrap(), Some(CharacterRow { state: vec![1], level: 0, xp: 0.0, items: Vec::new(), account: None, rev: 0, id: 1 }));
     }
 
     #[test]
@@ -1605,7 +1660,7 @@ mod tests {
         t.save_character("Veronica", CharacterRow { account: Some("Veronica".into()), ..row(b"x", Vec::new()) });
         // A later save without an account keeps the one it had.
         t.save_character("Veronica", row(b"y", Vec::new()));
-        let back = t.load_character("Veronica").recv().unwrap().unwrap().unwrap();
+        let back = t.load_character("Veronica").recv().unwrap().unwrap().row.unwrap();
         assert_eq!((back.state, back.account), (b"y".to_vec(), Some("Veronica".into())));
     }
 
@@ -1627,9 +1682,9 @@ mod tests {
                 t.audit("save", "Benny", &format!("{i}"));
             }
             // Queued after the writes: sees the last.
-            let last = t.load_character("benny").recv().unwrap().unwrap().unwrap();
+            let last = t.load_character("benny").recv().unwrap().unwrap().row.unwrap();
             assert_eq!((last.state, last.items[0].count), (b"v49".to_vec(), 49));
-            assert_eq!(t.load_character("Nobody").recv().unwrap(), Ok(None));
+            assert_eq!(t.load_character("Nobody").recv().unwrap().map(|l| l.row), Ok(None));
             t.save_character("Cass", row(b"whiskey", Vec::new()));
             assert!(t.errors().is_empty());
         }
@@ -1680,12 +1735,14 @@ mod tests {
                 tx.pragma_update(None, "user_version", (i + 1) as i64).unwrap();
                 tx.commit().unwrap();
             }
-            let mut s = Store { db, path: None };
-            s.save_character("Benny", &row(b"x", vec![ItemRow { form: 0x0F, count: 7, ..Default::default() }])).unwrap();
+            // As a schema 5 build kept it (no public id then).
+            db.execute("INSERT INTO characters (name, state, created, updated, level, xp, rev) VALUES ('Benny', x'78', 0, 0, 3, 450.0, ?1)", params![CHARACTER_REV]).unwrap();
+            save_items_in(&db, OWNER_CHARACTER, "Benny", &[ItemRow { form: 0x0F, count: 7, ..Default::default() }]).unwrap();
         }
         let mut s = Store::open(&path).unwrap();
         assert_eq!(s.version().unwrap(), MIGRATIONS.len() as i64);
-        assert_eq!(s.load_character("Benny").unwrap().unwrap().items[0].count, 7);
+        let benny = s.load_character("Benny").unwrap().unwrap();
+        assert_eq!((benny.items[0].count, benny.id), (7, 1));
         s.commit(&op("k", Vec::new(), Vec::new())).unwrap();
         assert_eq!(s.operations().unwrap().len(), 1);
         drop(s);
@@ -1887,10 +1944,66 @@ mod tests {
             db.execute("INSERT INTO world (at, bytes) VALUES (1, x'0102')", []).unwrap();
         }
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.version().unwrap(), 9);
+        assert_eq!(s.version().unwrap() as usize, MIGRATIONS.len());
         assert_eq!((s.newest_world().unwrap(), s.newest_world_rev().unwrap(), s.top_rev().unwrap()), (Some(vec![1, 2]), Some(0), 0));
         drop(s);
         assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bak-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Schema 9 to 10 (§26.57): the characters kept get public ids, one each, and the
+    /// counter goes on past them; the rows stay as they were.
+    #[test]
+    fn a_schema_9_file_gives_its_characters_public_ids() {
+        let dir = temp("schema9");
+        let path = dir.join("server.sqlite3");
+        {
+            let mut s = Store::open(&path).unwrap();
+            s.save_character("Boone", &row(b"b", vec![ItemRow { form: 0x0F, count: 7, ..Default::default() }])).unwrap();
+            s.save_character("Cass", &row(b"c", Vec::new())).unwrap();
+            drop(s);
+            // Back to schema 9 as the owner's files are: no id column, no counter.
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("DROP INDEX characters_by_id; ALTER TABLE characters DROP COLUMN id; DELETE FROM meta WHERE key = 'next-character-id';").unwrap();
+            db.pragma_update(None, "user_version", 9).unwrap();
+        }
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!(s.version().unwrap() as usize, MIGRATIONS.len());
+        let (b, c) = (s.load_character("Boone").unwrap().unwrap(), s.load_character("Cass").unwrap().unwrap());
+        assert!(b.id != 0 && c.id != 0 && b.id != c.id, "one id each: {} {}", b.id, c.id);
+        assert_eq!((b.state, b.items.len(), c.state), (b"b".to_vec(), 1, b"c".to_vec()), "the rows as they were");
+        s.save_character("Raul", &row(b"r", Vec::new())).unwrap();
+        assert!(s.load_character("Raul").unwrap().unwrap().id > b.id.max(c.id), "the counter goes on past them");
+        drop(s);
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bak-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A public id is given once (§26.57): a lookup for a new character reserves one, which
+    /// its first save keeps; a kept character keeps its own over saves, reopening and a save
+    /// that names another; one deleted is never given again.
+    #[test]
+    fn a_public_id_is_given_once_and_kept() {
+        let dir = temp("ids");
+        let path = dir.join("server.sqlite3");
+        let t = StoreThread::spawn(Store::open(&path).unwrap());
+        let first = t.load_character("Veronica").recv().unwrap().unwrap();
+        assert_eq!(first.row, None);
+        let again = t.load_character("Veronica").recv().unwrap().unwrap();
+        assert!(again.id != first.id, "a lookup reserves a new one each time: none is given twice");
+        t.save_character("Veronica", CharacterRow { id: first.id, ..row(b"v", Vec::new()) });
+        let kept = t.load_character("veronica").recv().unwrap().unwrap();
+        assert_eq!((kept.id, kept.row.map(|r| r.id)), (first.id, Some(first.id)));
+        t.save_character("Veronica", CharacterRow { id: 9999, ..row(b"v2", Vec::new()) });
+        assert_eq!(t.load_character("Veronica").recv().unwrap().unwrap().id, first.id, "a kept character keeps its own");
+        drop(t);
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!(s.load_character("Veronica").unwrap().unwrap().id, first.id, "and after a restart");
+        s.db.execute("DELETE FROM characters WHERE name = 'Veronica'", []).unwrap();
+        s.save_character("Arcade", &row(b"a", Vec::new())).unwrap();
+        let arcade = s.load_character("Arcade").unwrap().unwrap().id;
+        assert!(arcade > again.id, "never one given before");
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
