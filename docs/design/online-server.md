@@ -6226,3 +6226,54 @@ found three bugs (numbered §26.65 on its branch; §26.68 since the merge of §2
   door … the rules open it for anyone`, no `refused-door`), and with `unlock = 'none'` the
   lockpick screen; a windowed player dying in one village and respawning in another,
   listening for the first one's sounds.
+
+### 26.69 Batch 1: five branches, one build, one live check (2026-12-10)
+
+The owner's rule of 2026-12-10: each task is checked with clippy alone on its own branch;
+a batch branch merges the finished ones and gets one build, one live check and one test
+build for all of them. `online/batch-1` (from `online/p1-server` ffa96c894) merged, in this
+order: `online/lua-0` (§26.63 Lua, §26.64 bank B2; protocol 186), `online/container-sync-0`
+(§26.65, protocol 187), `online/admin-xp-0` (§26.66), the floating combat text (§26.67) and
+`online/respawn-doors-0` (§26.68). Their notes were numbered 26.64, 26.66, 26.65 and 26.65 on
+their branches; the merge numbered them in order and each note says so.
+
+**What the merges decided**: `chat.rs`: `/pay` and a script's command are read first, then
+an admin's line; `admin_line` takes the player's slot and answers `None` for the server's
+character tools (§26.66), and its help lists the scripts' commands after
+`server::admin::CHAT_HELP`; `server::admin::reply` stays visible to the scripts and writes to
+the admin's chat when a chat command runs (`CAPTURE`). `tools/smoke/scenarios.toml` keeps
+both new scenarios (`online-lua-scripts`, `online-admin-progress`).
+
+**Found by the live check, fixed on the batch branch**:
+- **No glance ever went out** (§26.65). The look round asked `Link::room` for room for 512
+  items on the operations lane; `room` counts each at the largest item's bytes (1,100), and
+  512 x 1,100 is more than the default lane's 512 KB, so the answer was always no. Now it asks
+  for 352 (about three quarters of the lane), so glances go out while the lane holds under
+  about a quarter. After it: "stash: BatchOne told of 9 containers or bodies near it" on
+  entering Chet's store, the player's own body told of after its death, netbots "heard
+  glance of 0x…" (`online-netbot-actions` now expects both).
+- clippy's `wrong_self_convention` on the bank's `into_account` (fnv-game, from the bank
+  B2 branch): renamed `may_credit`.
+
+**Checked** [observed, 2026-12-10]: clippy (`nvforever`, `nvf-play`, `nvf-net`,
+`nvf-store`, `nvf-lua`, `fnv-game`, `fnv-sim`, `--all-targets -D warnings`); one
+release-quick build (and nvforever again after the fix); smoke `online-lua-scripts`,
+`online-bank`, `online-netbot-actions` PASS; `online-admin-progress` FAIL on its
+expectations only (written before any run: a netbot's character has no level the server
+knows, so `perks` says `level ?`, and a bot's chat lines are inside its step lines, not lines
+of their own); its commands all did what they say in its log. A live server on copies of the
+owner's server.toml and database (port 27990) with a windowed player and a headless one:
+- combat text: "combat text: 8 on 00104C79" in the player's log; the owner saw the numbers;
+- Lua: daily-reward and online loaded (the arena off in the owner's copy), `lua`, `online`
+  ("1 of 150 players online"), `lua reload online`;
+- admin: `level BatchOne 5` (1,700 XP; the player's game played the level-up and held 4
+  level-ups to take), `perk BatchOne Toughness`; after `restart` `perks BatchOne` still
+  read 1,700 XP and Toughness 1/2; the server reads the level of a real player's
+  character as unknown too (`level ?`, kept as level 0) until its game says it;
+- respawn: a player killed in Chet's store (`run on BatchOne damageav health 5000`) came
+  back at the Goodsprings mailbox; the other player's game logged "online: BatchOne came
+  back elsewhere: drawn anew standing there";
+- no `QueueHigh` or `Overflow` in any run.
+**Left for the owner**: a locked door with `unlock = 'doors'` (no key-only one near
+Goodsprings was found for a check), the death cell's sounds after a respawn by ear, Quick
+Loot's E and R and "[Empty]" by eye.
