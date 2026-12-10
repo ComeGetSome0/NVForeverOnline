@@ -126,7 +126,8 @@ vats system", with the archive of the mod RealtimeVatsNV 1.0.0.
 - With `bNoNaturalCrits` the player's hits are critical no other way: no rolled critical
   and no sneak attack critical [documented: toml]. The sneak attack's damage multiplier
   stays [hypothesis]. This holds whenever real-time VATS is active, locked or not
-  [hypothesis].
+  [hypothesis], solo only: online the hits roll their criticals by the game's rules and the
+  meter's critical comes on top (owner decision 2026-12-10).
 - The meter is kept between locks [hypothesis].
 
 ## 7. Keys and the HUD

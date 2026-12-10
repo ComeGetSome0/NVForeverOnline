@@ -727,7 +727,9 @@ fn publish(rt: &RtVats, look: &mut Look) {
     let lock = rt.lock.as_ref();
     c.lock.target = lock.map(|l| FormId(l.target));
     c.lock.aim = lock.map(|l| (l.point, l.chance));
-    c.lock.no_crits = rt.active() && rt.cfg.no_natural_crits;
+    // Online the hits roll their criticals as the game's rules do (Luck, perks): the
+    // owner's choice 2026-12-10 (online-server.md §26.71); `bNoNaturalCrits` holds solo.
+    c.lock.no_crits = rt.active() && rt.cfg.no_natural_crits && !rt.allowed;
     c.lock.crit_armed = lock.filter(|_| rt.crit.armed).map(|_| rt.cfg.crit_damage_mult);
 }
 

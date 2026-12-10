@@ -6324,3 +6324,14 @@ on ... taken (10.0 % chance)` twice; the client logged `combat text: took 6`, `t
 The other side (a windowed shooter seeing its number over a puppet) was not seen live: the
 test aid's hits from a client at 631 units were refused by the server's reach check (407);
 it goes through the same HitCredit path as an NPC hit, which batch 1 saw.
+
+### 26.71 Rolled criticals back online (2026-12-10)
+
+The owner's playtest log had about 150 hits and no critical, with Luck 7 and Finesse
+(about 12 % a hit). The cause: online, V is always real-time VATS, and its
+`bNoNaturalCrits` (on by default, after the mod) left the player's hits critical only
+through the lock's meter. The owner chose to have the rolled criticals back online: the
+hits roll by the game's rules (Luck, the weapon, perks) and the meter's armed critical
+comes on top; `bNoNaturalCrits` still holds solo real-time VATS
+(`nvf_play::rt_vats::publish`, docs/spec-notes/realtime-vats.md). The server already
+judges a client's critical against its chance (§26.70).
