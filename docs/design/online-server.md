@@ -6279,3 +6279,56 @@ owner's server.toml and database (port 27990) with a windowed player and a headl
   no sound of the store after the respawn.
 **Left for the owner**: a locked door with `unlock = 'doors'` (none that is not key-only was
 found near Goodsprings for a check).
+
+### 26.73 Hit effects online: poison, burning and critical effects reach players and NPCs (2026-12-10)
+
+*Number provisional: written on `online/hit-effects-0` (from `online/p1-server` 3fb371aa0);
+the batch merge numbers it in order with the other notes of 2026-12-10.*
+
+**What was wrong** [observed in the code]: no hit effect (docs/spec-notes/hit-effects.md)
+ever applied online. (a) A player's hit on an NPC reaches the server as another game's hit
+(`nvf_play::combat::remote_hits`), which applied it with no magic items and no critical
+effect: a flamer or the Shishkebab never set anyone burning, the Holorifle's, Lanius's
+and Meanie's area effects never spread, a weapon's critical effect (WEAP CRDT) never
+came. (b) An NPC's hit on a player (a cazador's poison, a radscorpion's sting, a flamer's
+burning) stops at the player's stand-in (`hit_actor`: "another player's: their game takes
+it") before the effects are applied, and the hit sent to the player's game has no room for
+them.
+
+**Now**:
+- (a) `remote_hits` gives another game's hit on an actor the effects this game's own hit
+  would give (`remote_hit_effects`): the weapon's object effect, or the attacker's unarmed
+  attack effect ([`hit_items`] with the shooter's stand-in as the attacker), and the
+  weapon's critical effect on a critical; a blast (one with `blast_at`) its explosion's
+  object effect (the weapon's projectile's EXPL `EITM`: an incendiary grenade's). A
+  weapon's effect with an area spreads (`spread_hit_areas`), a blast's does not, as here.
+  Log: `combat: <stand-in>'s hit (another game's) on <target> carries <items>`, then the
+  usual `hit effect: …` and `critical effect …` lines. A player's hit on another player
+  goes the same way and reaches (b).
+- (b) `hit_actor` keeps a hit's effects on a stand-in beside the hit
+  (`CombatStats::online_effects`, `StandInEffects`); the server (`online::stand_ins`) puts
+  them on the stand-in as the game puts them on any actor (`apply_stand_in_effects`:
+  `hit_effects::apply`, and a critical effect that is not On Death). Not on a player in
+  godmode, nor by a hit friendly fire drops. An On Death critical effect is left to the
+  server's death (`online::life`).
+- The stand-in's health is the player's (stage 2), so what the effects take off it each
+  second goes to the player's game: `HitEffects::health_drains` reads each hit effect's
+  Health change on a stand-in (what it applied so far, by effect id) against the last
+  look; the server sends it a whole point at a time as a hit with location
+  `EFFECT_LOCATION` (-1001), `taken`, the effect's item as its weapon; the client takes it
+  off its health as it is (no flash, no limb, no armour, no hurt told back: the hit
+  excuses the fall, `holdings`). A dead stand-in's hit effects are dispelled, so its
+  player comes back without them. No protocol bump: an older client would take such a
+  hit as one at no body part.
+
+**Open**: the poison on a player's weapon (`fnv_game::weapon_poison`) is that player's
+game's state and still does not reach the server's NPCs. The player's own game shows no
+effect icon or burning on itself (only the health). Less than a point left when an
+effect ends is not sent (the health check of `characters` mends a larger parting).
+
+**Live check for the batch**: a netbot or player hit by a cazador (or a Flamer NPC) on the
+server: the server's log says `hit effect: Cazador Poison on <stand-in> by …` and the
+player's health falls by the second after the hit (debug: `online: hit effect … took …`);
+a player with a Flamer or Shishkebab on an NPC: `combat: …'s hit (another game's) on …
+carries Burning` and the NPC's health falling. Godmode: no `hit effect` line on its
+stand-in.
