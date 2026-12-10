@@ -254,10 +254,15 @@ impl Hits {
     /// Pay a shot's hit: `choices` the weapon's ammunition, each with what the stand-in
     /// holds; `cost` rounds; `cap` the most rounds spent and not hit kept to pay later.
     /// The rounds to take off the stand-in (form, count), or why it is refused.
-    pub(in crate::online) fn pay(&mut self, id: SessionId, choices: &[(u32, i32)], cost: f32, cap: f32) -> Result<Option<(u32, i32)>, String> {
+    /// `loaded` is the kind the weapon holds as far as the server knows (its game's word,
+    /// else the kind spent last): that one pays while it can, so a player holding two
+    /// kinds is not charged the one it has more of.
+    pub(in crate::online) fn pay(&mut self, id: SessionId, choices: &[(u32, i32)], loaded: Option<u32>, cost: f32, cap: f32) -> Result<Option<(u32, i32)>, String> {
         let paid = |h: &Hits, f: u32| h.paid.get(&(id, f)).copied().unwrap_or(0.0);
-        // The kind paid most, else one held.
-        let Some(&(form, held)) = choices.iter().filter(|(f, n)| paid(self, *f) >= cost || *n > 0).max_by(|a, b| paid(self, a.0).total_cmp(&paid(self, b.0)).then(a.1.cmp(&b.1))) else {
+        let can = |h: &Hits, c: &(u32, i32)| paid(h, c.0) >= cost || c.1 > 0;
+        // The kind loaded, else the kind paid most, else one held.
+        let of_loaded = choices.iter().find(|c| Some(c.0) == loaded && can(self, c));
+        let Some(&(form, held)) = of_loaded.or_else(|| choices.iter().filter(|c| can(self, c)).max_by(|a, b| paid(self, a.0).total_cmp(&paid(self, b.0)).then(a.1.cmp(&b.1)))) else {
             return Err(format!("no ammunition: none of its {} kinds held or spent", choices.len()));
         };
         let p = self.paid.entry((id, form)).or_default();
@@ -379,7 +384,11 @@ pub(in crate::online) fn judge(
             } else {
                 let cost = ws.ammo_use.max(1) as f32 / ws.projectile_count.max(1) as f32;
                 let cap = ws.clip_size.max(1) as f32 * PAID_CLIPS;
-                match hits.pay(session, &choices, cost, cap) {
+                // The kind loaded: its game's word (§26.77), else the kind spent last.
+                let raw: Vec<u32> = choices.iter().map(|c| c.0).collect();
+                let named = state.filter(|s| s.weapon == weapon.0).map_or(0, |s| s.ammo);
+                let loaded = told_kind(named, &raw).or_else(|| hits.loaded(session, &raw));
+                match hits.pay(session, &choices, loaded, cost, cap) {
                     Ok(None) => {}
                     Ok(Some((form, n))) => {
                         // Off its stand-in at once (one side only: the shot spends it; kept
@@ -388,7 +397,9 @@ pub(in crate::online) fn judge(
                             inv.remove(FormId(form), n);
                         }
                         *kept.advanced.entry((id, form)).or_default() += n;
-                        info!("hits: player {} hit with {name} beyond what its game told it spent: the server spends {n} of {form:#010X} off its stand-in", id.slot() + 1);
+                        // The usual order (a hit comes before its game's word of the shot,
+                        // which then counts against this: `Kept::advanced`), so not a warning.
+                        debug!("hits: player {} hit with {name} ahead of its game's word of the shot: the server spends {n} of {form:#010X} off its stand-in", id.slot() + 1);
                     }
                     Err(why) => return Err(("hit", format!("{} with {name}: {why}", h.target))),
                 }
@@ -680,19 +691,26 @@ mod tests {
         let ammo = 0xA0;
         // Spent 2, two hits paid.
         h.spent(vec![(who(1), ammo, 2)], 0.0);
-        assert_eq!(h.pay(who(1), &[(ammo, 0)], 1.0, 24.0), Ok(None));
-        assert_eq!(h.pay(who(1), &[(ammo, 0)], 1.0, 24.0), Ok(None));
+        assert_eq!(h.pay(who(1), &[(ammo, 0)], None, 1.0, 24.0), Ok(None));
+        assert_eq!(h.pay(who(1), &[(ammo, 0)], None, 1.0, 24.0), Ok(None));
         // None held, none paid: refused.
-        assert!(h.pay(who(1), &[(ammo, 0)], 1.0, 24.0).is_err());
+        assert!(h.pay(who(1), &[(ammo, 0)], None, 1.0, 24.0).is_err());
         // Held but not told: each hit's round is spent off the stand-in at once.
         let held = [(ammo, 10)];
-        assert_eq!(h.pay(who(1), &held, 1.0, 24.0), Ok(Some((ammo, 1))));
-        assert_eq!(h.pay(who(1), &held, 1.0, 24.0), Ok(Some((ammo, 1))));
+        assert_eq!(h.pay(who(1), &held, None, 1.0, 24.0), Ok(Some((ammo, 1))));
+        assert_eq!(h.pay(who(1), &held, None, 1.0, 24.0), Ok(Some((ammo, 1))));
         // A shotgun's pellet: a fifth of a round each, one round spent for five.
-        assert_eq!(h.pay(who(1), &[(0xA1, 3)], 0.2, 24.0), Ok(Some((0xA1, 1))));
+        assert_eq!(h.pay(who(1), &[(0xA1, 3)], None, 0.2, 24.0), Ok(Some((0xA1, 1))));
         for _ in 0..4 {
-            assert_eq!(h.pay(who(1), &[(0xA1, 2)], 0.2, 24.0), Ok(None));
+            assert_eq!(h.pay(who(1), &[(0xA1, 2)], None, 0.2, 24.0), Ok(None));
         }
+        // Two kinds held: the loaded one pays, not the one it has more of; without it
+        // (or with none of it left), the fuller stack as before.
+        let two = [(0xC0, 50), (0xC1, 5)];
+        assert_eq!(h.pay(who(3), &two, Some(0xC1), 1.0, 24.0), Ok(Some((0xC1, 1))));
+        assert_eq!(h.pay(who(3), &two, Some(0xC1), 1.0, 24.0), Ok(Some((0xC1, 1))));
+        assert_eq!(h.pay(who(3), &two, None, 1.0, 24.0), Ok(Some((0xC0, 1))));
+        assert_eq!(h.pay(who(3), &[(0xC0, 50), (0xC1, 0)], Some(0xC1), 1.0, 24.0), Ok(Some((0xC0, 1))));
         // A blast's or throw's: held or spent lately.
         assert!(h.has_spent(who(1), &held, 0.0, THROWN_WINDOW));
         assert!(!h.has_spent(who(2), &[(0xB0, 0)], 0.0, THROWN_WINDOW));

@@ -152,14 +152,14 @@ fn serve_connection(stream: TcpStream, token: Option<String>, qa: bool, tx: Send
 const HELP: &[&str] = &[
     "observe {radius?, max?}: the player, what is near, the crosshair's target, the menu, the conversation, messages, chat, other players, the task",
     "inventory: the player's items",
-    "look {heading_deg, pitch_deg?} | look_at {ref}",
+    "look {heading_deg, pitch_deg?} | look_at {ref, hold_seconds?}",
     "move {forward, right?, walk?, seconds?} | stop",
     "walk_to {ref | x, y, z, within?}: walks over the navmesh in this space; a door on the way stops it (activate the door)",
     "activate {ref?}: as E does, on the reference (default: the crosshair's target), within reach",
     "dialogue {choose: index or topic | skip | leave | tab | break}",
     "menu {op: take|store|move, side?, row, count?} | {op: take_all|store_all|accept|close} | {op: equip|drop, row, count?} | open_inventory",
     "use_item {item}",
-    "control {sneak?, weapon_out?, aim?, fire_seconds?, reload?, third_person?}",
+    "control {sneak?, weapon_out?, aim?, fire_seconds?, at?, reload?, third_person?}: firing holds the view (on ref `at`, else where it looks) against the weapon's kick",
     "key {key, seconds?}: presses a key (a-z, 0-9, enter, escape, tab, space, up, down, left, right, f1-f12, shift, ctrl, alt, backspace)",
     "say {text, channel?: near|global}: online chat",
     "screenshot: a PNG of the window, its path",
@@ -216,11 +216,21 @@ pub(crate) struct AgentBridge {
     task: TaskState,
     aim: Option<bool>,
     fire_until: Option<f64>,
+    /// The view held against a weapon's kick, until when (`look_at`'s `hold_seconds`,
+    /// `control`'s `fire_seconds`).
+    track: Option<(Track, f64)>,
     /// Keys to press (PreUpdate, [`press_keys`]): the key and for how long; and those down,
     /// until when.
     keys: Vec<(KeyCode, f64)>,
     down: Vec<(KeyCode, f64)>,
     shots: u32,
+}
+
+/// What a held view looks at: a reference (followed as it moves), or a heading and pitch.
+#[derive(Clone, Copy)]
+enum Track {
+    Ref(u32),
+    View(f32, f32),
 }
 
 impl AgentBridge {
@@ -272,6 +282,7 @@ struct Screens<'w> {
     corner: Option<Res<'w, CornerMessages>>,
     chat: Option<ResMut<'w, nvf_play::chat::ChatBox>>,
     online: Option<Res<'w, OnlineState>>,
+    chargen: Option<Res<'w, nvf_play::chargen::ChargenMenus>>,
 }
 
 #[derive(SystemParam)]
@@ -401,7 +412,10 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
             let at = ref_pos(here, id).ok_or_else(|| format!("{}: not in the world here", hex(id)))?;
             let cross = here.control.crosshair;
             (here.player.heading, here.player.pitch) = nvf_play::control::Crosshair::aim_at(cross.as_ref(), here.player.eye(), at);
-            ok(json!({ "heading_deg": here.player.heading.to_degrees(), "pitch_deg": here.player.pitch.to_degrees(), "distance": dist(here.player.eye(), at) }))
+            if let Some(s) = f(a, "hold_seconds") {
+                bridge.track = (s > 0.0).then(|| (Track::Ref(id), now + f64::from(s.clamp(0.0, 30.0))));
+            }
+            ok(json!({ "heading_deg": here.player.heading.to_degrees(), "pitch_deg": here.player.pitch.to_degrees(), "distance": dist(here.player.eye(), at), "held": bridge.track.is_some() }))
         }
         "move" => {
             let forward = f(a, "forward").unwrap_or(0.0).clamp(-1.0, 1.0);
@@ -416,7 +430,7 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
             if bridge.walk.take().is_some() {
                 bridge.task.status = "stopped".into();
             }
-            (bridge.aim, bridge.fire_until) = (None, None);
+            (bridge.aim, bridge.fire_until, bridge.track) = (None, None, None);
             ok(json!({ "stopped": true }))
         }
         "walk_to" => {
@@ -560,6 +574,20 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
             ok(json!({ "result": said }))
         }
         "control" => {
+            // Firing holds the view: on `at`, else where it looks now (a weapon's kick
+            // would walk the shots off the target), else on what `look_at` holds already.
+            if let Some(s) = f(a, "fire_seconds") {
+                let until = now + f64::from(s.clamp(0.0, 10.0));
+                let on = match a.get("at") {
+                    Some(v) => {
+                        let id = form_arg(&here.sim, Some(v))?;
+                        ref_pos(here, id).ok_or_else(|| format!("{}: not in the world here", hex(id)))?;
+                        Track::Ref(id)
+                    }
+                    None => bridge.track.filter(|t| t.1 > now).map_or(Track::View(here.player.heading, here.player.pitch), |t| t.0),
+                };
+                bridge.track = Some((on, bridge.track.map_or(until, |t| t.1.max(until))));
+            }
             let c = &mut here.control;
             if let Some(v) = b(a, "sneak") {
                 c.sneak = v;
@@ -578,6 +606,10 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
             }
             if let Some(v) = b(a, "third_person") {
                 c.pov = if v { nvf_play::control::Pov::Third } else { nvf_play::control::Pov::First };
+                // The free camera round a holstered player is a view from outside too.
+                if !v {
+                    c.orbit = Default::default();
+                }
             }
             ok(json!({ "sneak": c.sneak, "weapon_out": c.weapon_out, "aiming": bridge.aim.is_some() }))
         }
@@ -668,6 +700,21 @@ fn drive(now: f64, dt: f32, bridge: &mut AgentBridge, here: &mut Here) {
     }
     if let Some(a) = bridge.aim {
         here.control.aiming = a;
+    }
+    if let Some((on, until)) = bridge.track {
+        if now >= until {
+            bridge.track = None;
+        } else if playing {
+            match on {
+                Track::Ref(id) => {
+                    if let Some(at) = ref_pos(here, id) {
+                        let cross = here.control.crosshair;
+                        (here.player.heading, here.player.pitch) = nvf_play::control::Crosshair::aim_at(cross.as_ref(), here.player.eye(), at);
+                    }
+                }
+                Track::View(h, p) => (here.player.heading, here.player.pitch) = (h, p),
+            }
+        }
     }
     if let Some(until) = bridge.fire_until {
         if now >= until {
@@ -771,9 +818,11 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
     let actor = |sim: &SimState, id: u32| sim.refs.get(FormId(id)).is_some_and(|r| &r.sig == b"ACHR" || &r.sig == b"ACRE");
     let actors: Vec<u32> = near.iter().filter(|n| actor(&here.sim, n.1)).map(|n| n.1).chain([FormId::PLAYER_REF.0]).collect();
     // Health, from the scripts' game (its world swapped in for the reads).
-    let health: std::collections::HashMap<u32, (f64, f64)> = match here.script.as_mut().and_then(|s| s.rt.as_mut()) {
+    // Dead by the game's word (a body another player's game killed keeps the health this
+    // game last reckoned).
+    let health: std::collections::HashMap<u32, (f64, f64, bool)> = match here.script.as_mut().and_then(|s| s.rt.as_mut()) {
         Some(rt) => nvf_play::script::with_world(rt, &mut here.sim, |rt| {
-            actors.iter().filter_map(|&id| Some((id, (fnv_game::functions::actor_health(&mut rt.game, FormId(id)).ok()?, rt.game.max_health(FormId(id)))))).collect()
+            actors.iter().filter_map(|&id| Some((id, (fnv_game::functions::actor_health(&mut rt.game, FormId(id)).ok()?, rt.game.max_health(FormId(id)), rt.game.is_dead(FormId(id)))))).collect()
         }),
         None => Default::default(),
     };
@@ -781,15 +830,34 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
         .iter()
         .map(|(d, id, at, name, act)| {
             let mut v = json!({ "ref": hex(*id), "name": name, "action": act, "distance": d.round(), "pos": [at[0].round(), at[1].round(), at[2].round()] });
-            if let Some((h, m)) = health.get(id) {
-                v["health"] = json!(h.round());
+            if let Some((h, m, dead)) = health.get(id) {
+                let dead = *dead || *h <= 0.0;
+                v["health"] = json!(if dead { 0.0 } else { h.round() });
                 v["max_health"] = json!(m.round());
-                v["dead"] = json!(*h <= 0.0);
+                v["dead"] = json!(dead);
+                // A body is searched, not talked to (`describe` knows no deaths).
+                if dead && act == "Talk" {
+                    v["action"] = json!("Search");
+                }
             }
             v
         })
         .collect();
-    let (hp, max_hp) = health.get(&FormId::PLAYER_REF.0).copied().unzip();
+    let (hp, max_hp) = health.get(&FormId::PLAYER_REF.0).map(|h| (h.0, h.1)).unzip();
+    // A script's menu (character creation's name, attributes, tag skills and traits, a
+    // message box): its code, and what is chosen in those drawn by `nvf_play::chargen`.
+    let script_menu = here.script.as_ref().and_then(|s| nvf_play::chargen::open_code(s)).map(|code| {
+        use fnv_game::game::menus;
+        let kind = match code {
+            menus::NAME => "name",
+            menus::LOVE_TESTER => "attributes",
+            menus::TAG_SKILLS => "tag skills or attributes",
+            menus::TRAITS => "traits",
+            _ => "other",
+        };
+        let chosen = screens.chargen.as_ref().and_then(|c| c.progress().map(|(_, p)| format!("{p:?}")));
+        json!({ "code": code, "kind": kind, "chosen": chosen })
+    });
     let target = screens.target.as_ref().and_then(|t| t.0.as_ref()).map(|t| json!({ "ref": hex(t.form_id), "name": t.name, "action": format!("{:?}", t.action), "distance": t.distance.round(), "crime": t.crime }));
     let menu = screens.menu.as_ref().and_then(|m| m.0.as_ref()).map(|m| {
         let list = |side: Side| -> Vec<Value> { m.list(side).rows.iter().take(200).enumerate().map(|(i, r)| json!({ "row": i, "item": hex(r.item.0), "name": r.name, "count": r.count, "equipped": r.equipped, "value": r.value, "price": r.price, "quest": r.quest })).collect() };
@@ -839,6 +907,7 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
         "target": target,
         "near": near,
         "menu": menu,
+        "script_menu": script_menu,
         "dialogue": dialogue,
         "messages": messages,
         "chat": chat,

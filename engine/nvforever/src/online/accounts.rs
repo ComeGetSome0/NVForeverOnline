@@ -264,6 +264,8 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
     let (st, sessions) = (&mut all.accounts, &mut all.table);
     // The address of a session's player, as the link has it now (that session's only).
     let ip = |s: nvf_net::sessions::SessionId| link.for_session(s, |l| l.peer_addr(s.slot())).flatten().map(|a| a.ip());
+    // Log-ins that wait for a session's end (below).
+    let mut later: Vec<(nvf_net::sessions::SessionId, Account)> = Vec::new();
     for (id, m) in heard {
         // The session these came from (its leaving released what it had not read).
         let Some(sid) = sessions.if_live(id) else { continue };
@@ -304,6 +306,32 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
                     // Logged in already, or a check of its own under way.
                     Err(nvf_net::sessions::Refusal::Busy | nvf_net::sessions::Refusal::NoSession) => continue,
                     Err(nvf_net::sessions::Refusal::Taken) => {
+                        // The account's own player back after its game ended without a
+                        // goodbye (a crash, a stopped process): the session that holds
+                        // it has a quiet link, which the link keeps for its grace (two
+                        // minutes) in case that game comes back. A log-in from the same
+                        // address says it will not: that session is ended now, and this
+                        // log-in waits the frame or two its end takes. From another
+                        // address the grace stands (anyone may ask for any name).
+                        let holder = sessions.holder(&nvf_net::sessions::AccountId::new(&name)).and_then(|h| sessions.get(h)).filter(|e| e.id != sid).map(|e| (e.id, e.lost.is_some(), e.closing.is_some()));
+                        let again = match holder {
+                            Some((_, _, true)) => true,
+                            Some((h, true, false)) if from.is_some() && ip(h) == from => {
+                                let why = "its account logged in again from its address while its link was quiet";
+                                if sessions.closing(h, nvf_net::sessions::Closed::Kicked(why.to_string())) {
+                                    link.set_sessions(sessions.view());
+                                    link.kick_session(h);
+                                    info!("accounts: {h} is ended ({why}): player {} logs in to {name:?}", sid.slot());
+                                    store.audit("session ended", &name, why);
+                                }
+                                true
+                            }
+                            _ => false,
+                        };
+                        if again {
+                            later.push((sid, if register { Account::Register { name, password, lang } } else { Account::LogIn { name, password, lang } }));
+                            continue;
+                        }
                         info!("accounts: player {}'s {} as {name:?} refused: another player has it, or is logging in to it (session {})", sid.slot(), if register { "registration" } else { "log-in" }, sid.generation);
                         refuse("that account is playing already");
                         continue;
@@ -419,6 +447,7 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
     for i in done.into_iter().rev() {
         st.pending.remove(i);
     }
+    online_state.repl.account_in.splice(0..0, later);
 }
 
 /// A player's game, each frame (module notes).
