@@ -553,7 +553,14 @@ pub(crate) fn open_menus(
                     if !inv.is_empty() {
                         info!("menu: container {:#010X}: this game's own contents hidden until the server's come", c.container);
                     }
-                    *inv = fnv_sim::Inventory::new();
+                    // What a body wears stays worn meanwhile: emptied whole, the corpse stood
+                    // undressed from the menu's opening on, and the server's contents, put in
+                    // as plain stacks, left it so (batch 2's live check, online-server.md §26.79).
+                    let mut worn = fnv_sim::Inventory::new();
+                    for (f, e, k) in inv.groups().filter(|g| g.1.equipped) {
+                        worn.add_extra(f, k, e);
+                    }
+                    *inv = worn;
                 }
             }
             MenuModel::open_container(&mut sim.world, FormId(c.container)).and_then(|mut m| {
