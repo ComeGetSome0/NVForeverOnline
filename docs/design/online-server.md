@@ -6279,3 +6279,79 @@ owner's server.toml and database (port 27990) with a windowed player and a headl
   no sound of the store after the respawn.
 **Left for the owner**: a locked door with `unlock = 'doors'` (none that is not key-only was
 found near Goodsprings for a check).
+
+### 26.71 What the dedicated server spends its frames and memory on: a profile (2026-12-10)
+
+A diagnosis, no code changed. The p1-server tip `3fb371aa0` built `--release --features
+profile` (Bevy's spans, `profile.rs`), run headless at the default 30 frames a second in
+Goodsprings with netbots (`bots <n> <s> <spacing>`), the machine otherwise idle (CPU load
+1 %). Per frame numbers are means over the windows after every bot was in.
+
+**A measuring trap** [observed]: the `cpu <c> ms a frame` of a `profile:` line (and any
+`GetProcessTimes` reading, Task Manager's too) undercounts this process about 8 times: with
+10 bots it said 55 ms of processor time a second while the threads' cycle counters
+(`QueryThreadCycleTime`) said about 2 G cycles a second, about 450 ms. The span times and
+`work_ms` are right; read processor time from cycle counters, not from that field.
+
+**Frame work** (`work_ms` of NVF-STATUS, the budget at 30 Hz is 33.3 ms):
+
+| load | work_ms mean (p95) | process CPU (cycles) | main thread |
+| --- | --- | --- | --- |
+| no player, world loaded, no profiler | 5.5 | | |
+| no player, with the profiler | 9.2 | | |
+| 10 bots 150 units apart (one area), profiler | 11.8 (13.8) | ~2.0 G cycles/s (~0.45 core) | ~1.0 G/s |
+| 10 bots 2048 apart (each its own area), profiler | 17.7 (18.9) | ~2.0 G cycles/s | ~1.0 G/s |
+| 30 bots 2048 apart, profiler | 18.9 (23.5) | ~3.0 G cycles/s (~0.7 core) | ~1.3 G/s |
+| 30 bots 2048 apart, no profiler | 13.3 (15.1) | ~2.5 G cycles/s (~0.55 core) | ~1.0 G/s |
+
+The profiler's own spans add about 3.7 ms a frame. What grows the cost is the number of
+simulated areas (cells with physics and NPCs: 39 physics cells, 58 script cells, 37 NPCs
+with 30 bots), not the number of players: 10 bots in one place cost less than 10 apart.
+Two frames in 2,400 went over 40 ms with 30 bots; the rarer spikes (60-300 ms) come with a
+cell loading (`phys::stream`, `nav::find_path`, `SpawnScene`, skinned-mesh bounds).
+
+**Where a frame goes, 30 bots** (span ms a frame, every thread summed, profiler build):
+
+| group | ms | biggest spans |
+| --- | --- | --- |
+| physics | ~5.9 | `phys::tick` 1.30, `phys::npc_plan` 1.05, `phys::query_refresh` 1.02, `phys::refresh_detect` 0.83, `cast_shape` 0.42, `move_shape` 0.38, grounded/friction 0.28, `hitvol::sync_volumes` 0.26, `phys::rapier_step` 0.21 |
+| transforms | ~3.6 | `transform propagation worker` 3.01, `propagate_parent_transforms` 0.56 |
+| online | ~2.5 | `online::stand_ins` 0.78, `replication::replicate` 0.68, `online::lobby` 0.51, `world::share_npcs` 0.33, `online::send` 0.17 |
+| AI and scripts | ~3.0 | `script::run_scripts` 0.76, `social::target` 0.70, `locomotion::drive` 0.47, `residents::drive` 0.43, `ai::think` 0.23, `detection::measure` 0.21, `idles::drive` 0.15 |
+| the player's step | 1.31 | `player::step` (the stand-ins' steps) |
+| drawing and UI left on a headless server | ~1.5 | material specialization 0.31, `ui_layout_system` 0.26, `check_dir_light_mesh_visibility` 0.21, `mark_dirty_trees` 0.14, `Assets` 0.13, visibility culling 0.10, skinned bounds 0.08, UI stack 0.08, `tiles::write` 0.07 |
+
+The idle frame (5.5 ms with nobody on and almost no system doing work) is the cost of
+running the schedules themselves: the server keeps every plugin of the game, hundreds of
+systems that each start and return [hypothesis: per-system dispatch; not measured apart].
+The counters (`NVF_PLAY_TEST_PROFILE_COUNTS`) with 30 bots: 0.6 path searches a second,
+all hits (a cache of failed searches would save nothing at this load; one already
+remembers a failure 5 s), 13,000 separation pairs a second, about 1,270 actor hit-volume
+colliders written each frame of 3,900 in the broad phase.
+
+**Threads**: the main thread runs about 1.0-1.3 G cycles a second (a quarter of a core);
+six pool threads about 130-180 M cycles a second each even with 10 bots in one place
+[hypothesis: the task pool's spinning between parallel systems]; one other thread
+about 480 M with 30 bots apart, 100 M with 10 together (not named: Rust's threads carry no
+Windows thread description here).
+
+**Memory** (private bytes, sampled every 0.25 s): about 700 MB before Bevy's app is built
+(the plugins read, 297 MB of masters, the nav graph of 826,351 triangles); then about
++700 MB in the next 2 s while the data tables are built (script build: 628,464 winning
+records, 80,627 script units; sfx 3,646 sounds in 642 ms; radio 1.2 s; music; physics'
+square index); a peak of 1.8 GB while the first cells load, 1.49 GB idle after, 1.64 GB
+with 30 bots (about 5 MB a bot's area). The client-only parts the server still builds at
+start [observed in its log]: the player's body rigs and Pip-Boy, radio, music, sfx
+tables, the sky dome and weather, the settings menu written for the launcher.
+
+**Candidates, by expected gain** (not done):
+1. Headless schedules: leave out the plugins and systems of drawing, UI, sound and the
+   player's body on a server (the idle 5.5 ms and the ~1.5 ms of drawing systems; the
+   tiles menu build and skinned bounds in spikes).
+2. Transform propagation (3.6 ms): only actors, hit volumes and what physics reads need
+   world transforms on a server; static meshes of loaded cells do not.
+3. Physics broad phase: the hit-volume rewrite each frame (`query_refresh`,
+   `refresh_detect`, 1.9 ms together).
+4. Threads: the pool's idle spinning, and whole areas simulated apart could run in
+   parallel (the owner's "threads" idea); path-failure caching shows no gain now.
+5. Memory: the start's data tables (one 700 MB step) and client-only data at start.
