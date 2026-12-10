@@ -742,6 +742,8 @@ pub(crate) struct SeenPlayer {
     pub name: String,
     pub place: Place,
     pub feet: [f32; 3],
+    /// Its actor in this game's world, if it has one here.
+    pub actor: Option<FormId>,
 }
 
 #[derive(Resource)]
@@ -1048,7 +1050,7 @@ impl OnlineState {
             .peers
             .values()
             .filter(|p| !p.lost)
-            .filter_map(|p| p.samples.back().map(|(_, s)| SeenPlayer { name: p.name.clone(), place: s.place, feet: s.feet }))
+            .filter_map(|p| p.samples.back().map(|(_, s)| SeenPlayer { name: p.name.clone(), place: s.place, feet: s.feet, actor: p.actor }))
             .collect();
         (self.server_name.clone(), self.server_heard(), others)
     }

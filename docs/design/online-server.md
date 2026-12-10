@@ -6874,3 +6874,47 @@ for about a minute; hits on a body are still judged and logged as criticals; the
 not kept (the client that logged in after it made its own).
 
 The test build is this branch's tip, `--release`; `nvf-mcp.exe` is in the test folder now.
+
+### 26.83 Batch 2's findings fixed (2026-12-10)
+
+The owner asked for the four findings of §26.82 to be fixed. On `online/batch-2`:
+
+- **The loaded kind pays a hit.** `Hits::pay` took the kind paid most, else the kind the
+  player held most of, so a player with two kinds was charged the fuller stack, whatever
+  was in the weapon. It now takes the kind loaded first: the kind its game's state names
+  (§26.77), else the kind spent last and not reloaded since (`Hits::loaded`); the old rule
+  only when that kind can no longer pay. The line "beyond what its game told it spent" was
+  the usual order, not a fault (a hit comes before its game's word of the shot, which then
+  counts against the round the server spent, `Kept::advanced`): it is a debug line now and
+  says so. Live [observed]: Service Rifle with 129 armour-piercing and 130 hollow point
+  rounds, armour-piercing loaded, six hits: six of the armour-piercing spent, 123 and 130
+  left.
+- **The agent bridge.** `control`'s `fire_seconds` holds the view against the weapon's
+  kick, on the reference `at` (followed as it moves) or where it looks; `look_at` takes
+  `hold_seconds`. `third_person: false` ends the free camera round a holstered player too
+  (that camera is a view from outside whatever the point of view says). A reference is
+  dead by the game's word (`Game::is_dead`), not only by health this game reckoned, and a
+  body's action reads Search. `observe` has `script_menu` (the code of a script's menu,
+  which of character creation's it is, and what is chosen in those `nvf_play::chargen`
+  draws) and each other player's `ref`. Live [observed]: six hits of six after one
+  `look_at`, the pitch unchanged; both views in screenshots; a settler another game had
+  killed read `dead: true`, Search; `script_menu` named the race menu of a new account.
+- **A returning player's log-in.** The link keeps a quiet session for two minutes
+  (`GRACE`) so that its game may come back by its token; a game started again with the same
+  home does, at once [observed]. One that lost its token (another folder, another PC's
+  copy) was a new session, refused "that account is playing already" until the grace
+  ended. Now a log-in from the same address as the session that holds the account, while
+  that session's link is quiet, ends that session and waits the frame or two its end takes
+  (`accounts_server`). From another address the grace stands: anyone may ask for any name,
+  and the password is checked only after the account is held. Live [observed]: the client
+  stopped, started from a fresh home 5 s later: the old session "sent away: its account
+  logged in again from its address while its link was quiet", the new one logged in and
+  got the kept character.
+- **Poison ticks.** Checked with a Bark Scorpion on a player without godmode [observed]:
+  `hit effect: BarkScorpionPoison … Poison -3.8 Health/s for 30 s`, then on the server
+  `hit effect BarkScorpionPoison took 1.1 health off player 4` three or four times a
+  second and in the player's game `BarkScorpionPoison took 1.09 health (the server's hit
+  effect)` for each. Nothing to fix.
+
+The online game's own attributes window (`nvf_play::special_window`, no script's menu) is
+in `script_menu` too: its values, the points left and the row chosen.

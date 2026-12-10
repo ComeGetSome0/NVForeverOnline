@@ -283,6 +283,7 @@ struct Screens<'w> {
     chat: Option<ResMut<'w, nvf_play::chat::ChatBox>>,
     online: Option<Res<'w, OnlineState>>,
     chargen: Option<Res<'w, nvf_play::chargen::ChargenMenus>>,
+    special: Option<Res<'w, nvf_play::special_window::SpecialWindow>>,
 }
 
 #[derive(SystemParam)]
@@ -849,14 +850,23 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
     let script_menu = here.script.as_ref().and_then(|s| nvf_play::chargen::open_code(s)).map(|code| {
         use fnv_game::game::menus;
         let kind = match code {
+            menus::RACE => "race and looks",
             menus::NAME => "name",
             menus::LOVE_TESTER => "attributes",
             menus::TAG_SKILLS => "tag skills or attributes",
             menus::TRAITS => "traits",
+            menus::LEVEL_UP => "level up",
+            menus::MESSAGE => "message",
             _ => "other",
         };
         let chosen = screens.chargen.as_ref().and_then(|c| c.progress().map(|(_, p)| format!("{p:?}")));
         json!({ "code": code, "kind": kind, "chosen": chosen })
+    });
+    // An online game's own attributes window (`nvf_play::special_window`), no script's menu.
+    let script_menu = script_menu.or_else(|| {
+        let (sheet, row) = screens.special.as_ref()?.view()?;
+        let left = sheet.total - sheet.values.iter().sum::<i32>();
+        Some(json!({ "code": fnv_game::game::menus::LOVE_TESTER, "kind": "attributes", "values": sheet.values, "points_left": left, "row": row, "keys": "up/down choose, left/right lower/raise, enter is Done once no point is left" }))
     });
     let target = screens.target.as_ref().and_then(|t| t.0.as_ref()).map(|t| json!({ "ref": hex(t.form_id), "name": t.name, "action": format!("{:?}", t.action), "distance": t.distance.round(), "crime": t.crime }));
     let menu = screens.menu.as_ref().and_then(|m| m.0.as_ref()).map(|m| {
@@ -888,7 +898,7 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
             Some(c) => nvf_net::net::Place::Interior(c),
             None => nvf_net::net::Place::Exterior(loc.world),
         };
-        let players: Vec<Value> = others.iter().map(|p| json!({ "name": p.name, "here": p.place == here_place, "distance": (p.place == here_place).then(|| dist(feet, p.feet).round()), "pos": [p.feet[0].round(), p.feet[1].round(), p.feet[2].round()] })).collect();
+        let players: Vec<Value> = others.iter().map(|p| json!({ "name": p.name, "ref": p.actor.map(|a| hex(a.0)), "here": p.place == here_place, "distance": (p.place == here_place).then(|| dist(feet, p.feet).round()), "pos": [p.feet[0].round(), p.feet[1].round(), p.feet[2].round()] })).collect();
         json!({ "server": server, "connected": heard, "players": players })
     });
     let task = (!bridge.task.kind.is_empty()).then(|| json!({ "kind": bridge.task.kind, "status": bridge.task.status }));

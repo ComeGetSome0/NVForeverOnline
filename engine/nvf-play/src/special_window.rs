@@ -57,6 +57,11 @@ impl SpecialWindow {
         self.done = None;
     }
 
+    /// The open sheet and the row chosen (for the agent bridge's `observe`).
+    pub fn view(&self) -> Option<(&SpecialSheet, usize)> {
+        self.sheet.as_ref().map(|s| (s, self.selected))
+    }
+
     pub fn is_open(&self) -> bool {
         self.sheet.is_some()
     }
