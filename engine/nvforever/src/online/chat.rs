@@ -11,7 +11,7 @@
 //!   screen.
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
-//! - **`/party ...`** from any player goes to the parties (`online::party`, §26.83).
+//! - **`/party ...`** from any player goes to the parties (`online::party`, §26.84).
 //! - **`/pay <name> <caps>`** from any player goes to the bank (`online::terminals`,
 //!   §26.61), not to the chat.
 
@@ -90,7 +90,7 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
                 pays.push((session, rest));
                 continue;
             }
-            // `/party ...`: any player's, the parties' (`online::party`, §26.83).
+            // `/party ...`: any player's, the parties' (`online::party`, §26.84).
             let mut it = words.splitn(2, char::is_whitespace);
             if it.next().is_some_and(|w| w.eq_ignore_ascii_case("party")) {
                 let rest = it.next().unwrap_or("").trim().to_string();

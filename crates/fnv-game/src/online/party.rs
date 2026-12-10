@@ -1,4 +1,4 @@
-//! Parties on an online server (docs/design/online-server.md §23, §26.83; the owner,
+//! Parties on an online server (docs/design/online-server.md §23, §26.84; the owner,
 //! 2026-12-10): which players play together, as the game's rules see it.
 //!
 //! The server owns the parties (who invited whom, the leader: the engine's

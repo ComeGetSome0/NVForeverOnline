@@ -197,7 +197,7 @@ pay-anywhere = false
 alert-over = 10000
 
 [party]
-# Parties of players (online-server.md section 26.83): made on the interaction wheel or with
+# Parties of players (online-server.md section 26.84): made on the interaction wheel or with
 # the chat's /party. Each key may be left out: its default is given.
 # The most players in one party (2 to 16).
 max-members = 6

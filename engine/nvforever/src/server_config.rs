@@ -12,7 +12,7 @@
 //!   folder; `plugins` and `admins` are lists: an array of names, or one string split at
 //!   spaces or commas with a name with spaces in double quotes; an empty value is left out.
 //! - `[bank]` is the bank's settings (§26.59, `online::bank::KEYS`), not options.
-//! - `[party]` is the parties' settings (§26.83, `online::party::KEYS`), not options.
+//! - `[party]` is the parties' settings (§26.84, `online::party::KEYS`), not options.
 //!
 //! The server's other settings files (`events`, `loot`, `vendors`) are TOML too, read by
 //! [`read_toml`]. A file of the builds before online stage 9 (`server.ini`, `*.txt`) is

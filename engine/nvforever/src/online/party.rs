@@ -1,5 +1,5 @@
 //! An online server's parties, their network side (docs/design/online-server.md §23,
-//! §26.83; the owner, 2026-12-10: "server-owned parties: invite, accept, leave, kick, a
+//! §26.84; the owner, 2026-12-10: "server-owned parties: invite, accept, leave, kick, a
 //! leader; made on the interaction wheel; XP split between a party's members; the ping
 //! and the map's marks for the party alone").
 //!

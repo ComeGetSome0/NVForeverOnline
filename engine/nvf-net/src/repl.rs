@@ -45,7 +45,7 @@ pub mod kind {
     pub const TERM: u8 = 14;
     /// Both ways: a window an online server's script shows ([`Window`], §26.63).
     pub const WINDOW: u8 = 15;
-    /// Both ways: an online server's parties ([`Party`], §26.83).
+    /// Both ways: an online server's parties ([`Party`], §26.84).
     pub const PARTY: u8 = 16;
 }
 
@@ -224,7 +224,7 @@ pub fn unpack_gm(item: &[u8]) -> Option<Gm> {
     r.0.is_empty().then_some(m)
 }
 
-/// An online server's parties (online-server.md §23, §26.83; the owner, 2026-12-10): the
+/// An online server's parties (online-server.md §23, §26.84; the owner, 2026-12-10): the
 /// server owns them. A player's game asks (invite, answer, leave, kick, a ping for its
 /// party); the server says what the player's party is, who invites it, where its members
 /// are (for its maps: the players' own states reach only those near) and passes a ping on

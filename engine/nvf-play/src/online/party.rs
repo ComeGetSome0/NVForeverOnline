@@ -1,5 +1,5 @@
 //! This player's party on an online server, as its game knows it (docs/design/
-//! online-server.md §23, §26.83; the owner, 2026-12-10). The server owns the parties:
+//! online-server.md §23, §26.84; the owner, 2026-12-10). The server owns the parties:
 //! this is what it last said (the members and the leader, an invitation waiting for this
 //! player's answer, where the other members are) and what this player asks of it.
 //! nvforever's `online::party` moves both over the link.

@@ -3637,7 +3637,7 @@ default) with a leader, made by invitation and left at will; it lasts while it h
 members, across their logins (kept in the database, §16). Not a clan (§22): a party is
 for playing together now, a clan for belonging.
 
-Built so far (§26.83, 2026-12-10): the parties themselves, a kill's XP split between the
+Built so far (§26.84, 2026-12-10): the parties themselves, a kill's XP split between the
 members near it, the ping and the maps for the party alone, and what scripts ask. Not yet:
 parties kept across log-ins, group quests, the HUD and the party chat.
 
@@ -6923,7 +6923,7 @@ The owner asked for the four findings of §26.82 to be fixed. On `online/batch-2
 The online game's own attributes window (`nvf_play::special_window`, no script's menu) is
 in `script_menu` too: its values, the points left and the row chosen.
 
-### 26.83 Parties: made on the wheel, a kill's XP split, the ping and the map for the party alone (2026-12-10)
+### 26.84 Parties: made on the wheel, a kill's XP split, the ping and the map for the party alone (2026-12-10)
 
 The owner, 2026-12-10: server-owned parties (invite, accept, leave, kick, a leader), made on
 the interaction wheel; XP split between a party's members and no sharing outside a party; the
@@ -6995,7 +6995,7 @@ closing its game leaves the party (the last one is told it is no more).
 Left for the batch too: `golden-packets.txt` is still protocol 189's (no test was run here);
 it is rewritten with `NVF_GOLDEN_WRITE=1` on nvf-net's golden test, as for 189.
 
-### 26.83 The server rolls the players' criticals (2026-12-10, provisional)
+### 26.85 The server rolls the players' criticals (2026-12-10)
 
 Owner 2026-12-10 ("а норм ли вообще что крит бросает клиент?" — then "да" to the server
 rolling them). Before, a player's game rolled its own criticals and the server only kept
@@ -7051,7 +7051,7 @@ criticals on the shots that matter. Branch `online/server-crits-0` from `online/
   multiplier, Luck 1 ≈ 1 %); a weapon of critical multiplier 0 never; a sneak attack
   always; "Крит N" shows on the server's criticals only.
 
-### 26.83 A second death falls where it happens; no name tag left behind by a fast travel (2026-12-10)
+### 26.86 A second death falls where it happens; no name tag left behind by a fast travel (2026-12-10)
 
 On online/death-travel-0 (from online/batch-2 d431283ff). Two bugs of the owner's playtest
 of 2026-12-10.

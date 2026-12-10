@@ -163,7 +163,7 @@ pub(super) struct Repl {
     /// An online server's script windows' messages heard, by sender (`server::scripting`,
     /// `online::script_windows`, §26.63).
     pub window_in: Vec<(SessionId, repl::Window)>,
-    /// An online server's parties' messages heard, by sender (`online::party`, §26.83).
+    /// An online server's parties' messages heard, by sender (`online::party`, §26.84).
     pub party_in: Vec<(SessionId, repl::Party)>,
     /// An online server's deaths and respawns heard, by sender (`online::life`).
     pub life_in: Vec<(SessionId, repl::Life)>,

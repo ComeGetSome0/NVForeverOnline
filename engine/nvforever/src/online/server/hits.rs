@@ -36,7 +36,7 @@
 //!   armour, body part multiplier, DT ignored and limb damage are taken up to that, with
 //!   [`DAMAGE_SLACK`] for what the server does not see (weapon mods, effects); its health
 //!   damage is then the server's own armour step on its actor (`RemoteHit::by_rules`).
-//! - **Criticals are the server's** (§26.83). It rolls each hit's itself ([`Hits::roll`],
+//! - **Criticals are the server's** (§26.85). It rolls each hit's itself ([`Hits::roll`],
 //!   [`crit_rolled`]) at the chance the game's rules give the character (Luck, its critical
 //!   chance effects, the weapon's critical multiplier, an automatic weapon's fire rate, the
 //!   attacker's and the target's perks; VATS' bonus not counted, the server cannot tell a
@@ -107,7 +107,7 @@ const POWER_FRESH: f32 = 2.5;
 /// Each player's paid rounds and the server's critical rolls (module notes).
 #[derive(Default)]
 pub struct Hits {
-    /// The server's own dice for the players' criticals (§26.83).
+    /// The server's own dice for the players' criticals (§26.85).
     rng: super::loot::Rng,
     /// Rounds (or throws) paid by the player's spending and not yet hit, by player and
     /// form; below 0, hits not yet paid.
@@ -234,7 +234,7 @@ impl Hits {
         }
     }
 
-    /// A roll for a critical, 0.0 to 100.0 (§26.83).
+    /// A roll for a critical, 0.0 to 100.0 (§26.85).
     pub(in crate::online) fn roll(&mut self) -> f32 {
         self.rng.percent()
     }
@@ -462,7 +462,7 @@ pub(in crate::online) fn judge(
         }
     };
     // What its game claimed: a critical of its own roll (an older game's; a game that
-    // knows §26.83 rolls none for the hits it relays).
+    // knows §26.85 rolls none for the hits it relays).
     let claimed = h.critical;
     // One reckoning a kind of ammunition it may have loaded (§26.77); a sneak attack's
     // multiplier in both, the critical only in the critical one.
@@ -473,7 +473,7 @@ pub(in crate::online) fn judge(
     let plains = reckon(false, sim, rt).map_err(|e| ("hit", e))?;
     // The critical chance does not hang on the ammunition: the most generous kind's.
     let plain = plains[most_generous(&plains)].clone();
-    // The server's roll (§26.83).
+    // The server's roll (§26.85).
     let critical = crit_rolled(plain.crit_chance, sneaking, ws.crit_mult, plain.miss, hits.roll());
     let crits = if critical || claimed { Some(reckon(true, sim, rt).map_err(|e| ("hit", e))?) } else { None };
     let part = side.part.as_ref().map(|p| if p.damage_mult > 0.0 { p.damage_mult } else { 1.0 }).or(object.then_some(1.0));
@@ -554,14 +554,14 @@ pub fn server_limb(rules: Option<fnv_game::combat::LimbHit>, share: f32) -> Opti
     rules.map(|l| fnv_game::combat::LimbHit { damage: l.damage * f64::from(share.clamp(0.0, 1.0)), ..l })
 }
 
-/// Whether the server's roll (`roll`, 0 to 100) makes a hit a critical (§26.83): a weapon
+/// Whether the server's roll (`roll`, 0 to 100) makes a hit a critical (§26.85): a weapon
 /// of critical multiplier 0 never, nor a miss; a sneak attack always; else a roll under
 /// the chance (`chance`, percent), as `damage::hit` rolls one.
 pub fn crit_rolled(chance: f32, sneaking: bool, crit_mult: f32, miss: bool, roll: f32) -> bool {
     !miss && crit_mult > 0.0 && (sneaking || roll < chance)
 }
 
-/// Puts the server's critical (`critical`) into the client's hit `h` (§26.83). `plain` and
+/// Puts the server's critical (`critical`) into the client's hit `h` (§26.85). `plain` and
 /// `crit` are the rules' reckonings of the kind loaded without and with a critical (`crit`
 /// `None` when neither the client nor the server has one). Its critical bonus before armour
 /// is `crit.raw - plain.raw` (the bonus scaled by the ammunition's Damage Mod, as
@@ -688,7 +688,7 @@ mod tests {
         SessionId::new(n, 1)
     }
 
-    /// The server's roll (§26.83): chance 0 never, 100 always, a sneak attack always, a
+    /// The server's roll (§26.85): chance 0 never, 100 always, a sneak attack always, a
     /// weapon of critical multiplier 0 never, a miss never.
     #[test]
     fn criticals_are_the_servers_roll() {
@@ -703,7 +703,7 @@ mod tests {
         assert!((1_700..2_300).contains(&n), "20 % of 10000 rolls: {n}");
     }
 
-    /// The client's figure put to the server's roll (§26.83): a 30 plain hit whose
+    /// The client's figure put to the server's roll (§26.85): a 30 plain hit whose
     /// critical adds 20 (52.5 → with hollow point ×1.75: 35 bonus).
     #[test]
     fn the_hit_takes_the_servers_critical_either_way() {

@@ -1365,7 +1365,7 @@ impl Peer {
     /// Forget where its bodies lay: the ragdolls of its references and their resting
     /// poses (`ragdoll::Ragdolls::rest`, kept by reference for a body drawn again). A
     /// puppet's reference is the same for its player's every life, so its next death was
-    /// laid where the last one came to rest: the first place it died (§26.83).
+    /// laid where the last one came to rest: the first place it died (§26.86).
     fn forget_bodies(&self, ragdolls: &mut crate::ragdoll::Ragdolls, mut phys: Option<&mut nvf_play::phys::PhysState>) {
         for r in self.references() {
             if let Some(ph) = phys.as_deref_mut() {
@@ -1483,7 +1483,7 @@ fn social_mates(time: Res<Time>, online_state: Res<OnlineState>, loc: Option<Res
                         let &(_, s) = p.samples.back()?;
                         // Here only while heard: a player gone out of hearing (a fast travel,
                         // a door) has no body here, and its newest state is where it was last
-                        // heard: its name tag hung in the air there (§26.83).
+                        // heard: its name tag hung in the air there (§26.86).
                         Some(Mate { id, name: label(id, &p.name), reference: p.reference(), here: s.place == here && p.heard(now), feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_net::net::more_flag::CLOAKED != 0, sneaking: s.has(flag::SNEAKING) })
                     })
                     .collect(),
@@ -1719,7 +1719,7 @@ fn pipboy_share(
     let mut want = std::collections::HashMap::new();
     let mut seen = Vec::new();
     // An online server's players are not on each other's maps (owner, 2026-12-01), but
-    // for this player's party (owner, 2026-12-10; §26.83), which no map's mark is a way
+    // for this player's party (owner, 2026-12-10; §26.84), which no map's mark is a way
     // to travel to.
     let server = online_state.server_heard();
     let member = |id: PlayerId| party.as_deref().is_some_and(|p| p.is_member(id));
