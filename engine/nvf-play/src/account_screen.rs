@@ -402,7 +402,10 @@ fn draw(
     let result_y = CANVAS.y - LINE - RESULT_GAP;
     let note = face.font.lines(&p.note, Some(CANVAS.x - 2.0 * MENU_X - RESULT_X));
     let note_y = result_y - note.len().saturating_sub(1) as f32 * LINE;
-    commands.spawn((AccountRoot, Name::new("Account screen"), full.clone(), GlobalZIndex(125))).with_children(|root| {
+    // Over the syncing screen (150), which a first join holds up until the log-in is done
+    // (online-server.md §26.92: the form was hidden behind it for 30 s); under the pause
+    // menu's forms and the loading screen.
+    commands.spawn((AccountRoot, Name::new("Account screen"), full.clone(), GlobalZIndex(160))).with_children(|root| {
         root.spawn((full, BackgroundColor(Color::BLACK.with_alpha(SHADE)), Button));
         let canvas = Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), margin: UiRect::left(u(-CANVAS.x / 2.0)), top: from_top(CANVAS_TOP, 0.5), width: u(CANVAS.x), height: u(CANVAS.y), overflow: Overflow::clip(), ..default() };
         root.spawn(canvas).with_children(|c| {

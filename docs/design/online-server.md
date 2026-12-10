@@ -7276,3 +7276,35 @@ merges it may give it another number.) [design]
 - **Checked**: clippy of `nvf-play` and `nvforever` only (batch testing); the new tests
   (`sync_screen`'s five, `the_bars_steps_rise_through_a_join`) were compiled by clippy,
   not run. Not seen on a screen yet: the batch's live check is the first look.
+
+### 26.92 Batch 4: the three screens' first look; all of it on online/p1-server (2026-12-10)
+
+The owner asked for everything not merged yet to go into `online/p1-server`, pushed, with a
+test build. Merged as `online/batch-4`: batch 3 (§26.88, with all it holds) and the three
+branches checked by clippy only: `online/fct-style-0` (§26.89), `online/login-terminal-0`
+(§26.90), `online/loading-screen-0` (numbered 26.84 on its branch, 26.91 here; its code
+notes follow). Every other `online/*` branch is an ancestor of this one, but for
+`online/server-lean-0`, a work-in-progress commit that `server-lean-1` replaced (left out).
+
+One release build, one live check [observed] (a server on port 27996, a real client in a
+window driven over the agent bridge, its screenshots):
+
+- **The log-in terminal**: the form comes up as §26.90 says, a wrong password's words
+  (`wrong name or password`) and the form's own (`The two passwords differ.`) stand on the
+  result line, the new-account page has its third field, a password shows as stars.
+- **Found and fixed**: on a first join the syncing screen (z 150) lay over the log-in form
+  (z 125) until its 30 s gave up, so a player saw the bar and no form (the old black
+  syncing screen hid it the same way). The form is now drawn over it (z 160, under the
+  pause menu's forms and the loading screen): the bar waits dimmed behind the terminal.
+- **The syncing screen**: the picture named by `NVF_ONLINE_LOADING_IMAGE` covers the
+  window with its lower part darkened, the bar and its words read over it ("Finding your
+  place" 26 % while the form is up, "Settling in" 90 % after the log-in), then the game.
+- **The damage numbers**: 9mm hits on a bighorner rose amber (`combat text: 13 on ...`), a
+  rolled critical red (`Crit 29`, `combat text: 29 on FF006002 (critical)`).
+
+Not seen: the damage taken's darker red (two spawned gunmen did not hit the player in the
+time given); the form at another UI scale and under the mouse. Left open [observed]: a
+client the server sends away after `login-seconds` (180 s at the form) starts again as a
+game of its own, not at the main menu; a character that logs in dead and respawns showed
+a black window in the bridge's screenshots until the next log-in (the log said `the
+screen is back after the revive`; not followed up, and it may be the screenshot alone).
