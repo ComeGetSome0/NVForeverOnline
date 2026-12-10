@@ -6412,9 +6412,6 @@ is the same).
 
 ### 26.73 Hit effects online: poison, burning and critical effects reach players and NPCs (2026-12-10)
 
-*Number provisional: written on `online/hit-effects-0` (from `online/p1-server` 3fb371aa0);
-the batch merge numbers it in order with the other notes of 2026-12-10.*
-
 **What was wrong** [observed in the code]: no hit effect (docs/spec-notes/hit-effects.md)
 ever applied online. (a) A player's hit on an NPC reaches the server as another game's hit
 (`nvf_play::combat::remote_hits`), which applied it with no magic items and no critical
@@ -6465,9 +6462,6 @@ stand-in.
 
 ### 26.74 A player's defender perks count online: Toughness, Stonewall, Dream Crusher (2026-12-10)
 
-*Number provisional: written on `online/defender-perks-0` (from `online/p1-server` 3fb371aa0);
-the batch merge numbers it in order with the other notes of 2026-12-10.*
-
 **What was wrong** [observed in the code]: the server takes the armour step of every hit on
 a player's stand-in (`nvf_play::combat::armoured_damage`, stage 2), and the target's perk
 entries in it (`hit_perks`) were asked only of the game's own player and its teammates. A
@@ -6506,9 +6500,6 @@ game: … the target's perks: Toughness` and a lower `dealt` than before the per
 
 ### 26.75 The Lua `damage` hook holds for a player's hit on a player (2026-12-10)
 
-*Number provisional: written on `online/lua-damage-pvp-0` (from `online/p1-server` 3fb371aa0);
-the batch merge numbers it in order with the other notes of 2026-12-10.*
-
 **What was wrong** [observed in the code]: the `damage` hook (§26.63) was asked where a
 player's hit is heard (`online::events`) and its answer was put in the hit's `dealt`; but a
 hit on a player's stand-in then gets the server's armour step (`stand_ins`,
@@ -6530,10 +6521,6 @@ after armour, <m> by a script` when the number changes. `can_damage` stays where
 armour, … by a script` with half, and the victim's health falls by that.
 
 ### 26.76 Real-time VATS without its critical meter: lock-on hits roll criticals as any hit (2026-12-10)
-
-*Number provisional: written on `online/rtvats-crits-0`, made from `online/fct-players-0`
-(6821e2b29, not yet in `online/p1-server`: it holds §26.70-71, where the rolled criticals
-came back online); the batch merge numbers it in order with the other notes of 2026-12-10.*
 
 The owner, 2026-12-10: "в real time vats я бы вообще вырезал заряжание крита. Пусть просто
 стреляет и крит прокает как и обычно". Done for real-time VATS everywhere (online, and solo
@@ -6562,9 +6549,6 @@ toggles the view as outside the lock; now and then `realtime vats: hit for …: 
 client's log and, online, `hits: player N's critical on … taken` on the server.
 
 ### 26.77 After a reload the server judges a shot by the ammunition it fits, not the strongest held (2026-12-10)
-
-*Number provisional: written on `online/ammo-loaded-0` (from `online/p1-server` 3fb371aa0);
-the batch merge numbers it in order with the other notes of 2026-12-10.*
 
 **What was wrong** [observed in the code]: the server judges a player's hit by its own
 reckoning with the ammunition loaded (`online::server::hits::judge`, §26.21, §26.37). It
@@ -6823,3 +6807,70 @@ real client on a server and `nvf-mcp` driving it (observe, walk to Chet, talk, b
 Stimpak, take from a container, say); that `menu` take with a count (One, then the prompt's
 Amount and Ok in one frame) takes the count asked; the reach of 250 units against large
 references (doors, counters) measured to their middle.
+
+### 26.82 Batch 2: nine branches, one build, one live check driven over the agent bridge (2026-12-10)
+
+`online/batch-2` (from `online/p1-server` 3fb371aa0) merges `online/rtvats-crits-0` (with
+`online/fct-players-0` under it), `hit-effects-0`, `defender-perks-0`, `lua-damage-pvp-0`,
+`ammo-loaded-0`, `corpse-undress-0`, `netlock-0` (with `profile-0`) and `agent-bridge-0`.
+The notes are numbered apart (26.70 to 26.81, the code's notes with them); the protocol is
+189 with both history lines, the golden packets rewritten once (`NVF_GOLDEN_WRITE=1`).
+Conflicts in code: `stand_ins` takes both new parameters; `hits::judge` keeps the logged
+critical and the per-kind reckoning. `crates/fnv-game/src/game.rs` is LF again (as on main).
+
+**Checked**: clippy (`nvf-net`, `nvf-play`, `nvforever`, `--all-targets -D warnings`), a
+`--release` build, then one live check [observed]: a server (ten masters, PvP on, the example
+Lua packages without the arena, a halving `damage` hook), two windowed clients each with
+`--agent-bridge`, and `nvf-mcp` over stdio driving both (a small JSON-RPC client in place of
+an agent), netbots beside them.
+- **The bridge and the adapter (26.81)**: both characters were made through it (the creator
+  and the three script menus by `key`), walked (`walk_to`, `move`), aimed (`look`,
+  `look_at`), fought (`control`, `use_item`), looted (`activate`, `menu` take and close),
+  respawned, and were watched by `observe` and `screenshot`. Seen wanting: `observe` shows no
+  menu while the character creator's menus are open, and `dead: false` with health for a
+  placed NPC another game killed; `activate` calls a body's action "Talk"; `control
+  {third_person: false}` did not leave the third person view until a respawn; a walk does
+  not get out of a pile of bodies; recoil stays in the pitch, so every shot needs its aim.
+- **Damage numbers (26.70)**: the shooter's game logged `combat text: 13 on … (the server's
+  FF000005)` and showed the number over the other player; the other's showed the red `-20`.
+- **Rolled criticals (26.71, 26.76)**: 4 of 27 pistol hits on a player at an 18 % chance
+  (Luck 10, Built to Destroy), `hits: player 5's critical on … taken (18.0 % chance)`; the
+  laser rifle at 24.5 %. The lock-on panel (V on a young cazador) shows the limb and the
+  chance, no meter.
+- **Hit effects (26.73)**: a Flamer on bighorners: `… carries EnchFlamerEffect` and
+  `hit effect: EnchFlamerEffect … -2.0 Health/s`; a cazador on each player's stand-in: `hit
+  effect: CazadorPoison on 0xFF000003 …`, none while the player was in godmode; three laser
+  kills by a critical: `critical effect LaserDisintegrationFXSpell … (on death)` and `ash
+  pile … replaces the body`, the piles drawn in the other client. The poison's drain by the
+  second was not seen (both players died within two seconds of it).
+- **Defender perks (26.74)**: `perk Tester2 Toughness`, then a player's pistol hit: `13.2
+  before armour, DT 3.0, 10.2 dealt, the target's perks: Toughness` (13.2 dealt before). A
+  netbot's hit carries no armour side, so it is no check of this.
+- **The Lua hook in PvP (26.75)**: `Bot1's hit on Tester1: 8.0 after armour, 4.0 by a
+  script`, and the victim's game took 4.
+- **The ammunition loaded (26.77)**: Service Rifle on a Fiend, armour piercing loaded: `14.1
+  before armour, DT 0.0, 14.1 dealt`; swapped to hollow points and reloaded: `26.0 before
+  armour, DT 14.1, 11.9 dealt`; no hit cut for its ammunition's armour changes. Seen beside it
+  and not changed: every hit is logged as `beyond what its game told it spent`, and the kind
+  the server then spends off the stand-in is the kind held most, so with two kinds held it
+  goes AP, HP, AP, HP whatever is loaded (`Hits::pay`); it should spend the kind loaded.
+- **A body stays dressed (26.79)**: aiming at a body (the glance) kept it dressed, but
+  opening its menu undressed it in the looter's game, a placed body and a spawned one alike:
+  `nvf_play::menu` emptied this game's copy of the contents until the server's came, and
+  `held_as` then had nothing worn to keep. **Fixed on the batch** (d5006be9e): the worn
+  stacks stay meanwhile. On the rebuilt client the menu's opening changes no outfit, the row
+  reads as worn, and taking the outfit takes it off the body.
+- **The network lock (26.80)**: with both clients on, 30.0 frames a second idle and with 52
+  players (50 netbots 300 units apart, 16.8 ms of work a frame), 25.9 with 150 players
+  (28.1 ms), 1.6 GB; the clients held 60. The bots stood in one place, not in §26.72's
+  sixteen, so the figures are not that table's.
+- **The radio (26.80)**: both clients tuned to Mojave Music Radio (`NVF_PLAY_TEST_RADIO`)
+  and each was told of the other's Pip-Boy; which line plays is logged at debug level only,
+  so that both hear the same is left for ears.
+
+Also seen [observed]: an account whose game dropped without a goodbye is "playing already"
+for about a minute; hits on a body are still judged and logged as criticals; the reply of
+`spawn` with a count names one reference twice; a netbot's character made in 25 seconds was
+not kept (the client that logged in after it made its own).
+
+The test build is this branch's tip, `--release`; `nvf-mcp.exe` is in the test folder now.
