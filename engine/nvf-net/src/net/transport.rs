@@ -20,6 +20,9 @@ const UDP_OVERHEAD: u64 = 28;
 /// every address ever seen).
 pub(super) const TRAFFIC_KEPT: Duration = Duration::from_secs(60);
 
+/// Sealed packets and where each goes.
+type Packets = Vec<(Vec<u8>, SocketAddr)>;
+
 /// The wire, the encrypted links by address and the traffic.
 pub(super) struct Transport {
     wire: RefCell<Wire>,
@@ -32,6 +35,9 @@ pub(super) struct Transport {
     started: Instant,
     /// The encrypted links, by address.
     secure: RefCell<Links>,
+    /// Sealed packets held for the network thread to send outside the session's lock
+    /// (`Link`, online-server.md §26.73); `None`: each goes out at once.
+    outbox: RefCell<Option<Packets>>,
 }
 
 impl Transport {
@@ -43,7 +49,35 @@ impl Transport {
 
     /// On any wire (a simulated one: the tests).
     pub(super) fn on(wire: Wire) -> Self {
-        Self { wire: RefCell::new(wire), now: Cell::new(Instant::now()), sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), secure: RefCell::new(Links::new(crate::secure::Identity::generate())) }
+        Self { wire: RefCell::new(wire), now: Cell::new(Instant::now()), sent: RefCell::new(HashMap::new()), heard: HashMap::new(), started: Instant::now(), secure: RefCell::new(Links::new(crate::secure::Identity::generate())), outbox: RefCell::new(None) }
+    }
+
+    /// A second handle on a plain UDP socket (not a noisy or simulated wire), for sending
+    /// [`Transport::take_outbox`]'s packets.
+    pub(super) fn udp_clone(&self) -> Option<UdpSocket> {
+        match &*self.wire.borrow() {
+            Wire::Udp(s) => s.try_clone().ok(),
+            _ => None,
+        }
+    }
+
+    /// Hold the sealed packets for [`Transport::take_outbox`] (`true`), or send each at
+    /// once again (`false`, the held ones first).
+    pub(super) fn defer_sends(&self, on: bool) {
+        if on {
+            self.outbox.borrow_mut().get_or_insert_with(Vec::new);
+            return;
+        }
+        let held = self.outbox.borrow_mut().take().unwrap_or_default();
+        let now = self.now.get();
+        for (bytes, to) in held {
+            self.wire.borrow_mut().send_to(&bytes, to, now);
+        }
+    }
+
+    /// The packets held since the last take, in their order.
+    pub(super) fn take_outbox(&self) -> Packets {
+        self.outbox.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// The tick under way is at `now`.
@@ -144,6 +178,10 @@ impl Transport {
         let e = sent.entry(to).or_insert((0, now));
         *e = (e.0 + bytes.len() as u64 + UDP_OVERHEAD, now);
         drop(sent);
+        if let Some(held) = self.outbox.borrow_mut().as_mut() {
+            held.push((bytes, to));
+            return;
+        }
         self.wire.borrow_mut().send_to(&bytes, to, now);
     }
 

@@ -75,7 +75,7 @@ use std::net::{SocketAddr, UdpSocket};
 use crate::rel::{Frame, Lane, Lanes, Limits, Pushed};
 use crate::repl::ActorPose;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -2123,36 +2123,133 @@ fn next_epoch(e: u16) -> u16 {
 /// stalls (a cell loading, a save). Dropping it says Bye and stops the thread.
 pub struct Link {
     session: Arc<Mutex<Session>>,
+    /// How long the game's calls waited for the session and the network thread held it
+    /// (`NVF_NET_LOCK_STATS`, online-server.md §26.73).
+    stats: Arc<LockStats>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     /// Stop without a Bye ([`Link::abandon`]).
     quiet: bool,
 }
 
+/// The session lock's times, in nanoseconds (`NVF_NET_LOCK_STATS=1`: a line every 10 s
+/// from the network thread, online-server.md §26.73).
+#[derive(Default)]
+struct LockStats {
+    waits: AtomicU64,
+    wait_ns: AtomicU64,
+    wait_max_ns: AtomicU64,
+    calls_ns: AtomicU64,
+    ticks: AtomicU64,
+    tick_ns: AtomicU64,
+    tick_max_ns: AtomicU64,
+    /// Waited and held by the calling line of [`Link`] (its methods are `#[track_caller]`
+    /// only through `with`, so this is the method's line).
+    by_line: Mutex<HashMap<u32, (u64, u64, u64)>>,
+}
+
+impl LockStats {
+    fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("NVF_NET_LOCK_STATS").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0"))
+    }
+
+    fn line(&self, secs: f64) -> String {
+        let take = |a: &AtomicU64| a.swap(0, Ordering::Relaxed);
+        let (waits, wait, wait_max, calls) = (take(&self.waits), take(&self.wait_ns), take(&self.wait_max_ns), take(&self.calls_ns));
+        let (ticks, tick, tick_max) = (take(&self.ticks), take(&self.tick_ns), take(&self.tick_max_ns));
+        let ms = |ns: u64| ns as f64 / 1e6;
+        let mut lines: Vec<(u32, (u64, u64, u64))> = std::mem::take(&mut *self.by_line.lock().unwrap_or_else(|e| e.into_inner())).into_iter().collect();
+        lines.sort_by_key(|(_, (_, w, h))| std::cmp::Reverse(w + h));
+        let top: Vec<String> = lines.iter().take(8).map(|(l, (n, w, h))| format!("line {l}: {n} calls, waited {:.1}, held {:.1}", ms(*w), ms(*h))).collect();
+        format!(
+            "net lock: {secs:.0} s: game calls {waits}, waited {:.1} ms (most {:.2} ms), held {:.1} ms; network ticks {ticks}, held {:.1} ms (most {:.2} ms); by line: {}",
+            ms(wait),
+            ms(wait_max),
+            ms(calls),
+            ms(tick),
+            ms(tick_max),
+            top.join("; ")
+        )
+    }
+}
+
 impl Link {
     pub fn new(session: Session) -> Self {
         let session = Arc::new(Mutex::new(session));
         let stop = Arc::new(AtomicBool::new(false));
+        let stats = Arc::new(LockStats::default());
+        // A plain socket's packets are sent by the network thread outside the lock; a
+        // noisy or simulated wire's at once, as before.
+        let sock = {
+            let s = session.lock().unwrap_or_else(|e| e.into_inner());
+            let sock = s.net.udp_clone();
+            if sock.is_some() {
+                s.net.defer_sends(true);
+            }
+            sock
+        };
         let thread = {
-            let (session, stop) = (session.clone(), stop.clone());
+            let (session, stop, stats) = (session.clone(), stop.clone(), stats.clone());
             std::thread::Builder::new()
                 .name("online-net".into())
                 .spawn(move || {
+                    let on = LockStats::on();
+                    let mut told = Instant::now();
                     while !stop.load(Ordering::Relaxed) {
+                        let mut out = Vec::new();
                         if let Ok(mut s) = session.lock() {
-                            s.tick(Instant::now());
+                            let at = Instant::now();
+                            s.tick(at);
+                            out = s.net.take_outbox();
+                            if on {
+                                let ns = at.elapsed().as_nanos() as u64;
+                                stats.ticks.fetch_add(1, Ordering::Relaxed);
+                                stats.tick_ns.fetch_add(ns, Ordering::Relaxed);
+                                stats.tick_max_ns.fetch_max(ns, Ordering::Relaxed);
+                            }
+                        }
+                        // The frame's and the tick's packets go out with the session free:
+                        // a send is a system call, and 150 players make tens of thousands a
+                        // second (online-server.md §26.73).
+                        if let Some(sock) = sock.as_ref() {
+                            for (bytes, to) in out {
+                                let _ = sock.send_to(&bytes, to);
+                            }
+                        }
+                        if on && told.elapsed() >= Duration::from_secs(10) {
+                            eprintln!("{}", stats.line(told.elapsed().as_secs_f64()));
+                            told = Instant::now();
                         }
                         std::thread::sleep(TICK);
                     }
                 })
                 .expect("spawn the online network thread")
         };
-        Self { session, stop, thread: Some(thread), quiet: false }
+        Self { session, stats, stop, thread: Some(thread), quiet: false }
     }
 
+    #[track_caller]
     fn with<R>(&self, f: impl FnOnce(&mut Session) -> R) -> R {
+        if !LockStats::on() {
+            let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            return f(&mut s);
+        }
+        let at = Instant::now();
         let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
-        f(&mut s)
+        let got = Instant::now();
+        let r = f(&mut s);
+        drop(s);
+        let (wait, held) = ((got - at).as_nanos() as u64, got.elapsed().as_nanos() as u64);
+        self.stats.waits.fetch_add(1, Ordering::Relaxed);
+        self.stats.wait_ns.fetch_add(wait, Ordering::Relaxed);
+        self.stats.wait_max_ns.fetch_max(wait, Ordering::Relaxed);
+        self.stats.calls_ns.fetch_add(held, Ordering::Relaxed);
+        let line = std::panic::Location::caller().line();
+        let mut by = self.stats.by_line.lock().unwrap_or_else(|e| e.into_inner());
+        let e = by.entry(line).or_default();
+        *e = (e.0 + 1, e.1 + wait, e.2 + held);
+        r
     }
 
     pub fn is_host(&self) -> bool {
@@ -2418,7 +2515,10 @@ impl Link {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        self.with(|s| s.restart_notice());
+        self.with(|s| {
+            s.net.defer_sends(false);
+            s.restart_notice()
+        });
     }
 }
 
@@ -2428,6 +2528,8 @@ impl Drop for Link {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        // What the thread had not sent yet goes now, and the goodbye at once.
+        self.with(|s| s.net.defer_sends(false));
         if !self.quiet {
             self.with(|s| s.bye());
         }

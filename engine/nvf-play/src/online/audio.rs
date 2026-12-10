@@ -43,6 +43,14 @@ use std::collections::{BTreeSet, HashMap};
 pub const CLOCK_EVERY: f64 = 2.0;
 /// Seconds between two sendings of the line a station is saying.
 pub const LINE_EVERY: f64 = 5.0;
+/// Two starts of a host's line this close (seconds) are the same start.
+const STARTED_SAME: f64 = 0.05;
+
+/// The same part of the same line, its start within [`STARTED_SAME`].
+fn same_line(a: &HostLine, b: &HostLine) -> bool {
+    a.topic == b.topic && a.info == b.info && a.part == b.part && (a.started - b.started).abs() < STARTED_SAME
+}
+
 /// Seconds between two sendings of the stations heard and the Pip-Boy station.
 pub const HEARD_EVERY: f64 = 3.0;
 /// A guest moves its copy of the host's clock when a message puts it later by more than
@@ -238,7 +246,11 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
             tables.send(0, game::AUDIO, Message::Clock { seconds: local, seed }.encode());
         }
         for (station, line) in std::mem::take(&mut shared.lines_out) {
-            let again = sent.lines.get(&station).is_none_or(|(l, at)| *l != line || local - at >= LINE_EVERY);
+            // `started` is worked out again each frame from two clocks, so it wobbles by
+            // a little: the same part within [`STARTED_SAME`] is the same line (it was
+            // sent again every frame for every station, 150 copies each on a server with
+            // 150 players, online-server.md §26.73).
+            let again = sent.lines.get(&station).is_none_or(|(l, at)| !same_line(l, &line) || local - at >= LINE_EVERY);
             if again {
                 sent.lines.insert(station, (line, local));
                 tables.send(0, game::AUDIO, Message::Line { station, line }.encode());

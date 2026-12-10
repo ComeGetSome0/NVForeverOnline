@@ -6421,3 +6421,47 @@ is the same).
    player the server only checks (its own game already moved it), or fewer casts.
 4. `social_mates` and the like: only on a game with a screen; a server has no wheel.
 5. AI separation by area, not across the whole server.
+
+### 26.73 The network lock and the radio's lines: 150 players from 6 to 20 frames a second (2026-12-10)
+
+From §26.72's diagnosis (the owner: "да давай"). **Measured first**: `NVF_NET_LOCK_STATS=1`
+(a measuring aid, kept) prints every 10 s from the network thread how long the game's
+calls on `net::Link` waited for the session's lock and held it, the network thread's ticks
+and their longest, and the eight `Link` methods that cost most (by line). With 150 bots in
+the sixteen places [observed]: the game's calls held the lock 4.0-4.7 s of every 10 and
+waited 1.3-1.6 s; one method held almost all of it, `send_table_action` (about 100 calls a
+second, 4.3 ms each); the network thread's ticks held it 2.5 s more, the longest 90-200 ms.
+
+**Two causes, two fixes**:
+- **Sends under the lock**: each packet was sealed and sent (a system call) while the
+  session was locked, by whichever thread made it; a table action goes to every player
+  `HIT_COPIES` (3) times, 450 sends at 150 players. Now a `Link` on a plain UDP socket
+  keeps the sealed packets in an outbox (`Transport::defer_sends`, `take_outbox`); the
+  network thread takes them with the tick's own and sends them all after it lets the lock
+  go, on a second handle of the socket (`udp_clone`). Sealing (the per-link counters)
+  stays under the lock. A noisy or simulated wire (netbot's noise, the tests) sends at
+  once as before; dropping or restarting the link sends what is left before the goodbye.
+- **The radio's lines every frame**: the server, as the host, tells its players the line
+  each radio station is saying (`online::audio`, `LINE_EVERY` 5 s, or when it changes).
+  The line's start is worked out each frame from two clocks, so it differed by a little
+  every frame and every playing station's line went out again every frame, to everyone,
+  three times. A start within `STARTED_SAME` (0.05 s) of the one sent is the same line now.
+
+**After** (same build and spots as §26.72, NVF-STATUS without the span profile):
+
+| | before: work_ms mean / p95 / max, fps | after |
+| --- | --- | --- |
+| 50 bots | 49.0 / 63.5 / 70.6, 20.5 | 37.5 / 42.4 / 46.9, 26.0 |
+| 150 bots | 245 / 556 / 744, 6.0 | 56.9 / 118.9 / 169.7, 20.0 |
+
+With 150 bots the game's calls waited 0.02-0.04 s of 10 (the longest 2 ms), the network
+thread ticked 570-720 times in 10 s (its lock held 0.2 s); private memory 2.1 GB against
+2.7 before. All 150 joined, no panic. What leads a frame now (span profile, 150 bots):
+the stand-ins' character controller (`cast_shape` 8.3, `move_shape` 8.0, grounded 5.1,
+`player::step` 6.7 ms), transform propagation 8.0, scripts 7.6, physics' NPC plans 5.1.
+
+**Left**: 50 bots in sixteen places still miss 30 frames a second (37 ms); the next
+steps are §26.72's: interest management (the server sent 37 MB/s to 150 bots), the
+stand-ins' controller, transform propagation. Still about 140-280 table actions a second
+go out with 150 players (other shared state: perks, talk, the Pip-Boy station), each
+to everyone.
