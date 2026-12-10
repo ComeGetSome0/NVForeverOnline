@@ -241,6 +241,62 @@ pub(in crate::online) fn join_flow(
     }
 }
 
+/// What the join is doing, for the syncing screen's bar (online-server.md §26.84).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(in crate::online) struct Step {
+    /// The server's files: checked or started again with (None), or this much fetched.
+    pub files: Option<Option<f32>>,
+    /// The server has put this character in its place.
+    pub placed: bool,
+    /// The loading screen is up, and it waits for the server's state of the place.
+    pub loading: bool,
+    pub server_busy: bool,
+    /// The server answered the ask for its world here, and its whole presence list came.
+    pub answered: bool,
+    pub presence: bool,
+}
+
+/// The bar's place and words for a [`Step`] (pure, for the tests): steps reached, in the
+/// order a join goes through them. The words are NVForever's own.
+pub(in crate::online) fn progress_of(s: Step) -> nvf_play::online::downed::SyncingProgress {
+    use nvf_play::online::downed::SyncingProgress as P;
+    let step = |fraction, label| P { fraction, label, measured: false };
+    match s {
+        Step { files: Some(Some(f)), .. } => P { fraction: f, label: "Getting the server's files", measured: true },
+        Step { files: Some(None), .. } => step(0.05, "Checking the server's files"),
+        Step { loading: true, server_busy: true, .. } => step(0.55, "Waiting for the server's world"),
+        Step { loading: true, .. } => step(0.25, "Loading the area"),
+        Step { placed: false, .. } => step(0.12, "Finding your place"),
+        Step { answered: true, presence: true, .. } => step(0.9, "Settling in"),
+        Step { answered: true, .. } => step(0.8, "Receiving the world"),
+        _ => step(0.68, "Syncing with the server"),
+    }
+}
+
+/// The syncing screen's bar told how far the join is ([`progress_of`]).
+pub(in crate::online) fn sync_progress(
+    online_state: Res<OnlineState>, crepl: Res<crate::online::ClientReplication>, chars: Res<crate::online::ServerCharacters>,
+    loading: Option<Res<Loading>>,
+    screen: Res<SyncingScreen>,
+    mut progress: ResMut<nvf_play::online::downed::SyncingProgress>,
+) {
+    if !screen.0 {
+        return;
+    }
+    let sync = &online_state.plugin_sync;
+    let now = progress_of(Step {
+        files: sync.busy().then(|| sync.fetched()),
+        placed: chars.life.placed,
+        loading: loading.as_deref().is_some_and(|l| l.active()),
+        server_busy: loading.as_deref().is_some_and(|l| l.server_busy),
+        answered: online_state.repl.sync_done.is_some(),
+        presence: crepl.presence.complete,
+    });
+    if *progress != now {
+        *progress = now;
+    }
+}
+
 /// [`join_flow`]'s state.
 #[derive(Default)]
 pub(in crate::online) struct JoinFlow {
@@ -404,6 +460,27 @@ pub(in crate::online) fn arrive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bar's steps come in a join's order and never name less than the one before
+    /// (online-server.md §26.84); the files fetched are a measure of their own.
+    #[test]
+    fn the_bars_steps_rise_through_a_join() {
+        let join = [
+            Step::default(),
+            Step { loading: true, ..default() },
+            Step { loading: true, server_busy: true, placed: true, ..default() },
+            Step { placed: true, ..default() },
+            Step { placed: true, answered: true, ..default() },
+            Step { placed: true, answered: true, presence: true, ..default() },
+        ];
+        let at: Vec<f32> = join.iter().map(|s| progress_of(*s).fraction).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
+        assert!(at.iter().all(|f| (0.0..1.0).contains(f)));
+        assert!(join.iter().all(|s| !progress_of(*s).measured && !progress_of(*s).label.is_empty()));
+        let files = progress_of(Step { files: Some(Some(0.4)), placed: true, answered: true, ..default() });
+        assert!(files.measured && files.fraction == 0.4);
+        assert!(!progress_of(Step { files: Some(None), ..default() }).measured);
+    }
 
     /// The six cases' client side (online-server.md §26.50): an ask goes again at once when
     /// the area changed during the sync, the host's stream started again, or its snapshot

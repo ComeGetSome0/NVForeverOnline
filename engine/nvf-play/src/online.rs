@@ -10,6 +10,7 @@ pub mod heads;
 pub mod minigames;
 pub mod progress;
 pub mod social;
+pub mod sync_screen;
 
 /// A player as the other players' games know it: its character's public id (nvf-net's
 /// `net::PlayerId`, online-server.md §26.57), the same over reconnects and server restarts
