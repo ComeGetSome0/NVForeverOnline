@@ -284,6 +284,7 @@ struct Screens<'w> {
     online: Option<Res<'w, OnlineState>>,
     chargen: Option<Res<'w, nvf_play::chargen::ChargenMenus>>,
     special: Option<Res<'w, nvf_play::special_window::SpecialWindow>>,
+    downed: Option<Res<'w, nvf_play::online::downed::DownedScreen>>,
 }
 
 #[derive(SystemParam)]
@@ -816,8 +817,10 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     near.truncate(max);
-    let actor = |sim: &SimState, id: u32| sim.refs.get(FormId(id)).is_some_and(|r| &r.sig == b"ACHR" || &r.sig == b"ACRE");
-    let actors: Vec<u32> = near.iter().filter(|n| actor(&here.sim, n.1)).map(|n| n.1).chain([FormId::PLAYER_REF.0]).collect();
+    // The actors: placed ones by their record, those made in play (a spawn, a body of
+    // one) by what `describe` says of their base (an actor's is Talk).
+    let actor = |sim: &SimState, id: u32, act: &str| sim.refs.get(FormId(id)).map_or(act == "Talk", |r| &r.sig == b"ACHR" || &r.sig == b"ACRE");
+    let actors: Vec<u32> = near.iter().filter(|n| actor(&here.sim, n.1, &n.4)).map(|n| n.1).chain([FormId::PLAYER_REF.0]).collect();
     // Health, from the scripts' game (its world swapped in for the reads).
     // Dead by the game's word (a body another player's game killed keeps the health this
     // game last reckoned).
@@ -913,6 +916,12 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
             "max_health": max_hp.map(f64::round),
             "sneaking": here.control.sneak,
             "weapon_out": here.control.weapon_out,
+            // Down on a server (the respawn screen is up): its lines, as with the keys E
+            // and Space; the state stays Playing and the health reads as the server's.
+            "down": screens.downed.as_ref().and_then(|d| d.0.as_ref()).map(|d| {
+                let (line, under, _) = d.lines("E)", "Space)");
+                json!({ "line": line, "under": under })
+            }),
         },
         "target": target,
         "near": near,

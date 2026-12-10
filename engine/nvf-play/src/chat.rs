@@ -120,7 +120,7 @@ impl Plugin for ChatPlugin {
 struct ChatAid(Vec<(f32, u8, String)>);
 
 #[allow(clippy::too_many_arguments)]
-fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, capture: Option<Res<crate::bindings::KeyboardCapture>>, mut typed: MessageReader<KeyboardInput>, state: Res<State<crate::PlayState>>, real: Res<Time<Real>>, mut aid: ResMut<ChatAid>) {
+fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, capture: Option<Res<crate::bindings::KeyboardCapture>>, mut typed: MessageReader<KeyboardInput>, state: Res<State<crate::PlayState>>, real: Res<Time<Real>>, mut aid: ResMut<ChatAid>, ask: Option<Res<crate::bindings::AskHold>>) {
     let events: Vec<KeyboardInput> = typed.read().cloned().collect();
     if !chat.on {
         chat.open = false;
@@ -133,8 +133,10 @@ fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, capture: Op
         chat.said.push((channel, text));
     }
     if !chat.open {
-        // Not while another window has the keys (the game master window's search).
-        if *state.get() == crate::PlayState::Playing && keys.just_pressed(KeyCode::KeyY) && !capture.is_some_and(|c| c.0) {
+        // Not while another window has the keys (the game master window's search), nor
+        // while a question is up: Y answers it (an invitation's Accept), and opened the
+        // chat box behind the answer too (seen live, §26.87).
+        if *state.get() == crate::PlayState::Playing && keys.just_pressed(KeyCode::KeyY) && !capture.is_some_and(|c| c.0) && !ask.is_some_and(|a| a.held()) {
             chat.open = true;
             chat.typed.clear();
         }
@@ -171,6 +173,17 @@ fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, capture: Op
                 }
             }
         }
+    }
+    // A key pressed with no keyboard event (the agent bridge's `key`): Escape and Enter
+    // still close the box, which otherwise stayed open over everything that game did.
+    if keys.any_just_pressed([KeyCode::Escape, KeyCode::Enter]) && events.is_empty() {
+        let line = chat.typed.trim().to_string();
+        if keys.just_pressed(KeyCode::Enter) && !line.is_empty() {
+            let channel = chat.channel;
+            chat.said.push((channel, line));
+        }
+        chat.typed.clear();
+        chat.open = false;
     }
 }
 

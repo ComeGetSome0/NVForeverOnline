@@ -166,6 +166,11 @@ impl Lives {
         }
     }
 
+    /// The server: whether it holds `session`'s player dead (until it comes back).
+    pub(super) fn holds_dead(&self, session: nvf_net::sessions::SessionId) -> bool {
+        self.dead.contains(&session)
+    }
+
     /// What the downed screen offers: the chosen point's name, its place in the list
     /// and the list's length.
     pub(super) fn offered(&self) -> (Option<String>, usize, usize) {

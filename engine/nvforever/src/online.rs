@@ -744,7 +744,7 @@ pub(crate) struct SeenPlayer {
     pub name: String,
     pub place: Place,
     pub feet: [f32; 3],
-    /// Its actor in this game's world, if it has one here.
+    /// Its actor in this game's world (a server's stand-in, else its puppet's reference).
     pub actor: Option<FormId>,
 }
 
@@ -1052,7 +1052,7 @@ impl OnlineState {
             .peers
             .values()
             .filter(|p| !p.lost)
-            .filter_map(|p| p.samples.back().map(|(_, s)| SeenPlayer { name: p.name.clone(), place: s.place, feet: s.feet, actor: p.actor }))
+            .filter_map(|p| p.samples.back().map(|(_, s)| SeenPlayer { name: p.name.clone(), place: s.place, feet: s.feet, actor: p.actor.or(Some(FormId(p.reference()))) }))
             .collect();
         (self.server_name.clone(), self.server_heard(), others)
     }
@@ -3080,6 +3080,14 @@ fn stand_ins(
         for ((session, place, feet), why) in back.into_iter().chain(home) {
             let Some(link) = online_state.link.as_ref() else { break };
             let id = session.slot();
+            // Not a dead player: its game takes the word that puts it somewhere as its
+            // respawn and stood up on a black screen while the server still held it dead
+            // (seen live, §26.87: a body lying on other bodies was "in the air"). It is
+            // placed when it comes back (`life`).
+            if chars.life.holds_dead(session) {
+                debug!("authority: player {} is not pulled back ({why}): it is dead", id + 1);
+                continue;
+            }
             vet.authority.expect(session, place, feet, now);
             let yaw = online_state.peers.slot(id).and_then(|p| p.samples.back()).map_or(0.0, |&(_, s)| s.yaw);
             let (world, interior) = match place {

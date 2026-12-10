@@ -116,8 +116,14 @@ pub const HURT_MAX: f32 = 500.0;
 /// A hurt smaller than this is not told (a rounding in the actor values) [design].
 const HURT_MIN: f64 = 0.5;
 
-/// Take `amount` health off stand-in `r` (the server's truth, stage 2).
+/// Take `amount` health off stand-in `r` (the server's truth, stage 2). Not off a player
+/// in godmode (`Game::online_gods`): its own game takes none of the hit, and the server's
+/// health, sent to it, wore it down and killed it all the same (seen live, §26.87: an
+/// NPC's shots took a godmode player from 200 to 30 and then its life).
 pub fn hurt_stand_in(g: &mut fnv_game::Game, r: FormId, amount: f32) {
+    if g.online_gods.contains(&r) {
+        return;
+    }
     if amount > 0.0 && amount.is_finite() {
         *g.extra.entry(r).or_default().av_damage.entry(fnv_game::actor_values::HEALTH).or_default() += f64::from(amount);
     }
