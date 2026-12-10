@@ -13,7 +13,7 @@ pub(super) fn add(app: &mut App) {
     app
         // The server's world followed: its NPCs' looks and places, the syncing screen
         // and the joining flow.
-        .add_systems(Update, (follow_looks, follow_npcs, (syncing::syncing, syncing::join_flow).chain()).chain().in_set(OnlineSet::Follow))
+        .add_systems(Update, (follow_looks, follow_npcs, (syncing::syncing, syncing::join_flow, syncing::sync_progress).chain()).chain().in_set(OnlineSet::Follow))
         // This player's own character (`characters`): after the stream and the progress
         // (the server's answers of this frame).
         .add_systems(Update, characters::keep_characters.after(progress))

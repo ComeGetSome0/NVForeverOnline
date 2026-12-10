@@ -131,6 +131,17 @@ impl PluginSync {
         matches!(self.client, Client::Checking { .. } | Client::Fetching { .. } | Client::FetchingHttp { .. } | Client::Restarting)
     }
 
+    /// The client: how much of the server's files it has fetched, 0 to 1 (None: not
+    /// fetching), for the syncing screen's bar (online-server.md §26.91).
+    pub(super) fn fetched(&self) -> Option<f32> {
+        let (got, total) = match &self.client {
+            Client::Fetching { now, total, done, .. } => (done + now.as_deref().map_or(0, |d| d.got), *total),
+            Client::FetchingHttp { progress, total, .. } => (progress.done.load(Ordering::Relaxed) + progress.now.load(Ordering::Relaxed), *total),
+            _ => return None,
+        };
+        Some(if total == 0 { 0.0 } else { (got as f64 / total as f64).min(1.0) as f32 })
+    }
+
     /// The client was welcomed (again: a server that started again may load other
     /// plugins): its manifest is waited for anew.
     pub(super) fn welcomed(&mut self) {

@@ -16,9 +16,10 @@
 //! that has just joined, or come back by loading a save after going down, sees a black
 //! screen in the same style, the Swift Learner perk picture drawn as the owner's
 //! outlines without its "XP" letters (queue item 208, [`crate::sync_icon`]) over
-//! "Syncing..." (no other text), until its game holds the host's world as it is now (`nvforever`'s
-//! `online/syncing.rs` decides; [`SyncingScreen`]). Its black is its own, drawn over the
-//! game and under the loading screen.
+//! a progress bar (once only "Syncing..."; the bar and the player's own background
+//! picture: [`super::sync_screen`], online-server.md §26.91), until its game holds the host's
+//! world as it is now (`nvforever`'s `online/syncing.rs` decides; [`SyncingScreen`]). Its
+//! black is its own, drawn over the game and under the loading screen.
 
 use crate::interface::{amber, at, face, plain_font, Face, Pictures};
 use crate::PlaySet;
@@ -36,8 +37,6 @@ pub const ICON: &str = r"Interface\Icons\PipboyImages\Perks\perk_life giver.dds"
 pub const SYNC_ICON: &str = crate::sync_icon::SOURCE;
 /// The syncing screen's one line [design: the owner's words, item 186].
 pub const SYNC_TEXT: &str = "Syncing...";
-/// The syncing screen over the game and the HUD, under the loading screen (200).
-const SYNC_Z: i32 = 150;
 /// The picture's side, interface units (960 high) [design: mockups 4A-4D].
 const ICON_SIZE: f32 = 128.0;
 /// The picture's strength while the respawn waits [design: mockup 4A, "dimmed"].
@@ -89,22 +88,32 @@ pub struct SyncingScreen(pub bool);
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
 pub struct SyncingDetail(pub Option<String>);
 
+/// Written by `nvforever`'s `online/syncing.rs`: how far the join is, for the syncing
+/// screen's bar ([`super::sync_screen`], online-server.md §26.91).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct SyncingProgress {
+    /// 0 to 1.
+    pub fraction: f32,
+    /// The step's own words, over the bar ("" for the screen's own).
+    pub label: &'static str,
+    /// Measured (bytes fetched of a known total): shown as it is. Otherwise a step
+    /// reached: the bar eases to it, creeps on a little and never goes back.
+    pub measured: bool,
+}
+
 pub struct OnlineDownedPlugin;
 
 impl Plugin for OnlineDownedPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DownedScreen>().init_resource::<SyncingScreen>().init_resource::<SyncingDetail>();
+        app.init_resource::<DownedScreen>().init_resource::<SyncingScreen>().init_resource::<SyncingDetail>().init_resource::<SyncingProgress>();
         if app.world().contains_resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>() {
-            app.add_systems(Update, (draw, draw_syncing).in_set(PlaySet::Ui));
+            app.add_systems(Update, (draw, super::sync_screen::draw).in_set(PlaySet::Ui));
         }
     }
 }
 
 #[derive(Component)]
 struct DownedRoot;
-
-#[derive(Component)]
-struct SyncingRoot;
 
 struct Kit {
     large: Face,
@@ -162,77 +171,6 @@ fn draw(
         }
     });
     info!("online downed screen: {first}{}", second.as_ref().map_or(String::new(), |s| format!(" / {s}")));
-}
-
-/// The syncing screen's picture once made: None before, then the image or, when it could
-/// not be made, nothing to draw.
-type MadeIcon = Option<Option<Handle<Image>>>;
-
-/// The syncing screen (module notes): the revive screen's look on its own black.
-#[allow(clippy::too_many_arguments)]
-fn draw_syncing(
-    mut commands: Commands,
-    (screen, detail): (Res<SyncingScreen>, Res<SyncingDetail>),
-    roots: Query<Entity, With<SyncingRoot>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    (data, formats): (Option<Res<GameData>>, Option<Res<CompressedImageFormatSupport>>),
-    mut images: ResMut<Assets<Image>>,
-    mut last: Local<Option<(i32, Option<String>)>>,
-    (mut kit, mut icon): (Local<Option<Kit>>, Local<MadeIcon>),
-) {
-    let width = windows.single().map_or(1280.0, |w| 960.0 * w.width() / w.height().max(1.0));
-    let now = screen.0.then(|| (width.round() as i32, detail.0.clone()));
-    if now == *last {
-        return;
-    }
-    let was = last.is_some();
-    let up = now.is_some();
-    *last = now;
-    for e in &roots {
-        commands.entity(e).despawn();
-    }
-    if !up {
-        if was {
-            info!("online syncing screen: down");
-        }
-        return;
-    }
-    let bc = crate::interface::bc_supported(formats.as_deref());
-    let data = data.as_deref();
-    let kit = kit.get_or_insert_with(|| {
-        let large = face(crate::hud::FONT, plain_font(36.0, 15.0), data, &mut images, bc);
-        Kit { small: scaled(&large, SMALL), large, pictures: Pictures::load(data) }
-    });
-    // Made once from the player's own perk picture, decoded to its pixels so its outlines
-    // can be drawn from it.
-    let icon = icon
-        .get_or_insert_with(|| {
-            let bytes = data?.read(SYNC_ICON)?;
-            match crate::sync_icon::outline_image(&bytes) {
-                Ok(i) => Some(images.add(i)),
-                Err(e) => {
-                    warn!("online syncing screen: {SYNC_ICON}: {e}");
-                    None
-                }
-            }
-        })
-        .clone();
-    let bright = amber(255.0);
-    let (cx, top) = (width / 2.0, 960.0 / 2.0 - ICON_SIZE + 20.0);
-    let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-    commands.spawn((SyncingRoot, full, BackgroundColor(Color::BLACK), GlobalZIndex(SYNC_Z))).with_children(|r| {
-        if let Some(image) = icon {
-            r.spawn((at(cx - ICON_SIZE / 2.0, top, ICON_SIZE, ICON_SIZE), ImageNode { color: bright, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
-        }
-        let y = top + ICON_SIZE + 10.0;
-        crate::weapon_wheel::draw::text(r, &kit.large, SYNC_TEXT, cx, y, 0, bright);
-        if let Some(line) = &detail.0 {
-            crate::weapon_wheel::draw::text(r, &kit.small, line, cx, y + kit.large.font.size + 2.0, 0, bright.with_alpha(0.75));
-        }
-    });
-    if !was {
-        info!("online syncing screen: up ({SYNC_TEXT})");
-    }
 }
 
 #[cfg(test)]

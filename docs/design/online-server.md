@@ -7241,3 +7241,38 @@ drawn (numbered 26.90 on its branch `online/login-terminal-0`; a batch may renum
 look itself has not been seen in a running game yet. **Left for the batch**: a client
 joining a server with accounts on (the form up, typing, a refusal's words on the result
 line, the pointer on fields and buttons), at the UI scale too.
+
+### 26.91 The syncing screen: a progress bar and one's own background (2026-12-10)
+
+The owner: "no Syncing screen: let there be a nice progress bar, with one's own picture
+as the background". (Numbered on its branch `online/loading-screen-0`; the batch that
+merges it may give it another number.) [design]
+
+- **The look** (`nvf_play::online::sync_screen`, drawn where the old screen was: over the
+  game and the HUD, under the loading screen): low in the middle a thin frame in the HUD's
+  colour around 40 blocks, lit up to the progress; over it the step's words on the left
+  and the percent on the right; under it the detail line (the server's files being
+  fetched, as before). Without a picture the screen is black with the Swift Learner
+  outlines in the middle, as it was; with one the picture covers the window (cropped
+  evenly, never stretched) and its lower part is darkened so the bar reads on anything.
+- **One's own picture**: `online-loading.png` beside the program, and every `.png` in the
+  folder `online-loading` beside it (the next one each time the screen comes up);
+  `NVF_ONLINE_LOADING_IMAGE` names another file or folder instead. PNG, 8 bits a
+  channel, RGB or RGBA, up to 8192 a side (no JPEG: the engine carries no decoder for
+  it, and none was added). A server's owner gives the players a picture with the build
+  they hand out (the launcher's update carries it like any other file). Read only;
+  a picture that cannot be read is said in the log and the black screen is shown.
+- **The progress** (`SyncingProgress`, written by `client/syncing.rs` `sync_progress`
+  from `progress_of`): steps reached, not a clock: the server's files checked (5%), a
+  place being found (12%), the area loading (25%), the server's state of it waited for
+  (55%), syncing (68%), the answer here (80%), the presence list whole (90%). The bar
+  eases to a step, creeps up to 9% further so a long step is not a still picture, never
+  goes back and never shows 100% before the screen comes down. While the server's files
+  are fetched the bar is the bytes got of the total (`PluginSync::fetched`).
+- **Not changed**: when the screen is up and comes down (`syncing`, `join_flow`), the
+  loading screen over it during the trip (so of the steps the player mostly sees the
+  first and the last three), the log lines `online syncing screen: up (Syncing...)` and
+  `down`. New log line: `online syncing screen: background <file>`.
+- **Checked**: clippy of `nvf-play` and `nvforever` only (batch testing); the new tests
+  (`sync_screen`'s five, `the_bars_steps_rise_through_a_join`) were compiled by clippy,
+  not run. Not seen on a screen yet: the batch's live check is the first look.
