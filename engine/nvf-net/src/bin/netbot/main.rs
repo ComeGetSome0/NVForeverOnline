@@ -34,6 +34,12 @@
 //! walks where told) instead of walking its circle. `NVF_NETBOT_NAME=<name>` names the bots
 //! `<name>1`, `<name>2`... (`NetBot` by default; the server lets its own `NetBot`s be in its
 //! hit and place checks, so a bot that should be judged as a player takes another name).
+//! `NVF_NETBOT_SPOTS=<x>,<y>,<z>;<x>,<y>,<z>;...` (online-server.md §26.72; a spot in
+//! the Mojave, or `w<worldspace hex>:<x>,<y>,<z>` in another worldspace, or
+//! `i<interior cell hex>:<x>,<y>,<z>` in an interior):
+//! the bots stand at these spots in turn instead of the grid round Goodsprings, bot `i` at
+//! spot `i` mod their count, those sharing a spot on a ring round it ([`spot_in`]), so a
+//! load test fills several busy places of the map at once.
 //! `NVF_NETBOT_LANG=<id>`: the language its log-in says (`en` by default).
 //! `NVF_NETBOT_SILENT=<at>:<for>`: the first bot sends and reads nothing from second `at`
 //! for `for` seconds, then goes on with the same socket and token (a dropout it rides out,
@@ -75,6 +81,44 @@ fn spot(i: usize, n: usize, spacing: f32) -> [f32; 3] {
     let half = side / 2;
     let (x, y) = ((i as i32) % side - half, (i as i32) / side - half);
     [GOODSPRINGS[0] + x as f32 * spacing, GOODSPRINGS[1] + y as f32 * spacing, GOODSPRINGS[2]]
+}
+
+/// `NVF_NETBOT_SPOTS`' spots, `[w<hex>:|i<hex>:]x,y,z` each, `;` between them.
+fn parse_spots(v: &str) -> Result<Vec<(Place, [f32; 3])>, String> {
+    v.split(';')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| {
+            let bad = || format!("{s:?}: [w<worldspace hex>:|i<cell hex>:]<x>,<y>,<z>");
+            let (place, xyz) = match s.trim().split_once(':') {
+                Some((p, xyz)) => {
+                    let id = |h: &str| u32::from_str_radix(h.trim_start_matches("0x"), 16).map_err(|_| bad());
+                    match p.split_at_checked(1) {
+                        Some(("w", h)) => (Place::Exterior(id(h)?), xyz),
+                        Some(("i", h)) => (Place::Interior(id(h)?), xyz),
+                        _ => return Err(bad()),
+                    }
+                }
+                None => (Place::Exterior(MOJAVE), s),
+            };
+            match xyz.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<Vec<_>, _>>() {
+                Ok(p) if p.len() == 3 && p.iter().all(|x| x.is_finite()) => Ok((place, [p[0], p[1], p[2]])),
+                _ => Err(bad()),
+            }
+        })
+        .collect()
+}
+
+/// Bot `i`'s spot among `spots`: spot `i` mod their count; the `k`th bot there stands on a
+/// ring round it, 200 units out, eight to a ring and each ring 200 units further.
+fn spot_in(i: usize, spots: &[(Place, [f32; 3])]) -> (Place, [f32; 3]) {
+    let (place, [x, y, z]) = spots[i % spots.len()];
+    let k = i / spots.len();
+    if k == 0 {
+        return (place, [x, y, z]);
+    }
+    let (ring, at) = ((k - 1) / 8 + 1, (k - 1) % 8);
+    let a = at as f32 * std::f32::consts::TAU / 8.0 + ring as f32 * 0.4;
+    (place, [x + a.cos() * 200.0 * ring as f32, y + a.sin() * 200.0 * ring as f32, z])
 }
 
 /// A bot's character's sheet (`fnv_game::chargen::Sheet` as JSON; `{}` is the bot's
@@ -137,14 +181,30 @@ fn main() {
         }
         None => None,
     };
+    let spots = match std::env::var("NVF_NETBOT_SPOTS").ok().filter(|v| !v.trim().is_empty()).map(|v| parse_spots(&v)) {
+        Some(Ok(s)) if !s.is_empty() => {
+            println!("netbot: {} bots at {} spots", n, s.len());
+            s
+        }
+        Some(Ok(_)) => Vec::new(),
+        Some(Err(e)) => {
+            eprintln!("netbot: NVF_NETBOT_SPOTS: {e}");
+            std::process::exit(2);
+        }
+        None => Vec::new(),
+    };
     let mut bots: Vec<(Session, [f32; 3], usize, Login)> = Vec::new();
+    // Each bot's place: the Mojave, or its spot's (`NVF_NETBOT_SPOTS`).
+    let mut places: Vec<Place> = Vec::new();
     for i in 0..n {
         match Session::join(&server, &format!("{prefix}{}", i + 1), new_token()) {
             Ok(mut s) => {
                 if let Some(z) = noise {
                     s.set_noise(Noise { seed: z.seed.wrapping_add(i as u64 * 7919), ..z });
                 }
-                bots.push((s, spot(i, n, spacing), 0, if i < no_account { Login::Off } else { Login::Ask }))
+                let (place, home) = if spots.is_empty() { (Place::Exterior(MOJAVE), spot(i, n, spacing)) } else { spot_in(i, &spots) };
+                places.push(place);
+                bots.push((s, home, 0, if i < no_account { Login::Off } else { Login::Ask }))
             }
             Err(e) => eprintln!("netbot {}: cannot open a socket: {e}", i + 1),
         }
@@ -245,7 +305,7 @@ fn main() {
                 None => {
                     let a = std::f32::consts::TAU * (t / LAP_SECS + i as f32 / n.max(1) as f32);
                     let feet = [home[0] + LAP_RADIUS * a.cos(), home[1] + LAP_RADIUS * a.sin(), home[2]];
-                    s.set_state(PlayerState::at(Place::Exterior(MOJAVE), feet, a + std::f32::consts::FRAC_PI_2));
+                    s.set_state(PlayerState::at(places[i], feet, a + std::f32::consts::FRAC_PI_2));
                 }
             }
             if chat_every.is_some_and(|e| t - said >= e) && s.id().is_some() {

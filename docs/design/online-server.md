@@ -6578,3 +6578,189 @@ as the server's counts go, and adds the rest plain; what the server no longer ho
 **Checked**: clippy (`nvforever`, `--all-targets -D warnings`) only; the build and live
 check are the next batch's. What it should see: aiming at and looting a dead NPC (Quick
 Loot on and off, the menu) leaves its body dressed; taking its armour takes it off the body.
+
+### 26.71 What the dedicated server spends its frames and memory on: a profile (2026-12-10)
+
+A diagnosis, no code changed. The p1-server tip `3fb371aa0` built `--release --features
+profile` (Bevy's spans, `profile.rs`), run headless at the default 30 frames a second in
+Goodsprings with netbots (`bots <n> <s> <spacing>`), the machine otherwise idle (CPU load
+1 %). Per frame numbers are means over the windows after every bot was in.
+
+**A measuring trap** [observed]: the `cpu <c> ms a frame` of a `profile:` line (and any
+`GetProcessTimes` reading, Task Manager's too) undercounts this process about 8 times: with
+10 bots it said 55 ms of processor time a second while the threads' cycle counters
+(`QueryThreadCycleTime`) said about 2 G cycles a second, about 450 ms. The span times and
+`work_ms` are right; read processor time from cycle counters, not from that field.
+
+**Frame work** (`work_ms` of NVF-STATUS, the budget at 30 Hz is 33.3 ms):
+
+| load | work_ms mean (p95) | process CPU (cycles) | main thread |
+| --- | --- | --- | --- |
+| no player, world loaded, no profiler | 5.5 | | |
+| no player, with the profiler | 9.2 | | |
+| 10 bots 150 units apart (one area), profiler | 11.8 (13.8) | ~2.0 G cycles/s (~0.45 core) | ~1.0 G/s |
+| 10 bots 2048 apart (each its own area), profiler | 17.7 (18.9) | ~2.0 G cycles/s | ~1.0 G/s |
+| 30 bots 2048 apart, profiler | 18.9 (23.5) | ~3.0 G cycles/s (~0.7 core) | ~1.3 G/s |
+| 30 bots 2048 apart, no profiler | 13.3 (15.1) | ~2.5 G cycles/s (~0.55 core) | ~1.0 G/s |
+
+The profiler's own spans add about 3.7 ms a frame. What grows the cost is the number of
+simulated areas (cells with physics and NPCs: 39 physics cells, 58 script cells, 37 NPCs
+with 30 bots), not the number of players: 10 bots in one place cost less than 10 apart.
+Two frames in 2,400 went over 40 ms with 30 bots; the rarer spikes (60-300 ms) come with a
+cell loading (`phys::stream`, `nav::find_path`, `SpawnScene`, skinned-mesh bounds).
+
+**Where a frame goes, 30 bots** (span ms a frame, every thread summed, profiler build):
+
+| group | ms | biggest spans |
+| --- | --- | --- |
+| physics | ~5.9 | `phys::tick` 1.30, `phys::npc_plan` 1.05, `phys::query_refresh` 1.02, `phys::refresh_detect` 0.83, `cast_shape` 0.42, `move_shape` 0.38, grounded/friction 0.28, `hitvol::sync_volumes` 0.26, `phys::rapier_step` 0.21 |
+| transforms | ~3.6 | `transform propagation worker` 3.01, `propagate_parent_transforms` 0.56 |
+| online | ~2.5 | `online::stand_ins` 0.78, `replication::replicate` 0.68, `online::lobby` 0.51, `world::share_npcs` 0.33, `online::send` 0.17 |
+| AI and scripts | ~3.0 | `script::run_scripts` 0.76, `social::target` 0.70, `locomotion::drive` 0.47, `residents::drive` 0.43, `ai::think` 0.23, `detection::measure` 0.21, `idles::drive` 0.15 |
+| the player's step | 1.31 | `player::step` (the stand-ins' steps) |
+| drawing and UI left on a headless server | ~1.5 | material specialization 0.31, `ui_layout_system` 0.26, `check_dir_light_mesh_visibility` 0.21, `mark_dirty_trees` 0.14, `Assets` 0.13, visibility culling 0.10, skinned bounds 0.08, UI stack 0.08, `tiles::write` 0.07 |
+
+The idle frame (5.5 ms with nobody on and almost no system doing work) is the cost of
+running the schedules themselves: the server keeps every plugin of the game, hundreds of
+systems that each start and return [hypothesis: per-system dispatch; not measured apart].
+The counters (`NVF_PLAY_TEST_PROFILE_COUNTS`) with 30 bots: 0.6 path searches a second,
+all hits (a cache of failed searches would save nothing at this load; one already
+remembers a failure 5 s), 13,000 separation pairs a second, about 1,270 actor hit-volume
+colliders written each frame of 3,900 in the broad phase.
+
+**Threads**: the main thread runs about 1.0-1.3 G cycles a second (a quarter of a core);
+six pool threads about 130-180 M cycles a second each even with 10 bots in one place
+[hypothesis: the task pool's spinning between parallel systems]; one other thread
+about 480 M with 30 bots apart, 100 M with 10 together (not named: Rust's threads carry no
+Windows thread description here).
+
+**Memory** (private bytes, sampled every 0.25 s): about 700 MB before Bevy's app is built
+(the plugins read, 297 MB of masters, the nav graph of 826,351 triangles); then about
++700 MB in the next 2 s while the data tables are built (script build: 628,464 winning
+records, 80,627 script units; sfx 3,646 sounds in 642 ms; radio 1.2 s; music; physics'
+square index); a peak of 1.8 GB while the first cells load, 1.49 GB idle after, 1.64 GB
+with 30 bots (about 5 MB a bot's area). The client-only parts the server still builds at
+start [observed in its log]: the player's body rigs and Pip-Boy, radio, music, sfx
+tables, the sky dome and weather, the settings menu written for the launcher.
+
+**Candidates, by expected gain** (not done):
+1. Headless schedules: leave out the plugins and systems of drawing, UI, sound and the
+   player's body on a server (the idle 5.5 ms and the ~1.5 ms of drawing systems; the
+   tiles menu build and skinned bounds in spikes).
+2. Transform propagation (3.6 ms): only actors, hit volumes and what physics reads need
+   world transforms on a server; static meshes of loaded cells do not.
+3. Physics broad phase: the hit-volume rewrite each frame (`query_refresh`,
+   `refresh_detect`, 1.9 ms together).
+4. Threads: the pool's idle spinning, and whole areas simulated apart could run in
+   parallel (the owner's "threads" idea); path-failure caching shows no gain now.
+5. Memory: the start's data tables (one 700 MB step) and client-only data at start.
+
+### 26.72 A stress test: 50 and 150 netbots in sixteen busy places (2026-12-10)
+
+The owner asked for 50 and then 150 bots in different busy zones. **netbot** takes
+`NVF_NETBOT_SPOTS=<x>,<y>,<z>;...` (Mojave units): bot `i` stands at spot `i` mod their
+count, those sharing a spot on rings 200 units apart round it (`spot_in`); the server's
+`bots` passes the variable on. The sixteen spots are the map markers' places in
+FalloutNV.esm [observed: read from the owner's copy, not kept]: Goodsprings, Primm, Novac,
+Nipton, 188 Trading Post, Boulder City, Camp McCarran, Camp Golf, Crimson Caravan Company,
+Mojave Outpost, Sloan, Quarry Junction, Red Rock Canyon, Nellis Air Force Base, Bitter
+Springs, HELIOS One. Same build and machine as §26.71, 30 Hz; NVF-STATUS over the minutes
+after every bot was in, the span profile from separate runs.
+
+| | 30 bots, Goodsprings grid (§26.71) | 50 bots, 16 places | 150 bots, 16 places |
+| --- | --- | --- | --- |
+| joined | 30 | 50 | 150 (no panic, no kick) |
+| work_ms mean / p95 / max | 13.3 / 15.1 / - | 49.0 / 63.5 / 70.6 | 245 / 556 / 744 |
+| frames a second | 30 | 20.5 | 6 |
+| physics cells / script cells / NPCs | 39 / 58 / 37 | 161 / 403 / 335 | 165 / 393 / 329 |
+| memory (private) | 1.64 GB | 2.6 GB | 2.7 GB |
+| sent by the server | | 12.0 MB/s (240 KB/s a player) | 20.8 MB/s (139 KB/s a player) |
+| process cycles | 2.5 G/s | 5.4 G/s (main thread 3.0 G/s) | 4.7 G/s (main 2.8, network 0.77) |
+
+50 bots in sixteen places miss the 33 ms budget; 150 do not keep up at all. The areas
+are the same at 50 and 150 (about 160 physics cells), so what grows from 49 to 245 ms is
+the cost of each player, not of the world.
+
+**Where a frame goes** (span ms a frame, all threads, profiler build):
+
+| span | 50 bots | 150 bots | what it is |
+| --- | --- | --- | --- |
+| `online::tables` | 12.8 | 136.5 | waits for the network thread's lock (below) |
+| `cast_shape` + `move_shape` + grounded/friction | 19.6 | 52.7 | the stand-ins' character controller |
+| `player::step` | 6.4 | 15.2 | the stand-ins' steps (holds the controller's spans) |
+| `online::social_mates` | <0.7 | 16.5 | a list of every other player, rebuilt and compared each frame; takes the lock too |
+| `phys::tick` / `npc_plan` / `query_refresh` / `refresh_detect` | 6.4 / 4.9 / 3.3 / 2.5 | 15.2 / 10.6 / 5.7 / 4.6 | physics; the broad phase holds 20,845 colliders at 150 |
+| `script::run_scripts` | 6.7 | 9.9 | 400 script cells |
+| `replication::replicate` | 1.2 | 9.6 | |
+| transform propagation | 8.2 | 9.7 | |
+| `control::place_camera` | 1.5 | 0.9 | a camera nobody looks through |
+
+**The lock** [hypothesis, from the code and the spans]: the server's `net::Link` keeps its
+`Session` in a `Mutex` that the `online-net` thread holds for a whole `Session::tick`,
+which sends every round to every player (states, NPC pages, names: a loop over the
+peers each). `online::tables` does almost nothing itself but is the frame's first call
+on the link (`link.me()`), so it waits out the tick; with 150 players that is 137 ms a
+frame. The fan-out is n² (each player hears every other), so it grows faster than the
+players. The network thread itself used 0.77 G cycles a second, so most of the wait is
+the lock being held, not work on the main thread.
+
+**Also seen**: AI separation looked at 16.3 million pairs in 10 s with 50 bots (88,000 a
+frame, every body against every body across all areas, `separation_pairs`); 120 of the
+150 bots had their moves refused as "in the air" because a map marker's height is not
+the ground (they stood where the server held them; the load on areas and the network
+is the same). 
+
+**What would help, most first** (not done):
+1. The network lock: build the round's packets outside the lock, or hand the frame's
+   updates to the network thread by a channel, so the main thread never waits on a tick.
+2. Interest management: send a player only the players and NPCs near it (by area or
+   distance), not every other: the traffic (240 KB/s a player at 50 is about 2 Mbit/s;
+   50 players need about 100 Mbit/s up from a host) and the n² work fall together.
+3. The stand-ins' character controller: 0.35 ms a player at 150; a cheaper move for a
+   player the server only checks (its own game already moved it), or fewer casts.
+4. `social_mates` and the like: only on a game with a screen; a server has no wheel.
+5. AI separation by area, not across the whole server.
+
+### 26.73 The network lock and the radio's lines: 150 players from 6 to 20 frames a second (2026-12-10)
+
+From §26.72's diagnosis (the owner: "да давай"). **Measured first**: `NVF_NET_LOCK_STATS=1`
+(a measuring aid, kept) prints every 10 s from the network thread how long the game's
+calls on `net::Link` waited for the session's lock and held it, the network thread's ticks
+and their longest, and the eight `Link` methods that cost most (by line). With 150 bots in
+the sixteen places [observed]: the game's calls held the lock 4.0-4.7 s of every 10 and
+waited 1.3-1.6 s; one method held almost all of it, `send_table_action` (about 100 calls a
+second, 4.3 ms each); the network thread's ticks held it 2.5 s more, the longest 90-200 ms.
+
+**Two causes, two fixes**:
+- **Sends under the lock**: each packet was sealed and sent (a system call) while the
+  session was locked, by whichever thread made it; a table action goes to every player
+  `HIT_COPIES` (3) times, 450 sends at 150 players. Now a `Link` on a plain UDP socket
+  keeps the sealed packets in an outbox (`Transport::defer_sends`, `take_outbox`); the
+  network thread takes them with the tick's own and sends them all after it lets the lock
+  go, on a second handle of the socket (`udp_clone`). Sealing (the per-link counters)
+  stays under the lock. A noisy or simulated wire (netbot's noise, the tests) sends at
+  once as before; dropping or restarting the link sends what is left before the goodbye.
+- **The radio's lines every frame**: the server, as the host, tells its players the line
+  each radio station is saying (`online::audio`, `LINE_EVERY` 5 s, or when it changes).
+  The line's start is worked out each frame from two clocks, so it differed by a little
+  every frame and every playing station's line went out again every frame, to everyone,
+  three times. A start within `STARTED_SAME` (0.05 s) of the one sent is the same line now.
+
+**After** (same build and spots as §26.72, NVF-STATUS without the span profile):
+
+| | before: work_ms mean / p95 / max, fps | after |
+| --- | --- | --- |
+| 50 bots | 49.0 / 63.5 / 70.6, 20.5 | 37.5 / 42.4 / 46.9, 26.0 |
+| 150 bots | 245 / 556 / 744, 6.0 | 56.9 / 118.9 / 169.7, 20.0 |
+
+With 150 bots the game's calls waited 0.02-0.04 s of 10 (the longest 2 ms), the network
+thread ticked 570-720 times in 10 s (its lock held 0.2 s); private memory 2.1 GB against
+2.7 before. All 150 joined, no panic. What leads a frame now (span profile, 150 bots):
+the stand-ins' character controller (`cast_shape` 8.3, `move_shape` 8.0, grounded 5.1,
+`player::step` 6.7 ms), transform propagation 8.0, scripts 7.6, physics' NPC plans 5.1.
+
+**Left**: 50 bots in sixteen places still miss 30 frames a second (37 ms); the next
+steps are §26.72's: interest management (the server sent 37 MB/s to 150 bots), the
+stand-ins' controller, transform propagation. Still about 140-280 table actions a second
+go out with 150 players (other shared state: perks, talk, the Pip-Boy station), each
+to everyone.
