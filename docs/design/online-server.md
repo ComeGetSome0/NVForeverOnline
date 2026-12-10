@@ -6315,7 +6315,12 @@ critical: ... more criticals than a <p> % chance gives`). A sneak attack is alwa
 critical.
 
 **Checked**: clippy (`nvf-net`, `nvf-play`, `nvforever`, `--all-targets -D warnings`).
-Live check in the next batch: a PvP hit shows its number over the other player (client log
-`combat text: <n> on <puppet>`) and the hit player sees red `-n` (`combat text: took`); an
-NPC's hit shows `-n` too; the server log has `critical ... taken` lines at about the
-chance it states.
+Built on its own at the owner's word (release-quick, golden packets rewritten for 188),
+test build and zip e3bf0e788. Live check: a server, a windowed client (BatchTwo) and a
+netbot (Tester1, a game master) that walks up to it and shoots five pistol hits, two of
+them critical. The server logged `hit player 2` five times and `hits: player 3's critical
+on ... taken (10.0 % chance)` twice; the client logged `combat text: took 6`, `took 6
+(critical)`, `took 5`, `took 6 (critical)`, `took 5`, and its screenshot shows the red `-6`.
+The other side (a windowed shooter seeing its number over a puppet) was not seen live: the
+test aid's hits from a client at 631 units were refused by the server's reach check (407);
+it goes through the same HitCredit path as an NPC hit, which batch 1 saw.
