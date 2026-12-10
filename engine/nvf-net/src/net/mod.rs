@@ -2128,7 +2128,7 @@ fn next_epoch(e: u16) -> u16 {
 pub struct Link {
     session: Arc<Mutex<Session>>,
     /// How long the game's calls waited for the session and the network thread held it
-    /// (`NVF_NET_LOCK_STATS`, online-server.md §26.73).
+    /// (`NVF_NET_LOCK_STATS`, online-server.md §26.80).
     stats: Arc<LockStats>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -2137,7 +2137,7 @@ pub struct Link {
 }
 
 /// The session lock's times, in nanoseconds (`NVF_NET_LOCK_STATS=1`: a line every 10 s
-/// from the network thread, online-server.md §26.73).
+/// from the network thread, online-server.md §26.80).
 #[derive(Default)]
 struct LockStats {
     waits: AtomicU64,
@@ -2215,7 +2215,7 @@ impl Link {
                         }
                         // The frame's and the tick's packets go out with the session free:
                         // a send is a system call, and 150 players make tens of thousands a
-                        // second (online-server.md §26.73).
+                        // second (online-server.md §26.80).
                         if let Some(sock) = sock.as_ref() {
                             for (bytes, to) in out {
                                 let _ = sock.send_to(&bytes, to);

@@ -13,5 +13,5 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # The link's encryption (online-server.md §17.1): the Noise protocol, its NX pattern with
 # X25519, ChaCha20-Poly1305 and BLAKE2s, all pure Rust. Apache-2.0/MIT.
 snow = "0.10"
-# The agent bridge's MCP adapter (src/bin/nvf-mcp, online-server.md §26.73): JSON both ways.
+# The agent bridge's MCP adapter (src/bin/nvf-mcp, online-server.md §26.81): JSON both ways.
 serde_json = "1"

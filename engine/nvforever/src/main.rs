@@ -983,7 +983,7 @@ struct Args {
     /// Given several times: the chains are played one after the other in the one game.
     #[arg(long, requires = "play")]
     pilot: Vec<PathBuf>,
-    /// The agent bridge (agent_bridge.rs, docs/design/online-server.md §26.73): a program
+    /// The agent bridge (agent_bridge.rs, docs/design/online-server.md §26.81): a program
     /// on this machine (the `nvf-mcp` adapter, a test script) plays the character over
     /// 127.0.0.1 on this port: observations out, the player's own commands in.
     #[arg(long, env = "NVF_AGENT_BRIDGE", value_name = "PORT")]

@@ -1,4 +1,4 @@
-//! The agent bridge (docs/design/online-server.md §26.73): a program on the same machine
+//! The agent bridge (docs/design/online-server.md §26.81): a program on the same machine
 //! (an AI agent through the `nvf-mcp` adapter, a test script) plays this game's
 //! character. It reads structured observations (the player, what is near, the crosshair's
 //! target, the open menu, the conversation, the messages and the chat) and sends meaning-

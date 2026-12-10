@@ -1,4 +1,4 @@
-//! The agent bridge's MCP adapter (docs/design/online-server.md §26.73): an MCP server on
+//! The agent bridge's MCP adapter (docs/design/online-server.md §26.81): an MCP server on
 //! stdin/stdout (JSON-RPC 2.0, one message a line) whose tools are the bridge's commands of
 //! one or more NVForever games started with `--agent-bridge <port>`. An AI agent (Claude
 //! Code, Claude Desktop, any MCP client) sees what each character sees and plays it the

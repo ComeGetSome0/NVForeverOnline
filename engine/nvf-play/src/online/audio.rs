@@ -249,7 +249,7 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
             // `started` is worked out again each frame from two clocks, so it wobbles by
             // a little: the same part within [`STARTED_SAME`] is the same line (it was
             // sent again every frame for every station, 150 copies each on a server with
-            // 150 players, online-server.md §26.73).
+            // 150 players, online-server.md §26.80).
             let again = sent.lines.get(&station).is_none_or(|(l, at)| !same_line(l, &line) || local - at >= LINE_EVERY);
             if again {
                 sent.lines.insert(station, (line, local));

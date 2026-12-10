@@ -6344,37 +6344,71 @@ critical on 0xFF01BDA0 taken (10.0 % chance)`, 55 dealt where the plain hits dea
 landed on a bighorner the hit before had killed, so no number rose for it: a hit on a body
 gets no credit back.
 
-### 26.76 Real-time VATS without its critical meter: lock-on hits roll criticals as any hit (2026-12-10)
+### 26.72 A stress test: 50 and 150 netbots in sixteen busy places (2026-12-10)
 
-*Number provisional: written on `online/rtvats-crits-0`, made from `online/fct-players-0`
-(6821e2b29, not yet in `online/p1-server`: it holds §26.70-71, where the rolled criticals
-came back online); the batch merge numbers it in order with the other notes of 2026-12-10.*
+The owner asked for 50 and then 150 bots in different busy zones. **netbot** takes
+`NVF_NETBOT_SPOTS=<x>,<y>,<z>;...` (Mojave units): bot `i` stands at spot `i` mod their
+count, those sharing a spot on rings 200 units apart round it (`spot_in`); the server's
+`bots` passes the variable on. The sixteen spots are the map markers' places in
+FalloutNV.esm [observed: read from the owner's copy, not kept]: Goodsprings, Primm, Novac,
+Nipton, 188 Trading Post, Boulder City, Camp McCarran, Camp Golf, Crimson Caravan Company,
+Mojave Outpost, Sloan, Quarry Junction, Red Rock Canyon, Nellis Air Force Base, Bitter
+Springs, HELIOS One. Same build and machine as §26.78, 30 Hz; NVF-STATUS over the minutes
+after every bot was in, the span profile from separate runs.
 
-The owner, 2026-12-10: "в real time vats я бы вообще вырезал заряжание крита. Пусть просто
-стреляет и крит прокает как и обычно". Done for real-time VATS everywhere (online, and solo
-with the V.A.T.S. style Real time), behind no setting: nothing in single player needs the
-meter.
+| | 30 bots, Goodsprings grid (§26.78) | 50 bots, 16 places | 150 bots, 16 places |
+| --- | --- | --- | --- |
+| joined | 30 | 50 | 150 (no panic, no kick) |
+| work_ms mean / p95 / max | 13.3 / 15.1 / - | 49.0 / 63.5 / 70.6 | 245 / 556 / 744 |
+| frames a second | 30 | 20.5 | 6 |
+| physics cells / script cells / NPCs | 39 / 58 / 37 | 161 / 403 / 335 | 165 / 393 / 329 |
+| memory (private) | 1.64 GB | 2.6 GB | 2.7 GB |
+| sent by the server | | 12.0 MB/s (240 KB/s a player) | 20.8 MB/s (139 KB/s a player) |
+| process cycles | 2.5 G/s | 5.4 G/s (main thread 3.0 G/s) | 4.7 G/s (main 2.8, network 0.77) |
 
-- **Cut** (`nvf_play::rt_vats`, `fnv_combat::rt_vats`, `nvf_play::combat::LockLink`): the
-  critical meter (`CritMeter`, `fCritChargePerHit` a hit), its key F (`iKeyCrit`; F is no
-  longer held back from the game while locked), the armed critical of `fCritDamageMult` 3
-  times the damage (`LockLink::crit_armed`, `crit_now`, its shotgun-pellet rule), and
-  `bNoNaturalCrits` (`LockLink::no_crits`, which turned the player's rolled criticals off;
-  §26.71 had kept it for solo only). The panel beside the aimed limb lost the critical
-  meter and its line ("F) CRITICAL", "CRITICAL ARMED") and is shorter by them.
-- **Now**: a lock-on hit rolls its critical as any hit does (`fnv_combat::damage::hit`:
-  Luck, the weapon, perks, sneak attack criticals). The lock still hears of each hit
-  (`LockEvent::Hit { critical }` is now the rolled critical): log `realtime vats: hit for
-  <n>[: critical]`, and the summary's `criticals` counts rolled ones. Online the server
-  already judges a hit's critical by its own roll (`online::server::hits`, §26.71); it had no
-  special case for the armed critical, so nothing changed there.
-- **Settings**: the four are retired (`fnv_combat::rt_vats::RETIRED`): an INI that has them
-  logs `realtime vats: [RealtimeVats] <name> is retired and ignored`, and a section written
-  with the defaults no longer has them. docs/spec-notes/realtime-vats.md §6-8 say so.
+50 bots in sixteen places miss the 33 ms budget; 150 do not keep up at all. The areas
+are the same at 50 and 150 (about 160 physics cells), so what grows from 49 to 245 ms is
+the cost of each player, not of the world.
 
-**Live check for the batch**: lock on (V) a hostile and shoot: no meter on the panel, F
-toggles the view as outside the lock; now and then `realtime vats: hit for …: critical` in the
-client's log and, online, `hits: player N's critical on … taken` on the server.
+**Where a frame goes** (span ms a frame, all threads, profiler build):
+
+| span | 50 bots | 150 bots | what it is |
+| --- | --- | --- | --- |
+| `online::tables` | 12.8 | 136.5 | waits for the network thread's lock (below) |
+| `cast_shape` + `move_shape` + grounded/friction | 19.6 | 52.7 | the stand-ins' character controller |
+| `player::step` | 6.4 | 15.2 | the stand-ins' steps (holds the controller's spans) |
+| `online::social_mates` | <0.7 | 16.5 | a list of every other player, rebuilt and compared each frame; takes the lock too |
+| `phys::tick` / `npc_plan` / `query_refresh` / `refresh_detect` | 6.4 / 4.9 / 3.3 / 2.5 | 15.2 / 10.6 / 5.7 / 4.6 | physics; the broad phase holds 20,845 colliders at 150 |
+| `script::run_scripts` | 6.7 | 9.9 | 400 script cells |
+| `replication::replicate` | 1.2 | 9.6 | |
+| transform propagation | 8.2 | 9.7 | |
+| `control::place_camera` | 1.5 | 0.9 | a camera nobody looks through |
+
+**The lock** [hypothesis, from the code and the spans]: the server's `net::Link` keeps its
+`Session` in a `Mutex` that the `online-net` thread holds for a whole `Session::tick`,
+which sends every round to every player (states, NPC pages, names: a loop over the
+peers each). `online::tables` does almost nothing itself but is the frame's first call
+on the link (`link.me()`), so it waits out the tick; with 150 players that is 137 ms a
+frame. The fan-out is n² (each player hears every other), so it grows faster than the
+players. The network thread itself used 0.77 G cycles a second, so most of the wait is
+the lock being held, not work on the main thread.
+
+**Also seen**: AI separation looked at 16.3 million pairs in 10 s with 50 bots (88,000 a
+frame, every body against every body across all areas, `separation_pairs`); 120 of the
+150 bots had their moves refused as "in the air" because a map marker's height is not
+the ground (they stood where the server held them; the load on areas and the network
+is the same). 
+
+**What would help, most first** (not done):
+1. The network lock: build the round's packets outside the lock, or hand the frame's
+   updates to the network thread by a channel, so the main thread never waits on a tick.
+2. Interest management: send a player only the players and NPCs near it (by area or
+   distance), not every other: the traffic (240 KB/s a player at 50 is about 2 Mbit/s;
+   50 players need about 100 Mbit/s up from a host) and the n² work fall together.
+3. The stand-ins' character controller: 0.35 ms a player at 150; a cheaper move for a
+   player the server only checks (its own game already moved it), or fewer casts.
+4. `social_mates` and the like: only on a game with a screen; a server has no wheel.
+5. AI separation by area, not across the whole server.
 
 ### 26.73 Hit effects online: poison, burning and critical effects reach players and NPCs (2026-12-10)
 
@@ -6495,6 +6529,38 @@ after armour, <m> by a script` when the number changes. `can_damage` stays where
 / 2 end)` and `pvp = 'on'`; one netbot or player hits another: the server's line `… after
 armour, … by a script` with half, and the victim's health falls by that.
 
+### 26.76 Real-time VATS without its critical meter: lock-on hits roll criticals as any hit (2026-12-10)
+
+*Number provisional: written on `online/rtvats-crits-0`, made from `online/fct-players-0`
+(6821e2b29, not yet in `online/p1-server`: it holds §26.70-71, where the rolled criticals
+came back online); the batch merge numbers it in order with the other notes of 2026-12-10.*
+
+The owner, 2026-12-10: "в real time vats я бы вообще вырезал заряжание крита. Пусть просто
+стреляет и крит прокает как и обычно". Done for real-time VATS everywhere (online, and solo
+with the V.A.T.S. style Real time), behind no setting: nothing in single player needs the
+meter.
+
+- **Cut** (`nvf_play::rt_vats`, `fnv_combat::rt_vats`, `nvf_play::combat::LockLink`): the
+  critical meter (`CritMeter`, `fCritChargePerHit` a hit), its key F (`iKeyCrit`; F is no
+  longer held back from the game while locked), the armed critical of `fCritDamageMult` 3
+  times the damage (`LockLink::crit_armed`, `crit_now`, its shotgun-pellet rule), and
+  `bNoNaturalCrits` (`LockLink::no_crits`, which turned the player's rolled criticals off;
+  §26.71 had kept it for solo only). The panel beside the aimed limb lost the critical
+  meter and its line ("F) CRITICAL", "CRITICAL ARMED") and is shorter by them.
+- **Now**: a lock-on hit rolls its critical as any hit does (`fnv_combat::damage::hit`:
+  Luck, the weapon, perks, sneak attack criticals). The lock still hears of each hit
+  (`LockEvent::Hit { critical }` is now the rolled critical): log `realtime vats: hit for
+  <n>[: critical]`, and the summary's `criticals` counts rolled ones. Online the server
+  already judges a hit's critical by its own roll (`online::server::hits`, §26.71); it had no
+  special case for the armed critical, so nothing changed there.
+- **Settings**: the four are retired (`fnv_combat::rt_vats::RETIRED`): an INI that has them
+  logs `realtime vats: [RealtimeVats] <name> is retired and ignored`, and a section written
+  with the defaults no longer has them. docs/spec-notes/realtime-vats.md §6-8 say so.
+
+**Live check for the batch**: lock on (V) a hostile and shoot: no meter on the panel, F
+toggles the view as outside the lock; now and then `realtime vats: hit for …: critical` in the
+client's log and, online, `hits: player N's critical on … taken` on the server.
+
 ### 26.77 After a reload the server judges a shot by the ammunition it fits, not the strongest held (2026-12-10)
 
 *Number provisional: written on `online/ammo-loaded-0` (from `online/p1-server` 3fb371aa0);
@@ -6553,33 +6619,7 @@ inventory, Service Rifle loaded with AP, shoots an NPC in armour right after a r
 `hits: … damage … (its ammunition's armour changes)` line on the server; then with hollow
 points loaded, the same. A netbot (unjudged) is no check of this.
 
-### 26.73 A body looted stays dressed (2026-12-10)
-
-Branch `online/corpse-undress-0` (from `online/p1-server` 3fb371aa0). No protocol, database
-or save change. (26.70-26.72 are taken by `online/fct-players-0` and `online/profile-0`.)
-
-**The owner's report** (2026-12-10): a dead NPC's body loses what it wears as it is looted;
-before, when its menu opened, now as soon as the crosshair is on it (Quick Loot opens it,
-§26.65).
-
-**Why** [observed in the code]: a client puts the server's view of an open container
-(`Stash::View`, form and count only) in its world. For a pocket and a merchant it kept what
-the owner wears, for a container or a body it made the inventory anew of plain stacks: the
-body's worn items, put on it by the server's look (`World::wear_as`), lost their worn mark
-and the corpse was drawn without them. Quick Loot on a server watches its body as an open
-menu, so the view, and the undressing, came with the crosshair. (The glances' mirror,
-§26.65, already kept the extra data.)
-
-**Fix** [design] (`stash::held_as`): a container's or a body's view, as the glances' mirror,
-keeps this game's stacks with their extra data (worn first, then a condition or mods) as far
-as the server's counts go, and adds the rest plain; what the server no longer holds goes
-(a taken armour leaves the body). Test `a_bodys_view_keeps_what_it_wears`.
-
-**Checked**: clippy (`nvforever`, `--all-targets -D warnings`) only; the build and live
-check are the next batch's. What it should see: aiming at and looting a dead NPC (Quick
-Loot on and off, the menu) leaves its body dressed; taking its armour takes it off the body.
-
-### 26.71 What the dedicated server spends its frames and memory on: a profile (2026-12-10)
+### 26.78 What the dedicated server spends its frames and memory on: a profile (2026-12-10)
 
 A diagnosis, no code changed. The p1-server tip `3fb371aa0` built `--release --features
 profile` (Bevy's spans, `profile.rs`), run headless at the default 30 frames a second in
@@ -6655,73 +6695,33 @@ tables, the sky dome and weather, the settings menu written for the launcher.
    parallel (the owner's "threads" idea); path-failure caching shows no gain now.
 5. Memory: the start's data tables (one 700 MB step) and client-only data at start.
 
-### 26.72 A stress test: 50 and 150 netbots in sixteen busy places (2026-12-10)
+### 26.79 A body looted stays dressed (2026-12-10)
 
-The owner asked for 50 and then 150 bots in different busy zones. **netbot** takes
-`NVF_NETBOT_SPOTS=<x>,<y>,<z>;...` (Mojave units): bot `i` stands at spot `i` mod their
-count, those sharing a spot on rings 200 units apart round it (`spot_in`); the server's
-`bots` passes the variable on. The sixteen spots are the map markers' places in
-FalloutNV.esm [observed: read from the owner's copy, not kept]: Goodsprings, Primm, Novac,
-Nipton, 188 Trading Post, Boulder City, Camp McCarran, Camp Golf, Crimson Caravan Company,
-Mojave Outpost, Sloan, Quarry Junction, Red Rock Canyon, Nellis Air Force Base, Bitter
-Springs, HELIOS One. Same build and machine as §26.71, 30 Hz; NVF-STATUS over the minutes
-after every bot was in, the span profile from separate runs.
+Branch `online/corpse-undress-0` (from `online/p1-server` 3fb371aa0). No protocol, database
+or save change.
 
-| | 30 bots, Goodsprings grid (§26.71) | 50 bots, 16 places | 150 bots, 16 places |
-| --- | --- | --- | --- |
-| joined | 30 | 50 | 150 (no panic, no kick) |
-| work_ms mean / p95 / max | 13.3 / 15.1 / - | 49.0 / 63.5 / 70.6 | 245 / 556 / 744 |
-| frames a second | 30 | 20.5 | 6 |
-| physics cells / script cells / NPCs | 39 / 58 / 37 | 161 / 403 / 335 | 165 / 393 / 329 |
-| memory (private) | 1.64 GB | 2.6 GB | 2.7 GB |
-| sent by the server | | 12.0 MB/s (240 KB/s a player) | 20.8 MB/s (139 KB/s a player) |
-| process cycles | 2.5 G/s | 5.4 G/s (main thread 3.0 G/s) | 4.7 G/s (main 2.8, network 0.77) |
+**The owner's report** (2026-12-10): a dead NPC's body loses what it wears as it is looted;
+before, when its menu opened, now as soon as the crosshair is on it (Quick Loot opens it,
+§26.65).
 
-50 bots in sixteen places miss the 33 ms budget; 150 do not keep up at all. The areas
-are the same at 50 and 150 (about 160 physics cells), so what grows from 49 to 245 ms is
-the cost of each player, not of the world.
+**Why** [observed in the code]: a client puts the server's view of an open container
+(`Stash::View`, form and count only) in its world. For a pocket and a merchant it kept what
+the owner wears, for a container or a body it made the inventory anew of plain stacks: the
+body's worn items, put on it by the server's look (`World::wear_as`), lost their worn mark
+and the corpse was drawn without them. Quick Loot on a server watches its body as an open
+menu, so the view, and the undressing, came with the crosshair. (The glances' mirror,
+§26.65, already kept the extra data.)
 
-**Where a frame goes** (span ms a frame, all threads, profiler build):
+**Fix** [design] (`stash::held_as`): a container's or a body's view, as the glances' mirror,
+keeps this game's stacks with their extra data (worn first, then a condition or mods) as far
+as the server's counts go, and adds the rest plain; what the server no longer holds goes
+(a taken armour leaves the body). Test `a_bodys_view_keeps_what_it_wears`.
 
-| span | 50 bots | 150 bots | what it is |
-| --- | --- | --- | --- |
-| `online::tables` | 12.8 | 136.5 | waits for the network thread's lock (below) |
-| `cast_shape` + `move_shape` + grounded/friction | 19.6 | 52.7 | the stand-ins' character controller |
-| `player::step` | 6.4 | 15.2 | the stand-ins' steps (holds the controller's spans) |
-| `online::social_mates` | <0.7 | 16.5 | a list of every other player, rebuilt and compared each frame; takes the lock too |
-| `phys::tick` / `npc_plan` / `query_refresh` / `refresh_detect` | 6.4 / 4.9 / 3.3 / 2.5 | 15.2 / 10.6 / 5.7 / 4.6 | physics; the broad phase holds 20,845 colliders at 150 |
-| `script::run_scripts` | 6.7 | 9.9 | 400 script cells |
-| `replication::replicate` | 1.2 | 9.6 | |
-| transform propagation | 8.2 | 9.7 | |
-| `control::place_camera` | 1.5 | 0.9 | a camera nobody looks through |
+**Checked**: clippy (`nvforever`, `--all-targets -D warnings`) only; the build and live
+check are the next batch's. What it should see: aiming at and looting a dead NPC (Quick
+Loot on and off, the menu) leaves its body dressed; taking its armour takes it off the body.
 
-**The lock** [hypothesis, from the code and the spans]: the server's `net::Link` keeps its
-`Session` in a `Mutex` that the `online-net` thread holds for a whole `Session::tick`,
-which sends every round to every player (states, NPC pages, names: a loop over the
-peers each). `online::tables` does almost nothing itself but is the frame's first call
-on the link (`link.me()`), so it waits out the tick; with 150 players that is 137 ms a
-frame. The fan-out is n² (each player hears every other), so it grows faster than the
-players. The network thread itself used 0.77 G cycles a second, so most of the wait is
-the lock being held, not work on the main thread.
-
-**Also seen**: AI separation looked at 16.3 million pairs in 10 s with 50 bots (88,000 a
-frame, every body against every body across all areas, `separation_pairs`); 120 of the
-150 bots had their moves refused as "in the air" because a map marker's height is not
-the ground (they stood where the server held them; the load on areas and the network
-is the same). 
-
-**What would help, most first** (not done):
-1. The network lock: build the round's packets outside the lock, or hand the frame's
-   updates to the network thread by a channel, so the main thread never waits on a tick.
-2. Interest management: send a player only the players and NPCs near it (by area or
-   distance), not every other: the traffic (240 KB/s a player at 50 is about 2 Mbit/s;
-   50 players need about 100 Mbit/s up from a host) and the n² work fall together.
-3. The stand-ins' character controller: 0.35 ms a player at 150; a cheaper move for a
-   player the server only checks (its own game already moved it), or fewer casts.
-4. `social_mates` and the like: only on a game with a screen; a server has no wheel.
-5. AI separation by area, not across the whole server.
-
-### 26.73 The network lock and the radio's lines: 150 players from 6 to 20 frames a second (2026-12-10)
+### 26.80 The network lock and the radio's lines: 150 players from 6 to 20 frames a second (2026-12-10)
 
 From §26.72's diagnosis (the owner: "да давай"). **Measured first**: `NVF_NET_LOCK_STATS=1`
 (a measuring aid, kept) prints every 10 s from the network thread how long the game's
@@ -6765,7 +6765,7 @@ stand-ins' controller, transform propagation. Still about 140-280 table actions 
 go out with 150 players (other shared state: perks, talk, the Pip-Boy station), each
 to everyone.
 
-### 26.73 The agent bridge: an AI agent plays a character the player's own way (2026-12-10)
+### 26.81 The agent bridge: an AI agent plays a character the player's own way (2026-12-10)
 
 The owner's ask (2026-12-10): a bridge for automatic play. The client gives structured
 observations (who is near, the inventory, the conversation) and takes meaning-level

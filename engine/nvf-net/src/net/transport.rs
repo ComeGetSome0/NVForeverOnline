@@ -36,7 +36,7 @@ pub(super) struct Transport {
     /// The encrypted links, by address.
     secure: RefCell<Links>,
     /// Sealed packets held for the network thread to send outside the session's lock
-    /// (`Link`, online-server.md §26.73); `None`: each goes out at once.
+    /// (`Link`, online-server.md §26.80); `None`: each goes out at once.
     outbox: RefCell<Option<Packets>>,
 }
 

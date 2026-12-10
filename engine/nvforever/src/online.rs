@@ -1041,7 +1041,7 @@ impl OnlineState {
         self.is_guest() && self.server_more.is_some()
     }
 
-    /// For the agent bridge (§26.73): the server's name, whether it has been heard, and the
+    /// For the agent bridge (§26.81): the server's name, whether it has been heard, and the
     /// other players as last heard (name, place, feet), the lost ones left out.
     pub(crate) fn agent_view(&self) -> (String, bool, Vec<SeenPlayer>) {
         let others = self
