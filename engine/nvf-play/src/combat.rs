@@ -940,6 +940,23 @@ pub struct RelayedHit {
 /// location is -1 or a body part's index): its hit blocks run on the host.
 pub const OBJECT_LOCATION: i32 = -1000;
 
+/// [`RelayedHit::location`] of health an online server's hit effect took off a player's
+/// stand-in (a cazador's poison, a flamer's burning ticking by the second): the player's
+/// game takes `dealt` off its health as it is, with no hit of its own (no flash, no
+/// limb, no armour), `weapon` naming the effect's item (online-server.md §26.73).
+pub const EFFECT_LOCATION: i32 = -1001;
+
+/// A hit's effects on a player's stand-in on an online server, applied there by the
+/// server, which holds the player's health (online-server.md §26.73): the magic items
+/// (`hit_effects`) and the weapon's critical effect, if the hit was a critical.
+#[derive(Debug, Clone)]
+pub struct StandInEffects {
+    pub target: FormId,
+    pub attacker: Option<FormId>,
+    pub items: Vec<FormId>,
+    pub crit: Option<FormId>,
+}
+
 /// A hit from another game (an online guest's, [`RelayedHit`]) to apply here as `by`'s.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct RemoteHit {
@@ -962,6 +979,9 @@ pub struct CombatStats {
     /// An online host's: hits on the other players' actors (`fnv_game::Game::online_actors`),
     /// each with who dealt it, for their own games to take; they do nothing here.
     pub online_hits: Vec<(Option<FormId>, RelayedHit)>,
+    /// The effects of those hits (`hit_actor`), for an online server to apply on the
+    /// stand-ins ([`apply_stand_in_effects`]); dropped with the hits elsewhere.
+    pub online_effects: Vec<StandInEffects>,
     /// The armour step's attacker side of the hit about to be applied
     /// ([`RelayedHit::armour`]), taken by the next hit applied (`hit_actor`).
     pub relay_armour: Option<damage::ArmourIn>,
@@ -4851,6 +4871,17 @@ fn remote_hits(
             info!("combat: {by}'s shot (another game's) hits {}{}{}", r, if ran { ", its hit blocks ran" } else { "" }, if pushed { ", knocked away" } else { "" });
             continue;
         }
+        // Health a hit effect took off this player's stand-in on the server (§26.73): off
+        // this player's health as it is, with no hit of its own.
+        if hit.location == EFFECT_LOCATION {
+            if let (FormId::PLAYER_REF, Some(rt)) = (hit.target, script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
+                if hit.dealt > 0.0 && hit.dealt.is_finite() {
+                    *rt.game.extra.entry(FormId::PLAYER_REF).or_default().av_damage.entry(fnv_game::actor_values::HEALTH).or_default() += f64::from(hit.dealt);
+                }
+                debug!("combat: {} took {:.2} health (the server's hit effect)", hit.weapon.map_or_else(|| "a hit effect".to_string(), |w| rt.game.data.name(w).to_string()), hit.dealt);
+            }
+            continue;
+        }
         let info = HitInfo { attacker: Some(by), weapon: hit.weapon, location: hit.location, critical: hit.critical, limb: hit.limb, ..HitInfo::default() };
         let mut dealt = hit.dealt;
         // A hit on this player whose armour step the server took on its stand-in (stage 2)
@@ -4876,8 +4907,54 @@ fn remote_hits(
         // Passed on (an online server's hit on another player's actor): its armour step
         // goes with it.
         stats.relay_armour = hit.armour;
-        apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &[], false, None);
+        // The hit's effects, as this game's own hits give them (§26.73): the weapon's
+        // object effect and critical effect, or the blast's object effect. Not on this
+        // player: the server put them on its stand-in, which holds its health.
+        let (items, crit) = match combat.as_deref() {
+            Some(c) if hit.target != FormId::PLAYER_REF => remote_hit_effects(c, script.as_deref_mut(), &mut sim, &mut stats, by, &hit),
+            _ => (Vec::new(), None),
+        };
+        if !items.is_empty() {
+            let names: Vec<String> = script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(Vec::new, |rt| items.iter().map(|i| rt.game.data.name(*i).to_string()).collect());
+            info!("combat: {by}'s hit (another game's) on {} carries {}", hit.target, names.join(", "));
+        }
+        apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &items, false, crit);
+        if hit.blast_at.is_none() {
+            spread_hit_areas(script.as_deref_mut(), &mut sim, &mut stats, hit.target, &items, Some(by));
+        }
     }
+}
+
+/// The magic items and critical effect of another game's hit ([`remote_hits`]): a blast's
+/// object effect (EXPL `EITM`, the weapon's explosion: an incendiary grenade's), else the
+/// weapon's object effect or the attacker's unarmed attack effect ([`hit_items`]) and
+/// the weapon's critical effect. The poison on a player's weapon is that player's game's
+/// and is not told (§26.73).
+fn remote_hit_effects(c: &Combat, script: Option<&mut ScriptState>, sim: &mut SimState, stats: &mut CombatStats, by: FormId, hit: &RelayedHit) -> (Vec<FormId>, Option<(FormId, bool)>) {
+    if hit.blast_at.is_some() {
+        let item = hit.weapon.and_then(|w| c.forms.chain(w, None)).and_then(|ch| ch.explosion).and_then(|e| c.forms.explosions.get(&e)).and_then(|x| x.enchantment);
+        return (item.into_iter().collect(), None);
+    }
+    (hit_items(c, script, sim, stats, by, hit.weapon, None), crit_effect(c, hit.weapon))
+}
+
+/// An online server: a hit's effects on a player's stand-in ([`StandInEffects`]), as the
+/// game puts them on any actor it hits (`hit_effects::apply`, `Game::apply_crit_effect`).
+pub fn apply_stand_in_effects(rt: &mut crate::script::Runtime, sim: &mut SimState, stats: &mut CombatStats, e: &StandInEffects) {
+    with_world(rt, sim, |rt| hit_effects::apply(&mut rt.game, &mut stats.hit_effects, e.target, &e.items, e.attacker));
+    if let Some(spell) = e.crit {
+        let done = with_world(rt, sim, |rt| rt.game.apply_crit_effect(e.target, spell, false, false, e.attacker));
+        if let fnv_game::ash_piles::CritEffect::Applied(ids) = done {
+            info!("combat: critical effect {} ({spell}) on player stand-in {}: {} effect(s)", rt.game.data.name(spell), e.target, ids.len());
+        }
+    }
+}
+
+/// An online server: the health the hit effects on players' stand-ins (`is_stand_in`)
+/// took off them since the last call, by stand-in and effect item, for their games
+/// (§26.73). A dead stand-in's hit effects end (its player comes back whole).
+pub fn stand_in_effect_drains(game: &mut fnv_game::Game, stats: &mut CombatStats, is_stand_in: impl Fn(FormId) -> bool) -> Vec<(FormId, FormId, f32)> {
+    stats.hit_effects.health_drains(game, is_stand_in)
 }
 
 /// `hit`'s damage after `target`'s armour, resistances and perks (any actor: this game's
@@ -5010,6 +5087,12 @@ fn hit_actor(
     // Another player's: their game takes it, with their own armour (`remote_hits`).
     if rt.game.is_online_actor(target) {
         stats.online_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb, armour, taken: false, blast_at }));
+        // Its effects go with it, for the server to put on the stand-in (§26.73). An On
+        // Death critical effect waits for a death the server decides (`online::life`).
+        let crit = crit.filter(|(_, on_death)| info.critical && !on_death).map(|(spell, _)| spell);
+        if !effects.is_empty() || crit.is_some() {
+            stats.online_effects.push(StandInEffects { target, attacker: info.attacker, items: effects.to_vec(), crit });
+        }
         return Some((HitResult { dealt: dealt as f64, immune: true, ..HitResult::default() }, None));
     }
     // The hit's effects go on before its damage (`hit_effects`).

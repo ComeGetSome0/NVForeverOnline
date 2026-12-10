@@ -40,6 +40,9 @@ pub struct HitEffects {
     /// Unarmed effects whose attack animation is not told apart here, reported once
     /// each.
     told: Vec<FormId>,
+    /// An online server: the health each hit effect on a player's stand-in had taken off
+    /// at the last look ([`HitEffects::health_drains`]), by effect id.
+    drained: BTreeMap<u32, f64>,
 }
 
 /// What a hit applies: the weapon's object effect, or with no weapon (fists, a
@@ -176,6 +179,48 @@ pub fn watch(game: &Game, fx: &mut HitEffects) {
     for k in done {
         fx.live.remove(&k);
         fx.ended += 1;
+    }
+}
+
+impl HitEffects {
+    /// An online server: the health the hit effects on players' stand-ins (`is_stand_in`)
+    /// took off them since the last look, by stand-in and effect item (`(stand-in,
+    /// item, amount)`, amounts over 0 only). An effect ending forgets its count; a dead
+    /// stand-in's hit effects are dispelled, as its player comes back whole
+    /// (online-server.md §26.73).
+    pub fn health_drains(&mut self, game: &mut Game, is_stand_in: impl Fn(FormId) -> bool) -> Vec<(FormId, FormId, f32)> {
+        let mut out: Vec<(FormId, FormId, f32)> = Vec::new();
+        let mut seen: Vec<u32> = Vec::new();
+        let mut dead: Vec<(FormId, Vec<u32>)> = Vec::new();
+        for (&(target, item), (ids, _)) in self.live.iter().filter(|((t, _), _)| is_stand_in(*t)) {
+            if game.is_dead(target) {
+                dead.push((target, ids.clone()));
+                continue;
+            }
+            for id in ids {
+                let Some(c) = game.effects.iter().find(|e| e.id == *id).and_then(|e| e.change) else { continue };
+                if c.code != fnv_game::actor_values::HEALTH {
+                    continue;
+                }
+                seen.push(*id);
+                let last = self.drained.insert(*id, c.applied).unwrap_or(0.0);
+                let took = (last - c.applied) as f32;
+                if took > 0.0 {
+                    match out.iter_mut().find(|(t, i, _)| *t == target && *i == item) {
+                        Some(o) => o.2 += took,
+                        None => out.push((target, item, took)),
+                    }
+                }
+            }
+        }
+        self.drained.retain(|id, _| seen.contains(id));
+        for (target, ids) in dead {
+            let n = game.dispel(target, None, |e| ids.contains(&e.id));
+            if n > 0 {
+                info!("hit effect: {n} effect(s) on {} dispelled: it died", who(game, target));
+            }
+        }
+        out
     }
 }
 

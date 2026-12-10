@@ -2489,7 +2489,11 @@ fn take_events(
             }
             Event::Hit { hit, .. } => match decode_hurt(&hit) {
                 Some((by, h)) => {
-                    info!("online: {} hit this player for {:.1} in the host's world", by.map_or("something".to_string(), |b| b.to_string()), h.dealt);
+                    if h.location == nvf_play::combat::EFFECT_LOCATION {
+                        debug!("online: a hit effect took {:.1} off this player in the host's world", h.dealt);
+                    } else {
+                        info!("online: {} hit this player for {:.1} in the host's world", by.map_or("something".to_string(), |b| b.to_string()), h.dealt);
+                    }
                     if h.taken {
                         chars.characters.health_excuse(h.dealt);
                     }
@@ -2666,6 +2670,10 @@ fn draw(
     }
 }
 
+/// The health a hit effect on a stand-in takes before it is told to the player's game
+/// (§26.73) [design].
+const EFFECT_DRAIN_STEP: f32 = 1.0;
+
 /// The host: each other player as an actor of this world (module notes), made when it
 /// is first seen, put where it is each frame, and enabled only while it is here, in
 /// touch and alive; the actors of players who left, or of a game no longer hosted, are
@@ -2681,6 +2689,7 @@ fn stand_ins(
     (mut stats, main_menu, _data_state): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<Res<nvf_play::pipboy::data::DataState>>),
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     combat: Option<Res<nvf_play::combat::Combat>>,
+    mut drained: Local<HashMap<(FormId, FormId), f32>>,
 ) {
     let vet = &mut *vet;
     let srepl = &mut *srepl;
@@ -2743,6 +2752,7 @@ fn stand_ins(
     }
     if !host {
         stats.online_hits.clear();
+        stats.online_effects.clear();
         return;
     }
     // The hits that wear a player's armour on the server: its stand-in, by the hit's
@@ -2778,6 +2788,42 @@ fn stand_ins(
                 }
             }
             link.send_hit_to(id, encode_hurt(by, &h));
+        }
+        // The hits' effects (a cazador's poison, a flamer's burning, a weapon's critical
+        // effect) go on the stand-in, as on any actor the game hits: its health is the
+        // player's (§26.73). Not on a god, nor by a hit friendly fire drops.
+        let effects = std::mem::take(&mut stats.online_effects);
+        if server() {
+            for e in &effects {
+                let Some((id, _)) = online_state.peers.slots().find(|(_, p)| p.actor == Some(e.target)) else { continue };
+                if !online_state.friendly_fire && e.attacker.is_some_and(|b| b == FormId::PLAYER_REF || rt.game.is_online_actor(b) || rt.game.is_teammate(b)) {
+                    continue;
+                }
+                if sessions.session(id).is_some_and(|s| roles::is_god(&sessions, s)) {
+                    continue;
+                }
+                nvf_play::combat::apply_stand_in_effects(rt, sim, &mut stats, e);
+            }
+            // What those effects took off the stand-ins' health since the last frame goes
+            // to their players' games, which take it as it is (`EFFECT_LOCATION`).
+            let stand_ins: HashMap<FormId, u8> = online_state.peers.slots().filter_map(|(id, p)| Some((p.actor?, id))).collect();
+            let drains = nvf_play::script::with_world(rt, sim, |rt| nvf_play::combat::stand_in_effect_drains(&mut rt.game, &mut stats, |r| stand_ins.contains_key(&r)));
+            // Sent a whole point at a time [design: a tick each frame would be a message
+            // each frame]; what is left under a point when an effect ends is not sent (the
+            // health check, `characters`, mends a larger parting).
+            for (target, item, took) in drains {
+                let Some(&id) = stand_ins.get(&target) else { continue };
+                let due = drained.entry((target, item)).or_default();
+                *due += took;
+                if *due < EFFECT_DRAIN_STEP {
+                    continue;
+                }
+                let dealt = std::mem::take(due);
+                debug!("online: hit effect {} took {dealt:.1} health off player {}", rt.game.data.name(item), id + 1);
+                let h = RelayedHit { target, dealt, weapon: Some(item), location: nvf_play::combat::EFFECT_LOCATION, critical: false, limb: None, armour: None, taken: true, blast_at: None };
+                link.send_hit_to(id, encode_hurt(None, &h));
+            }
+            drained.retain(|(t, _), _| stand_ins.contains_key(t));
         }
     }
     if let Some(c) = combat.as_deref() {
