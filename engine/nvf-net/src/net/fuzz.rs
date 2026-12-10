@@ -93,6 +93,7 @@ pub(super) fn samples() -> Vec<Msg> {
             more: more_flag::SWIMMING,
             emote: EmoteState { id: 5, variant: 1, phase: emote::STAY, step: 2, t: 3.25 },
             health: 37,
+            ammo: 0x0013_E440,
             ..state(4.0)
         },
     },

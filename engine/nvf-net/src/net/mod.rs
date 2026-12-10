@@ -194,7 +194,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// `repl::kind::WINDOW`).
 /// 187 (26.65): the server tells each player the contents of the containers and bodies
 /// near it, and their changes (`repl::Stash::Glance`).
-pub const VERSION: u16 = 187;
+/// 189 (26.77): a player's state names the ammunition its weapon loads
+/// ([`PlayerState::ammo`]), which an online server judges its shots by. (188 is the
+/// damage numbers' on another branch, §26.70: the merge of both takes the next number.)
+pub const VERSION: u16 = 189;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

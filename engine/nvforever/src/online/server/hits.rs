@@ -441,16 +441,25 @@ pub(in crate::online) fn judge(
         1.0
     };
     hits.struck.insert((by.0, h.target.0), now);
-    // The ammunition: the kind loaded as far as the server knows (the kind spent last, not
-    // reloaded since, §26.37), else the most of the kinds held or paid.
+    // The ammunition: the kind its game says the weapon loads (its state, §26.77), if that
+    // is one of the weapon's and held or paid; else the kind loaded as far as the server
+    // knows (the kind spent last, not reloaded since, §26.37); else every kind held or
+    // paid, which the hit is fitted to (`fit_kind`).
     let ammo: Vec<Option<FormId>> = {
         let held = |f: u32| crate::online::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
         let usable: Vec<FormId> = kinds.iter().copied().filter(|a| held(a.0) > 0 || hits.paid.get(&(session, a.0)).is_some_and(|p| *p > -1.0)).collect();
         let raw: Vec<u32> = usable.iter().map(|a| a.0).collect();
-        match hits.loaded(session, &raw) {
-            Some(l) => vec![Some(FormId(l))],
-            None if usable.is_empty() => vec![None],
-            None => usable.into_iter().map(Some).collect(),
+        let named = state.filter(|s| s.weapon == weapon.0).map_or(0, |s| s.ammo);
+        match (told_kind(named, &raw), hits.loaded(session, &raw)) {
+            (Some(t), _) => vec![Some(FormId(t))],
+            (None, Some(l)) => {
+                if named != 0 {
+                    debug!("hits: player {}'s game names {named:#010X} loaded in {name}, not one held: judged by the kind spent last", id.slot() + 1);
+                }
+                vec![Some(FormId(l))]
+            }
+            (None, None) if usable.is_empty() => vec![None],
+            (None, None) => usable.into_iter().map(Some).collect(),
         }
     };
     let claimed = h.critical;
@@ -554,6 +563,12 @@ pub(in crate::online) fn out_of_sight(phys: &mut nvf_play::phys::PhysState, spac
     !to.iter().any(|t| {
         EYES.iter().any(|e| BODY.iter().any(|b| !super::authority::walled(phys, space, [from[0], from[1], from[2] + e], [t[0], t[1], t[2] + b], SIGHT_SLACK, false)))
     })
+}
+
+/// The kind of ammunition a player's game names loaded (`named`, its state's; 0: none), if
+/// it is one of `usable` (the weapon's kinds the player holds or paid for lately, §26.77).
+pub fn told_kind(named: u32, usable: &[u32]) -> Option<u32> {
+    (named != 0 && usable.contains(&named)).then_some(named)
 }
 
 /// Of `all` (a reckoning a kind of ammunition), the one with the most damage before armour.
@@ -763,6 +778,18 @@ mod tests {
         let a = forged.armour.unwrap();
         assert_eq!((a.raw, a.part_mult, a.dt_ignored), (28.0, 1.0, 0.0));
         assert_eq!(forged.dealt, 28.0);
+    }
+
+    /// The kind its game names loaded (its state, §26.77) is taken when it is one the player
+    /// holds or paid for, never one it does not hold (a forged armour-piercing round).
+    #[test]
+    fn the_kind_named_loaded_is_taken_if_held() {
+        let (plain, hp, ap) = (0x0000_4240, 0x0013_E441, 0x0014_0A9F);
+        let usable = [plain, hp, ap];
+        assert_eq!(told_kind(ap, &usable), Some(ap), "an AP round held: judged as AP");
+        assert_eq!(told_kind(hp, &usable), Some(hp));
+        assert_eq!(told_kind(ap, &[plain, hp]), None, "AP not held: not taken");
+        assert_eq!(told_kind(0, &usable), None, "none named (an older game, melee)");
     }
 
     /// The kind loaded unknown after a reload (§26.77): an armour-piercing round is judged as

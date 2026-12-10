@@ -6313,12 +6313,27 @@ most generous kind's (ammunition does not change it). Debug line: `hits: player 
 … with …: the kind loaded is not known; judged as <ammo> of <n> kinds`. Unit test
 `a_hit_is_judged_by_the_kind_of_ammunition_it_fits` with the 5.56mm figures.
 
-**An option (not done, needs a protocol change)**: the client tells the kind loaded with each
-hit (the ammunition's form in `RelayedHit`, 4 bytes) or in its state; the server checks the
-player holds it (or paid for it lately) and reckons that kind alone. Then nothing is guessed
-after a reload; the per-kind fit stays for a hit that names a kind not held.
+**Then the loaded kind told** (owner 2026-12-10: "а почему просто не брать снаряжённый
+патрон?"), protocol **189**: the player's state names the ammunition its weapon in hand loads
+(`PlayerState::ammo`, AMMO FormID, 0 for none; the client's `Combat::player_ammo`, sent only
+with the weapon it belongs to). The state goes out several times a second, so the server
+knows the kind from the equip and the reload on, before the first shot. The server
+(`judge`, `told_kind`) takes the named kind when the state's weapon is the hit's and the
+kind is one of the weapon's that the stand-in holds or was paid for lately (as `usable`),
+and judges the hit's damage and its DT/DR changes by that kind alone. A kind not held (a
+forged armour-piercing round) is not taken (debug: `hits: player N's game names … loaded in
+…, not one held: judged by the kind spent last`): the kind spent last, else the per-kind
+fit above. An older game names none (0) and gets the fit. Netbots are not judged (`judge`
+lets the server's own bots be), so they send none. Unit test
+`the_kind_named_loaded_is_taken_if_held`.
+
+**For the batch merge**: protocol 188 is the damage numbers' (`online/fct-players-0`,
+§26.70), carried by `online/rtvats-crits-0`; this branch says 189 with only 187 under it. The
+merge keeps 189 and both history lines. `golden-packets.txt` (nvf-net) is not rewritten here:
+the state message has four bytes more, so the batch runs the nvf-net golden test with
+`NVF_GOLDEN_WRITE=1` once after the merge, as for 188.
 
 **Live check for the batch**: a player with 5.56mm AP and hollow point rounds in the
 inventory, Service Rifle loaded with AP, shoots an NPC in armour right after a reload: no
-`hits: … damage … (its ammunition's armour changes)` line on the server, and (debug) `judged
-as <AP's form>`.
+`hits: … damage … (its ammunition's armour changes)` line on the server; then with hollow
+points loaded, the same. A netbot (unjudged) is no check of this.

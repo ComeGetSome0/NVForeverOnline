@@ -152,6 +152,7 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
             b.extend_from_slice(&e.t.to_le_bytes());
             b.push(state.health);
             b.push(state.weapon_mods);
+            b.extend_from_slice(&state.ammo.to_le_bytes());
         }
         Msg::Bye { id } => {
             b.push(5);
@@ -660,6 +661,7 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
             }
             state.health = r.u8()?;
             state.weapon_mods = r.u8()? & 7;
+            state.ammo = r.u32()?;
             Msg::State { id, seq, state }
         }
         5 => Msg::Bye { id: r.u32()? },
