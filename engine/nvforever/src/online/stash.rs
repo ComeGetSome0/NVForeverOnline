@@ -823,8 +823,15 @@ pub fn share_containers_client(
                         inv.add_extra(f, n, e);
                     }
                 }
-                for (f, n) in whole.iter().filter(|(_, n)| *n > 0) {
-                    inv.add(FormId(*f), *n);
+                if st.pocket || st.barter.is_some() {
+                    for (f, n) in whole.iter().filter(|(_, n)| *n > 0) {
+                        inv.add(FormId(*f), *n);
+                    }
+                } else {
+                    // A body's view keeps what it wears worn (the server's look dressed it
+                    // here, `World::wear_as`): its plain stacks would undress the corpse as
+                    // soon as its menu or Quick Loot opened (owner's report 2026-12-10).
+                    inv = held_as(sim.world.peek(FormId(container)).and_then(|s| s.inventory.as_ref()), &whole);
                 }
                 // A container's or a body's view is what the server holds there (§26.65); a
                 // pocket's leaves out what its owner wears, a merchant's is its trade's.
@@ -945,8 +952,23 @@ fn mirror(world: &mut fnv_sim::World<'_>, c: u32, items: &[(u32, i32)], make: bo
         return false;
     }
     let Ok(inv) = world.inventory_mut(FormId(c)) else { return false };
+    *inv = held_as(Some(inv), items);
+    true
+}
+
+/// The server's `items` (form, count) as an inventory, keeping `local`'s stacks with their
+/// extra data (worn, a condition, mods) as far as the server's counts go, the rest plain:
+/// a body stays dressed, a weapon keeps its condition.
+fn held_as(local: Option<&fnv_sim::Inventory>, items: &[(u32, i32)]) -> fnv_sim::Inventory {
+    let mut left: BTreeMap<u32, i32> = BTreeMap::new();
+    for &(f, n) in items.iter().filter(|(_, n)| *n > 0) {
+        *left.entry(f).or_default() += n;
+    }
     let mut out = fnv_sim::Inventory::new();
-    for (f, e, n) in inv.groups() {
+    // Worn stacks first, so a count the server cut keeps what the body wears.
+    let mut groups: Vec<(FormId, fnv_sim::inventory::Extra, i32)> = local.into_iter().flat_map(|i| i.groups()).collect();
+    groups.sort_by_key(|g| !g.1.equipped);
+    for (f, e, n) in groups {
         let w = left.entry(f.0).or_default();
         let k = n.min(*w);
         if k > 0 {
@@ -957,8 +979,7 @@ fn mirror(world: &mut fnv_sim::World<'_>, c: u32, items: &[(u32, i32)], make: bo
     for (f, n) in left.into_iter().filter(|(_, n)| *n > 0) {
         out.add(FormId(f), n);
     }
-    *inv = out;
-    true
+    out
 }
 
 impl Stashes {
@@ -1103,5 +1124,21 @@ mod tests {
         assert_eq!(inventory_of(&rows).groups().collect::<Vec<_>>(), inv.groups().collect::<Vec<_>>());
         assert!(inventory_of(&[nvf_store::ItemRow::default()]).is_empty());
         assert_eq!(owner(0x0010_4C40), "0x00104C40");
+    }
+
+    /// The owner's report (2026-12-10): a body's view undressed it. What it wears stays
+    /// worn while the server's counts hold it; what the server took goes, worn last.
+    #[test]
+    fn a_bodys_view_keeps_what_it_wears() {
+        let (armour, caps) = (FormId(0x0001_5DEB), FormId(0x0F));
+        let worn = fnv_sim::inventory::Extra { equipped: true, ..Default::default() };
+        let mut body = fnv_sim::Inventory::new();
+        body.add(armour, 1);
+        body.add_extra(armour, 1, worn);
+        body.add(caps, 9);
+        let held = held_as(Some(&body), &[(armour.0, 1), (caps.0, 4)]);
+        assert_eq!(held.groups().collect::<Vec<_>>(), vec![(caps, Default::default(), 4), (armour, worn, 1)]);
+        let none = held_as(Some(&body), &[(caps.0, 4)]);
+        assert!(none.equipped().is_empty(), "taken by the server: gone");
     }
 }
