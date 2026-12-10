@@ -6494,3 +6494,61 @@ after armour, <m> by a script` when the number changes. `can_damage` stays where
 **Live check for the batch**: a package with `nvf.hook("damage", function(a, v, n) return n
 / 2 end)` and `pvp = 'on'`; one netbot or player hits another: the server's line `… after
 armour, … by a script` with half, and the victim's health falls by that.
+
+### 26.77 After a reload the server judges a shot by the ammunition it fits, not the strongest held (2026-12-10)
+
+*Number provisional: written on `online/ammo-loaded-0` (from `online/p1-server` 3fb371aa0);
+the batch merge numbers it in order with the other notes of 2026-12-10.*
+
+**What was wrong** [observed in the code]: the server judges a player's hit by its own
+reckoning with the ammunition loaded (`online::server::hits::judge`, §26.21, §26.37). It
+knows the kind loaded only as the kind spent last, and not after a reload since (`Hits::loaded`;
+spends are told about a second late, `holdings::HOLD`). Then it reckoned every kind the player
+holds and kept the one with the most damage before armour; `bound` cut the client's hit to
+that reckoning, the ammunition's DT and DR changes included ("its ammunition's armour
+changes": the client's were replaced whenever they were kinder than that kind's). So right
+after a reload with armour-piercing rounds and hollow points in the inventory, an honest AP
+shot was given the hollow point's DT x3.
+
+The figures [observed: `fnvtool combat weapon --form WeapNVServiceRifle --ammo …` on the owner's
+install with the DLCs, 2026-12-10], 5.56mm: plain no effect; hollow point (Ammo556mmHollowPoint)
+Damage x1.75, DT x3; armour-piercing (Ammo556mmArmorPiercing) Damage x0.95, DT -15; surplus
+Damage x1.15; .223 Damage x0.9; match hand load Damage x1.15. The hollow point has the most
+damage before armour, so it was the one picked, and the AP's DT -15 is "kinder" than its x3, so
+the DT x3 replaced it. (10mm has no AP kind: hollow point x1.75 / DT x3, JHP hand load x1.65 /
+DT x2.)
+
+**Now** [design]: when the kind loaded is not known, the hit is reckoned for each kind usable
+(as before), and judged by the first kind it fits whole (`fit_kind`: `bound` would cut nothing,
+so its damage before armour is within that kind's with the slack and its DT and DR changes are
+no kinder than that kind's). Only a hit that fits no kind is cut, as before, to the most
+generous kind (`most_generous`), whose damage and armour changes then go together. The damage
+and the armour changes are never taken from two different kinds. The critical chance is the
+most generous kind's (ammunition does not change it). Debug line: `hits: player N's hit on
+… with …: the kind loaded is not known; judged as <ammo> of <n> kinds`. Unit test
+`a_hit_is_judged_by_the_kind_of_ammunition_it_fits` with the 5.56mm figures.
+
+**Then the loaded kind told** (owner 2026-12-10: "а почему просто не брать снаряжённый
+патрон?"), protocol **189**: the player's state names the ammunition its weapon in hand loads
+(`PlayerState::ammo`, AMMO FormID, 0 for none; the client's `Combat::player_ammo`, sent only
+with the weapon it belongs to). The state goes out several times a second, so the server
+knows the kind from the equip and the reload on, before the first shot. The server
+(`judge`, `told_kind`) takes the named kind when the state's weapon is the hit's and the
+kind is one of the weapon's that the stand-in holds or was paid for lately (as `usable`),
+and judges the hit's damage and its DT/DR changes by that kind alone. A kind not held (a
+forged armour-piercing round) is not taken (debug: `hits: player N's game names … loaded in
+…, not one held: judged by the kind spent last`): the kind spent last, else the per-kind
+fit above. An older game names none (0) and gets the fit. Netbots are not judged (`judge`
+lets the server's own bots be), so they send none. Unit test
+`the_kind_named_loaded_is_taken_if_held`.
+
+**For the batch merge**: protocol 188 is the damage numbers' (`online/fct-players-0`,
+§26.70), carried by `online/rtvats-crits-0`; this branch says 189 with only 187 under it. The
+merge keeps 189 and both history lines. `golden-packets.txt` (nvf-net) is not rewritten here:
+the state message has four bytes more, so the batch runs the nvf-net golden test with
+`NVF_GOLDEN_WRITE=1` once after the merge, as for 188.
+
+**Live check for the batch**: a player with 5.56mm AP and hollow point rounds in the
+inventory, Service Rifle loaded with AP, shoots an NPC in armour right after a reload: no
+`hits: … damage … (its ammunition's armour changes)` line on the server; then with hollow
+points loaded, the same. A netbot (unjudged) is no check of this.

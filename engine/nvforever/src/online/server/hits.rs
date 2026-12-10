@@ -441,26 +441,36 @@ pub(in crate::online) fn judge(
         1.0
     };
     hits.struck.insert((by.0, h.target.0), now);
-    // The ammunition: the kind loaded as far as the server knows (the kind spent last, not
-    // reloaded since, §26.37), else the most of the kinds held or paid.
+    // The ammunition: the kind its game says the weapon loads (its state, §26.77), if that
+    // is one of the weapon's and held or paid; else the kind loaded as far as the server
+    // knows (the kind spent last, not reloaded since, §26.37); else every kind held or
+    // paid, which the hit is fitted to (`fit_kind`).
     let ammo: Vec<Option<FormId>> = {
         let held = |f: u32| crate::online::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
         let usable: Vec<FormId> = kinds.iter().copied().filter(|a| held(a.0) > 0 || hits.paid.get(&(session, a.0)).is_some_and(|p| *p > -1.0)).collect();
         let raw: Vec<u32> = usable.iter().map(|a| a.0).collect();
-        match hits.loaded(session, &raw) {
-            Some(l) => vec![Some(FormId(l))],
-            None if usable.is_empty() => vec![None],
-            None => usable.into_iter().map(Some).collect(),
+        let named = state.filter(|s| s.weapon == weapon.0).map_or(0, |s| s.ammo);
+        match (told_kind(named, &raw), hits.loaded(session, &raw)) {
+            (Some(t), _) => vec![Some(FormId(t))],
+            (None, Some(l)) => {
+                if named != 0 {
+                    debug!("hits: player {}'s game names {named:#010X} loaded in {name}, not one held: judged by the kind spent last", id.slot() + 1);
+                }
+                vec![Some(FormId(l))]
+            }
+            (None, None) if usable.is_empty() => vec![None],
+            (None, None) => usable.into_iter().map(Some).collect(),
         }
     };
     let claimed = h.critical;
-    let reckon = |critical: bool, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime| -> Result<fnv_combat::damage::Damage, String> {
-        crate::online::characters::as_character(kept, id, Some(by), rt, sim, |g| {
-            ammo.iter().map(|&a| nvf_play::combat::rules_hit(c, g, weapon, &ws, &side, h.target, a, critical, sneaking && critical, power)).max_by(|x, y| x.armour_in.raw.total_cmp(&y.armour_in.raw))
-        })
-        .and_then(|d| d.ok_or_else(|| "no reckoning".to_string()))
+    // One reckoning a kind of ammunition it may have loaded (§26.77).
+    let reckon = |critical: bool, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime| -> Result<Vec<fnv_combat::damage::Damage>, String> {
+        crate::online::characters::as_character(kept, id, Some(by), rt, sim, |g| ammo.iter().map(|&a| nvf_play::combat::rules_hit(c, g, weapon, &ws, &side, h.target, a, critical, sneaking && critical, power)).collect::<Vec<_>>())
+            .and_then(|d| if d.is_empty() { Err("no reckoning".to_string()) } else { Ok(d) })
     };
-    let plain = reckon(false, sim, rt).map_err(|e| ("hit", e))?;
+    let plains = reckon(false, sim, rt).map_err(|e| ("hit", e))?;
+    // The critical chance does not hang on the ammunition: the most generous kind's.
+    let plain = plains[most_generous(&plains)].clone();
     // Its critical: within what its chance gives, or a sneak attack's.
     let critical = claimed && (sneaking || hits.critical(session, plain.crit_chance / 100.0, true));
     if !claimed {
@@ -475,8 +485,16 @@ pub(in crate::online) fn judge(
     if critical {
         info!("hits: player {}'s critical on {} taken ({:.1} % chance{})", id.slot() + 1, h.target, plain.crit_chance, if sneaking { ", a sneak attack" } else { "" });
     }
-    let d = if critical { reckon(true, sim, rt).map_err(|e| ("hit", e))? } else { plain };
+    let all = if critical { reckon(true, sim, rt).map_err(|e| ("hit", e))? } else { plains };
     let part = side.part.as_ref().map(|p| if p.damage_mult > 0.0 { p.damage_mult } else { 1.0 }).or(object.then_some(1.0));
+    // The kind loaded unknown (a reload since its last spend told): the kind the client's
+    // hit fits, its damage and its armour changes both that kind's; fitting none, the most
+    // generous, which `bound` cuts to (§26.77).
+    let k = fit_kind(h, &all, part, ws.limb_dmg_mult);
+    if all.len() > 1 {
+        debug!("hits: player {}'s hit on {} with {name}: the kind loaded is not known; judged as {} of {} kinds", id.slot() + 1, h.target, ammo[k].map_or_else(|| "none".to_string(), |a| a.to_string()), all.len());
+    }
+    let d = all[k].clone();
     if let Some(why) = bound(h, &d, part, ws.limb_dmg_mult) {
         let who = kept.name_of(id);
         hits.refuse(kept.store(), session, &who, "damage", &format!("on {} with {name}: taken, cut to the rules' damage with their slack ({why})", h.target), now);
@@ -550,6 +568,30 @@ pub(in crate::online) fn out_of_sight(phys: &mut nvf_play::phys::PhysState, spac
     !to.iter().any(|t| {
         EYES.iter().any(|e| BODY.iter().any(|b| !super::authority::walled(phys, space, [from[0], from[1], from[2] + e], [t[0], t[1], t[2] + b], SIGHT_SLACK, false)))
     })
+}
+
+/// The kind of ammunition a player's game names loaded (`named`, its state's; 0: none), if
+/// it is one of `usable` (the weapon's kinds the player holds or paid for lately, §26.77).
+pub fn told_kind(named: u32, usable: &[u32]) -> Option<u32> {
+    (named != 0 && usable.contains(&named)).then_some(named)
+}
+
+/// Of `all` (a reckoning a kind of ammunition), the one with the most damage before armour.
+pub fn most_generous(all: &[fnv_combat::damage::Damage]) -> usize {
+    all.iter().enumerate().max_by(|a, b| a.1.armour_in.raw.total_cmp(&b.1.armour_in.raw)).map_or(0, |(i, _)| i)
+}
+
+/// Which of `all` (a reckoning a kind of ammunition the player may have loaded) to judge
+/// hit `h` by (§26.77): the first the hit fits whole ([`bound`] cuts nothing: its damage
+/// within that kind's and its armour changes no kinder than that kind's), else the most
+/// generous ([`most_generous`]), which the hit is then cut to. So an armour-piercing
+/// round is never given a hollow point's DT, nor a hollow point an armour-piercing
+/// round's.
+pub fn fit_kind(h: &RelayedHit, all: &[fnv_combat::damage::Damage], part: Option<f32>, limb_mult: f32) -> usize {
+    if all.len() <= 1 {
+        return 0;
+    }
+    all.iter().position(|d| bound(&mut h.clone(), d, part, limb_mult).is_none()).unwrap_or_else(|| most_generous(all))
 }
 
 /// The hit `h` the client sent, taken up to the server's own reckoning `d` (module notes):
@@ -741,5 +783,68 @@ mod tests {
         let a = forged.armour.unwrap();
         assert_eq!((a.raw, a.part_mult, a.dt_ignored), (28.0, 1.0, 0.0));
         assert_eq!(forged.dealt, 28.0);
+    }
+
+    /// The kind its game names loaded (its state, §26.77) is taken when it is one the player
+    /// holds or paid for, never one it does not hold (a forged armour-piercing round).
+    #[test]
+    fn the_kind_named_loaded_is_taken_if_held() {
+        let (plain, hp, ap) = (0x0000_4240, 0x0013_E441, 0x0014_0A9F);
+        let usable = [plain, hp, ap];
+        assert_eq!(told_kind(ap, &usable), Some(ap), "an AP round held: judged as AP");
+        assert_eq!(told_kind(hp, &usable), Some(hp));
+        assert_eq!(told_kind(ap, &[plain, hp]), None, "AP not held: not taken");
+        assert_eq!(told_kind(0, &usable), None, "none named (an older game, melee)");
+    }
+
+    /// The kind loaded unknown after a reload (§26.77): an armour-piercing round is judged as
+    /// itself, never as the hollow point that deals more, whose DT x3 it would get. The
+    /// figures are 5.56mm's [observed: fnvtool on the owner's install, 2026-12-10]: AP x0.95
+    /// damage and DT -15, hollow point x1.75 and DT x3, plain none.
+    #[test]
+    fn a_hit_is_judged_by_the_kind_of_ammunition_it_fits() {
+        use fnv_combat::damage::{Affine, ArmourIn, AttackKind, Damage};
+        let kind = |raw: f32, dt_mod: Affine| Damage {
+            kind: AttackKind::Gun,
+            base: raw,
+            modified: raw,
+            sneak_mult: 1.0,
+            part_mult: 1.0,
+            crit_chance: 5.0,
+            critical: false,
+            crit_bonus: 0.0,
+            raw,
+            dt: 0.0,
+            dr: 0.0,
+            dealt: raw,
+            miss: false,
+            armour_in: ArmourIn { raw, floor_base: raw, part_mult: 1.0, dt_mod, ..Default::default() },
+        };
+        let (plain, hp, ap) = (kind(30.0, Affine::default()), kind(52.5, Affine { mul: 3.0, add: 0.0 }), kind(28.5, Affine { mul: 1.0, add: -15.0 }));
+        let all = [plain.clone(), hp.clone(), ap.clone()];
+        let shot = |raw: f32, dt_mod: Affine| RelayedHit { target: FormId(7), dealt: raw, weapon: None, location: 0, critical: false, limb: None, armour: Some(ArmourIn { raw, floor_base: raw, part_mult: 1.0, dt_mod, ..Default::default() }), taken: false, blast_at: None };
+        // An honest armour-piercing shot: the AP kind, its DT -15 kept.
+        let mut h = shot(28.5, Affine { mul: 1.0, add: -15.0 });
+        let k = fit_kind(&h, &all, Some(1.0), 1.0);
+        assert_eq!(k, 2, "judged as AP");
+        assert_eq!(bound(&mut h, &all[k], Some(1.0), 1.0), None);
+        assert_eq!(h.armour.unwrap().dt_mod, Affine { mul: 1.0, add: -15.0 });
+        // The old way, the most generous kind (hollow point), would have given it DT x3.
+        assert_eq!(most_generous(&all), 1);
+        let mut old = shot(28.5, Affine { mul: 1.0, add: -15.0 });
+        assert!(bound(&mut old, &hp, Some(1.0), 1.0).is_some());
+        assert_eq!(old.armour.unwrap().dt_mod, Affine { mul: 3.0, add: 0.0 });
+        // An honest hollow point and a plain round fit their own kinds.
+        assert_eq!(fit_kind(&shot(52.5, Affine { mul: 3.0, add: 0.0 }), &all, Some(1.0), 1.0), 1);
+        assert_eq!(fit_kind(&shot(30.0, Affine::default()), &all, Some(1.0), 1.0), 0);
+        // A forged one, the hollow point's damage with the AP's DT, fits none: cut to the
+        // most generous kind, whose damage and armour changes go together.
+        let mut forged = shot(52.5, Affine { mul: 1.0, add: -15.0 });
+        let k = fit_kind(&forged, &all, Some(1.0), 1.0);
+        assert_eq!(k, 1);
+        assert!(bound(&mut forged, &all[k], Some(1.0), 1.0).is_some());
+        assert_eq!(forged.armour.unwrap().dt_mod, Affine { mul: 3.0, add: 0.0 });
+        // One kind known: that one.
+        assert_eq!(fit_kind(&shot(28.5, Affine { mul: 1.0, add: -15.0 }), &[hp], Some(1.0), 1.0), 0);
     }
 }

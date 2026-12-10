@@ -1776,6 +1776,8 @@ fn send(online_state: Res<OnlineState>, mut crepl: ResMut<crate::online::ClientR
         (Some(w), _) => doing.sim.as_deref().and_then(|sim| sim.world.peek(FormId::PLAYER_REF)).and_then(|p| p.inventory.as_ref()).map_or(0, |i| i.mods_in_use(w)),
         (None, _) => 0,
     };
+    // The ammunition it loads, which an online server judges its shots by (§26.77).
+    s.ammo = doing.combat.as_ref().filter(|c| weapon.is_some() && c.player_weapon() == weapon).and_then(|c| c.player_ammo()).map_or(0, |a| a.0);
     for (slot, w) in s.worn.iter_mut().zip(worn.iter().flat_map(|e| e.worn.iter())) {
         *slot = w.0;
         s.worn_len += 1;
