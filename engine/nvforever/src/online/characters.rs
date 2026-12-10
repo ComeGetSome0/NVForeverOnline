@@ -1834,6 +1834,13 @@ pub fn keep_characters(
             let (progress, intents): (Vec<_>, Vec<_>) = intents.into_iter().partition(|(_, w)| matches!(w, net::Progress::LevelUp { .. } | net::Progress::Special { .. }));
             out.extend(server_holdings(k, &mut persist.ops, &actors, rt, sim, intents));
             out.extend(server_progress(k, &actors, rt, sim, progress));
+            // Each stand-in holds its character's perks and traits, for the perk entries of
+            // the hits it takes (Toughness, Dream Crusher; §26.74).
+            let perks: std::collections::BTreeMap<FormId, std::collections::BTreeMap<FormId, u8>> = actors.iter().filter_map(|(id, (a, _))| Some(((*a)?, k.last.get(id)?.player.character.perks.clone()))).collect();
+            if perks != rt.game.stand_in_perks {
+                debug!("characters: the stand-ins' perks now: {}", perks.iter().map(|(a, p)| format!("{a} {}", p.len())).collect::<Vec<_>>().join(", "));
+                rt.game.stand_in_perks = perks;
+            }
             // The needs (§26.31): the Hardcore needs rise on the stand-ins, and each player is
             // told the server's now and then.
             let placed: Vec<(nvf_net::sessions::SessionId, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| Some((*id, (*a)?))).collect();
