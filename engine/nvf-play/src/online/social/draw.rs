@@ -26,6 +26,8 @@ struct Shown {
     picked: usize,
     name: String,
     refusals: [Option<String>; SLICES],
+    /// Each slice's words (`Wheel::label`).
+    labels: [String; SLICES],
     width: i32,
     /// The Activate control's key or button, as the prompts name it.
     key: String,
@@ -56,6 +58,9 @@ fn icons_of(kind: Kind) -> [&'static str; 2] {
     match kind {
         Kind::Trade => [r"Interface\Icons\NVForever\social_trade.dds", r"Interface\Icons\PipboyImages\Perks\perk_scrounger.dds"],
         Kind::Caravan => [r"Interface\Icons\NVForever\social_caravan.dds", r"Interface\Icons\PipboyImages\Items\item_caravan_deck.dds"],
+        // The owner's icon only: no picture of the game's own is named for a party yet, so
+        // without it the slice shows its words alone.
+        Kind::Party => [r"Interface\Icons\NVForever\social_party.dds", r"Interface\Icons\NVForever\social_party.dds"],
     }
 }
 
@@ -92,7 +97,7 @@ fn draw_wheel(
     // Asking is the Activate control and backing out Menu Mode (`online::social::input`):
     // named as they are bound on the device in use, as the crosshair's prompts name them.
     let key = footer(bindings.as_deref());
-    let now = social.wheel.as_ref().map(|w| Shown { picked: w.picked, name: w.name.clone(), refusals: w.refusals.clone(), width: width.round() as i32, key: key.clone() });
+    let now = social.wheel.as_ref().map(|w| Shown { picked: w.picked, name: w.name.clone(), refusals: w.refusals.clone(), labels: std::array::from_fn(|i| w.label(i).to_string()), width: width.round() as i32, key: key.clone() });
     if now == *last {
         return;
     }
@@ -150,7 +155,7 @@ fn draw_wheel(
                     m.spawn((at(p.x - ICON / 2.0, p.y - ICON / 2.0 - 16.0, ICON, ICON), ImageNode { rect, color: tint, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
                 }
                 let size = kit.medium.font.size;
-                text(m, &kit.medium, &kind.label().to_uppercase(), p.x, p.y + ICON / 2.0 - 14.0, 0, bright.with_alpha(strength.max(0.68)));
+                text(m, &kit.medium, &s.labels[i].to_uppercase(), p.x, p.y + ICON / 2.0 - 14.0, 0, bright.with_alpha(strength.max(0.68)));
                 if let Some(why) = &s.refusals[i] {
                     // Why it cannot be asked, in two lines when long.
                     let words: Vec<&str> = why.split(' ').collect();
@@ -237,6 +242,10 @@ fn banner(social: &Social, mates: &SocialMates, now: f32) -> Option<BannerShown>
     if let Some(i) = social.invites.shown() {
         let name = mates.get(i.with).map_or_else(|| format!("Player {}", i.with + 1), |m| m.name.clone());
         return Some(BannerShown { title: super::invite::invite_line(&name, i.kind), lower: Lower::Keys });
+    }
+    // The server's party invitation (`crate::online::party`), answered with the same keys.
+    if let Some(name) = &social.party_invite {
+        return Some(BannerShown { title: super::invite::invite_line(name, Kind::Party), lower: Lower::Keys });
     }
     let said = social.banner.as_ref().filter(|(_, until)| now < *until).map(|(l, _)| l.clone());
     said.filter(|l| !l.is_empty()).map(|title| BannerShown { title, lower: Lower::None })
@@ -351,6 +360,9 @@ mod tests {
         s.banner = Some(("Waiting for Veronica to answer…".into(), 4.0));
         assert_eq!(banner(&s, &m, 0.0), Some(BannerShown { title: "Veronica would like to trade".into(), lower: Lower::Keys }));
         s.invites.asked.clear();
+        s.party_invite = Some("Boone".into());
+        assert_eq!(banner(&s, &m, 0.5), Some(BannerShown { title: "Boone invites you to a party".into(), lower: Lower::Keys }));
+        s.party_invite = None;
         assert_eq!(banner(&s, &m, 1.0), Some(BannerShown { title: "Waiting for Veronica to answer…".into(), lower: Lower::None }));
         assert_eq!(banner(&s, &m, 5.0), None, "the line is gone after its time");
     }

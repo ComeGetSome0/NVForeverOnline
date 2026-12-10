@@ -37,6 +37,11 @@ pub struct PlayerView {
     pub pos: [f32; 3],
     /// What it carries: Editor ID (or the form id as hex when it has none) and count.
     pub items: Vec<(String, i32)>,
+    /// Its party's number (0: in none), whether it leads it, and the sessions of the
+    /// party's members (itself among them).
+    pub party: u32,
+    pub party_leader: bool,
+    pub party_members: Vec<u64>,
 }
 
 /// The world as the scripts read it this frame ([`crate::Host::set_view`]).
@@ -108,6 +113,9 @@ pub enum Event {
     /// A player pressed a button of a script's window (`p:window`), or closed it
     /// (`button` "" ). `package` owns the window.
     Ui { who: Who, package: String, window: String, button: String, selected: Option<u32>, input: Option<String> },
+    /// A player came into a party (`party`: its number); it left one (or the party ended).
+    PartyJoin { who: Who, party: u32 },
+    PartyLeave { who: Who, party: u32 },
     /// The server made (or refused) an action a script asked for ([`Action`]).
     ActionDone { package: String, id: u64, ok: bool, why: String },
 }
@@ -146,6 +154,8 @@ impl Event {
             Event::ObjectRespawn { .. } => "object_respawn",
             Event::QuestStart { .. } => "quest_start",
             Event::QuestRefused { .. } => "quest_refused",
+            Event::PartyJoin { .. } => "party_join",
+            Event::PartyLeave { .. } => "party_leave",
             Event::Ui { .. } => "ui",
             Event::ActionDone { .. } => "action_done",
         }
@@ -163,7 +173,7 @@ impl Event {
 /// The names `nvf.on` takes (an unknown one is an error at its call, so a typo shows at
 /// load).
 pub const EVENTS: &[&str] = &[
-    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "action_done",
+    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done",
 ];
 
 /// A question the server asks the scripts in the middle of its own work, for one value

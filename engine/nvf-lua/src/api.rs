@@ -112,6 +112,9 @@ impl UserData for PlayerRef {
         fields.add_field_method_get("xp", |lua, p| Ok(p.get(lua, |v| v.xp)));
         fields.add_field_method_get("hp", |lua, p| Ok(p.get(lua, |v| v.health)));
         fields.add_field_method_get("hp_max", |lua, p| Ok(p.get(lua, |v| v.health_max)));
+        // Its party's number (nil in none), whether it leads it.
+        fields.add_field_method_get("party", |lua, p| Ok(p.get(lua, |v| v.party).filter(|n| *n != 0)));
+        fields.add_field_method_get("party_leader", |lua, p| Ok(p.get(lua, |v| v.party_leader).unwrap_or(false)));
         fields.add_field_method_get("dead", |lua, p| Ok(p.get(lua, |v| v.dead)));
         fields.add_field_method_get("cell", |lua, p| Ok(p.get(lua, |v| v.cell.clone())));
         fields.add_field_method_get("cell_name", |lua, p| Ok(p.get(lua, |v| v.cell_name.clone())));
@@ -138,6 +141,15 @@ impl UserData for PlayerRef {
                 t.set(k, n)?;
             }
             Ok(Value::Table(t))
+        });
+        // The players of its party, itself among them (empty in none).
+        methods.add_method("party_members", |lua, p, ()| {
+            let v = view(lua);
+            let t = lua.create_table()?;
+            for m in v.player(p.session).map_or(&[][..], |me| me.party_members.as_slice()).iter().filter_map(|s| v.player(*s)) {
+                t.push(player_of(lua, m)?)?;
+            }
+            Ok(t)
         });
         methods.add_method("count", |lua, p, item: String| Ok(p.get(lua, |v| v.items.iter().filter(|(k, _)| k.eq_ignore_ascii_case(&item)).map(|(_, n)| *n).sum::<i32>())));
         methods.add_method("tell", |lua, p, t: String| {
@@ -314,6 +326,7 @@ pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
         Event::Death { who, killer } => vec![p(who)?, killer.as_deref().map_or(Ok(Value::Nil), s)?],
         Event::CellEnter { who, cell, from } => vec![p(who)?, s(cell)?, s(from)?],
         Event::LevelUp { who, level } => vec![p(who)?, Value::Integer(i64::from(*level))],
+        Event::PartyJoin { who, party } | Event::PartyLeave { who, party } => vec![p(who)?, Value::Integer(i64::from(*party))],
         Event::Xp { who, amount } => vec![p(who)?, Value::Number(*amount)],
         Event::ItemOp { who, kind, lines } => {
             let t = lua.create_table()?;

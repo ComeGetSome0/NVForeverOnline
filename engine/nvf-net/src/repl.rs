@@ -45,10 +45,12 @@ pub mod kind {
     pub const TERM: u8 = 14;
     /// Both ways: a window an online server's script shows ([`Window`], §26.63).
     pub const WINDOW: u8 = 15;
+    /// Both ways: an online server's parties ([`Party`], §26.83).
+    pub const PARTY: u8 = 16;
 }
 
 /// The lane an item goes on (`crate::rel`, online-server.md §26.52): the operations that
-/// touch no object's state (chat, notices, the game master's, barter and crafting, stakes,
+/// touch no object's state (chat, notices, the game master's, the parties', barter and crafting, stakes,
 /// containers' views and takes, accounts) on their own lane; from the host, a server's
 /// plugin list and files on the bulk lane; the object state, the snapshot and everything
 /// else (made and dropped items, a death, carried objects, digests) on the state lane, in
@@ -57,7 +59,7 @@ pub fn lane_of(item: &[u8], from_host: bool) -> crate::rel::Lane {
     use crate::rel::Lane;
     match item {
         [kind::ACCOUNT, 6 | 8, ..] if from_host => Lane::Bulk,
-        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT | kind::TERM | kind::WINDOW, ..] => Lane::Ops,
+        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT | kind::TERM | kind::WINDOW | kind::PARTY, ..] => Lane::Ops,
         _ => Lane::State,
     }
 }
@@ -217,6 +219,172 @@ pub fn unpack_gm(item: &[u8]) -> Option<Gm> {
     let m = match r.u8()? {
         0 => Gm::Role { admin: r.u8()? != 0 },
         1 => Gm::Spawn { form: r.u32()?, count: r.u32()? as i32 },
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
+/// An online server's parties (online-server.md §23, §26.83; the owner, 2026-12-10): the
+/// server owns them. A player's game asks (invite, answer, leave, kick, a ping for its
+/// party); the server says what the player's party is, who invites it, where its members
+/// are (for its maps: the players' own states reach only those near) and passes a ping on
+/// to the party alone. Players are named by their public ids (§26.57).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Party {
+    /// Client to server: invite `player` to this player's party (made by the first
+    /// invitation taken).
+    Invite { player: crate::net::PlayerId },
+    /// Client to server: this player's answer to the invitation it holds.
+    Answer { yes: bool },
+    /// Client to server: leave the party.
+    Leave,
+    /// Client to server: the leader sends `player` out of the party.
+    Kick { player: crate::net::PlayerId },
+    /// A ping (the game's own bytes, at most [`PARTY_PING_MAX`]). Client to server: this
+    /// player's, for its party (`from` 0). Server to client: member `from`'s.
+    Ping { from: crate::net::PlayerId, blob: Vec<u8> },
+    /// Server to client: this player's party, its leader and its members with their
+    /// names (the player itself among them); no members: it is in none.
+    State { leader: crate::net::PlayerId, members: Vec<(crate::net::PlayerId, String)> },
+    /// Server to client: `name` (`by`) invites this player; `by` 0: the invitation it
+    /// held is gone (answered, taken back, run out).
+    Invited { by: crate::net::PlayerId, name: String },
+    /// Server to client: where the party's other members are now.
+    Places { places: Vec<PartyPlace> },
+}
+
+/// A party's member for the others' maps ([`Party::Places`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartyPlace {
+    pub player: crate::net::PlayerId,
+    pub place: Place,
+    pub feet: [f32; 3],
+    pub yaw: f32,
+    /// Its health in percent of its full (0 to 100).
+    pub health: u8,
+}
+
+/// The most members one party's messages carry.
+pub const PARTY_MAX: usize = 16;
+/// The longest ping a party's message carries (bytes).
+pub const PARTY_PING_MAX: usize = 64;
+
+pub fn pack_party(m: &Party) -> Vec<u8> {
+    let mut b = vec![kind::PARTY];
+    let name = |b: &mut Vec<u8>, n: &str| {
+        let n = cut(n, CHAT_NAME_MAX);
+        b.push(n.len() as u8);
+        b.extend_from_slice(n.as_bytes());
+    };
+    match m {
+        Party::Invite { player } => {
+            b.push(0);
+            b.extend_from_slice(&player.to_le_bytes());
+        }
+        Party::Answer { yes } => b.extend_from_slice(&[1, *yes as u8]),
+        Party::Leave => b.push(2),
+        Party::Kick { player } => {
+            b.push(3);
+            b.extend_from_slice(&player.to_le_bytes());
+        }
+        Party::Ping { from, blob } => {
+            b.push(4);
+            b.extend_from_slice(&from.to_le_bytes());
+            let blob = &blob[..blob.len().min(PARTY_PING_MAX)];
+            b.push(blob.len() as u8);
+            b.extend_from_slice(blob);
+        }
+        Party::State { leader, members } => {
+            b.push(5);
+            b.extend_from_slice(&leader.to_le_bytes());
+            let members = &members[..members.len().min(PARTY_MAX)];
+            b.push(members.len() as u8);
+            for (id, n) in members {
+                b.extend_from_slice(&id.to_le_bytes());
+                name(&mut b, n);
+            }
+        }
+        Party::Invited { by, name: n } => {
+            b.push(6);
+            b.extend_from_slice(&by.to_le_bytes());
+            name(&mut b, n);
+        }
+        Party::Places { places } => {
+            b.push(7);
+            let places = &places[..places.len().min(PARTY_MAX)];
+            b.push(places.len() as u8);
+            for p in places {
+                b.extend_from_slice(&p.player.to_le_bytes());
+                let (inside, id) = match p.place {
+                    Place::Interior(c) => (1u8, c),
+                    Place::Exterior(w) => (0u8, w),
+                };
+                b.push(inside);
+                b.extend_from_slice(&id.to_le_bytes());
+                for v in p.feet.iter().chain([&p.yaw]) {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+                b.push(p.health.min(100));
+            }
+        }
+    }
+    b
+}
+
+pub fn unpack_party(item: &[u8]) -> Option<Party> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::PARTY {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let name = |r: &mut Reader| -> Option<String> {
+        let n = r.u8()? as usize;
+        (n <= CHAT_NAME_MAX).then_some(())?;
+        Some(String::from_utf8_lossy(r.take(n)?).into_owned())
+    };
+    let m = match r.u8()? {
+        0 => Party::Invite { player: r.u32()? },
+        1 => Party::Answer { yes: r.u8()? != 0 },
+        2 => Party::Leave,
+        3 => Party::Kick { player: r.u32()? },
+        4 => {
+            let from = r.u32()?;
+            let n = r.u8()? as usize;
+            (n <= PARTY_PING_MAX).then_some(())?;
+            Party::Ping { from, blob: r.take(n)?.to_vec() }
+        }
+        5 => {
+            let leader = r.u32()?;
+            let n = r.u8()? as usize;
+            (n <= PARTY_MAX).then_some(())?;
+            let mut members = Vec::with_capacity(n);
+            for _ in 0..n {
+                members.push((r.u32()?, name(&mut r)?));
+            }
+            Party::State { leader, members }
+        }
+        6 => Party::Invited { by: r.u32()?, name: name(&mut r)? },
+        7 => {
+            let n = r.u8()? as usize;
+            (n <= PARTY_MAX).then_some(())?;
+            let mut places = Vec::with_capacity(n);
+            for _ in 0..n {
+                let player = r.u32()?;
+                let inside = r.u8()?;
+                let id = r.u32()?;
+                let place = match inside {
+                    0 => Place::Exterior(id),
+                    1 => Place::Interior(id),
+                    _ => return None,
+                };
+                let (feet, yaw) = ([r.f32()?, r.f32()?, r.f32()?], r.f32()?);
+                if !feet.iter().chain([&yaw]).all(|v| v.is_finite()) {
+                    return None;
+                }
+                places.push(PartyPlace { player, place, feet, yaw, health: r.u8()?.min(100) });
+            }
+            Party::Places { places }
+        }
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2062,6 +2230,29 @@ mod tests {
             assert_eq!(unpack_gm(&b[..b.len() - 1]), None);
         }
         assert_eq!(unpack_gm(&pack_chat(&Chat::Say { channel: 0, text: "hi".into() })), None);
+    }
+
+    /// A party's messages go there and back; one cut short, or of another kind, is none.
+    #[test]
+    fn party_messages_round_trip() {
+        let place = PartyPlace { player: 70_002, place: Place::Interior(0x0010_5E7A), feet: [1.5, -2.0, 300.25], yaw: 1.25, health: 80 };
+        for m in [
+            Party::Invite { player: 70_001 },
+            Party::Answer { yes: true },
+            Party::Leave,
+            Party::Kick { player: 70_003 },
+            Party::Ping { from: 0, blob: vec![1, 2, 3] },
+            Party::State { leader: 70_001, members: vec![(70_001, "Ann".into()), (70_002, "Боб".into())] },
+            Party::State { leader: 0, members: Vec::new() },
+            Party::Invited { by: 70_001, name: "Ann".into() },
+            Party::Places { places: vec![place, PartyPlace { place: Place::Exterior(0x000D_A726), ..place }] },
+        ] {
+            let b = pack_party(&m);
+            assert_eq!(unpack_party(&b), Some(m));
+            assert_eq!(unpack_party(&b[..b.len() - 1]), None);
+        }
+        assert_eq!(unpack_party(&pack_gm(&Gm::Role { admin: true })), None);
+        assert_eq!(lane_of(&pack_party(&Party::Leave), false), crate::rel::Lane::Ops);
     }
 
     #[test]

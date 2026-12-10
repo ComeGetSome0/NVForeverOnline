@@ -1,12 +1,13 @@
 //! The game's side of the online game: the other players' characters as the server keeps
 //! them ([`character`]), their rules ([`rules`], [`perks`]), the services NPCs give them
-//! ([`services`]) and their kills and hits ([`kills`]), and the rules of the
+//! ([`services`]) and their kills and hits ([`kills`]), their parties ([`party`]), and the rules of the
 //! server's operations on items ([`ops`]) and its bank ([`bank`]) (docs/design/online-server.md).
 
 pub mod bank;
 pub mod character;
 pub mod kills;
 pub mod ops;
+pub mod party;
 pub mod perks;
 pub mod rules;
 pub mod services;

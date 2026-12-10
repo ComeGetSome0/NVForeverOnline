@@ -1,8 +1,9 @@
-//! The interaction wheel: two halves (Trade on the left, Play Caravan on the right; the
-//! duel at the top is gone, owner 2026-12-09), picked as the weapon wheel's are
-//! (`crate::weapon_wheel`): the pointer's movement since it opened, or the right stick on a
-//! controller (both through [`crate::weapon_wheel::steer`]), past
-//! [`crate::weapon_wheel::DEAD_ZONE`]; 1 and 2 pick by key.
+//! The interaction wheel: three slices (Party at the top, Trade lower right, Play Caravan
+//! lower left; the duel that stood at the top is gone, owner 2026-12-09, and the party took
+//! its place, owner 2026-12-10), picked as the weapon wheel's are (`crate::weapon_wheel`):
+//! the pointer's movement since it opened, or the right stick on a controller (both through
+//! [`crate::weapon_wheel::steer`]), past [`crate::weapon_wheel::DEAD_ZONE`]; 1 to 3 pick by
+//! key.
 //! A slice with a reason it cannot be chosen shows the reason and does nothing.
 
 use crate::online::PlayerId;
@@ -13,8 +14,8 @@ use bevy::math::Vec2;
 pub const SLICES: usize = Kind::ALL.len();
 /// Each slice's span, degrees.
 pub const SPAN: f32 = 360.0 / SLICES as f32;
-/// The first slice's middle, degrees clockwise from straight up (the left half).
-const FIRST: f32 = 270.0;
+/// The first slice's middle, degrees clockwise from straight up (the top).
+const FIRST: f32 = 0.0;
 
 /// A slice's middle, degrees clockwise from straight up.
 pub fn angle_of(i: usize) -> f32 {
@@ -36,6 +37,9 @@ pub struct Wheel {
     pointer: Vec2,
     /// Why each slice cannot be chosen, if it cannot.
     pub refusals: [Option<String>; SLICES],
+    /// A slice's own words, where they are not its kind's (the Party slice: invite, remove
+    /// or leave, `crate::online::party::Slice`).
+    pub labels: [Option<String>; SLICES],
 }
 
 /// What a frame of input did.
@@ -52,7 +56,7 @@ pub enum Step {
 
 impl Wheel {
     pub fn new(with: PlayerId, name: String) -> Wheel {
-        Wheel { with, name, picked: 0, pointer: Vec2::ZERO, refusals: Default::default() }
+        Wheel { with, name, picked: 0, pointer: Vec2::ZERO, refusals: Default::default(), labels: Default::default() }
     }
 
     /// One frame: the pointer's movement, the right stick (y down; `None` off a controller),
@@ -81,6 +85,11 @@ impl Wheel {
         }
     }
 
+    /// Slice `i`'s words.
+    pub fn label(&self, i: usize) -> &str {
+        self.labels[i].as_deref().unwrap_or(Kind::ALL[i].label())
+    }
+
     fn choose(&self) -> Step {
         match &self.refusals[self.picked] {
             Some(why) => Step::Refused(why.clone()),
@@ -101,39 +110,44 @@ mod tests {
             assert_eq!(slice_at(point(angle_of(i) + SPAN / 2.0 - 5.0, 100.0)), i);
             assert_eq!(slice_at(point(angle_of(i) - SPAN / 2.0 + 5.0, 100.0)), i);
         }
-        assert_eq!(Kind::ALL, [Kind::Trade, Kind::Caravan]);
-        assert_eq!(slice_at(Vec2::new(-100.0, 0.0)), 0, "left: Trade");
-        assert_eq!(slice_at(Vec2::new(100.0, 0.0)), 1, "right: Play Caravan");
+        assert_eq!(Kind::ALL, [Kind::Party, Kind::Trade, Kind::Caravan]);
+        assert_eq!(slice_at(Vec2::new(0.0, -100.0)), 0, "up: Party");
+        assert_eq!(slice_at(Vec2::new(100.0, 60.0)), 1, "lower right: Trade");
+        assert_eq!(slice_at(Vec2::new(-100.0, 60.0)), 2, "lower left: Play Caravan");
     }
 
     #[test]
     fn picking_and_refusals() {
         let mut w = Wheel::new(1, "B".into());
         assert_eq!(w.step(Vec2::new(5.0, 0.0), None, None, false, false), Step::Nothing, "inside the dead zone");
-        assert_eq!(w.step(point(angle_of(1), 150.0), None, None, false, false), Step::Moved);
-        assert_eq!(w.picked, 1);
+        assert_eq!(w.step(point(angle_of(2), 150.0), None, None, false, false), Step::Moved);
+        assert_eq!(w.picked, 2);
         assert_eq!(w.step(Vec2::ZERO, None, None, true, false), Step::Chose(Kind::Caravan));
-        w.refusals[0] = Some("Not now".into());
-        assert_eq!(w.step(Vec2::ZERO, None, Some(0), false, false), Step::Refused("Not now".into()));
-        assert_eq!(w.step(Vec2::ZERO, None, Some(1), false, false), Step::Chose(Kind::Caravan));
-        assert_eq!(w.step(Vec2::ZERO, None, Some(2), false, false), Step::Nothing, "no third slice");
+        w.refusals[1] = Some("Not now".into());
+        assert_eq!(w.step(Vec2::ZERO, None, Some(1), false, false), Step::Refused("Not now".into()));
+        assert_eq!(w.step(Vec2::ZERO, None, Some(2), false, false), Step::Chose(Kind::Caravan));
+        assert_eq!(w.step(Vec2::ZERO, None, Some(0), false, false), Step::Chose(Kind::Party));
+        assert_eq!(w.step(Vec2::ZERO, None, Some(3), false, false), Step::Nothing, "no fourth slice");
         assert_eq!(w.step(Vec2::ZERO, None, None, false, true), Step::Cancelled);
+        assert_eq!(w.label(1), "Trade");
+        w.labels[0] = Some("Leave Party".into());
+        assert_eq!(w.label(0), "Leave Party");
     }
 
     #[test]
     fn the_right_stick_picks_as_on_the_weapon_wheel() {
         let mut w = Wheel::new(1, "B".into());
-        // Right (Play Caravan), pushed past the stick's dead zone: picked at once.
-        let right = point(angle_of(1), 0.9);
-        assert_eq!(w.step(Vec2::ZERO, Some(right), None, false, false), Step::Moved);
-        assert_eq!(w.picked, 1);
+        // Lower left (Play Caravan), pushed past the stick's dead zone: picked at once.
+        let caravan = point(angle_of(2), 0.9);
+        assert_eq!(w.step(Vec2::ZERO, Some(caravan), None, false, false), Step::Moved);
+        assert_eq!(w.picked, 2);
         // Let go: the pick stays; the mouse moving a little does not undo it.
         assert_eq!(w.step(Vec2::new(3.0, 0.0), Some(Vec2::ZERO), None, false, false), Step::Nothing);
-        assert_eq!(w.picked, 1);
+        assert_eq!(w.picked, 2);
         // A light touch, inside the stick's dead zone, changes nothing.
-        assert_eq!(w.step(Vec2::ZERO, Some(point(angle_of(0), 0.3)), None, false, false), Step::Nothing);
+        assert_eq!(w.step(Vec2::ZERO, Some(point(angle_of(1), 0.3)), None, false, false), Step::Nothing);
         // Pushed toward Trade, then A asks.
-        assert_eq!(w.step(Vec2::ZERO, Some(point(angle_of(0), 1.0)), None, false, false), Step::Moved);
-        assert_eq!(w.step(Vec2::ZERO, Some(point(angle_of(0), 1.0)), None, true, false), Step::Chose(Kind::Trade));
+        assert_eq!(w.step(Vec2::ZERO, Some(point(angle_of(1), 1.0)), None, false, false), Step::Moved);
+        assert_eq!(w.step(Vec2::ZERO, Some(point(angle_of(1), 1.0)), None, true, false), Step::Chose(Kind::Trade));
     }
 }

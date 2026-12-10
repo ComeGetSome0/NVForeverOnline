@@ -12,6 +12,7 @@
 //!   folder; `plugins` and `admins` are lists: an array of names, or one string split at
 //!   spaces or commas with a name with spaces in double quotes; an empty value is left out.
 //! - `[bank]` is the bank's settings (§26.59, `online::bank::KEYS`), not options.
+//! - `[party]` is the parties' settings (§26.83, `online::party::KEYS`), not options.
 //!
 //! The server's other settings files (`events`, `loot`, `vendors`) are TOML too, read by
 //! [`read_toml`]. A file of the builds before online stage 9 (`server.ini`, `*.txt`) is
@@ -196,8 +197,9 @@ fn switch(v: &str) -> Option<bool> {
 /// naming its key.
 pub fn options(sections: &[Section], dir: &Path, args: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    // `[bank]` is the bank's own (`online::bank::settings_from`), no options.
-    for (key, val) in sections.iter().filter(|s| s.name != "bank").flat_map(|s| s.keys.iter()) {
+    // `[bank]` is the bank's own (`online::bank::settings_from`), `[party]` the parties'
+    // (`online::party::settings_from`): no options.
+    for (key, val) in sections.iter().filter(|s| s.name != "bank" && s.name != "party").flat_map(|s| s.keys.iter()) {
         let Some(&(_, flag, kind)) = KEYS.iter().find(|(k, ..)| k == key) else {
             let known: Vec<&str> = KEYS.iter().map(|(k, ..)| *k).collect();
             return Err(format!("unknown key {key:?} (known: {})", known.join(", ")));
@@ -306,7 +308,14 @@ pub fn with_server_config(mut args: Vec<String>) -> Vec<String> {
         crate::online::bank::set_settings(b);
         Ok(())
     };
-    match read_toml(&text).and_then(|s| bank(&s).and_then(|()| options(&s, &dir, &args))) {
+    let party = |s: &[Section]| -> Result<(), String> {
+        let keys: Vec<(String, Val)> = s.iter().filter(|s| s.name == "party").flat_map(|s| s.keys.iter().cloned()).collect();
+        let p = crate::online::party::settings_from(&keys)?;
+        eprintln!("server: the parties: {}", crate::online::party::shown(&p));
+        crate::online::party::set_settings(p);
+        Ok(())
+    };
+    match read_toml(&text).and_then(|s| bank(&s).and_then(|()| party(&s)).and_then(|()| options(&s, &dir, &args))) {
         Ok(more) => {
             eprintln!("server: settings from {}: {}", path.display(), if more.is_empty() { "none over the command line".to_string() } else { more.join(" ") });
             args.extend(more);
@@ -386,5 +395,7 @@ mod tests {
         assert!(opts(text, Path::new("."), &line(&[])).is_ok());
         let keys: Vec<(String, Val)> = read_toml(text).unwrap().into_iter().filter(|s| s.name == "bank").flat_map(|s| s.keys).collect();
         assert_eq!(crate::online::bank::settings_from(&keys), Ok(crate::online::bank::Settings::default()), "the template's [bank] is the defaults");
+        let keys: Vec<(String, Val)> = read_toml(text).unwrap().into_iter().filter(|s| s.name == "party").flat_map(|s| s.keys).collect();
+        assert_eq!(crate::online::party::settings_from(&keys), Ok(crate::online::party::Settings::default()), "the template's [party] is the defaults");
     }
 }

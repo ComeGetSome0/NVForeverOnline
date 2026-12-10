@@ -1,10 +1,11 @@
 //! Kill credit in online play (private fork, not upstream): who earns what for a kill when
 //! several players fight (plan §4.2, owner, 2026-11-18) [design].
 //!
-//! - The killer earns 100 % of the kill's XP, as in the original. Each other player "in
-//!   combat with that target" earns [`ONLINE_KILL_XP_SHARE`] of it, rounded down, at least
-//!   1; in combat: the target had that player as a combat target, or that player hit it
-//!   within the last [`SHARE_WINDOW`] game seconds. Nobody else, whatever the distance.
+//! - The killer earns the kill's XP, as in the original. A player in no party shares it
+//!   with nobody, whoever else fought the target (the owner, 2026-12-10; until then every
+//!   other player in combat with the target earned half). A killer in a party
+//!   ([`crate::online::party`]) splits it with the party's members near the kill, in
+//!   equal parts, whether they fought or not ([`crate::online::party::split`]).
 //! - The kill's XP is computed once ([`Game::kill_xp`]); its 40 % damage threshold
 //!   (`iXPDeathRewardHealthThreshold`) counts every player's damage together, with the
 //!   hired companions' as before.
@@ -24,12 +25,9 @@ use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The share of a kill's XP each other player in combat with the target earns [design:
-/// plan §4.2, owner, 2026-11-18; a lobby setting later].
-pub const ONLINE_KILL_XP_SHARE: f64 = 0.5;
-
 /// How recent (game seconds) a player's hit must be for the player to be in combat with
-/// the target [design: plan §4.2, owner, 2026-11-18].
+/// the target ([`Game::in_combat_with`]: an event's participants who hit an actor,
+/// `crate::online_fns`) [design: plan §4.2, owner, 2026-11-18].
 pub const SHARE_WINDOW: f64 = 10.0;
 
 /// What a guest earned for a kill on the host, for the guest's own character.
@@ -80,15 +78,6 @@ pub struct OnlineKills {
     pub hits_out: Vec<HitCredit>,
 }
 
-/// The other players' share of `xp`: [`ONLINE_KILL_XP_SHARE`], rounded down, at least 1
-/// (none of no XP).
-pub fn share_of(xp: f64) -> f64 {
-    if xp <= 0.0 {
-        return 0.0;
-    }
-    (xp * ONLINE_KILL_XP_SHARE).floor().max(1.0)
-}
-
 impl Game<'_> {
     /// `attacker` hit `target` for `dealt` health: noted when the attacker is a player.
     pub(crate) fn note_player_hit(&mut self, target: FormId, attacker: FormId, dealt: f64) {
@@ -117,8 +106,8 @@ impl Game<'_> {
         self.online_kills.credits.push(KillCredit { player: guest, target, target_base: base, npc, xp: 0.0, karma, killer: true, infamy });
     }
 
-    /// `target` died by `killer`'s hand (a hit or an effect): the kill's XP for every
-    /// player owed some. The host's part is awarded now and given back (after its perks);
+    /// `target` died by `killer`'s hand (a hit or an effect): the kill's XP for the killer
+    /// and its party's members near it. The host's part is awarded now and given back (after its perks);
     /// the guests' parts are queued. Nothing when the killer is no player nor a
     /// companion earning the player XP ([`Game::kill_earns_xp`]).
     pub(crate) fn kill_credit(&mut self, target: FormId, killer: Option<FormId>) -> f64 {
@@ -134,28 +123,23 @@ impl Game<'_> {
             return 0.0;
         }
         let xp = self.kill_xp(target);
-        let share = share_of(xp);
-        // The host: all of it for its own (or its companion's) kill, a share in combat.
-        let host = if !guest_killer {
-            xp
-        } else if self.in_combat_with(FormId::PLAYER_REF, target) {
-            share
-        } else {
-            0.0
-        };
-        let guests: Vec<FormId> = self.online_actors.keys().copied().collect();
+        // Whose kill it is: the guest's, or the host's (its own or its companion's).
+        let owner = if guest_killer { killer } else { FormId::PLAYER_REF };
+        // Its party's members near the kill share it; a player in no party has it all.
+        let mates = self.party_mates_near(owner, target);
+        let each = crate::online::party::split(xp, mates.len() + 1, self.online_parties.xp_bonus);
+        let host = if owner == FormId::PLAYER_REF || mates.contains(&FormId::PLAYER_REF) { each } else { 0.0 };
         let base = crate::functions::base_of(self, target);
         let npc = base.and_then(|b| self.data.actors.get(&b)).is_some_and(|d| &d.sig == b"NPC_");
-        for g in guests {
-            if g == killer {
-                // Its kill's credit was queued by `Game::die`, with the karma.
-                match self.online_kills.credits.iter_mut().rev().find(|c| c.player == g && c.target == target && c.killer) {
-                    Some(c) => c.xp = xp,
-                    None => self.online_kills.credits.push(KillCredit { player: g, target, target_base: base, npc, xp, karma: 0.0, killer: true, infamy: Vec::new() }),
-                }
-            } else if share > 0.0 && self.in_combat_with(g, target) {
-                self.online_kills.credits.push(KillCredit { player: g, target, target_base: base, npc, xp: share, karma: 0.0, killer: false, infamy: Vec::new() });
+        if guest_killer {
+            // Its kill's credit was queued by `Game::die`, with the karma.
+            match self.online_kills.credits.iter_mut().rev().find(|c| c.player == killer && c.target == target && c.killer) {
+                Some(c) => c.xp = each,
+                None => self.online_kills.credits.push(KillCredit { player: killer, target, target_base: base, npc, xp: each, karma: 0.0, killer: true, infamy: Vec::new() }),
             }
+        }
+        for m in mates.into_iter().filter(|m| each > 0.0 && *m != FormId::PLAYER_REF) {
+            self.online_kills.credits.push(KillCredit { player: m, target, target_base: base, npc, xp: each, karma: 0.0, killer: false, infamy: Vec::new() });
         }
         crate::experience::award(self, crate::experience::Source::Kill, host)
     }

@@ -11,6 +11,7 @@
 //!   screen.
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
+//! - **`/party ...`** from any player goes to the parties (`online::party`, §26.83).
 //! - **`/pay <name> <caps>`** from any player goes to the bank (`online::terminals`,
 //!   §26.61), not to the chat.
 
@@ -60,7 +61,7 @@ fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]
 }
 
 /// The server, each frame (module notes).
-pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, mut chats: ResMut<Chats>, sessions: Res<crate::online::Sessions>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
+pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, mut chats: ResMut<Chats>, mut parties: ResMut<super::party::Parties>, sessions: Res<crate::online::Sessions>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
     let heard = std::mem::take(&mut chats.inbox);
     let Some(link) = online_state.link.as_ref() else { return };
     let now = time.elapsed_secs();
@@ -87,6 +88,14 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
                 let rest = it.next().unwrap_or("").trim().to_string();
                 info!("chat: {}: /pay {rest}", p.name);
                 pays.push((session, rest));
+                continue;
+            }
+            // `/party ...`: any player's, the parties' (`online::party`, §26.83).
+            let mut it = words.splitn(2, char::is_whitespace);
+            if it.next().is_some_and(|w| w.eq_ignore_ascii_case("party")) {
+                let rest = it.next().unwrap_or("").trim().to_string();
+                info!("chat: {}: /party {rest}", p.name);
+                parties.lines.push((session, rest));
                 continue;
             }
             // A script's command (§26.63): its package hears it; an admin's only for admins.

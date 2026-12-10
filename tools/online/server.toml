@@ -196,6 +196,17 @@ pay-anywhere = false
 # than 20 transfers from one account in an hour is one too.
 alert-over = 10000
 
+[party]
+# Parties of players (online-server.md section 26.83): made on the interaction wheel or with
+# the chat's /party. Each key may be left out: its default is given.
+# The most players in one party (2 to 16).
+max-members = 6
+# How near a kill a party's member earns its part of the kill's XP, in game units.
+xp-range = 5000
+# Percent of a kill's XP added for each member beyond the first before it is split between
+# them (0: the XP is only split).
+xp-bonus = 0
+
 [experiments]
 # The server predicts players' movement from their key presses: on or off.
 predict = 'off'

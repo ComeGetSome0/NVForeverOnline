@@ -146,6 +146,7 @@ mod stash;
 mod trade;
 pub mod chat;
 mod gm;
+pub(crate) mod party;
 pub mod life;
 pub mod zones;
 mod standing;
@@ -552,6 +553,7 @@ impl Plugin for OnlinePlugin {
             .init_resource::<ClientPresentation>()
             .init_resource::<chat::Chats>()
             .init_resource::<gm::Gms>()
+            .init_resource::<party::Parties>()
             .init_resource::<zones::Zones>()
             .init_resource::<campfires::Shared>()
             .insert_resource(role());
@@ -1658,6 +1660,7 @@ fn pipboy_share(
     mut live: ResMut<nvf_play::menu::LiveMenu>,
     mut vats: ResMut<nvf_play::vats_mode::VatsMode>,
     rt: Option<ResMut<nvf_play::rt_vats::RtVats>>,
+    party: Option<Res<nvf_play::online::party::PartyState>>,
 ) {
     use nvf_play::pipboy::glance::{Check, Mate};
     let in_session = online_state.link.is_some();
@@ -1688,8 +1691,11 @@ fn pipboy_share(
     }
     let mut want = std::collections::HashMap::new();
     let mut seen = Vec::new();
-    // An online server's players are not on each other's maps (owner, 2026-12-01).
-    let on_map = !online_state.server_heard();
+    // An online server's players are not on each other's maps (owner, 2026-12-01), but
+    // for this player's party (owner, 2026-12-10; §26.83), which no map's mark is a way
+    // to travel to.
+    let server = online_state.server_heard();
+    let member = |id: PlayerId| party.as_deref().is_some_and(|p| p.is_member(id));
     for (&id, p) in &online_state.peers {
         let Some(&(_, newest)) = p.samples.back() else { continue };
         let check = Check::from_code(newest.pipboy);
@@ -1711,9 +1717,16 @@ fn pipboy_share(
                 reference: p.reference(),
                 head: p.head.clone(),
                 combat: more(nvf_net::net::more_flag::COMBAT),
-                no_travel: more(nvf_net::net::more_flag::NO_TRAVEL),
-                on_map,
+                no_travel: server || more(nvf_net::net::more_flag::NO_TRAVEL),
+                on_map: !server || member(id),
             });
+        }
+    }
+    // The party's members too far for their own states to reach this game: where the
+    // server last said they are.
+    if let Some(party) = party.as_deref().filter(|_| server) {
+        for m in party.places.iter().filter(|m| party.is_member(m.player) && online_state.peers.iter().all(|(&id, p)| id != m.player || p.lost || p.samples.is_empty())) {
+            seen.push(Mate { name: label(m.player, party.name(m.player).unwrap_or("")), interior: m.interior, world: m.world, feet: m.feet, yaw: m.yaw, reference: 0, head: String::new(), combat: false, no_travel: true, on_map: true });
         }
     }
     if checks.0 != want {

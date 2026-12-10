@@ -3637,6 +3637,10 @@ default) with a leader, made by invitation and left at will; it lasts while it h
 members, across their logins (kept in the database, §16). Not a clan (§22): a party is
 for playing together now, a clan for belonging.
 
+Built so far (§26.83, 2026-12-10): the parties themselves, a kill's XP split between the
+members near it, the ping and the maps for the party alone, and what scripts ask. Not yet:
+parties kept across log-ins, group quests, the HUD and the party chat.
+
 - **Shared XP.** A kill's XP goes to every member within a distance of the kill (a
   setting, 5000 units by default), each its own share (co-op's kill credit, `coop_kills`,
   already shares a kill's XP among the players fighting it: a party's members share it
@@ -6918,3 +6922,75 @@ The owner asked for the four findings of §26.82 to be fixed. On `online/batch-2
 
 The online game's own attributes window (`nvf_play::special_window`, no script's menu) is
 in `script_menu` too: its values, the points left and the row chosen.
+
+### 26.83 Parties: made on the wheel, a kill's XP split, the ping and the map for the party alone (2026-12-10)
+
+The owner, 2026-12-10: server-owned parties (invite, accept, leave, kick, a leader), made on
+the interaction wheel; XP split between a party's members and no sharing outside a party; the
+ping (C) only inside a party and for its members alone; "let the party's members be seen on
+the map"; and made so that quests can ask who is in a party later. This is §23's first part
+(branch `online/party-0`, protocol 190). [design] throughout; clippy only, no build and no
+live check yet (the batch's).
+
+- **The server's book** (`nvforever::online::party`, `Book`, pure and tested): a party is a
+  leader and its members, at most `[party] max-members` (6). A player in no party invites
+  another, and the first invitation taken makes the party with the inviter its leader; in a
+  party only the leader invites and sends a member out; anyone leaves. A leader leaving
+  hands the party to the member longest in it; a party left with one member is no more. An
+  invitation waits 30 real seconds; a player holds one invitation at a time. A player whose
+  session ends leaves its party: **parties are not kept by the database** (§23 wants them
+  kept across log-ins; that is left).
+- **Asked two ways.** The interaction wheel (§26.6's Trade and Caravan wheel,
+  `nvf_play::online::social`) has a third slice, Party, at the top: on a player outside the
+  party it reads "Invite to Party", on a member "Remove from Party" (the leader's) or "Leave
+  Party". The wheel still opens on Trade. The invited player sees the social screens' Y/N
+  prompt ("<name> invites you to a party"). The slice's picture is
+  `Interface\Icons\NVForever\social_party.dds`, the owner's to add (no picture of the game
+  is named for it; without the file the slice shows its words only). The chat's `/party`
+  does the same by name: `/party` (who is in it), `invite <name>`, `accept`, `decline`,
+  `leave`, `kick <name>`; a name is a character's whole name or the one that starts so. The
+  answers are notices in the player's language (`[party]` of `tools/online/lang/*.toml`).
+- **Over the link** (`nvf_net::repl::Party`, kind 16, the operations lane): a player's
+  `Invite`, `Answer`, `Leave`, `Kick`, `Ping`; the server's `State` (leader and members
+  with names, on every change), `Invited` (the invitation held, or none), `Places` (the
+  other members, once a second) and `Ping` (a member's, named by the server). The server
+  only hears a player in the world (`Phase::Playing`).
+- **XP.** Before this a kill gave its killer all of its XP and every other player in the
+  fight half of it (`fnv_game::online::kills`, `ONLINE_KILL_XP_SHARE`). That share is
+  gone: **a player in no party shares with nobody**. In a party the kill's XP is split in
+  equal parts (rounded down, at least 1) between the killer and the members within
+  `[party] xp-range` (5000 units) of the kill in its space; `xp-bonus` percent is added for
+  each member beyond the first before the split (0 by default: a party earns no more than
+  one player, only together). A member far away or elsewhere earns nothing of it and takes
+  no part. The server puts the membership on its game by stand-in actor
+  (`Game::set_online_parties`), so the rule is the game's own. No other XP (quests, skill
+  uses, discoveries) was shared before, and none is now.
+- **The ping** (`nvf_play::world_marks`): on a server C pings only in a party ("Pings are
+  for your party. Invite a player first." otherwise), goes to the server as `Party::Ping`
+  and from there to the party's other members alone. A game on a server shows only the
+  pings the server sends it. Left: the old table action (`tables::game::PING`) is still
+  passed on by the network layer, so a changed client could send one, which honest clients
+  now drop on a server; and the server does not read a ping's bytes beyond their length (64).
+- **The maps.** On a server no player was on another's map (2026-12-01). Now the party's
+  members are, on the Pip-Boy's world and local maps and the glance's
+  (`pipboy::glance::OnlineMates`): a member near is drawn from its own state, a member too
+  far for its state to reach this game from `Party::Places`. A member's mark is not a way
+  to travel to it on a server. Players outside the party stay off the map.
+- **For quests and scripts.** `fnv_game::online::party`: `Game::party_of(actor)`,
+  `party_members`, `in_same_party`, `party_leader`. Lua: `p.party` (the party's number, nil
+  in none), `p.party_leader`, `p:party_members()`, and the events `party_join(p, party)` and
+  `party_leave(p, party)` (a party's last member hears `party_leave` when it ends). §23's
+  group quests (one copy of a quest for a party), its script functions, the party's health
+  on the HUD and a party chat are not built.
+- **Settings**: `[party]` in server.toml, `max-members` (2 to 16), `xp-range`, `xp-bonus`.
+- **Netbots** take no part: they ignore the new messages and send none.
+
+For the batch's live check: the Party slice on another player and the Y/N prompt; `/party`
+with its refusals; two members near a kill each get half its XP, a third player beside them
+none, a member in another cell none while the killer gets all; C outside a party is
+refused, inside it the other member sees and hears the ping and a third player does not; a
+member in another cell is on the world map and gone from it after `/party leave`; a member
+closing its game leaves the party (the last one is told it is no more).
+
+Left for the batch too: `golden-packets.txt` is still protocol 189's (no test was run here);
+it is rewritten with `NVF_GOLDEN_WRITE=1` on nvf-net's golden test, as for 189.

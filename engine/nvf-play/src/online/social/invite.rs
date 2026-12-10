@@ -14,6 +14,7 @@ pub fn invite_line(name: &str, kind: Kind) -> String {
     match kind {
         Kind::Trade => format!("{name} would like to trade"),
         Kind::Caravan => format!("{name} would like to play caravan"),
+        Kind::Party => format!("{name} invites you to a party"),
     }
 }
 
