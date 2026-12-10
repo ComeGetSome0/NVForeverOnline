@@ -116,27 +116,24 @@ vats system", with the archive of the mod RealtimeVatsNV 1.0.0.
 - When the locked target dies the lock moves to the nearest visible hostile within
   `fChainMaxRange` 1500 units and `fChainMaxAngle` 90° of the view, on the same limb
   [documented: toml; hypothesis: the limb is kept]. With none, the lock ends.
-- Every hit of the player on the locked target charges the meter by `fCritChargePerHit`
-  0.2 [documented: toml]; each projectile that lands counts [hypothesis].
-- With a full meter F (`iKeyCrit`) arms the next hit: it deals `fCritDamageMult` 3 times
-  its damage and counts as a critical hit (the weapon's critical effect applies)
-  [documented: the multiplier; hypothesis: that it multiplies the damage dealt after armour
-  and gives the critical effect]. The same shot's other projectiles landing that frame are
-  critical too; the critical itself charges nothing [hypothesis].
-- With `bNoNaturalCrits` the player's hits are critical no other way: no rolled critical
-  and no sneak attack critical [documented: toml]. The sneak attack's damage multiplier
-  stays [hypothesis]. This holds whenever real-time VATS is active, locked or not
-  [hypothesis].
-- The meter is kept between locks [hypothesis].
+- **Criticals: no meter** (owner, 2026-12-10: "в real time vats я бы вообще вырезал
+  заряжание крита. Пусть просто стреляет и крит прокает как и обычно"). A lock-on hit rolls
+  its critical as any hit does (the critical chance from Luck, the weapon and the perks,
+  sneak attack criticals included: `fnv_combat::damage::hit`); online the server judges it
+  (`online::server::hits`). The mod's critical meter (`fCritChargePerHit` a hit), its key
+  (`iKeyCrit`, F) arming a hit of `fCritDamageMult` 3 times the damage, and `bNoNaturalCrits`
+  (no rolled criticals) are cut, solo and online alike [design: the owner's words; they
+  were documented: toml]. An INI that still has those four settings is read without them
+  (`fnv_combat::rt_vats::RETIRED`, logged as retired) and they are not written.
 
 ## 7. Keys and the HUD
 
-- While locked, the game's own bindings of X, C, Z and F are held back (`bFreeGameKeys`):
-  Weapon Bash, Ping, Grab and Toggle POV [documented: toml; the fork's two added].
+- While locked, the game's own bindings of X, C and Z are held back (`bFreeGameKeys`):
+  Weapon Bash, Ping and Grab [documented: toml; the fork's two added]. F (the cut critical
+  key) stays the game's (Toggle POV).
 - The HUD: the aimed limb lit with VATS's hatched limb highlight (`bLimbHighlight`), and
   beside it (`fPanelGap` 60 units) a panel with the target's name, the limb and the chance,
-  the limb's condition meter, the critical meter ("F) CRITICAL" when full, "CRITICAL
-  ARMED") and the keys ("Target [Right Mouse]  Return [V]", as bound), in the HUD's font and
+  the limb's condition meter and the keys ("Target [Right Mouse]  Return [V]", as bound), in the HUD's font and
   colour [design: our own panel; the owner, above, for the highlight in place of the mod's
   mark].
 - Sounds: the base game's `UIVATS*` records, as VATS mode [design].
@@ -145,9 +142,9 @@ vats system", with the archive of the mod RealtimeVatsNV 1.0.0.
 
 - Each player's lock is their own; the other players see nothing of it.
 - A guest's lock-on shots and hits go to the host as its other shots do: the guest works
-  out the hit and the damage (the critical's ×3 included) and the relayed hit carries what
-  was dealt. No new message, no protocol change.
-- Action Points and the critical meter are each player's own.
+  out the hit and the damage and the relayed hit carries what was dealt; the server judges
+  the hit and its critical by its own rules. No new message, no protocol change.
+- Action Points are each player's own.
 
 ## 9. Settings
 

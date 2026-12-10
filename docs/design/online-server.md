@@ -6279,3 +6279,98 @@ owner's server.toml and database (port 27990) with a windowed player and a headl
   no sound of the store after the respawn.
 **Left for the owner**: a locked door with `unlock = 'doors'` (none that is not key-only was
 found near Goodsprings for a check).
+
+### 26.70 Damage numbers on players, the damage taken, and the criticals looked at (2026-12-10)
+
+The owner's playtest of the batch build (2026-12-10): the numbers (§26.67) showed over
+NPCs only, and no critical was seen.
+
+**Why none showed over a player.** A hit on another player's stand-in is not the server
+game's own hit: the game passes it on (`CombatStats::online_hits`) for that player's game
+to apply, the server taking its armour step first (stage 2). So it never reached
+`Game::hit`, which is where hit credit is made, and the hitting player heard nothing.
+Now, where the server sends that hit to its player (`stand_ins`, the line `online: <by>
+hit player <n> for <d>`), it also sends the hitting player a hit credit with the damage
+after the stand-in's armour and the server's word on the critical. Protocol **188**:
+`Progress::HitCredit` carries `player`, the hit player's public id (0 for an NPC); the
+client stands the number over that player's puppet (its `SocialMates` entry by id), not by
+guessing the last actor struck, and such a credit counts to no challenge (a hit on a
+player never did). Golden packets to be written again for 188 (`NVF_GOLDEN_WRITE=1`).
+
+**The damage taken.** Every hit on this player that the server sends (an NPC's or a
+player's, `RemoteHit` on the player, `combat::remote_hits`) shows as a red "-n" over the
+player's own body when that is on the screen (third person), else just under the
+crosshair (60 % down the screen), a critical marked as the dealt ones are. Log: `combat
+text: took <n>[ (critical)]`. The setting's note says so.
+
+**The criticals.** The chain was read end to end and holds: the client rolls a critical by
+the game's rules (`damage::hit`, Luck × the weapon's multiplier, e.g. 5 % at Luck 5 with a
+9mm pistol), sends it in the hit, the server takes it while the player's criticals stay
+within what that chance gives (§26.22; the first ones always), reckons the hit as a
+critical, applies it, and its hit credit says critical. So a critical comes about once in
+twenty hits at Luck 5; a short fight may well show none. To tell from a playtest's log,
+the server now logs each critical it takes: `hits: player <n>'s critical on <ref> taken
+(<p> % chance[, a sneak attack])`, next to the refusals it logged already (`refused
+critical: ... more criticals than a <p> % chance gives`). A sneak attack is always a
+critical.
+
+**Checked**: clippy (`nvf-net`, `nvf-play`, `nvforever`, `--all-targets -D warnings`).
+Built on its own at the owner's word (release-quick, golden packets rewritten for 188),
+test build and zip e3bf0e788. Live check: a server, a windowed client (BatchTwo) and a
+netbot (Tester1, a game master) that walks up to it and shoots five pistol hits, two of
+them critical. The server logged `hit player 2` five times and `hits: player 3's critical
+on ... taken (10.0 % chance)` twice; the client logged `combat text: took 6`, `took 6
+(critical)`, `took 5`, `took 6 (critical)`, `took 5`, and its screenshot shows the red `-6`.
+The other side (a windowed shooter seeing its number over a puppet) was not seen live: the
+test aid's hits from a client at 631 units were refused by the server's reach check (407);
+it goes through the same HitCredit path as an NPC hit, which batch 1 saw.
+
+### 26.71 Rolled criticals back online (2026-12-10)
+
+The owner's playtest log had about 150 hits and no critical, with Luck 7 and Finesse
+(about 12 % a hit). The cause: online, V is always real-time VATS, and its
+`bNoNaturalCrits` (on by default, after the mod) left the player's hits critical only
+through the lock's meter. The owner chose to have the rolled criticals back online: the
+hits roll by the game's rules (Luck, the weapon, perks) and the meter's armed critical
+comes on top; `bNoNaturalCrits` still holds solo real-time VATS
+(`nvf_play::rt_vats::publish`, docs/spec-notes/realtime-vats.md). The server already
+judges a client's critical against its chance (§26.70).
+
+**Checked** (test build 943c1aaa6): a windowed client, its character raised with the
+server's `run on BatchTwo player.resurrect`, shot three spawned young bighorners with the 9mm
+pistol: 24 hits went to the server, and one of them was rolled critical (`hits: player 2's
+critical on 0xFF01BDA0 taken (10.0 % chance)`, 55 dealt where the plain hits dealt 23). It
+landed on a bighorner the hit before had killed, so no number rose for it: a hit on a body
+gets no credit back.
+
+### 26.76 Real-time VATS without its critical meter: lock-on hits roll criticals as any hit (2026-12-10)
+
+*Number provisional: written on `online/rtvats-crits-0`, made from `online/fct-players-0`
+(6821e2b29, not yet in `online/p1-server`: it holds §26.70-71, where the rolled criticals
+came back online); the batch merge numbers it in order with the other notes of 2026-12-10.*
+
+The owner, 2026-12-10: "в real time vats я бы вообще вырезал заряжание крита. Пусть просто
+стреляет и крит прокает как и обычно". Done for real-time VATS everywhere (online, and solo
+with the V.A.T.S. style Real time), behind no setting: nothing in single player needs the
+meter.
+
+- **Cut** (`nvf_play::rt_vats`, `fnv_combat::rt_vats`, `nvf_play::combat::LockLink`): the
+  critical meter (`CritMeter`, `fCritChargePerHit` a hit), its key F (`iKeyCrit`; F is no
+  longer held back from the game while locked), the armed critical of `fCritDamageMult` 3
+  times the damage (`LockLink::crit_armed`, `crit_now`, its shotgun-pellet rule), and
+  `bNoNaturalCrits` (`LockLink::no_crits`, which turned the player's rolled criticals off;
+  §26.71 had kept it for solo only). The panel beside the aimed limb lost the critical
+  meter and its line ("F) CRITICAL", "CRITICAL ARMED") and is shorter by them.
+- **Now**: a lock-on hit rolls its critical as any hit does (`fnv_combat::damage::hit`:
+  Luck, the weapon, perks, sneak attack criticals). The lock still hears of each hit
+  (`LockEvent::Hit { critical }` is now the rolled critical): log `realtime vats: hit for
+  <n>[: critical]`, and the summary's `criticals` counts rolled ones. Online the server
+  already judges a hit's critical by its own roll (`online::server::hits`, §26.71); it had no
+  special case for the armed critical, so nothing changed there.
+- **Settings**: the four are retired (`fnv_combat::rt_vats::RETIRED`): an INI that has them
+  logs `realtime vats: [RealtimeVats] <name> is retired and ignored`, and a section written
+  with the defaults no longer has them. docs/spec-notes/realtime-vats.md §6-8 say so.
+
+**Live check for the batch**: lock on (V) a hostile and shoot: no meter on the panel, F
+toggles the view as outside the lock; now and then `realtime vats: hit for …: critical` in the
+client's log and, online, `hits: player N's critical on … taken` on the server.

@@ -18,8 +18,19 @@
 //! that player, which this screen draws as a puppet of its own: a target this screen does
 //! not know is taken as the actor this player struck last ([`STRUCK_WINDOW`]).
 //!
-//! Setting `combat-text` (Online group, on at first). Log line: `combat text: <n> on
-//! <ref>[ (critical)]` for each number shown.
+//! On players too (§26.70): an online server's hit on another player's stand-in is applied
+//! by that player's own game, not the server's, so it gave no hit credit; now the server
+//! sends the hitting player one with the hit player's public id
+//! (`HitCredit::player`), and the number stands over that player's puppet here
+//! ([`Heard::player`]; such a credit counts to no challenge). And the damage this player
+//! takes, an NPC's hit or another player's, as the server sends it (`RemoteHit` on this
+//! player, `crate::combat::remote_hits`): a red "-n" over its own body when that is on the
+//! screen (third person), else just under the crosshair ([`TAKEN_AT`]), a critical's
+//! marked the same way.
+//!
+//! Setting `combat-text` (Online group, on at first). Log lines: `combat text: <n> on
+//! <ref>[ (critical)]` for each number shown, `combat text: took <n>[ (critical)]` for the
+//! damage taken.
 
 use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
@@ -60,13 +71,28 @@ const ASIDE: [f32; 5] = [0.0, 0.018, -0.018, 0.009, -0.009];
 const STEPS: f32 = 12.0;
 /// The words' dark edge, against a bright sky (interface units), as the health bars'.
 const EDGE: f32 = 1.25;
+/// Where the damage this player takes shows when its own body is not on the screen (first
+/// person), as parts of the screen: just under the crosshair [design].
+pub const TAKEN_AT: Vec2 = Vec2::new(0.5, 0.6);
+
+/// One hit credit heard (`crate::online::progress`): the server's target, the public id of
+/// the player it hit (0: an NPC), the damage, critical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heard {
+    pub target: u32,
+    pub player: u32,
+    pub dealt: u32,
+    pub critical: bool,
+}
 
 /// The setting and the numbers.
 #[derive(Resource, Debug)]
 pub struct CombatText {
     pub on: bool,
-    /// Hit credit heard and not yet placed: the server's target, the damage, critical.
-    pub heard: Vec<(u32, u32, bool)>,
+    /// Hit credit heard and not yet placed.
+    pub heard: Vec<Heard>,
+    /// Damage this player took and not yet shown, and whether it was a critical.
+    pub taken: Vec<(f32, bool)>,
     shown: Vec<Pop>,
     /// The actors this player struck lately, and when (this run's seconds).
     struck: Vec<(u32, f32)>,
@@ -75,7 +101,7 @@ pub struct CombatText {
 
 impl Default for CombatText {
     fn default() -> Self {
-        Self { on: true, heard: Vec::new(), shown: Vec::new(), struck: Vec::new(), count: 0 }
+        Self { on: true, heard: Vec::new(), taken: Vec::new(), shown: Vec::new(), struck: Vec::new(), count: 0 }
     }
 }
 
@@ -88,16 +114,19 @@ struct Pop {
     feet: [f32; 3],
     dealt: u32,
     critical: bool,
+    /// Damage this player took (red, "-n"), not dealt.
+    taken: bool,
     born: f32,
     aside: f32,
 }
 
-/// What a number shows: the damage, a critical's marked.
-pub fn pop_text(dealt: u32, critical: bool, crit_word: &str) -> String {
+/// What a number shows: the damage (taken: "-n"), a critical's marked.
+pub fn pop_text(dealt: u32, critical: bool, taken: bool, crit_word: &str) -> String {
+    let n = if taken { format!("-{dealt}") } else { dealt.to_string() };
     if critical {
-        format!("{crit_word} {dealt}")
+        format!("{crit_word} {n}")
     } else {
-        dealt.to_string()
+        n
     }
 }
 
@@ -151,7 +180,7 @@ impl Plugin for CombatTextPlugin {
                 key: "combat-text",
                 group: "Online",
                 label: "Damage numbers",
-                note: "On: the damage of each of your hits on an online server rises over what it struck, a critical's marked. Off: not shown.",
+                note: "On: on an online server, the damage of your hits rises over what they struck and the damage you take shows in red; a critical's marked. Off: not shown.",
                 switches: "",
                 get: |w| w.resource::<CombatText>().on,
                 set: |w, on| {
@@ -187,13 +216,24 @@ fn place(
     let now = time.elapsed_secs();
     let text = &mut *text;
     let heard = std::mem::take(&mut text.heard);
+    let taken = std::mem::take(&mut text.taken);
     if !text.on {
         text.shown.clear();
         return;
     }
-    for (target, dealt, critical) in heard {
+    for (amount, critical) in taken {
+        let dealt = amount.max(0.0).round() as u32;
+        if dealt == 0 {
+            continue;
+        }
+        info!("combat text: took {dealt}{}", if critical { " (critical)" } else { "" });
+        text.shown.push(Pop { reference: FormId::PLAYER_REF.0, feet: [0.0; 3], dealt, critical, taken: true, born: now, aside: 0.0 });
+    }
+    for Heard { target, player, dealt, critical } in heard {
         let known = |r: u32| bodies.iter().any(|v| v.0 == r) || mates.mates.iter().any(|m| m.reference == r) || sim.as_deref().is_some_and(|s| s.world.peek(FormId(r)).is_some());
-        let Some(reference) = anchor(target, known, &text.struck, now) else {
+        // Another player: its puppet here, by its public id.
+        let mate = (player != 0).then(|| mates.mates.iter().find(|m| m.id == player).map(|m| m.reference)).flatten();
+        let Some(reference) = mate.or_else(|| anchor(target, known, &text.struck, now)) else {
             info!("combat text: {dealt} on {target:08X} not shown: no such actor here");
             continue;
         };
@@ -201,7 +241,7 @@ fn place(
         info!("combat text: {dealt} on {reference:08X}{}{}", if critical { " (critical)" } else { "" }, if reference != target { format!(" (the server's {target:08X})") } else { String::new() });
         let aside = ASIDE[text.count as usize % ASIDE.len()];
         text.count = text.count.wrapping_add(1);
-        text.shown.push(Pop { reference, feet, dealt, critical, born: now, aside });
+        text.shown.push(Pop { reference, feet, dealt, critical, taken: false, born: now, aside });
         if text.shown.len() > MAX_SHOWN {
             text.shown.remove(0);
         }
@@ -214,6 +254,7 @@ fn place(
 struct Look {
     dealt: u32,
     critical: bool,
+    taken: bool,
     alpha: f32,
     scale: f32,
 }
@@ -254,12 +295,15 @@ fn draw(
                 p.feet = f;
             }
             let at = [p.feet[0], p.feet[1], p.feet[2] + BODY_LIFT];
-            let Some((s, true)) = crate::world_marks::on_screen(cam, ct, size, at) else { continue };
+            let seen = crate::world_marks::on_screen(cam, ct, size, at).filter(|(s, front)| *front && (0.0..=1.0).contains(&s.x) && (0.0..=1.0).contains(&s.y)).map(|(s, _)| s);
+            // This player's own body off the screen (first person): under the crosshair.
+            let at_body = seen.filter(|_| !p.taken || bodies.iter().any(|(v, _)| v.0 == p.reference));
+            let Some(s) = at_body.or(p.taken.then_some(TAKEN_AT)) else { continue };
             let s = Vec2::new(s.x + p.aside * size.y / size.x.max(1.0), s.y - rise);
             if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                 continue;
             }
-            want.push((Look { dealt: p.dealt, critical: p.critical, alpha, scale }, s));
+            want.push((Look { dealt: p.dealt, critical: p.critical, taken: p.taken, alpha, scale }, s));
         }
     }
     if !want.is_empty() && kit.is_none() {
@@ -291,8 +335,15 @@ fn draw(
             None => last.push((look.clone(), root)),
         }
         // A critical's word in the letters the font has ([`writable`]).
-        let shown = pop_text(look.dealt, look.critical, word);
-        let color = if look.critical { Color::srgb_u8(255, 208, 64) } else { Color::srgb_u8(255, 255, 255) }.with_alpha(look.alpha);
+        let shown = pop_text(look.dealt, look.critical, look.taken, word);
+        // Dealt: white, a critical gold; taken: the hostile red, a critical brighter.
+        let color = match (look.taken, look.critical) {
+            (false, false) => Color::srgb_u8(255, 255, 255),
+            (false, true) => Color::srgb_u8(255, 208, 64),
+            (true, false) => crate::reticle::crime_colour(),
+            (true, true) => Color::srgb_u8(255, 120, 90),
+        }
+        .with_alpha(look.alpha);
         let edge = Color::BLACK.with_alpha(look.alpha * 0.9);
         commands.entity(root).with_children(|p| {
             let Some(line) = kit.font.lines(&shown, None).into_iter().next() else { return };
@@ -311,8 +362,10 @@ mod tests {
 
     #[test]
     fn a_number_tells_its_damage_and_a_critical_is_marked() {
-        assert_eq!(pop_text(37, false, "Crit"), "37");
-        assert_eq!(pop_text(84, true, "Crit"), "Crit 84");
+        assert_eq!(pop_text(37, false, false, "Crit"), "37");
+        assert_eq!(pop_text(84, true, false, "Crit"), "Crit 84");
+        assert_eq!(pop_text(12, false, true, "Crit"), "-12");
+        assert_eq!(pop_text(30, true, true, "Crit"), "Crit -30");
     }
 
     #[test]

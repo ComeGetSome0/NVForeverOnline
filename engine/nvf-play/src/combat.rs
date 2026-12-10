@@ -1274,14 +1274,6 @@ pub struct LockLink {
     /// percent: a gun's shot is rolled on the chance and leaves straight at the point, or
     /// wide of it on a miss.
     pub aim: Option<(V3, f32)>,
-    /// The player's hits are critical only through the lock's meter (`bNoNaturalCrits`).
-    pub no_crits: bool,
-    /// The damage multiplier of the armed critical: the player's next hit on the target
-    /// takes it.
-    pub crit_armed: Option<f32>,
-    /// The critical taken this frame: the other projectiles of the same shot (a
-    /// shotgun's pellets) landing with it are critical too [hypothesis].
-    pub crit_now: Option<f32>,
     /// What happened since the lock last looked.
     pub events: Vec<LockEvent>,
 }
@@ -1292,9 +1284,9 @@ pub enum LockEvent {
     /// A shot left for the locked target: its chance (percent), the roll (0 to 100) and
     /// whether it hit.
     Shot { chance: f32, rolled: f32, hit: bool },
-    /// A hit landed on the locked target for `dealt`; `critical` is the multiplier of the
-    /// lock's critical when it was one.
-    Hit { dealt: f32, critical: Option<f32> },
+    /// A hit landed on the locked target for `dealt`; `critical`: it rolled a critical
+    /// (as any hit does: the lock's own critical meter is cut, realtime-vats.md §6).
+    Hit { dealt: f32, critical: bool },
 }
 
 #[derive(Resource)]
@@ -4821,6 +4813,10 @@ fn remote_hits_land(state: Res<State<crate::PlayState>>, keep: Option<Res<crate:
     *state.get() == crate::PlayState::Dialogue || crate::online::minigames::tables::world_runs(state.get(), &keep.map_or(crate::online::minigames::tables::KeepWorld(false), |k| *k))
 }
 
+/// What [`remote_hits`] works on besides the world: the combat, the physics and the damage
+/// numbers (`crate::combat_text`).
+type RemoteHitParts<'w> = (Option<ResMut<'w, Combat>>, Option<ResMut<'w, PhysState>>, Option<ResMut<'w, crate::combat_text::CombatText>>);
+
 /// Hits from another game ([`RemoteHit`]: an online guest's on this host's actors), applied
 /// as this game's own are.
 fn remote_hits(
@@ -4830,7 +4826,7 @@ fn remote_hits(
     mut script: Option<ResMut<ScriptState>>,
     mut feedback: ResMut<HitFeedback>,
     mut messages: MessageWriter<ActorHit>,
-    (mut combat, mut phys): (Option<ResMut<Combat>>, Option<ResMut<PhysState>>),
+    (mut combat, mut phys, mut combat_text): RemoteHitParts,
 ) {
     for RemoteHit { by, hit, by_rules } in remote.read().copied() {
         // A shot on a placed object (not an actor): its hit blocks run, as `by`'s, and it
@@ -4872,6 +4868,10 @@ fn remote_hits(
             if !is_online {
                 dealt = armoured_damage(c, script.as_deref_mut(), &mut sim, by, hit.target, &hit);
             }
+        }
+        // The damage this player takes, as its number (`crate::combat_text`, §26.70).
+        if let (FormId::PLAYER_REF, Some(t)) = (hit.target, combat_text.as_deref_mut()) {
+            t.taken.push((dealt, hit.critical));
         }
         // Passed on (an online server's hit on another player's actor): its armour step
         // goes with it.
@@ -5444,7 +5444,6 @@ fn melee(
             let dt_v = bash_blow.as_ref().map_or(dt_v, |(_, b)| fnv_combat::bash::pierced_dt(dt_v, b.piercing));
             let mut a = attacker(script.as_deref_mut(), &mut sim, &c.rules, FormId::PLAYER_REF, &w, vats_mark.is_some());
             a.sneaking = sneak_attack(script.as_deref(), FormId::PLAYER_REF, control.sneak, target);
-            a.no_crits = c.lock.no_crits;
             let bp = body_part(c, &parts, actor, hit.part);
             let part = bp.as_ref().map_or_else(HitPart::default, BodyPart::hit_part);
             // The player's tweak: sneak criticals on the head only [design: docs/design/tweaks.md].
@@ -6974,8 +6973,6 @@ fn fly(
         // The player's tweak: sneak criticals with melee only [design: docs/design/tweaks.md].
         let melee_only = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.sneak_criticals_melee_only);
         a.sneaking = !melee_only && p.actor.is_some_and(|t| sneak_attack(script.as_deref(), shooter, p.by.sneaking, FormId(t as u32)));
-        // Under real-time VATS the player's hits are critical through its meter only.
-        a.no_crits = shooter == FormId::PLAYER_REF && c.lock.no_crits;
         let part = bp.as_ref().map_or_else(HitPart::default, BodyPart::hit_part);
         // The player's tweak: sneak criticals on the head only [design: docs/design/tweaks.md].
         if !part.head && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.sneak_criticals_head_only) {
@@ -7051,18 +7048,11 @@ fn fly(
         let (dt_v, dr) = target_armor(c, script.as_deref_mut(), &mut sim, target);
         let resist = target_resist(script.as_deref_mut(), &mut sim, target, &w);
         let nerve = companion_nerve(script.as_deref_mut(), &mut sim, target);
-        let mut d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target { dt: dt_v, dr, resist, nerve, ..Target::default() }, &ap, &tp, roll);
+        let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target { dt: dt_v, dr, resist, nerve, ..Target::default() }, &ap, &tp, roll);
         // The player's hit on the target of the real-time VATS lock (`crate::rt_vats`): the
-        // armed critical multiplies what it deals, and with it the same shot's other
-        // projectiles landing this frame; the lock hears of every hit (realtime-vats.md §6).
+        // lock hears of every hit, its rolled critical with it (realtime-vats.md §6).
         if shooter == FormId::PLAYER_REF && c.lock.target == Some(target) && !d.miss {
-            let mult = c.lock.crit_armed.take().or(c.lock.crit_now);
-            c.lock.crit_now = mult;
-            if let Some(m) = mult {
-                d.dealt *= m;
-                d.critical = true;
-            }
-            c.lock.events.push(LockEvent::Hit { dealt: d.dealt, critical: mult });
+            c.lock.events.push(LockEvent::Hit { dealt: d.dealt, critical: d.critical });
         }
         log_hit_perks(shooter, Some(target), &ap, &tp, &d);
         // The ammo's Fatigue Mod (AMEF type 5: the bean bag's 250) takes that much fatigue,

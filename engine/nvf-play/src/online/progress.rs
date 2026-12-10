@@ -32,7 +32,8 @@ pub enum Role {
 pub enum Shared {
     /// Kill credit for player `to` (`fnv_game::online::kills`).
     KillCredit { to: u8, target: u32, target_base: u32, npc: bool, xp: u32, karma: i32, killer: bool, infamy: Vec<(u32, i32)> },
-    HitCredit { to: u8, target: u32, weapon: u32, part: u32, dealt: u32, critical: bool, crippled: bool },
+    /// `player`: the public id of the player it hit (0: an NPC; `net::Progress::HitCredit`).
+    HitCredit { to: u8, target: u32, weapon: u32, part: u32, dealt: u32, critical: bool, crippled: bool, player: u32 },
     /// An online server's event reward for player `to` (`fnv_game::online_fns`;
     /// nvf-net `net::Progress::OnlineReward`).
     OnlineReward { to: u8, quest: u32, xp: u32, caps: u32, item: u32, count: u32 },
@@ -186,7 +187,16 @@ fn take_inbox(
                     say(&mut corner, format!("+{got} XP"));
                 }
             }
-            Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
+            Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled, player } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
+                // Its number over what it struck: the damage the host's game dealt
+                // (`crate::combat_text`, online-server.md §26.67, §26.70).
+                if let Some(t) = combat_text.as_deref_mut() {
+                    t.heard.push(crate::combat_text::Heard { target, player, dealt, critical });
+                }
+                // A hit on another player counts to no challenge (it never did).
+                if player != 0 {
+                    continue;
+                }
                 let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 let h = fnv_game::online::kills::HitCredit {
                     player: FormId::PLAYER_REF,
@@ -198,11 +208,6 @@ fn take_inbox(
                     crippled,
                 };
                 rt.game.take_online_hit_credit(&h);
-                // Its number over what it struck: the damage the host's game dealt
-                // (`crate::combat_text`, online-server.md §26.67).
-                if let Some(t) = combat_text.as_deref_mut() {
-                    t.heard.push((target, dealt, critical));
-                }
             }
             other => debug!("online: dropped {other:?} from player {}", id + 1),
         }
@@ -237,7 +242,7 @@ fn send_out(mut p: ResMut<OnlineProgress>, script: Option<ResMut<ScriptState>>) 
     }
     for h in rt.game.take_online_hit_credits() {
         let Some(to) = id_of(h.player) else { continue };
-        credits.push(Shared::HitCredit { to, target: h.target.0, weapon: h.weapon.map_or(0, |w| w.0), part: h.part.unwrap_or(u32::MAX), dealt: h.dealt.max(0.0).round() as u32, critical: h.critical, crippled: h.crippled });
+        credits.push(Shared::HitCredit { to, target: h.target.0, weapon: h.weapon.map_or(0, |w| w.0), part: h.part.unwrap_or(u32::MAX), dealt: h.dealt.max(0.0).round() as u32, critical: h.critical, crippled: h.crippled, player: 0 });
     }
     // What the server's scripts gave its players or took, each to its own player.
     for c in rt.game.take_player_changes() {

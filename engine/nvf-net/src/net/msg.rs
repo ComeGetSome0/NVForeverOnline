@@ -434,8 +434,10 @@ pub enum Progress {
     /// `infamy`: the guest's own seen-murder infamy by reputation (whole points).
     KillCredit { to: u8, target: u32, target_base: u32, npc: bool, xp: u32, karma: i32, killer: bool, infamy: Vec<(u32, i32)> },
     /// A guest's own hit, for its hit and damage challenges (`weapon`/`part` 0 and
-    /// `u32::MAX` for none). Only the host's are taken.
-    HitCredit { to: u8, target: u32, weapon: u32, part: u32, dealt: u32, critical: bool, crippled: bool },
+    /// `u32::MAX` for none), and its damage number (online-server.md §26.70). `player`:
+    /// the public id of the player it hit (an online server's hit on another player,
+    /// which counts to no challenge), 0 for an NPC. Only the host's are taken.
+    HitCredit { to: u8, target: u32, weapon: u32, part: u32, dealt: u32, critical: bool, crippled: bool, player: PlayerId },
     /// An online server's event reward for player `to` alone (`fnv_game::online_fns`,
     /// RewardParticipants): `xp`, `caps`, and `count` of `item` (0 for none), for `quest`.
     /// Only the host's are taken.

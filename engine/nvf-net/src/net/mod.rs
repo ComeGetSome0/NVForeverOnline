@@ -194,7 +194,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// `repl::kind::WINDOW`).
 /// 187 (26.65): the server tells each player the contents of the containers and bodies
 /// near it, and their changes (`repl::Stash::Glance`).
-pub const VERSION: u16 = 187;
+/// 188 (26.70): a hit credit names the player it hit (`Progress::HitCredit::player`), for
+/// the damage numbers over the other players.
+pub const VERSION: u16 = 188;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);
