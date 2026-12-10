@@ -6274,6 +6274,8 @@ owner's server.toml and database (port 27990) with a windowed player and a headl
   back at the Goodsprings mailbox; the other player's game logged "online: BatchOne came
   back elsewhere: drawn anew standing there";
 - no `QueueHigh` or `Overflow` in any run.
-**Left for the owner**: a locked door with `unlock = 'doors'` (no key-only one near
-Goodsprings was found for a check), the death cell's sounds after a respawn by ear, Quick
-Loot's E and R and "[Empty]" by eye.
+- the owner, on the batch build with the test folder's `join.cmd` [observed by the owner]:
+  Quick Loot works on a server; killed in Chet's store and back at the Goodsprings mailbox,
+  no sound of the store after the respawn.
+**Left for the owner**: a locked door with `unlock = 'doors'` (none that is not key-only was
+found near Goodsprings for a check).
