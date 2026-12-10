@@ -80,7 +80,9 @@ input)`.
 `can_login(account, address)`, `can_damage(attacker, victim)`, `can_take(p, container, item)`
 → `true`, or `false, "why"`; `damage(attacker, victim, amount)`, `xp_reward(p, amount, why)`,
 `barter_price(p, merchant, price, buying)` → a number or `nil`. `can_damage` and `damage`
-are asked of a player's hit on a player, so only with the server's `pvp = 'on'`.
+are asked of a player's hit on a player, so only with the server's `pvp = 'on'`. `damage`
+gets the damage after the victim's armour (DT, DR, its perks), and the number it gives is
+what the victim takes (its limb damage scaled with it).
 
 **Commands** `nvf.command(name, {admin = bool, help = text}, fn(p, args, line))`: `/name`
 in the chat (an admin's only for admins) or `name` at the console (`p` nil).

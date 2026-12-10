@@ -5941,7 +5941,8 @@ and notices their own way, everything else (heal, kill, actor values, spawns, lo
 quest's start and stage) as console lines on the server's game. The hooks are asked in
 the middle of their systems: the chat (`chat_filter`, then the `chat` event; `/name` runs
 a script's command, an admin's only for admins), the accounts (`can_login`), a player's hit
-on a player (`can_damage`, `damage`: after the safe zones, so only with `pvp = 'on'`),
+on a player (`can_damage`, `damage`: after the safe zones, so only with `pvp = 'on'`;
+`damage` gets the damage after the victim's armour and gives what the victim takes, §26.75),
 the progression (`xp_reward` on a kill's and an event reward's XP: the character and the
 player's screen get the same number; the `kill` event), the barter (`barter_price` when the
 barter opens, on the price of a unit of value; the factor kept for that player and merchant
@@ -6279,3 +6280,28 @@ owner's server.toml and database (port 27990) with a windowed player and a headl
   no sound of the store after the respawn.
 **Left for the owner**: a locked door with `unlock = 'doors'` (none that is not key-only was
 found near Goodsprings for a check).
+
+### 26.75 The Lua `damage` hook holds for a player's hit on a player (2026-12-10)
+
+*Number provisional: written on `online/lua-damage-pvp-0` (from `online/p1-server` 3fb371aa0);
+the batch merge numbers it in order with the other notes of 2026-12-10.*
+
+**What was wrong** [observed in the code]: the `damage` hook (§26.63) was asked where a
+player's hit is heard (`online::events`) and its answer was put in the hit's `dealt`; but a
+hit on a player's stand-in then gets the server's armour step (`stand_ins`,
+`armoured_damage`), which works the damage out again from the damage before armour
+(`RelayedHit::armour`'s `raw`). So the hook's number was thrown away: a script that halved
+PvP damage or doubled it changed nothing.
+
+**Now**: the hook is asked in `stand_ins`, after the armour step and the `npc-damage`
+multiplier, for a hit whose attacker and target are both players' stand-ins (the sessions
+by their stand-ins). It gets the damage after the victim's armour (DT, DR, resistances, the
+victim's perks: §26.74), and its number is what the victim takes; the limb damage is scaled
+with it, as the armour step scales it. Log: `online: <attacker>'s hit on <victim>: <n>
+after armour, <m> by a script` when the number changes. `can_damage` stays where it was
+(refused hits are refused before anything else). The API note of §26.63 and
+`tools/online/scripts/README.md` say which value the hook sees.
+
+**Live check for the batch**: a package with `nvf.hook("damage", function(a, v, n) return n
+/ 2 end)` and `pvp = 'on'`; one netbot or player hits another: the server's line `… after
+armour, … by a script` with half, and the victim's health falls by that.
