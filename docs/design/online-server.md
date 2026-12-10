@@ -6342,3 +6342,13 @@ pistol: 24 hits went to the server, and one of them was rolled critical (`hits: 
 critical on 0xFF01BDA0 taken (10.0 % chance)`, 55 dealt where the plain hits dealt 23). It
 landed on a bighorner the hit before had killed, so no number rose for it: a hit on a body
 gets no credit back.
+
+### 26.89 Damage numbers in the game's look (2026-12-10)
+
+The owner asked for the numbers in the game's style: "Обычные попадания янтарные, крит -
+красный". The hits dealt are now drawn in the HUD's own colour (amber, or what the settings
+page set the HUD to), a critical in the HUD's hostile red (255, 67, 42), the damage taken in
+a darker red (214, 48, 30) so it tells apart from a critical. The black outline gave way
+to a halo of the number's own colour, dark, as the HUD's glow font stands out over the
+world (`nvf_play::combat_text::pop_rgb`). Built on online/fct-players-0 (it is in batch 3;
+p1-server has not the damage taken yet). Clippy only; the look awaits the batch build.
