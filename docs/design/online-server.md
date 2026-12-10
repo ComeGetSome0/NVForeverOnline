@@ -6552,3 +6552,29 @@ the state message has four bytes more, so the batch runs the nvf-net golden test
 inventory, Service Rifle loaded with AP, shoots an NPC in armour right after a reload: no
 `hits: … damage … (its ammunition's armour changes)` line on the server; then with hollow
 points loaded, the same. A netbot (unjudged) is no check of this.
+
+### 26.73 A body looted stays dressed (2026-12-10)
+
+Branch `online/corpse-undress-0` (from `online/p1-server` 3fb371aa0). No protocol, database
+or save change. (26.70-26.72 are taken by `online/fct-players-0` and `online/profile-0`.)
+
+**The owner's report** (2026-12-10): a dead NPC's body loses what it wears as it is looted;
+before, when its menu opened, now as soon as the crosshair is on it (Quick Loot opens it,
+§26.65).
+
+**Why** [observed in the code]: a client puts the server's view of an open container
+(`Stash::View`, form and count only) in its world. For a pocket and a merchant it kept what
+the owner wears, for a container or a body it made the inventory anew of plain stacks: the
+body's worn items, put on it by the server's look (`World::wear_as`), lost their worn mark
+and the corpse was drawn without them. Quick Loot on a server watches its body as an open
+menu, so the view, and the undressing, came with the crosshair. (The glances' mirror,
+§26.65, already kept the extra data.)
+
+**Fix** [design] (`stash::held_as`): a container's or a body's view, as the glances' mirror,
+keeps this game's stacks with their extra data (worn first, then a condition or mods) as far
+as the server's counts go, and adds the rest plain; what the server no longer holds goes
+(a taken armour leaves the body). Test `a_bodys_view_keeps_what_it_wears`.
+
+**Checked**: clippy (`nvforever`, `--all-targets -D warnings`) only; the build and live
+check are the next batch's. What it should see: aiming at and looting a dead NPC (Quick
+Loot on and off, the menu) leaves its body dressed; taking its armour takes it off the body.
