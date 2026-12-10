@@ -709,14 +709,7 @@ pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &S
     let mut rows = Drawn::default();
     let root = Node { overflow: Overflow::clip(), ..at(0.0, 0.0, CANVAS.x, CANVAS.y) };
     commands.spawn((ScreenRoot, root, UiTargetCamera(camera), Name::new("Terminal screen"))).with_children(|c| {
-        // [design] Keep the texture/vignette, accounting for its contribution in the
-        // undercoat. Both layers stay beneath ink; compose_screen mirrors this order.
-        // Both are raised by what the scanlines take away on average (`lifted`).
-        let undercoat = if faces.background.is_some() { screen_color() } else { compose_screen(Color::NONE, None) };
-        c.spawn((at(0.0, 0.0, CANVAS.x, CANVAS.y), BackgroundColor(lifted(undercoat, faces.scan_kept))));
-        if let Some(image) = &faces.background {
-            c.spawn((at(0.0, 0.0, CANVAS.x, CANVAS.y), ImageNode { color: lifted(BACKGROUND_TINT, faces.scan_kept).with_alpha(BACKGROUND_ALPHA), image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) }));
-        }
+        glass(c, faces);
         match &session.page {
             Page::Hacking(h) => hacking_page(c, &faces.text, &faces.lit, h, cursor_on),
             Page::LockedOut(lines) => lockout_page(c, &faces.text, lines),
@@ -724,11 +717,29 @@ pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &S
             Page::Remote(v) => remote_page(c, &faces.text, &faces.lit, v, session.reference, cursor_on, &mut rows),
         }
         // [design] Over everything on the canvas, under the monitor's glare (§2, §7).
-        if let Some(lines) = &faces.scanlines {
-            c.spawn((at(0.0, 0.0, CANVAS.x, CANVAS.y), ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(lines.clone()) }));
-        }
+        scanlines(c, faces);
     });
     rows
+}
+
+/// The glass under a canvas's ink: the undercoat and the tinted background picture (also
+/// under the online log-in screen, `crate::account_screen`).
+pub fn glass(c: &mut ChildSpawnerCommands, faces: &Faces) {
+    // [design] Keep the texture/vignette, accounting for its contribution in the
+    // undercoat. Both layers stay beneath ink; compose_screen mirrors this order.
+    // Both are raised by what the scanlines take away on average (`lifted`).
+    let undercoat = if faces.background.is_some() { screen_color() } else { compose_screen(Color::NONE, None) };
+    c.spawn((at(0.0, 0.0, CANVAS.x, CANVAS.y), BackgroundColor(lifted(undercoat, faces.scan_kept))));
+    if let Some(image) = &faces.background {
+        c.spawn((at(0.0, 0.0, CANVAS.x, CANVAS.y), ImageNode { color: lifted(BACKGROUND_TINT, faces.scan_kept).with_alpha(BACKGROUND_ALPHA), image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) }));
+    }
+}
+
+/// The scanlines across a whole canvas ([`glass`]'s other half).
+pub fn scanlines(c: &mut ChildSpawnerCommands, faces: &Faces) {
+    if let Some(lines) = &faces.scanlines {
+        c.spawn((at(0.0, 0.0, CANVAS.x, CANVAS.y), ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(lines.clone()) }));
+    }
 }
 
 /// [design] `glass` raised so that, with the scanlines keeping `kept` of its light on
