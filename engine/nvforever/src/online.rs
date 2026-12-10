@@ -1354,6 +1354,29 @@ impl Peer {
         self.purge = true;
     }
 
+    /// Whether this game still hears it at `now` (seconds of `Time`): its newest state is
+    /// younger than [`OUT_OF_HEARING`], or it is lost (its body is kept, greyed). One not
+    /// heard has no body here ([`draw`]) and is not "here" for the name tags, the wheel and
+    /// the rest ([`social_mates`]): its newest state is only where it was last heard.
+    fn heard(&self, now: f32) -> bool {
+        self.lost || self.samples.back().is_none_or(|(t, _)| now - *t < OUT_OF_HEARING)
+    }
+
+    /// Forget where its bodies lay: the ragdolls of its references and their resting
+    /// poses (`ragdoll::Ragdolls::rest`, kept by reference for a body drawn again). A
+    /// puppet's reference is the same for its player's every life, so its next death was
+    /// laid where the last one came to rest: the first place it died (§26.83).
+    fn forget_bodies(&self, ragdolls: &mut crate::ragdoll::Ragdolls, mut phys: Option<&mut nvf_play::phys::PhysState>) {
+        for r in self.references() {
+            if let Some(ph) = phys.as_deref_mut() {
+                ph.world.remove_ragdoll(r);
+            }
+            if ragdolls.rest.remove(&r).is_some() | ragdolls.falling.remove(&r) {
+                info!("online: {}'s body {r:08X}: where it lay before is forgotten", self.name);
+            }
+        }
+    }
+
     /// The pose to draw at `t`: blended between the states either side of it.
     fn pose(&self, t: f32) -> Option<(Place, [f32; 3], f32, bool)> {
         let last = self.samples.back()?.1;
@@ -1444,8 +1467,9 @@ fn peer_emotes(online_state: Res<OnlineState>, loc: Option<Res<Location>>, out: 
 }
 
 /// where, and whether this player is indoors.
-fn social_mates(online_state: Res<OnlineState>, loc: Option<Res<Location>>, mut mates: ResMut<nvf_play::online::social::SocialMates>) {
+fn social_mates(time: Res<Time>, online_state: Res<OnlineState>, loc: Option<Res<Location>>, mut mates: ResMut<nvf_play::online::social::SocialMates>) {
     use nvf_play::online::social::{Mate, SocialMates};
+    let now = time.elapsed_secs();
     let want = match (online_state.link.as_ref(), loc.as_deref()) {
         (Some(link), Some(loc)) => {
             let here = place_of(loc);
@@ -1457,7 +1481,10 @@ fn social_mates(online_state: Res<OnlineState>, loc: Option<Res<Location>>, mut 
                     .iter()
                     .filter_map(|(&id, p)| {
                         let &(_, s) = p.samples.back()?;
-                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(), here: s.place == here, feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_net::net::more_flag::CLOAKED != 0, sneaking: s.has(flag::SNEAKING) })
+                        // Here only while heard: a player gone out of hearing (a fast travel,
+                        // a door) has no body here, and its newest state is where it was last
+                        // heard: its name tag hung in the air there (§26.83).
+                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(), here: s.place == here && p.heard(now), feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_net::net::more_flag::CLOAKED != 0, sneaking: s.has(flag::SNEAKING) })
                     })
                     .collect(),
             }
@@ -2640,8 +2667,7 @@ fn draw(
             p.undraw();
         }
         // A player this game no longer hears (P4, gone out of hearing) has no body.
-        let heard_at = p.samples.back().map_or(now, |(t, _)| *t);
-        let in_hearing = server() || p.lost || now - heard_at < OUT_OF_HEARING;
+        let in_hearing = server() || p.heard(now);
         let visible = (place == here || held.contains(&place)) && in_hearing;
         // Not here: no body of it here either (one spawned but not yet found as its root
         // would stay frozen where it was).
@@ -3636,11 +3662,11 @@ fn peer_lights(mut commands: Commands, time: Res<Time>, online_state: Res<Online
 
 /// Down, revived and respawned (module notes): this player down, the others' puppets
 /// lying down while they are, and reviving one in reach.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn downed(
     time: Res<Time>,
     mut online_state: ResMut<OnlineState>, mut pres: ResMut<crate::online::ClientPresentation>, mut chars: ResMut<crate::online::ServerCharacters>,
-    (mut script, mut sim): (Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::sim::SimState>>),
+    (mut script, mut sim, mut ragdolls, mut phys): (Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::sim::SimState>>, ResMut<crate::ragdoll::Ragdolls>, Option<ResMut<nvf_play::phys::PhysState>>),
     player: Option<Res<Player>>,
     loc: Option<Res<Location>>,
     input: nvf_play::bindings::ControlInput,
@@ -3683,7 +3709,7 @@ fn downed(
         return;
     }
     let now = time.elapsed_secs();
-    downed_body(online_state, pres, chars, &mut rt.game, sim, &player, &loc, &input, (&target, &kit), &mut corner, &mut travel, &mut hits, &mut shown, now);
+    downed_body(online_state, pres, chars, &mut rt.game, sim, &player, &loc, &input, (&target, &kit), &mut corner, &mut travel, &mut hits, (&mut ragdolls, phys.as_deref_mut()), &mut shown, now);
     if screen.0 != shown {
         screen.0 = shown;
     }
@@ -3702,6 +3728,7 @@ fn downed_body(
     corner: &mut Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     travel: &mut MessageWriter<TravelRequest>,
     hits: &mut MessageWriter<ActorHit>,
+    (ragdolls, mut phys): (&mut crate::ragdoll::Ragdolls, Option<&mut nvf_play::phys::PhysState>),
     shown: &mut Option<nvf_play::online::downed::Downed>,
     now: f32,
 ) {
@@ -3730,6 +3757,12 @@ fn downed_body(
         let r = p.reference();
         g.extra.entry(FormId(r)).or_default().dead = down;
         if down {
+            // Its body falls where its puppet stands now, not where an earlier life's body
+            // came to rest ([`Peer::forget_bodies`]); but one lying knocked down here
+            // ([`knockdown_falls`]) dies as it lies.
+            if p.fell_at.is_none() {
+                p.forget_bodies(ragdolls, phys.as_deref_mut());
+            }
             hits.write(ActorHit { form_id: r, died: true, knocked_out: false, location: -1, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 1.0, guard_broken: false, weapon: None });
             if online {
                 info!("online: {} is down", label(id, &p.name));
@@ -3746,6 +3779,7 @@ fn downed_body(
             if online || far {
                 p.rising = None;
                 p.redraw = true;
+                p.forget_bodies(ragdolls, phys.as_deref_mut());
                 info!("online: {} came back elsewhere: drawn anew standing there", label(id, &p.name));
             } else {
                 p.rising = Some(revive::Rising::Start { since: now });
