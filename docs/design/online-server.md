@@ -6994,3 +6994,59 @@ closing its game leaves the party (the last one is told it is no more).
 
 Left for the batch too: `golden-packets.txt` is still protocol 189's (no test was run here);
 it is rewritten with `NVF_GOLDEN_WRITE=1` on nvf-net's golden test, as for 189.
+
+### 26.83 The server rolls the players' criticals (2026-12-10, provisional)
+
+Owner 2026-12-10 ("а норм ли вообще что крит бросает клиент?" — then "да" to the server
+rolling them). Before, a player's game rolled its own criticals and the server only kept
+their count within what the chance gives (`Hits::critical`, `crit_within`, three
+deviations and two over): a forged client could keep the rate honest and put its
+criticals on the shots that matter. Branch `online/server-crits-0` from `online/batch-2`
+(d431283ff). No protocol change.
+
+- **The roll** (`hits::judge`, `Hits::roll`, `crit_rolled`) [design]: for each player's
+  hit the server accepts (not a blast, which `judge` leaves to `authority`, not a netbot's,
+  which it lets be), its own dice (`loot::Rng`, xorshift seeded from the clock) against the
+  chance the rules give the character: `damage::crit_chance` in `rules_hit` (Luck and
+  its critical chance effects, the weapon's critical multiplier, an automatic weapon's
+  divided by its fire rate, the attacker's perks, the target's entry 36 through the
+  stand-in perks of §26.74, now passed to `rules_hit` as `hit_perks` does). A sneak attack the server takes (its §26.37 checks) is
+  always a critical, a weapon of critical multiplier 0 or a miss never.
+- **VATS' bonus is no longer counted.** `rules_hit` had `in_vats: true` as a generosity
+  for the client's claim; the server cannot tell a VATS shot (neither the hit nor the
+  player's state says so; real-time VATS never counted as VATS in the player's own game
+  either, only VATS mode's marked shots, `By::vats`), so now none [design].
+- **Shotguns**: the player's game rolls each projectile's hit on its own (`c.rng` once a
+  hit in the projectile loop, the critical bonus whole for each pellet,
+  docs/spec-notes/damage-armour.md §3) and relays each pellet's hit as its own; the server
+  rolls each of them on its own, the same.
+- **The damage** (`recrit`): the client's `armour.raw` is its non-critical figure, or its
+  critical one if its game claimed one (an older game). The rules' bonus before armour is
+  `crit.raw − plain.raw` (the bonus scaled by the ammunition's Damage Mod, as `damage::hit`
+  adds it), before the ammunition `crit.floor_base − plain.floor_base`. The claimed bonus is
+  taken out, the rest cut to the rules' non-critical damage (`bound`, its slack), and the
+  server's bonus added when it rolled one. Example, Service Rifle with hollow point, plain
+  30 × 1.75 = 52.5, critical +20 × 1.75 = +35: a client sends 52.5 and no critical, the
+  server rolls one → 87.5; a client sends 87.5 claiming one, the server rolls none → 52.5;
+  a forged 200 → 52.5 × 1.25 + 3 = 68.6, +35 if the server rolled one. A hit with no armour
+  step (`dealt` before armour) takes the bonus times the part's multiplier. The limb damage
+  follows (`server_limb` from the reckoning of the server's roll).
+- `h.critical` is the server's: the critical effects (§26.73, CRDT, the ash piles) and
+  `HitCredit.critical` (the "Крит N" number, §26.70) follow it. PvP takes the same path
+  (the target a stand-in). An NPC's on a player were the server's already.
+- **The client** (`nvf_play::combat`): an online player's own blows and shots roll no
+  critical (`Attacker::no_crits` while `CombatStats::relay` is set), the sneak attack's
+  multiplier kept, so it claims none. Its game shows nothing of its own roll for those
+  hits: they are relayed before the corner note, the critical effect and the kill count
+  (`hit_actor`); the real-time VATS lock's `LockEvent::Hit` says no critical (a log line
+  only since §26.76). What it shows of a critical is the server's `HitCredit`.
+- Gone: `Hits::critical`, `crit_within`, `CRIT_SIGMAS`/`CRIT_FREE`/`CRIT_FADE`, the
+  "critical refused" refusal and the info line of each critical taken (§26.70; now a
+  debug line, `hits: player N's critical on … the server's roll (… % chance…)`). Unit
+  tests `criticals_are_the_servers_roll` (0 never, 100 always, sneak always, multiplier 0
+  never, 20 % of 10 000 rolls) and `the_hit_takes_the_servers_critical_either_way`.
+- **Live check for the batch**: a character of Luck 10 with Finesse and one of Luck 1,
+  200 hits each on an NPC with the same weapon (a real client; netbots are not judged):
+  the debug lines' count near their chances (Luck 10 + Finesse ≈ 15 % × the weapon's
+  multiplier, Luck 1 ≈ 1 %); a weapon of critical multiplier 0 never; a sneak attack
+  always; "Крит N" shows on the server's criticals only.

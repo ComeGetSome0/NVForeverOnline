@@ -4512,8 +4512,8 @@ pub fn power_most(c: &Combat, w: &WeaponStats) -> f32 {
 
 /// One hit of `weapon` (`w`) by the game's player, by the game's rules on `g`
 /// (`damage::hit`): the player's skill, Strength, Luck, arms and perks, with `side` (the
-/// target's, [`remote_side`]), `ammo`'s effects, `power` and, when `critical`, a critical
-/// (a sneak attack's when `sneaking`); before the target's armour (its `raw` and
+/// target's, [`remote_side`]), `ammo`'s effects, `power`, a sneak attack's multiplier when
+/// `sneaking`, and a critical only when `critical` (the server's roll); before the target's armour (its `raw` and
 /// `armour_in` are the hit's, its `dealt` is against no armour). For an online server,
 /// with a player's character as the game's player (nvforever `online::server::hits`).
 #[allow(clippy::too_many_arguments)]
@@ -4541,17 +4541,24 @@ pub fn rules_hit(c: &Combat, g: &mut fnv_game::Game, weapon: FormId, w: &WeaponS
         crit_chance_bonus: crit_av - crit,
         arm_condition: damage::arm_condition(w, left, right),
         sneaking,
-        // VATS' bonus counts for the chance: a hit may come from VATS [design: generous].
-        in_vats: true,
+        // An online server rolls the player's criticals itself (online-server.md §26.83):
+        // the plain reckoning has none, a sneak attack's multiplier kept.
+        no_crits: !critical,
+        // VATS' bonus is not counted: the server cannot tell a VATS shot (§26.83).
+        in_vats: false,
         ..d
     };
     let mine = [pk::CALCULATE_WEAPON_DAMAGE, pk::CALCULATE_MY_CRITICAL_HIT_CHANCE, pk::CALCULATE_MY_CRITICAL_HIT_DAMAGE, pk::MODIFY_DAMAGE_THRESHOLD_ATTACKER];
     let ap = entry_ops(g, p, &mine, &[Some(weapon), Some(target)], Some(target));
+    // The target's Modify Enemy Critical Chance (entry 36), as `hit_perks` takes it: an
+    // NPC's own, a player's through its stand-in (`Game::stand_in_perks`, §26.74); its
+    // armour's entries come in the server's armour step.
+    let tp = entry_ops(g, target, &[pk::MODIFY_ENEMY_CRITICAL_HIT_CHANCE], &[Some(weapon), Some(p)], Some(p));
     let effects: Vec<&AmmoEffect> = c.forms.chain_with(weapon, w, ammo).ammo_effects.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
     let part = side.part.as_ref().map_or_else(HitPart::default, BodyPart::hit_part);
     let h = HitInput { weapon: w, projectiles: w.projectile_count.max(1), condition: side.condition, ammo_effects: &effects, part, power };
     // A roll of 0 is always a critical, one of 1 never.
-    damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, if critical { 0.0 } else { 1.0 })
+    damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &tp, if critical { 0.0 } else { 1.0 })
 }
 
 /// The limb damage of hit `d` on `part` with `w` ([`limb_hit`]).
@@ -5530,6 +5537,8 @@ fn melee(
             let dt_v = bash_blow.as_ref().map_or(dt_v, |(_, b)| fnv_combat::bash::pierced_dt(dt_v, b.piercing));
             let mut a = attacker(script.as_deref_mut(), &mut sim, &c.rules, FormId::PLAYER_REF, &w, vats_mark.is_some());
             a.sneaking = sneak_attack(script.as_deref(), FormId::PLAYER_REF, control.sneak, target);
+            // An online player's blows: the server rolls their criticals (§26.83).
+            a.no_crits |= stats.relay.is_some();
             let bp = body_part(c, &parts, actor, hit.part);
             let part = bp.as_ref().map_or_else(HitPart::default, BodyPart::hit_part);
             // The player's tweak: sneak criticals on the head only [design: docs/design/tweaks.md].
@@ -7056,6 +7065,9 @@ fn fly(
         }
         let ammo_effects: Vec<&AmmoEffect> = effect_ids.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
         let mut a = attacker(script.as_deref_mut(), &mut sim, &c.rules, shooter, &w, p.by.vats);
+        // An online player's shots: the server rolls their criticals, the sneak attack's
+        // multiplier kept (online-server.md §26.83); nothing here shows a critical of its own.
+        a.no_crits |= shooter == FormId::PLAYER_REF && stats.relay.is_some();
         // The player's tweak: sneak criticals with melee only [design: docs/design/tweaks.md].
         let melee_only = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.sneak_criticals_melee_only);
         a.sneaking = !melee_only && p.actor.is_some_and(|t| sneak_attack(script.as_deref(), shooter, p.by.sneaking, FormId(t as u32)));

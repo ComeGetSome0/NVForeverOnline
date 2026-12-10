@@ -36,10 +36,15 @@
 //!   armour, body part multiplier, DT ignored and limb damage are taken up to that, with
 //!   [`DAMAGE_SLACK`] for what the server does not see (weapon mods, effects); its health
 //!   damage is then the server's own armour step on its actor (`RemoteHit::by_rules`).
-//! - **Criticals.** A client's critical is taken while the player's criticals stay within
-//!   what its chance gives (the expected count over its recent hits and [`CRIT_SIGMAS`]
-//!   deviations, [`CRIT_FREE`] over); beyond, the hit lands as no critical. A sneak
-//!   attack's (the state sneaking) is always a critical.
+//! - **Criticals are the server's** (§26.83). It rolls each hit's itself ([`Hits::roll`],
+//!   [`crit_rolled`]) at the chance the game's rules give the character (Luck, its critical
+//!   chance effects, the weapon's critical multiplier, an automatic weapon's fire rate, the
+//!   attacker's and the target's perks; VATS' bonus not counted, the server cannot tell a
+//!   VATS shot); a sneak attack it takes is always one, a weapon of critical multiplier 0
+//!   never. Each hit (each pellet of a shotgun's, as the player's game relays them) rolls
+//!   on its own, as a game's own shots. The client's figure is put to the server's roll
+//!   ([`recrit`]): its critical bonus taken out when its game claimed one, then cut to the
+//!   rules' non-critical damage, then the rules' bonus added when the server rolled one.
 //!
 //! Each refusal is logged (`hits: player N's ... refused`, at most once a second a player and
 //! kind) and audited (`refused-hit`); a hit taken with less damage than its game reckoned
@@ -66,11 +71,6 @@ pub const DAMAGE_SLACK: f32 = 1.25;
 pub const DAMAGE_FLOOR: f32 = 3.0;
 /// The most a body part multiplies by where the server knows no part [design].
 const PART_MULT_MAX: f32 = 3.0;
-/// Criticals: how many deviations over the expected count, and how many over that, are
-/// taken; how much each hit's weight fades (a window of about a hundred hits) [design].
-pub const CRIT_SIGMAS: f32 = 3.0;
-pub const CRIT_FREE: f32 = 2.0;
-const CRIT_FADE: f32 = 0.99;
 /// How many magazines of rounds spent and not hit (misses) are kept to pay later hits
 /// [design].
 const PAID_CLIPS: f32 = 2.0;
@@ -104,16 +104,16 @@ const SAME_SWING: f32 = 1.0;
 pub const POWER_GAP: f32 = 0.8;
 const POWER_FRESH: f32 = 2.5;
 
-/// Each player's paid rounds and criticals (module notes).
+/// Each player's paid rounds and the server's critical rolls (module notes).
 #[derive(Default)]
 pub struct Hits {
+    /// The server's own dice for the players' criticals (§26.83).
+    rng: super::loot::Rng,
     /// Rounds (or throws) paid by the player's spending and not yet hit, by player and
     /// form; below 0, hits not yet paid.
     paid: BTreeMap<(SessionId, u32), f32>,
     /// When a form was last spent by a player.
     spent_at: BTreeMap<(SessionId, u32), f32>,
-    /// Each player's criticals: (expected, variance, seen) over its recent hits.
-    crits: BTreeMap<SessionId, (f32, f32, f32)>,
     /// Refusals by player and kind: how many, and when last logged.
     refused: BTreeMap<(SessionId, &'static str), (u32, f32)>,
     /// Each player's states as they come (§26.37): sneaking since when; its newest attack
@@ -133,7 +133,6 @@ impl Hits {
     pub(in crate::online) fn keep(&mut self, here: impl Fn(SessionId) -> bool) {
         self.paid.retain(|(id, _), _| here(*id));
         self.spent_at.retain(|(id, _), _| here(*id));
-        self.crits.retain(|id, _| here(*id));
         self.refused.retain(|(id, _), _| here(*id));
         self.sneak_since.retain(|id, _| here(*id));
         self.swings.retain(|id, _| here(*id));
@@ -235,20 +234,9 @@ impl Hits {
         }
     }
 
-    /// Whether player `id`'s critical is taken, its chance `p` (0..=1) this hit: the
-    /// expected count and its spread over its recent hits (module notes).
-    pub(in crate::online) fn critical(&mut self, id: SessionId, p: f32, critical: bool) -> bool {
-        let p = p.clamp(0.0, 1.0);
-        let e = self.crits.entry(id).or_default();
-        *e = (e.0 * CRIT_FADE + p, e.1 * CRIT_FADE + p * (1.0 - p), e.2 * CRIT_FADE);
-        if !critical {
-            return true;
-        }
-        let ok = crit_within(e.0, e.1, e.2 + 1.0);
-        if ok {
-            e.2 += 1.0;
-        }
-        ok
+    /// A roll for a critical, 0.0 to 100.0 (§26.83).
+    pub(in crate::online) fn roll(&mut self) -> f32 {
+        self.rng.percent()
     }
 
     /// Pay a shot's hit: `choices` the weapon's ammunition, each with what the stand-in
@@ -473,43 +461,42 @@ pub(in crate::online) fn judge(
             (None, None) => usable.into_iter().map(Some).collect(),
         }
     };
+    // What its game claimed: a critical of its own roll (an older game's; a game that
+    // knows §26.83 rolls none for the hits it relays).
     let claimed = h.critical;
-    // One reckoning a kind of ammunition it may have loaded (§26.77).
+    // One reckoning a kind of ammunition it may have loaded (§26.77); a sneak attack's
+    // multiplier in both, the critical only in the critical one.
     let reckon = |critical: bool, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime| -> Result<Vec<fnv_combat::damage::Damage>, String> {
-        crate::online::characters::as_character(kept, id, Some(by), rt, sim, |g| ammo.iter().map(|&a| nvf_play::combat::rules_hit(c, g, weapon, &ws, &side, h.target, a, critical, sneaking && critical, power)).collect::<Vec<_>>())
+        crate::online::characters::as_character(kept, id, Some(by), rt, sim, |g| ammo.iter().map(|&a| nvf_play::combat::rules_hit(c, g, weapon, &ws, &side, h.target, a, critical, sneaking, power)).collect::<Vec<_>>())
             .and_then(|d| if d.is_empty() { Err("no reckoning".to_string()) } else { Ok(d) })
     };
     let plains = reckon(false, sim, rt).map_err(|e| ("hit", e))?;
     // The critical chance does not hang on the ammunition: the most generous kind's.
     let plain = plains[most_generous(&plains)].clone();
-    // Its critical: within what its chance gives, or a sneak attack's.
-    let critical = claimed && (sneaking || hits.critical(session, plain.crit_chance / 100.0, true));
-    if !claimed {
-        hits.critical(session, plain.crit_chance / 100.0, false);
-    }
-    if claimed && !critical {
-        h.critical = false;
-        hits.refuse(kept.store(), session, &kept.name_of(id), "critical", &format!("on {}: more criticals than a {:.1} % chance gives", h.target, plain.crit_chance), now);
-    }
-    // Each critical taken is logged with its chance, so a playtest's log shows whether
-    // criticals come at the rate the character's Luck gives (§26.70).
-    if critical {
-        info!("hits: player {}'s critical on {} taken ({:.1} % chance{})", id.slot() + 1, h.target, plain.crit_chance, if sneaking { ", a sneak attack" } else { "" });
-    }
-    let all = if critical { reckon(true, sim, rt).map_err(|e| ("hit", e))? } else { plains };
+    // The server's roll (§26.83).
+    let critical = crit_rolled(plain.crit_chance, sneaking, ws.crit_mult, plain.miss, hits.roll());
+    let crits = if critical || claimed { Some(reckon(true, sim, rt).map_err(|e| ("hit", e))?) } else { None };
     let part = side.part.as_ref().map(|p| if p.damage_mult > 0.0 { p.damage_mult } else { 1.0 }).or(object.then_some(1.0));
     // The kind loaded unknown (a reload since its last spend told): the kind the client's
-    // hit fits, its damage and its armour changes both that kind's; fitting none, the most
-    // generous, which `bound` cuts to (§26.77).
-    let k = fit_kind(h, &all, part, ws.limb_dmg_mult);
-    if all.len() > 1 {
-        debug!("hits: player {}'s hit on {} with {name}: the kind loaded is not known; judged as {} of {} kinds", id.slot() + 1, h.target, ammo[k].map_or_else(|| "none".to_string(), |a| a.to_string()), all.len());
+    // hit fits, as its game reckoned it (with its own critical if it claimed one), its
+    // damage and its armour changes both that kind's; fitting none, the most generous,
+    // which `bound` cuts to (§26.77).
+    let k = fit_kind(h, if claimed { crits.as_deref().unwrap_or(&plains[..]) } else { &plains[..] }, part, ws.limb_dmg_mult);
+    if plains.len() > 1 {
+        debug!("hits: player {}'s hit on {} with {name}: the kind loaded is not known; judged as {} of {} kinds", id.slot() + 1, h.target, ammo[k].map_or_else(|| "none".to_string(), |a| a.to_string()), plains.len());
     }
-    let d = all[k].clone();
-    if let Some(why) = bound(h, &d, part, ws.limb_dmg_mult) {
+    let crit = crits.as_ref().map(|all| &all[k]);
+    if let Some(why) = recrit(h, &plains[k], crit, critical, part, ws.limb_dmg_mult) {
         let who = kept.name_of(id);
         hits.refuse(kept.store(), session, &who, "damage", &format!("on {} with {name}: taken, cut to the rules' damage with their slack ({why})", h.target), now);
     }
+    if critical {
+        debug!("hits: player {}'s critical on {} with {name}, the server's roll ({:.1} % chance{}{})", id.slot() + 1, h.target, plain.crit_chance, if sneaking { ", a sneak attack" } else { "" }, if claimed { "" } else { "; its game rolled none" });
+    }
+    let d = match crit.filter(|_| critical) {
+        Some(c) => c.clone(),
+        None => plains[k].clone(),
+    };
     // The limb's damage is the server's (§26.31): its rules' at the body part, as much of
     // it as of the damage taken; the client's is not used.
     let share = h.armour.map_or(1.0, |a| (a.raw / d.armour_in.raw.max(1e-3)).clamp(0.0, 1.0));
@@ -567,10 +554,49 @@ pub fn server_limb(rules: Option<fnv_game::combat::LimbHit>, share: f32) -> Opti
     rules.map(|l| fnv_game::combat::LimbHit { damage: l.damage * f64::from(share.clamp(0.0, 1.0)), ..l })
 }
 
-/// Whether `seen` criticals are within what `expected` (and its `variance`) gives (module
-/// notes).
-pub fn crit_within(expected: f32, variance: f32, seen: f32) -> bool {
-    seen <= expected + CRIT_SIGMAS * variance.max(0.0).sqrt() + CRIT_FREE
+/// Whether the server's roll (`roll`, 0 to 100) makes a hit a critical (§26.83): a weapon
+/// of critical multiplier 0 never, nor a miss; a sneak attack always; else a roll under
+/// the chance (`chance`, percent), as `damage::hit` rolls one.
+pub fn crit_rolled(chance: f32, sneaking: bool, crit_mult: f32, miss: bool, roll: f32) -> bool {
+    !miss && crit_mult > 0.0 && (sneaking || roll < chance)
+}
+
+/// Puts the server's critical (`critical`) into the client's hit `h` (§26.83). `plain` and
+/// `crit` are the rules' reckonings of the kind loaded without and with a critical (`crit`
+/// `None` when neither the client nor the server has one). Its critical bonus before armour
+/// is `crit.raw - plain.raw` (the bonus scaled by the ammunition's Damage Mod, as
+/// `damage::hit` adds it), before the ammunition `crit.floor_base - plain.floor_base`.
+/// Its game's own bonus (it claimed a critical) is taken out, the rest is cut to the
+/// rules' non-critical damage ([`bound`]), then the server's bonus is added. A hit with no
+/// armour step (`h.dealt` health damage before armour) takes the bonus times the part's
+/// multiplier. `h.critical` is the server's. Why it was cut, if it was.
+pub fn recrit(h: &mut RelayedHit, plain: &fnv_combat::damage::Damage, crit: Option<&fnv_combat::damage::Damage>, critical: bool, part: Option<f32>, limb_mult: f32) -> Option<String> {
+    let (raw, floor) = crit.map_or((0.0, 0.0), |c| ((c.armour_in.raw - plain.armour_in.raw).max(0.0), (c.armour_in.floor_base - plain.armour_in.floor_base).max(0.0)));
+    let pm = part.unwrap_or(1.0);
+    let shift = |h: &mut RelayedHit, sign: f32| {
+        match h.armour.as_mut() {
+            Some(a) => {
+                let before = a.raw;
+                a.raw = (a.raw + sign * raw).max(0.0);
+                a.floor_base = (a.floor_base + sign * floor).max(0.0);
+                // The health damage it reckoned goes with it (the server's armour step
+                // reckons it again from `raw`).
+                if before > 1e-3 {
+                    h.dealt *= a.raw / before;
+                }
+            }
+            None => h.dealt = (h.dealt + sign * raw * pm).max(0.0),
+        }
+    };
+    if h.critical {
+        shift(h, -1.0);
+    }
+    let why = bound(h, plain, part, limb_mult);
+    if critical {
+        shift(h, 1.0);
+    }
+    h.critical = critical && crit.is_some_and(|c| c.critical);
+    why
 }
 
 /// Whether a wall stands between the shooter at `from` (feet) and every place of its
@@ -662,21 +688,65 @@ mod tests {
         SessionId::new(n, 1)
     }
 
+    /// The server's roll (§26.83): chance 0 never, 100 always, a sneak attack always, a
+    /// weapon of critical multiplier 0 never, a miss never.
     #[test]
-    fn criticals_are_taken_as_often_as_their_chance_gives() {
+    fn criticals_are_the_servers_roll() {
+        assert!(!crit_rolled(0.0, false, 1.0, false, 0.0), "chance 0: never");
+        assert!(crit_rolled(100.0, false, 1.0, false, 99.99), "chance 100: always");
+        assert!(crit_rolled(5.0, false, 1.0, false, 4.9) && !crit_rolled(5.0, false, 1.0, false, 5.1));
+        assert!(crit_rolled(0.0, true, 1.0, false, 99.0), "a sneak attack: always");
+        assert!(!crit_rolled(100.0, true, 0.0, false, 0.0), "critical multiplier 0: never");
+        assert!(!crit_rolled(100.0, true, 1.0, true, 0.0), "a miss: never");
         let mut h = Hits::default();
-        // A 5 % chance: a few in a row pass, a streak of many does not.
-        let taken: Vec<bool> = (0..20).map(|_| h.critical(SessionId::new(1, 1), 0.05, true)).collect();
-        assert!(taken[0] && taken[1], "the first criticals are free");
-        assert!(!taken[19], "twenty criticals in twenty hits at 5 %");
-        // At 100 % every one is taken.
-        let mut h = Hits::default();
-        assert!((0..50).all(|_| h.critical(SessionId::new(2, 1), 1.0, true)));
-        assert!(crit_within(10.0, 9.0, 18.0) && !crit_within(10.0, 9.0, 22.0));
+        let n = (0..10_000).filter(|_| crit_rolled(20.0, false, 1.0, false, h.roll())).count();
+        assert!((1_700..2_300).contains(&n), "20 % of 10000 rolls: {n}");
     }
 
-    /// The limb's damage is the server's, scaled by the share of the damage taken
-    /// (§26.31).
+    /// The client's figure put to the server's roll (§26.83): a 30 plain hit whose
+    /// critical adds 20 (52.5 → with hollow point ×1.75: 35 bonus).
+    #[test]
+    fn the_hit_takes_the_servers_critical_either_way() {
+        use fnv_combat::damage::{ArmourIn, Damage};
+        let reckoned = |raw: f32, floor: f32, critical: bool| Damage {
+            kind: fnv_combat::damage::AttackKind::Gun,
+            base: 30.0,
+            modified: 30.0,
+            sneak_mult: 1.0,
+            part_mult: 1.0,
+            crit_chance: 5.0,
+            critical,
+            crit_bonus: if critical { 20.0 } else { 0.0 },
+            raw,
+            dt: 0.0,
+            dr: 0.0,
+            dealt: raw,
+            miss: false,
+            armour_in: ArmourIn { raw, floor_base: floor, part_mult: 1.0, ..Default::default() },
+        };
+        let (plain, crit) = (reckoned(52.5, 30.0, false), reckoned(87.5, 50.0, true));
+        let shot = |raw: f32, floor: f32, critical: bool| RelayedHit { target: FormId(7), dealt: raw, weapon: None, location: 0, critical, limb: None, armour: Some(ArmourIn { raw, floor_base: floor, part_mult: 1.0, ..Default::default() }), taken: false, blast_at: None };
+        // Its game rolled none, the server one: the bonus added.
+        let mut h = shot(52.5, 30.0, false);
+        assert!(recrit(&mut h, &plain, Some(&crit), true, Some(1.0), 1.0).is_none());
+        let a = h.armour.unwrap();
+        assert!(h.critical && (a.raw - 87.5).abs() < 1e-3 && (a.floor_base - 50.0).abs() < 1e-3, "{a:?}");
+        // Its game rolled one, the server none: the bonus taken out.
+        let mut h = shot(87.5, 50.0, true);
+        assert!(recrit(&mut h, &plain, Some(&crit), false, Some(1.0), 1.0).is_none());
+        let a = h.armour.unwrap();
+        assert!(!h.critical && (a.raw - 52.5).abs() < 1e-3 && (a.floor_base - 30.0).abs() < 1e-3, "{a:?}");
+        // A forged figure is cut to the plain rules first, then the server's bonus added:
+        // 200 claimed with no critical → 52.5 × 1.25 + 3 = 68.6, + 35.
+        let mut h = shot(200.0, 200.0, false);
+        assert!(recrit(&mut h, &plain, Some(&crit), true, Some(1.0), 1.0).is_some());
+        assert!((h.armour.unwrap().raw - (52.5 * DAMAGE_SLACK + DAMAGE_FLOOR + 35.0)).abs() < 1e-2);
+        // Neither: as it was.
+        let mut h = shot(52.5, 30.0, false);
+        assert!(recrit(&mut h, &plain, None, false, Some(1.0), 1.0).is_none());
+        assert!(!h.critical && (h.armour.unwrap().raw - 52.5).abs() < 1e-3);
+    }
+
     #[test]
     fn a_limbs_damage_is_the_servers() {
         let rules = fnv_game::combat::LimbHit { condition: 29, health_percent: 0.0, damage: 40.0, points: false };
