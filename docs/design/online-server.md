@@ -6874,3 +6874,38 @@ for about a minute; hits on a body are still judged and logged as criticals; the
 not kept (the client that logged in after it made its own).
 
 The test build is this branch's tip, `--release`; `nvf-mcp.exe` is in the test folder now.
+
+### 26.83 A second death falls where it happens; no name tag left behind by a fast travel (2026-12-10)
+
+On online/death-travel-0 (from online/batch-2 d431283ff). Two bugs of the owner's playtest
+of 2026-12-10.
+
+- **A player that died, came back and died again was seen for a moment where it died
+  first** [observed by the owner]. Cause [read in the code]: a corpse's resting pose is kept
+  by reference (`ragdoll::Ragdolls::rest`), so that a body drawn again lies where it lay; a
+  player's puppet has one reference for all its lives (`PUPPET_REF` + its number). When the
+  respawned player was drawn anew (§26.68), its body was taken away with its ragdoll still in
+  the world, and `ragdoll::pose` kept where it lay; nothing forgot it. The next death's
+  ragdoll (`ragdoll::start`) then began from that kept pose: the first death's place. Now a
+  puppet's ragdolls and kept poses are forgotten (`Peer::forget_bodies`: every reference it
+  has, the physics ragdoll, `rest` and `falling`) when its player goes down, before the
+  death's hit is written, and when it comes back up drawn anew; log `online: <name>'s body
+  <ref>: where it lay before is forgotten`. One lying knocked down here when it dies
+  (`knockdown_falls`) keeps its ragdoll and dies as it lies. The player's own body was never
+  in this (`death_cam` forgets its own).
+- **After a fast travel a player's name tag stayed in the air where it had stood**
+  [observed by the owner]. Cause [read in the code]: a player gone out of hearing (P4: a
+  fast travel farther than `HEARING`, another worldspace, a door) sends this game no more
+  states; `draw` takes its body away after `OUT_OF_HEARING` (2 s), but `social_mates` went
+  on calling it "here" at its newest state, so the name tag and health bar
+  (`nvf_play::world_marks`), with no head to follow, were drawn over its last feet. Now
+  "here" also needs it heard (`Peer::heard`, the rule `draw` has: newest state younger than
+  `OUT_OF_HEARING`, or lost); the tag goes with the body, and the wheel, the radio and the
+  quips, which ask "here" too, leave it out as well. The same held for the seconds a
+  player spends behind any loading screen.
+- **Checked** [observed, 2026-12-10]: clippy only (`nvforever`, `--release --all-targets -D
+  warnings`), by the batch rule. **Left for the batch's live check**: two players in
+  sight; one dies, respawns far off, walks back and dies again: its body falls where it
+  stands (the `forgotten` line at the second death, no body at the first place); one fast
+  travels away: its tag is gone with its body within two seconds, and is back over its head
+  when it returns.
