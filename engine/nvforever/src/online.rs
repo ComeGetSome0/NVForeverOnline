@@ -2758,6 +2758,18 @@ fn stand_ins(
                 continue;
             }
             info!("online: {} hit player {} for {:.1}", by.map_or("something".to_string(), |b| b.to_string()), id + 1, h.dealt);
+            // Another player's hit: its player is told what it dealt, for its damage number
+            // over the player it hit (`nvf_play::combat_text`, §26.70). The game's hit on a
+            // player's stand-in goes this way, not through the game's own hit, so it gives
+            // no hit credit of its own.
+            if server() {
+                let shooter = by.and_then(|b| online_state.peers.slots().find(|(_, p)| p.actor == Some(b)).map(|(to, _)| to));
+                let player = sessions.session(id).and_then(|s| chars.characters.public_of(s));
+                if let (Some(to), Some(player)) = (shooter, player) {
+                    let dealt = h.dealt.max(0.0).round() as u32;
+                    link.send_progress(net::Progress::HitCredit { to, target: h.target.0, weapon: h.weapon.map_or(0, |w| w.0), part: u32::MAX, dealt, critical: h.critical, crippled: false, player });
+                }
+            }
             if h.taken {
                 holdings::hurt_stand_in(&mut rt.game, h.target, h.dealt);
                 // Godmode keeps the armour's condition too, as the player's own game does.
@@ -3898,7 +3910,7 @@ fn shared_of(what: net::Progress) -> nvf_play::online::progress::Shared {
     use nvf_play::online::progress::Shared;
     match what {
         net::Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy } => Shared::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy },
-        net::Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled } => Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled },
+        net::Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled, player } => Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled, player },
         net::Progress::OnlineReward { to, quest, xp, caps, item, count } => Shared::OnlineReward { to, quest, xp, caps, item, count },
         net::Progress::TalkStart { npc } => Shared::TalkStart { npc },
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
@@ -3914,7 +3926,7 @@ fn net_of(what: nvf_play::online::progress::Shared) -> net::Progress {
     use nvf_play::online::progress::Shared;
     match what {
         Shared::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy } => net::Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy },
-        Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled } => net::Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled },
+        Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled, player } => net::Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled, player },
         Shared::OnlineReward { to, quest, xp, caps, item, count } => net::Progress::OnlineReward { to, quest, xp, caps, item, count },
         Shared::TalkStart { npc } => net::Progress::TalkStart { npc },
         Shared::TalkChoose { index } => net::Progress::TalkChoose { index },

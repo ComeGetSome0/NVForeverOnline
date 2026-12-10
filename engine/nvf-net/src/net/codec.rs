@@ -346,10 +346,10 @@ pub(super) fn put_progress(b: &mut Vec<u8>, what: &Progress) {
                 b.extend_from_slice(&d.to_le_bytes());
             }
         }
-        Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled } => {
+        Progress::HitCredit { to, target, weapon, part, dealt, critical, crippled, player } => {
             b.push(10);
             b.push(*to);
-            for v in [target, weapon, part, dealt] {
+            for v in [target, weapon, part, dealt, player] {
                 b.extend_from_slice(&v.to_le_bytes());
             }
             b.push(*critical as u8);
@@ -469,7 +469,7 @@ pub(super) fn get_progress(r: &mut Reader) -> Option<Progress> {
             let infamy = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
             Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy }
         }
-        10 => Progress::HitCredit { to: r.u8()?, target: r.u32()?, weapon: r.u32()?, part: r.u32()?, dealt: r.u32()?, critical: r.u8()? != 0, crippled: r.u8()? != 0 },
+        10 => Progress::HitCredit { to: r.u8()?, target: r.u32()?, weapon: r.u32()?, part: r.u32()?, dealt: r.u32()?, player: r.u32()?, critical: r.u8()? != 0, crippled: r.u8()? != 0 },
         13 => Progress::TalkStart { npc: r.u32()? },
         14 => Progress::TalkChoose { index: r.u8()? },
         15 => Progress::TalkLeave,

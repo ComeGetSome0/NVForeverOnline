@@ -4821,6 +4821,10 @@ fn remote_hits_land(state: Res<State<crate::PlayState>>, keep: Option<Res<crate:
     *state.get() == crate::PlayState::Dialogue || crate::online::minigames::tables::world_runs(state.get(), &keep.map_or(crate::online::minigames::tables::KeepWorld(false), |k| *k))
 }
 
+/// What [`remote_hits`] works on besides the world: the combat, the physics and the damage
+/// numbers (`crate::combat_text`).
+type RemoteHitParts<'w> = (Option<ResMut<'w, Combat>>, Option<ResMut<'w, PhysState>>, Option<ResMut<'w, crate::combat_text::CombatText>>);
+
 /// Hits from another game ([`RemoteHit`]: an online guest's on this host's actors), applied
 /// as this game's own are.
 fn remote_hits(
@@ -4830,7 +4834,7 @@ fn remote_hits(
     mut script: Option<ResMut<ScriptState>>,
     mut feedback: ResMut<HitFeedback>,
     mut messages: MessageWriter<ActorHit>,
-    (mut combat, mut phys): (Option<ResMut<Combat>>, Option<ResMut<PhysState>>),
+    (mut combat, mut phys, mut combat_text): RemoteHitParts,
 ) {
     for RemoteHit { by, hit, by_rules } in remote.read().copied() {
         // A shot on a placed object (not an actor): its hit blocks run, as `by`'s, and it
@@ -4872,6 +4876,10 @@ fn remote_hits(
             if !is_online {
                 dealt = armoured_damage(c, script.as_deref_mut(), &mut sim, by, hit.target, &hit);
             }
+        }
+        // The damage this player takes, as its number (`crate::combat_text`, §26.70).
+        if let (FormId::PLAYER_REF, Some(t)) = (hit.target, combat_text.as_deref_mut()) {
+            t.taken.push((dealt, hit.critical));
         }
         // Passed on (an online server's hit on another player's actor): its armour step
         // goes with it.

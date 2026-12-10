@@ -66,7 +66,7 @@ pub(super) fn samples() -> Vec<Msg> {
     Msg::Progress { id: 0, seq: 23, what: Progress::TalkView { to: 1, serial: 5, index: 0, total: 0, bytes: Vec::new() } },
     Msg::Progress { id: 0, seq: 18, what: Progress::OnlineReward { to: 2, quest: 0x0100_0C10, xp: 100, caps: 50, item: 0x0000_000F, count: 3 } },
     Msg::Progress { id: 0, seq: 17, what: Progress::KillCredit { to: 1, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 10, karma: -5, killer: true, infamy: vec![(0x0010_4C2A, 30)] } },
-    Msg::Progress { id: 0, seq: 18, what: Progress::HitCredit { to: 2, target: 0x0010_4C1D, weapon: 0x0E3778, part: u32::MAX, dealt: 12, critical: true, crippled: false } },
+    Msg::Progress { id: 0, seq: 18, what: Progress::HitCredit { to: 2, target: 0x0010_4C1D, weapon: 0x0E3778, part: u32::MAX, dealt: 12, critical: true, crippled: false, player: 0 } },
     Msg::Npcs {
         seq: 12,
         npcs: vec![

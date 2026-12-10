@@ -470,6 +470,11 @@ pub(in crate::online) fn judge(
         h.critical = false;
         hits.refuse(kept.store(), session, &kept.name_of(id), "critical", &format!("on {}: more criticals than a {:.1} % chance gives", h.target, plain.crit_chance), now);
     }
+    // Each critical taken is logged with its chance, so a playtest's log shows whether
+    // criticals come at the rate the character's Luck gives (§26.70).
+    if critical {
+        info!("hits: player {}'s critical on {} taken ({:.1} % chance{})", id.slot() + 1, h.target, plain.crit_chance, if sneaking { ", a sneak attack" } else { "" });
+    }
     let d = if critical { reckon(true, sim, rt).map_err(|e| ("hit", e))? } else { plain };
     let part = side.part.as_ref().map(|p| if p.damage_mult > 0.0 { p.damage_mult } else { 1.0 }).or(object.then_some(1.0));
     if let Some(why) = bound(h, &d, part, ws.limb_dmg_mult) {

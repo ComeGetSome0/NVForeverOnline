@@ -6279,3 +6279,43 @@ owner's server.toml and database (port 27990) with a windowed player and a headl
   no sound of the store after the respawn.
 **Left for the owner**: a locked door with `unlock = 'doors'` (none that is not key-only was
 found near Goodsprings for a check).
+
+### 26.70 Damage numbers on players, the damage taken, and the criticals looked at (2026-12-10)
+
+The owner's playtest of the batch build (2026-12-10): the numbers (§26.67) showed over
+NPCs only, and no critical was seen.
+
+**Why none showed over a player.** A hit on another player's stand-in is not the server
+game's own hit: the game passes it on (`CombatStats::online_hits`) for that player's game
+to apply, the server taking its armour step first (stage 2). So it never reached
+`Game::hit`, which is where hit credit is made, and the hitting player heard nothing.
+Now, where the server sends that hit to its player (`stand_ins`, the line `online: <by>
+hit player <n> for <d>`), it also sends the hitting player a hit credit with the damage
+after the stand-in's armour and the server's word on the critical. Protocol **188**:
+`Progress::HitCredit` carries `player`, the hit player's public id (0 for an NPC); the
+client stands the number over that player's puppet (its `SocialMates` entry by id), not by
+guessing the last actor struck, and such a credit counts to no challenge (a hit on a
+player never did). Golden packets to be written again for 188 (`NVF_GOLDEN_WRITE=1`).
+
+**The damage taken.** Every hit on this player that the server sends (an NPC's or a
+player's, `RemoteHit` on the player, `combat::remote_hits`) shows as a red "-n" over the
+player's own body when that is on the screen (third person), else just under the
+crosshair (60 % down the screen), a critical marked as the dealt ones are. Log: `combat
+text: took <n>[ (critical)]`. The setting's note says so.
+
+**The criticals.** The chain was read end to end and holds: the client rolls a critical by
+the game's rules (`damage::hit`, Luck × the weapon's multiplier, e.g. 5 % at Luck 5 with a
+9mm pistol), sends it in the hit, the server takes it while the player's criticals stay
+within what that chance gives (§26.22; the first ones always), reckons the hit as a
+critical, applies it, and its hit credit says critical. So a critical comes about once in
+twenty hits at Luck 5; a short fight may well show none. To tell from a playtest's log,
+the server now logs each critical it takes: `hits: player <n>'s critical on <ref> taken
+(<p> % chance[, a sneak attack])`, next to the refusals it logged already (`refused
+critical: ... more criticals than a <p> % chance gives`). A sneak attack is always a
+critical.
+
+**Checked**: clippy (`nvf-net`, `nvf-play`, `nvforever`, `--all-targets -D warnings`).
+Live check in the next batch: a PvP hit shows its number over the other player (client log
+`combat text: <n> on <puppet>`) and the hit player sees red `-n` (`combat text: took`); an
+NPC's hit shows `-n` too; the server log has `critical ... taken` lines at about the
+chance it states.

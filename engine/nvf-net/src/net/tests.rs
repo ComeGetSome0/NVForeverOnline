@@ -145,7 +145,7 @@ fn progress_reaches_everyone_once() {
     let ida = a.id().unwrap();
     let progress = |v: &[Event]| v.iter().filter(|e| matches!(e, Event::Progress { .. })).cloned().collect::<Vec<_>>();
     // A guest may not credit the others (host only); its talk is the host's alone.
-    a.send_progress(Progress::HitCredit { to: 2, target: 1, weapon: 0, part: u32::MAX, dealt: 5, critical: false, crippled: false });
+    a.send_progress(Progress::HitCredit { to: 2, target: 1, weapon: 0, part: u32::MAX, dealt: 5, critical: false, crippled: false, player: 0 });
     a.send_progress(Progress::TalkStart { npc: 0x0010_4C1D });
     let mut seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| !progress(&seen[0]).is_empty());
     for _ in 0..20 {
@@ -160,7 +160,7 @@ fn progress_reaches_everyone_once() {
     assert!(progress(&seen[1]).is_empty(), "not back to its sender");
     assert!(progress(&seen[2]).is_empty(), "a guest's credit is dropped and its talk not passed on");
     let credit = Progress::KillCredit { to: ida, target: 0x0010_4C1D, target_base: 0x0010_4C1E, npc: true, xp: 25, karma: -5, killer: true, infamy: Vec::new() };
-    let hit = Progress::HitCredit { to: ida, target: 0x0010_4C1D, weapon: 0, part: u32::MAX, dealt: 9, critical: true, crippled: false };
+    let hit = Progress::HitCredit { to: ida, target: 0x0010_4C1D, weapon: 0, part: u32::MAX, dealt: 9, critical: true, crippled: false, player: 0x0A0B_0C0D };
     host.send_progress(credit.clone());
     host.send_progress(hit.clone());
     let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| progress(&seen[1]).len() == 2);
