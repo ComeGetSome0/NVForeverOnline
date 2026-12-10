@@ -88,6 +88,9 @@ pub struct Terminals {
     /// The terminals' references, as made from the settings and the placed ones at
     /// [`Terminals::made`] (`Banks::rev`).
     refs: Vec<u32>,
+    /// Where each came from: `esp` (a plugin's reference of an `NVFBankTerminal` base),
+    /// `placed` (`bank place`) or `config` (`[bank] terminals`).
+    sources: BTreeMap<u32, &'static str>,
     made: Option<u64>,
     /// What each session was last told.
     told: BTreeMap<SessionId, Vec<u32>>,
@@ -112,6 +115,11 @@ impl Terminals {
     /// The server's terminals now.
     pub(in crate::online) fn refs(&self) -> &[u32] {
         &self.refs
+    }
+
+    /// Where terminal `r` came from (module notes).
+    pub(in crate::online) fn source(&self, r: u32) -> &'static str {
+        self.sources.get(&r).copied().unwrap_or("?")
     }
 
     fn page_number(&mut self) -> u32 {
@@ -400,17 +408,41 @@ pub(in crate::online) fn terminals_server(
     let t = &mut online_state.terminals;
     // The list, made again when the placed ones changed (and once the game is there).
     let banks = &chars.characters.banks;
-    if t.made != Some(banks.rev) && rt.is_some() {
-        let mut refs: Vec<u32> = banks.placed.iter().copied().collect();
+    if let (true, Some(rt)) = (t.made != Some(banks.rev), rt) {
+        let mut sources: BTreeMap<u32, &'static str> = BTreeMap::new();
+        // A plugin's: every reference of a terminal whose Editor ID starts with
+        // `NVFBankTerminal` (`bank::ESP_TERMINAL`), by Editor ID, never by FormID.
+        let prefix = bank::ESP_TERMINAL.to_ascii_lowercase();
+        let bases: std::collections::BTreeSet<FormId> = rt.game.data.edids.iter().filter(|(e, id)| e.starts_with(&prefix) && sim.forms.sig(**id) == Some(*b"TERM")).map(|(_, id)| *id).collect();
+        if !bases.is_empty() {
+            for (r, p) in &sim.world.placed.refs {
+                if bases.contains(&p.base) {
+                    sources.insert(r.0, "esp");
+                }
+            }
+        }
         for name in &settings.terminals {
-            match rt.and_then(|rt| reference_named(&rt.game, name)) {
-                Some(r) => refs.push(r),
+            match reference_named(&rt.game, name) {
+                Some(r) => {
+                    sources.entry(r).or_insert("config");
+                }
                 None => warn!("terminals: [bank] terminals names {name:?}, no reference of the load order"),
             }
         }
-        refs.sort_unstable();
-        refs.dedup();
-        info!("terminals: the bank's terminals: {}", if refs.is_empty() { "none (bank place, or [bank] terminals)".into() } else { refs.iter().map(|r| format!("{r:08X}")).collect::<Vec<_>>().join(", ") });
+        for r in &banks.placed {
+            sources.insert(*r, "placed");
+        }
+        let refs: Vec<u32> = sources.keys().copied().collect();
+        let count = |what: &str| sources.values().filter(|s| **s == what).count();
+        info!(
+            "terminals: the bank's terminals: {} ({} of plugins' {} bases, {} placed, {} of [bank] terminals)",
+            if refs.is_empty() { "none (bank place, [bank] terminals, or a plugin's NVFBankTerminal)".into() } else { refs.iter().map(|r| format!("{r:08X}")).collect::<Vec<_>>().join(", ") },
+            count("esp"),
+            bases.len(),
+            count("placed"),
+            count("config")
+        );
+        t.sources = sources;
         t.refs = refs;
         t.made = Some(banks.rev);
     }

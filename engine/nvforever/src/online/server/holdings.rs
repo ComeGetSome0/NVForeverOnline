@@ -118,7 +118,7 @@ const HURT_MIN: f64 = 0.5;
 
 /// Take `amount` health off stand-in `r` (the server's truth, stage 2). Not off a player
 /// in godmode (`Game::online_gods`): its own game takes none of the hit, and the server's
-/// health, sent to it, wore it down and killed it all the same (seen live, §26.87: an
+/// health, sent to it, wore it down and killed it all the same (seen live, §26.88: an
 /// NPC's shots took a godmode player from 200 to 30 and then its life).
 pub fn hurt_stand_in(g: &mut fnv_game::Game, r: FormId, amount: f32) {
     if g.online_gods.contains(&r) {

@@ -1,4 +1,4 @@
-# netbot's script for the smoke scenario online-bank (online-server.md §26.59, §26.61; the
+# netbot's script for the smoke scenario online-bank (online-server.md §26.59, §26.61, §26.83; the
 # steps: engine/nvf-net/src/bin/netbot/script.rs). Two bots, Tester1 and Tester2, game
 # masters (--admins) so that Tester1 spawns its caps; the server's console puts a bank
 # terminal down in front of Tester1 (`bank place Tester1`), and the bots use it with a
@@ -36,10 +36,31 @@ wait 2
 say /pay Tester1 5
 wait 2
 sync
+# The vault (§26.83): the console puts one down in front of Tester1 and says so; Tester1
+# puts 3 Stimpaks in it; caps are refused (they go in through the terminal).
+let stim 0x00015169
+gm stim 5
+sync
+waitchat bank vault
+hearvar vault placed:
+open $vault
+put $vault stim 3
+put $vault caps 5
+wait 2
+close $vault
+say vault filled
+sync
 @2 let caps 0x0000000F
 @2 pace 1
 @2 sync
 # The recipient hears both transfers as notices.
 @2 waitchat Tester1 sent you 10
 @2 waitchat Tester1 sent you 5
+@2 sync
+# The same vault, opened by Tester2: its own, empty.
+@2 waitchat vault filled
+@2 hearvar vault placed:
+@2 open $vault
+@2 wait 2
+@2 close $vault
 @2 sync

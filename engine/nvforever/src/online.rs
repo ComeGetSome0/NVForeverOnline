@@ -3082,7 +3082,7 @@ fn stand_ins(
             let id = session.slot();
             // Not a dead player: its game takes the word that puts it somewhere as its
             // respawn and stood up on a black screen while the server still held it dead
-            // (seen live, §26.87: a body lying on other bodies was "in the air"). It is
+            // (seen live, §26.88: a body lying on other bodies was "in the air"). It is
             // placed when it comes back (`life`).
             if chars.life.holds_dead(session) {
                 debug!("authority: player {} is not pulled back ({why}): it is dead", id + 1);

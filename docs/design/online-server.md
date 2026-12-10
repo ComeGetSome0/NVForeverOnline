@@ -6879,49 +6879,66 @@ not kept (the client that logged in after it made its own).
 
 The test build is this branch's tip, `--release`; `nvf-mcp.exe` is in the test folder now.
 
-### 26.83 Batch 2's findings fixed (2026-12-10)
+### 26.83 The bank from a plugin, and B3: each bank's vault (2026-12-10)
 
-The owner asked for the four findings of §26.82 to be fixed. On `online/batch-2`:
+Branch `online/bank-2` from `online/p1-server` 3fb371aa0 (B2 is there). The number is
+after batch 2's (§26.70-82, on its own branch). No protocol change; no schema step (a
+vault's rows are `items` of a new `owner_kind`).
 
-- **The loaded kind pays a hit.** `Hits::pay` took the kind paid most, else the kind the
-  player held most of, so a player with two kinds was charged the fuller stack, whatever
-  was in the weapon. It now takes the kind loaded first: the kind its game's state names
-  (§26.77), else the kind spent last and not reloaded since (`Hits::loaded`); the old rule
-  only when that kind can no longer pay. The line "beyond what its game told it spent" was
-  the usual order, not a fault (a hit comes before its game's word of the shot, which then
-  counts against the round the server spent, `Kept::advanced`): it is a debug line now and
-  says so. Live [observed]: Service Rifle with 129 armour-piercing and 130 hollow point
-  rounds, armour-piercing loaded, six hits: six of the armour-piercing spent, 123 and 130
-  left.
-- **The agent bridge.** `control`'s `fire_seconds` holds the view against the weapon's
-  kick, on the reference `at` (followed as it moves) or where it looks; `look_at` takes
-  `hold_seconds`. `third_person: false` ends the free camera round a holstered player too
-  (that camera is a view from outside whatever the point of view says). A reference is
-  dead by the game's word (`Game::is_dead`), not only by health this game reckoned, and a
-  body's action reads Search. `observe` has `script_menu` (the code of a script's menu,
-  which of character creation's it is, and what is chosen in those `nvf_play::chargen`
-  draws) and each other player's `ref`. Live [observed]: six hits of six after one
-  `look_at`, the pitch unchanged; both views in screenshots; a settler another game had
-  killed read `dead: true`, Search; `script_menu` named the race menu of a new account.
-- **A returning player's log-in.** The link keeps a quiet session for two minutes
-  (`GRACE`) so that its game may come back by its token; a game started again with the same
-  home does, at once [observed]. One that lost its token (another folder, another PC's
-  copy) was a new session, refused "that account is playing already" until the grace
-  ended. Now a log-in from the same address as the session that holds the account, while
-  that session's link is quiet, ends that session and waits the frame or two its end takes
-  (`accounts_server`). From another address the grace stands: anyone may ask for any name,
-  and the password is checked only after the account is held. Live [observed]: the client
-  stopped, started from a fresh home 5 s later: the old session "sent away: its account
-  logged in again from its address while its link was quiet", the new one logged in and
-  got the kept character.
-- **Poison ticks.** Checked with a Bark Scorpion on a player without godmode [observed]:
-  `hit effect: BarkScorpionPoison … Poison -3.8 Health/s for 30 s`, then on the server
-  `hit effect BarkScorpionPoison took 1.1 health off player 4` three or four times a
-  second and in the player's game `BarkScorpionPoison took 1.09 health (the server's hit
-  effect)` for each. Nothing to fix.
+**Terminals from a plugin** [design: the owner's "terminals in an ESP"]. Every placed
+reference whose base is a terminal (TERM) with an Editor ID starting with
+`NVFBankTerminal` (`bank::ESP_TERMINAL`), of any plugin the server loads, is a bank
+terminal, found by Editor ID (never by FormID: a load order moves FormIDs), with the
+ones `bank place` put down and those `[bank] terminals` names. `bank terminals` says each
+one's source (`esp`, `placed`, `config`). The players' games are told the list as before
+(§26.59); the plugin itself goes to them as the server's plugins do (§26.14).
 
-The online game's own attributes window (`nvf_play::special_window`, no script's menu) is
-in `script_menu` too: its values, the points left and the row chosen.
+**The plugin's bases** (`bank plugin`, `fnv_esm::edit::write_bases`): the server writes
+`NVFOnlineBank.esp` into its home's `mods` folder (never the game's, never over a file
+there), its one master FalloutNV.esm, made on the owner's machine from his own
+FalloutNV.esm (no game data in the repository):
+- `NVFBankTerminal` (TERM): a copy of `DefaultDeskTerminalUnlocked` [observed: 0x000E810B]
+  with our own name "Bank Terminal", without its script (SCRI), password note (PNAM) and
+  menu items (every subrecord from the first ITXT on: ITXT "starts a menu item" and the
+  items follow the record's other subrecords [documented: schemas/fnv/objects.json TERM,
+  xEdit wbDefinitionsFNV.pas]). Its welcome text and model are the copied record's.
+- `NVFBankVault` (CONT): a copy of `LootSafeEmpty` [observed: 0x0011BC83] named "Bank
+  Vault", without script, contents (CNTO) or their extra data (COED) [documented:
+  schemas/fnv/common.json].
+- Copied subrecords keep their FormIDs: the source is the plugin's first master, index 00
+  in both [documented: esm.md, master indices]. New records are index 01, object IDs from
+  0x800 [hypothesis, as `edit.rs`].
+
+**Vaults (B3)** [design: the owner's decisions: free, 20 stacks and weight 200 a vault
+from server.toml, each bank its own vault, the caps balance one account].
+- A container is a bank's vault when its reference's Editor ID starts with
+  `NVFBankVault`, else its base's (`NVFBankVaultPrimm`), or `bank vault-place` put it down;
+  the bank is that Editor ID. A player who opens it sees its own vault at that bank
+  (`Holder::Vault(public id, bank)`, kept as `items` rows of owner kind `vault`, owner
+  `<public id>:<bank>`, read at start with the accounts). Two players at one vault see
+  their own; another bank's vault is another. Vaults are not glanced at (§26.65): what
+  their containers hold in the world is nothing.
+- A take or a put is the stash's operation (§26.44, §26.46) between the player and its
+  vault: one transaction, its command's number, the answer and the view after the commit
+  (§26.55); condition and mods kept (§26.41). Reach is to the vault's reference.
+- Refused, with a notice in the player's language: caps (money goes through the
+  terminal), a quest item, a stack more than `vault-stacks` (20), more weight than
+  `vault-weight` (200). No theft, no respawn clock.
+- `[bank] vault-stacks`, `vault-weight`, `vault-base` (the container `bank vault-place`
+  puts down: the plugin's `NVFBankVault` when loaded, else `LootSafeEmpty`).
+- Console: `bank <player>` lists its vaults; `bank vault <player> <bank>` their items;
+  `bank vault-place <player> [bank]` (kept, meta `bank-vaults`; every player is told
+  its number), `bank vault-remove <number>` (what players keep there stays), `bank vaults`.
+- Not yet: a banker's dialogue opening a hidden vault (an INFO result script's
+  `Activate` on a vault far away) would be refused by reach; a later step may check
+  reach to the banker instead.
+
+**Netbot and smoke**: `hearvar <name> <text>` reads a number from the newest line heard
+(the vault's notice); `online-bank` puts a vault down, Tester1 puts 3 Stimpaks in (caps
+refused), Tester2 opens the same vault and sees its own, empty one, the console lists
+both. Tests: `a_vault_is_each_characters_own_at_each_bank_and_kept_once` (two banks, two
+characters, a copy heard again, read back, a write under way keeps the sum),
+`a_vault_refuses_caps_quest_items_and_too_much`, `fnv_esm` `a_new_base_is_a_copy_under_its_own_id`.
 
 ### 26.84 Parties: made on the wheel, a kill's XP split, the ping and the map for the party alone (2026-12-10)
 
@@ -7085,3 +7102,97 @@ of 2026-12-10.
   stands (the `forgotten` line at the second death, no body at the first place); one fast
   travels away: its tag is gone with its body within two seconds, and is back over its head
   when it returns.
+
+### 26.87 Batch 2's findings fixed (2026-12-10)
+
+The owner asked for the four findings of §26.82 to be fixed. On `online/batch-2`:
+
+- **The loaded kind pays a hit.** `Hits::pay` took the kind paid most, else the kind the
+  player held most of, so a player with two kinds was charged the fuller stack, whatever
+  was in the weapon. It now takes the kind loaded first: the kind its game's state names
+  (§26.77), else the kind spent last and not reloaded since (`Hits::loaded`); the old rule
+  only when that kind can no longer pay. The line "beyond what its game told it spent" was
+  the usual order, not a fault (a hit comes before its game's word of the shot, which then
+  counts against the round the server spent, `Kept::advanced`): it is a debug line now and
+  says so. Live [observed]: Service Rifle with 129 armour-piercing and 130 hollow point
+  rounds, armour-piercing loaded, six hits: six of the armour-piercing spent, 123 and 130
+  left.
+- **The agent bridge.** `control`'s `fire_seconds` holds the view against the weapon's
+  kick, on the reference `at` (followed as it moves) or where it looks; `look_at` takes
+  `hold_seconds`. `third_person: false` ends the free camera round a holstered player too
+  (that camera is a view from outside whatever the point of view says). A reference is
+  dead by the game's word (`Game::is_dead`), not only by health this game reckoned, and a
+  body's action reads Search. `observe` has `script_menu` (the code of a script's menu,
+  which of character creation's it is, and what is chosen in those `nvf_play::chargen`
+  draws) and each other player's `ref`. Live [observed]: six hits of six after one
+  `look_at`, the pitch unchanged; both views in screenshots; a settler another game had
+  killed read `dead: true`, Search; `script_menu` named the race menu of a new account.
+- **A returning player's log-in.** The link keeps a quiet session for two minutes
+  (`GRACE`) so that its game may come back by its token; a game started again with the same
+  home does, at once [observed]. One that lost its token (another folder, another PC's
+  copy) was a new session, refused "that account is playing already" until the grace
+  ended. Now a log-in from the same address as the session that holds the account, while
+  that session's link is quiet, ends that session and waits the frame or two its end takes
+  (`accounts_server`). From another address the grace stands: anyone may ask for any name,
+  and the password is checked only after the account is held. Live [observed]: the client
+  stopped, started from a fresh home 5 s later: the old session "sent away: its account
+  logged in again from its address while its link was quiet", the new one logged in and
+  got the kept character.
+- **Poison ticks.** Checked with a Bark Scorpion on a player without godmode [observed]:
+  `hit effect: BarkScorpionPoison … Poison -3.8 Health/s for 30 s`, then on the server
+  `hit effect BarkScorpionPoison took 1.1 health off player 4` three or four times a
+  second and in the player's game `BarkScorpionPoison took 1.09 health (the server's hit
+  effect)` for each. Nothing to fix.
+
+The online game's own attributes window (`nvf_play::special_window`, no script's menu) is
+in `script_menu` too: its values, the points left and the row chosen.
+
+### 26.88 Batch 3: parties, the server's criticals, the second death; what its live check found (2026-12-10)
+
+`online/batch-3` is batch 2 with its findings fixed (§26.87) and three branches merged:
+`online/party-0` (§26.84, protocol 190, the golden packets written again),
+`online/server-crits-0` (§26.85) and `online/death-travel-0` (§26.86);
+`online/corpse-undress-0` was in batch 2 already. `online/p1-server`'s two bank commits
+(§26.83, the vaults) are merged in too, so the test build loses nothing it had. One release
+build, one live check with a server and two or three real clients driven over the agent
+bridge.
+
+Checked live [observed]:
+
+- **Parties.** `/party` with none; an invitation shows its question (Y accepts, N declines,
+  no answer in 30 s is a refusal); the list and the leader; a member's invite and kick are
+  refused; leaving dissolves a party of two. A ping outside a party is refused with the
+  server's words, inside it the other member hears it. A 20 XP kill gave each of two
+  members 10; after the party ended the killer got 20 and the other none.
+- **The server's criticals.** 33 hits at a 13 % chance: 3 criticals, each the server's
+  roll ("its game rolled none"), and the shooter's game showed the critical's number on
+  those hits only. A sneak attack on a target that did not detect the player is a critical
+  with the sneak attack named; one on a target that detects it is refused. Not measured:
+  two characters of different Luck side by side, and a weapon whose critical multiplier is 0.
+- **The second death.** A player died three times in different places: each body fell
+  where it stood, with the `forgotten` line for the earlier pose.
+- **The name tag.** A player went through a door to an interior: its puppet and its tag
+  were gone on the other screen.
+
+Found by the check and fixed:
+
+- **A godmode player died.** An NPC's hits took health off the player's stand-in on the
+  server though its own game took none; the health check sent the server's health to the
+  game (165, 101, 62, 30) and the stand-in ran out. `holdings::hurt_stand_in` takes none
+  off a stand-in in `Game::online_gods`. After the fix: 32 hits, health full, no health sent.
+- **A dead player was pulled back.** A body lying on other bodies was "in the air" for the
+  authority check; its pull-back is told as a place to stand at, which the game takes as
+  its respawn, so it stood up on a black screen while the server held it dead. A dead
+  player is not pulled back (`Life::holds_dead`).
+- **Y answered an invitation and opened the chat box** behind it. The chat does not open
+  while a question is up. Escape and Enter close the box when the key came with no
+  keyboard event (the agent bridge's keys).
+- **The agent bridge's observe**: a player down on a server carries the respawn screen's
+  lines (`player.down`); actors made in play (references from 0xFF000000) are actors, with
+  health and `dead`; each other player has its puppet's reference on a client, so
+  `look_at` and `control at` can aim at a player.
+
+Left open: `walk_to` stops at a gate on its path even when the gate is open (walking
+through by `move` and asking again goes on); the looks menu's Enter goes to the button
+under the real mouse pointer, so a new character was not taken past it by the bridge, and
+the attributes window in observe (§26.87) is still not seen live.

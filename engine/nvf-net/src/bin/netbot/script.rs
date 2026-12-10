@@ -30,6 +30,8 @@
 //! - `wager <game> <payer> <place> <item> <change> [with=<name>,...]` (`nvf_play::wager`:
 //!   payer 0 casino, 1 house, 2 an NPC, 3 players; game 100 a trade between players)
 //! - `goto <x> <y> [z]`, `goto npc <reference>`, `goto player <name>`, `goto home`
+//! - `hearvar <name> <text>`: the number after `<text>` in the newest line heard, as
+//!   `$name` (a vault an admin placed, its notice).
 //! - `goto body` (where it last fell), `waitchat <text>` (until a chat line with it is
 //!   heard: a cue between bots, or a notice: a server console's `say`, the bank's)
 //! - `sync` (its items' sum, twice: the server answers one that parts with its own)
@@ -111,6 +113,9 @@ enum Cmd {
     Goto(Target),
     /// Wait until a chat line with this text is heard (another bot's cue).
     WaitChat(String),
+    /// `hearvar <name> <text>`: the number after `<text>` in the newest chat line or notice
+    /// heard that holds it, as `$name` (a vault an admin placed, §26.83).
+    HearVar(String, String),
     Sync,
     Talk(Val),
     Choose(u8),
@@ -240,6 +245,10 @@ fn parse_cmd(words: &[&str], rest: &str) -> Result<Cmd, String> {
         }
         "sync" => Cmd::Sync,
         "waitchat" => Cmd::WaitChat(rest.to_string()),
+        "hearvar" => {
+            need(2)?;
+            Cmd::HearVar(a[0].to_string(), rest.trim_start().strip_prefix(a[0]).unwrap_or("").trim().to_string())
+        }
         "talk" => { need(1)?; Cmd::Talk(val(a[0])?) }
         "choose" => { need(1)?; Cmd::Choose(num(a[0])? as u8) }
         "leave" => Cmd::Leave,
@@ -800,6 +809,14 @@ impl Runner {
                     self.awaiting = Some((text.clone(), t));
                 }
                 return Ok(Some(0.0));
+            }
+            Cmd::HearVar(name, text) => {
+                let line = self.chat.iter().rev().find(|l| l.contains(text.as_str())).ok_or_else(|| format!("no line heard with \"{text}\""))?;
+                let after = &line[line.find(text.as_str()).map_or(0, |i| i + text.len())..];
+                let word = after.split_whitespace().next().unwrap_or("").trim_matches(|c: char| !c.is_ascii_hexdigit());
+                let v = u32::from_str_radix(word.trim_start_matches("0x"), 16).map_err(|_| format!("no number after \"{text}\" in \"{line}\""))?;
+                self.vars.insert(name.clone(), v);
+                self.early.push(format!("${name} = {v:#010X}"));
             }
             Cmd::Talk(npc) => {
                 let npc = self.get(npc)?;

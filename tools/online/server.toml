@@ -195,6 +195,14 @@ pay-anywhere = false
 # A transfer of this many caps or more is a warning in the log and the window (0: none); more
 # than 20 transfers from one account in an hour is one too.
 alert-over = 10000
+# Vaults (section 26.83): a container whose Editor ID starts with NVFBankVault (its own or its
+# base's) shows each player its own vault at that bank. The most stacks and weight a vault
+# holds.
+vault-stacks = 20
+vault-weight = 200
+# The container the server's command bank vault-place puts down when the plugin's NVFBankVault
+# is not loaded (an Editor ID or a FormID).
+vault-base = "LootSafeEmpty"
 
 [party]
 # Parties of players (online-server.md section 26.84): made on the interaction wheel or with

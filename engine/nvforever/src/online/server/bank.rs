@@ -54,11 +54,16 @@ pub struct Settings {
     pub pay_anywhere: bool,
     /// A transfer of this many caps or more is logged as a warning (0: none).
     pub alert_over: i64,
+    /// A vault's most stacks and weight (§26.83) [design: the owner's 20 and 200].
+    pub vault_stacks: usize,
+    pub vault_weight: f32,
+    /// The container `bank vault-place` puts down (an Editor ID or a FormID).
+    pub vault_base: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rules: Rules::default(), name: "Mojave Credit Union".into(), terminal_base: TERMINAL_BASE.into(), terminals: Vec::new(), daily_limit: 0, pay_anywhere: false, alert_over: ALERT_OVER }
+        Settings { rules: Rules::default(), name: "Mojave Credit Union".into(), terminal_base: TERMINAL_BASE.into(), terminals: Vec::new(), daily_limit: 0, pay_anywhere: false, alert_over: ALERT_OVER, vault_stacks: VAULT_STACKS, vault_weight: VAULT_WEIGHT, vault_base: VAULT_BASE.into() }
     }
 }
 
@@ -69,6 +74,22 @@ pub const ALERT_OVER: i64 = 10_000;
 /// More transfers than this from one account in an hour is a warning in the log [design:
 /// the owner's "more than 20 an hour"].
 pub const ALERTS_PER_HOUR: usize = 20;
+
+/// A vault's most stacks and weight by default (§26.83) [design: the owner's decision].
+pub const VAULT_STACKS: usize = 20;
+pub const VAULT_WEIGHT: f32 = 200.0;
+
+/// The container `bank vault-place` puts down by default: the game's empty safe
+/// (`LootSafeEmpty`, 0x0011BC83 in FalloutNV.esm [observed: `fnvtool esm inventory`]).
+pub const VAULT_BASE: &str = "LootSafeEmpty";
+
+/// The Editor ID a placed terminal's base starts with to be a bank terminal of a plugin
+/// (§26.83): `NVFBankTerminal` and any longer (`NVFBankTerminalWall`).
+pub const ESP_TERMINAL: &str = "NVFBankTerminal";
+
+/// The Editor ID a container (its reference's or its base's) starts with to be a bank's
+/// vault (§26.83): the bank's number is that Editor ID (`NVFBankVaultPrimm`).
+pub const ESP_VAULT: &str = "NVFBankVault";
 
 /// Recipients a terminal offers again, per account [design: the owner's "last 5"].
 pub const LAST_RECIPIENTS: usize = 5;
@@ -109,6 +130,9 @@ pub const KEYS: &[(&str, &str)] = &[
     ("daily-transfer-limit", "the most caps one account may send in 24 hours (0: no limit, the default)"),
     ("pay-anywhere", "the chat's /pay works anywhere, not only within reach of a bank terminal (false by default)"),
     ("alert-over", "a transfer of this many caps or more is a warning in the log (10000 by default; 0: none)"),
+    ("vault-stacks", "the most stacks a character's vault at one bank holds (20 by default)"),
+    ("vault-weight", "the most weight a character's vault at one bank holds (200 by default)"),
+    ("vault-base", "the container `bank vault-place` puts down when given none (LootSafeEmpty by default)"),
 ];
 
 /// A setting that is on or off.
@@ -142,6 +166,9 @@ pub fn settings_from(keys: &[(String, crate::server_config::Val)]) -> Result<Set
             "daily-transfer-limit" => s.daily_limit = one()?.parse().ok().filter(|m: &i64| *m >= 0).ok_or("[bank] daily-transfer-limit is a whole number, 0 or more")?,
             "alert-over" => s.alert_over = one()?.parse().ok().filter(|m: &i64| *m >= 0).ok_or("[bank] alert-over is a whole number, 0 or more")?,
             "pay-anywhere" => s.pay_anywhere = on_off(one()?, "pay-anywhere")?,
+            "vault-stacks" => s.vault_stacks = one()?.parse().ok().filter(|m: &usize| *m >= 1).ok_or("[bank] vault-stacks is a whole number above 0")?,
+            "vault-base" => s.vault_base = one()?.to_string(),
+            "vault-weight" => s.vault_weight = number("vault-weight").ok().filter(|w| *w > 0.0).map(|w| w as f32).ok_or("[bank] vault-weight is a number above 0")?,
             _ => return Err(format!("unknown key [bank] {key:?} (known: {})", KEYS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
         }
     }
@@ -161,7 +188,7 @@ pub fn shown(s: &Settings) -> String {
     let r = &s.rules;
     let fee = |f: Fee| if f.basis == 0 { "none".to_string() } else { format!("{} (min {})", f.shown(), f.min) };
     format!(
-        "{}: deposit fee {}, withdraw fee {}, transfer fee {}, at most {} caps an account, {} in combat; transfers {} a day, /pay {}, alert at {}",
+        "{}: deposit fee {}, withdraw fee {}, transfer fee {}, at most {} caps an account, {} in combat; transfers {} a day, /pay {}, alert at {}; vaults of {} stacks, {} weight",
         s.name,
         fee(r.deposit_fee),
         fee(r.withdraw_fee),
@@ -171,6 +198,8 @@ pub fn shown(s: &Settings) -> String {
         if s.daily_limit > 0 { format!("at most {}", s.daily_limit) } else { "no limit".into() },
         if s.pay_anywhere { "anywhere" } else { "at a terminal" },
         if s.alert_over > 0 { s.alert_over.to_string() } else { "none".into() },
+        s.vault_stacks,
+        s.vault_weight,
     )
 }
 
@@ -198,7 +227,18 @@ pub(in crate::online) struct Banks {
     sent: BTreeMap<u32, VecDeque<(i64, i64)>>,
     /// Each account's last recipients, newest first ([`LAST_RECIPIENTS`]).
     recipients: BTreeMap<u32, VecDeque<u32>>,
+    /// The banks' numbers by their Editor IDs (§26.83: a vault's [`Holder::Vault`]), in
+    /// the order first seen.
+    bank_ids: Vec<String>,
+    /// Each character's vault at each bank (§26.83).
+    vaults: BTreeMap<(u32, u16), fnv_sim::Inventory>,
+    /// The vault containers placed by `bank vault-place` (meta `bank-vaults`), each with
+    /// its bank's Editor ID.
+    pub placed_vaults: BTreeMap<u32, String>,
 }
+
+/// The database's meta key of the vaults `bank vault-place` put down.
+pub(in crate::online) const META_VAULTS: &str = "bank-vaults";
 
 /// The journal's line kinds of a transfer (§26.61).
 pub(in crate::online) const SENT: &str = "transfer-out";
@@ -234,6 +274,13 @@ impl Banks {
                 }
             }
         }
+        for (owner, rows) in s.items_of_kind(nvf_store::OWNER_VAULT)? {
+            let Some((a, bank)) = owner.split_once(':') else { continue };
+            let Ok(a) = a.parse::<u32>() else { continue };
+            let b = self.bank_no(bank);
+            self.vaults.insert((a, b), crate::online::stash::inventory_of(&rows));
+        }
+        self.placed_vaults = s.meta(META_VAULTS)?.map(|v| v.split(',').filter_map(|e| e.split_once('=')).filter_map(|(r, b)| Some((u32::from_str_radix(r.trim().trim_start_matches("0x"), 16).ok()?, b.trim().to_string()))).collect()).unwrap_or_default();
         self.placed = s.meta(META_TERMINALS)?.map(|v| v.split(',').filter_map(|r| u32::from_str_radix(r.trim().trim_start_matches("0x"), 16).ok()).collect()).unwrap_or_default();
         self.loaded = true;
         Ok(())
@@ -336,10 +383,73 @@ impl Banks {
         self.names.get(&account).cloned().unwrap_or_else(|| format!("#{account}"))
     }
 
+    /// The number of the bank named `bank` (its vault container's Editor ID, any case):
+    /// given on its first use.
+    pub fn bank_no(&mut self, bank: &str) -> u16 {
+        match self.bank_ids.iter().position(|b| b.eq_ignore_ascii_case(bank)) {
+            Some(i) => i as u16,
+            None => {
+                self.bank_ids.push(bank.to_string());
+                (self.bank_ids.len() - 1) as u16
+            }
+        }
+    }
+
+    /// The Editor ID of bank number `b`.
+    pub fn bank_name(&self, b: u16) -> &str {
+        self.bank_ids.get(usize::from(b)).map_or("?", String::as_str)
+    }
+
+    /// `account`'s vault at bank `b`: there for every account, made empty on its first use.
+    pub fn vault_mut(&mut self, account: u32, b: u16) -> &mut fnv_sim::Inventory {
+        self.vaults.entry((account, b)).or_default()
+    }
+
+    /// `account`'s vault at bank `b`, when it ever held anything.
+    pub fn vault(&self, account: u32, b: u16) -> Option<&fnv_sim::Inventory> {
+        self.vaults.get(&(account, b))
+    }
+
+    /// A vault's owner in the database (`<public id>:<bank>`).
+    pub fn vault_owner(&self, account: u32, b: u16) -> String {
+        format!("{account}:{}", self.bank_name(b))
+    }
+
+    /// `account`'s vaults that hold something: the bank and the vault's stacks.
+    pub fn vaults_of(&self, account: u32) -> Vec<(String, &fnv_sim::Inventory)> {
+        self.vaults.range((account, 0)..=(account, u16::MAX)).filter(|(_, i)| !i.is_empty()).map(|((_, b), i)| (self.bank_name(*b).to_string(), i)).collect()
+    }
+
+    /// The meta value of the placed vaults.
+    pub fn vaults_meta(&self) -> String {
+        self.placed_vaults.iter().map(|(r, b)| format!("{r:08X}={b}")).collect::<Vec<_>>().join(",")
+    }
+
     /// The meta value of the placed terminals.
     pub fn placed_meta(&self) -> String {
         self.placed.iter().map(|r| format!("{r:08X}")).collect::<Vec<_>>().join(",")
     }
+}
+
+/// Why a put of `count` of `item` in vault `inv` is refused (its text's key,
+/// `server::lang`), if it is (§26.83): caps (money only through the terminal), a quest
+/// item, a stack more than `vault-stacks`, more weight than `vault-weight`.
+pub(in crate::online) fn vault_refusal(inv: &fnv_sim::Inventory, item: u32, count: i32, quest: bool, weight_of: impl Fn(u32) -> f32, s: &Settings) -> Option<&'static str> {
+    if item == CAPS {
+        return Some("bank.vault-caps");
+    }
+    if quest {
+        return Some("bank.vault-quest");
+    }
+    let forms: BTreeSet<u32> = inv.iter().filter(|(_, n)| *n > 0).map(|(f, _)| f.0).collect();
+    if !forms.contains(&item) && forms.len() >= s.vault_stacks {
+        return Some("bank.vault-stacks");
+    }
+    let held: f32 = inv.iter().map(|(f, n)| weight_of(f.0) * n as f32).sum();
+    if held + weight_of(item) * count as f32 > s.vault_weight + 0.001 {
+        return Some("bank.vault-weight");
+    }
+    None
 }
 
 /// What a bank operation is.
@@ -641,7 +751,18 @@ pub(in crate::online) fn command(args: &[&str], c: Console<'_, '_>) -> Result<Ve
             }
             Ok(vec![format!("{name}'s account ({account}) is {} ({reason})", if on { "frozen: no deposits or withdrawals until unfrozen" } else { "unfrozen" })])
         }
-        (Some(_), 1) if !matches!(w(0), Some("place" | "remove" | "terminals")) => {
+        (Some("vault"), 3) => {
+            let account = account_of(banks, online, args[1])?;
+            let bank = banks.bank_ids.iter().position(|b| b.eq_ignore_ascii_case(args[2])).map(|i| i as u16);
+            let inv = bank.and_then(|b| banks.vault(account, b));
+            let name = |f: fnv_sim::FormId| c.world.as_ref().and_then(|w| w.forms.get(f)).and_then(|b| b.name.clone().or(b.edid.clone())).unwrap_or_else(|| format!("{:08X}", f.0));
+            let mut out = vec![format!("{} ({account}): vault at {}: {} stacks", banks.name_of(account), args[2], inv.map_or(0, |i| i.iter().count()))];
+            for (f, e, n) in inv.into_iter().flat_map(|i| i.groups()) {
+                out.push(format!("  {n} {} ({:08X}){}{}", name(f), f.0, e.condition.map_or(String::new(), |c| format!(", condition {:.0}%", c * 100.0)), if e.mods != 0 { format!(", mods {:#04x}", e.mods) } else { String::new() }));
+            }
+            Ok(out)
+        }
+        (Some(_), 1) if !matches!(w(0), Some("place" | "remove" | "terminals" | "plugin" | "vaults")) => {
             let account = account_of(banks, online, args[0])?;
             let mut out = vec![format!(
                 "{} ({account}): balance {} caps{}",
@@ -650,6 +771,9 @@ pub(in crate::online) fn command(args: &[&str], c: Console<'_, '_>) -> Result<Ve
                 if banks.frozen(account) { ", frozen" } else { "" }
             )];
             out.extend(banks.recent(account, 10).iter().map(ledger_text));
+            for (bank, inv) in banks.vaults_of(account) {
+                out.push(format!("  vault at {bank}: {} stacks (bank vault {} {bank})", inv.iter().count(), args[0]));
+            }
             Ok(out)
         }
         _ => Err(USAGE.into()),
@@ -657,7 +781,7 @@ pub(in crate::online) fn command(args: &[&str], c: Console<'_, '_>) -> Result<Ve
 }
 
 /// The `bank` command's forms, for `help` and an error.
-pub(in crate::online) const USAGE: &str = "bank <player> | bank log <player> [N] | bank give|take <player> <caps> [reason] | bank freeze|unfreeze <player> [reason] | bank check | bank stats | bank place [base] | bank remove | bank terminals";
+pub(in crate::online) const USAGE: &str = "bank <player> | bank log <player> [N] | bank give|take <player> <caps> [reason] | bank freeze|unfreeze <player> [reason] | bank vault <player> <bank> | bank check | bank stats | bank place [base] | bank remove | bank terminals | bank plugin | bank vault-place <player> [bank] | bank vault-remove <number> | bank vaults";
 
 #[cfg(test)]
 mod tests {
@@ -671,6 +795,7 @@ mod tests {
     use std::sync::mpsc::Receiver;
 
     const ACCOUNT: u32 = 7;
+    const STIM: u32 = 0x0001_5169;
     const P: SessionId = SessionId::new(1, 1);
 
     /// A player's caps, its bank account and a real database.
@@ -686,16 +811,18 @@ mod tests {
             match h {
                 Holder::Player(s) if s == P => Some(&mut self.player),
                 Holder::Bank(a) => Some(self.banks.account_mut(a)),
+                Holder::Vault(a, b) => Some(self.banks.vault_mut(a, b)),
                 _ => None,
             }
         }
         fn known(&self, form: u32) -> bool {
-            form == CAPS
+            form == CAPS || form == STIM
         }
         fn owner(&self, h: Holder) -> Option<String> {
             match h {
                 Holder::Player(_) => self.name.clone(),
                 Holder::Bank(a) => Some(a.to_string()),
+                Holder::Vault(a, b) => Some(self.banks.vault_owner(a, b)),
                 Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
             }
         }
@@ -859,6 +986,51 @@ mod tests {
         assert_eq!(kept(&path), (100, 250, 250));
     }
 
+    /// §26.83: a put in a vault and a take out of it, each one operation kept with the
+    /// character's rows; another bank's vault and another character's are others; a copy
+    /// heard again is not made again; read back after a restart. A write under way (the
+    /// server killed before its answer) keeps both sides or neither: the database's sum
+    /// is the same.
+    #[test]
+    fn a_vault_is_each_characters_own_at_each_bank_and_kept_once() {
+        use crate::online::stash::stash_move;
+        let path = temp("vault");
+        let mut w = world(&path, 100);
+        w.player.add(FormId(STIM), 5);
+        let mut ops = Ops::default();
+        let (primm, freeside) = (w.banks.bank_no("NVFBankVaultPrimm"), w.banks.bank_no("NVFBankVaultFreeside"));
+        let key = |serial| Some(Key { session: P, kind: "stash", serial });
+        let vault = Holder::Vault(ACCOUNT, primm);
+        let (done, _, why) = stash_move(&mut ops, &mut w, key(1), "Benny", (P, true), (vault, 0xFF00_0100, STIM, 3), Ok(()));
+        assert_eq!((done, why.as_str()), (3, ""));
+        let (again, _, _) = stash_move(&mut ops, &mut w, key(1), "Benny", (P, true), (vault, 0xFF00_0100, STIM, 3), Ok(()));
+        assert_eq!(again, 0, "heard again: not made again");
+        settle(&mut ops, &mut w, |_| true);
+        let held = |w: &World, a, b| w.banks.vault(a, b).map_or(0, |i| i.count(FormId(STIM)));
+        assert_eq!((w.player.count(FormId(STIM)), held(&w, ACCOUNT, primm), held(&w, ACCOUNT, freeside), held(&w, 9, primm)), (2, 3, 0, 0));
+        let (took, _, _) = stash_move(&mut ops, &mut w, key(2), "Benny", (P, false), (vault, 0xFF00_0100, STIM, 1), Ok(()));
+        assert_eq!(took, 1);
+        settle(&mut ops, &mut w, |_| true);
+        // Kept: the character's rows and the vault's, read back as a restart reads them.
+        let db = |path: &std::path::Path| {
+            let s = nvf_store::Store::open(path).unwrap();
+            let n = |rows: Vec<nvf_store::ItemRow>| rows.iter().filter(|r| r.form == STIM).map(|r| r.count).sum::<i32>();
+            (n(s.items_of(nvf_store::OWNER_CHARACTER, "Benny").unwrap()), n(s.items_of(nvf_store::OWNER_VAULT, "7:NVFBankVaultPrimm").unwrap()))
+        };
+        assert_eq!(db(&path), (3, 2));
+        let mut b = Banks::default();
+        b.load(&nvf_store::Store::open(&path).unwrap()).unwrap();
+        let p = b.bank_no("nvfbankvaultprimm");
+        assert_eq!(b.vault(ACCOUNT, p).map(|i| i.count(FormId(STIM))), Some(2));
+        // A put whose write is under way: whatever the database has, both sides or neither.
+        let (done, _, _) = stash_move(&mut ops, &mut w, key(3), "Benny", (P, true), (vault, 0xFF00_0100, STIM, 2), Ok(()));
+        assert_eq!(done, 2);
+        let (c, v) = db(&path);
+        assert_eq!(c + v, 5, "no dupe while the write is under way: ({c}, {v})");
+        settle(&mut ops, &mut w, |_| true);
+        assert_eq!(db(&path), (1, 4));
+    }
+
     /// B2: a transfer to an account whose player is away (only its account here): one
     /// operation, the fee out of the game, both journals, the recipient's notice only once
     /// kept and only once; to itself, more than it holds, frozen: refused, nothing moved.
@@ -894,6 +1066,24 @@ mod tests {
         let mut b = Banks::default();
         b.load(&s).unwrap();
         assert_eq!((b.sent_within(ACCOUNT, 86_400), b.recipients(ACCOUNT)), ((100, 1), vec![TO]));
+    }
+
+    /// §26.83: caps, a quest item, a stack over the limit and weight over it are refused;
+    /// more of a stack it holds is not a new stack.
+    #[test]
+    fn a_vault_refuses_caps_quest_items_and_too_much() {
+        let s = Settings { vault_stacks: 2, vault_weight: 10.0, ..Settings::default() };
+        let mut inv = Inventory::new();
+        let w = |f: u32| if f == 0x100 { 4.0 } else { 1.0 };
+        assert_eq!(vault_refusal(&inv, CAPS, 5, false, w, &s), Some("bank.vault-caps"));
+        assert_eq!(vault_refusal(&inv, 0x200, 1, true, w, &s), Some("bank.vault-quest"));
+        assert_eq!(vault_refusal(&inv, 0x100, 3, false, w, &s), Some("bank.vault-weight"));
+        assert_eq!(vault_refusal(&inv, 0x100, 2, false, w, &s), None);
+        inv.add(FormId(0x100), 2);
+        inv.add(FormId(0x200), 1);
+        assert_eq!(vault_refusal(&inv, 0x300, 1, false, w, &s), Some("bank.vault-stacks"));
+        assert_eq!(vault_refusal(&inv, 0x200, 1, false, w, &s), None, "more of a stack it holds");
+        assert_eq!(vault_refusal(&inv, 0x200, 2, false, w, &s), Some("bank.vault-weight"));
     }
 
     #[test]

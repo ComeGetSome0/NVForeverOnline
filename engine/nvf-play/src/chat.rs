@@ -135,7 +135,7 @@ fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, capture: Op
     if !chat.open {
         // Not while another window has the keys (the game master window's search), nor
         // while a question is up: Y answers it (an invitation's Accept), and opened the
-        // chat box behind the answer too (seen live, §26.87).
+        // chat box behind the answer too (seen live, §26.88).
         if *state.get() == crate::PlayState::Playing && keys.just_pressed(KeyCode::KeyY) && !capture.is_some_and(|c| c.0) && !ask.is_some_and(|a| a.held()) {
             chat.open = true;
             chat.typed.clear();

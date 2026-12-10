@@ -70,6 +70,9 @@ pub(in crate::online) enum Holder {
     Container(FormId),
     /// A character's bank account, by its public id (`server::bank`, §26.59): its caps.
     Bank(u32),
+    /// A character's vault at one bank (`server::bank`, §26.83): by its public id and the
+    /// bank's number (`bank::Banks::bank_no`, its Editor ID).
+    Vault(u32, u16),
 }
 
 /// Which units a take or a give is (module notes, step 4).
@@ -273,6 +276,7 @@ impl Holdings for Live<'_, '_> {
             }
             Holder::Container(c) => self.world.inventory_mut(c).ok(),
             Holder::Bank(a) => Some(self.kept.banks.account_mut(a)),
+            Holder::Vault(a, b) => Some(self.kept.banks.vault_mut(a, b)),
         }
     }
 
@@ -285,6 +289,7 @@ impl Holdings for Live<'_, '_> {
             Holder::Player(id) => self.kept.character_of(id).map(str::to_string),
             Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
             Holder::Bank(a) => Some(a.to_string()),
+            Holder::Vault(a, b) => Some(self.kept.banks.vault_owner(a, b)),
         }
     }
 
@@ -299,7 +304,7 @@ impl Holdings for Live<'_, '_> {
     fn placed(&self, h: Holder) -> Option<nvf_store::PlacedRow> {
         match h {
             Holder::Container(c) => crate::online::server::placed::row_of(self.world, c),
-            Holder::Player(_) | Holder::Bank(_) => None,
+            Holder::Player(_) | Holder::Bank(_) | Holder::Vault(..) => None,
         }
     }
 }
@@ -446,7 +451,16 @@ impl Ops {
     pub fn unsaved_containers(&self) -> BTreeSet<u32> {
         self.pending.iter().flat_map(|p| p.holders.iter()).filter_map(|(h, _)| match h {
             Holder::Container(c) => Some(c.0),
-            Holder::Player(_) | Holder::Bank(_) => None,
+            Holder::Player(_) | Holder::Bank(_) | Holder::Vault(..) => None,
+        }).collect()
+    }
+
+    /// The vaults an operation changed whose write is not answered yet (their views wait,
+    /// as a container's: [`Ops::unsaved_containers`]).
+    pub fn unsaved_vaults(&self) -> BTreeSet<(u32, u16)> {
+        self.pending.iter().flat_map(|p| p.holders.iter()).filter_map(|(h, _)| match h {
+            Holder::Vault(a, b) => Some((*a, *b)),
+            _ => None,
         }).collect()
     }
 
@@ -700,6 +714,7 @@ fn fill(h: &mut impl Holdings, op: &mut nvf_store::Operation, holders: &[(Holder
         match hd {
             Holder::Player(_) => op.characters.push((name.clone(), rows)),
             Holder::Bank(a) => op.banks.push((*a, rows)),
+            Holder::Vault(..) => op.vaults.push((name.clone(), rows)),
             Holder::Container(_) => {
                 op.containers.push((name.clone(), rows));
                 // A container the server made: its row with its items (§26.46).
@@ -877,6 +892,7 @@ mod tests {
                 Holder::Player(id) => self.names.get(&id).cloned(),
                 Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
                 Holder::Bank(a) => Some(a.to_string()),
+                Holder::Vault(a, b) => Some(format!("{a}:{b}")),
             }
         }
         fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>> {
@@ -942,6 +958,7 @@ mod tests {
             Holder::Player(_) => (nvf_store::OWNER_CHARACTER, "Boone".to_string()),
             Holder::Container(c) => (nvf_store::OWNER_CONTAINER, crate::online::stash::owner(c.0)),
             Holder::Bank(a) => (nvf_store::OWNER_BANK, a.to_string()),
+            Holder::Vault(a, b) => (nvf_store::OWNER_VAULT, format!("{a}:{b}")),
         };
         s.items_of(kind, &owner).unwrap().iter().filter(|r| r.form == f).map(|r| r.count).sum()
     }
@@ -1397,10 +1414,10 @@ mod tests {
         let mut ops = Ops::default();
         let s = session(1, 2);
         let take = |serial: u32, item: u32, count: i32| {
-            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (session(1, 1), false), (0x0010_4C40, item, count), Ok(())).1
+            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (session(1, 1), false), (BOX, 0x0010_4C40, item, count), Ok(())).1
         };
         let put = |serial: u32, item: u32, count: i32| {
-            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (session(1, 1), true), (0x0010_4C40, item, count), Ok(())).1
+            move |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(Key { session: s, kind: "stash", serial }), "Arcade", (session(1, 1), true), (BOX, 0x0010_4C40, item, count), Ok(())).1
         };
         let key = |serial| Key { session: s, kind: "stash", serial };
         // The pistol taken whole: no answer, twice.
@@ -1421,7 +1438,7 @@ mod tests {
         }
         assert_eq!((count(&w, A, STIMPAK), count(&w, BOX, STIMPAK)), (0, 2));
         // Out of reach: refused, and the copy refused the same without a check.
-        let far = |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(key(4)), "Arcade", (session(1, 1), false), (0x0010_4C40, STIMPAK, 1), Err("out of reach".into())).1;
+        let far = |ops: &mut Ops, w: &mut World| stash_move(ops, w, Some(key(4)), "Arcade", (session(1, 1), false), (BOX, 0x0010_4C40, STIMPAK, 1), Err("out of reach".into())).1;
         let refused = heard(&mut ops, &mut w, key(4), far);
         assert!(refused.is_some());
         assert_eq!(heard(&mut ops, &mut w, key(4), |_, _| panic!("made again")), refused);
@@ -1440,14 +1457,14 @@ mod tests {
         let mut w = world(&path);
         let mut ops = Ops::default();
         let (a, b) = (session(1, 1), session(2, 1));
-        let first = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 1 }), "Arcade", (session(1, 1), false), (0x0010_4C40, CAPS, 6), Ok(()));
-        let second = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 1 }), "Boone", (session(2, 1), false), (0x0010_4C40, CAPS, 6), Ok(()));
+        let first = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 1 }), "Arcade", (session(1, 1), false), (BOX, 0x0010_4C40, CAPS, 6), Ok(()));
+        let second = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 1 }), "Boone", (session(2, 1), false), (BOX, 0x0010_4C40, CAPS, 6), Ok(()));
         assert_eq!((first.0, second.0), (6, 4), "the first takes 6, the second what is left");
         assert!(first.1.is_none() && second.1.is_some(), "the second is told of the 2 it did not get");
         assert_eq!((count(&w, A, CAPS), count(&w, B, CAPS), count(&w, BOX, CAPS)), (106, 54, 0));
         // The pistol: one takes it, the other's take in the same frame is refused whole.
-        let p1 = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 2 }), "Boone", (session(2, 1), false), (0x0010_4C40, PISTOL, 1), Ok(()));
-        let p2 = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 2 }), "Arcade", (session(1, 1), false), (0x0010_4C40, PISTOL, 1), Ok(()));
+        let p1 = stash_move(&mut ops, &mut w, Some(Key { session: b, kind: "stash", serial: 2 }), "Boone", (session(2, 1), false), (BOX, 0x0010_4C40, PISTOL, 1), Ok(()));
+        let p2 = stash_move(&mut ops, &mut w, Some(Key { session: a, kind: "stash", serial: 2 }), "Arcade", (session(1, 1), false), (BOX, 0x0010_4C40, PISTOL, 1), Ok(()));
         assert_eq!((p1.0, p2.0), (1, 0));
         assert_eq!((count(&w, A, PISTOL), count(&w, B, PISTOL), count(&w, BOX, PISTOL)), (0, 1, 0));
         settle(&mut ops, &mut w, |_| true);
@@ -1491,7 +1508,7 @@ mod tests {
                     let who = if slot == 1 { "Arcade" } else { "Boone" };
                     let reply = match ops.replay(Some(key)) {
                         Some(again) => again,
-                        None => stash_move(&mut ops, &mut w, Some(key), who, (session(slot, 1), put), (0x0010_4C40, item, n), Ok(())).1,
+                        None => stash_move(&mut ops, &mut w, Some(key), who, (session(slot, 1), put), (BOX, 0x0010_4C40, item, n), Ok(())).1,
                     };
                     answers.push((slot, serial, reply));
                     next += 1;

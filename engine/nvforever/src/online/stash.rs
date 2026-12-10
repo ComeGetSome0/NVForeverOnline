@@ -116,6 +116,8 @@ pub struct Stashes {
     cell_containers: BTreeMap<FormId, Vec<FormId>>,
     /// Containers told of (`Stash::Glance`), for the log.
     pub glances: u32,
+    /// The server: the bank vaults' containers opened (§26.83), each its bank's number.
+    vaults: BTreeMap<u32, u16>,
     /// The client: the server's contents of the containers it told of (a glance or a
     /// view), their glances' pages, those to put in this game's world, whether
     /// `nvf_play::menu::OnlineTrade::held` is behind, and when the world was last held
@@ -192,6 +194,24 @@ fn alive(sim: &nvf_play::sim::SimState, rt: &nvf_play::script::Runtime, c: u32) 
 /// Whether the server holds container `c` locked (a lock no player opened here).
 fn locked(sim: &nvf_play::sim::SimState, c: u32) -> bool {
     sim.world.lock_of(FormId(c)).is_some_and(|l| l.locked)
+}
+
+/// The bank whose vault container `c` is (§26.83, `server::bank::ESP_VAULT`): the Editor
+/// ID of the reference when it starts with `NVFBankVault`, else of its base. A player who
+/// opens one sees its own vault at that bank, not the container's contents.
+pub(in crate::online) fn vault_of(world: &fnv_sim::World<'_>, rt: &nvf_play::script::Runtime, placed_vaults: &BTreeMap<u32, String>, c: u32) -> Option<String> {
+    // One an admin put down (`bank vault-place`).
+    if let Some(b) = placed_vaults.get(&c) {
+        return Some(b.clone());
+    }
+    let prefix = super::server::bank::ESP_VAULT.to_ascii_lowercase();
+    let is = |e: &str| e.to_ascii_lowercase().starts_with(&prefix);
+    let placed = world.placed.get(FormId(c));
+    if let Some(e) = placed.and_then(|p| p.edid.as_deref()).filter(|e| is(e)) {
+        return Some(e.to_string());
+    }
+    let base = world.peek(FormId(c)).map(|s| s.base).or(placed.map(|p| p.base))?;
+    rt.game.data.edid_of.get(&base).filter(|e| is(e)).cloned()
 }
 
 /// A container's database owner name.
@@ -283,6 +303,13 @@ pub fn share_containers_server(
                         chars.characters.banks.rev += 1;
                         if let Some(store) = chars.characters.store() {
                             store.set_meta(super::server::bank::META_TERMINALS, chars.characters.banks.placed_meta());
+                        }
+                    }
+                    // A bank's vault under its new number (§26.83).
+                    if let Some(b) = chars.characters.banks.placed_vaults.remove(old) {
+                        chars.characters.banks.placed_vaults.insert(*new, b);
+                        if let Some(store) = chars.characters.store() {
+                            store.set_meta(super::server::bank::META_VAULTS, chars.characters.banks.vaults_meta());
                         }
                     }
                     if let Some(e) = kept.iter_mut().find(|(n, _)| *n == owner(*old)) {
@@ -390,6 +417,17 @@ pub fn share_containers_server(
                     info!("stash: {} opened {} {container:#010X} (base {}, cell {:?}, placed {}): {} stacks here", name(id), sim.ref_name(None, container).unwrap_or("?"), s.base, s.cell, sim.world.placed.get(FormId(container)).is_some(), s.inventory.as_ref().map_or(0, |i| i.len()));
                 }
                 let Some(session) = sessions.if_live(id) else { continue };
+                // A bank's vault (§26.83): the player's own, once its character is here.
+                if let Some(bank) = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| vault_of(&sim.world, rt, &chars.characters.banks.placed_vaults, container)) {
+                    let Some(account) = chars.characters.public_of(session) else {
+                        warn!("stash: {} opened the vault {bank} before its character came: not shown", name(id));
+                        continue;
+                    };
+                    let b = chars.characters.banks.bank_no(&bank);
+                    let held = chars.characters.banks.vault(account, b).map_or(0, |i| i.len());
+                    info!("stash: {} opens its vault at {bank} ({container:#010X}): {held} stacks", name(id));
+                    st.vaults.insert(container, b);
+                }
                 st.watchers.entry(container).or_default().insert(session);
                 views_for.push((container, session));
             }
@@ -437,12 +475,43 @@ pub fn share_containers_server(
                     }
                     _ => reach,
                 };
+                // A bank's vault (§26.83): the player's own at that bank, and what it takes.
+                let vault = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| vault_of(&sim.world, rt, &chars.characters.banks.placed_vaults, container));
+                let mut there = Holder::Container(c);
+                let mut reach = reach.map(|_| ());
+                if let Some(bank) = &vault {
+                    match sessions.if_live(id).and_then(|s| chars.characters.public_of(s)) {
+                        None => reach = Err("no character for the player here".into()),
+                        Some(account) => {
+                            let b = chars.characters.banks.bank_no(bank);
+                            st.vaults.insert(container, b);
+                            there = Holder::Vault(account, b);
+                            if put && reach.is_ok() {
+                                let settings = super::server::bank::settings();
+                                let quest = sim.world.is_quest_item(i);
+                                let weight_of = |f: u32| sim.forms.item(FormId(f)).and_then(|x| x.weight).unwrap_or(0.0).max(0.0);
+                                let empty = fnv_sim::Inventory::new();
+                                let inv = chars.characters.banks.vault(account, b).unwrap_or(&empty);
+                                if let Some(text) = super::server::bank::vault_refusal(inv, item, count, quest, weight_of, &settings) {
+                                    let l = online_state.langs.get(&id).map_or(super::server::lang::ENGLISH, String::as_str);
+                                    let words = super::server::lang::text(l, text, &[("stacks", &settings.vault_stacks), ("weight", &settings.vault_weight)]);
+                                    link.send_to(id, repl::pack_notice(&words));
+                                    reach = Err(text.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
                 let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, &sessions) };
-                let (done, reply, why) = stash_move(&mut persist.ops, &mut live, key, &name(id), (id, put), (container, item, count), reach.map(|_| ()));
+                let (done, reply, why) = stash_move(&mut persist.ops, &mut live, key, &name(id), (id, put), (there, container, item, count), reach);
                 if !why.is_empty() {
                     warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
                 }
-                if done > 0 {
+                if done > 0 && vault.is_some() {
+                    changed.insert(container);
+                    st.moves += 1;
+                    info!("stash: {} {} {done} of {} {} its vault at {}", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, vault.as_deref().unwrap_or("?"));
+                } else if done > 0 {
                     changed.insert(container);
                     st.moves += 1;
                     // A placed container that respawns starts its clock (`respawn`, §26.28).
@@ -596,8 +665,11 @@ pub fn share_containers_server(
     // for that operation's answer (§26.55), so a player is never shown a change a crash
     // would take back, and the answer always comes before the view.
     let unsaved = persist.ops.unsaved_containers();
+    let unsaved_vaults = persist.ops.unsaved_vaults();
+    // A vault's view is the player's own (§26.83).
+    let vault_for = |c: u32, s: SessionId| st.vaults.get(&c).and_then(|b| chars.characters.public_of(s).map(|a| (a, *b)));
     views_for.retain(|&(c, id)| {
-        let wait = unsaved.contains(&c);
+        let wait = unsaved.contains(&c) || vault_for(c, id).is_some_and(|v| unsaved_vaults.contains(&v));
         if wait {
             st.owed.push((c, id));
         }
@@ -605,14 +677,17 @@ pub fn share_containers_server(
     });
     for (c, s) in views_for {
         st.serial = st.serial.wrapping_add(1);
-        let items: Vec<(u32, i32)> = shown(sim, script.as_deref().and_then(|s| s.rt.as_ref()), c).into_iter().collect();
+        let items: Vec<(u32, i32)> = match vault_for(c, s) {
+            Some((a, b)) => chars.characters.banks.vault(a, b).map(|inv| inv.iter().map(|(f, n)| (f.0, n)).collect::<BTreeMap<u32, i32>>().into_iter().collect()).unwrap_or_default(),
+            None => shown(sim, script.as_deref().and_then(|s| s.rt.as_ref()), c).into_iter().collect(),
+        };
         for page in repl::stash_pages(c, st.serial, &items) {
             link.send_reliable(Some(s.slot()), repl::pack_stash(&page));
         }
     }
     // What lies near each player (§26.65).
     if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) {
-        glance_server(&mut online_state.stash, link, &sessions, &online_state.peers, sim, rt, &unsaved);
+        glance_server(&mut online_state.stash, link, &sessions, &online_state.peers, sim, rt, &unsaved, &chars.characters.banks.placed_vaults);
     }
 }
 
@@ -624,9 +699,9 @@ pub fn share_containers_server(
 /// it: the count moved, the refusal of the rest to send (`gone`: within reach and still
 /// short, another player took it first), and why none moved (empty: some did, or none was
 /// there to take). The answer is kept under `key`, so a copy heard again gets it again.
-pub(in crate::online) fn stash_move(ops: &mut super::server::ops::Ops, h: &mut impl Holdings, key: Option<Key>, who: &str, (id, put): (nvf_net::sessions::SessionId, bool), (container, item, count): (u32, u32, i32), reach: Result<(), String>) -> (i32, Option<Vec<u8>>, String) {
+pub(in crate::online) fn stash_move(ops: &mut super::server::ops::Ops, h: &mut impl Holdings, key: Option<Key>, who: &str, (id, put): (nvf_net::sessions::SessionId, bool), (there, container, item, count): (Holder, u32, u32, i32), reach: Result<(), String>) -> (i32, Option<Vec<u8>>, String) {
     let reached = reach.is_ok();
-    let (player, there) = (Holder::Player(id), Holder::Container(FormId(container)));
+    let player = Holder::Player(id);
     let (from, to) = if put { (player, there) } else { (there, player) };
     let (done, why) = match reach {
         Err(why) => (0, why),
@@ -1036,7 +1111,8 @@ fn cells_round(sim: &nvf_play::sim::SimState, r: FormId) -> Vec<FormId> {
 ///
 /// `unsaved`: containers an operation changed that the database does not have yet: told of
 /// once it has (as their views wait, §26.55).
-pub(in crate::online) fn glance_server(st: &mut Stashes, link: &nvf_net::net::Link, sessions: &crate::online::Sessions, peers: &super::Peers, sim: &mut nvf_play::sim::SimState, rt: &nvf_play::script::Runtime, unsaved: &BTreeSet<u32>) {
+#[allow(clippy::too_many_arguments)]
+pub(in crate::online) fn glance_server(st: &mut Stashes, link: &nvf_net::net::Link, sessions: &crate::online::Sessions, peers: &super::Peers, sim: &mut nvf_play::sim::SimState, rt: &nvf_play::script::Runtime, unsaved: &BTreeSet<u32>, placed_vaults: &BTreeMap<u32, String>) {
     let now = std::time::Instant::now();
     if st.glance_at.is_some_and(|t| now.duration_since(t) < GLANCE_EVERY) {
         return;
@@ -1063,7 +1139,7 @@ pub(in crate::online) fn glance_server(st: &mut Stashes, link: &nvf_net::net::Li
     // And the containers the server made (a player's body, one an admin or a script
     // placed, §26.46): its games make them under the server's numbers.
     for (id, s) in sim.world.created() {
-        if let Some(cell) = s.cell.filter(|_| !s.deleted() && sim.world.forms.sig(s.base).as_ref() == Some(b"CONT")) {
+        if let Some(cell) = s.cell.filter(|_| !s.deleted() && sim.world.forms.sig(s.base).as_ref() == Some(b"CONT") && !placed_vaults.contains_key(&id.0)) {
             bodies.entry(cell).or_default().push(id);
         }
     }
@@ -1074,7 +1150,7 @@ pub(in crate::online) fn glance_server(st: &mut Stashes, link: &nvf_net::net::Li
             let placed = &sim.world.placed;
             let forms = sim.world.forms;
             let list = st.cell_containers.entry(cell).or_insert_with(|| {
-                placed.by_cell.get(&cell).into_iter().flatten().copied().filter(|&id| !placed.is_merchant_container(id) && placed.get(id).is_some_and(|p| &p.sig == b"REFR" && forms.sig(p.base).as_ref() == Some(b"CONT"))).collect()
+                placed.by_cell.get(&cell).into_iter().flatten().copied().filter(|&id| !placed.is_merchant_container(id) && placed.get(id).is_some_and(|p| &p.sig == b"REFR" && forms.sig(p.base).as_ref() == Some(b"CONT")) && vault_of(&sim.world, rt, placed_vaults, id.0).is_none()).collect()
             });
             near.extend(list.iter().copied());
             near.extend(bodies.get(&cell).into_iter().flatten().copied());
