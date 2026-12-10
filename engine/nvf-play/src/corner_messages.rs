@@ -80,7 +80,14 @@ pub struct CornerMessages {
     /// True after [`CornerMessages::clear`] dropped an active message whose HUD entity
     /// still needs despawning on the next draw pass [design].
     despawn_needed: bool,
+    /// Every message taken, counted, and the last [`KEPT_TEXTS`] of their texts: what the
+    /// agent bridge (nvforever `agent_bridge`) reports as the messages seen [design].
+    taken: u64,
+    texts: VecDeque<String>,
 }
+
+/// The texts [`CornerMessages::recent`] keeps.
+const KEPT_TEXTS: usize = 32;
 
 impl CornerMessages {
     /// Add a message behind those waiting. One that says what the last one says (the
@@ -91,8 +98,19 @@ impl CornerMessages {
         if last == Some(&note) || self.waiting.len() >= MAX_WAITING {
             return false;
         }
+        self.taken += 1;
+        if self.texts.len() >= KEPT_TEXTS {
+            self.texts.pop_front();
+        }
+        self.texts.push_back(note.text.clone());
         self.waiting.push_back(note);
         true
+    }
+
+    /// The messages taken so far (a count that only grows) and the last texts, oldest
+    /// first: a reader that keeps the count knows which texts are new.
+    pub fn recent(&self) -> (u64, &VecDeque<String>) {
+        (self.taken, &self.texts)
     }
 
     /// Clear all queued and currently displayed corner messages (`ClearMessageQueue`)

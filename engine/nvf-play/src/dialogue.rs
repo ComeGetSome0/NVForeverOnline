@@ -323,7 +323,8 @@ pub fn subtitle(g: &Game, sim: &SimState) -> Option<String> {
     response_text(g).map(|text| format!("{}: {text}", speaker_name(g, sim, c.actor)))
 }
 
-fn offers(g: &Game, choices: &[Choice]) -> Vec<Offer> {
+/// The offered choices as the picker reads them (the agent bridge's view too).
+pub fn offers(g: &Game, choices: &[Choice]) -> Vec<Offer> {
     choices
         .iter()
         .map(|c| Offer { topic: c.topic, edid: g.data.edid_of.get(&c.topic).cloned(), text: shown_text(&g.shown_choice_text(c)), goodbye: c.goodbye })
@@ -566,6 +567,13 @@ pub struct DialogueScreen {
     talk_since: Option<f32>,
     choosing_since: Option<f32>,
     speaking: Option<((FormId, usize), f32)>,
+    /// A step asked by nvforever's agent bridge, taken by the screen as the player's own
+    /// key or click (no aid delay): a choice when choices are offered, `Skip` while a line
+    /// is said, `Leave`/`Tab`/`Break` at either. [`DialogueScreen::agent_done`] says what
+    /// came of it [design].
+    pub agent: Option<Step>,
+    /// What came of the last agent step: `Ok` with what was done, `Err` with why not.
+    pub agent_done: Option<Result<String, String>>,
 }
 
 impl DialogueScreen {
@@ -860,6 +868,9 @@ pub(crate) fn input(
 
     let Some(conv) = rt.game.dialogue.clone() else {
         sc.conversation_over();
+        if let Some(step) = sc.agent.take() {
+            sc.agent_done = Some(Err(format!("{step:?}: no conversation")));
+        }
         for n in notes {
             st.trace_note(n);
         }
@@ -963,6 +974,37 @@ pub(crate) fn input(
     if sc.unattended && !piloted() && chosen_for(sc.talk_since, UNATTENDED_TALK_LIMIT) {
         warn!("dialogue: unattended run: the conversation has run for {UNATTENDED_TALK_LIMIT} s: breaking it off");
         act = Some((Act::BreakOff, "unattended run"));
+    }
+
+    // The agent bridge's step, as the player's own input (no delay): it waits for what
+    // it answers (a choice for the choices, a line being said for Skip).
+    if act.is_none() {
+        let ready = match sc.agent.as_ref() {
+            None => false,
+            Some(Step::Skip) => speaking.is_some(),
+            Some(Step::Leave | Step::Tab | Step::Break) => true,
+            Some(_) => choosing,
+        };
+        if ready {
+            let step = sc.agent.take().expect("checked");
+            let picked = match &step {
+                Step::Skip => Ok((Act::Skip, "skip".to_string())),
+                Step::Leave => Ok((Act::Leave { force: true }, "leave".to_string())),
+                Step::Tab => Ok((Act::Leave { force: false }, "tab".to_string())),
+                Step::Break => Ok((Act::BreakOff, "break".to_string())),
+                step => pick(step, &offered).map(|i| (Act::Choose(i), format!("choice {i}: {}", offered[i].text))),
+            };
+            match picked {
+                Ok((a, what)) => {
+                    act = Some((a, "agent bridge"));
+                    sc.agent_done = Some(Ok(what));
+                }
+                Err(e) => {
+                    info!("dialogue: agent bridge step {step:?}: {e}");
+                    sc.agent_done = Some(Err(e));
+                }
+            }
+        }
     }
 
     // The player.

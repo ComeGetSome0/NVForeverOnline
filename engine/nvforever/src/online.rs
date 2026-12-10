@@ -737,6 +737,13 @@ fn resolve(at: &str) -> Option<SocketAddr> {
     with_port.to_socket_addrs().ok()?.find(|a| a.is_ipv4()).or_else(|| with_port.to_socket_addrs().ok()?.next())
 }
 
+/// Another player as last heard, for the agent bridge ([`OnlineState::agent_view`]).
+pub(crate) struct SeenPlayer {
+    pub name: String,
+    pub place: Place,
+    pub feet: [f32; 3],
+}
+
 #[derive(Resource)]
 pub(crate) struct OnlineState {
     /// None while no lobby is open or joined.
@@ -1032,6 +1039,18 @@ impl OnlineState {
     /// and the server's rules and world are on their way.
     pub(crate) fn server_heard(&self) -> bool {
         self.is_guest() && self.server_more.is_some()
+    }
+
+    /// For the agent bridge (§26.73): the server's name, whether it has been heard, and the
+    /// other players as last heard (name, place, feet), the lost ones left out.
+    pub(crate) fn agent_view(&self) -> (String, bool, Vec<SeenPlayer>) {
+        let others = self
+            .peers
+            .values()
+            .filter(|p| !p.lost)
+            .filter_map(|p| p.samples.back().map(|(_, s)| SeenPlayer { name: p.name.clone(), place: s.place, feet: s.feet }))
+            .collect();
+        (self.server_name.clone(), self.server_heard(), others)
     }
 }
 
