@@ -6342,3 +6342,35 @@ pistol: 24 hits went to the server, and one of them was rolled critical (`hits: 
 critical on 0xFF01BDA0 taken (10.0 % chance)`, 55 dealt where the plain hits dealt 23). It
 landed on a bighorner the hit before had killed, so no number rose for it: a hit on a body
 gets no credit back.
+
+### 26.76 Real-time VATS without its critical meter: lock-on hits roll criticals as any hit (2026-12-10)
+
+*Number provisional: written on `online/rtvats-crits-0`, made from `online/fct-players-0`
+(6821e2b29, not yet in `online/p1-server`: it holds §26.70-71, where the rolled criticals
+came back online); the batch merge numbers it in order with the other notes of 2026-12-10.*
+
+The owner, 2026-12-10: "в real time vats я бы вообще вырезал заряжание крита. Пусть просто
+стреляет и крит прокает как и обычно". Done for real-time VATS everywhere (online, and solo
+with the V.A.T.S. style Real time), behind no setting: nothing in single player needs the
+meter.
+
+- **Cut** (`nvf_play::rt_vats`, `fnv_combat::rt_vats`, `nvf_play::combat::LockLink`): the
+  critical meter (`CritMeter`, `fCritChargePerHit` a hit), its key F (`iKeyCrit`; F is no
+  longer held back from the game while locked), the armed critical of `fCritDamageMult` 3
+  times the damage (`LockLink::crit_armed`, `crit_now`, its shotgun-pellet rule), and
+  `bNoNaturalCrits` (`LockLink::no_crits`, which turned the player's rolled criticals off;
+  §26.71 had kept it for solo only). The panel beside the aimed limb lost the critical
+  meter and its line ("F) CRITICAL", "CRITICAL ARMED") and is shorter by them.
+- **Now**: a lock-on hit rolls its critical as any hit does (`fnv_combat::damage::hit`:
+  Luck, the weapon, perks, sneak attack criticals). The lock still hears of each hit
+  (`LockEvent::Hit { critical }` is now the rolled critical): log `realtime vats: hit for
+  <n>[: critical]`, and the summary's `criticals` counts rolled ones. Online the server
+  already judges a hit's critical by its own roll (`online::server::hits`, §26.71); it had no
+  special case for the armed critical, so nothing changed there.
+- **Settings**: the four are retired (`fnv_combat::rt_vats::RETIRED`): an INI that has them
+  logs `realtime vats: [RealtimeVats] <name> is retired and ignored`, and a section written
+  with the defaults no longer has them. docs/spec-notes/realtime-vats.md §6-8 say so.
+
+**Live check for the batch**: lock on (V) a hostile and shoot: no meter on the panel, F
+toggles the view as outside the lock; now and then `realtime vats: hit for …: critical` in the
+client's log and, online, `hits: player N's critical on … taken` on the server.

@@ -3,10 +3,13 @@
 //! In an online game the clock cannot stop for one player, so the VATS key locks on to a
 //! hostile instead: shots at the locked target land by the VATS hit chance of the limb
 //! aimed at, Action Points drain while the lock is held and with every shot, a kill hands
-//! the lock on to the next hostile, and hits charge a critical meter. The behaviour and
-//! every default are those of the settings file of the RealtimeVatsNV mod the owner
-//! asked for (queue item 196) [documented: its `RealtimeVatsNV.toml`]; nothing else of
-//! the mod was read. What the settings leave open is decided here and tagged.
+//! the lock on to the next hostile. The behaviour and every default are those of the
+//! settings file of the RealtimeVatsNV mod the owner asked for (queue item 196)
+//! [documented: its `RealtimeVatsNV.toml`]; nothing else of the mod was read. What the
+//! settings leave open is decided here and tagged. The mod's critical meter (hits charge
+//! it, a key arms a critical of 3 times the damage, no rolled criticals) is cut: hits
+//! roll their criticals as any hit does (the owner, 2026-12-10, "Пусть просто стреляет и
+//! крит прокает как и обычно"); its settings are [`RETIRED`].
 //!
 //! Headless: the engine (`nvf-play`'s `rt_vats`) finds the targets, the chances and the
 //! Action Points and asks these rules what to do with them.
@@ -54,13 +57,11 @@ pub struct Config {
     pub no_regen_while_locked: bool,
     /// `fMaxChance`, 0 to 1.
     pub max_chance: f32,
-    /// `iKeyCrit`, `fCritChargePerHit`, `fCritDamageMult`.
-    pub key_crit: u8,
-    pub crit_charge_per_hit: f32,
-    pub crit_damage_mult: f32,
-    /// `bNoNaturalCrits`.
-    pub no_natural_crits: bool,
 }
+
+/// The mod's settings of its critical meter, cut (the module notes): an INI that still has
+/// them is read without them.
+pub const RETIRED: &[&str] = &["iKeyCrit", "fCritChargePerHit", "fCritDamageMult", "bNoNaturalCrits"];
 
 impl Default for Config {
     /// The mod's own defaults [documented: `RealtimeVatsNV.toml` 1.0.0].
@@ -91,10 +92,6 @@ impl Default for Config {
             min_ap_to_lock: 5.0,
             no_regen_while_locked: true,
             max_chance: 0.95,
-            key_crit: 0x21,
-            crit_charge_per_hit: 0.2,
-            crit_damage_mult: 3.0,
-            no_natural_crits: true,
         }
     }
 }
@@ -127,8 +124,6 @@ impl Config {
         float("fShotCostMult", &mut c.shot_cost_mult, 0.0);
         float("fMinApToLock", &mut c.min_ap_to_lock, 0.0);
         float("fMaxChance", &mut c.max_chance, 0.0);
-        float("fCritChargePerHit", &mut c.crit_charge_per_hit, 0.0);
-        float("fCritDamageMult", &mut c.crit_damage_mult, 0.0);
         let mut switch = |name: &str, to: &mut bool| {
             if let Some(t) = get(name) {
                 match t.trim().to_ascii_lowercase().as_str() {
@@ -145,7 +140,6 @@ impl Config {
         switch("bChain", &mut c.chain);
         switch("bApDrain", &mut c.ap_drain);
         switch("bNoRegenWhileLocked", &mut c.no_regen_while_locked);
-        switch("bNoNaturalCrits", &mut c.no_natural_crits);
         let whole = |t: &str| {
             let t = t.trim();
             match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
@@ -166,7 +160,6 @@ impl Config {
         key("iKeyPrevious", &mut c.key_previous);
         key("iKeyLimbNext", &mut c.key_limb_next);
         key("iKeyLimbPrevious", &mut c.key_limb_previous);
-        key("iKeyCrit", &mut c.key_crit);
         if let Some(t) = get("iLimb") {
             match whole(&t).and_then(Limb::from_code) {
                 Some(l) => c.limb = l,
@@ -206,10 +199,6 @@ impl Config {
             ("fMinApToLock", self.min_ap_to_lock.to_string()),
             ("bNoRegenWhileLocked", b(self.no_regen_while_locked)),
             ("fMaxChance", self.max_chance.to_string()),
-            ("iKeyCrit", k(self.key_crit)),
-            ("fCritChargePerHit", self.crit_charge_per_hit.to_string()),
-            ("fCritDamageMult", self.crit_damage_mult.to_string()),
-            ("bNoNaturalCrits", b(self.no_natural_crits)),
         ]
     }
 
@@ -375,42 +364,6 @@ pub fn pick_chain(seen: &[Seen], dead: u32, c: &Config) -> Option<Seen> {
         .min_by(|a, b| a.distance.total_cmp(&b.distance).then(a.angle.total_cmp(&b.angle)))
 }
 
-/// The critical meter: hits on the locked target charge it, and once full the critical
-/// key arms the next hit.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct CritMeter {
-    /// 0 to 1 (full).
-    pub charge: f32,
-    pub armed: bool,
-}
-
-impl CritMeter {
-    pub fn full(&self) -> bool {
-        self.charge >= 1.0 - 1e-4
-    }
-
-    /// The critical key: arms the next hit when the meter is full. Whether it armed.
-    pub fn arm(&mut self) -> bool {
-        if self.full() && !self.armed {
-            self.armed = true;
-            return true;
-        }
-        false
-    }
-
-    /// A hit on the locked target: an armed one is the critical (the damage multiplier
-    /// returned; the meter empties), any other charges the meter by `fCritChargePerHit`
-    /// [hypothesis: the critical hit itself charges nothing].
-    pub fn hit(&mut self, c: &Config) -> Option<f32> {
-        if self.armed {
-            *self = CritMeter::default();
-            return Some(c.crit_damage_mult);
-        }
-        self.charge = (self.charge + c.crit_charge_per_hit).clamp(0.0, 1.0);
-        None
-    }
-}
-
 /// How long a locked target has been out of sight: the lock is let go after
 /// `fLosLostSeconds`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -441,13 +394,13 @@ mod tests {
     #[test]
     fn the_defaults_are_the_mods() {
         let c = Config::default();
-        assert_eq!((c.key_lock, c.key_next, c.key_limb_next, c.key_crit), (0x2D, 0x2E, 0x2C, 0x21));
+        assert_eq!((c.key_lock, c.key_next, c.key_limb_next), (0x2D, 0x2E, 0x2C));
         assert_eq!((c.max_range, c.max_angle, c.min_chance_to_lock), (2500.0, 45.0, 0.10));
         assert_eq!((c.los_lost_seconds, c.los_interval), (1.5, 0.2));
         assert_eq!((c.chain_max_angle, c.chain_max_range), (90.0, 1500.0));
         assert_eq!((c.lock_drain_per_second, c.shot_cost_mult, c.min_ap_to_lock), (1.5, 0.4, 5.0));
-        assert_eq!((c.max_chance, c.crit_charge_per_hit, c.crit_damage_mult), (0.95, 0.2, 3.0));
-        assert!(c.enabled && c.chain && c.ap_drain && c.no_regen_while_locked && c.no_natural_crits && c.line_of_sight && c.free_game_keys);
+        assert_eq!(c.max_chance, 0.95);
+        assert!(c.enabled && c.chain && c.ap_drain && c.no_regen_while_locked && c.line_of_sight && c.free_game_keys);
     }
 
     #[test]
@@ -513,25 +466,6 @@ mod tests {
     }
 
     #[test]
-    fn five_hits_fill_the_meter_and_the_armed_hit_is_the_critical() {
-        let c = Config::default();
-        let mut m = CritMeter::default();
-        assert!(!m.arm(), "an empty meter does not arm");
-        for k in 1..=4 {
-            assert_eq!(m.hit(&c), None);
-            assert!(!m.full(), "hit {k}");
-        }
-        assert_eq!(m.hit(&c), None);
-        assert!(m.full());
-        assert_eq!(m.hit(&c), None, "a full meter stays full until armed");
-        assert!(m.full());
-        assert!(m.arm());
-        assert!(!m.arm(), "already armed");
-        assert_eq!(m.hit(&c), Some(3.0));
-        assert_eq!(m, CritMeter::default());
-    }
-
-    #[test]
     fn a_lock_is_lost_after_a_second_and_a_half_out_of_sight() {
         let c = Config::default();
         let mut s = Sight::default();
@@ -562,11 +496,12 @@ mod tests {
 
     #[test]
     fn settings_are_read_by_the_mods_names() {
-        let text = [("fMaxRange", "1800"), ("bChain", "false"), ("iKeyLock", "0x2F"), ("iLimb", "1"), ("fMaxChance", "nope"), ("iKeyCrit", "999")];
+        let text = [("fMaxRange", "1800"), ("bChain", "false"), ("iKeyLock", "0x2F"), ("iLimb", "1"), ("fMaxChance", "nope"), ("iKeyNext", "999"), ("fCritDamageMult", "3")];
         let (c, bad) = Config::read(|n| text.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()));
         assert_eq!((c.max_range, c.chain, c.key_lock, c.limb), (1800.0, false, 0x2F, Limb::Head));
-        assert_eq!((c.max_chance, c.key_crit), (0.95, 0x21), "bad values keep the default");
-        assert_eq!(bad, vec!["fMaxChance".to_string(), "iKeyCrit".to_string()]);
+        assert_eq!((c.max_chance, c.key_next), (0.95, 0x2E), "bad values keep the default");
+        assert_eq!(bad, vec!["fMaxChance".to_string(), "iKeyNext".to_string()], "a retired setting is no bad value");
+        assert!(c.entries().iter().all(|(k, _)| !RETIRED.contains(k)), "the retired settings are not written");
         // What is written out reads back the same.
         let out = c.entries();
         let (again, bad) = Config::read(|n| out.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));

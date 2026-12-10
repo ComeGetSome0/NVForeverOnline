@@ -24,8 +24,7 @@
 //!   visible hostile nearest the view within `fMaxRange` and `fMaxAngle` whose hit chance
 //!   is at least `fMinChanceToLock`; the same key lets go. C (`iKeyNext`) moves to the
 //!   next target, Z (`iKeyLimbNext`) to the next limb the target has (torso, head, arms,
-//!   legs), F (`iKeyCrit`) arms the critical once the meter is full. While locked those
-//!   keys are the lock's alone (`crate::bindings::FreedKeys`).
+//!   legs). While locked those keys are the lock's alone (`crate::bindings::FreedKeys`).
 //! - **Targets**: the living actors drawn now that are hostile to the player (fighting
 //!   it, the host's hostile set on a guest, or would attack it: the compass's rule),
 //!   seen along a ray from the eye ([`in_sight`]), looked for every
@@ -37,11 +36,14 @@
 //!   Action Points come back while it is held; at none it drops.
 //! - **Kills**: the lock chains to the nearest visible hostile within `fChainMaxRange`
 //!   and `fChainMaxAngle`.
-//! - **Criticals**: hits on the target charge the meter; armed, the next hit deals
-//!   `fCritDamageMult` times its damage. The player's hits are critical no other way.
+//! - **Criticals**: a lock-on hit rolls its critical as any hit does (Luck, the weapon,
+//!   perks: `damage::hit`; on a server the server judges it). The mod's critical meter,
+//!   its key and its armed critical are cut (the owner, 2026-12-10: "Пусть просто
+//!   стреляет и крит прокает как и обычно"); their settings are retired
+//!   (`fnv_combat::rt_vats::RETIRED`).
 //! - **The HUD** ([`draw`]): a mark on the aimed limb and a panel beside it with the
-//!   target's name, the limb, the chance, the limb's condition and the critical meter,
-//!   in the HUD's font and colour.
+//!   target's name, the limb, the chance and the limb's condition, in the HUD's font and
+//!   colour.
 //! - **Settings**: `[RealtimeVats]` of NVForever.ini under the mod's names (written with
 //!   the defaults when the section is missing). Solo picks it as the V.A.T.S. style Real
 //!   time; the old switch `realtime-vats` is retired.
@@ -53,12 +55,12 @@
 //! Log lines (the two-window check reads them): `realtime vats: lock on …`,
 //! `realtime vats: refused: …`, `realtime vats: target …`, `realtime vats: limb …`,
 //! `realtime vats: shot …`, `realtime vats: hit …`, `realtime vats: chain …`,
-//! `realtime vats: critical armed`, `realtime vats: lock off (…)`.
+//! `realtime vats: lock off (…)`.
 
 use bevy::ecs::system::SystemParam;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
-use fnv_combat::rt_vats::{pick_chain, pick_cycle, pick_lock, Config, CritMeter, Limb, Seen, Sight};
+use fnv_combat::rt_vats::{pick_chain, pick_cycle, pick_lock, Config, Limb, Seen, Sight, RETIRED};
 use fnv_combat::vats::{final_chance, raw_chance, HitInputs, SIZE_TORSO, WHOLE_TO_HIT};
 use fnv_game::actor_values::ACTION_POINTS;
 use fnv_sim::FormId;
@@ -119,7 +121,6 @@ struct Keys {
     previous: bool,
     limb_next: bool,
     limb_previous: bool,
-    crit: bool,
 }
 
 /// What the run did (logged at exit).
@@ -145,7 +146,6 @@ pub struct RtVats {
     /// The other players' bodies (set by the online link): never a target.
     pub fellow_players: Vec<u32>,
     lock: Option<Lock>,
-    crit: CritMeter,
     keys: Keys,
     /// The hostiles seen at the last look, on the limb a new lock would aim at.
     seen: Vec<Seen>,
@@ -158,7 +158,7 @@ pub struct RtVats {
 
 impl Default for RtVats {
     fn default() -> Self {
-        RtVats { cfg: Config::default(), allowed: false, solo: false, fellow_players: Vec::new(), lock: None, crit: CritMeter::default(), keys: Keys::default(), seen: Vec::new(), look_in: 0.0, sounds: None, stats: Stats::default() }
+        RtVats { cfg: Config::default(), allowed: false, solo: false, fellow_players: Vec::new(), lock: None, keys: Keys::default(), seen: Vec::new(), look_in: 0.0, sounds: None, stats: Stats::default() }
     }
 }
 
@@ -192,11 +192,6 @@ impl RtVats {
         self.lock.is_some() && self.cfg.no_regen_while_locked
     }
 
-    /// The critical meter, 0 to 1, and whether the next hit is armed.
-    pub fn crit(&self) -> (f32, bool) {
-        (self.crit.charge, self.crit.armed)
-    }
-
     fn sound(&mut self, sfx: Option<&Sfx>, edid: &str) -> Option<FormId> {
         let sfx = sfx?;
         let by = self.sounds.get_or_insert_with(|| sfx.forms.sounds.iter().filter_map(|(&id, s)| s.edid.clone().map(|e| (e, id))).collect());
@@ -227,7 +222,7 @@ fn free_keys(rt: Res<RtVats>, keys: Res<ButtonInput<KeyCode>>, mut freed: ResMut
     let mut want = Vec::new();
     if rt.active() && c.free_game_keys {
         if rt.lock.is_some() {
-            want.extend([c.key_lock, c.key_next, c.key_previous, c.key_limb_next, c.key_limb_previous, c.key_crit].into_iter().filter(|k| *k != 0).filter_map(dik_key));
+            want.extend([c.key_lock, c.key_next, c.key_previous, c.key_limb_next, c.key_limb_previous].into_iter().filter(|k| *k != 0).filter_map(dik_key));
         } else if let Some(k) = dik_key(c.key_lock).filter(|k| !rt.seen.is_empty() && keys.just_pressed(*k)) {
             want.push(k);
         }
@@ -266,7 +261,6 @@ fn read_keys(input: ControlInput, state: Res<State<PlayState>>, mut rt: ResMut<R
             previous: raw(c.key_previous),
             limb_next: raw(c.key_limb_next),
             limb_previous: raw(c.key_limb_previous),
-            crit: raw(c.key_crit),
         }
     } else {
         Keys::default()
@@ -461,9 +455,6 @@ fn update(
     let cfg = rt.cfg.clone();
     // What combat did since the last frame.
     let events = look.combat.as_deref_mut().map(|c| std::mem::take(&mut c.lock.events)).unwrap_or_default();
-    if let Some(c) = look.combat.as_deref_mut() {
-        c.lock.crit_now = None;
-    }
     let mut shots_cost = 0.0;
     let per_shot = if events.is_empty() { 0.0 } else { weapon_cost(&mut look, &cfg).map_or(0.0, |(c, _)| c) };
     for e in events {
@@ -478,24 +469,10 @@ fn update(
             }
             LockEvent::Hit { dealt, critical } => {
                 rt.stats.hits += 1;
-                match critical {
-                    Some(m) => {
-                        // (The pellets of one shot share the critical: the meter empties once.)
-                        if rt.crit.armed {
-                            rt.crit.hit(&cfg);
-                            rt.stats.crits += 1;
-                        }
-                        info!("realtime vats: hit for {dealt:.1}: critical, x{m:.1} damage; the meter is empty");
-                    }
-                    None => {
-                        let before = rt.crit.charge;
-                        rt.crit.hit(&cfg);
-                        info!("realtime vats: hit for {dealt:.1}; critical meter {:.0}% -> {:.0}%{}", before * 100.0, rt.crit.charge * 100.0, if rt.crit.full() && before < 1.0 - 1e-4 { ": full" } else { "" });
-                        if rt.crit.full() && before < 1.0 - 1e-4 {
-                            sounds.play(rt, "UIVATSReady");
-                        }
-                    }
+                if critical {
+                    rt.stats.crits += 1;
                 }
+                info!("realtime vats: hit for {dealt:.1}{}", if critical { ": critical" } else { "" });
             }
         }
     }
@@ -610,14 +587,6 @@ fn update(
                     }
                 }
             }
-            if keys.crit {
-                if rt.crit.arm() {
-                    info!("realtime vats: critical armed: the next hit deals x{:.1} damage", cfg.crit_damage_mult);
-                    sounds.play(rt, "UIVATSReady");
-                } else if !rt.crit.armed {
-                    info!("realtime vats: critical not armed: the meter is at {:.0}%", rt.crit.charge * 100.0);
-                }
-            }
         }
         // (X with nothing to lock is not the lock's: it is the fork's Weapon Bash.)
         None if keys.vats || (keys.lock && !rt.seen.is_empty()) => {
@@ -727,10 +696,6 @@ fn publish(rt: &RtVats, look: &mut Look) {
     let lock = rt.lock.as_ref();
     c.lock.target = lock.map(|l| FormId(l.target));
     c.lock.aim = lock.map(|l| (l.point, l.chance));
-    // Online the hits roll their criticals as the game's rules do (Luck, perks): the
-    // owner's choice 2026-12-10 (online-server.md §26.71); `bNoNaturalCrits` holds solo.
-    c.lock.no_crits = rt.active() && rt.cfg.no_natural_crits && !rt.allowed;
-    c.lock.crit_armed = lock.filter(|_| rt.crit.armed).map(|_| rt.cfg.crit_damage_mult);
 }
 
 /// The settings from `[RealtimeVats]` of the INI; a missing section is written with the
@@ -743,6 +708,10 @@ fn load_config(file: Option<Res<crate::settings::SettingsFile>>, mut rt: ResMut<
         info!("realtime vats: [{}] {SETTING_KEY}={v} is retired and ignored: online is always real time", crate::settings::SECTION);
     }
     let (cfg, bad) = Config::read(|name| fnv_install::ini_get(&text, SECTION, name));
+    // The critical meter's settings (cut, `RETIRED`): read, told, ignored.
+    for name in RETIRED.iter().filter(|n| fnv_install::ini_get(&text, SECTION, n).is_some()) {
+        info!("realtime vats: [{SECTION}] {name} is retired and ignored: lock-on hits roll their criticals as any hit");
+    }
     for name in &bad {
         warn!("realtime vats: [{SECTION}] {name} is not a value of its kind: the default is used");
     }
@@ -782,11 +751,9 @@ const LIMB_BASE: f32 = 62.0;
 const BAR_WIDTH: f32 = 170.0;
 const BAR_HEIGHT: f32 = 9.0;
 const LIMB_BAR_TOP: f32 = 74.0;
-const CRIT_BAR_TOP: f32 = 92.0;
-const CRIT_BASE: f32 = 134.0;
-const HINT_BASE: f32 = 168.0;
+const HINT_BASE: f32 = 116.0;
 /// The panel's height, for centring it on the mark.
-const PANEL_HEIGHT: f32 = 174.0;
+const PANEL_HEIGHT: f32 = 122.0;
 
 fn spawn_hud(mut commands: Commands) {
     commands.spawn((Node { position_type: PositionType::Absolute, ..default() }, Visibility::Hidden, GlobalZIndex(5), LimbMark, UiTransform::from_rotation(Rot2::degrees(45.0)))).with_children(|p| {
@@ -802,16 +769,13 @@ fn spawn_hud(mut commands: Commands) {
 #[derive(Component)]
 struct MarkBar;
 
-/// What the panel shows: the lines and the two meters.
+/// What the panel shows: the lines and the limb's meter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PanelText {
     pub name: String,
     pub limb: String,
     /// The limb's condition in sixteenths (`None`: no meter).
     pub condition: Option<u8>,
-    /// The critical meter in sixteenths, and its line.
-    pub crit: u8,
-    pub crit_line: String,
     /// The keys: "Target [Right Mouse]  Return [V]", as bound.
     pub hints: String,
 }
@@ -834,18 +798,10 @@ pub fn hint_line(b: &crate::bindings::Bindings) -> String {
     format!("Target [{}]  Return [{back}]", name(Control::Block))
 }
 
-/// The panel for a lock: `chance` in percent, `condition` and `charge` 0 to 1.
-#[allow(clippy::too_many_arguments)]
-pub fn panel_text(name: &str, limb: &str, chance: f32, condition: Option<f32>, charge: f32, armed: bool, crit_key: &str, hints: &str) -> PanelText {
+/// The panel for a lock: `chance` in percent, `condition` 0 to 1.
+pub fn panel_text(name: &str, limb: &str, chance: f32, condition: Option<f32>, hints: &str) -> PanelText {
     let sixteenths = |v: f32| (v.clamp(0.0, 1.0) * 16.0).round() as u8;
-    let crit_line = if armed {
-        "CRITICAL ARMED".to_string()
-    } else if charge >= 1.0 - 1e-4 {
-        format!("{crit_key}) CRITICAL")
-    } else {
-        String::new()
-    };
-    PanelText { name: name.to_string(), limb: format!("{limb} {}", crate::vats_mode::chance_text(chance)), condition: condition.map(sixteenths), crit: sixteenths(charge), crit_line, hints: hints.to_string() }
+    PanelText { name: name.to_string(), limb: format!("{limb} {}", crate::vats_mode::chance_text(chance)), condition: condition.map(sixteenths), hints: hints.to_string() }
 }
 
 /// Put the mark on the aimed limb and the panel beside it.
@@ -893,28 +849,23 @@ fn draw(
         let (Some(at), Some(l)) = (at, lock) else { continue };
         node.left = Val::Px(at.x + size / 2.0 + rt.cfg.panel_gap * unit);
         node.top = Val::Px(at.y - PANEL_HEIGHT / 2.0 * unit);
-        let key = dik_key(rt.cfg.key_crit).and_then(crate::bindings::key_name).unwrap_or("?");
         let hints = bindings.as_deref().map(hint_line).unwrap_or_default();
-        let text = panel_text(&l.name, &l.limb_name, l.chance, l.condition, rt.crit.charge, rt.crit.armed, key, &hints);
+        let text = panel_text(&l.name, &l.limb_name, l.chance, l.condition, &hints);
         let shown = format!("{text:?}{colour:?}");
         if panel.shown == shown {
             continue;
         }
         let f = face_.get_or_insert_with(|| font_face(FONT, plain_font(36.0, 15.0), data.as_deref(), &mut images, bc_supported(formats.as_deref())));
         commands.entity(e).despawn_related::<Children>().with_children(|p| {
-            for (line, base) in [(&text.name, NAME_BASE), (&text.limb, LIMB_BASE), (&text.crit_line, CRIT_BASE), (&text.hints, HINT_BASE)] {
+            for (line, base) in [(&text.name, NAME_BASE), (&text.limb, LIMB_BASE), (&text.hints, HINT_BASE)] {
                 if let Some(line) = f.font.lines(line, None).into_iter().next().filter(|_| !line.is_empty()) {
                     set_line(p, f, &line, 0.0, base, colour);
                 }
             }
-            let mut meter = |top: f32, sixteenths: u8| {
-                p.spawn((box_at(0.0, top, BAR_WIDTH, BAR_HEIGHT), BackgroundColor(amber(70.0))));
-                p.spawn((box_at(0.0, top, BAR_WIDTH * f32::from(sixteenths) / 16.0, BAR_HEIGHT), BackgroundColor(colour)));
-            };
             if let Some(c) = text.condition {
-                meter(LIMB_BAR_TOP, c);
+                p.spawn((box_at(0.0, LIMB_BAR_TOP, BAR_WIDTH, BAR_HEIGHT), BackgroundColor(amber(70.0))));
+                p.spawn((box_at(0.0, LIMB_BAR_TOP, BAR_WIDTH * f32::from(c) / 16.0, BAR_HEIGHT), BackgroundColor(colour)));
             }
-            meter(CRIT_BAR_TOP, text.crit);
         });
         panel.shown = shown;
     }
@@ -966,12 +917,10 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_names_the_limb_the_chance_and_the_critical_key() {
-        let t = panel_text("Powder Ganger", "Head", 61.6, Some(0.5), 0.4, false, "F", "");
-        assert_eq!((t.name.as_str(), t.limb.as_str(), t.condition, t.crit, t.crit_line.as_str()), ("Powder Ganger", "Head 62%", Some(8), 6, ""));
-        let full = panel_text("Gecko", "Torso", 95.0, None, 1.0, false, "F", "");
-        assert_eq!((full.condition, full.crit, full.crit_line.as_str()), (None, 16, "F) CRITICAL"));
-        assert_eq!(panel_text("Gecko", "Torso", 95.0, None, 1.0, true, "F", "").crit_line, "CRITICAL ARMED");
+    fn the_panel_names_the_limb_and_the_chance() {
+        let t = panel_text("Powder Ganger", "Head", 61.6, Some(0.5), "");
+        assert_eq!((t.name.as_str(), t.limb.as_str(), t.condition), ("Powder Ganger", "Head 62%", Some(8)));
+        assert_eq!(panel_text("Gecko", "Torso", 95.0, None, "").condition, None);
     }
 
     /// The owner, 2026-11-12: "make switch targets the ads button". Aim as bound moves to
