@@ -6335,3 +6335,10 @@ hits roll by the game's rules (Luck, the weapon, perks) and the meter's armed cr
 comes on top; `bNoNaturalCrits` still holds solo real-time VATS
 (`nvf_play::rt_vats::publish`, docs/spec-notes/realtime-vats.md). The server already
 judges a client's critical against its chance (§26.70).
+
+**Checked** (test build 943c1aaa6): a windowed client, its character raised with the
+server's `run on BatchTwo player.resurrect`, shot three spawned young bighorners with the 9mm
+pistol: 24 hits went to the server, and one of them was rolled critical (`hits: player 2's
+critical on 0xFF01BDA0 taken (10.0 % chance)`, 55 dealt where the plain hits dealt 23). It
+landed on a bighorner the hit before had killed, so no number rose for it: a hit on a body
+gets no credit back.
