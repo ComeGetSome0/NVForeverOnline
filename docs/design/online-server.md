@@ -7206,3 +7206,38 @@ a darker red (214, 48, 30) so it tells apart from a critical. The black outline 
 to a halo of the number's own colour, dark, as the HUD's glow font stands out over the
 world (`nvf_play::combat_text::pop_rgb`). Built on online/fct-players-0 (it is in batch 3;
 p1-server has not the damage taken yet). Clippy only; the look awaits the batch build.
+
+### 26.90 The log-in screen as a terminal (2026-12-10)
+
+The owner asked for a better-looking log-in menu, "maybe as a terminal". The form of
+§17.2 (`nvf_play::account_screen`) kept everything it does (fields, checks, keys, the
+mouse, `AccountSubmit`, the test aid `NVF_PLAY_TEST_ACCOUNT`) and changed only how it is
+drawn (numbered 26.90 on its branch `online/login-terminal-0`; a batch may renumber it).
+
+- **The look** [design]: a terminal's screen drawn flat over the view darkened to 0.88, as
+  `crate::terminal` draws one that has no monitor model: the 960 × 720 canvas where the
+  flat terminal stands, the same glass (undercoat and the tinted background picture),
+  font 5, the terminal colour and the scanlines. `terminal::screen` gained two public
+  functions for that, `glass` and `scanlines`, cut out of its `spawn` unchanged.
+- **The page**: three centred header lines (NVForever's own words: "NVFOREVER ONLINE",
+  "ACCOUNT TERMINAL", then "LOG IN" or "NEW ACCOUNT"), a line saying what to type, a
+  separator, the fields (`ACCOUNT:`, `PASSWORD:`, `AGAIN:`; a password shows at most 30
+  stars), the buttons as a terminal's rows (`> Log in`), the keys in the dimmer green,
+  and at the bottom the result line: `>` and the server's or the form's words, wrapped
+  upwards when long.
+- **What is chosen**: a field has the `>` prompt and a blinking block after its text (the
+  terminal's 0.4 s); a button has the lit box with dark text of a terminal's chosen row,
+  and the block then stands on the result line.
+- **Typing out**: when the screen comes up, and when it changes between logging in and
+  making an account, its text types out in reading order at 160 characters a second
+  (about a second; rows not reached yet show nothing). The block waits until it is done.
+- [design] The fills (separator, lit box, block) lie over the scanlines as on a terminal's
+  screen; there by `GlobalZIndex` on the terminal's own camera, here by the order drawn,
+  since this screen is one of the window's own nodes.
+- Nothing is taken from the original's screens: the layout follows our own terminal
+  menu's constants, the words are ours.
+
+**Checked**: clippy (`nvf-play`, `--all-targets -D warnings`) only, by the batch rule; the
+look itself has not been seen in a running game yet. **Left for the batch**: a client
+joining a server with accounts on (the form up, typing, a refusal's words on the result
+line, the pointer on fields and buttons), at the UI scale too.
