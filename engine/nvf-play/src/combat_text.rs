@@ -120,6 +120,23 @@ struct Pop {
     aside: f32,
 }
 
+/// The red of a critical (the owner's word 2026-12-10: plain hits amber, criticals red),
+/// the same as the HUD's hostile red (`crate::reticle::crime_colour`) [design].
+pub const CRIT_RGB: [u8; 3] = [255, 67, 42];
+/// The damage taken, a darker red than a critical's, so the two tell apart [design].
+pub const TAKEN_RGB: [u8; 3] = [214, 48, 30];
+
+/// A number's colour, in the game's look (online-server.md §26.89): the hits dealt in the
+/// HUD's own colour (`hud`, amber unless the settings page changed it), a critical red,
+/// the damage taken a darker red, its critical [`CRIT_RGB`].
+pub fn pop_rgb(taken: bool, critical: bool, hud: [u8; 3]) -> [u8; 3] {
+    match (taken, critical) {
+        (false, false) => hud,
+        (_, true) => CRIT_RGB,
+        (true, false) => TAKEN_RGB,
+    }
+}
+
 /// What a number shows: the damage (taken: "-n"), a critical's marked.
 pub fn pop_text(dealt: u32, critical: bool, taken: bool, crit_word: &str) -> String {
     let n = if taken { format!("-{dealt}") } else { dealt.to_string() };
@@ -336,15 +353,11 @@ fn draw(
         }
         // A critical's word in the letters the font has ([`writable`]).
         let shown = pop_text(look.dealt, look.critical, look.taken, word);
-        // Dealt: white, a critical gold; taken: the hostile red, a critical brighter.
-        let color = match (look.taken, look.critical) {
-            (false, false) => Color::srgb_u8(255, 255, 255),
-            (false, true) => Color::srgb_u8(255, 208, 64),
-            (true, false) => crate::reticle::crime_colour(),
-            (true, true) => Color::srgb_u8(255, 120, 90),
-        }
-        .with_alpha(look.alpha);
-        let edge = Color::BLACK.with_alpha(look.alpha * 0.9);
+        // The HUD's look: the glow font in the number's colour ([`pop_rgb`]) over a halo of
+        // the same colour, dark, as the HUD's words stand out over the world.
+        let rgb = pop_rgb(look.taken, look.critical, crate::interface::hud_rgb());
+        let color = Color::srgb_u8(rgb[0], rgb[1], rgb[2]).with_alpha(look.alpha);
+        let edge = crate::interface::tint(rgb, 40.0).with_alpha(look.alpha * 0.75);
         commands.entity(root).with_children(|p| {
             let Some(line) = kit.font.lines(&shown, None).into_iter().next() else { return };
             let top = -line_h / 2.0;
@@ -359,6 +372,15 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hits_are_the_huds_colour_and_criticals_red() {
+        let amber = [255, 182, 66];
+        assert_eq!(pop_rgb(false, false, amber), amber);
+        assert_eq!(pop_rgb(false, true, amber), CRIT_RGB);
+        assert_eq!(pop_rgb(true, true, amber), CRIT_RGB);
+        assert_ne!(pop_rgb(true, false, amber), CRIT_RGB, "the damage taken tells apart from a critical");
+    }
 
     #[test]
     fn a_number_tells_its_damage_and_a_critical_is_marked() {

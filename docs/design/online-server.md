@@ -7196,3 +7196,13 @@ Left open: `walk_to` stops at a gate on its path even when the gate is open (wal
 through by `move` and asking again goes on); the looks menu's Enter goes to the button
 under the real mouse pointer, so a new character was not taken past it by the bridge, and
 the attributes window in observe (§26.87) is still not seen live.
+
+### 26.89 Damage numbers in the game's look (2026-12-10)
+
+The owner asked for the numbers in the game's style: "Обычные попадания янтарные, крит -
+красный". The hits dealt are now drawn in the HUD's own colour (amber, or what the settings
+page set the HUD to), a critical in the HUD's hostile red (255, 67, 42), the damage taken in
+a darker red (214, 48, 30) so it tells apart from a critical. The black outline gave way
+to a halo of the number's own colour, dark, as the HUD's glow font stands out over the
+world (`nvf_play::combat_text::pop_rgb`). Built on online/fct-players-0 (it is in batch 3;
+p1-server has not the damage taken yet). Clippy only; the look awaits the batch build.
