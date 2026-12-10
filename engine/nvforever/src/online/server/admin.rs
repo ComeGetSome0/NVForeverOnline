@@ -223,7 +223,12 @@ const HELP: &str = "commands:
   bank stats                        the bank's settings, accounts, caps and fees of the last day
   bank place <player> [base]        put a bank terminal down in front of a player (kept; base: [bank] terminal-base)
   bank remove <reference>|<player>  take a placed bank terminal away (a player: the nearest within 300 units)
-  bank terminals                    the bank's terminals: where they stand
+  bank terminals                    the bank's terminals: where they stand and where from (esp, placed, config)
+  bank plugin                       write NVFOnlineBank.esp (NVFBankTerminal, NVFBankVault bases) into the server's mods folder
+  bank vault <player> <bank>        what a character keeps in its vault at a bank (NVFBankVault...)
+  bank vault-place <player> [bank]  put a bank's vault down in front of a player (kept; bank: NVFBankVault...)
+  bank vault-remove <reference>     take a placed vault away (what players keep there stays)
+  bank vaults                       the placed vaults: where they stand
   lang reload                       read the server's page texts (server/lang/*.toml) again
   orphans                           the containers' rows no container has now (none is deleted)
   orphans clear confirm             delete those rows, the database copied beside it first
@@ -760,14 +765,18 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             // The account named: a player on the server first (its number, the start of
             // its name), else the bank's own names (`bank::Banks::account_named`).
             let who = match args[0].to_ascii_lowercase().as_str() {
-                "log" | "give" | "take" | "freeze" | "unfreeze" => args.get(1).copied(),
-                "check" | "stats" | "place" | "remove" | "terminals" => None,
+                "log" | "give" | "take" | "freeze" | "unfreeze" | "vault" => args.get(1).copied(),
+                "check" | "stats" | "place" | "remove" | "terminals" | "plugin" | "vault-place" | "vault-remove" | "vaults" => None,
                 _ => Some(args[0]),
             };
             let online = who.and_then(|w| player_named(online_state, w).ok()).and_then(|id| sessions.session(id)).and_then(|s| chars.characters.public_of(s).map(|a| (s, a)));
             let actors = crate::online::server::ops::Live::actors_of(&online_state.peers, sessions);
             match args[0].to_ascii_lowercase().as_str() {
-                "place" | "remove" | "terminals" => {
+                "plugin" => {
+                    reply(bank_plugin()?);
+                    return Ok(None);
+                }
+                "place" | "remove" | "terminals" | "vault-place" | "vault-remove" | "vaults" => {
                     let (sim, rt) = game(sim, script)?;
                     for l in bank_terminals(&args, online_state, chars, sim, rt)? {
                         reply(l);
@@ -808,6 +817,39 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
     Ok(None)
 }
 
+/// The plugin of the bank's own bases (§26.83): `bank plugin` writes it into the server's
+/// home `mods` folder (never the game's), made from the server's FalloutNV.esm.
+pub(in crate::online) const BANK_PLUGIN: &str = "NVFOnlineBank.esp";
+
+/// `bank plugin` (§26.83): writes [`BANK_PLUGIN`], a terminal `NVFBankTerminal` (a copy
+/// of the game's unlocked desk terminal without its menu items, its own name) and a
+/// vault `NVFBankVault` (a copy of the game's empty safe without contents or script), for
+/// the owner to place in the GECK. A file already there is not written over.
+fn bank_plugin() -> Result<String, String> {
+    use fnv_esm::edit::{write_bases, NewBase, NewPlugin};
+    let master = crate::online::plugins::path_of(0).ok_or("no plugins loaded")?;
+    if !master.file_name().is_some_and(|n| n.eq_ignore_ascii_case("FalloutNV.esm")) {
+        return Err(format!("the first plugin is {}, not FalloutNV.esm", master.display()));
+    }
+    let dir = fnv_install::EngineHome::user().map(|h| h.mods()).ok_or("no home folder")?;
+    let out = dir.join(BANK_PLUGIN);
+    if out.exists() {
+        return Err(format!("{} is there already (made before, maybe edited in the GECK): move it away to make it again", out.display()));
+    }
+    let source = fnv_esm::plugin::Plugin::open(master).map_err(|e| format!("{}: {e}", master.display()))?;
+    let bases = [
+        NewBase { sig: *b"TERM", from_edid: crate::online::server::bank::TERMINAL_BASE.into(), edid: crate::online::server::bank::ESP_TERMINAL.into(), name: Some("Bank Terminal".into()), drop: vec![*b"SCRI", *b"PNAM"], drop_from: Some(*b"ITXT") },
+        NewBase { sig: *b"CONT", from_edid: "LootSafeEmpty".into(), edid: crate::online::server::bank::ESP_VAULT.into(), name: Some("Bank Vault".into()), drop: vec![*b"SCRI", *b"CNTO", *b"COED"], drop_from: None },
+    ];
+    let plugin = NewPlugin { name: BANK_PLUGIN.into(), author: Some("NVForever".into()), description: Some("NVForever online: the bank's terminal and vault bases".into()) };
+    let (bytes, ids) = write_bases(&source, &plugin, &bases)?;
+    fnv_install::guard_write(&out, None).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(&out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    info!("bank: wrote {} ({} bytes): NVFBankTerminal {:08X}, NVFBankVault {:08X}", out.display(), bytes.len(), ids[0], ids[1]);
+    Ok(format!("wrote {} ({} bytes): the bases NVFBankTerminal and NVFBankVault, to place in the GECK", out.display(), bytes.len()))
+}
+
 /// `bank place`, `bank remove` and `bank terminals` (§26.59): a terminal put down is a
 /// run-time reference of the world, kept by `placed` (a terminal's row), and named among
 /// the bank's (`Banks::placed`, the database's meta `bank-terminals`).
@@ -818,10 +860,10 @@ fn bank_terminals(args: &[&str], online_state: &mut OnlineState, chars: &mut cra
     match (args[0].to_ascii_lowercase().as_str(), args.len()) {
         ("terminals", 1) => {
             let refs = online_state.terminals.refs().to_vec();
-            let mut out = vec![format!("{} bank terminals ({} placed by bank place)", refs.len(), banks.placed.len())];
+            let mut out = vec![format!("{} bank terminals ({} placed by bank place, {} of plugins)", refs.len(), banks.placed.len(), refs.iter().filter(|r| online_state.terminals.source(**r) == "esp").count())];
             for r in refs {
                 let where_ = at(sim, FormId(r)).map_or("not in the world".to_string(), |(c, p, _)| format!("in {} at ({:.0}, {:.0}, {:.0})", c.map_or("?".to_string(), |c| sim.ref_name(None, c.0).map_or(format!("{c}"), str::to_string)), p[0], p[1], p[2]));
-                out.push(format!("  {r:08X} {}{}", where_, if banks.placed.contains(&r) { " (placed)" } else { "" }));
+                out.push(format!("  {r:08X} {} ({})", where_, online_state.terminals.source(r)));
             }
             Ok(out)
         }
@@ -873,6 +915,58 @@ fn bank_terminals(args: &[&str], online_state: &mut OnlineState, chars: &mut cra
             }
             info!("bank: the terminal {r:08X} taken away");
             Ok(vec![format!("the bank terminal {r:08X} is taken away")])
+        }
+        ("vaults", 1) => {
+            let mut out = vec![format!("{} vaults placed by bank vault-place (a plugin's NVFBankVault containers are vaults too)", banks.placed_vaults.len())];
+            for (r, b) in &banks.placed_vaults {
+                let where_ = at(sim, FormId(*r)).map_or("not in the world".to_string(), |(c, p, _)| format!("in {} at ({:.0}, {:.0}, {:.0})", c.map_or("?".to_string(), |c| sim.ref_name(None, c.0).map_or(format!("{c}"), str::to_string)), p[0], p[1], p[2]));
+                out.push(format!("  {r:08X} {b} {where_}"));
+            }
+            Ok(out)
+        }
+        ("vault-place", 2..=3) => {
+            let id = player_named(online_state, args[1])?;
+            let actor = online_state.peers[&PlayerId::from(id)].actor.ok_or("the player has no body here yet")?;
+            let settings = bank::settings();
+            let bank_id = args.get(2).map_or_else(|| bank::ESP_VAULT.to_string(), |b| b.to_string());
+            if !bank_id.to_ascii_lowercase().starts_with(&bank::ESP_VAULT.to_ascii_lowercase()) {
+                return Err(format!("a bank's name starts with {} (NVFBankVaultPrimm), got {bank_id:?}", bank::ESP_VAULT));
+            }
+            // The plugin's vault base when loaded, else the setting's.
+            let base = form_named(&rt.game, bank::ESP_VAULT).filter(|b| sim.forms.sig(*b) == Some(*b"CONT")).or_else(|| form_named(&rt.game, &settings.vault_base)).ok_or_else(|| format!("no form {:?}", settings.vault_base))?;
+            if sim.forms.sig(base) != Some(*b"CONT") {
+                return Err(format!("{:?} is not a container (CONT)", settings.vault_base));
+            }
+            let (cell, pos, rot) = at(sim, actor).ok_or("the player's body is not in the world")?;
+            let yaw = rot[2];
+            let pos = [pos[0] + 100.0 * yaw.sin(), pos[1] + 100.0 * yaw.cos(), pos[2]];
+            let made = sim.world.place(base, cell, pos, [0.0, 0.0, yaw + std::f32::consts::PI], 1).map_err(|e| format!("{e:?}"))?;
+            // Empty: what it shows is each player's own vault.
+            if let Ok(inv) = sim.world.inventory_mut(made) {
+                *inv = fnv_sim::Inventory::new();
+            }
+            banks.placed_vaults.insert(made.0, bank_id.clone());
+            if let Some(store) = chars.characters.store() {
+                store.set_meta(bank::META_VAULTS, chars.characters.banks.vaults_meta());
+                store.audit("bank vault-place", "admin", &format!("{:08X} {bank_id} at ({:.0}, {:.0}, {:.0})", made.0, pos[0], pos[1], pos[2]));
+            }
+            let name = online_state.peers[&PlayerId::from(id)].name.clone();
+            info!("bank: a vault {bank_id} placed: {made} in front of {name}");
+            if let Some(link) = online_state.link.as_ref() {
+                link.send_reliable(None, nvf_net::repl::pack_notice(&format!("Server: a bank vault {bank_id} placed: {:08X}", made.0)));
+            }
+            Ok(vec![format!("a bank vault {bank_id} ({}) placed: {:08X}, in front of {name}", rt.game.data.name(base), made.0)])
+        }
+        ("vault-remove", 2) => {
+            let r = u32::from_str_radix(args[1].trim_start_matches("0x").trim_start_matches("0X"), 16).ok().filter(|r| banks.placed_vaults.contains_key(r)).ok_or_else(|| format!("{:?}: not a placed vault's number (bank vaults lists them)", args[1]))?;
+            let _ = sim.world.set_deleted(FormId(r), true);
+            banks.placed_vaults.remove(&r);
+            if let Some(store) = chars.characters.store() {
+                store.set_meta(bank::META_VAULTS, chars.characters.banks.vaults_meta());
+                store.audit("bank vault-remove", "admin", &format!("{r:08X}"));
+            }
+            info!("bank: the vault {r:08X} taken away (the players' vaults at its bank are kept)");
+            Ok(vec![format!("the vault {r:08X} is taken away; what players keep in that bank's vaults stays")])
         }
         _ => Err(bank::USAGE.into()),
     }

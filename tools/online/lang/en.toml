@@ -63,6 +63,11 @@ refused-self = "Refused: that is your own account."
 refused-recipient = "Refused: no such account (or it is frozen)."
 refused-limit = "Refused: over today's transfer limit ({left} left)."
 
+vault-caps = "Caps go in the bank through its terminal, not the vault."
+vault-quest = "A quest item cannot go in the vault."
+vault-stacks = "The vault is full: at most {stacks} kinds of items."
+vault-weight = "The vault is full: at most {weight} weight."
+
 [bank.kind]
 deposit = "deposit"
 withdraw = "withdraw"

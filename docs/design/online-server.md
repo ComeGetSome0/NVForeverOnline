@@ -6279,3 +6279,64 @@ owner's server.toml and database (port 27990) with a windowed player and a headl
   no sound of the store after the respawn.
 **Left for the owner**: a locked door with `unlock = 'doors'` (none that is not key-only was
 found near Goodsprings for a check).
+
+### 26.83 The bank from a plugin, and B3: each bank's vault (2026-12-10)
+
+Branch `online/bank-2` from `online/p1-server` 3fb371aa0 (B2 is there). The number is
+after batch 2's (§26.70-82, on its own branch). No protocol change; no schema step (a
+vault's rows are `items` of a new `owner_kind`).
+
+**Terminals from a plugin** [design: the owner's "terminals in an ESP"]. Every placed
+reference whose base is a terminal (TERM) with an Editor ID starting with
+`NVFBankTerminal` (`bank::ESP_TERMINAL`), of any plugin the server loads, is a bank
+terminal, found by Editor ID (never by FormID: a load order moves FormIDs), with the
+ones `bank place` put down and those `[bank] terminals` names. `bank terminals` says each
+one's source (`esp`, `placed`, `config`). The players' games are told the list as before
+(§26.59); the plugin itself goes to them as the server's plugins do (§26.14).
+
+**The plugin's bases** (`bank plugin`, `fnv_esm::edit::write_bases`): the server writes
+`NVFOnlineBank.esp` into its home's `mods` folder (never the game's, never over a file
+there), its one master FalloutNV.esm, made on the owner's machine from his own
+FalloutNV.esm (no game data in the repository):
+- `NVFBankTerminal` (TERM): a copy of `DefaultDeskTerminalUnlocked` [observed: 0x000E810B]
+  with our own name "Bank Terminal", without its script (SCRI), password note (PNAM) and
+  menu items (every subrecord from the first ITXT on: ITXT "starts a menu item" and the
+  items follow the record's other subrecords [documented: schemas/fnv/objects.json TERM,
+  xEdit wbDefinitionsFNV.pas]). Its welcome text and model are the copied record's.
+- `NVFBankVault` (CONT): a copy of `LootSafeEmpty` [observed: 0x0011BC83] named "Bank
+  Vault", without script, contents (CNTO) or their extra data (COED) [documented:
+  schemas/fnv/common.json].
+- Copied subrecords keep their FormIDs: the source is the plugin's first master, index 00
+  in both [documented: esm.md, master indices]. New records are index 01, object IDs from
+  0x800 [hypothesis, as `edit.rs`].
+
+**Vaults (B3)** [design: the owner's decisions: free, 20 stacks and weight 200 a vault
+from server.toml, each bank its own vault, the caps balance one account].
+- A container is a bank's vault when its reference's Editor ID starts with
+  `NVFBankVault`, else its base's (`NVFBankVaultPrimm`), or `bank vault-place` put it down;
+  the bank is that Editor ID. A player who opens it sees its own vault at that bank
+  (`Holder::Vault(public id, bank)`, kept as `items` rows of owner kind `vault`, owner
+  `<public id>:<bank>`, read at start with the accounts). Two players at one vault see
+  their own; another bank's vault is another. Vaults are not glanced at (§26.65): what
+  their containers hold in the world is nothing.
+- A take or a put is the stash's operation (§26.44, §26.46) between the player and its
+  vault: one transaction, its command's number, the answer and the view after the commit
+  (§26.55); condition and mods kept (§26.41). Reach is to the vault's reference.
+- Refused, with a notice in the player's language: caps (money goes through the
+  terminal), a quest item, a stack more than `vault-stacks` (20), more weight than
+  `vault-weight` (200). No theft, no respawn clock.
+- `[bank] vault-stacks`, `vault-weight`, `vault-base` (the container `bank vault-place`
+  puts down: the plugin's `NVFBankVault` when loaded, else `LootSafeEmpty`).
+- Console: `bank <player>` lists its vaults; `bank vault <player> <bank>` their items;
+  `bank vault-place <player> [bank]` (kept, meta `bank-vaults`; every player is told
+  its number), `bank vault-remove <number>` (what players keep there stays), `bank vaults`.
+- Not yet: a banker's dialogue opening a hidden vault (an INFO result script's
+  `Activate` on a vault far away) would be refused by reach; a later step may check
+  reach to the banker instead.
+
+**Netbot and smoke**: `hearvar <name> <text>` reads a number from the newest line heard
+(the vault's notice); `online-bank` puts a vault down, Tester1 puts 3 Stimpaks in (caps
+refused), Tester2 opens the same vault and sees its own, empty one, the console lists
+both. Tests: `a_vault_is_each_characters_own_at_each_bank_and_kept_once` (two banks, two
+characters, a copy heard again, read back, a write under way keeps the sum),
+`a_vault_refuses_caps_quest_items_and_too_much`, `fnv_esm` `a_new_base_is_a_copy_under_its_own_id`.

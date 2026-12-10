@@ -37089,13 +37089,13 @@ forbid = [
 
 [[scenario]]
 name = "online-bank"
-source = "online-server.md §26.59, §26.61: the bank (B0-B2): a terminal an admin puts down, a player's deposit, withdrawal and transfer through the server's pages, the chat's /pay, each kept as one operation with the accounts' journals"
-note = "the server starts two netbots (`bots`, 600 units apart) named Tester1 and Tester2 (NVF_NETBOT_NAME), a game master (--admins) so it spawns its caps; the console puts a bank terminal down in front of it at 40 s and says `bank ready` (`bank place Tester1`, the [bank] terminal-base, DefaultDeskTerminalUnlocked); the script is tools/smoke/fixtures/netbot-bank.txt; the console reads the account, checks the bank and its statistics after it"
+source = "online-server.md §26.59, §26.61, §26.83: the bank (B0-B3): a terminal an admin puts down, a player's deposit, withdrawal and transfer through the server's pages, the chat's /pay, each kept as one operation with the accounts' journals"
+note = "the server starts two netbots (`bots`, 300 units apart) named Tester1 and Tester2 (NVF_NETBOT_NAME), a game master (--admins) so it spawns its caps; the console puts a bank terminal down in front of it at 40 s and says `bank ready` (`bank place Tester1`, the [bank] terminal-base, DefaultDeskTerminalUnlocked); the script is tools/smoke/fixtures/netbot-bank.txt; the console reads the account, checks the bank and its statistics after it"
 areas = ["online"]
-paths = ["engine/nvforever/src/online/terminals.rs", "engine/nvforever/src/online/server/bank.rs", "engine/nvforever/src/online/server/ops.rs", "engine/nvf-store/src/**", "crates/fnv-game/src/online/bank.rs", "engine/nvf-net/src/repl.rs", "engine/nvf-net/src/bin/netbot/**", "engine/nvforever/src/online/chat.rs", "tools/smoke/fixtures/netbot-bank.txt"]
+paths = ["engine/nvforever/src/online/terminals.rs", "engine/nvforever/src/online/server/bank.rs", "engine/nvforever/src/online/server/ops.rs", "engine/nvf-store/src/**", "crates/fnv-game/src/online/bank.rs", "engine/nvf-net/src/repl.rs", "engine/nvf-net/src/bin/netbot/**", "engine/nvforever/src/online/chat.rs", "engine/nvforever/src/online/stash.rs", "tools/smoke/fixtures/netbot-bank.txt"]
 args = ["--play", "--server", "--host", "27994", "--cell", "Goodsprings", "--hour", "12", "--admins", "Tester1", "--first-join", "{repo}/tools/smoke/fixtures/online-first-join.txt", "--spawn-points", "{repo}/tools/smoke/fixtures/online-spawn-points.txt", "--start-kit", "{repo}/tools/smoke/fixtures/online-start-kit.txt"]
-env = { NVFOREVER_HOME = "online-bank-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 150 600;40:bank place Tester1;43:say bank ready;100:bank Tester1;102:bank check;104:bank stats;106:bank log Tester1 5;108:bank terminals", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-bank.txt" }
-run_seconds = 140
+env = { NVFOREVER_HOME = "online-bank-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 160 300;40:bank place Tester1;43:say bank ready;75:bank vault-place Tester1 NVFBankVaultTest;104:bank Tester1;106:bank check;108:bank stats;110:bank log Tester1 5;112:bank terminals;114:bank vault Tester1 NVFBankVaultTest;116:bank vault Tester2 NVFBankVaultTest;118:bank vaults", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-bank.txt" }
+run_seconds = 155
 expect = [
   { re = 'characters: the bank.s \d+ accounts read', label = "the accounts read at start" },
   { re = 'netbot 1: logged in as Tester1', label = "the bot logs in" },
@@ -37113,6 +37113,13 @@ expect = [
   { re = 'netbot 2: step \d+ `waitchat Tester1 sent you 5`', label = "the recipient told of both" },
   { re = 'netbot 2: script: \d+ steps reported, \d+ refused, 0 not reached', label = "the second bot's script played to its end" },
   { re = 'NVF-REPLY Tester1 \(\d+\): balance \d+ caps', label = "the console reads the account" },
+  { re = 'NVF-REPLY a bank vault NVFBankVaultTest \(.*\) placed: FF[0-9A-F]+, in front of Tester1', label = "a vault put down" },
+  { re = 'stash: Tester1 put 3 of .* in its vault at NVFBankVaultTest', label = "a put in the player's own vault" },
+  { re = 'stash: Tester1 put 5 of .* refused \(bank.vault-caps\)', label = "caps refused in a vault" },
+  { re = 'netbot 1: .*Caps go in the bank through its terminal', label = "the player told why" },
+  { re = 'netbot 2: step \d+ `open \$vault`: answered: .*view of [0-9A-Fx]+ page 1/1: 0 stacks', label = "another player at the same vault sees its own, empty" },
+  { re = 'NVF-REPLY Tester1 \(\d+\): vault at NVFBankVaultTest: 1 stacks', label = "the console reads the vault" },
+  { re = 'NVF-REPLY Tester2 \(\d+\): vault at NVFBankVaultTest: 0 stacks', label = "the other's vault is empty" },
   { re = 'NVF-REPLY bank check: \d+ accounts, 0 that do not add up', label = "every account adds up" },
   { re = 'netbot 1: script: \d+ steps reported, \d+ refused, 0 not reached', label = "the script played to its end" },
 ]

@@ -383,6 +383,10 @@ pub const OWNER_CONTAINER: &str = "container";
 /// public id in decimal.
 pub const OWNER_BANK: &str = "bank";
 
+/// `items.owner_kind` of a character's vault at one bank (§26.83), owner
+/// `<public id>:<the bank's Editor ID>`. No schema step: `owner_kind` is text.
+pub const OWNER_VAULT: &str = "vault";
+
 /// The form a bank account's balance is counted in (caps, `fnv_game::online::bank::CAPS`).
 pub const BANK_CAPS: u32 = 0x0F;
 
@@ -552,6 +556,8 @@ pub struct Operation {
     pub placed: Vec<PlacedRow>,
     /// Bank accounts' rows as they are after it, by the character's public id (§26.59).
     pub banks: Vec<(u32, Vec<ItemRow>)>,
+    /// Vaults' rows as they are after it, by owner (`<public id>:<bank>`, §26.83).
+    pub vaults: Vec<(String, Vec<ItemRow>)>,
     /// The accounts' journal lines it writes (once: only when the operation is new).
     pub ledger: Vec<LedgerRow>,
 }
@@ -1333,6 +1339,9 @@ fn commit_in(db: &Connection, op: &Operation) -> Result<Committed, Error> {
     for (account, rows) in &op.banks {
         save_items_in(db, OWNER_BANK, &account.to_string(), rows)?;
     }
+    for (owner, rows) in &op.vaults {
+        save_items_in(db, OWNER_VAULT, owner, rows)?;
+    }
     if new {
         let mut st = db.prepare_cached("INSERT INTO bank_ledger (op, at, account, delta, balance_after, kind, other, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
         for l in &op.ledger {
@@ -1492,7 +1501,7 @@ pub enum Op {
     Register { name: String, password: String, reply: Sender<AccountAnswer> },
     LogIn { name: String, password: String, reply: Sender<AccountAnswer> },
     /// [`Store::commit`], answered on `reply` (if any) once its batch is committed.
-    Commit { op: Operation, reply: Option<Sender<CommitAnswer>> },
+    Commit { op: Box<Operation>, reply: Option<Sender<CommitAnswer>> },
     /// [`Store::set_loose`].
     SetLoose { put: Vec<LooseRow>, gone: Vec<u32>, seeded: bool },
     /// [`Store::set_placed`].
@@ -1723,7 +1732,7 @@ impl StoreThread {
     /// committed, or with why it was not kept.
     pub fn commit(&self, op: Operation) -> Receiver<CommitAnswer> {
         let (reply, answer) = channel();
-        self.send(Op::Commit { op, reply: Some(reply) });
+        self.send(Op::Commit { op: Box::new(op), reply: Some(reply) });
         answer
     }
 

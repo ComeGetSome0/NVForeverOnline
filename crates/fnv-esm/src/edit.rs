@@ -445,6 +445,96 @@ fn write_with(lo: &LoadOrder, schema: &Schema, plugin: &NewPlugin, edits: &[Plac
     Ok(Pass { written: Written { bytes, masters, references: written, new_ids, new_load_ids, warnings: w.warnings }, used, opaque: w.opaque })
 }
 
+/// A base record a new plugin adds (an online server's own, §26.83): a copy of a record of
+/// a master that has no masters itself (FalloutNV.esm), under the new plugin's own FormID,
+/// its Editor ID and name its own, and subrecords left out.
+///
+/// - **Copied**: every subrecord of the record named [`NewBase::from_edid`] of type
+///   [`NewBase::sig`], decompressed (the copy is written uncompressed: the compressed flag
+///   [documented: raw.rs `record_flags::COMPRESSED`] cleared), except the EDID (Editor ID)
+///   and FULL (name) written here, the subrecords [`NewBase::drop`] names, and every
+///   subrecord from the first [`NewBase::drop_from`] on (a terminal's menu items, whose
+///   first subrecord ITXT "starts a menu item" and which follow the record's other
+///   subrecords [documented: schemas/fnv/objects.json TERM, xEdit wbDefinitionsFNV.pas]).
+/// - **FormIDs** in the copied subrecords are the master's own (index 00), which is the
+///   new plugin's first master too: none is rewritten. The new records' FormIDs are the
+///   plugin's own index (01) and object IDs from [`FIRST_OBJECT_ID`] on.
+/// - **Groups**: one top group a record type, in the order given.
+#[derive(Debug, Clone, Default)]
+pub struct NewBase {
+    pub sig: [u8; 4],
+    pub from_edid: String,
+    pub edid: String,
+    pub name: Option<String>,
+    pub drop: Vec<[u8; 4]>,
+    pub drop_from: Option<[u8; 4]>,
+}
+
+/// The plugin of [`NewBase`]s, its one master `source`: its bytes and the new records'
+/// FormIDs (as the plugin holds them: index 01).
+pub fn write_bases(source: &crate::plugin::Plugin, plugin: &NewPlugin, new: &[NewBase]) -> Result<(Vec<u8>, Vec<u32>), String> {
+    if !source.header.masters.is_empty() {
+        return Err(format!("{} has masters: the copies' FormIDs would need rewriting", source.name));
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    let mut ids = Vec::new();
+    for (i, b) in new.iter().enumerate() {
+        let mut found: Option<&Record> = None;
+        visit_records(&source.nodes, &mut |r: &Record, _: &[&GroupHeader]| {
+            if found.is_none() && r.header.sig == b.sig {
+                let mut hit = false;
+                let _ = r.visit_subrecords(|sig, data| {
+                    if sig == b"EDID" && data.strip_suffix(&[0]).unwrap_or(data).eq_ignore_ascii_case(b.from_edid.as_bytes()) {
+                        hit = true;
+                    }
+                });
+                if hit {
+                    found = Some(r);
+                }
+            }
+        });
+        let r = found.ok_or_else(|| format!("{} holds no {} {:?}", source.name, String::from_utf8_lossy(&b.sig), b.from_edid))?;
+        let subs = r.subrecords().map_err(|e| format!("{} {:?}: {e}", source.name, b.from_edid))?;
+        let mut out = vec![Subrecord { sig: *b"EDID", data: zstring(&b.edid)?, extended: false }];
+        for sub in subs {
+            if b.drop_from == Some(sub.sig) {
+                break;
+            }
+            if sub.sig == *b"EDID" || b.drop.contains(&sub.sig) || (sub.sig == *b"FULL" && b.name.is_some()) {
+                continue;
+            }
+            out.push(sub);
+        }
+        if let Some(n) = &b.name {
+            // FULL right after the Editor ID and the bounds, where the copied one stood.
+            let at = out.iter().position(|s| &s.sig == b"OBND").map_or(1, |i| i + 1);
+            out.insert(at, Subrecord { sig: *b"FULL", data: zstring(n)?, extended: false });
+        }
+        let form_id = 0x0100_0000 | (FIRST_OBJECT_ID + i as u32);
+        let header = RecordHeader { flags: r.header.flags & !crate::raw::record_flags::COMPRESSED, form_id, data_size: 0, ..r.header.clone() };
+        let rec = record(header, &out);
+        match groups.iter_mut().find(|g| g.header.label == b.sig) {
+            Some(g) => g.children.push(Node::Record(rec)),
+            None => groups.push(Group { header: GroupHeader { size: 0, label: b.sig, group_type: group_type::TOP, stamp: 0, unknown1: 0, version: 0, unknown2: 0 }, children: vec![Node::Record(rec)], offset: 0 }),
+        }
+        ids.push(form_id);
+    }
+    let root: Vec<Node> = groups.into_iter().map(Node::Group).collect();
+    let next = FIRST_OBJECT_ID + new.len() as u32;
+    let mut subs = vec![Subrecord { sig: *b"HEDR", data: [1.34f32.to_le_bytes(), (count(&root) as i32).to_le_bytes(), next.to_le_bytes()].concat(), extended: false }];
+    subs.push(Subrecord { sig: *b"CNAM", data: zstring(plugin.author.as_deref().unwrap_or("NVForever"))?, extended: false });
+    if let Some(d) = &plugin.description {
+        subs.push(Subrecord { sig: *b"SNAM", data: zstring(d)?, extended: false });
+    }
+    subs.push(Subrecord { sig: *b"MAST", data: zstring(&source.name)?, extended: false });
+    subs.push(Subrecord { sig: *b"DATA", data: vec![0; 8], extended: false });
+    let tes4 = record(RecordHeader { sig: *b"TES4", data_size: 0, flags: 0, form_id: 0, vc_info: 0, form_version: source.header.form_version, vc_info2: 0 }, &subs);
+    let mut bytes = Vec::new();
+    write_nodes(&[Node::Record(tes4)], &mut bytes);
+    write_nodes(&root, &mut bytes);
+    Ok((bytes, ids))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,5 +736,32 @@ mod tests {
         assert_eq!(out.masters, ["Base.esm", "Other.esm", "Addon.esm"]);
         // Its plugin's FormIDs need no rewriting, so keeping it as it was is no warning.
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    }
+
+    /// A new base copied from a master: its own FormID and Editor ID, FULL replaced, the
+    /// subrecords from the first ITXT on left out; the plugin reads back.
+    #[test]
+    fn a_new_base_is_a_copy_under_its_own_id() {
+        let subs = [sub(b"EDID", b"DeskTerm\0"), sub(b"OBND", &[0; 12]), sub(b"FULL", b"Terminal\0"), sub(b"MODL", b"x.nif\0"), sub(b"DNAM", &[0, 2, 0, 0]), sub(b"ITXT", b"Item\0"), sub(b"RNAM", b"Result\0")];
+        let term = record(RecordHeader { sig: *b"TERM", data_size: 0, flags: 0, form_id: 0x0000_1234, vc_info: 0, form_version: 15, vc_info2: 0 }, &subs);
+        let mut bytes = header(&[]);
+        write_nodes(&[Node::Group(Group { header: GroupHeader { size: 0, label: *b"TERM", group_type: 0, stamp: 0, unknown1: 0, version: 0, unknown2: 0 }, children: vec![Node::Record(term)], offset: 0 })], &mut bytes);
+        let master = Plugin::parse(&bytes, "FalloutNV.esm".into()).unwrap();
+        let b = NewBase { sig: *b"TERM", from_edid: "deskterm".into(), edid: "NVFBankTerminal".into(), name: Some("Bank".into()), drop: vec![], drop_from: Some(*b"ITXT") };
+        let (out, ids) = write_bases(&master, &NewPlugin { name: "NVFOnlineBank.esp".into(), ..Default::default() }, &[b]).unwrap();
+        assert_eq!(ids, vec![0x0100_0800]);
+        let p = Plugin::parse(&out, "NVFOnlineBank.esp".into()).unwrap();
+        assert_eq!(p.header.masters.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["FalloutNV.esm"]);
+        assert_eq!((p.header.num_records, p.header.next_object_id), (2, 0x801));
+        let mut got = Vec::new();
+        visit_records(&p.nodes, &mut |r: &Record, _: &[&GroupHeader]| if &r.header.sig == b"TERM" { got.push((r.header.form_id, r.subrecords().unwrap().iter().map(|s| (s.sig_str(), s.data.clone())).collect::<Vec<_>>())) });
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, 0x0100_0800);
+        let sigs: Vec<&str> = got[0].1.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(sigs, vec!["EDID", "OBND", "FULL", "MODL", "DNAM"]);
+        assert_eq!(got[0].1[0].1, b"NVFBankTerminal\0".to_vec());
+        assert_eq!(got[0].1[2].1, b"Bank\0".to_vec());
+        // A name it does not hold is refused.
+        assert!(write_bases(&master, &NewPlugin::default(), &[NewBase { sig: *b"TERM", from_edid: "none".into(), ..Default::default() }]).is_err());
     }
 }
