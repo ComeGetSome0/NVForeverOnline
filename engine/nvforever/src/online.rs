@@ -2327,20 +2327,16 @@ fn take_events(
                             continue;
                         }
                     }
-                    // The scripts' `can_damage` and `damage` hooks on a player's hit on a
-                    // player (§26.63): refused, or its damage changed.
-                    if let (true, Some(attacker), Some(sc)) = (on_player, act.map(|a| a.session), scripts.as_deref_mut().filter(|s| s.hooks("can_damage") || s.hooks("damage"))) {
+                    // The scripts' `can_damage` hook on a player's hit on a player (§26.63):
+                    // refused. Its `damage` hook is asked after the server's armour step on
+                    // the stand-in (`stand_ins`, §26.75).
+                    if let (true, Some(attacker), Some(sc)) = (on_player, act.map(|a| a.session), scripts.as_deref_mut().filter(|s| s.hooks("can_damage"))) {
                         if let Some(victim) = online_state.peers.stand_ins(&sessions).into_iter().find(|(_, (a, _))| *a == Some(h.target)).map(|(s, _)| s) {
                             let (aw, vw) = (server::scripting::who(online_state, &sessions, attacker), server::scripting::who(online_state, &sessions, victim));
                             if let Some(nvf_lua::Answer::Allow(Err(why))) = sc.hook(&nvf_lua::Hook::CanDamage { attacker: aw.clone(), victim: vw.clone() }) {
                                 info!("online: {}'s hit on {} refused by a script: {why}", aw.name, vw.name);
                                 refuse(&mut persist.ops);
                                 continue;
-                            }
-                            if let Some(nvf_lua::Answer::Number(n)) = sc.hook(&nvf_lua::Hook::Damage { attacker: aw, victim: vw, amount: f64::from(h.dealt) }) {
-                                if n.is_finite() {
-                                    h.dealt = n.clamp(0.0, 1.0e6) as f32;
-                                }
                             }
                         }
                     }
@@ -2690,6 +2686,7 @@ fn stand_ins(
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     combat: Option<Res<nvf_play::combat::Combat>>,
     mut drained: Local<HashMap<(FormId, FormId), f32>>,
+    mut scripts: Option<NonSendMut<server::scripting::Scripts>>,
 ) {
     let vet = &mut *vet;
     let srepl = &mut *srepl;
@@ -2730,6 +2727,28 @@ fn stand_ins(
                         l.damage *= mult;
                     }
                     info!("npc strength: {}'s hit on {} x{mult}: {before:.1} -> {:.1}", by.map_or_else(|| "something".to_string(), |b| b.to_string()), h.target, h.dealt);
+                }
+                // The scripts' `damage` hook on a player's hit on a player (§26.63): asked
+                // with the damage after the target's armour, its answer is what the target
+                // takes (§26.75); the limb damage goes with it as with the armour.
+                if let Some(sc) = scripts.as_deref_mut().filter(|s| s.hooks("damage")) {
+                    let ins = online_state.peers.stand_ins(&sessions);
+                    let of = |r: FormId| ins.iter().find(|(_, (a, _))| *a == Some(r)).map(|(s, _)| *s);
+                    if let (Some(attacker), Some(victim)) = (by.and_then(of), of(h.target)) {
+                        let (aw, vw) = (server::scripting::who(&online_state, &sessions, attacker), server::scripting::who(&online_state, &sessions, victim));
+                        if let Some(n) = sc.hook(&nvf_lua::Hook::Damage { attacker: aw.clone(), victim: vw.clone(), amount: f64::from(h.dealt) }).and_then(|a| match a {
+                            nvf_lua::Answer::Number(n) if n.is_finite() => Some(n.clamp(0.0, 1.0e6) as f32),
+                            _ => None,
+                        }) {
+                            if n != h.dealt {
+                                info!("online: {}'s hit on {}: {:.1} after armour, {n:.1} by a script", aw.name, vw.name, h.dealt);
+                                if let Some(l) = h.limb.as_mut() {
+                                    l.damage = if h.dealt > 0.0 { l.damage * f64::from(n / h.dealt) } else { 0.0 };
+                                }
+                                h.dealt = n;
+                            }
+                        }
+                    }
                 }
             }
             stats.online_hits = hits;
