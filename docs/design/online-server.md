@@ -6355,3 +6355,69 @@ tables, the sky dome and weather, the settings menu written for the launcher.
 4. Threads: the pool's idle spinning, and whole areas simulated apart could run in
    parallel (the owner's "threads" idea); path-failure caching shows no gain now.
 5. Memory: the start's data tables (one 700 MB step) and client-only data at start.
+
+### 26.72 A stress test: 50 and 150 netbots in sixteen busy places (2026-12-10)
+
+The owner asked for 50 and then 150 bots in different busy zones. **netbot** takes
+`NVF_NETBOT_SPOTS=<x>,<y>,<z>;...` (Mojave units): bot `i` stands at spot `i` mod their
+count, those sharing a spot on rings 200 units apart round it (`spot_in`); the server's
+`bots` passes the variable on. The sixteen spots are the map markers' places in
+FalloutNV.esm [observed: read from the owner's copy, not kept]: Goodsprings, Primm, Novac,
+Nipton, 188 Trading Post, Boulder City, Camp McCarran, Camp Golf, Crimson Caravan Company,
+Mojave Outpost, Sloan, Quarry Junction, Red Rock Canyon, Nellis Air Force Base, Bitter
+Springs, HELIOS One. Same build and machine as §26.71, 30 Hz; NVF-STATUS over the minutes
+after every bot was in, the span profile from separate runs.
+
+| | 30 bots, Goodsprings grid (§26.71) | 50 bots, 16 places | 150 bots, 16 places |
+| --- | --- | --- | --- |
+| joined | 30 | 50 | 150 (no panic, no kick) |
+| work_ms mean / p95 / max | 13.3 / 15.1 / - | 49.0 / 63.5 / 70.6 | 245 / 556 / 744 |
+| frames a second | 30 | 20.5 | 6 |
+| physics cells / script cells / NPCs | 39 / 58 / 37 | 161 / 403 / 335 | 165 / 393 / 329 |
+| memory (private) | 1.64 GB | 2.6 GB | 2.7 GB |
+| sent by the server | | 12.0 MB/s (240 KB/s a player) | 20.8 MB/s (139 KB/s a player) |
+| process cycles | 2.5 G/s | 5.4 G/s (main thread 3.0 G/s) | 4.7 G/s (main 2.8, network 0.77) |
+
+50 bots in sixteen places miss the 33 ms budget; 150 do not keep up at all. The areas
+are the same at 50 and 150 (about 160 physics cells), so what grows from 49 to 245 ms is
+the cost of each player, not of the world.
+
+**Where a frame goes** (span ms a frame, all threads, profiler build):
+
+| span | 50 bots | 150 bots | what it is |
+| --- | --- | --- | --- |
+| `online::tables` | 12.8 | 136.5 | waits for the network thread's lock (below) |
+| `cast_shape` + `move_shape` + grounded/friction | 19.6 | 52.7 | the stand-ins' character controller |
+| `player::step` | 6.4 | 15.2 | the stand-ins' steps (holds the controller's spans) |
+| `online::social_mates` | <0.7 | 16.5 | a list of every other player, rebuilt and compared each frame; takes the lock too |
+| `phys::tick` / `npc_plan` / `query_refresh` / `refresh_detect` | 6.4 / 4.9 / 3.3 / 2.5 | 15.2 / 10.6 / 5.7 / 4.6 | physics; the broad phase holds 20,845 colliders at 150 |
+| `script::run_scripts` | 6.7 | 9.9 | 400 script cells |
+| `replication::replicate` | 1.2 | 9.6 | |
+| transform propagation | 8.2 | 9.7 | |
+| `control::place_camera` | 1.5 | 0.9 | a camera nobody looks through |
+
+**The lock** [hypothesis, from the code and the spans]: the server's `net::Link` keeps its
+`Session` in a `Mutex` that the `online-net` thread holds for a whole `Session::tick`,
+which sends every round to every player (states, NPC pages, names: a loop over the
+peers each). `online::tables` does almost nothing itself but is the frame's first call
+on the link (`link.me()`), so it waits out the tick; with 150 players that is 137 ms a
+frame. The fan-out is n² (each player hears every other), so it grows faster than the
+players. The network thread itself used 0.77 G cycles a second, so most of the wait is
+the lock being held, not work on the main thread.
+
+**Also seen**: AI separation looked at 16.3 million pairs in 10 s with 50 bots (88,000 a
+frame, every body against every body across all areas, `separation_pairs`); 120 of the
+150 bots had their moves refused as "in the air" because a map marker's height is not
+the ground (they stood where the server held them; the load on areas and the network
+is the same). 
+
+**What would help, most first** (not done):
+1. The network lock: build the round's packets outside the lock, or hand the frame's
+   updates to the network thread by a channel, so the main thread never waits on a tick.
+2. Interest management: send a player only the players and NPCs near it (by area or
+   distance), not every other: the traffic (240 KB/s a player at 50 is about 2 Mbit/s;
+   50 players need about 100 Mbit/s up from a host) and the n² work fall together.
+3. The stand-ins' character controller: 0.35 ms a player at 150; a cheaper move for a
+   player the server only checks (its own game already moved it), or fewer casts.
+4. `social_mates` and the like: only on a game with a screen; a server has no wheel.
+5. AI separation by area, not across the whole server.
