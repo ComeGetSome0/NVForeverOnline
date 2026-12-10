@@ -71,6 +71,8 @@ pub(super) fn add(app: &mut App) {
                 // godmode (`standing`, §26.25); drops and pickups (`replication`, §26.41).
                 chat::chat_server,
                 gm::gm_server,
+                // The parties: who plays with whom (`party`, §26.83), after the chat's `/party`.
+                super::party::party_server.after(chat::chat_server),
                 // The server's own terminals: the bank's pages (`terminals`, §26.59).
                 super::terminals::terminals_server,
                 trade::trades_server,

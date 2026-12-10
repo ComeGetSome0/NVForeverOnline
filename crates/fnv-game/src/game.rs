@@ -1994,6 +1994,9 @@ pub struct Game<'a> {
     /// Online kill credit: each player's hits on each target, and the guests' shares of
     /// kills waiting for the engine (`crate::online::kills`). Not saved.
     pub online_kills: crate::online::kills::OnlineKills,
+    /// An online server's parties, by each player's actor (`crate::online::party`). Not
+    /// saved: the server sets them.
+    pub online_parties: crate::online::party::OnlineParties,
     /// The lines a guest may choose, found once ([`Game::guest_lines`]).
     pub(crate) guest_lines: std::sync::OnceLock<BTreeSet<FormId>>,
     /// The actors with a line of a quest that is not a master's (`crate::remote_talk`).
@@ -3105,6 +3108,7 @@ impl<'a> Game<'a> {
             online_host_name: None,
             shot_for_player: None,
             online_kills: crate::online::kills::OnlineKills::default(),
+            online_parties: crate::online::party::OnlineParties::default(),
             guest_lines: std::sync::OnceLock::new(),
             server_talkers: std::sync::OnceLock::new(),
             form_lists: BTreeMap::new(),

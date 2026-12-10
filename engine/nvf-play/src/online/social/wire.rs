@@ -7,33 +7,43 @@
 use crate::online::minigames::tables::{R, W};
 use crate::online::PlayerId;
 
-/// What an invitation asks for.
+/// What the wheel offers: an invitation between two players' games ([`Kind::WIRE`]), or
+/// the server's party ([`Kind::Party`], `crate::online::party`: asked of the server, never
+/// sent to the other player).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
+    Party,
     Trade,
     Caravan,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::Trade, Kind::Caravan];
+    /// The wheel's slices, in their order (`super::wheel`).
+    pub const ALL: [Kind; 3] = [Kind::Party, Kind::Trade, Kind::Caravan];
+    /// What an invitation between two games may ask for.
+    pub const WIRE: [Kind; 2] = [Kind::Trade, Kind::Caravan];
 
-    /// Its byte on the wire; 1 was the duel's, removed (owner, 2026-12-09).
+    /// Its byte on the wire; 1 was the duel's, removed (owner, 2026-12-09). A party's is
+    /// never sent ([`Kind::of`] reads none).
     pub fn code(self) -> u8 {
         match self {
             Kind::Trade => 2,
             Kind::Caravan => 3,
+            Kind::Party => 4,
         }
     }
 
     pub fn of(c: u8) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|k| k.code() == c)
+        Kind::WIRE.into_iter().find(|k| k.code() == c)
     }
 
-    /// The wheel's word for it.
+    /// The wheel's word for it (a party's by what the slice does,
+    /// `crate::online::party::Slice::label`).
     pub fn label(self) -> &'static str {
         match self {
             Kind::Trade => "Trade",
             Kind::Caravan => "Play Caravan",
+            Kind::Party => "Party",
         }
     }
 }

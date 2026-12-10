@@ -26,8 +26,11 @@
 //!   Sunny Smiles"); a ping on an actor follows the actor. A player's new ping takes the
 //!   place of its last; pinging again within [`PING_UNDO_SECONDS`] near the last takes it
 //!   away. A ping off screen stays at the screen's nearest edge (JVO's off-screen
-//!   handling 1). In online play the pings ride the table actions ([`crate::online::minigames::tables::game::PING`],
-//!   table [`EVERYONE`]: no protocol change); alone they are this game's only.
+//!   handling 1). On an online server a ping is a party's (the owner, 2026-12-10;
+//!   [`crate::online::party`]): only a member of a party pings, the server passes it to
+//!   that party alone, and a ping heard any other way is not shown. Off a server the pings
+//!   ride the table actions ([`crate::online::minigames::tables::game::PING`], table
+//!   [`EVERYONE`]); alone they are this game's only.
 //!
 //! Log lines: `world marks: ping at (x, y, z)[ on <name>]` and `world marks: <player>
 //! pinged …`; `world marks: name tags on/off`.
@@ -512,6 +515,9 @@ impl Plugin for WorldMarksPlugin {
     }
 }
 
+/// What a ping changes: the pings, the tables, this player's party and the corner's lines.
+type PingState<'w> = (ResMut<'w, Pings>, ResMut<'w, Tables>, Option<ResMut<'w, crate::online::party::PartyState>>, Option<ResMut<'w, crate::corner_messages::CornerMessages>>);
+
 /// This game's player pings what is under the crosshair.
 #[allow(clippy::too_many_arguments)]
 fn ping_input(
@@ -524,9 +530,18 @@ fn ping_input(
     loc: Option<Res<Location>>,
     sim: Option<Res<SimState>>,
     script: Option<Res<crate::script::ScriptState>>,
-    (mut pings, mut tables): (ResMut<Pings>, ResMut<Tables>),
+    (mut pings, mut tables, mut party, mut corner): PingState,
 ) {
     if *state.get() != PlayState::Playing || !input.just_pressed(Control::Ping) {
+        return;
+    }
+    // On a server a ping is a party's: none outside one.
+    let server = party.as_deref().is_some_and(|p| p.on);
+    if server && !party.as_deref().is_some_and(|p| p.in_party()) {
+        info!("world marks: ping: not in a party");
+        if let Some(c) = corner.as_mut() {
+            c.push("Pings are for your party. Invite a player first.".to_string().into());
+        }
         return;
     }
     let (Some(player), Some(mut phys), Some(loc)) = (player, phys, loc) else { return };
@@ -557,7 +572,10 @@ fn ping_input(
     }
     let name = "You";
     pings.take(me, msg, label(name, thing.as_deref()), now);
-    tables.send(EVERYONE, game::PING, msg.encode());
+    match party.as_deref_mut().filter(|_| server) {
+        Some(p) => p.out.push(crate::online::party::Ask::Ping(msg.encode())),
+        None => tables.send(EVERYONE, game::PING, msg.encode()),
+    }
 }
 
 /// Each new ping in this player's place is heard from its direction: the Pip-Boy radio's
@@ -605,14 +623,28 @@ fn label(who: &str, thing: Option<&str>) -> String {
 }
 
 /// The other players' pings, and the end of old ones.
-fn take_pings(real: Res<Time<Real>>, mut pings: ResMut<Pings>, mut tables: ResMut<Tables>, sim: Option<Res<SimState>>, script: Option<Res<crate::script::ScriptState>>) {
+fn take_pings(real: Res<Time<Real>>, mut pings: ResMut<Pings>, mut tables: ResMut<Tables>, sim: Option<Res<SimState>>, script: Option<Res<crate::script::ScriptState>>, mut party: Option<ResMut<crate::online::party::PartyState>>) {
     let now = real.elapsed_secs();
-    let actions = tables.take_actions(game::PING);
+    let mut actions = tables.take_actions(game::PING);
+    // On a server only the party's pings count, as the server passed them on; a ping sent
+    // to everyone as a table action is some other build's and is not shown.
+    if let Some(p) = party.as_deref_mut().filter(|p| p.on) {
+        actions = std::mem::take(&mut p.pings_in).into_iter().filter(|(from, _)| p.is_member(*from)).map(|(from, blob)| (from, EVERYONE, blob)).collect();
+        // A player no longer in the party takes its ping along.
+        let me = tables.me.filter(|_| tables.on).unwrap_or(255);
+        if pings.0.iter().any(|g| g.from != me && !p.is_member(g.from)) {
+            pings.0.retain(|g| g.from == me || p.is_member(g.from));
+        }
+        if !p.in_party() && !pings.0.is_empty() {
+            pings.0.clear();
+        }
+    }
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     for (from, table, blob) in actions {
         let Some(msg) = PingMsg::decode(&blob).filter(|_| table == EVERYONE) else { continue };
         let thing = sim.as_deref().filter(|_| msg.target != 0).and_then(|s| s.ref_name(game, msg.target)).map(str::to_string);
-        let name = tables.name(from);
+        // A member far away is in no list of the players near: the party names it.
+        let name = party.as_deref().and_then(|p| p.name(from)).map_or_else(|| tables.name(from), str::to_string);
         if msg.clear {
             info!("world marks: {name} took its ping away");
         } else {

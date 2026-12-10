@@ -1,10 +1,14 @@
 //! The online interaction wheel (the fork; the owner's spec of 2026-11-04): looking at
 //! another player shows an Interact prompt, as Talk shows on an NPC; E opens a wheel
-//! styled as the weapon wheel's with **Trade** and **Play Caravan**. Choosing one asks the
+//! styled as the weapon wheel's with **Party**, **Trade** and **Play Caravan**. Choosing
+//! Trade or Play Caravan asks the
 //! other player with a Y/N prompt that names the sender ([`invite`]). The duel the wheel
 //! had was removed (owner, 2026-12-09): each game judged its own shots and the stake
 //! moved on the two games' word (online-server.md §26.60).
 //!
+//! - **Party** (on an online server; [`crate::online::party`]): invite the other player to
+//!   this player's party, send it out (the leader's) or leave; asked of the server, which
+//!   owns the parties, and its invitation is the same Y/N prompt.
 //! - **Trade** ([`trade`]): Fallout 76's player vending: browse the other's inventory and
 //!   ask for items; the owner prices each item asked for (a price for one); the asker buys
 //!   for caps. On the barter menu's own screen, keys and mouse ([`barter`]); the world
@@ -18,7 +22,7 @@
 //! Log lines: `online social: …` (invitations, wheel picks, trades).
 //!
 //! Test aid `NVF_PLAY_TEST_SOCIAL=<seconds>:<step>[,...]`: `face` turns the view to the
-//! nearest other player's chest at once; `pick=trade|caravan` points the open wheel at a
+//! nearest other player's chest at once; `pick=party|trade|caravan` points the open wheel at a
 //! slice.
 
 pub mod barter;
@@ -30,6 +34,7 @@ pub mod wire;
 
 use crate::bindings::{Control, ControlInput};
 use crate::online::minigames::tables::{game, Tables};
+use crate::online::party::{self, PartyState};
 use crate::online::PlayerId;
 use crate::player::{MoveIntent, Player};
 use crate::sim::SimState;
@@ -129,6 +134,9 @@ pub struct Social {
     pub caravan: Option<(PlayerId, u16)>,
     /// A line shown under the crosshair, until (real seconds).
     pub banner: Option<(String, f32)>,
+    /// Who invites this player to a party (the server's invitation, `crate::online::party`),
+    /// for the prompt ([`draw`]).
+    pub party_invite: Option<String>,
     /// Explosions other players' games set off: (EXPL, point), for this game's combat to
     /// draw ([`blasts`]).
     pub blasts: Vec<(u32, [f32; 3])>,
@@ -233,6 +241,7 @@ impl Plugin for OnlineSocialPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Social>()
             .init_resource::<SocialMates>()
+            .init_resource::<PartyState>()
             .init_resource::<ReviveKit>()
             .add_systems(Update, revive_kit.in_set(PlaySet::Activation).before(target))
             .add_systems(Update, social_aid.in_set(PlaySet::Input).before(input))
@@ -260,7 +269,7 @@ fn input(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut social: ResMut<Social>,
     mut control: ResMut<crate::control::PlayerControl>,
-    (mut tables, mates, mut menu_key): (ResMut<Tables>, Res<SocialMates>, Option<ResMut<crate::flashlight::MenuKeyHold>>),
+    (mut tables, mates, mut menu_key, mut party): (ResMut<Tables>, Res<SocialMates>, Option<ResMut<crate::flashlight::MenuKeyHold>>, ResMut<PartyState>),
 ) {
     let now = real.elapsed_secs();
     let s = &mut *social;
@@ -269,8 +278,19 @@ fn input(
     let keys = &input.keys;
     // A question on screen has Accept's and Decline's inputs (A and B, Y and N).
     if let Some(mut a) = ask.filter(|_| playing && s.wheel.is_none()) {
-        if s.invites.shown().is_some() {
+        if s.invites.shown().is_some() || party.invited.is_some() {
             a.ask();
+        }
+    }
+    // The server's party invitation, once no other is on screen.
+    s.party_invite = party.invited.as_ref().map(|i| i.1.clone());
+    if playing && s.wheel.is_none() && s.invites.shown().is_none() && party.invited.is_some() {
+        let yes = mode.just_pressed(Control::Accept);
+        if yes || mode.just_pressed(Control::Decline) {
+            let by = party.invited.take().map_or_else(String::new, |i| i.1);
+            info!("online social: {} {by}'s invitation to a party", if yes { "accepted" } else { "declined" });
+            s.party_invite = None;
+            party.out.push(party::Ask::Answer(yes));
         }
     }
     // The invitation on screen.
@@ -311,6 +331,23 @@ fn input(
             s.wheel = None;
         }
         Some((wheel::Step::Refused(why), ..)) => s.say(why, now),
+        // The party's slice is asked of the server, which answers with a notice.
+        Some((wheel::Step::Chose(Kind::Party), with, name)) => {
+            s.wheel = None;
+            let ask = match party.slice(mates.me, with) {
+                party::Slice::Invite => Some(party::Ask::Invite(with)),
+                party::Slice::Kick => Some(party::Ask::Kick(with)),
+                party::Slice::Leave => Some(party::Ask::Leave),
+                party::Slice::Refused(why) => {
+                    s.say(why, now);
+                    None
+                }
+            };
+            if let Some(ask) = ask {
+                info!("online social: wheel: party: {ask:?} on {name}");
+                party.out.push(ask);
+            }
+        }
         Some((wheel::Step::Chose(kind), with, name)) => {
             s.wheel = None;
             match mates.me.map(|me| s.invites.send(me, with, kind, now, &mut out)) {
@@ -356,7 +393,8 @@ fn aid_steps(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                 "face" => AidStep::Face,
                 "pick=trade" => AidStep::Pick(Kind::Trade),
                 "pick=caravan" => AidStep::Pick(Kind::Caravan),
-                _ => return Err(format!("{rest:?}: expected face or pick=trade|caravan")),
+                "pick=party" => AidStep::Pick(Kind::Party),
+                _ => return Err(format!("{rest:?}: expected face or pick=party|trade|caravan")),
             };
             Ok((t, step))
         })
@@ -452,6 +490,8 @@ fn start(s: &mut Social, with: PlayerId, kind: Kind, nonce: u16, inviter: bool, 
             s.caravan = Some((with, nonce));
             s.say(format!("A hand of caravan with {name}"), now);
         }
+        // Never an invitation between two games (`Kind::WIRE`).
+        Kind::Party => {}
     }
 }
 
@@ -482,7 +522,7 @@ fn revive_kit(script: Res<crate::script::ScriptState>, sim: Option<Res<crate::si
 }
 
 /// The social state, the revive kit and the minigame tables `target` reads.
-type TargetState<'w> = (ResMut<'w, Social>, Res<'w, ReviveKit>, Option<Res<'w, crate::online::minigames::tables::Tables>>);
+type TargetState<'w> = (ResMut<'w, Social>, Res<'w, ReviveKit>, Option<Res<'w, crate::online::minigames::tables::Tables>>, Res<'w, PartyState>);
 
 #[allow(clippy::too_many_arguments)]
 fn target(
@@ -493,7 +533,7 @@ fn target(
     control: Res<crate::control::PlayerControl>,
     mates: Res<SocialMates>,
     mut found: ResMut<crate::activate::Target>,
-    (mut social, kit, tables): TargetState,
+    (mut social, kit, tables, party): TargetState,
     vats: Option<Res<crate::vats_mode::VatsMode>>,
 ) {
     let Some(player) = player else { return };
@@ -542,7 +582,7 @@ fn target(
         .min_by(|a, b| a.0.total_cmp(&b.0));
     // An invitation waiting for Y or N: the message box stands where the prompt would
     // (`draw`, mockup 1B), and E there would only open the wheel over it.
-    let near = near.filter(|_| social.invites.shown().is_none());
+    let near = near.filter(|_| social.invites.shown().is_none() && social.party_invite.is_none());
     let Some((d, m)) = near else {
         // A stand-in actor the world's targeting found (the host): not Talk.
         if found.0.as_ref().is_some_and(|t| mates.mates.iter().any(|m| m.reference == t.form_id)) {
@@ -566,7 +606,16 @@ fn target(
         social.say("Finish what you are doing first", now);
         return;
     }
-    let w = Wheel::new(m.id, m.name.clone());
+    let mut w = Wheel::new(m.id, m.name.clone());
+    // The Party slice: what it does on this player (`party::Slice`).
+    let slice = party.slice(mates.me, m.id);
+    let at = Kind::ALL.iter().position(|k| *k == Kind::Party).unwrap_or(0);
+    w.labels[at] = Some(slice.label().to_string());
+    if let party::Slice::Refused(why) = slice {
+        w.refusals[at] = Some(why.to_string());
+    }
+    // The wheel opens on Trade, as it did before the party's slice.
+    w.picked = Kind::ALL.iter().position(|k| *k == Kind::Trade).unwrap_or(0);
     info!("online social: wheel open on {} (player {})", m.name, m.id + 1);
     social.stats.wheels += 1;
     social.wheel = Some(w);
@@ -725,6 +774,7 @@ fn invitation_word(kind: Kind) -> &'static str {
     match kind {
         Kind::Trade => "your offer to trade",
         Kind::Caravan => "your game of caravan",
+        Kind::Party => "your invitation to a party",
     }
 }
 

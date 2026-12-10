@@ -130,6 +130,7 @@ pub fn item(bytes: &[u8]) {
     let _ = repl::unpack_account(bytes);
     let _ = repl::unpack_wager(bytes);
     let _ = repl::unpack_notice(bytes);
+    let _ = repl::unpack_party(bytes);
     let _ = repl::unpack_effects(bytes);
 }
 

@@ -71,7 +71,7 @@ warns.
 `chat(p, text, channel)`, `kill(killer?, victim)` (victim: `reference`, `base`, `edid`,
 `name`), `death(p, killer?)`, `respawn(p)`, `cell_enter(p, cell, from)`, `level_up(p, level)`,
 `xp(p, amount)`, `item_op(p, kind, lines)`, `event_open(name)`, `event_close(name)`,
-`object_respawn(reference)`, `quest_start(p?, quest)`, `quest_refused(p?, quest, why)`,
+`object_respawn(reference)`, `quest_start(p?, quest)`, `quest_refused(p?, quest, why)`, `party_join(p, party)`, `party_leave(p, party)`,
 `action_done(id, ok, why)` (every action returns an id), `ui(p, window, button, selected,
 input)`.
 
@@ -92,7 +92,8 @@ in the chat (an admin's only for admins) or `name` at the console (`p` nil).
 
 **Players** `nvf.players.all()`, `count()`, `max()`, `get(name)`, `by_character(id)`. A
 player `p`: `name`, `character_id`, `account`, `is_admin`, `ready`, `level`, `xp`, `hp`,
-`hp_max`, `dead`, `cell`, `cell_name`, `interior`, `pos`, `valid`; `p:inventory()`,
+`hp_max`, `dead`, `cell`, `cell_name`, `interior`, `pos`, `valid`, `party` (its party's
+number, nil in none), `party_leader`; `p:party_members()` (players), `p:inventory()`,
 `p:count(item)`, `p:tell(text)` (chat), `p:notify(text)` (screen), `p:window{...}`,
 `p:close_window(id)`, `p:give(item, count, why)`, `p:take(...)`, `p:teleport(place)` (a
 player or a reference's Editor ID), `p:heal(amount?)`, `p:kill()`, `p:set_av(name, value)`,

@@ -1,5 +1,6 @@
-//! Online kill credit (`fnv_game::online::kills`, plan §4.2, owner, 2026-11-18): the killer
-//! 100 %, each other player in combat with the target half (at least 1), nobody else;
+//! Online kill credit (`fnv_game::online::kills`, plan §4.2, owner, 2026-11-18 and
+//! 2026-12-10): the killer has the kill's XP, split with its party's members near the kill
+//! and with nobody else, whoever fought;
 //! karma and the kill count the killer's only, a guest's queued for its own character;
 //! the 40 % damage threshold counts every player's damage together.
 
@@ -8,7 +9,7 @@ use crate::common;
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::combat::HitInfo;
-use fnv_game::online::kills::{share_of, SHARE_WINDOW};
+use fnv_game::online::party::split;
 use fnv_game::crime::Note;
 use fnv_game::game::{Game, GameConfig};
 use fnv_game::GameData;
@@ -101,20 +102,19 @@ fn max_health(f: &Fixture) -> f64 {
 }
 
 #[test]
-fn the_killer_gets_all_an_in_combat_player_half_the_others_none() {
+fn the_killer_gets_all_and_players_outside_a_party_none() {
     let f = fixture();
     let (full, _) = host_alone(&f);
     assert!(full > 0.0);
     let mut g = game(&f);
-    // B hit it long ago (out of combat); the host hit it just now; A kills.
+    // B and the host hit it just now, in combat with it; A kills. Nobody is in a party.
     g.hit(TARGET_REF, 1.0, by(GUEST_B));
-    g.time += SHARE_WINDOW + 1.0;
     g.hit(TARGET_REF, 1.0, by(FormId::PLAYER_REF));
     let out = g.hit(TARGET_REF, 10_000.0, by(GUEST_A));
     assert!(out.died);
-    assert_eq!(out.xp, share_of(full), "the host earns half");
+    assert_eq!(out.xp, 0.0, "the host earns none of a guest's kill");
     let credits = g.take_online_kill_credits();
-    assert_eq!(credits.len(), 1, "B was not in combat: {credits:?}");
+    assert_eq!(credits.len(), 1, "B is in no party with A: {credits:?}");
     let c = &credits[0];
     assert!(c.player == GUEST_A && c.killer && c.target == TARGET_REF);
     assert_eq!(c.xp, full);
@@ -122,20 +122,44 @@ fn the_killer_gets_all_an_in_combat_player_half_the_others_none() {
 }
 
 #[test]
-fn the_host_kill_shares_with_a_guest_in_combat() {
+fn a_party_splits_the_kill_between_its_members_near_it() {
+    let f = fixture();
+    let (full, _) = host_alone(&f);
+    // A and B in one party, B 600 units from the kill: each half, B without a hit.
+    let mut g = game(&f);
+    g.set_online_parties([(GUEST_A, 1), (GUEST_B, 1)].into(), [(1, GUEST_A)].into());
+    assert!(g.in_same_party(GUEST_A, GUEST_B) && !g.in_same_party(GUEST_A, STRANGER));
+    assert_eq!(g.party_members(GUEST_B), vec![GUEST_A, GUEST_B]);
+    assert!(g.hit(TARGET_REF, 10_000.0, by(GUEST_A)).died);
+    let credits = g.take_online_kill_credits();
+    assert_eq!(credits.len(), 2, "{credits:?}");
+    let (a, b) = (credits.iter().find(|c| c.player == GUEST_A).unwrap(), credits.iter().find(|c| c.player == GUEST_B).unwrap());
+    assert!(a.killer && !b.killer && b.karma == 0.0);
+    assert_eq!((a.xp, b.xp), (split(full, 2, 0.0), split(full, 2, 0.0)));
+    // B farther than the party's range: the kill is A's alone.
+    let mut g = game(&f);
+    g.set_online_parties([(GUEST_A, 1), (GUEST_B, 1)].into(), [(1, GUEST_A)].into());
+    g.online_parties.xp_range = 400.0;
+    g.hit(TARGET_REF, 10_000.0, by(GUEST_A));
+    let credits = g.take_online_kill_credits();
+    assert_eq!(credits.len(), 1, "{credits:?}");
+    assert_eq!(credits[0].xp, full);
+    // Two parties: B's is not A's.
+    let mut g = game(&f);
+    g.set_online_parties([(GUEST_A, 1), (GUEST_B, 2)].into(), [(1, GUEST_A)].into());
+    g.hit(TARGET_REF, 10_000.0, by(GUEST_A));
+    assert_eq!(g.take_online_kill_credits().len(), 1);
+}
+
+#[test]
+fn the_host_kill_is_the_hosts_alone() {
     let f = fixture();
     let (full, _) = host_alone(&f);
     let mut g = game(&f);
     g.hit(TARGET_REF, 1.0, by(GUEST_B));
     let out = g.hit(TARGET_REF, 10_000.0, by(FormId::PLAYER_REF));
     assert_eq!(out.xp, full);
-    let credits = g.take_online_kill_credits();
-    assert_eq!(credits.len(), 1);
-    assert!(credits[0].player == GUEST_B && !credits[0].killer && credits[0].karma == 0.0);
-    assert_eq!(credits[0].xp, share_of(full));
-    // At least 1 of a little XP, nothing of none.
-    assert_eq!(share_of(1.0), 1.0);
-    assert_eq!(share_of(0.0), 0.0);
+    assert!(g.take_online_kill_credits().is_empty(), "B fought beside it, in no party");
 }
 
 #[test]
@@ -183,7 +207,7 @@ fn a_host_kill_after_a_guests_damage_still_earns() {
     g.hit(TARGET_REF, max * 0.9, by(GUEST_A));
     let out = g.hit(TARGET_REF, 10_000.0, by(FormId::PLAYER_REF));
     assert_eq!(out.xp, full);
-    assert_eq!(g.take_online_kill_credits()[0].xp, share_of(full));
+    assert!(g.take_online_kill_credits().is_empty());
 }
 
 /// An online server's players are actors in its world: none of them is healed as an NPC is.

@@ -198,7 +198,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// the damage numbers over the other players.
 /// 189 (26.77): a player's state names the ammunition its weapon loads
 /// ([`PlayerState::ammo`]), which an online server judges its shots by.
-pub const VERSION: u16 = 189;
+/// 190 (26.83, parties): the server's parties (`repl::Party`, reliable item kind
+/// `repl::kind::PARTY`); a ping goes to the server for the sender's party, no longer to
+/// every player as a table action.
+pub const VERSION: u16 = 190;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

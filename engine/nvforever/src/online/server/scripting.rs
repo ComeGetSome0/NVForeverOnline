@@ -553,7 +553,15 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
             interior,
             pos,
             items,
+            party: p.actor.and_then(|a| rt.game.party_of(a)).unwrap_or(0),
+            party_leader: p.actor.is_some_and(|a| rt.game.party_leader(a) == Some(a)),
+            party_members: Vec::new(),
         });
+    }
+    // Each party's members by session, for `p:party_members()`.
+    let of: Vec<(u32, u64)> = players.iter().filter(|p| p.party != 0).map(|p| (p.party, p.session)).collect();
+    for p in players.iter_mut().filter(|p| p.party != 0) {
+        p.party_members = of.iter().filter(|m| m.0 == p.party).map(|m| m.1).collect();
     }
     players.sort_by_key(|p| p.slot);
     let days = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_DAYS_PASSED).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
