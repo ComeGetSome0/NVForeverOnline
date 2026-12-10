@@ -66,6 +66,12 @@ impl ChatBox {
         self.open
     }
 
+    /// The lines heard and kept, oldest first: when (this run's seconds), the channel,
+    /// who ("" for the server) and what (nvforever's agent bridge reports them).
+    pub fn heard(&self) -> impl Iterator<Item = &(f32, u8, String, String)> {
+        self.lines.iter()
+    }
+
     /// A line heard (nvforever `online::chat`); `now` this run's seconds.
     pub fn hear(&mut self, now: f32, channel: u8, from: String, text: String) {
         info!("chat: [{}] {}: {text}", channel_name(channel), if from.is_empty() { "Server" } else { from.as_str() });

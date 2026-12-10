@@ -1,0 +1,901 @@
+//! The agent bridge (docs/design/online-server.md §26.73): a program on the same machine
+//! (an AI agent through the `nvf-mcp` adapter, a test script) plays this game's
+//! character. It reads structured observations (the player, what is near, the crosshair's
+//! target, the open menu, the conversation, the messages and the chat) and sends meaning-
+//! level commands (walk to, activate, choose a line, take an item) that go the player's own
+//! way: the same activation, menu commands and dialogue steps the keys give, so an online
+//! server checks them as it checks a player's. The `qa` commands, which are not a player's
+//! (give an item, move the player), need `--agent-bridge-qa`; on an online server they go as
+//! the admin's chat commands, which the server allows only to its admins.
+//!
+//! Transport [design]: TCP on 127.0.0.1 only, one JSON object a line each way. A request is
+//! `{"id": any, "cmd": "observe", "args": {...}}`; its answer `{"id", "ok": true, "result"}`
+//! or `{"id", "ok": false, "error": "..."}`. A connection starts with `hello` (with the
+//! token when `--agent-bridge-token` is set). Requests are served in the frame's Input set,
+//! at most [`PER_FRAME`] a frame; a step that takes time (a dialogue step, `wait`, a
+//! screenshot) answers when it is done, a walk answers at once and is followed in
+//! `observe`'s `task`.
+
+use crate::nav::NavState;
+use crate::online::OnlineState;
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use fnv_nav::follow::{heading_delta, heading_of, turn_towards};
+use fnv_nav::{Follower, Space, Steer};
+use fnv_sim::FormId;
+use nvf_play::activate::{ActivateNext, Target};
+use nvf_play::control::PlayerControl;
+use nvf_play::corner_messages::CornerMessages;
+use nvf_play::dialogue::{DialogueScreen, Step};
+use nvf_play::menu::model::{Command, Mode, Side};
+use nvf_play::menu::{ActiveMenu, MenuInput, OpenInventory};
+use nvf_play::phys::PhysState;
+use nvf_play::player::{MoveIntent, Player};
+use nvf_play::script::ScriptState;
+use nvf_play::sim::SimState;
+use nvf_play::{ItemUsed, Location, PlayState, PlayWorld};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Mutex;
+
+/// The protocol's version, given by `hello`.
+pub const SCHEMA: u32 = 1;
+/// Requests served in one frame, at most.
+const PER_FRAME: usize = 16;
+/// How far from the player's eye a reference may be to be activated, game units: the
+/// activation's reach (`nvf_play::activate::pick::REACH`, 150) measured to the crosshair's
+/// hit, plus room for the reference's own size, since the bridge measures to its middle.
+const ACTIVATE_REACH: f32 = 250.0;
+/// A walk is stuck after this long without moving [`STUCK_UNITS`].
+const STUCK_SECS: f64 = 3.0;
+const STUCK_UNITS: f32 = 32.0;
+/// A walk gives up after this long.
+const WALK_SECS: f64 = 120.0;
+/// Turning while walking, radians a second.
+const TURN_RATE: f32 = 6.0;
+/// A step that waits (a dialogue step, a screenshot) answers with an error after this long.
+const STEP_SECS: f64 = 10.0;
+
+pub(crate) struct AgentBridgePlugin {
+    pub port: u16,
+    pub qa: bool,
+    pub token: Option<String>,
+}
+
+impl Plugin for AgentBridgePlugin {
+    fn build(&self, app: &mut App) {
+        let (tx, rx) = channel();
+        let (port, token) = (self.port, self.token.clone());
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => {
+                eprintln!("agent bridge: listening on 127.0.0.1:{port}{}{}", if token.is_some() { ", token required" } else { "" }, if self.qa { ", qa commands on" } else { "" });
+                let qa = self.qa;
+                let spawned = std::thread::Builder::new().name("agent-bridge".into()).spawn(move || {
+                    for stream in listener.incoming().flatten() {
+                        let (tx, token) = (tx.clone(), token.clone());
+                        let _ = std::thread::Builder::new().name("agent-bridge-conn".into()).spawn(move || serve_connection(stream, token, qa, tx));
+                    }
+                });
+                if let Err(e) = spawned {
+                    eprintln!("agent bridge: no thread: {e}");
+                }
+            }
+            Err(e) => eprintln!("agent bridge: cannot listen on 127.0.0.1:{port}: {e}"),
+        }
+        // A conversation the agent holds is not left by the screen's unattended rule.
+        nvf_play::dialogue::set_piloted(true);
+        app.insert_resource(AgentBridge { rx: Mutex::new(Some(rx)), qa: self.qa, ..default() })
+            .add_systems(PreUpdate, press_keys.after(bevy::input::InputSystems))
+            .add_systems(Update, serve.in_set(nvf_play::PlaySet::Input).after(nvf_play::control::read_controls));
+    }
+}
+
+/// A request from a connection, and where its answer goes.
+struct Incoming {
+    id: Value,
+    cmd: String,
+    args: Value,
+    reply: Sender<String>,
+}
+
+fn answer(reply: &Sender<String>, id: &Value, r: Result<Value, String>) {
+    let line = match r {
+        Ok(result) => json!({ "id": id, "ok": true, "result": result }),
+        Err(error) => json!({ "id": id, "ok": false, "error": error }),
+    };
+    let _ = reply.send(line.to_string());
+}
+
+/// One connection: `hello` first, then each request is handed to the game and its answer
+/// written back, in order.
+fn serve_connection(stream: TcpStream, token: Option<String>, qa: bool, tx: Sender<Incoming>) {
+    let Ok(mut out) = stream.try_clone() else { return };
+    let mut greeted = false;
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (rtx, rrx) = channel();
+        match serde_json::from_str::<Value>(&line) {
+            Err(e) => answer(&rtx, &Value::Null, Err(format!("not JSON: {e}"))),
+            Ok(v) => {
+                let id = v.get("id").cloned().unwrap_or(Value::Null);
+                let cmd = v.get("cmd").and_then(Value::as_str).unwrap_or("").to_string();
+                let args = v.get("args").cloned().unwrap_or(Value::Null);
+                if cmd == "hello" {
+                    let given = args.get("token").and_then(Value::as_str);
+                    if token.as_deref().is_some_and(|t| given != Some(t)) {
+                        answer(&rtx, &id, Err("wrong token".into()));
+                    } else {
+                        greeted = true;
+                        answer(&rtx, &id, Ok(json!({ "game": "nvforever", "schema": SCHEMA, "qa": qa, "commands": HELP })));
+                    }
+                } else if !greeted {
+                    answer(&rtx, &id, Err("say hello first".into()));
+                } else if tx.send(Incoming { id, cmd, args, reply: rtx.clone() }).is_err() {
+                    break;
+                }
+            }
+        }
+        let Ok(reply) = rrx.recv() else { break };
+        if writeln!(out, "{reply}").is_err() {
+            break;
+        }
+    }
+}
+
+const HELP: &[&str] = &[
+    "observe {radius?, max?}: the player, what is near, the crosshair's target, the menu, the conversation, messages, chat, other players, the task",
+    "inventory: the player's items",
+    "look {heading_deg, pitch_deg?} | look_at {ref}",
+    "move {forward, right?, walk?, seconds?} | stop",
+    "walk_to {ref | x, y, z, within?}: walks over the navmesh in this space; a door on the way stops it (activate the door)",
+    "activate {ref?}: as E does, on the reference (default: the crosshair's target), within reach",
+    "dialogue {choose: index or topic | skip | leave | tab | break}",
+    "menu {op: take|store|move, side?, row, count?} | {op: take_all|store_all|accept|close} | {op: equip|drop, row, count?} | open_inventory",
+    "use_item {item}",
+    "control {sneak?, weapon_out?, aim?, fire_seconds?, reload?, third_person?}",
+    "key {key, seconds?}: presses a key (a-z, 0-9, enter, escape, tab, space, up, down, left, right, f1-f12, shift, ctrl, alt, backspace)",
+    "say {text, channel?: near|global}: online chat",
+    "screenshot: a PNG of the window, its path",
+    "wait {seconds}",
+    "qa {cmd: give|goto|god|xp|level|perk|line, ...}: needs --agent-bridge-qa; online they are the admin's chat commands",
+];
+
+/// Something asked that answers later.
+enum Pending {
+    Dialogue,
+    Wait(f64),
+    Shot(PathBuf),
+}
+
+struct Waiting {
+    id: Value,
+    reply: Sender<String>,
+    since: f64,
+    what: Pending,
+}
+
+/// Movement keys held for a while.
+#[derive(Clone, Copy)]
+struct Held {
+    forward: f32,
+    right: f32,
+    walk: bool,
+    until: f64,
+}
+
+struct Walk {
+    goal: [f32; 3],
+    within: f32,
+    follower: Option<Follower>,
+    seen: (f64, [f32; 3]),
+    started: f64,
+    note: String,
+}
+
+/// What the last task (a walk) came to.
+#[derive(Default)]
+struct TaskState {
+    kind: String,
+    status: String,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct AgentBridge {
+    rx: Mutex<Option<Receiver<Incoming>>>,
+    qa: bool,
+    waiting: Vec<Waiting>,
+    held: Option<Held>,
+    walk: Option<Walk>,
+    task: TaskState,
+    aim: Option<bool>,
+    fire_until: Option<f64>,
+    /// Keys to press (PreUpdate, [`press_keys`]): the key and for how long; and those down,
+    /// until when.
+    keys: Vec<(KeyCode, f64)>,
+    down: Vec<(KeyCode, f64)>,
+    shots: u32,
+}
+
+impl AgentBridge {
+    fn take(&self) -> Vec<Incoming> {
+        let Ok(rx) = self.rx.lock() else { return Vec::new() };
+        let Some(rx) = rx.as_ref() else { return Vec::new() };
+        std::iter::from_fn(|| rx.try_recv().ok()).take(PER_FRAME).collect()
+    }
+}
+
+/// The keys the bridge presses, after the frame's input was read, as a key held down.
+fn press_keys(time: Res<Time<Real>>, mut bridge: ResMut<AgentBridge>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    let now = time.elapsed_secs_f64();
+    let b = &mut *bridge;
+    b.down.retain(|&(k, until)| {
+        if now >= until {
+            keys.release(k);
+            false
+        } else {
+            true
+        }
+    });
+    for (k, secs) in std::mem::take(&mut b.keys) {
+        keys.press(k);
+        b.down.push((k, now + secs));
+    }
+}
+
+#[derive(SystemParam)]
+struct Here<'w> {
+    state: Res<'w, State<PlayState>>,
+    loc: Res<'w, Location>,
+    player: ResMut<'w, Player>,
+    intent: ResMut<'w, MoveIntent>,
+    control: ResMut<'w, PlayerControl>,
+    phys: ResMut<'w, PhysState>,
+    sim: ResMut<'w, SimState>,
+    script: Option<ResMut<'w, ScriptState>>,
+    play: Res<'w, PlayWorld>,
+    nav: Option<Res<'w, NavState>>,
+}
+
+#[derive(SystemParam)]
+struct Screens<'w> {
+    target: Option<Res<'w, Target>>,
+    next: Option<ResMut<'w, ActivateNext>>,
+    menu: Option<Res<'w, ActiveMenu>>,
+    dialogue: Option<ResMut<'w, DialogueScreen>>,
+    corner: Option<Res<'w, CornerMessages>>,
+    chat: Option<ResMut<'w, nvf_play::chat::ChatBox>>,
+    online: Option<Res<'w, OnlineState>>,
+}
+
+#[derive(SystemParam)]
+struct Out<'w> {
+    menu: MessageWriter<'w, MenuInput>,
+    inventory: MessageWriter<'w, OpenInventory>,
+    used: MessageWriter<'w, ItemUsed>,
+}
+
+/// Each frame: the steps that finished are answered, the new requests served, and what
+/// is held (movement, aim, fire, a walk) given to the player's controls.
+fn serve(time: Res<Time<Real>>, mut bridge: ResMut<AgentBridge>, mut here: Here, mut screens: Screens, mut out: Out, mut commands: Commands) {
+    let now = time.elapsed_secs_f64();
+    let dt = time.delta_secs();
+    finish_waiting(now, &mut bridge, &mut screens);
+    for r in bridge.take() {
+        let result = run(&r, now, &mut bridge, &mut here, &mut screens, &mut out, &mut commands);
+        match result {
+            Ok(Some(what)) => bridge.waiting.push(Waiting { id: r.id, reply: r.reply, since: now, what }),
+            Ok(None) => {}
+            Err(e) => answer(&r.reply, &r.id, Err(e)),
+        }
+    }
+    drive(now, dt, &mut bridge, &mut here);
+}
+
+fn finish_waiting(now: f64, bridge: &mut AgentBridge, screens: &mut Screens) {
+    let mut keep = Vec::new();
+    for w in std::mem::take(&mut bridge.waiting) {
+        let done: Option<Result<Value, String>> = match &w.what {
+            Pending::Dialogue => screens.dialogue.as_mut().and_then(|d| d.agent_done.take()).map(|r| r.map(|s| json!({ "did": s }))),
+            Pending::Wait(until) => (now >= *until).then(|| Ok(json!({ "waited": true }))),
+            Pending::Shot(path) => path.is_file().then(|| Ok(json!({ "path": path.display().to_string() }))),
+        };
+        match done {
+            Some(r) => answer(&w.reply, &w.id, r),
+            None if now - w.since > STEP_SECS && !matches!(w.what, Pending::Wait(_)) => {
+                if let (Pending::Dialogue, Some(d)) = (&w.what, screens.dialogue.as_mut()) {
+                    d.agent = None;
+                }
+                answer(&w.reply, &w.id, Err(format!("not done in {STEP_SECS:.0} s")));
+            }
+            None => keep.push(w),
+        }
+    }
+    bridge.waiting = keep;
+}
+
+fn hex(id: u32) -> String {
+    format!("{id:08X}")
+}
+
+fn f(args: &Value, key: &str) -> Option<f32> {
+    args.get(key).and_then(Value::as_f64).map(|v| v as f32)
+}
+
+fn b(args: &Value, key: &str) -> Option<bool> {
+    args.get(key).and_then(Value::as_bool)
+}
+
+/// A reference or form named by a number, a hex string (`"0x0010C0FE"` or `"0010C0FE"`)
+/// or an Editor ID.
+fn form_arg(sim: &SimState, v: Option<&Value>) -> Result<u32, String> {
+    match v {
+        Some(Value::Number(n)) => n.as_u64().map(|n| n as u32).ok_or_else(|| format!("{n}: not a FormID")),
+        Some(Value::String(s)) => {
+            let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+            if let Ok(id) = u32::from_str_radix(t, 16) {
+                return Ok(id);
+            }
+            sim.refs.by_edid(s).map(|r| r.0).or_else(|| fnv_sim::actions::resolve_form(&sim.world, s).ok().map(|f| f.0)).ok_or_else(|| format!("{s}: no such reference or form"))
+        }
+        _ => Err("a reference or form is needed (number, hex or Editor ID)".into()),
+    }
+}
+
+fn hdist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// Where a reference is now: an actor's body, a physics body's middle, else its state's or
+/// its placed position.
+fn ref_pos(here: &Here, id: u32) -> Option<[f32; 3]> {
+    here.phys.world.actor_aim_point(id).or_else(|| here.phys.world.ref_center(id)).or_else(|| here.sim.world.peek(FormId(id)).map(|s| s.pos)).or_else(|| here.sim.refs.get(FormId(id)).map(|r| r.pos))
+}
+
+fn space(loc: &Location) -> Space {
+    match loc.interior {
+        Some(c) => Space::Interior(c),
+        None => Space::World(loc.world),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screens: &mut Screens, out: &mut Out, commands: &mut Commands) -> Result<Option<Pending>, String> {
+    let a = &r.args;
+    let ok = |v: Value| {
+        answer(&r.reply, &r.id, Ok(v));
+        Ok(None)
+    };
+    match r.cmd.as_str() {
+        "help" => ok(json!(HELP)),
+        "observe" => {
+            let radius = f(a, "radius").unwrap_or(2000.0);
+            let max = a.get("max").and_then(Value::as_u64).unwrap_or(40) as usize;
+            ok(observe(bridge, here, screens, radius, max))
+        }
+        "inventory" => {
+            let l = nvf_play::menu::model::listing(&mut here.sim.world, FormId::PLAYER_REF).map_err(|e| e.to_string())?;
+            let rows: Vec<Value> = l.rows.iter().map(|r| json!({ "item": hex(r.item.0), "name": r.name, "count": r.count, "equipped": r.equipped, "value": r.value, "kind": r.kind.map(|k| format!("{k:?}")), "condition": r.condition, "quest": r.quest })).collect();
+            ok(json!({ "items": rows, "weight": l.weight }))
+        }
+        "look" => {
+            let h = f(a, "heading_deg").ok_or("heading_deg is needed")?;
+            here.player.heading = h.to_radians().rem_euclid(std::f32::consts::TAU);
+            if let Some(p) = f(a, "pitch_deg") {
+                here.player.pitch = p.to_radians().clamp(-1.5, 1.5);
+            }
+            ok(json!({ "heading_deg": here.player.heading.to_degrees(), "pitch_deg": here.player.pitch.to_degrees() }))
+        }
+        "look_at" => {
+            let id = form_arg(&here.sim, a.get("ref"))?;
+            let at = ref_pos(here, id).ok_or_else(|| format!("{}: not in the world here", hex(id)))?;
+            let cross = here.control.crosshair;
+            (here.player.heading, here.player.pitch) = nvf_play::control::Crosshair::aim_at(cross.as_ref(), here.player.eye(), at);
+            ok(json!({ "heading_deg": here.player.heading.to_degrees(), "pitch_deg": here.player.pitch.to_degrees(), "distance": dist(here.player.eye(), at) }))
+        }
+        "move" => {
+            let forward = f(a, "forward").unwrap_or(0.0).clamp(-1.0, 1.0);
+            let right = f(a, "right").unwrap_or(0.0).clamp(-1.0, 1.0);
+            let secs = f64::from(f(a, "seconds").unwrap_or(1.0).clamp(0.0, 30.0));
+            bridge.walk = None;
+            bridge.held = Some(Held { forward, right, walk: b(a, "walk").unwrap_or(false), until: now + secs });
+            ok(json!({ "until_seconds": secs }))
+        }
+        "stop" => {
+            bridge.held = None;
+            if bridge.walk.take().is_some() {
+                bridge.task.status = "stopped".into();
+            }
+            (bridge.aim, bridge.fire_until) = (None, None);
+            ok(json!({ "stopped": true }))
+        }
+        "walk_to" => {
+            let goal = match a.get("ref") {
+                Some(v) => {
+                    let id = form_arg(&here.sim, Some(v))?;
+                    ref_pos(here, id).ok_or_else(|| format!("{}: not in the world here", hex(id)))?
+                }
+                None => [f(a, "x").ok_or("ref or x, y, z")?, f(a, "y").ok_or("y is needed")?, f(a, "z").unwrap_or(here.player.feet[2])],
+            };
+            let within = f(a, "within").unwrap_or(120.0).max(16.0);
+            let feet = here.player.feet;
+            let sp = space(&here.loc);
+            let (follower, note) = match here.nav.as_deref() {
+                None => (None, "no navmesh loaded: straight line".to_string()),
+                Some(nav) => {
+                    let params = fnv_nav::PathParams { opens_doors: true, ..Default::default() };
+                    match nav.graph.find_path(fnv_nav::Place { space: sp, pos: feet }, fnv_nav::Place { space: sp, pos: goal }, &params) {
+                        Ok(p) => (Some(Follower::new(p)), "over the navmesh".to_string()),
+                        Err(e) => (None, format!("no path ({e}): straight line")),
+                    }
+                }
+            };
+            bridge.held = None;
+            bridge.task = TaskState { kind: "walk_to".into(), status: "walking".into() };
+            let d = hdist(feet, goal);
+            bridge.walk = Some(Walk { goal, within, follower, seen: (now, feet), started: now, note: note.clone() });
+            ok(json!({ "started": true, "goal": goal, "distance": d, "how": note }))
+        }
+        "activate" => {
+            let id = match a.get("ref") {
+                Some(v) => form_arg(&here.sim, Some(v))?,
+                None => screens.target.as_ref().and_then(|t| t.0.as_ref()).map(|t| t.form_id).ok_or("nothing under the crosshair")?,
+            };
+            if !here.sim.present(id) {
+                return Err(format!("{}: not in the world", hex(id)));
+            }
+            let at = ref_pos(here, id).ok_or_else(|| format!("{}: not in the world here", hex(id)))?;
+            let d = dist(here.player.eye(), at);
+            if d > ACTIVATE_REACH {
+                return Err(format!("{}: {d:.0} units away, out of reach ({ACTIVATE_REACH:.0}): walk_to it first", hex(id)));
+            }
+            let what = nvf_play::activate::describe(&here.sim, here.play.0.index, id).map(|(n, act)| format!("{act:?} {n}"));
+            let next = screens.next.as_mut().ok_or("activation is not running")?;
+            next.0 = Some(id);
+            ok(json!({ "activated": hex(id), "what": what, "distance": d }))
+        }
+        "dialogue" => {
+            if *here.state.get() != PlayState::Dialogue {
+                return Err("no conversation".into());
+            }
+            let step = if let Some(c) = a.get("choose") {
+                match c {
+                    Value::Number(n) => Step::Index(n.as_u64().ok_or("choose: an index from 0")? as usize),
+                    Value::String(s) => Step::Named(s.clone()),
+                    _ => return Err("choose: an index or a topic".into()),
+                }
+            } else if b(a, "skip") == Some(true) {
+                Step::Skip
+            } else if b(a, "leave") == Some(true) {
+                Step::Leave
+            } else if b(a, "tab") == Some(true) {
+                Step::Tab
+            } else if b(a, "break") == Some(true) {
+                Step::Break
+            } else {
+                return Err("one of choose, skip, leave, tab, break".into());
+            };
+            let d = screens.dialogue.as_mut().ok_or("the dialogue screen is not running")?;
+            if d.agent.is_some() {
+                return Err("a step is still waiting".into());
+            }
+            d.agent_done = None;
+            d.agent = Some(step);
+            Ok(Some(Pending::Dialogue))
+        }
+        "open_inventory" => {
+            out.inventory.write(OpenInventory);
+            ok(json!({ "asked": true }))
+        }
+        "menu" => {
+            let m = screens.menu.as_ref().and_then(|m| m.0.as_ref()).ok_or("no menu is open")?;
+            let op = a.get("op").and_then(Value::as_str).ok_or("op is needed")?;
+            let row = a.get("row").and_then(Value::as_u64).map(|r| r as usize);
+            let count = a.get("count").and_then(Value::as_i64).map(|c| c as i32);
+            let side = match a.get("side").and_then(Value::as_str) {
+                Some("player") => Side::Player,
+                Some("container") | Some("other") => Side::Container,
+                Some(s) => return Err(format!("side {s}: player or container")),
+                None if op == "take" => Side::Container,
+                None => Side::Player,
+            };
+            let rows = m.list(side).rows.len();
+            let need_row = || -> Result<usize, String> {
+                let r = row.ok_or("row is needed")?;
+                if r >= rows {
+                    return Err(format!("row {r}: the list has {rows}"));
+                }
+                Ok(r)
+            };
+            let mut send = |c: Command| {
+                out.menu.write(MenuInput(c));
+            };
+            match op {
+                "take" | "store" | "move" | "equip" => {
+                    let r = need_row()?;
+                    send(Command::Focus(side));
+                    send(Command::Hover(side, r));
+                    match count {
+                        Some(n) if op != "equip" => {
+                            send(Command::One);
+                            send(Command::Amount(n));
+                            send(Command::AmountOk);
+                        }
+                        None if op != "equip" => send(Command::Stack),
+                        _ => send(Command::One),
+                    }
+                }
+                "drop" => {
+                    let r = need_row()?;
+                    send(Command::Hover(Side::Player, r));
+                    send(Command::Drop);
+                    send(Command::Amount(count.unwrap_or(1)));
+                    send(Command::AmountOk);
+                }
+                "take_all" => send(Command::TakeAll),
+                "store_all" => send(Command::StoreAll),
+                "accept" => send(Command::Accept),
+                "close" => send(Command::Close),
+                o => return Err(format!("op {o}: take, store, move, equip, drop, take_all, store_all, accept or close")),
+            }
+            ok(json!({ "sent": op }))
+        }
+        "use_item" => {
+            let item = form_arg(&here.sim, a.get("item"))?;
+            let r = nvf_play::hotkeys::use_slot(&mut here.sim.world, Some(nvf_play::hotkeys::Slot { item, mods: 0 }));
+            let said = r.describe("the item");
+            if let nvf_play::hotkeys::Used::UsedUp(i) = r {
+                out.used.write(ItemUsed { item: i.0, limb: None });
+            }
+            ok(json!({ "result": said }))
+        }
+        "control" => {
+            let c = &mut here.control;
+            if let Some(v) = b(a, "sneak") {
+                c.sneak = v;
+            }
+            if let Some(v) = b(a, "weapon_out") {
+                c.weapon_out = v;
+            }
+            if let Some(v) = b(a, "aim") {
+                bridge.aim = v.then_some(true);
+            }
+            if let Some(s) = f(a, "fire_seconds") {
+                bridge.fire_until = Some(now + f64::from(s.clamp(0.0, 10.0)));
+            }
+            if b(a, "reload") == Some(true) {
+                c.reload = true;
+            }
+            if let Some(v) = b(a, "third_person") {
+                c.pov = if v { nvf_play::control::Pov::Third } else { nvf_play::control::Pov::First };
+            }
+            ok(json!({ "sneak": c.sneak, "weapon_out": c.weapon_out, "aiming": bridge.aim.is_some() }))
+        }
+        "key" => {
+            let name = a.get("key").and_then(Value::as_str).ok_or("key is needed")?;
+            let k = key_code(name).ok_or_else(|| format!("key {name}: not known"))?;
+            bridge.keys.push((k, f64::from(f(a, "seconds").unwrap_or(0.1).clamp(0.02, 10.0))));
+            ok(json!({ "pressed": name }))
+        }
+        "say" => {
+            let text = a.get("text").and_then(Value::as_str).ok_or("text is needed")?;
+            let channel = match a.get("channel").and_then(Value::as_str) {
+                Some("global") => nvf_play::chat::GLOBAL,
+                _ => nvf_play::chat::NEAR,
+            };
+            let chat = screens.chat.as_mut().filter(|c| c.on).ok_or("no online chat: this game is not on a server")?;
+            chat.said.push((channel, text.to_string()));
+            ok(json!({ "said": text }))
+        }
+        "screenshot" => {
+            bridge.shots += 1;
+            let dir = std::env::temp_dir().join("nvf-agent-bridge");
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join(format!("shot-{}-{}.png", std::process::id(), bridge.shots));
+            let _ = std::fs::remove_file(&path);
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
+            Ok(Some(Pending::Shot(path)))
+        }
+        "wait" => {
+            let s = f64::from(f(a, "seconds").unwrap_or(1.0).clamp(0.0, 60.0));
+            Ok(Some(Pending::Wait(now + s)))
+        }
+        "qa" => {
+            if !bridge.qa {
+                return Err("qa commands need --agent-bridge-qa".into());
+            }
+            qa(a, here, screens).and_then(ok)
+        }
+        c => Err(format!("{c}: not a command (help lists them)")),
+    }
+}
+
+/// The `qa` commands: on an online server, the admin's chat commands (the server checks
+/// that this player is an admin); offline, done here.
+fn qa(a: &Value, here: &mut Here, screens: &mut Screens) -> Result<Value, String> {
+    let cmd = a.get("cmd").and_then(Value::as_str).ok_or("cmd is needed")?;
+    let s = |k: &str| a.get(k).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string));
+    if let Some(chat) = screens.chat.as_mut().filter(|c| c.on) {
+        let line = match cmd {
+            "give" => format!("/give {} {}", s("item").ok_or("item is needed")?, s("count").unwrap_or_else(|| "1".into())),
+            "god" => format!("/god {}", s("on").map_or("", |v| if v == "false" { "off" } else { "on" })),
+            "xp" => format!("/xp {}", s("amount").ok_or("amount is needed")?),
+            "level" => format!("/level {}", s("level").ok_or("level is needed")?),
+            "perk" => format!("/perk {}", s("perk").ok_or("perk is needed")?),
+            "line" => s("line").ok_or("line is needed")?,
+            "goto" => return Err("goto: an online server moves no player for a client".into()),
+            c => return Err(format!("qa {c}: give, god, xp, level, perk or line")),
+        };
+        let line = if line.starts_with('/') { line } else { format!("/{line}") };
+        chat.said.push((nvf_play::chat::GLOBAL, line.trim().to_string()));
+        return Ok(json!({ "sent_to_server": line.trim() }));
+    }
+    match cmd {
+        "give" => {
+            let item = form_arg(&here.sim, a.get("item"))?;
+            let n = a.get("count").and_then(Value::as_i64).unwrap_or(1).clamp(1, 100_000) as i32;
+            here.sim.world.add_item(FormId::PLAYER_REF, FormId(item), n).map_err(|e| e.to_string())?;
+            Ok(json!({ "gave": hex(item), "count": n }))
+        }
+        "goto" => {
+            let at = [f(a, "x").ok_or("x is needed")?, f(a, "y").ok_or("y is needed")?, f(a, "z").unwrap_or(here.player.feet[2])];
+            let hit = here.phys.place_player(at, 60.0, 1000.0);
+            Ok(json!({ "placed": at, "ground": hit.is_some() }))
+        }
+        c => Err(format!("qa {c}: offline only give and goto")),
+    }
+}
+
+/// What is held, given to the controls; the walk followed.
+fn drive(now: f64, dt: f32, bridge: &mut AgentBridge, here: &mut Here) {
+    let playing = *here.state.get() == PlayState::Playing;
+    if let Some(h) = bridge.held {
+        if now >= h.until {
+            bridge.held = None;
+        } else if playing {
+            (here.intent.forward, here.intent.right, here.intent.walk) = (h.forward, h.right, h.walk);
+        }
+    }
+    if let Some(a) = bridge.aim {
+        here.control.aiming = a;
+    }
+    if let Some(until) = bridge.fire_until {
+        if now >= until {
+            bridge.fire_until = None;
+        } else {
+            here.control.trigger = here.control.weapon_out;
+        }
+    }
+    let Some(w) = bridge.walk.as_mut() else { return };
+    if !playing {
+        // In a menu or a conversation the player stands: the stuck clock waits too.
+        w.seen = (now, here.player.feet);
+        return;
+    }
+    if let Some(status) = walk_step(now, dt, w, here) {
+        bridge.walk = None;
+        bridge.task.status = status;
+    }
+}
+
+/// One frame of a walk: how it ended, if it did.
+fn walk_step(now: f64, dt: f32, w: &mut Walk, here: &mut Here) -> Option<String> {
+    let feet = here.player.feet;
+    if hdist(feet, w.goal) <= w.within {
+        return Some("arrived".into());
+    }
+    if now - w.started > WALK_SECS {
+        return Some(format!("gave up after {WALK_SECS:.0} s, {:.0} units short", hdist(feet, w.goal)));
+    }
+    if hdist(feet, w.seen.1) > STUCK_UNITS {
+        w.seen = (now, feet);
+    } else if now - w.seen.0 > STUCK_SECS {
+        return Some(format!("stuck at ({:.0}, {:.0}, {:.0}), {:.0} units short ({})", feet[0], feet[1], feet[2], hdist(feet, w.goal), w.note));
+    }
+    let dir = match w.follower.as_mut().map(|f| f.steer(feet)) {
+        Some(Steer::Walk { dir, .. }) => dir,
+        Some(Steer::Arrived) => return Some("arrived".into()),
+        Some(Steer::OpenDoor { door, .. }) => return Some(format!("door {} on the way: activate it, then walk_to again", hex(door))),
+        Some(Steer::Door(d)) => return Some(format!("load door {} on the way: activate it to go through", hex(d.door))),
+        Some(Steer::OffPath) | None => {
+            w.follower = None;
+            let (dx, dy) = (w.goal[0] - feet[0], w.goal[1] - feet[1]);
+            let l = (dx * dx + dy * dy).sqrt().max(1e-3);
+            [dx / l, dy / l]
+        }
+    };
+    let want = heading_of(dir);
+    here.player.heading = turn_towards(here.player.heading, want, TURN_RATE * dt);
+    here.player.pitch = turn_towards(here.player.pitch, 0.0, TURN_RATE * dt);
+    if heading_delta(here.player.heading, want).abs() < 0.7 {
+        (here.intent.forward, here.intent.right, here.intent.walk) = (1.0, 0.0, here.control.sneak);
+    }
+    None
+}
+
+fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32, max: usize) -> Value {
+    let feet = here.player.feet;
+    let eye = here.player.eye();
+    let state = format!("{:?}", here.state.get());
+    let loc = *here.loc;
+    let cell = match loc.interior {
+        Some(c) => json!({ "interior": hex(c), "name": here.play.0.index.cells.get(&c).and_then(|c| c.name.clone().or(c.edid.clone())) }),
+        None => json!({ "world": hex(loc.world), "grid": [(feet[0] / 4096.0).floor() as i32, (feet[1] / 4096.0).floor() as i32] }),
+    };
+    // Near: the activatable references of this cell (an interior) or of the 3 × 3 cells
+    // round the player and the world's persistent cell, and those made in play.
+    let mut cells: Vec<FormId> = Vec::new();
+    match loc.interior {
+        Some(c) => cells.push(FormId(c)),
+        None => {
+            let (gx, gy) = ((feet[0] / 4096.0).floor() as i32, (feet[1] / 4096.0).floor() as i32);
+            if let Some(grid) = here.sim.refs.world_grid.get(&FormId(loc.world)) {
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        cells.extend(grid.get(&(gx + dx, gy + dy)).copied());
+                    }
+                }
+            }
+            cells.extend(here.sim.refs.world_persistent.get(&FormId(loc.world)).copied());
+        }
+    }
+    let mut ids: Vec<u32> = cells.iter().filter_map(|c| here.sim.refs.by_cell.get(c)).flatten().map(|r| r.0).collect();
+    ids.extend(here.sim.world.changed().filter(|(id, s)| here.sim.refs.get(*id).is_none() && s.cell.is_some_and(|c| cells.contains(&c))).map(|(id, _)| id.0));
+    ids.sort_unstable();
+    ids.dedup();
+    let mut near: Vec<(f32, u32, [f32; 3], String, String)> = ids
+        .into_iter()
+        .filter(|&id| id != FormId::PLAYER_REF.0)
+        .filter_map(|id| {
+            let at = ref_pos(here, id)?;
+            let d = dist(eye, at);
+            if d > radius {
+                return None;
+            }
+            let (name, act) = nvf_play::activate::describe(&here.sim, here.play.0.index, id)?;
+            Some((d, id, at, name, format!("{act:?}")))
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.truncate(max);
+    let actor = |sim: &SimState, id: u32| sim.refs.get(FormId(id)).is_some_and(|r| &r.sig == b"ACHR" || &r.sig == b"ACRE");
+    let actors: Vec<u32> = near.iter().filter(|n| actor(&here.sim, n.1)).map(|n| n.1).chain([FormId::PLAYER_REF.0]).collect();
+    // Health, from the scripts' game (its world swapped in for the reads).
+    let health: std::collections::HashMap<u32, (f64, f64)> = match here.script.as_mut().and_then(|s| s.rt.as_mut()) {
+        Some(rt) => nvf_play::script::with_world(rt, &mut here.sim, |rt| {
+            actors.iter().filter_map(|&id| Some((id, (fnv_game::functions::actor_health(&mut rt.game, FormId(id)).ok()?, rt.game.max_health(FormId(id)))))).collect()
+        }),
+        None => Default::default(),
+    };
+    let near: Vec<Value> = near
+        .iter()
+        .map(|(d, id, at, name, act)| {
+            let mut v = json!({ "ref": hex(*id), "name": name, "action": act, "distance": d.round(), "pos": [at[0].round(), at[1].round(), at[2].round()] });
+            if let Some((h, m)) = health.get(id) {
+                v["health"] = json!(h.round());
+                v["max_health"] = json!(m.round());
+                v["dead"] = json!(*h <= 0.0);
+            }
+            v
+        })
+        .collect();
+    let (hp, max_hp) = health.get(&FormId::PLAYER_REF.0).copied().unzip();
+    let target = screens.target.as_ref().and_then(|t| t.0.as_ref()).map(|t| json!({ "ref": hex(t.form_id), "name": t.name, "action": format!("{:?}", t.action), "distance": t.distance.round(), "crime": t.crime }));
+    let menu = screens.menu.as_ref().and_then(|m| m.0.as_ref()).map(|m| {
+        let list = |side: Side| -> Vec<Value> { m.list(side).rows.iter().take(200).enumerate().map(|(i, r)| json!({ "row": i, "item": hex(r.item.0), "name": r.name, "count": r.count, "equipped": r.equipped, "value": r.value, "price": r.price, "quest": r.quest })).collect() };
+        let (mode, other) = match m.mode {
+            Mode::Inventory => ("inventory".to_string(), None),
+            Mode::Container(c) => (format!("container {}", hex(c.0)), Some(list(Side::Container))),
+            Mode::Barter(c) => (format!("barter {}", hex(c.0)), Some(list(Side::Container))),
+        };
+        json!({ "mode": mode, "player": list(Side::Player), "other": other, "how_many_prompt": m.quantity.is_some() })
+    });
+    let dialogue = here.script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| {
+        let conv = rt.game.dialogue.as_ref()?;
+        let offers: Vec<Value> = nvf_play::dialogue::offers(&rt.game, &conv.choices).iter().enumerate().map(|(i, o)| json!({ "index": i, "text": o.text, "topic": o.edid, "goodbye": o.goodbye })).collect();
+        Some(json!({ "with": hex(conv.actor.0), "name": here.sim.ref_name(Some(&rt.game), conv.actor.0), "saying": nvf_play::dialogue::subtitle(&rt.game, &here.sim), "speaking": conv.line.is_some(), "choices": offers }))
+    });
+    let messages = screens.corner.as_ref().map(|c| {
+        let (taken, texts) = c.recent();
+        json!({ "count": taken, "recent": texts })
+    });
+    let chat = screens.chat.as_ref().filter(|c| c.on).map(|c| {
+        let lines: Vec<&(f32, u8, String, String)> = c.heard().collect();
+        let from = lines.len().saturating_sub(20);
+        lines[from..].iter().map(|(t, ch, who, text)| json!({ "at": t, "channel": if *ch == nvf_play::chat::GLOBAL { "global" } else { "near" }, "from": who, "text": text })).collect::<Vec<_>>()
+    });
+    let online = screens.online.as_ref().filter(|o| o.is_guest()).map(|o| {
+        let (server, heard, others) = o.agent_view();
+        let here_place = match loc.interior {
+            Some(c) => nvf_net::net::Place::Interior(c),
+            None => nvf_net::net::Place::Exterior(loc.world),
+        };
+        let players: Vec<Value> = others.iter().map(|p| json!({ "name": p.name, "here": p.place == here_place, "distance": (p.place == here_place).then(|| dist(feet, p.feet).round()), "pos": [p.feet[0].round(), p.feet[1].round(), p.feet[2].round()] })).collect();
+        json!({ "server": server, "connected": heard, "players": players })
+    });
+    let task = (!bridge.task.kind.is_empty()).then(|| json!({ "kind": bridge.task.kind, "status": bridge.task.status }));
+    json!({
+        "state": state,
+        "player": {
+            "pos": [feet[0].round(), feet[1].round(), feet[2].round()],
+            "heading_deg": here.player.heading.to_degrees().round(),
+            "pitch_deg": here.player.pitch.to_degrees().round(),
+            "cell": cell,
+            "health": hp.map(f64::round),
+            "max_health": max_hp.map(f64::round),
+            "sneaking": here.control.sneak,
+            "weapon_out": here.control.weapon_out,
+        },
+        "target": target,
+        "near": near,
+        "menu": menu,
+        "dialogue": dialogue,
+        "messages": messages,
+        "chat": chat,
+        "online": online,
+        "task": task,
+    })
+}
+
+fn key_code(name: &str) -> Option<KeyCode> {
+    let n = name.trim().to_ascii_lowercase();
+    let letters = [
+        KeyCode::KeyA, KeyCode::KeyB, KeyCode::KeyC, KeyCode::KeyD, KeyCode::KeyE, KeyCode::KeyF, KeyCode::KeyG, KeyCode::KeyH, KeyCode::KeyI, KeyCode::KeyJ, KeyCode::KeyK, KeyCode::KeyL, KeyCode::KeyM,
+        KeyCode::KeyN, KeyCode::KeyO, KeyCode::KeyP, KeyCode::KeyQ, KeyCode::KeyR, KeyCode::KeyS, KeyCode::KeyT, KeyCode::KeyU, KeyCode::KeyV, KeyCode::KeyW, KeyCode::KeyX, KeyCode::KeyY, KeyCode::KeyZ,
+    ];
+    let digits = [KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9];
+    let fkeys = [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6, KeyCode::F7, KeyCode::F8, KeyCode::F9, KeyCode::F10, KeyCode::F11, KeyCode::F12];
+    let mut chars = n.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        if c.is_ascii_lowercase() {
+            return Some(letters[(c as u8 - b'a') as usize]);
+        }
+        if let Some(d) = c.to_digit(10) {
+            return Some(digits[d as usize]);
+        }
+    }
+    if let Some(i) = n.strip_prefix('f').and_then(|s| s.parse::<usize>().ok()).filter(|i| (1..=12).contains(i)) {
+        return Some(fkeys[i - 1]);
+    }
+    Some(match n.as_str() {
+        "enter" | "return" => KeyCode::Enter,
+        "escape" | "esc" => KeyCode::Escape,
+        "tab" => KeyCode::Tab,
+        "space" => KeyCode::Space,
+        "up" => KeyCode::ArrowUp,
+        "down" => KeyCode::ArrowDown,
+        "left" => KeyCode::ArrowLeft,
+        "right" => KeyCode::ArrowRight,
+        "shift" => KeyCode::ShiftLeft,
+        "ctrl" | "control" => KeyCode::ControlLeft,
+        "alt" => KeyCode::AltLeft,
+        "backspace" => KeyCode::Backspace,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The key names the bridge knows.
+    #[test]
+    fn key_names() {
+        assert_eq!(key_code("E"), Some(KeyCode::KeyE));
+        assert_eq!(key_code("7"), Some(KeyCode::Digit7));
+        assert_eq!(key_code("f12"), Some(KeyCode::F12));
+        assert_eq!(key_code("Escape"), Some(KeyCode::Escape));
+        assert_eq!(key_code("f13"), None);
+        assert_eq!(key_code("nope"), None);
+    }
+}

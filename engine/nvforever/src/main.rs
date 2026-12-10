@@ -24,6 +24,7 @@ macro_rules! eprintln {
 }
 
 mod activators;
+mod agent_bridge;
 mod server_config;
 /// One-shot: the online server's settings files of the builds before online stage 9.
 mod config_migration;
@@ -982,6 +983,18 @@ struct Args {
     /// Given several times: the chains are played one after the other in the one game.
     #[arg(long, requires = "play")]
     pilot: Vec<PathBuf>,
+    /// The agent bridge (agent_bridge.rs, docs/design/online-server.md §26.73): a program
+    /// on this machine (the `nvf-mcp` adapter, a test script) plays the character over
+    /// 127.0.0.1 on this port: observations out, the player's own commands in.
+    #[arg(long, env = "NVF_AGENT_BRIDGE", value_name = "PORT")]
+    agent_bridge: Option<u16>,
+    /// The bridge's `qa` commands (give an item, move the player; on an online server the
+    /// admin's chat commands, which the server checks).
+    #[arg(long, env = "NVF_AGENT_BRIDGE_QA", requires = "agent_bridge")]
+    agent_bridge_qa: bool,
+    /// A token the bridge's `hello` must give.
+    #[arg(long, env = "NVF_AGENT_BRIDGE_TOKEN", requires = "agent_bridge", hide_env_values = true)]
+    agent_bridge_token: Option<String>,
     /// The headless trace of the chain at the same place in the list (`fnvtool script
     /// run --actions`): the pilot's labelled reads are compared with it.
     #[arg(long, requires = "pilot")]
@@ -2380,7 +2393,7 @@ fn main() -> AppExit {
         None
     };
     heap_stats::mark("furniture");
-    let nav_state = if trips.is_empty() && !args.show_navmesh && residents.is_none() {
+    let nav_state = if trips.is_empty() && !args.show_navmesh && residents.is_none() && args.agent_bridge.is_none() {
         None
     } else {
         match nav::NavState::build(&world, &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
@@ -2844,6 +2857,9 @@ fn main() -> AppExit {
         // `--mo2` does not replace `SaveConfig`: the profile's `saves` folder is read for
         // `--load` only (`start_from_save`), and every save NVForever makes goes to its own
         // home folder, never into MO2's (maintainer decision 2026-11-18; #1526 phase 2b).
+        if let Some(port) = args.agent_bridge {
+            app.add_plugins(agent_bridge::AgentBridgePlugin { port, qa: args.agent_bridge_qa, token: args.agent_bridge_token.clone() });
+        }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             .add_plugins(pipeline_gate::PipelineGatePlugin)

@@ -6764,3 +6764,62 @@ steps are §26.72's: interest management (the server sent 37 MB/s to 150 bots), 
 stand-ins' controller, transform propagation. Still about 140-280 table actions a second
 go out with 150 players (other shared state: perks, talk, the Pip-Boy station), each
 to everyone.
+
+### 26.73 The agent bridge: an AI agent plays a character the player's own way (2026-12-10)
+
+The owner's ask (2026-12-10): a bridge for automatic play. The client gives structured
+observations (who is near, the inventory, the conversation) and takes meaning-level
+commands that go the player's own way and that the server checks; separate `qa` commands
+behind a flag; an MCP adapter on top. The design and its estimate were a Claude Doc of the
+same day ("MCP для управления игроком и NPC"); this is its first two steps, the bridge in the
+real client and the adapter. NPC intents and an AI director are not started.
+
+**The bridge** (`engine/nvforever/src/agent_bridge.rs`) [design]: `--agent-bridge <port>`
+(`NVF_AGENT_BRIDGE`) listens on 127.0.0.1 only, one JSON object a line each way
+(`{"id","cmd","args"}` → `{"id","ok","result"|"error"}`); a connection starts with
+`hello` (the `--agent-bridge-token` when one is set; schema 1). Requests are served in the
+play's Input set after the keys were read, at most 16 a frame. The commands:
+- `observe`: the play state; the player (place, cell, heading, health, sneaking, weapon out);
+  the activatable references near (this interior, or the 3 × 3 exterior cells round the
+  player and the world's persistent cell, and references made in play), each with its name,
+  the action E would do (`activate::describe`), distance and, for actors, health; the
+  crosshair's target; the open menu's rows (both sides); the conversation (who, the line
+  said, the choices with their index and topic); the corner messages (a count and the last
+  32, `CornerMessages::recent`); the online chat heard; the other players
+  (`OnlineState::agent_view`); the walk's state.
+- the player's own ways: `look`/`look_at`, `move` (the movement keys for some seconds),
+  `walk_to` (over the navmesh of this space, `fnv_nav::Follower`, else a straight line; a
+  door on the way ends the walk with its FormID for the agent to activate, so a door is gone
+  through as a player goes through it), `activate` (sets `ActivateNext`, as E; refused
+  beyond 250 units from the eye: walk to it first), `dialogue` (a `dialogue::Step` given to
+  the screen, `DialogueScreen::agent`, answered when the screen took it; the conversation is
+  not left by the unattended rule, `set_piloted`), `menu` (`MenuInput` commands: take,
+  store, equip, drop, take all, store all, accept, close), `open_inventory`, `use_item`
+  (`hotkeys::use_slot`, as a hotkey), `control` (sneak, weapon, aim, fire, reload, view),
+  `key` (a key held down, PreUpdate), `say` (the online chat), `screenshot` (a PNG in the
+  temp folder, answered when written), `wait`.
+- `qa` (`--agent-bridge-qa`): on an online server they are sent as the admin's chat commands
+  (`/give`, `/god`, `/xp`, `/level`, `/perk`, any `/` line), which the server allows only
+  to its admins (§26.66); offline `give` and `goto` act here. No online teleport.
+
+Everything a player can do goes through the same paths the keys take, so on an online server
+the server checks the bridge's steps as a player's: activation, menu moves, trades and chat
+are the client's ordinary messages. With the bridge on, the navmesh is loaded (as for NPC
+trips). In `nvf-play`: `DialogueScreen::agent`/`agent_done`, `dialogue::offers` public,
+`CornerMessages::recent`, `ChatBox::heard`.
+
+**The adapter** (`engine/nvf-net/src/bin/nvf-mcp`) [design]: an MCP server on stdio
+(JSON-RPC 2.0, one message a line: `initialize`, `tools/list`, `tools/call`, `ping`),
+written on serde_json alone. `nvf-mcp --client <name>=<host:port> [--client ...] [--token
+<t>]`; each bridge command is a tool (and `raw` for any), with `client` asked for only when
+there are several games; `screenshot` comes back as an image. A broken link is not retried
+with the same command (it may have been done); the next call connects again. For Claude Code:
+`claude mcp add nvf -- nvf-mcp --client me=127.0.0.1:7781`, the game started with
+`--agent-bridge 7781`.
+
+**Checked**: clippy only (`nvforever`, `nvf-play`, `nvf-net`, `--all-targets -D
+warnings`), the batch rule (2026-12-09). **Left for the batch**: a build; a live check with a
+real client on a server and `nvf-mcp` driving it (observe, walk to Chet, talk, barter a
+Stimpak, take from a container, say); that `menu` take with a count (One, then the prompt's
+Amount and Ok in one frame) takes the count asked; the reach of 250 units against large
+references (doors, counters) measured to their middle.

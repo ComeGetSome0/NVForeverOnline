@@ -4939,6 +4939,7 @@ name = "nvf-net"
 version = "0.8.1"
 dependencies = [
  "flate2",
+ "serde_json",
  "snow",
 ]
 
