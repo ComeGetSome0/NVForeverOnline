@@ -2746,6 +2746,7 @@ fn stand_ins(
         if !kept.contains(&r) {
             let _ = sim.world.set_deleted(r, true);
             rt.game.online_actors.remove(&r);
+            rt.game.stand_in_perks.remove(&r);
             rt.game.extra.remove(&r);
             info!("online: {r}, a player's actor, is gone");
         }

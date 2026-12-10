@@ -311,6 +311,11 @@ impl Game<'_> {
             return self.player.perks.iter().map(|(&p, &r)| (p, r)).collect();
         }
         let mut held: BTreeMap<FormId, u8> = self.extra.get(&actor).map(|x| x.perks.clone()).unwrap_or_default();
+        // An online player's stand-in: its character's perks (`Game::stand_in_perks`).
+        for (&p, &r) in self.stand_in_perks.get(&actor).into_iter().flatten() {
+            let e = held.entry(p).or_insert(r);
+            *e = (*e).max(r);
+        }
         if !self.player.teammate_perks.is_empty() && self.is_teammate(actor) {
             for &p in &self.player.teammate_perks {
                 held.entry(p).or_insert(1);

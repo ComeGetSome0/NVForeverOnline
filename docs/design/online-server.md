@@ -6427,3 +6427,44 @@ player's health falls by the second after the hit (debug: `online: hit effect �
 a player with a Flamer or Shishkebab on an NPC: `combat: …'s hit (another game's) on …
 carries Burning` and the NPC's health falling. Godmode: no `hit effect` line on its
 stand-in.
+
+### 26.74 A player's defender perks count online: Toughness, Stonewall, Dream Crusher (2026-12-10)
+
+*Number provisional: written on `online/defender-perks-0` (from `online/p1-server` 3fb371aa0);
+the batch merge numbers it in order with the other notes of 2026-12-10.*
+
+**What was wrong** [observed in the code]: the server takes the armour step of every hit on
+a player's stand-in (`nvf_play::combat::armoured_damage`, stage 2), and the target's perk
+entries in it (`hit_perks`) were asked only of the game's own player and its teammates. A
+stand-in holds no perks (`OnlineCharacter::put_on_actor` leaves the `Character`, perks
+included, beside it), so none of a player's defender perks ever counted online: entry point
+56, Modify Damage Threshold (defender) (Toughness, Sub-Dermal Armor, Stonewall, Hit the
+Deck, Bonds of Steel, the trait Kamikaze), and 36, Modify Enemy Critical Hit Chance (Dream
+Crusher) (docs/spec-notes/perk-entry-points.md §2).
+
+**Now**: `Game::stand_in_perks` (not saved) holds each stand-in's character's perks and
+traits, set by the server from the characters it keeps every frame they change
+(`online::characters`, after the progressions; a level-up's or an admin's `perk` shows at
+once), and dropped with the stand-in. `Game::held_perks` counts them as the stand-in's own, so
+every perk entry asked of a stand-in is its player's, with the stand-in as the owner (its
+actor values, its worn armour) and the attacker and weapon on the tabs as for anyone:
+- a hit on a player from an NPC or another player: the armour step on the stand-in
+  (`armoured_damage` → `hit_perks`, now holding for a stand-in) adds entry 56;
+- an NPC's critical roll on a player: the NPC's blow and shot paths already ask the
+  target's entry 36 through `hit_perks`, which now hold for a stand-in;
+- a blast on a stand-in (`blast_entry_ops`): the target's entry 56 by the same rule.
+The armour step's log line names the target's perks that applied: `combat: a hit on <stand-in>
+from another game: … dealt, the target's perks: Toughness`.
+
+The stand-in gets no perk abilities from this (`wants_perk_sync` looks at `RefExtra::perks`
+and teammates only): the character's abilities are already among its effects. Cheap per
+hit: one map lookup more than before; the frame compares the small perk maps.
+
+**Open**: a blast's hit on a stand-in has DT and DR taken twice, once in the blast's own
+step and again in the server's armour step (which has no `ArmourIn` for a blast); seen in the
+code while doing this, not changed here. Companion Nerve and Ferocious Loyalty stay off on
+the server (owner 2026-12-10: not needed online).
+
+**Live check for the batch**: `perk <player> Toughness` on the server console, then an NPC
+or a netbot hits that player: the server's line `combat: a hit on <stand-in> from another
+game: … the target's perks: Toughness` and a lower `dealt` than before the perk.

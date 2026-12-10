@@ -1808,6 +1808,11 @@ pub struct Game<'a> {
     /// treat as they treat the player (`crate::online::character`, [`Game::as_player`]), with the
     /// player's name. Not part of the saved state: a save leaves them out.
     pub online_actors: BTreeMap<FormId, String>,
+    /// An online server: the perks (and traits) of each player's character, by its stand-in
+    /// actor ([`Game::held_perks`]), so the perk entries of a hit on the stand-in are the
+    /// player's own (Toughness, Dream Crusher; online-server.md §26.74). Not saved: the
+    /// server sets it from the characters it keeps.
+    pub stand_in_perks: BTreeMap<FormId, BTreeMap<FormId, u8>>,
     /// Talkers a script activated with the player as the activator (`X.Activate
     /// Player`, not by the player's hand) since the runtime last looked: their
     /// conversation is the script's scene, which the online story gate does not hold, as
@@ -3050,6 +3055,7 @@ impl<'a> Game<'a> {
             player: PlayerState::default(),
             online: Vec::new(),
             online_actors: BTreeMap::new(),
+            stand_in_perks: BTreeMap::new(),
             script_talks: Vec::new(),
             is_remote_client: false,
             online_hostile: BTreeSet::new(),

@@ -3540,7 +3540,9 @@ fn entry_ops(g: &mut fnv_game::Game, owner: FormId, points: &[u8], tabs: &[Optio
 fn hit_perks(script: Option<&mut ScriptState>, sim: &mut SimState, attacker: FormId, weapon: FormId, target: Option<FormId>) -> (damage::EntryOps, damage::EntryOps) {
     use fnv_game::perks as p;
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return Default::default() };
-    let holds = |r: FormId| r == FormId::PLAYER_REF || rt.game.is_teammate(r);
+    // An online player's stand-in holds its character's perks (`Game::stand_in_perks`,
+    // online-server.md §26.74).
+    let holds = |r: FormId| r == FormId::PLAYER_REF || rt.game.is_teammate(r) || rt.game.stand_in_perks.contains_key(&r);
     if !holds(attacker) && !target.is_some_and(holds) {
         return Default::default();
     }
@@ -4973,7 +4975,8 @@ pub fn armoured_damage(c: &Combat, mut script: Option<&mut ScriptState>, sim: &m
             None => Default::default(),
         };
         let (dt_v, dr_v, d) = damage::through_armour(&c.rules, &c.tuning, a, &Target { dt, dr, resist, nerve, ..Target::default() }, &tp);
-        info!("combat: a hit on {target} from another game: {:.1} before armour (body part ×{:.1}), DT {dt_v:.1}, DR {dr_v:.0} %, {d:.1} dealt", a.raw, a.part_mult);
+        let perks = if tp.0.is_empty() { String::new() } else { format!(", the target's perks: {}", tp.0.iter().map(|(_, _, n)| n.as_str()).collect::<Vec<_>>().join(", ")) };
+        info!("combat: a hit on {target} from another game: {:.1} before armour (body part ×{:.1}), DT {dt_v:.1}, DR {dr_v:.0} %, {d:.1} dealt{perks}", a.raw, a.part_mult);
         return d;
     }
     let (dt, dr) = target_armor(c, script.as_deref_mut(), sim, target);
