@@ -7878,3 +7878,49 @@ banker's base: `bank plugin`, or `--update`), make your plugin active, place
 `NVFBanker` (Actors → NPC) where the bank is; give its reference the Editor ID
 `NVFBankerPrimm` to bank at `NVFBankVaultPrimm` (or leave it: its cell's bank). Or make
 any NPC of your plugin a banker by naming it in `[bank] bankers`.
+
+### 26.106 Batch 5: the bag, the log-in form, respawn points, houses and bankers together (2026-12-11)
+
+`online/batch-5` is `online/p1-server` 8de8f8a3d with `online/death-bag-0` (§26.101),
+`online/login-style-0` (§26.102), `online/respawn-points-0` (§26.103), `online/housing-0`
+(§26.104) and `online/bank-3` (§26.105) merged. Their notes were numbered 26.93, 26.93, 26.94,
+26.93 and 26.100 on their branches. Three of them took protocol 191: here 191 is the respawn
+wait, 192 the houses, 193 the bankers (`net::VERSION` 193; golden packets rewritten). Where
+the bag's and the respawn's branches differed, `corpse-minutes` is 10 (§26.101).
+
+One `--release` build, one live check [observed] (the server, two real clients driven
+through the agent bridge, the owner's `bank.esp`, `[bank] bankers = ["bankcashier"]`, the
+housing template):
+
+- **Bag** (§26.101): a player walked into a dead player's bag and stood 7 units from its
+  centre; emptied, it went after a minute (`placed: ... gone`); bodies an earlier run left
+  were counted from the start and went.
+- **Log-in form** (§26.102): the form in a terminal's style over the dimmed picture, no bar
+  under it; name, password and submit logged in.
+- **Respawn** (§26.103): "Respawn in 117 / at Goodsprings mailbox"; E before the wait ended
+  did nothing; after it the player came back with the kit. A point in another cell (a
+  house's door; an actor inside an interior) was offered and taken. No plugin with
+  `NVFRespawn*` references was at hand: the points were lines of `--spawn-points`
+  (`0 of plugins by NVFRespawn*` in the log), so the Editor ID path is not checked live.
+- **Houses** (§26.104): the three template houses load; `/house buy` at the Abandoned
+  Shack's door took 2000 caps; a player who is no admin met "This lock requires a key",
+  and came in after `/house invite`; the house and its guest were there after two restarts.
+  An admin passes any house's door (the template says so).
+- **Bankers** (§26.105): the four `bankcashier` references of `bank.esp` are bankers; a talk
+  with one opens the bank's screen with the greeting and the Vault row; Vault opens the
+  cell's safe as the player's vault (5 Stimpaks stored were there after a restart). A
+  master's cashier made a banker with `bank banker` keeps its talk, `/bank` beside it opens
+  the bank; outdoors "This bank has no vault here."; it kept its number over a restart.
+- **Damage taken** (§26.89): "-31" in red under the crosshair when a cazador hit the player.
+- **Not checked again**: a far actor walking (§26.100): the settler of that check stood
+  still in this world, heard once a second; the code is as it was checked there.
+
+Findings, not fixed:
+
+- A client started with `--account` that gives up waiting for a restarting server (120 s)
+  cannot hand over to the main menu: the new run keeps `--account` without `--join` and
+  ends with a usage error ("staying"). The log-in form's path is not affected.
+- `run on <player> player.kill` does nothing to a player; `player.damageactorvalue health`
+  kills it.
+- A listed spawn point where something hostile stands (the kit's cazador at the mailbox)
+  kills a player again and again as it comes back: no grace after a respawn.
