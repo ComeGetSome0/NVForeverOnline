@@ -50,6 +50,24 @@ wait 2
 close $vault
 say vault filled
 sync
+# A banker (§26.105): the console makes the actor nearest Tester1 a banker of the same
+# bank; /bank opens its screen (a greeting, the vault's row), the vault's row its vault.
+waitchat banker ready
+say /bank
+wait 2
+bank $banker open
+wait 1
+bank $banker row 4
+wait 2
+open $vaultbox
+take $vaultbox stim 1
+wait 2
+close $vaultbox
+# A talk with the banker: the bank's screen again, not a conversation.
+talk $banker
+wait 2
+say banker done
+sync
 @2 let caps 0x0000000F
 @2 pace 1
 @2 sync
@@ -63,4 +81,16 @@ sync
 @2 open $vault
 @2 wait 2
 @2 close $vault
+@2 sync
+# The same banker for Tester2: its own vault, empty.
+@2 waitchat banker done
+@2 say /bank
+@2 wait 2
+@2 bank $banker open
+@2 wait 1
+@2 bank $banker row 4
+@2 wait 2
+@2 open $vaultbox
+@2 wait 2
+@2 close $vaultbox
 @2 sync

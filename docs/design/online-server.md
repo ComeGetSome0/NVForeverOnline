@@ -7799,3 +7799,82 @@ NovacGenericHouse01/02: Novac settlers), and the others belong to a faction or a
 template therefore lists three cells nobody lives in, owns or is sent to, each with one
 door: the abandoned shack east of Goodsprings, the wind farm's maintenance shack north-east
 of Novac, and Harper's Shack. A house in town needs its sleepers moved first (a plugin).
+### 26.105 Bankers: an NPC opens the bank, with a greeting and the vault (2026-12-11)
+
+Branch `online/bank-3` from `online/p1-server` 5c18129f9. Protocol 191 (two server
+messages); no schema step. No build of its own: it waits for the next batch build (the
+owner's word, 2026-12-11).
+
+**Who is a banker** [design: the owner's "bankers, with a line"]. An actor (NPC or
+creature) of the world is a banker when:
+- its reference's or base's Editor ID starts with `NVFBanker` (`bank::ESP_BANKER`):
+  `NVFBanker<Bank>` banks at `NVFBankVault<Bank>`; the plugin's own base, plain
+  `NVFBanker`, banks at its cell's bank;
+- `[bank] bankers` names its Editor ID (a reference's, or a base's: then every reference
+  of that base), `=<bank>` after it naming the bank, else its cell's bank;
+- an admin made it one: `bank banker <actor> [bank]` (its number, an Editor ID with one
+  reference, or `@<player>`: the actor nearest that player), kept in the database's meta
+  `bank-bankers`; `bank banker-remove <number>`, `bank bankers` lists them all.
+
+A cell's bank is `NVFBankVault` and the cell's Editor ID with its first letter upper case
+(cell `banknovac` banks at `NVFBankVaultBanknovac`), so one base placed in three bank
+cells makes three banks without a rename. The bank's name on its screen: `[bank]
+bank-names` (`<bank>=<name>`), else the cell's own name (a bank of a cell), else `[bank]
+name`. With `[bank] banker-cell-vaults` (on by default), a container of `vault-base`'s
+base (the game's empty safe) in a banker's cell is that bank's vault (§26.83), when the
+cell's bankers are of one bank.
+
+**What the player sees.** A talk with a banker is not run: the server runs the talks of
+actors that are not the masters' (§5.1), and one with a banker becomes the bank's screen
+instead (`nvf_play::online::progress`, `OnlineProgress::bankers`): the server tells the
+player's game to open it (`repl::Term::Show`), and the game shows it as a server's
+terminal (§26.59) on that actor. A master's actor (a vendor made a banker) still talks
+in the player's own game, where its conversation and barter stay; beside it the chat's
+`/bank` opens the bank (the nearest banker within reach). I chose the terminal's screen
+over a line in a conversation: the server already makes those pages and their
+operations, and a master's vendor keeps its own talk untouched.
+
+The screen's main page: the bank's name over it, the banker's greeting as its first line
+(`bank.greeting`, or the bank's own in a language file's `[bank.greetings] <bank> =
+"..."`, `{player}` and `{bank}` filled in; our own words: "Welcome to {bank}, {player}.
+How can I help?" / «Добро пожаловать в {bank}, {player}. Чем могу помочь?»; a text, not
+a voice), the terminal's rows, and **Vault** before Exit. Vault closes the screen and
+opens the player's vault at that bank: the bank's vault container nearest the banker in
+its space (`repl::Term::OpenContainer`), a stash as §26.83's, whose takes and puts are
+within reach when the banker is (`Stashes::by_banker`). No vault there: the page says
+so. A server's closing page (page 0, empty) now closes the player's screen.
+
+**Checks**, on the talk and on every command: the banker stands in the world, is not
+dead (the bank is closed until it respawns, `bank.banker-dead`), not in combat
+(`bank.banker-busy`), within `remote_talk::REACH` of the player in one space
+(`bank.banker-far`); the player not in combat (`no-combat`); the terminal's serial and
+rate rules (§26.46, `GAP`).
+
+**The plugin**: `bank plugin` also writes the base `NVFBanker` (NPC_), a copy of the
+game's `VFSAtomicWranglerCashier` [observed: 0x00158616 "Cashier"] named "Banker",
+without its factions (SNAM), packages (PKID) and script (SCRI) [documented: schemas/fnv
+NPC_]: its look, voice type and clothes are the cashier's; no conversation names it. An
+NVFOnlineBank.esp already there is never written over: `bank plugin --update` writes
+`NVFOnlineBank.new.esp` beside it, whose terminal and vault keep their numbers (800,
+801) and whose banker is 802; a plugin of the owner's that has it as a master keeps its
+references when the new file takes the old one's place.
+
+**The owner's bank.esp** [observed, read only, 2026-12-11]: three interior cells (`bank`
+"Goodsprings Bank", `banknovac` "Novac Bank", `bankfreeside`), an NPC `bankcashier`
+"Cashier" placed once in each (twice in Goodsprings), guards, and one of the game's
+safes (`LootSafeEmpty`) in each cell. `[bank] bankers = ["bankcashier"]` makes every
+cashier a banker of its cell's bank and each cell's safe that bank's vault, the file
+unchanged.
+
+**Tests**: `a_bankers_bank_comes_from_its_editor_id_or_its_cell`,
+`one_bankers_bank_is_each_players_own_vault` (bank.rs),
+`a_banker_dead_fighting_gone_or_far_is_refused`, `a_bankers_page_greets_and_offers_the_vault`
+(terminals.rs), the protocol's term round trip; smoke `online-bank`: an actor made a
+banker, `/bank` from two bots, the greeting, the vault's row, a take, the other's vault
+empty.
+
+**GECK, a banker of your own**: load FalloutNV.esm and NVFOnlineBank.esp (with the
+banker's base: `bank plugin`, or `--update`), make your plugin active, place
+`NVFBanker` (Actors → NPC) where the bank is; give its reference the Editor ID
+`NVFBankerPrimm` to bank at `NVFBankVaultPrimm` (or leave it: its cell's bank). Or make
+any NPC of your plugin a banker by naming it in `[bank] bankers`.

@@ -2012,6 +2012,13 @@ pub enum Term {
     Amount { reference: u32, page: u32, value: u32, serial: u32 },
     /// Client to server: the screen closed.
     Close { reference: u32 },
+    /// Server to client: open `reference`'s screen (a banker the player talked to or
+    /// `/bank` beside: its pages follow, as a terminal's; §26.105). Its pages' header is
+    /// the bank's, its first line the banker's greeting.
+    Show { reference: u32 },
+    /// Server to client: open container `reference`'s menu (the player's vault at a
+    /// banker's bank, §26.105); the stash's own messages follow as for any container.
+    OpenContainer { reference: u32 },
 }
 
 /// A page of a server's terminal ([`Term::Page`]).
@@ -2122,6 +2129,14 @@ pub fn pack_term(m: &Term) -> Vec<u8> {
             b.push(5);
             u(&mut b, *reference);
         }
+        Term::Show { reference } => {
+            b.push(6);
+            u(&mut b, *reference);
+        }
+        Term::OpenContainer { reference } => {
+            b.push(7);
+            u(&mut b, *reference);
+        }
     }
     b
 }
@@ -2168,6 +2183,8 @@ pub fn unpack_term(item: &[u8]) -> Option<Term> {
         3 => Term::Choose { reference: r.u32()?, page: r.u32()?, row: r.u16()?, serial: r.u32()? },
         4 => Term::Amount { reference: r.u32()?, page: r.u32()?, value: r.u32()?, serial: r.u32()? },
         5 => Term::Close { reference: r.u32()? },
+        6 => Term::Show { reference: r.u32()? },
+        7 => Term::OpenContainer { reference: r.u32()? },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2260,6 +2277,8 @@ mod tests {
             Term::Choose { reference: 1, page: 7, row: TERM_BACK, serial: 9 },
             Term::Amount { reference: 1, page: 7, value: 250, serial: 10 },
             Term::Close { reference: 1 },
+            Term::Show { reference: 2 },
+            Term::OpenContainer { reference: 3 },
         ] {
             let b = pack_term(&m);
             assert_eq!(unpack_term(&b), Some(m), "{b:?}");

@@ -68,6 +68,17 @@ vault-quest = "A quest item cannot go in the vault."
 vault-stacks = "The vault is full: at most {stacks} kinds of items."
 vault-weight = "The vault is full: at most {weight} weight."
 
+# Bankers (section 26.105). A bank's own greeting: a table [bank.greetings] with
+# <bank> = "..." (NVFBankVaultPrimm = "Welcome to Primm, {player}."). Not shown aloud: no voice.
+greeting = "Welcome to {bank}, {player}. How can I help?"
+menu-vault = "Vault"
+banker-far = "You are too far from the banker."
+banker-gone = "The banker is not here."
+banker-dead = "The bank is closed: its banker is dead."
+banker-busy = "The banker is busy fighting."
+no-banker = "No banker is near you."
+no-vault = "This bank has no vault here."
+
 [bank.kind]
 deposit = "deposit"
 withdraw = "withdraw"

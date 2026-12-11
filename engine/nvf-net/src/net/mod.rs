@@ -203,9 +203,11 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// every player as a table action.
 /// 191 (26.103): `repl::Life::Body` says how long its player waits to come back (`wait`,
 /// the server's `respawn-seconds`).
-/// 192 (26.93, the players' houses): the doors the server lets a player through though
+/// 192 (26.104, the players' houses): the doors the server lets a player through though
 /// their locks are shut (`repl::House`, reliable item kind `repl::kind::HOUSE`).
-pub const VERSION: u16 = 192;
+/// 193 (26.100, bankers): the server opens a banker's screen and a vault's menu on a
+/// player's game (`repl::Term::Show`, `repl::Term::OpenContainer`).
+pub const VERSION: u16 = 193;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

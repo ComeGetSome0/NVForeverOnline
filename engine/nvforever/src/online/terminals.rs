@@ -25,6 +25,19 @@
 //!   account sends in 24 hours; a large transfer (`alert-over`) or more than
 //!   [`bank::ALERTS_PER_HOUR`] in an hour is a warning in the log.
 //!
+//! - **Bankers** (§26.105): an actor is a banker when its reference's or base's Editor ID
+//!   starts with `NVFBanker` (`NVFBanker<Bank>` banks at `NVFBankVault<Bank>`, plain
+//!   `NVFBanker` at its cell's bank), when `[bank] bankers` names it, or when an admin
+//!   made it one (`bank banker`, kept: `server::bank::Banks::placed_bankers`). A talk a
+//!   player starts with one is not run (`nvf_play::online::progress`): the server opens
+//!   its screen on the player's game ([`Term::Show`]); the chat's `/bank` does the same
+//!   beside a banker whose talk runs in the player's own game (a master's merchant keeps
+//!   its conversation). Its pages are the terminal's, with the bank's name, the banker's
+//!   greeting (`bank.greetings.<bank>` else `bank.greeting`, our own words) and a row
+//!   that opens the player's vault at that bank ([`Term::OpenContainer`]: the bank's
+//!   vault container nearest the banker, within reach of the banker). Checked as a
+//!   terminal is, and the banker stands there alive and not in combat.
+//!
 //! Log: `terminals: ...`, the transfers' `bank: ...`.
 
 use super::lang;
@@ -73,6 +86,31 @@ enum At {
     Confirm(u32, i64),
 }
 
+/// A banker (module notes): its bank, the bank's name shown, where it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::online) struct Banker {
+    pub bank: String,
+    pub shown: String,
+    /// `esp`, `config` or `placed`.
+    pub source: &'static str,
+}
+
+/// Why a player cannot use banker `b` now (its text's key, `server::lang`), if it cannot
+/// (module notes): the player's and the banker's spots, whether the banker stands in the
+/// world, is dead, fights.
+pub(in crate::online) fn banker_refusal(player: Option<super::server::checks::Spot>, banker: Option<super::server::checks::Spot>, stands: bool, dead: bool, fighting: bool) -> Option<&'static str> {
+    if !stands {
+        return Some("bank.banker-gone");
+    }
+    if dead {
+        return Some("bank.banker-dead");
+    }
+    if fighting {
+        return Some("bank.banker-busy");
+    }
+    super::server::checks::within(player, banker, fnv_game::remote_talk::REACH as f32).err().map(|_| "bank.banker-far")
+}
+
 /// A player's open screen of a server's terminal.
 struct Screen {
     at: At,
@@ -101,6 +139,11 @@ pub struct Terminals {
     pub(in crate::online) pays: Vec<(SessionId, String)>,
     /// The number of the next `/pay` (its operation's key).
     pay_serial: u32,
+    /// The bankers (module notes), by reference, made with the terminals' list.
+    pub(in crate::online) bankers: BTreeMap<u32, Banker>,
+    /// The bank's screens asked of a banker: a talk with it, or the chat's `/bank` (the
+    /// banker within reach).
+    pub(in crate::online) asks: Vec<(SessionId, Option<u32>)>,
 }
 
 impl Terminals {
@@ -110,6 +153,7 @@ impl Terminals {
         self.last.remove(&s);
         self.open.retain(|(o, _), _| *o != s);
         self.pays.retain(|(o, _)| *o != s);
+        self.asks.retain(|(o, _)| *o != s);
     }
 
     /// The server's terminals now.
@@ -182,6 +226,8 @@ struct Seen {
     rules: Rules,
     /// A transfer's recipient: its name and balance.
     to: Option<(String, i64)>,
+    /// A banker's greeting, over its main page; its main page has the vault's row.
+    greeting: Option<String>,
     /// The recipients' page's names, by row.
     choices: Vec<String>,
     /// What the account may still send today (`None`: no limit).
@@ -207,6 +253,9 @@ impl Seen {
 fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, statement: &[nvf_store::LedgerRow], l: &str) -> TermPage {
     let t = |key: &str, with: &[(&str, &dyn std::fmt::Display)]| lang::text(l, key, with);
     let mut body = vec![t("bank.account-of", &[("name", &s.name)]), t("bank.balance", &[("balance", &s.balance)]), t("bank.held", &[("held", &s.held)])];
+    if let (Some(g), At::Main) = (&s.greeting, at) {
+        body.insert(0, g.clone());
+    }
     if s.frozen {
         body.push(t("bank.frozen", &[]));
     }
@@ -228,8 +277,11 @@ fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, statement: &[nvf
                 (t("bank.menu-withdraw", &[]), open && s.balance > 0),
                 (t("bank.menu-transfer", &[]), open && s.balance > 0),
                 (t("bank.menu-statement", &[]), true),
-                (t("bank.menu-exit", &[]), true),
-            ],
+            ]
+            .into_iter()
+            .chain(s.greeting.as_ref().map(|_| (t("bank.menu-vault", &[]), true)))
+            .chain([(t("bank.menu-exit", &[]), true)])
+            .collect(),
             Vec::new(),
             None,
             result.to_string(),
@@ -394,6 +446,7 @@ pub(in crate::online) fn terminals_server(
     sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     script: Option<Res<nvf_play::script::ScriptState>>,
+    mut progress: Option<ResMut<nvf_play::online::progress::OnlineProgress>>,
 ) {
     let online_state = &mut *online_state;
     let chars = &mut *chars;
@@ -445,6 +498,28 @@ pub(in crate::online) fn terminals_server(
         t.sources = sources;
         t.refs = refs;
         t.made = Some(banks.rev);
+        let (bankers, cell_vaults) = make_bankers(&sim.world, rt, banks, &settings);
+        info!(
+            "terminals: the bankers: {} ({} of plugins, {} of [bank] bankers, {} by bank banker); vaults of their cells: {}",
+            if bankers.is_empty() { "none (an NPC whose Editor ID starts with NVFBanker, [bank] bankers, bank banker)".into() } else { bankers.iter().map(|(r, b)| format!("{r:08X} at {} ({})", b.bank, b.shown)).collect::<Vec<_>>().join(", ") },
+            bankers.values().filter(|b| b.source == "esp").count(),
+            bankers.values().filter(|b| b.source == "config").count(),
+            bankers.values().filter(|b| b.source == "placed").count(),
+            if cell_vaults.is_empty() { "none".into() } else { cell_vaults.iter().map(|(r, b)| format!("{r:08X} {b}")).collect::<Vec<_>>().join(", ") },
+        );
+        t.bankers = bankers;
+        chars.characters.banks.cell_vaults = cell_vaults;
+        if let Some(p) = progress.as_deref_mut() {
+            p.bankers = t.bankers.keys().copied().collect();
+        }
+    }
+    // A talk with a banker: the bank's screen instead (`nvf_play::online::progress`).
+    if let Some(p) = progress.as_deref_mut() {
+        for (slot, banker) in std::mem::take(&mut p.banker_talks) {
+            if let Some(e) = sessions.iter().find(|e| e.id.slot() == slot && e.closing.is_none()) {
+                t.asks.push((e.id, Some(banker)));
+            }
+        }
     }
     let link = online_state.link.as_ref().expect("hosting");
     for e in sessions.iter().filter(|e| e.closing.is_none() && e.account.is_some()) {
@@ -508,6 +583,36 @@ pub(in crate::online) fn terminals_server(
             tell(why.text(&l));
         }
     }
+    // A banker's screen asked (a talk, `/bank`): checked, then opened on the player's game.
+    for (id, banker) in std::mem::take(&mut t.asks) {
+        let l = lang_of(id);
+        let who = sessions.name(id).unwrap_or("?").to_string();
+        let tell = |text: String| {
+            link.send_to(id, repl::pack_notice(&text));
+        };
+        let (Some(actor), true) = (online_state.peers.stand_in(id), sessions.live(id)) else { continue };
+        let player = super::server::checks::spot_of(&sim.world, actor);
+        // `/bank`: the nearest banker within reach.
+        let banker = banker.or_else(|| {
+            t.bankers.keys().copied().filter_map(|b| Some((b, super::server::checks::within(player, super::server::checks::spot_of(&sim.world, FormId(b)), fnv_game::remote_talk::REACH as f32).ok()?))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(b, _)| b)
+        });
+        let Some(banker) = banker.filter(|b| t.bankers.contains_key(b)) else {
+            info!("terminals: {who} asked for the bank: no banker within reach");
+            tell(lang::text(&l, "bank.no-banker", &[]));
+            continue;
+        };
+        if let Some(why) = banker_check(&sim.world, rt, actor, banker) {
+            info!("terminals: {who} at the banker {banker:08X}: {why}");
+            tell(lang::text(&l, why, &[]));
+            continue;
+        }
+        if settings.rules.no_combat && rt.is_some_and(|rt| rt.game.awareness.hunted(actor)) {
+            tell(lang::text(&l, "bank.combat", &[]));
+            continue;
+        }
+        info!("terminals: {who} talks to the banker {banker:08X} ({}): its screen", t.bankers[&banker].bank);
+        link.send_to(id, repl::pack_term(&Term::Show { reference: banker }));
+    }
     for (id, m) in heard {
         let (reference, page_no, asked, serial) = match m {
             Term::Open { reference } => (reference, None, Asked::Open, 0),
@@ -517,7 +622,7 @@ pub(in crate::online) fn terminals_server(
                 t.open.remove(&(id, reference));
                 continue;
             }
-            Term::Remote { .. } | Term::Page(_) => continue,
+            Term::Remote { .. } | Term::Page(_) | Term::Show { .. } | Term::OpenContainer { .. } => continue,
         };
         let who = sessions.name(id).unwrap_or("?").to_string();
         let l = lang_of(id);
@@ -536,7 +641,8 @@ pub(in crate::online) fn terminals_server(
             }
             continue;
         }
-        if !t.refs.contains(&reference) {
+        let banker = t.bankers.get(&reference).cloned();
+        if !t.refs.contains(&reference) && banker.is_none() {
             info!("terminals: {who} asked {reference:08X}, not one of the server's terminals");
             send(closing(reference));
             continue;
@@ -572,7 +678,9 @@ pub(in crate::online) fn terminals_server(
             }
             let mut live = Live { world, kept: &mut chars.characters, actors: actors.clone() };
             let held = live.inventory(Holder::Player(id)).map_or(0, |i| i64::from(i.free_count(FormId(CAPS))));
-            Seen { name, bank: settings.name.clone(), balance, held, frozen, rules: settings.rules, to, choices, left_today }
+            let greeting = banker.as_ref().map(|b| greeting(l, &b.bank, &b.shown, &name));
+            let bank = banker.as_ref().map_or_else(|| settings.name.clone(), |b| b.shown.clone());
+            Seen { name, bank, balance, held, frozen, rules: settings.rules, to, choices, left_today, greeting }
         };
         let statement = |chars: &crate::online::ServerCharacters| chars.characters.banks.recent(account, STATEMENT);
         let n = t.page_number();
@@ -587,7 +695,11 @@ pub(in crate::online) fn terminals_server(
             refuse(screen, &lang::text(l, "bank.closed", &[]), chars, &mut sim.world);
             continue;
         }
-        if let Some(why) = out_of_reach(&sim.world, actor, reference) {
+        let why = match &banker {
+            Some(_) => banker_check(&sim.world, rt, actor, reference),
+            None => out_of_reach(&sim.world, actor, reference),
+        };
+        if let Some(why) = why {
             info!("terminals: {who} at {reference:08X}: {why}");
             refuse(screen, &lang::text(l, why, &[]), chars, &mut sim.world);
             continue;
@@ -635,6 +747,24 @@ pub(in crate::online) fn terminals_server(
                     1 => screen.at = At::Pick(Move::Withdraw),
                     2 => screen.at = At::Recipients,
                     3 => screen.at = At::Statement,
+                    // A banker's vault: its bank's vault container near the banker opens.
+                    4 if banker.is_some() => {
+                        let b = banker.as_ref().expect("a banker");
+                        match vault_near(&sim.world, rt, &chars.characters.banks, reference, &b.bank) {
+                            Some(c) => {
+                                info!("terminals: {who} opens its vault at {} through the banker {reference:08X}: container {c:08X}", b.bank);
+                                online_state.stash.by_banker.insert((id, c), reference);
+                                t.open.remove(&(id, reference));
+                                send(closing(reference));
+                                link.send_to(id, repl::pack_term(&Term::OpenContainer { reference: c }));
+                                continue;
+                            }
+                            None => {
+                                info!("terminals: {who} asked for its vault at {}: no vault container near the banker {reference:08X}", b.bank);
+                                screen.result = lang::text(l, "bank.no-vault", &[]);
+                            }
+                        }
+                    }
                     _ => {
                         t.open.remove(&(id, reference));
                         send(closing(reference));
@@ -723,7 +853,7 @@ pub(in crate::online) fn terminals_server(
             lang::text(l, key, &[("credit", &d.quote.credit), ("amount", &d.quote.amount), ("fee", &d.quote.fee), ("balance", &d.balance), ("name", &to)])
         };
         let reply = |d: &Done| {
-            let s = Seen { balance: d.balance, held: d.held, name: base.name.clone(), bank: base.bank.clone(), frozen: base.frozen, rules: base.rules, to: None, choices: Vec::new(), left_today: None };
+            let s = Seen { balance: d.balance, held: d.held, name: base.name.clone(), bank: base.bank.clone(), frozen: base.frozen, rules: base.rules, to: None, choices: Vec::new(), left_today: None, greeting: base.greeting.clone() };
             Some(repl::pack_term(&Term::Page(page(At::Main, n, reference, &s, &result(d), &[], l))))
         };
         let outcome = match m {
@@ -767,6 +897,128 @@ pub(in crate::online) fn terminals_server(
     }
 }
 
+/// The banker's greeting in language `l` (module notes): the bank's own line
+/// (`[bank.greetings] <bank> = "..."` in a language's file), else the default
+/// (`bank.greeting`); `{player}` and `{bank}` filled in.
+fn greeting(l: &str, bank: &str, shown: &str, player: &str) -> String {
+    let with: [(&str, &dyn std::fmt::Display); 2] = [("player", &player), ("bank", &shown)];
+    lang::find(l, &format!("bank.greetings.{bank}"), &with).or_else(|| lang::find(l, &format!("bank.greetings.{}", bank.to_ascii_lowercase()), &with)).unwrap_or_else(|| lang::text(l, "bank.greeting", &with))
+}
+
+/// Why `actor` cannot use banker `b` now, if it cannot ([`banker_refusal`]).
+fn banker_check(world: &fnv_sim::World<'_>, rt: Option<&nvf_play::script::Runtime>, actor: FormId, b: u32) -> Option<&'static str> {
+    use super::server::checks::spot_of;
+    let dead = rt.is_some_and(|rt| rt.game.is_dead(FormId(b)));
+    let fighting = rt.is_some_and(|rt| rt.game.awareness.state(FormId(b)).in_combat());
+    banker_refusal(spot_of(world, actor), spot_of(world, FormId(b)), stands(world, b), dead, fighting)
+}
+
+/// The vault container of `bank` nearest banker `banker`, in its cell (a plugin's
+/// `NVFBankVault...`, one `bank vault-place` put down, one of the banker's cell).
+fn vault_near(world: &fnv_sim::World<'_>, rt: Option<&nvf_play::script::Runtime>, banks: &bank::Banks, banker: u32, bank: &str) -> Option<u32> {
+    use super::server::checks::spot_of;
+    let rt = rt?;
+    let here = spot_of(world, FormId(banker))?;
+    let cell = world.peek(FormId(banker)).and_then(|s| s.cell).or_else(|| world.placed.get(FormId(banker)).and_then(|p| p.cell));
+    let mut near: Vec<u32> = cell.and_then(|c| world.placed.by_cell.get(&c)).into_iter().flatten().map(|r| r.0).collect();
+    near.extend(banks.placed_vaults.keys().chain(banks.cell_vaults.keys()));
+    near.sort_unstable();
+    near.dedup();
+    near.into_iter()
+        .filter(|c| stands(world, *c) && super::stash::vault_of(world, rt, banks, *c).is_some_and(|b| b.eq_ignore_ascii_case(bank)))
+        .filter_map(|c| {
+            let (s, p) = spot_of(world, FormId(c))?;
+            (s == here.0).then(|| (c, (0..3).map(|i| (p[i] - here.1[i]).powi(2)).sum::<f32>()))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(c, _)| c)
+}
+
+/// The bankers (module notes) and the vaults of their cells, from the world's references,
+/// `[bank] bankers` and the ones `bank banker` named.
+fn make_bankers(world: &fnv_sim::World<'_>, rt: &nvf_play::script::Runtime, banks: &bank::Banks, settings: &bank::Settings) -> (BTreeMap<u32, Banker>, BTreeMap<u32, String>) {
+    let data = &rt.game.data;
+    let actor = |base: FormId| matches!(world.forms.sig(base).as_ref(), Some(b"NPC_" | b"CREA"));
+    let cell_of = |r: FormId| world.peek(r).and_then(|s| s.cell).or_else(|| world.placed.get(r).and_then(|p| p.cell));
+    // A bank of a cell: named by the cell's Editor ID, shown by the cell's own name.
+    let of_cell = |r: FormId| -> Option<(String, Option<String>)> {
+        let c = cell_of(r)?;
+        let edid = data.edid_of.get(&c)?;
+        Some((bank::bank_of_cell(edid), world.forms.get(c).and_then(|f| f.name.clone())))
+    };
+    let mut out: BTreeMap<u32, Banker> = BTreeMap::new();
+    let add = |out: &mut BTreeMap<u32, Banker>, r: FormId, bank: Option<String>, source: &'static str| {
+        let (bank, cell_name) = match bank {
+            Some(b) => (b, None),
+            None => match of_cell(r) {
+                Some((b, n)) => (b, n),
+                None => {
+                    warn!("terminals: the banker {r} has no bank: its cell has no Editor ID (name one: [bank] bankers = [\"<Editor ID>=NVFBankVault<Bank>\"])");
+                    return;
+                }
+            },
+        };
+        let shown = bank::bank_shown(&bank, cell_name.as_deref(), settings);
+        out.insert(r.0, Banker { bank, shown, source });
+    };
+    // A plugin's: by Editor ID (`NVFBanker...`), the reference's before its base's.
+    let config: Vec<(String, Option<String>)> = settings.bankers.iter().map(|e| bank::banker_entry(e)).collect();
+    for (r, p) in &world.placed.refs {
+        if !actor(p.base) {
+            continue;
+        }
+        let base_edid = data.edid_of.get(&p.base).map(String::as_str);
+        let esp = [p.edid.as_deref(), base_edid].into_iter().flatten().find(|e| e.len() >= bank::ESP_BANKER.len() && e.get(..bank::ESP_BANKER.len()).is_some_and(|h| h.eq_ignore_ascii_case(bank::ESP_BANKER)));
+        if let Some(e) = esp {
+            add(&mut out, *r, bank::bank_of_banker_edid(e), "esp");
+            continue;
+        }
+        // `[bank] bankers`: a reference's Editor ID, or its base's (every reference of it).
+        let named = config.iter().find(|(n, _)| p.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(n)) || base_edid.is_some_and(|e| e.eq_ignore_ascii_case(n)));
+        if let Some((_, b)) = named {
+            add(&mut out, *r, b.clone(), "config");
+        }
+    }
+    for (n, _) in &config {
+        if !data.edids.contains_key(&n.to_ascii_lowercase()) {
+            warn!("terminals: [bank] bankers names {n:?}, no form of the load order");
+        }
+    }
+    // `bank banker`'s: only an actor there now (one made at run time and not kept over a
+    // restart is gone; its number is not taken for another's).
+    for (r, b) in &banks.placed_bankers {
+        let base = world.peek(FormId(*r)).filter(|s| !s.deleted()).map(|s| s.base).or_else(|| world.placed.get(FormId(*r)).map(|p| p.base));
+        match base.filter(|b| actor(*b)) {
+            Some(_) => add(&mut out, FormId(*r), Some(b.clone()), "placed"),
+            None => warn!("terminals: the banker {r:08X} (bank banker, {b}) is not an actor of the world now: left out (bank banker-remove {r:08X})"),
+        }
+    }
+    // The vaults of the bankers' cells: a `vault-base` container there, when the cell's
+    // bankers are of one bank.
+    let mut cell_vaults = BTreeMap::new();
+    if settings.banker_cell_vaults {
+        let base = super::terminals::reference_named(&rt.game, &settings.vault_base).map(FormId);
+        let mut cells: BTreeMap<FormId, Vec<&str>> = BTreeMap::new();
+        for (r, b) in &out {
+            if let Some(c) = cell_of(FormId(*r)) {
+                cells.entry(c).or_default().push(b.bank.as_str());
+            }
+        }
+        for (cell, list) in cells {
+            if list.iter().any(|b| !b.eq_ignore_ascii_case(list[0])) {
+                warn!("terminals: the bankers of cell {cell} are of {} banks: its containers are not vaults", list.len());
+                continue;
+            }
+            for r in world.placed.by_cell.get(&cell).into_iter().flatten() {
+                if base.is_some_and(|b| world.placed.get(*r).is_some_and(|p| p.base == b)) {
+                    cell_vaults.insert(r.0, list[0].to_string());
+                }
+            }
+        }
+    }
+    (out, cell_vaults)
+}
+
 /// A player's game, each frame (module notes): the server's list and pages to the screen,
 /// what the screen asks to the server.
 pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>, remote: Option<ResMut<nvf_play::terminal::RemoteTerminals>>) {
@@ -785,6 +1037,14 @@ pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>,
                 remote.refs = references.into_iter().collect();
             }
             Term::Page(p) => remote.pages.push(nvf_play::terminal::RemotePage { reference: p.reference, page: p.page, header: p.header, body: p.body, rows: p.rows, result: p.result, note: p.note, amount: p.amount }),
+            Term::Show { reference } => {
+                info!("terminals: the server shows {reference:08X}'s screen (a banker)");
+                remote.show.push(reference);
+            }
+            Term::OpenContainer { reference } => {
+                info!("terminals: the server opens container {reference:08X} (a vault)");
+                remote.open_container = Some(reference);
+            }
             _ => {}
         }
     }
@@ -798,5 +1058,43 @@ pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>,
             RemoteAsk::Close(reference) => Term::Close { reference },
         };
         link.send_reliable(None, repl::pack_term(&m));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// §26.105: a banker is used only standing there, alive, not fighting, within reach in
+    /// the player's space.
+    #[test]
+    fn a_banker_dead_fighting_gone_or_far_is_refused() {
+        let room = Some(FormId(0x0300_0800));
+        let at = |x: f32| Some((room, [x, 0.0, 0.0]));
+        assert_eq!(banker_refusal(at(0.0), at(200.0), true, false, false), None);
+        assert_eq!(banker_refusal(at(0.0), at(200.0), true, true, false), Some("bank.banker-dead"));
+        assert_eq!(banker_refusal(at(0.0), at(200.0), true, false, true), Some("bank.banker-busy"));
+        assert_eq!(banker_refusal(at(0.0), at(200.0), false, false, false), Some("bank.banker-gone"));
+        assert_eq!(banker_refusal(at(0.0), at(5000.0), true, false, false), Some("bank.banker-far"));
+        // Another space: as far as can be.
+        assert_eq!(banker_refusal(at(0.0), Some((Some(FormId(0x0300_08F2)), [0.0; 3])), true, false, false), Some("bank.banker-far"));
+        assert_eq!(banker_refusal(None, at(0.0), true, false, false), Some("bank.banker-far"));
+    }
+
+    /// §26.105: a banker's main page: its greeting over it, the vault's row before Exit; a
+    /// terminal's has neither.
+    #[test]
+    fn a_bankers_page_greets_and_offers_the_vault() {
+        let seen = |greeting: Option<&str>| Seen { name: "Benny".into(), bank: "Goodsprings Bank".into(), balance: 10, held: 5, frozen: false, rules: Rules::default(), to: None, choices: Vec::new(), left_today: None, greeting: greeting.map(str::to_string) };
+        let p = page(At::Main, 3, 7, &seen(Some("Welcome, Benny.")), "", &[], "en");
+        assert_eq!(p.body.first().map(String::as_str), Some("Welcome, Benny."));
+        assert_eq!(p.header, vec!["Goodsprings Bank".to_string()]);
+        assert_eq!(p.rows.len(), 6);
+        assert_eq!(p.rows[4].0, lang::text("en", "bank.menu-vault", &[]));
+        let p = page(At::Main, 3, 7, &seen(None), "", &[], "en");
+        assert_eq!(p.rows.len(), 5);
+        assert!(!p.body.iter().any(|l| l.contains("Welcome")));
+        let g = greeting("ru", "NVFBankVaultBank", "Банк Гудспрингса", "Бенни");
+        assert!(g.contains("Банк Гудспрингса") && g.contains("Бенни"), "{g}");
     }
 }

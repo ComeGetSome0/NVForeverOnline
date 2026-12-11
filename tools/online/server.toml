@@ -211,6 +211,17 @@ vault-weight = 200
 # The container the server's command bank vault-place puts down when the plugin's NVFBankVault
 # is not loaded (an Editor ID or a FormID).
 vault-base = "LootSafeEmpty"
+# Bankers (section 26.105): an actor whose Editor ID (its own or its base's) starts with
+# NVFBanker is one: NVFBankerPrimm banks at NVFBankVaultPrimm, plain NVFBanker at its cell's
+# bank. Others by their Editor ID (a reference's, or a base's: every reference of it), with
+# =<bank> after it, else the bank of its cell (NVFBankVault and the cell's Editor ID, first
+# letter upper case: cell banknovac banks at NVFBankVaultBanknovac). A talk with a banker
+# opens the bank; a master's merchant keeps its talk, the chat's /bank beside it opens it.
+# bankers = ["bankcashier", "VFSAtomicWranglerCashier=NVFBankVaultFreeside"]
+# The banks' names on their screens (else the cell's name, else the name above).
+# bank-names = ["NVFBankVaultBank=Goodsprings Bank"]
+# A container of vault-base's base (the game's safe) in a banker's cell is that bank's vault.
+banker-cell-vaults = true
 
 [party]
 # Parties of players (online-server.md section 26.84): made on the interaction wheel or with
