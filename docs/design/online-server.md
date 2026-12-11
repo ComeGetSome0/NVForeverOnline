@@ -7499,3 +7499,95 @@ under another password leaves the server's own `bots` not logged in ("that name 
 taken", then "wrong name or password"); `netbot.exe` run by hand with `NVF_NETBOT_NAME`
 and `NVF_NETBOT_PASSWORD` of its own gets round it, and such bots are judged as players
 (their circle at one height is refused as a move in the air, which is the bots' doing).
+
+### 26.100 AI levels of detail: what a server does less of for calm actors (2026-12-11)
+
+The owner's next step after §26.98: full AI, physics and hit volumes only where a player
+is near or there is a fight, something simpler elsewhere. What the spread-out test of
+§26.95 holds [observed, a counter in the AI step, since removed]: of about 540 living
+actors in the high process some 300 have no player within 4096 units (285 of them calm,
+30 with a body); about 190 actors have a body (the 3 x 3 squares round each player), 150
+of them calm; about 1290 agents are calm, 800-880 of them with no player near. The AI
+step of an actor in a fight costs 104-137 µs, of a calm one about 10.
+
+**Not done: taking the body from calm actors near players.** `detection::measure` walks
+the body entities (the rig, its transform), so an actor without one neither notices
+anybody nor is noticed [observed in the code]. Detection reaches 2500 units (5000
+outdoors), so every actor a player can meet needs its body. And a server sends no poses
+or idles: each player's game animates its own copies, so a server's bones matter only
+for the hit volumes its own actors' shots and blows are tried against.
+
+What a server does now, each with a test aid to set or switch it off:
+
+- **Far calm actors think when owed about a second** (`fnv_ai::Ai::unwatched`,
+  `far_seconds`; `residents::SERVER_FAR_SECONDS` 1.0, `NVF_SERVER_FAR_SECONDS`, 0 off). A
+  calm actor the server draws no body for, with no player within 4096 units of it (back
+  under 3072; looked over twice a second), waits at its calm turn until it is owed
+  0.75-1.25 of that time (`far_wait`, each actor its own share so they do not all fall
+  on one frame), then is updated for all of it: the navmesh walker passes corners and
+  stops at doors over a long step as over a short one. One with a body keeps every calm
+  turn: its body is drawn where its walker is, and would be put a second's walk on.
+- **Shown on its way between two updates** (`residents::Shown`, `Core::show_undrawn`,
+  read by `Residents::simulated_undrawn`). The players are sent such an actor's place
+  about three times a second while it walks; sent where its walker is, it would stand
+  for a second and then be a step on. It is sent on the straight way from where it was
+  shown to where its walker put it, over the time that step took at its speed, so one
+  update late; a jump (a door, a script's move, `nav::JUMP_STEP`) is shown at once.
+- **Calm actors' bones one frame in 12** (`locomotion::PoseRest`,
+  `SERVER_POSE_FRAMES`, `NVF_SERVER_POSE_FRAMES`, 1 off): the clips are still chosen and
+  moved on every frame, only the sampling into the bones waits, each actor on a frame
+  of its own. An actor that is not calm (alert, in a fight, searching) is sampled every
+  frame as before. [design: a calm actor's hit volumes are up to 0.4 s old on a server
+  running at 30 frames; a clip's wrap may be missed on a frame not sampled.]
+- **At most two controller moves a frame** (`nvf_play::phys::NPC_MOVES_A_FRAME`,
+  `npc_move_steps`; `SERVER_NPC_MOVES`, `NVF_SERVER_NPC_MOVES`, 0 off). A frame that
+  holds several physics steps (a server behind its rate holds three to five) moved
+  every actor's controller in every other step; now in at most two of them, each for
+  its share of the frame's time. One move a frame was faster still (82.5 against 88.9
+  ms then) but the drawn walkers' stops of more than 3 frames went from 240-346 to 1526,
+  so two it is.
+- **A standing body's transform is not written** (`nav::show_actor`): it was set every
+  frame to the same place, which marked the body changed and had transform propagation
+  redo all its bones.
+- **No hellos, chatter or talks without a player of its own** (`fnv_ai::Ai::social`
+  returns early on a server): the list it made over all 2300 agents every frame for them
+  was 2.4-2.7 ms, and its summary read 0 hellos, 0 conversations.
+
+**Measured** on the spread-out test (124 bots in 38 places, 170 s, profile build, 0
+panics in every run) [observed]: before any of it 100.2 and 93.9 ms a frame in two runs;
+with all of it 81.9 and 82.4 ms (p95 100.1 and 97.3), 12.1 and 11.9 fps; the same build
+with the three aids off (the last two points have none) 88.6 ms (p95 105.7), 11.1 fps.
+By span, on against off: `phys::tick` 12.2-12.4 against 15.6 (`npc_plan` 5.8-6.0 against
+8.6), `ai::update_high` 9.5-10.0 against 11.1, transform propagation 8.4-8.6 against
+10.3, `locomotion::drive` under the table against 1.8. The drawn walkers' stops of more
+than 3 frames: 313 and 285 against 304. The exit line (`levels summary`): 2.4 million
+calm updates left out, 0.49 million of them the far wait's, 795 far actors at the end.
+From §26.95's start: 194 -> about 82 ms.
+
+**Checked with a real client** over the agent bridge [observed, the profile build]:
+- Actors in the next cell (4700-5200 units, bodies on the server) walk the same with the
+  far wait on and off (the client's drawn places sampled ten times a second).
+- An actor two cells away, so without a body on the server and on the far wait
+  (`levels summary`: 16 such at the end, 73 thousand updates left out in 16 minutes): a
+  Goodsprings settler wandering 5100 units from the player. The client heard its place
+  every 0.34 s, 25-35 units on each time, and drew it 8-12 units every tenth of a second
+  with no stop inside a walk and no put-on (`NVF_ONLINE_NPC_TRACE`), as it drew the
+  settlers with a body.
+- A shot at a calm bighorner 500 units away hit (60 -> 48), the server's detection put
+  it in combat with the player (`Alert → Combat: detects Player`) and its AI chose to
+  flee. In another run a cazador found the player, killed it, and the respawn worked.
+
+**Not done, the next of the same kind**: the residents' scans that run every frame
+whatever the actors do (`process_levels`, `switch_navmeshes`, `tell_note`,
+`door_presence`, `keep_apart`: 1.0-1.5 ms each); effects and trigger tests rarer for far
+actors (about 1 ms each); the fight itself (7.5 ms for some 55 actors: the obstacle
+casts of a controller walk, path searches that fail every time); the physics query
+refresh (3.4 ms).
+
+Seen beside it, not looked into: a new account's character held the start kit twice
+(2 pistols, 400 rounds, 1100 caps with the daily 100); `/god` is kept with the account
+and toggles, and turned on while the player is down it leaves the player unable to
+move until it joins again; the bridge's `observe` lists the 3 x 3 cells and the
+persistent references only, so an actor two cells away is followed with
+`NVF_ONLINE_NPC_TRACE=<hex references>` on the client instead; a new account on a fresh
+server needs `--register`.
