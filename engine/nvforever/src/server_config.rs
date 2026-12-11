@@ -135,6 +135,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("safe-zones", "--safe-zones", Kind::File),
     ("snapshot-minutes", "--snapshot-minutes", Kind::Value),
     ("corpse-minutes", "--corpse-minutes", Kind::Value),
+    ("respawn-seconds", "--respawn-seconds", Kind::Value),
     ("predict", "--predict", Kind::Switch),
     ("tick-hz", "--tick-hz", Kind::Value),
     ("admins", "--admins", Kind::List),

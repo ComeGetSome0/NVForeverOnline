@@ -3810,12 +3810,14 @@ fn downed_body(
             return;
         }
         let since = *pres.downed_at.get_or_insert_with(|| {
-            info!("online: you died: what you carried is left where you fell; in {} seconds you can respawn", life::RESPAWN_AFTER);
+            info!("online: you died: what you carried is left where you fell; in {} seconds you can respawn", chars.life.wait());
             now
         });
         let (point, index, count) = chars.life.offered();
-        if now - since < life::RESPAWN_AFTER {
-            let seconds = (life::RESPAWN_AFTER - (now - since)).ceil().max(1.0) as u32;
+        // The server's wait (`respawn-seconds`), told with the body.
+        let wait = chars.life.wait();
+        if now - since < wait {
+            let seconds = (wait - (now - since)).ceil().max(1.0) as u32;
             *shown = Some(nvf_play::online::downed::Downed::Online { seconds, point, index, count });
             return;
         }
