@@ -2610,6 +2610,7 @@ pub(crate) fn run_scripts(
         // `script_trigger::update`, #2571).
         rt.game.loading = loading;
         if !rt.game.paused() {
+            let _span = info_span!("script::triggers").entered();
             crate::script_trigger::update(rt, &play, &phys, player_capsule, joining.is_some());
         }
         rt.game.cfg.frame_seconds = dt;
@@ -2629,7 +2630,10 @@ pub(crate) fn run_scripts(
         if rt.game.cost.is_none() && *PROFILED.get_or_init(|| std::env::var_os("NVF_PLAY_TEST_PROFILE").is_some()) {
             rt.game.cost = Some(Box::default());
         }
-        with_ray_caster(&mut phys, &play.0, location.world, || rt.game.tick());
+        {
+            let _span = info_span!("script::game_tick").entered();
+            with_ray_caster(&mut phys, &play.0, location.world, || rt.game.tick());
+        }
         if let Some(report) = rt.game.cost_report() {
             for line in report.lines() {
                 info!("{line}");

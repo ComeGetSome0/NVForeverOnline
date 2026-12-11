@@ -565,6 +565,17 @@ pub enum TriggerKind {
 }
 
 impl TriggerShape {
+    /// The radius of a sphere round [`TriggerShape::pos`] that holds the whole volume: a
+    /// capsule whose axis is farther from `pos` than this and its own radius cannot touch
+    /// it ([`TriggerShape::touches`]), which the trigger test uses to pass over the far ones.
+    pub fn bound_radius(&self) -> f32 {
+        let local = match self.kind {
+            TriggerKind::Box { half_extents: h } => (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt(),
+            TriggerKind::Sphere { radius } => radius.abs(),
+        };
+        local * self.scale_or_one()
+    }
+
     pub fn contains(&self, p: [f32; 3]) -> bool {
         let l = self.local(p);
         match self.kind {

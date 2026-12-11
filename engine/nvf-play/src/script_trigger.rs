@@ -367,10 +367,22 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
         let g = &rt.game;
         let space = |r: FormId| g.cell_of(r).map(|c| g.world.placed.world_of(c).unwrap_or(c));
         let trigger_space: HashMap<FormId, Option<FormId>> = shapes.iter().map(|(t, _)| (*t, space(*t))).collect();
+        // Each volume's space and the sphere that holds it: a capsule out of reach of
+        // the sphere cannot touch the volume, and is passed over without the full test
+        // (the same answers; with an online server's hundreds of actors and volumes the
+        // full test of every pair was most of this function, online-server.md §26.97).
+        let bounds: Vec<(Option<FormId>, [f32; 3], f32)> = shapes.iter().map(|(t, s)| (trigger_space.get(t).copied().flatten(), s.pos, s.bound_radius())).collect();
         for (a, cap) in who {
             let mine = space(a);
-            for (t, s) in &shapes {
-                if mine.is_some_and(|m| trigger_space.get(t).copied().flatten().is_some_and(|ts| ts != m)) {
+            let middle = [cap.feet[0], cap.feet[1], cap.feet[2] + cap.height * 0.5];
+            let reach = cap.radius.max(0.0) + cap.height.abs() * 0.5 + 1.0;
+            for ((t, s), (ts, at, bound)) in shapes.iter().zip(&bounds) {
+                if mine.is_some_and(|m| ts.is_some_and(|ts| ts != m)) {
+                    continue;
+                }
+                let d = [middle[0] - at[0], middle[1] - at[1], middle[2] - at[2]];
+                let far = bound + reach;
+                if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > far * far {
                     continue;
                 }
                 if s.touches(&cap) {

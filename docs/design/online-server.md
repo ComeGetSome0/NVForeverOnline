@@ -7363,3 +7363,51 @@ follows the places held and their actors, not the players. What leads: the actor
 controllers (`cast_shape` 37.6, `move_shape` 37.3, `npc_plan` 22.8, `phys::tick` 28.3),
 scripts 32.8, `residents::drive` 29.3, `ai::think` 22.9, `ai::update_moved` 17.2,
 `query_refresh` 13.9. The network is no longer among them.
+
+### 26.96 The actors' controllers at 30 moves a second (2026-12-11, online/interest-0)
+
+The server's frame is 1/30 s and its physics takes two steps in it, so each walking
+actor's character controller ran twice a frame. On an online server the actors are now
+moved every other physics step, over two steps' time (`nvf_play::phys::NPCS_HALF_RATE`,
+`fnv_phys::PhysWorld::plan_move_over`; the controller already takes any step length, the
+physics rate being a setting). The players' own characters and everything rapier steps
+keep the world's 60. Test aid `NVF_SERVER_NPC_FULL_RATE` keeps every step, to compare.
+
+The spread-out test of §26.95, same build with and without [observed, profile build]:
+work 194 -> 140 ms a frame, 5.3 -> 7.0 fps; `phys::tick` 37.4 -> 16.8 ms, `query_refresh`
+24.4 -> 11.9. (The run of §26.95 itself read 154 ms: a frame that long takes more
+physics steps, so the same build reads 150-195 from run to run.)
+Not checked yet with real clients: actors on stairs and in doorways at the longer step.
+
+### 26.97 Where the "scripts" time went: triggers, and a refresh a body (2026-12-11)
+
+New spans in the game's tick (`game::quest_scripts`, `game::ref_scripts`, `game::effects`,
+`game::packages`), round the trigger test and the tick (`script::triggers`,
+`script::game_tick`) and in the AI's update (`ai::update_high`, `ai::update_far`,
+`ai::walk`) showed [observed, the spread-out test, 1203 actors, 409 physics squares]:
+
+- **The scripts themselves cost nothing** (`script cost:` lines: about 5 ms a second in
+  all). Of `script::run_scripts`' 31.7 ms a frame the tick was 11 and **the trigger test
+  about 19**: every actor's capsule against every trigger volume of the loaded cells, a
+  40-step search a box. Now a volume is passed over when the capsule is out of reach of
+  the sphere that holds it (`TriggerShape::bound_radius`; the same answers):
+  `script::triggers` 2.3 ms, `run_scripts` 12.6.
+- **A broad-phase refresh for every body made or taken out**: an actor gets its
+  character when it starts to walk and loses it when it stops, each marked the world
+  dirty, and the next ray (the next actor's ground search) refreshed the whole broad
+  phase: 683 refreshes in 10 s, ten a frame, a millisecond each. On an online server a
+  character now comes and goes without the mark (`PhysWorld::set_lazy_characters`): the
+  next step's own detection takes it, so a query in the same frame does not see a
+  character just made (it had none before either) and passes over one taken out (rapier
+  resolves a listed collider in the set and leaves out one gone). 139 refreshes in 10 s;
+  `query_refresh` 10.2 -> 3.9 ms, `ai::walk` 8.0 -> 3.0. Test aid
+  `NVF_SERVER_EAGER_BODIES` keeps the refreshes.
+- Scripted references outside their players' own cells run their GameMode one tick in
+  three, each in its turn (`Game::calm_script_ticks`; GetSecondsPassed reads the time
+  since the script's own last run, so timers count the same). It saved about 3 ms, the
+  scripts being cheap: `game::ref_scripts` 2.0 ms. `NVF_SERVER_CALM_SCRIPTS=1` turns it off.
+
+The same test after all of it: work 137.7 -> 106.0 ms a frame (p95 153 -> 119), 7.2 -> 9.4
+fps; from §26.95's start 194 -> 106. What leads now: `residents::drive` 21.4 (`ai::think`
+15.4), `phys::tick` 15.2, `run_scripts` 12.6, `replicate` 8.2, `share_npcs` 6.5,
+PostUpdate 6.4, and about 19 ms in systems with no span of their own.

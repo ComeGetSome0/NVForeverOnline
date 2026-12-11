@@ -1581,7 +1581,19 @@ impl Ai {
     /// Actors out of the high process get their own, less frequent update
     /// ([`crate::process`]).
     pub fn update_moved(&mut self, game: &mut Game, nav: &NavGraph, dt: f32, open: &mut dyn Mover) {
+        self.update_high(game, nav, dt, open);
+        self.update_far(game, nav, dt);
+    }
+
+    /// [`Ai::update_moved`]'s first part: the actors in the high process. Its own call so
+    /// that an engine can time the two parts apart; [`Ai::update_far`] follows it.
+    pub fn update_high(&mut self, game: &mut Game, nav: &NavGraph, dt: f32, open: &mut dyn Mover) {
         self.step(game, nav, dt, open, false);
+    }
+
+    /// [`Ai::update_moved`]'s second part: the actors out of the high process, and what
+    /// each may do told to the game.
+    pub fn update_far(&mut self, game: &mut Game, nav: &NavGraph, dt: f32) {
         self.update_low(game, nav, dt);
         self.report_eligibility(game);
     }

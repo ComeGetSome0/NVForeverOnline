@@ -140,6 +140,10 @@ pub(in crate::online) fn online_areas(
     // An online server's physics holds its players' squares outdoors in its worldspace too
     // (P8): their actors get bodies and the real combat there, not `far_combat`'s.
     if let Some(p) = phys.as_deref_mut() {
+        // Its actors' characters come and go without a broad-phase refresh each (§26.97;
+        // test aid `NVF_SERVER_EAGER_BODIES` keeps the refreshes, to compare).
+        static LAZY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        p.world.set_lazy_characters(crate::online::server() && *LAZY.get_or_init(|| nvf_play::online_aid("NVF_SERVER_EAGER_BODIES").is_none()));
         let centres: Vec<(i32, i32)> = if p.space == nvf_play::phys::cells::Space::Exterior {
             srepl.areas.last.iter().filter_map(|(_, place, c)| matches!(place, Place::Exterior(w) if *w == p.worldspace).then_some(*c)).collect()
         } else {

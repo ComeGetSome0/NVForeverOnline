@@ -471,6 +471,9 @@ pub struct PhysWorld {
     /// Each actor's space when it is not the played one ([`PhysWorld::set_actor_space`]):
     /// its colliders made later (hit volumes, a ragdoll) go there too.
     pub(crate) actor_spaces: HashMap<u32, u8>,
+    /// A character added or taken out does not ask for a broad-phase refresh
+    /// ([`PhysWorld::set_lazy_characters`]).
+    pub(crate) lazy_characters: bool,
     /// Colliders changed since the broad phase was last updated.
     dirty: bool,
     /// Which [`DirtyBy`] marked it since the last refresh or step (a bit each;
@@ -559,6 +562,7 @@ impl PhysWorld {
             gore: BTreeMap::new(),
             materials: HashMap::new(),
             shells: HashMap::new(),
+            lazy_characters: false,
             dirty: false,
             dirty_by: 0,
             refresh_stats: RefreshStats::default(),
@@ -886,6 +890,16 @@ impl PhysWorld {
     }
 
     pub(crate) fn remove_body(&mut self, b: RigidBodyHandle) {
+        self.remove_body_unmarked(b);
+        self.mark_dirty(DirtyBy::Bodies);
+    }
+
+    /// [`PhysWorld::remove_body`] without asking for a refresh: the body and its colliders
+    /// are gone at once, and a query before the next refresh or step passes over what the
+    /// broad phase still lists of them (rapier resolves a listed collider in the collider
+    /// set and leaves out one no longer there [observed: rapier3d 0.36.1,
+    /// `query_pipeline.rs`, `get_unknown_gen`]).
+    pub(crate) fn remove_body_unmarked(&mut self, b: RigidBodyHandle) {
         if let Some(body) = self.w.bodies.get(b) {
             for c in body.colliders() {
                 self.materials.remove(c);
@@ -894,7 +908,17 @@ impl PhysWorld {
         }
         self.w.remove_body(b);
         self.before.forget(b);
-        self.mark_dirty(DirtyBy::Bodies);
+    }
+
+    /// Characters added or taken out no longer ask for a broad-phase refresh before the
+    /// next query (`on`): the next step's own collision detection takes them, so until
+    /// then a query does not see a character just added, and no longer sees one taken
+    /// out. For a world whose characters come and go many times a second with queries
+    /// between (an online server's actors as they start and stop walking: about ten
+    /// refreshes a frame of a millisecond each, online-server.md §26.97). Off, as
+    /// everywhere else, every query sees every character.
+    pub fn set_lazy_characters(&mut self, on: bool) {
+        self.lazy_characters = on;
     }
 
     /// Move the keyframed body of collision object `object` (its index in the list given
@@ -1492,6 +1516,7 @@ impl PhysWorld {
             gore: self.gore.clone(),
             materials: self.materials.clone(),
             shells: self.shells.clone(),
+            lazy_characters: self.lazy_characters,
             dirty: self.dirty,
             dirty_by: self.dirty_by,
             refresh_stats: self.refresh_stats,

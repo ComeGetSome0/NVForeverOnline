@@ -61,6 +61,10 @@ pub(in crate::online) fn server_setup(
     }
     // `IsOnlineServer`, and the players are the stand-ins only (`fnv_game::online_fns`).
     rt.game.online_server = true;
+    // Scripted references outside the players' own cells run one tick in three (§26.97;
+    // `NVF_SERVER_CALM_SCRIPTS` sets another, 1: every tick, for measuring).
+    static CALM_SCRIPTS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    rt.game.calm_script_ticks = *CALM_SCRIPTS.get_or_init(|| nvf_play::online_aid("NVF_SERVER_CALM_SCRIPTS").and_then(|v| v.parse().ok()).unwrap_or(3));
     // Zones take their minimum level, or the first player's (`respawn`, §26.28).
     rt.game.zone_level_min = super::respawn::zone_level_min();
     // Nobody sits at the server to close a menu: a box that asks nothing is answered with

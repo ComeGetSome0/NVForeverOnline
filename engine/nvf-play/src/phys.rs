@@ -456,6 +456,10 @@ pub struct NpcBody {
 /// [design, after the 50-player profile of 2026-11-30: every actor's move was planned at
 /// every step, standing or not].
 pub static NPCS_REST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// An online server's actors are moved every other physics step, over two steps' time
+/// (`player::step_npcs_alone`, online-server.md §26.96): 30 moves a second at the 60 steps
+/// the world takes, the server's own frame rate. Off everywhere else.
+pub static NPCS_HALF_RATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Steps standing still before an actor rests ([`NPCS_REST`]).
 pub const REST_STEPS: u8 = 3;

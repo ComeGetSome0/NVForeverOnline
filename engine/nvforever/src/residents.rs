@@ -603,6 +603,7 @@ impl Mover for PhysMover<'_> {
     }
 
     fn walk(&mut self, actor: FormId, walker: &mut Walker, nav: &NavGraph, dt: f32) -> Option<WalkEvent> {
+        let _span = info_span!("ai::walk").entered();
         let id = actor.0;
         if self.held.contains(&id) {
             // Its body stops too: the character keeps the last velocity it was given, and
@@ -2963,7 +2964,12 @@ impl Core {
             // Every high-process actor's update and the low-process ones due (package,
             // goal and walk; path searches are `nav::find_path` inside).
             let _span = info_span!("ai::update_moved").entered();
-            self.ai.update_moved(game, &nav.graph, dt, &mut mover);
+            {
+                let _span = info_span!("ai::update_high").entered();
+                self.ai.update_high(game, &nav.graph, dt, &mut mover);
+            }
+            let _span = info_span!("ai::update_far").entered();
+            self.ai.update_far(game, &nav.graph, dt);
         }
         if let Some(mut probe) = self.sandbox_interrupt.take() {
             probe.tick(self, game, phys.as_deref());
@@ -3901,6 +3907,11 @@ pub fn drive(
     if res.core.ai.calm_frames != calm {
         res.core.ai.calm_frames = calm;
         nvf_play::phys::NPCS_REST.store(calm > 1, std::sync::atomic::Ordering::Relaxed);
+        // Its actors' controllers at 30 moves a second (§26.96; test aid
+        // `NVF_SERVER_NPC_FULL_RATE` keeps every step, to compare).
+        let half = crate::online::server() && nvf_play::online_aid("NVF_SERVER_NPC_FULL_RATE").is_none();
+        nvf_play::phys::NPCS_HALF_RATE.store(half, std::sync::atomic::Ordering::Relaxed);
+        info!("ai: an online server's actors are moved by physics every other step: {half}");
         info!("ai: calm actors (not alert, fighting, searching or talking) are updated one frame in {calm} (an online server's; 0 or 1: every frame); actors at rest are left out of the physics steps: {}", calm > 1);
     }
     // The game state: this module's, or the game being played (once its data is in).

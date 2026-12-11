@@ -1827,7 +1827,7 @@ fn move_npcs(
     let plan = |b: &mut crate::phys::NpcBody, v: [f32; 2]| {
         b.prev_feet = b.ch.feet;
         let was_footing = crate::phys::step_lift::footing(&b.ch);
-        let (s, push) = reader.plan_move(&mut b.ch, CharacterInput { velocity: v, jump: std::mem::take(&mut b.jump), ..Default::default() });
+        let (s, push) = reader.plan_move_over(&mut b.ch, CharacterInput { velocity: v, jump: std::mem::take(&mut b.jump), ..Default::default() }, dt);
         (was_footing, s, push)
     };
     let plans: Vec<_> = if moving.len() < PARALLEL_MOVES {
@@ -1868,7 +1868,16 @@ fn step_npcs_alone(
     fell: &mut MessageWriter<crate::falls::Fell>,
 ) -> Option<usize> {
     use crate::blocking::{clip, Block, Push, PLAYER};
-    let dt = world.params.dt;
+    // An online server's actors move every other step, over two steps' time
+    // (`phys::NPCS_HALF_RATE`): on the step between they stand where the last left them.
+    let half = crate::phys::NPCS_HALF_RATE.load(std::sync::atomic::Ordering::Relaxed);
+    if half && world.steps() % 2 == 1 {
+        for b in npcs.values_mut() {
+            b.prev_feet = b.ch.feet;
+        }
+        return None;
+    }
+    let dt = if half { world.params.dt * 2.0 } else { world.params.dt };
     let mut listed = None;
     let mut walking: Vec<[f32; 2]> = npcs.values().map(|b| b.velocity).collect();
     for n in npcs.values_mut() {

@@ -1913,6 +1913,13 @@ pub struct Game<'a> {
     /// This game is an online server (nvforever `--server`): `IsOnlineServer`, and the
     /// players are the stand-ins only (`crate::online_fns`).
     pub online_server: bool,
+    /// An online server's scripted references outside its players' own cells
+    /// ([`Game::online_cells`]) run their GameMode one tick in this many, each in its turn
+    /// (0 or 1: every tick). GetSecondsPassed reads the time since the script's last run,
+    /// so a timer counts the same [design: online-server.md §26.97].
+    pub calm_script_ticks: u32,
+    /// The ticks counted, for those turns.
+    pub calm_script_tick: u32,
     /// An online server with no player of its own (nvforever `--server`, online-server.md
     /// §20, phase G): `player` with no subject names nobody ([`Game::as_subject`]).
     pub no_player: bool,
@@ -3081,6 +3088,8 @@ impl<'a> Game<'a> {
             quest_rules: None,
             online_services: false,
             online_server: false,
+            calm_script_ticks: 0,
+            calm_script_tick: 0,
             no_player: false,
             player_named_nobody: std::sync::atomic::AtomicU64::new(0),
             online_participants: BTreeMap::new(),
@@ -5113,6 +5122,8 @@ impl<'a> Game<'a> {
     /// plugins' message boxes, which opened one at a time as their start-game quests
     /// ran, each after the previous one was closed, layer5-captures.md §10.1–10.2].
     pub fn tick(&mut self) {
+        // Spans for profiling (an engine's profile build lists them) [design].
+        let span = tracing::info_span!("game::tick_start").entered();
         self.frame += 1;
         self.temp_refs.clear();
         // JIP's key events (`crate::nvse_jam`) and control events (`jip_keys`); JAM's
@@ -5266,12 +5277,18 @@ impl<'a> Game<'a> {
         let subject = self.open_menu_code().filter(|_| in_menu).map(|m| Value::Num(m as f64));
         // ToggleScripts: no per-frame block runs (`functions::toggles`).
         let scripts = !self.toggles.scripts_off;
+        drop(span);
+        let span = tracing::info_span!("game::quest_scripts").entered();
         self.quest_scripts_tick(in_menu, ev, subject);
+        drop(span);
         // Personal quests (`crate::personal`): each player's copy runs with that player
         // as the subject.
+        let span = tracing::info_span!("game::personal_quests").entered();
         for p in self.personal_owners() {
             self.with_subject(p, |g| g.quest_scripts_tick(in_menu, ev, subject));
         }
+        drop(span);
+        let span = tracing::info_span!("game::ref_scripts").entered();
         let held = |g: &Game| !in_menu && !g.no_pause && g.in_menu();
         let mut active = if scripts && world_logic { self.active_refs() } else { Vec::new() };
         // A guest's doctor runs here while it sees to the guest (`crate::online::services`).
@@ -5283,9 +5300,16 @@ impl<'a> Game<'a> {
         }
         // Doors opened or closed since the last frame, by anyone (OnOpen, OnClose).
         self.watch_doors(&active);
+        // An online server's: away from its players' own cells, one tick in a few.
+        let calm = if self.online_server && !in_menu { self.calm_script_ticks } else { 0 };
+        self.calm_script_tick = self.calm_script_tick.wrapping_add(1);
+        let turn = self.calm_script_tick;
         for r in active {
             if held(self) {
                 break;
+            }
+            if calm > 1 && r.0.wrapping_add(turn) % calm != 0 && !own.contains(&r) && self.cell_of(r).is_some_and(|c| !self.online_cells.contains(&c)) {
+                continue;
             }
             // Not placed by the engine yet (`Game::scripts_held`).
             if self.scripts_held.contains(&r) {
@@ -5327,6 +5351,8 @@ impl<'a> Game<'a> {
                 }
             }
         }
+        drop(span);
+        let span = tracing::info_span!("game::effects").entered();
         let holder = FormId::PLAYER_REF;
         for (item, script) in if scripts { self.carried_scripts(holder, ev) } else { Vec::new() } {
             if held(self) {
@@ -5383,6 +5409,8 @@ impl<'a> Game<'a> {
         for p in self.personal_talkers() {
             self.with_subject(p, |g| g.update_dialogue(dt));
         }
+        drop(span);
+        let _span = tracing::info_span!("game::packages").entered();
         if self.menu.is_none() || self.no_pause {
             if world_logic {
                 self.tick_packages();
