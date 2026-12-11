@@ -40,6 +40,7 @@ use super::server::ops::{Command, Holder, How, Key, Live, Loose as KeptLoose, Op
 use nvf_net::repl::{self, comp, ActorPose, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
+use bevy::tasks::{ComputeTaskPool, ParallelSliceMut};
 use nvf_net::sessions::SessionId;
 use bevy::text::FontSize;
 
@@ -936,75 +937,153 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
     if sweep {
         h.last_sweep = now;
     }
-    let dead = |x: FormId| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(x));
+    // Who of the drawn actors is dead in the game, read once for every player's part
+    // (the game itself is not shared between the threads below).
+    let dead: HashSet<u32> = {
+        let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+        h.host_npcs.iter().map(|n| n.reference).filter(|&r| game.is_some_and(|g| g.is_dead(FormId(r)))).collect()
+    };
     let rolls = aw.and_then(|w| w.rolls.lock().ok().map(|m| m.clone())).unwrap_or_default();
-    for &(id, place, feet, yaw) in &guests {
-        let shadow = h.shadows.entry(id).or_default();
-        let forced = h.forced.remove(&id).unwrap_or_default();
-        let mut changes = Vec::new();
-        let asked = answer.iter().find(|a| a.id == id);
-        // An interior asked about goes whole: what this world changed and put back too (a
-        // guest may hold it as it was at an earlier visit).
-        let whole = asked.is_some_and(|a| matches!(a.place, Place::Interior(_)));
-        let mut consider = |rf: FormId, changes: &mut Vec<Change>, force: bool| {
-            let Some(values) = world_values(&sim.world, rf) else { return };
-            // Made and taken away before this guest was ever sent it (§26.50): nothing to
-            // make there. Not a shared item: a guest's own drop has its number.
-            if gone_unseen(rf, shadow.of(rf.0).next().is_some(), &values) {
-                return;
-            }
-            for v in values {
-                let new = shadow.of(rf.0).all(|s| s.comp() != v.comp());
-                if !force && !whole && new && is_authored(&sim.world, rf, &v) {
-                    continue;
+    // A sweep's references: all the world changed, the same for every player.
+    let changed: Vec<FormId> = if sweep { sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF).collect() } else { Vec::new() };
+    // Each player's own part of the stream taken out for the tick, worked on at once on
+    // the compute pool (each part reads the world and writes only its own), then sent
+    // and put back in the players' order (online-server.md §26.98).
+    let mut work: Vec<GuestTick> = guests
+        .iter()
+        .map(|&(id, place, feet, yaw)| GuestTick {
+            id,
+            place,
+            feet,
+            yaw,
+            shadow: h.shadows.remove(&id).unwrap_or_default(),
+            forced: h.forced.remove(&id).unwrap_or_default(),
+            sent_at: h.sent_at.remove(&id),
+            poses: h.poses.remove(&id).unwrap_or_default(),
+            seen: 0,
+            items: Vec::new(),
+            changed: 0,
+            near: Vec::new(),
+            out: Vec::new(),
+        })
+        .collect();
+    {
+        let _span = info_span!("replicate::players").entered();
+        let (world, dirty, host_npcs, host_rest) = (&sim.world, &h.dirty, &h.host_npcs, &r.host_rest);
+        let (answer, dead, rolls, changed) = (&answer, &dead, &rolls, &changed);
+        let tick = |g: &mut GuestTick| {
+            let (id, place, feet, yaw) = (g.id, g.place, g.feet, g.yaw);
+            let shadow = &mut g.shadow;
+            let forced = &g.forced;
+            let mut changes = Vec::new();
+            let asked = answer.iter().find(|a| a.id == id);
+            // An interior asked about goes whole: what this world changed and put back too (a
+            // guest may hold it as it was at an earlier visit).
+            let whole = asked.is_some_and(|a| matches!(a.place, Place::Interior(_)));
+            let mut consider = |rf: FormId, changes: &mut Vec<Change>, force: bool| {
+                let Some(values) = world_values(world, rf) else { return };
+                // Made and taken away before this guest was ever sent it (§26.50): nothing to
+                // make there. Not a shared item: a guest's own drop has its number.
+                if gone_unseen(rf, shadow.of(rf.0).next().is_some(), &values) {
+                    return;
                 }
-                if shadow.take(rf.0, &v) || force {
-                    changes.push(Change { reference: rf.0, value: v });
+                for v in values {
+                    let new = shadow.of(rf.0).all(|s| s.comp() != v.comp());
+                    if !force && !whole && new && is_authored(world, rf, &v) {
+                        continue;
+                    }
+                    if shadow.take(rf.0, &v) || force {
+                        changes.push(Change { reference: rf.0, value: v });
+                    }
+                }
+            };
+            if sweep {
+                for &rf in changed {
+                    if in_area(world, rf, place, feet) {
+                        g.seen += 1;
+                        consider(rf, &mut changes, forced.contains(&rf.0));
+                    }
+                }
+            } else {
+                for &rf in dirty.iter().filter(|&&k| k != FormId::PLAYER_REF) {
+                    if in_area(world, rf, place, feet) {
+                        consider(rf, &mut changes, forced.contains(&rf.0));
+                    }
                 }
             }
+            for &f in forced.iter().filter(|&&f| !dirty.contains(&FormId(f))) {
+                if !sweep || !in_area(world, FormId(f), place, feet) {
+                    consider(FormId(f), &mut changes, true);
+                }
+            }
+            // The actors the host draws near this guest (P4): Life and Anim each tick, Look on
+            // a sweep.
+            for n in host_npcs.iter().filter(|n| npc_near(n, place, feet)) {
+                let rf = FormId(n.reference);
+                let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead.contains(&n.reference) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
+                if sweep || shadow.of(n.reference).all(|s| s.comp() != comp::LOOK) {
+                    let worn = world.equipment(rf).unwrap_or_default().into_iter().map(|w| w.0).collect();
+                    let level = aw.map_or(fnv_sim::zones::LevelAt::plain(0), |w| w.level(n.reference));
+                    vals.push(Value::Look { base: n.base, level: level.level, all_levels: level.all_levels, rolls: rolls.get(&n.reference).copied().unwrap_or(0).min(127) as u8, worn });
+                }
+                // Its body as it lies at rest here ([`corpses_out`]).
+                if let Some(p) = host_rest.get(&n.reference) {
+                    vals.push(p.clone());
+                }
+                for v in vals {
+                    if shadow.take(n.reference, &v) {
+                        changes.push(Change { reference: n.reference, value: v });
+                    }
+                }
+            }
+            if !changes.is_empty() {
+                let sent_at = g.sent_at.get_or_insert_with(HashMap::new);
+                sent_at.retain(|_, t| now - *t < SETTLE);
+                for c in &changes {
+                    sent_at.insert(c.reference, now);
+                }
+                g.items = repl::pack_changes(&changes, ITEM);
+            }
+            g.changed = changes.len();
+            // The syncing screen's answer names the NPCs near.
+            if asked.is_some() {
+                g.near = host_npcs.iter().filter(|n| n.space != 0 && npc_near(n, place, feet)).map(|n| n.reference).collect();
+            }
+            // The compact actor stream.
+            let sent = &mut g.poses;
+            let eye = [feet[0], feet[1], feet[2] + 120.0];
+            for n in host_npcs.iter().filter(|n| npc_near(n, place, feet)) {
+                let pose = ActorPose { reference: n.reference, feet: n.feet, heading: n.heading, pitch: n.pitch, flags: n.flags, attacks: n.attacks, health: n.health }.quantised();
+                let d = (n.feet[0] - feet[0]).hypot(n.feet[1] - feet[1]);
+                let hz = repl::pose_hz(d, repl::in_view(eye, yaw, n.feet));
+                let go = match sent.get(&n.reference) {
+                    None => true,
+                    Some((at, last)) => {
+                        let age = now - at;
+                        (age + 1e-3 >= 1.0 / hz && *last != pose) || age >= KEEP_ALIVE
+                    }
+                };
+                if go {
+                    sent.insert(n.reference, (now, pose));
+                    g.out.push(pose);
+                }
+            }
+            sent.retain(|_, (at, _)| now - *at < 10.0);
         };
-        let mut seen = 0usize;
-        if sweep {
-            let refs: Vec<FormId> = sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF).collect();
-            for rf in refs {
-                if in_area(&sim.world, rf, place, feet) {
-                    seen += 1;
-                    consider(rf, &mut changes, forced.contains(&rf.0));
-                }
-            }
-            h.interest.insert(id, seen);
+        static SERIAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if work.len() < PARALLEL_PLAYERS || *SERIAL.get_or_init(|| nvf_play::online_aid("NVF_SERVER_REPLICATE_SERIAL").is_some()) {
+            work.iter_mut().for_each(tick);
         } else {
-            for &rf in h.dirty.iter().filter(|&&k| k != FormId::PLAYER_REF) {
-                if in_area(&sim.world, rf, place, feet) {
-                    consider(rf, &mut changes, forced.contains(&rf.0));
-                }
-            }
+            work.par_chunk_map_mut(ComputeTaskPool::get(), PLAYER_CHUNK, |_, chunk| chunk.iter_mut().for_each(&tick));
         }
-        for &f in forced.iter().filter(|&&f| !h.dirty.contains(&FormId(f))) {
-            if !sweep || !in_area(&sim.world, FormId(f), place, feet) {
-                consider(FormId(f), &mut changes, true);
-            }
+    }
+    let _span = info_span!("replicate::send").entered();
+    for g in work {
+        let id = g.id;
+        if sweep {
+            h.interest.insert(id, g.seen);
         }
-        // The actors the host draws near this guest (P4): Life and Anim each tick, Look on
-        // a sweep.
-        for n in h.host_npcs.iter().filter(|n| npc_near(n, place, feet)) {
-            let rf = FormId(n.reference);
-            let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead(rf) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
-            if sweep || shadow.of(n.reference).all(|s| s.comp() != comp::LOOK) {
-                let worn = sim.world.equipment(rf).unwrap_or_default().into_iter().map(|w| w.0).collect();
-                let level = aw.map_or(fnv_sim::zones::LevelAt::plain(0), |w| w.level(n.reference));
-                vals.push(Value::Look { base: n.base, level: level.level, all_levels: level.all_levels, rolls: rolls.get(&n.reference).copied().unwrap_or(0).min(127) as u8, worn });
-            }
-            // Its body as it lies at rest here ([`corpses_out`]).
-            if let Some(p) = r.host_rest.get(&n.reference) {
-                vals.push(p.clone());
-            }
-            for v in vals {
-                if shadow.take(n.reference, &v) {
-                    changes.push(Change { reference: n.reference, value: v });
-                }
-            }
-        }
+        let asked = answer.iter().find(|a| a.id == id);
         // A snapshot (online-server.md §26.50): its start, its changes, then its end with
         // their count, in that order on the one stream.
         if let Some(a) = asked {
@@ -1012,53 +1091,61 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
                 link.send_to(id, item);
             }
         }
-        if !changes.is_empty() {
-            let sent_at = h.sent_at.entry(id).or_default();
-            sent_at.retain(|_, t| now - *t < SETTLE);
-            for c in &changes {
-                sent_at.insert(c.reference, now);
-            }
-            *h.changes_sent.entry(id).or_default() += changes.len() as u64;
-            for item in repl::pack_changes(&changes, ITEM) {
+        if g.changed > 0 {
+            *h.changes_sent.entry(id).or_default() += g.changed as u64;
+            for item in g.items {
                 link.send_to(id, item);
             }
         }
         // The syncing screen's answer, after the sweep's changes on the same stream.
         if let Some(a) = asked {
-            let near: Vec<u32> = h.host_npcs.iter().filter(|n| n.space != 0 && npc_near(n, place, feet)).map(|n| n.reference).collect();
-            info!("replication: player {} is synced ({}) after {:.2} s: {} changes of its area and {} NPCs sent before the answer", id.slot() + 1, a.serial, now - a.at, changes.len(), near.len());
-            let mut effects: Vec<Effect> = near.chunks(200).map(|c| Effect::Here { serial: a.serial, npcs: c.to_vec() }).collect();
-            effects.push(Effect::Sync { serial: a.serial, done: true, place: a.place, feet: a.feet, count: changes.len() as u32 });
+            info!("replication: player {} is synced ({}) after {:.2} s: {} changes of its area and {} NPCs sent before the answer", id.slot() + 1, a.serial, now - a.at, g.changed, g.near.len());
+            let mut effects: Vec<Effect> = g.near.chunks(200).map(|c| Effect::Here { serial: a.serial, npcs: c.to_vec() }).collect();
+            effects.push(Effect::Sync { serial: a.serial, done: true, place: a.place, feet: a.feet, count: g.changed as u32 });
             for item in repl::pack_effects(&effects, ITEM) {
                 link.send_to(id, item);
             }
         }
-        // The compact actor stream.
-        let sent = h.poses.entry(id).or_default();
-        let mut poses = Vec::new();
-        let eye = [feet[0], feet[1], feet[2] + 120.0];
-        for n in h.host_npcs.iter().filter(|n| npc_near(n, place, feet)) {
-            let pose = ActorPose { reference: n.reference, feet: n.feet, heading: n.heading, pitch: n.pitch, flags: n.flags, attacks: n.attacks, health: n.health }.quantised();
-            let d = (n.feet[0] - feet[0]).hypot(n.feet[1] - feet[1]);
-            let hz = repl::pose_hz(d, repl::in_view(eye, yaw, n.feet));
-            let go = match sent.get(&n.reference) {
-                None => true,
-                Some((at, last)) => {
-                    let age = now - at;
-                    (age + 1e-3 >= 1.0 / hz && *last != pose) || age >= KEEP_ALIVE
-                }
-            };
-            if go {
-                sent.insert(n.reference, (now, pose));
-                poses.push(pose);
-            }
+        if !g.out.is_empty() {
+            link.send_actors(id.slot(), &g.out);
         }
-        sent.retain(|_, (at, _)| now - *at < 10.0);
-        if !poses.is_empty() {
-            link.send_actors(id.slot(), &poses);
+        h.shadows.insert(id, g.shadow);
+        if let Some(at) = g.sent_at {
+            h.sent_at.insert(id, at);
         }
+        h.poses.insert(id, g.poses);
     }
     h.dirty.clear();
+}
+
+/// At least this many players' parts of a replication tick are worked on at once on the
+/// compute pool, in chunks of [`PLAYER_CHUNK`] [engineering choice: fewer are done sooner
+/// than the tasks are handed out]. Test aid `NVF_SERVER_REPLICATE_SERIAL` does them in
+/// turn, to compare.
+const PARALLEL_PLAYERS: usize = 8;
+const PLAYER_CHUNK: usize = 4;
+
+/// One player's part of a replication tick ([`host_side`]): its own state of the stream,
+/// taken out for the tick, and what the tick found to send it.
+struct GuestTick {
+    id: SessionId,
+    place: Place,
+    feet: [f32; 3],
+    yaw: f32,
+    shadow: Shadow,
+    forced: BTreeSet<u32>,
+    /// `None`: none kept yet (kept from its first change on).
+    sent_at: Option<HashMap<u32, f32>>,
+    poses: HashMap<u32, (f32, ActorPose)>,
+    /// Found: what its area held, at a sweep.
+    seen: usize,
+    /// Found: its changes, packed, and how many they are.
+    items: Vec<Vec<u8>>,
+    changed: usize,
+    /// Found, for a player whose ask is answered this tick: the NPCs near it.
+    near: Vec<u32>,
+    /// Found: the poses to send it.
+    out: Vec<ActorPose>,
 }
 
 /// The changes of one item to apply now, in order: a world component (enabled, place,

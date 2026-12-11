@@ -7411,3 +7411,57 @@ The same test after all of it: work 137.7 -> 106.0 ms a frame (p95 153 -> 119), 
 fps; from §26.95's start 194 -> 106. What leads now: `residents::drive` 21.4 (`ai::think`
 15.4), `phys::tick` 15.2, `run_scripts` 12.6, `replicate` 8.2, `share_npcs` 6.5,
 PostUpdate 6.4, and about 19 ms in systems with no span of their own.
+
+### 26.98 Threads: what runs side by side, and what grew with the players (2026-12-11)
+
+The owner's step 4: threads. What was tried and found on the spread-out test of §26.95
+[observed, profile build; the same build reads 93-99 ms from run to run]:
+
+- **Bevy's multithreaded executor for `Update`** (`NVF_PLAY_TEST_UPDATE_EXECUTOR=multi`):
+  106.0 -> 107.5 ms, nothing. The long systems (the residents' AI, the physics step, the
+  scripts, replication) each hold the game's state, the simulation or the collision
+  world for writing, so the executor runs them in turn whatever it is.
+- **Already on the compute pool**: the actors' moves (`player::move_npcs`,
+  `PhysWorld::plan_move`, which only reads the world), detection's rays and its
+  hostility asks (`detection.rs`), transform propagation.
+- **Replication, each player's part at once** (`replication::host_side`): each player's
+  own state of the stream (its shadow, what it was last sent, its poses) is taken out
+  for the tick as a `GuestTick`, the parts are worked on the compute pool (they read
+  the world and write only their own), then sent and put back in the players' order.
+  Who of the drawn actors is dead is read once before, the game not being shared
+  between threads; a sweep's list of changed references is made once, not once a
+  player. `replication::replicate` 8.2 -> 2.1 ms. Test aid `NVF_SERVER_REPLICATE_SERIAL`
+  does the parts in turn.
+- **The AI and the scripts are not split by place**: `fnv_ai::Ai::step_actor` and the
+  script VM take the whole `Game` for writing for every actor (awareness, packages,
+  values, quests, globals), and the mover writes the collision world. Places side by
+  side need that state split by place first [design: weeks of work; not started].
+
+What the spans showed beside it, each growing with the players or the actors, and cut:
+
+- `share_npcs` asked every actor every frame whether it would attack a player
+  (`Game::would_attack`, 4.4 of its 6.3 ms): asked `HEALTH_EVERY` (0.25 s) apart now and
+  kept between; who fights a player is still read every frame. 6.3 -> 3.4 ms. The list
+  of what each drawn actor wears, made every frame and thrown away, is no longer made.
+- `residents::simulated` walked every player's area for every resident (124 areas,
+  2300 residents a frame): the areas are one set now (`Streamer::online_index`, set
+  with `online_areas`), and the AI's loaded area takes them one a space
+  (`AreaIndex::merged`; `LoadedArea::holds` says the same). `ai::process_levels`
+  3.6 -> 1.3 ms.
+- The loaded actors' abilities and worn enchantments were looked over every tick
+  (`Game::sync_loaded_actor_effects`, 4.2 ms): on an online server one tick in
+  `Game::calm_script_ticks`, the players' own every tick
+  (`sync_loaded_actor_effects_tick`); an actor a script asks about is still brought up
+  to date at once. 4.2 -> 2.2 ms. [design: an enchanted thing put on an NPC takes hold up
+  to two ticks later.]
+
+The test after all of it: work 106.0 -> 92.6 and 98.8 ms a frame in two runs (p95 126 and
+121), 9.4 -> 11.0 and 10.2 fps; from §26.95's start 194 -> about 95. What leads now:
+`residents::drive` 19-22 (`ai::update_high` 10-12), `phys::tick` 16, `run_scripts` 10.5
+(the package scan 3.1: about 8 ms every 0.25 s), PostUpdate 6.5, `share_npcs` 3.4.
+
+**Open, seen once**: one run of the same build (bots joined 2.9 s into a start's loading
+screen that then stayed up 43 s; 363 cells and 388 residents drawn under it, 9260 files
+read) held 17.9 GB for the whole run, not 4.2, and its frame was 127 ms. A run with the
+bots in 0.4 s into the start (start 17 s, 385 residents under the screen) held 4.4 GB,
+and two more runs 4.2. Not explained; the start with players already in is where to look.

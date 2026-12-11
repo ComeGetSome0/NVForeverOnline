@@ -291,6 +291,10 @@ pub struct Streamer {
     /// (`online::replication`). Not drawn here; their residents run in the high process as
     /// those drawn do (`residents::simulated`).
     pub online_areas: Vec<fnv_ai::LoadedArea>,
+    /// [`Streamer::online_areas`] as one set, for a lookup each (set with them,
+    /// `online::areas`): with a hundred players a walk over every area for every
+    /// resident was the residents' whole sorting (online-server.md §26.98).
+    pub online_index: crate::residents::AreaIndex,
     /// An online server's players' interiors drawn beside its own place, each its one
     /// cell (P8; `online::areas`): their actors are drawn and fight there.
     pub extra_interiors: HashMap<u32, Entity>,

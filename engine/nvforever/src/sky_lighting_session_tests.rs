@@ -153,6 +153,7 @@ fn test_streamer(interior: Option<u32>) -> crate::world::Streamer {
         model_overrides: Default::default(),
         travels: 0,
         online_areas: Vec::new(),
+        online_index: Default::default(),
         extra_interiors: Default::default(),
     }
 }

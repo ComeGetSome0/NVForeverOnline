@@ -663,10 +663,14 @@ impl<'a> Game<'a> {
     /// [our choice; observed: switch delays after a boundary are spread, not equal].
     pub(crate) fn tick_packages(&mut self) {
         let Some(interval) = self.cfg.package_interval.filter(|i| *i > 0.0) else { return };
-        self.end_timed_packages();
+        {
+            let _span = tracing::info_span!("packages::end_timed").entered();
+            self.end_timed_packages();
+        }
         if self.time < self.package_scan_due {
             return;
         }
+        let _span = tracing::info_span!("packages::scan").entered();
         let now = self.time;
         let mut next = now + interval;
         for a in self.package_actors() {

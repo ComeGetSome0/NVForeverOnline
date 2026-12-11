@@ -1916,7 +1916,9 @@ pub struct Game<'a> {
     /// An online server's scripted references outside its players' own cells
     /// ([`Game::online_cells`]) run their GameMode one tick in this many, each in its turn
     /// (0 or 1: every tick). GetSecondsPassed reads the time since the script's last run,
-    /// so a timer counts the same [design: online-server.md §26.97].
+    /// so a timer counts the same [design: online-server.md §26.97]. The loaded actors'
+    /// abilities and worn enchantments are looked over as often
+    /// ([`Game::sync_loaded_actor_effects_tick`], §26.98).
     pub calm_script_ticks: u32,
     /// The ticks counted, for those turns.
     pub calm_script_tick: u32,
@@ -5374,14 +5376,29 @@ impl<'a> Game<'a> {
         }
         // Abilities and worn enchantments follow the loaded actors and what they wear,
         // menus included (an item equipped in the Pip-Boy).
-        self.sync_loaded_actor_effects();
+        {
+            let _span = tracing::info_span!("effects::sync_loaded").entered();
+            self.sync_loaded_actor_effects_tick();
+        }
         if !in_menu {
-            self.update_effects(dt);
+            {
+                let _span = tracing::info_span!("effects::update").entered();
+                self.update_effects(dt);
+            }
             self.tick_concussions();
-            self.tick_radiation(dt);
-            self.tick_needs(dt);
+            {
+                let _span = tracing::info_span!("effects::radiation").entered();
+                self.tick_radiation(dt);
+            }
+            {
+                let _span = tracing::info_span!("effects::needs").entered();
+                self.tick_needs(dt);
+            }
             self.tick_knockouts(dt);
-            self.update_speech(dt);
+            {
+                let _span = tracing::info_span!("effects::speech").entered();
+                self.update_speech(dt);
+            }
             self.apply_rotations(dt);
             self.companions_sneak();
         } else {

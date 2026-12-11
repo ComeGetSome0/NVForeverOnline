@@ -74,7 +74,7 @@ use fnv_sim::{clock, FormId, FormStore, RefTable, SimConfig, World};
 use nvf_assets::actor::ActorParts;
 use nvf_assets::model::ModelCtx;
 use nvf_play::RefVisual;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_4;
 
 mod guard_wander;
@@ -1583,7 +1583,7 @@ impl Residents {
         }
         // Every player's area at once (P4: with many players, a lookup each, not a walk
         // over every area for every resident).
-        let areas = AreaIndex::of(&streamer.online_areas);
+        let areas = &streamer.online_index;
         self.core
             .list
             .iter()
@@ -1608,15 +1608,19 @@ impl Residents {
 }
 
 /// Every area of a list of loaded areas (and the areas they hold, `LoadedArea::also`) as
-/// one set of interiors and exterior cells, for a lookup each ([`Residents::simulated_undrawn`]).
+/// one set of interiors and exterior cells, for a lookup each (`Streamer::online_index`:
+/// [`simulated`], [`Residents::simulated_undrawn`]).
 #[derive(Default)]
-struct AreaIndex {
+pub(crate) struct AreaIndex {
     interiors: HashSet<u32>,
     cells: HashSet<(u32, (i32, i32))>,
+    /// The same areas with one area a space, a worldspace's cells together, in the
+    /// spaces' order: `LoadedArea::holds` over them says what it says over the list.
+    merged: Vec<fnv_ai::LoadedArea>,
 }
 
 impl AreaIndex {
-    fn of(areas: &[fnv_ai::LoadedArea]) -> AreaIndex {
+    pub(crate) fn of(areas: &[fnv_ai::LoadedArea]) -> AreaIndex {
         let mut idx = AreaIndex::default();
         fn add(idx: &mut AreaIndex, a: &fnv_ai::LoadedArea) {
             match a.space {
@@ -1632,11 +1636,24 @@ impl AreaIndex {
         for a in areas {
             add(&mut idx, a);
         }
+        let mut interiors: Vec<u32> = idx.interiors.iter().copied().collect();
+        interiors.sort_unstable();
+        let mut worlds: BTreeMap<u32, BTreeSet<(i32, i32)>> = BTreeMap::new();
+        for &(w, c) in &idx.cells {
+            worlds.entry(w).or_default().insert(c);
+        }
+        let area = |space, cells| fnv_ai::LoadedArea { space, cells, also: Vec::new() };
+        idx.merged = interiors.into_iter().map(|c| area(Space::Interior(c), BTreeSet::new())).chain(worlds.into_iter().map(|(w, cells)| area(Space::World(w), cells))).collect();
         idx
     }
 
+    /// The areas, one a space ([`AreaIndex::merged`]).
+    pub(crate) fn merged(&self) -> &[fnv_ai::LoadedArea] {
+        &self.merged
+    }
+
     /// As `LoadedArea::holds` over every area.
-    fn holds(&self, space: Space, feet: [f32; 3]) -> bool {
+    pub(crate) fn holds(&self, space: Space, feet: [f32; 3]) -> bool {
         match space {
             Space::Interior(c) => self.interiors.contains(&c),
             Space::World(w) => self.cells.contains(&(w, fnv_world::cell_of(feet[0], feet[1]))),
@@ -2282,8 +2299,8 @@ impl Core {
     fn process_levels(&mut self, game: &Game, world: &WorldData, streamer: &Streamer) {
         // A far walk stops where it comes into the loaded area (`fnv_ai::process`).
         let loaded = match streamer.interior {
-            Some(c) => fnv_ai::LoadedArea { space: Space::Interior(c), cells: Default::default(), also: streamer.online_areas.clone() },
-            None => fnv_ai::LoadedArea { space: Space::World(world.world), cells: streamer.loaded.keys().copied().collect(), also: streamer.online_areas.clone() },
+            Some(c) => fnv_ai::LoadedArea { space: Space::Interior(c), cells: Default::default(), also: streamer.online_index.merged().to_vec() },
+            None => fnv_ai::LoadedArea { space: Space::World(world.world), cells: streamer.loaded.keys().copied().collect(), also: streamer.online_index.merged().to_vec() },
         };
         if self.ai.loaded() != Some(&loaded) {
             self.ai.set_loaded(Some(loaded));
@@ -3755,7 +3772,7 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
 /// Whether a place is drawn here or in an online guest's surroundings the host simulates
 /// (`Streamer::online_areas`): its residents are in the high process.
 fn simulated(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
-    drawn(world, streamer, space, feet) || streamer.online_areas.iter().any(|a| a.holds(space, feet))
+    drawn(world, streamer, space, feet) || streamer.online_index.holds(space, feet)
 }
 
 fn drawn(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
@@ -3764,7 +3781,7 @@ fn drawn(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -
         (Space::Interior(c), _) if streamer.extra_interiors.contains_key(&c) => true,
         // An online server's players in other worldspaces: their squares' actors are drawn
         // there (no cell is drawn, its collision is in a space of its own, P8).
-        (Space::World(w), _) if w != world.world && crate::online::server() && streamer.online_areas.iter().any(|a| a.space == Space::World(w) && a.cells.contains(&fnv_world::cell_of(feet[0], feet[1]))) => true,
+        (Space::World(w), _) if w != world.world && crate::online::server() && streamer.online_index.holds(Space::World(w), feet) => true,
         (Space::Interior(c), Some(i)) => c == i,
         (Space::World(w), None) => w == world.world && streamer.loaded.contains_key(&fnv_world::cell_of(feet[0], feet[1])),
         _ => false,

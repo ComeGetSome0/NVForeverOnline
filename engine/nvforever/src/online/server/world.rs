@@ -123,7 +123,7 @@ pub(in crate::online) fn share_npcs(
     actors: Query<(&RefVisual, &Transform, Option<&Locomotion>, Option<&WeaponHold>, Has<Dying>, &InheritedVisibility, Option<&crate::furniture::OnFurniture>, Option<&crate::outfits::Dressed>), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
     fighters: Res<Fighters>,
     mut attacks: MessageReader<PlayAttack>,
-    (mut told, mut sent_at, mut health_at): (Local<usize>, Local<HashMap<u32, [f32; 3]>>, Local<(f32, HashMap<u32, u8>)>),
+    (mut told, mut sent_at, mut health_at, mut would): (Local<usize>, Local<HashMap<u32, [f32; 3]>>, Local<(f32, HashMap<u32, u8>)>, Local<(f32, HashSet<u32>)>),
     (mut sim, actor_world, time): (Option<ResMut<nvf_play::sim::SimState>>, Option<Res<ActorWorld>>, Res<Time>),
     (residents, streamer, world, mut script): (Option<Res<Residents>>, Res<Streamer>, Option<Res<WorldData>>, Option<ResMut<nvf_play::script::ScriptState>>),
 ) {
@@ -147,9 +147,12 @@ pub(in crate::online) fn share_npcs(
     // it was first drawn.
     let players: HashSet<u32> = online_state.peers.values().filter_map(|p| p.actor).map(|r| r.0).collect();
     // The residents simulated round a guest away from the host and not drawn (`areas`).
-    let undrawn = match (residents.as_deref(), world.as_deref()) {
-        (Some(res), Some(world)) => res.simulated_undrawn(world, &streamer),
-        _ => Vec::new(),
+    let undrawn = {
+        let _span = info_span!("share_npcs::undrawn").entered();
+        match (residents.as_deref(), world.as_deref()) {
+            (Some(res), Some(world)) => res.simulated_undrawn(world, &streamer),
+            _ => Vec::new(),
+        }
     };
     // Hostile to the players in this game: fighting one or ready to attack one, as this
     // game's compass judges it for its own player. A guest's game runs none of the
@@ -162,8 +165,19 @@ pub(in crate::online) fn share_npcs(
     // gun in its hands (Boone's sniper shot at Novac, Novac runs on 9e66, 2026-11-09).
     let mut using: HashMap<u32, FormId> = HashMap::new();
     if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+        let _span = info_span!("share_npcs::hostile").entered();
         let refs: Vec<u32> = actors.iter().map(|(v, ..)| v.0).filter(|r| !is_puppet(*r) && !players.contains(r)).chain(undrawn.iter().map(|u| u.0)).collect();
         let others: Vec<FormId> = players.iter().map(|&p| FormId(p)).collect();
+        // Who would attack a player is asked again [`HEALTH_EVERY`] seconds apart and kept
+        // between, as the health is: asked of every actor every frame it was most of
+        // this system's time (4.4 of 6.3 ms with 1200 actors, online-server.md §26.98).
+        // Who fights one is read every frame.
+        let ask = time.elapsed_secs() >= would.0;
+        if ask {
+            would.0 = time.elapsed_secs() + HEALTH_EVERY;
+            would.1.clear();
+        }
+        let would = &mut would.1;
         nvf_play::script::with_world(rt, sim, |rt| {
             let g = &mut rt.game;
             for r in refs {
@@ -172,7 +186,10 @@ pub(in crate::online) fn share_npcs(
                     continue;
                 }
                 let fighting = g.awareness.get(id).and_then(|a| a.combat_target()).is_some_and(|(t, _)| t == FormId::PLAYER_REF || others.contains(&t));
-                if fighting || g.would_attack(id, FormId::PLAYER_REF) {
+                if ask && g.would_attack(id, FormId::PLAYER_REF) {
+                    would.insert(r);
+                }
+                if fighting || would.contains(&r) {
                     hostile.insert(r);
                 }
                 if let Some(w) = g.active_weapon_use(id).and_then(|u| u.weapon) {
@@ -185,13 +202,13 @@ pub(in crate::online) fn share_npcs(
     // were drawn with ([`follow_looks`]).
     let rolls = actor_world.as_deref().and_then(|w| w.rolls.lock().ok().map(|r| r.clone())).unwrap_or_default();
     let mut npcs = Vec::new();
-    let mut wear: Vec<(u32, Vec<u32>)> = Vec::new();
     // Knocked down and lying here: the guests' copies lie too (queue item 104).
     let knocked = |r: u32| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.knockout(FormId(r)).is_some_and(|k| k.lying()));
     // A knocked-down body lies and gets up as a `Dying` too (`knockouts.rs`): only the
     // dead are sent as dead, or a guest's copy died with it and was raised again when it
     // stood up, without its get-up.
     let out_cold = |r: u32| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.knockout(FormId(r)).is_some() && !rt.game.is_dead(FormId(r)));
+    let drawn_span = info_span!("share_npcs::drawn").entered();
     for (v, t, lo, hold, dying, seen, on, dressed) in &actors {
         // The dead too, out of sight or not: a guest lays its own body down.
         if (!seen.get() && !dying) || is_puppet(v.0) || players.contains(&v.0) || !feet_placed(t.translation.to_array()) {
@@ -254,12 +271,9 @@ pub(in crate::online) fn share_npcs(
             // Filled in below, as the host's world has it.
             health: nvf_net::net::HEALTH_UNKNOWN,
         });
-        // What it is drawn wearing and holding: each game rolls carried items from its
-        // own random numbers (item 71), so the guests dress their copies in this.
-        if let Some(d) = dressed {
-            wear.push((r, d.worn.iter().map(|i| i.0).chain(d.weapon.map(|w| w.0)).collect()));
-        }
     }
+    drop(drawn_span);
+    let _rest_span = info_span!("share_npcs::rest").entered();
     // The residents the host simulates in a guest's surroundings away from it and does
     // not draw (`areas`): where its AI has them (item 109).
     {
@@ -365,8 +379,8 @@ pub(in crate::online) fn share_npcs(
     }
     // The replication build dresses the guests' NPCs by the change log's Look (the
     // host's worn list, `replication`); two senders could disagree and the NPC would
-    // flip between them, so this one stays quiet here.
-    drop(wear);
+    // flip between them, so this one stays quiet here (and no list is made for it: one
+    // a drawn actor a frame was made and thrown away).
     link.set_wear(Vec::new());
     if npcs.len().abs_diff(*told) >= 5 || (*told == 0) != npcs.is_empty() {
         *told = npcs.len();

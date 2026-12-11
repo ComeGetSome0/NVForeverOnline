@@ -133,6 +133,7 @@ fn setup() -> (App, Entity, EmptyData) {
         model_overrides: HashMap::new(),
         travels: 0,
         online_areas: Vec::new(),
+        online_index: Default::default(),
         extra_interiors: Default::default(),
     };
     static NEXT: AtomicUsize = AtomicUsize::new(0);

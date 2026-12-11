@@ -80,6 +80,7 @@ pub(in crate::online) fn online_areas(
     let (Some(game), Some(world), Some(loc), true) = (game, world, loc, hosting) else {
         if !streamer.online_areas.is_empty() {
             streamer.online_areas.clear();
+            streamer.online_index = Default::default();
         }
         if let Some(p) = phys.as_deref_mut().filter(|p| !p.extra_centres.is_empty() || !p.extra_interiors.is_empty()) {
             p.extra_centres.clear();
@@ -197,6 +198,7 @@ pub(in crate::online) fn online_areas(
         }
     }
     if streamer.online_areas != areas {
+        streamer.online_index = crate::residents::AreaIndex::of(&areas);
         streamer.online_areas = areas;
     }
     // The interiors a player waiting for its place's state (`replication`) may be answered

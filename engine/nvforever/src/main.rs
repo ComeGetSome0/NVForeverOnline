@@ -2707,6 +2707,7 @@ fn main() -> AppExit {
         waiting: Vec::new(),
         model_overrides: Default::default(),
         online_areas: Vec::new(),
+        online_index: Default::default(),
         extra_interiors: Default::default(),
         travels: 0,
     })

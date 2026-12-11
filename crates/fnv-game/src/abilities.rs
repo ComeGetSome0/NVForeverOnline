@@ -341,6 +341,24 @@ impl Game<'_> {
         }
     }
 
+    /// [`Game::sync_loaded_actor_effects`] as [`Game::tick`] does it. An online server
+    /// looks its actors over one tick in [`Game::calm_script_ticks`] and its players
+    /// every tick: the look follows what each has and wears and takes no time step, an
+    /// actor a script asks about is brought up to date then ([`Game::sync_actor_effects`]),
+    /// and with 1200 loaded actors the look every tick was 4 ms of it [design:
+    /// online-server.md §26.98; an ability given or an enchanted thing put on takes hold
+    /// up to two ticks later on an actor no script asked about].
+    pub(crate) fn sync_loaded_actor_effects_tick(&mut self) {
+        if self.online_server && self.calm_script_ticks > 1 && !self.calm_script_tick.is_multiple_of(self.calm_script_ticks) {
+            let players: Vec<FormId> = self.online_actors.keys().copied().collect();
+            for a in players {
+                self.sync_actor_effects(a);
+            }
+            return;
+        }
+        self.sync_loaded_actor_effects();
+    }
+
     /// The actors [`Game::sync_loaded_actor_effects`] keeps up to date: the player, the
     /// loaded ones among those the packages cover, the targets of abilities' and worn
     /// enchantments' effects, and those with an ability dispelled while loaded (whose
