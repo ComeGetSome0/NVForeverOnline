@@ -191,6 +191,27 @@ fn place_frame<T: Copy>(want: &[T], may: bool, mut spent: impl FnMut() -> std::t
 /// keeps to the navmesh surface for this long, seconds [our choice].
 const PHYSICS_RETRY: f32 = 8.0;
 
+/// An online server's players: where each stands (its space and feet), set each frame by
+/// `online::server::areas`. Empty off a server.
+pub static SERVER_PLAYERS: std::sync::Mutex<Vec<(Space, [f32; 3])>> = std::sync::Mutex::new(Vec::new());
+
+/// On an online server, an actor with no player nearer than this (game units, in its own
+/// space) walks on the navmesh walker, not by its character controller, unless it fights
+/// or searches [design: online-server.md §26.94; a quarter cell under a cell, so what a
+/// player sees up close moves by physics as in a game of one's own]. Taken back to the
+/// controller under [`SERVER_BODY_NEAR`]; the gap between keeps an actor at the edge from
+/// getting and losing its body every frame.
+const SERVER_BODY_FAR: f32 = 4096.0;
+const SERVER_BODY_NEAR: f32 = 3072.0;
+
+/// Whether an actor at `feet` in `space` (with a body now or not) is left to the walker on
+/// an online server: no player within [`SERVER_BODY_FAR`], or none within
+/// [`SERVER_BODY_NEAR`] while it has no body (pure; `players` from [`SERVER_PLAYERS`]).
+fn far_from_players(players: &[(Space, [f32; 3])], space: Space, feet: [f32; 3], has_body: bool) -> bool {
+    let nearest = players.iter().filter(|(s, _)| *s == space).map(|(_, f)| (f[0] - feet[0]).hypot(f[1] - feet[1])).fold(f32::INFINITY, f32::min);
+    nearest > if has_body { SERVER_BODY_FAR } else { SERVER_BODY_NEAR }
+}
+
 /// An actor left to the navmesh walker for a while: until when (elapsed seconds), and
 /// whether only because the walker took the last stretch of a walk (residents' `walk`,
 /// [`LAST_STRETCH`]). That one does not hold an actor that is fighting now: a creature
@@ -516,6 +537,9 @@ struct PhysMover<'a> {
     /// to the end of their walks too, and the walker's last stretch given before the fight
     /// no longer holds them ([`Skip`], #3341).
     creatures_fighting: &'a HashSet<u32>,
+    /// An online server's players (`SERVER_PLAYERS`): an actor far from all of them walks
+    /// on the walker (`far_from_players`). Empty off a server.
+    players: &'a [(Space, [f32; 3])],
 }
 
 /// An actor walking on with its AI off (SetActorsAI 0): where it was when the AI went
@@ -599,7 +623,8 @@ impl Mover for PhysMover<'_> {
             self.skip_until.remove(&id);
         }
         let skipped = self.skip_until.get(&id).is_some_and(|s| s.holds(self.now, fighting));
-        if !here || skipped || walker.follower.is_none() || !phys.ready_at(walker.feet) {
+        let far = !self.players.is_empty() && !fighting && !self.searching.contains(&id) && far_from_players(self.players, walker.space, walker.feet, phys.npcs.contains_key(&id));
+        if !here || skipped || far || walker.follower.is_none() || !phys.ready_at(walker.feet) {
             phys.remove_npc(id);
             return None;
         }
@@ -2931,8 +2956,9 @@ impl Core {
         }
         let mut moved = [0usize; 6];
         let searching: HashSet<u32> = self.ai.agents.iter().filter(|(_, a)| a.search.is_some()).map(|(f, _)| f.0).collect();
+        let players: Vec<(Space, [f32; 3])> = if crate::online::server() { SERVER_PLAYERS.lock().map(|p| p.clone()).unwrap_or_default() } else { Vec::new() };
         let creatures_fighting: HashSet<u32> = self.list.iter().filter(|r| r.creature && game.awareness.get(r.actor).is_some_and(|x| x.state == fnv_game::awareness::State::Combat)).map(|r| r.actor.0).collect();
-        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting };
+        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting, players: &players };
         {
             // Every high-process actor's update and the low-process ones due (package,
             // goal and walk; path searches are `nav::find_path` inside).

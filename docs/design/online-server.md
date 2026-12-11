@@ -7328,3 +7328,23 @@ Same run after the change [observed, 8 windows, profile build]: work 160 -> 60 m
 now: the player states (1.6 MB/s, already by hearing, §P4), the actors' steps
 (`player::step` 11.6 ms, `phys::npc_plan` 9.5), scripts 8.3, transform propagation 7.8.
 Not checked yet: real clients (a blow seen by another player, an NPC's shot drawn).
+
+### 26.94 Actors far from every player walk on the navmesh (2026-12-11, online/interest-0)
+
+The server's physics holds 3 x 3 squares round each player (`phys::cells::RADIUS`, as a
+game of one's own does round its player), and every walking actor in them was walked by
+its character controller: with 150 players on 16 spots that is 165 squares and the
+controller's shape casts were the frame's largest cost after §26.93 (`phys::npc_plan` 9.5
+ms, `cast_shape` 9.3) [observed].
+
+Now, on an online server, an actor that neither fights nor searches and has no player
+within 4096 units in its own space walks on the navmesh walker, as the actors outside
+the physics squares of a game of one's own do (`residents::far_from_players`); it takes
+its body again once a player is within 3072 (the gap keeps one at the edge from getting
+and losing its body every frame). The players' places come from `online::server::areas`
+(`residents::SERVER_PLAYERS`). Nothing changes off a server.
+
+Same 150-bot run [observed, profile build]: work 60 -> 50 ms a frame (p95 77 -> 59), 16.8 ->
+20.2 fps; `npc_plan` 9.5 -> 6.5 ms, `cast_shape` 9.3 -> 3.2, `player::step` 11.6 -> 7.7.
+Not checked yet with real clients: an actor seen walking at 3-4k units, and one walking
+into a player's range (it takes its body where the walker left it).

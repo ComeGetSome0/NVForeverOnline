@@ -89,6 +89,18 @@ pub(in crate::online) fn online_areas(
         return;
     };
     let here = place_of(&loc);
+    // Where each player stands, for the residents: an actor far from all of them walks on
+    // the navmesh, not by physics (`residents::SERVER_PLAYERS`, §26.94).
+    if let Ok(mut list) = crate::residents::SERVER_PLAYERS.lock() {
+        list.clear();
+        list.extend(online_state.peers.slots().filter(|(_, p)| !p.lost).filter_map(|(_, p)| p.samples.back()).map(|(_, s)| {
+            let space = match s.place {
+                Place::Interior(c) => Space::Interior(c),
+                Place::Exterior(w) => Space::World(w),
+            };
+            (space, s.feet)
+        }));
+    }
     let mut areas = Vec::new();
     let mut now_list = Vec::new();
     let mut cells = BTreeSet::new();
