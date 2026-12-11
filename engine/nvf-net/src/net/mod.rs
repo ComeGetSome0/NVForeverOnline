@@ -1446,7 +1446,11 @@ impl Session {
     /// A message to `to`, sealed for it (`transport`); nothing goes before the link is
     /// ready.
     fn sock_send(&self, msg: &Msg, to: SocketAddr) {
-        self.net.send(&encode(msg), to, VERSION);
+        let bytes = encode(msg);
+        if LockStats::on() {
+            count_sent(msg, bytes.len());
+        }
+        self.net.send(&bytes, to, VERSION);
     }
 
     /// What waits on the wire, within the tick's budget (module notes, online-server.md
@@ -2155,6 +2159,24 @@ struct LockStats {
     by_line: Mutex<HashMap<u32, (u64, u64, u64)>>,
 }
 
+/// What went out by kind of message (`NVF_NET_LOCK_STATS`): packets and bytes, a reliable
+/// frame by its lane.
+static SENT_BY_KIND: Mutex<Option<HashMap<String, (u64, u64)>>> = Mutex::new(None);
+
+fn count_sent(msg: &Msg, len: usize) {
+    let kind = match msg {
+        Msg::Rel { lane, .. } => format!("Rel/{lane}"),
+        Msg::Table { game, blob, .. } => format!("Table/{}/{}", game & !TABLE_ACTION, blob.first().copied().unwrap_or(0)),
+        _ => {
+            let d = format!("{msg:?}");
+            d.split([' ', '{', '(']).next().unwrap_or("?").to_string()
+        }
+    };
+    let mut m = SENT_BY_KIND.lock().unwrap_or_else(|e| e.into_inner());
+    let e = m.get_or_insert_with(HashMap::new).entry(kind).or_default();
+    *e = (e.0 + 1, e.1 + len as u64);
+}
+
 impl LockStats {
     fn on() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2169,14 +2191,18 @@ impl LockStats {
         let mut lines: Vec<(u32, (u64, u64, u64))> = std::mem::take(&mut *self.by_line.lock().unwrap_or_else(|e| e.into_inner())).into_iter().collect();
         lines.sort_by_key(|(_, (_, w, h))| std::cmp::Reverse(w + h));
         let top: Vec<String> = lines.iter().take(8).map(|(l, (n, w, h))| format!("line {l}: {n} calls, waited {:.1}, held {:.1}", ms(*w), ms(*h))).collect();
+        let mut kinds: Vec<(String, (u64, u64))> = SENT_BY_KIND.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default().into_iter().collect();
+        kinds.sort_by_key(|(_, (_, b))| std::cmp::Reverse(*b));
+        let kinds: Vec<String> = kinds.iter().take(12).map(|(k, (n, b))| format!("{k} {n} pkts {:.0} KB/s", *b as f64 / 1024.0 / secs)).collect();
         format!(
-            "net lock: {secs:.0} s: game calls {waits}, waited {:.1} ms (most {:.2} ms), held {:.1} ms; network ticks {ticks}, held {:.1} ms (most {:.2} ms); by line: {}",
+            "net lock: {secs:.0} s: game calls {waits}, waited {:.1} ms (most {:.2} ms), held {:.1} ms; network ticks {ticks}, held {:.1} ms (most {:.2} ms); by line: {}\nnet sent by kind: {}",
             ms(wait),
             ms(wait_max),
             ms(calls),
             ms(tick),
             ms(tick_max),
-            top.join("; ")
+            top.join("; "),
+            kinds.join(", ")
         )
     }
 }

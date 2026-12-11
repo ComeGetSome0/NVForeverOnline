@@ -7308,3 +7308,23 @@ client the server sends away after `login-seconds` (180 s at the form) starts ag
 game of its own, not at the main menu; a character that logs in dead and respawns showed
 a black window in the bridge's screenshots until the next log-in (the log said `the
 screen is back after the revive`; not followed up, and it may be the screenshot alone).
+
+### 26.93 Combat sharing sent once, not once a player (2026-12-11, online/interest-0)
+
+Measured with `NVF_NET_LOCK_STATS=1`, which now also prints what went out by kind of
+message (`net sent by kind: ...`, a table action by its game and first byte) [observed]:
+150 netbots on the 16 Mojave spots of §26.72, p1-server 5c18129f9, profile build. 7-12 MB/s
+of the ~30 MB/s out was one message, social 18 (`Blows`, an NPC's melee hit shared). Each
+player's game (the server's too, `share_npc_shots`) sent its shots, flights, blows and
+blasts to each other player as its own table action, and a table action goes to everyone:
+149 copies, each sent to all 150, three times over (`HIT_COPIES`).
+
+Now that sharing goes once, to the table `ALL` (`u32::MAX`, nvf-play `online::social`), and
+every game takes it as its own; anything else addressed so is dropped, and a server (no
+player of its own) takes none of it, as before. Nothing else changes in the wire.
+
+Same run after the change [observed, 8 windows, profile build]: work 160 -> 60 ms a frame
+(p95 278 -> 77), 7.0 -> 16.8 fps, out 30 -> 7.8 MB/s, social 18 now 0.12 MB/s. What leads
+now: the player states (1.6 MB/s, already by hearing, §P4), the actors' steps
+(`player::step` 11.6 ms, `phys::npc_plan` 9.5), scripts 8.3, transform propagation 7.8.
+Not checked yet: real clients (a blow seen by another player, an NPC's shot drawn).

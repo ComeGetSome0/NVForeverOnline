@@ -53,6 +53,11 @@ use wire::{CaravanMove, Kind, Msg};
 pub const INTERACT_REACH: f32 = 220.0;
 /// The body the crosshair is tested against: a vertical capsule from the feet, game units.
 const BODY_RADIUS: f32 = 30.0;
+/// The table a message for every other player is addressed to: the combat sharing (shots,
+/// flights, blows, blasts) goes once, not once a player. Sent once a player, a server with
+/// 150 players sent each blow 149 times, and each of those to all 150 (a table action goes
+/// to everyone), three times over: 7-9 MB/s (online-server.md §26.93).
+const ALL: u32 = u32::MAX;
 const BODY_HEIGHT: f32 = 128.0;
 /// Real seconds a banner line stays.
 const BANNER_SECONDS: f32 = 4.0;
@@ -649,13 +654,19 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
     };
     let actions = tables.take_actions(game::SOCIAL);
     for (from, to, blob) in actions {
-        if to != me {
+        if to != me && to != ALL {
             continue;
         }
         let Some(m) = Msg::decode(&blob) else {
             warn!("online social: player {} sent a message this game cannot read", from + 1);
             continue;
         };
+        // Only the combat sharing goes to everyone ([`ALL`]); anything else so addressed
+        // is not for this player, and an online server (no player of its own) took none
+        // of it before: it draws nothing.
+        if to == ALL && (crate::no_own_player() || !matches!(m, Msg::Shots { .. } | Msg::Flights { .. } | Msg::Blows { .. } | Msg::Blast { .. })) {
+            continue;
+        }
         let nonce = m.nonce();
         match m {
             Msg::Invite { kind, nonce } => {
@@ -846,25 +857,19 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
         }
         for chunk in shots.chunks(wire::SHOTS_MAX) {
             let m = Msg::Shots { nonce: 0, shots: chunk.iter().map(|(p, w, by, a, b)| (p.0, w.0, by.0, a.map(|v| v.round() as i32), b.map(|v| v.round() as i32))).collect() };
-            for &to in &others {
-                tables.send(to, game::SOCIAL, m.encode());
-            }
+            tables.send(ALL, game::SOCIAL, m.encode());
         }
     }
     for chunk in flights.chunks(wire::SHOTS_MAX) {
         let m = Msg::Flights { nonce: 0, shots: chunk.iter().map(|s| wire_shot(s, 1.0)).collect() };
-        for &to in &others {
-            tables.send(to, game::SOCIAL, m.encode());
-        }
+        tables.send(ALL, game::SOCIAL, m.encode());
     }
     for chunk in blows.chunks(wire::SHOTS_MAX) {
         // A player struck goes by its public id (its actor here is another's there).
         let player = |r: FormId| mates.mates.iter().find(|m| m.reference == r.0).map(|m| m.id);
         let struck = chunk.iter().map(|b| player(b.0).unwrap_or(wire::NO_PLAYER)).collect();
         let m = Msg::Blows { nonce: 0, shots: chunk.iter().map(|&(t, w, by, at, d)| wire_shot(&(if player(t).is_some() { FormId(0) } else { t }, w, by, at, d), 1000.0)).collect(), struck };
-        for &to in &others {
-            tables.send(to, game::SOCIAL, m.encode());
-        }
+        tables.send(ALL, game::SOCIAL, m.encode());
     }
     for (explosion, point) in mine {
         *sent += 1;
@@ -872,9 +877,7 @@ fn blasts(mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<Soc
             info!("online social: this game's explosion {explosion} at ({:.0}, {:.0}, {:.0}) goes to {} other player(s) ({} sent)", point[0], point[1], point[2], others.len(), *sent);
         }
         let m = Msg::Blast { nonce: 0, explosion: explosion.0, point: point.map(|v| v.round() as i32) };
-        for &to in &others {
-            tables.send(to, game::SOCIAL, m.encode());
-        }
+        tables.send(ALL, game::SOCIAL, m.encode());
     }
 }
 
