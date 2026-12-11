@@ -7348,3 +7348,18 @@ Same 150-bot run [observed, profile build]: work 60 -> 50 ms a frame (p95 77 -> 
 20.2 fps; `npc_plan` 9.5 -> 6.5 ms, `cast_shape` 9.3 -> 3.2, `player::step` 11.6 -> 7.7.
 Not checked yet with real clients: an actor seen walking at 3-4k units, and one walking
 into a player's range (it takes its body where the walker left it).
+
+### 26.95 A spread-out load test: 124 bots in 38 places, 20 of them in a fight (2026-12-11)
+
+The owner's layout [observed, online/interest-0 ffef5f18e, profile build, 8 windows]: 20
+bots at Quarry Junction in godmode (`admin <slot> on`, `god <slot> on`; the deathclaws and
+the Black Mountain mutants fight them, 56 actors in the battle), groups of 2-10 in 13
+Mojave places, 6 on the Strip, 6 in Freeside, 2 in Gomorrah, 22 alone across the map. One
+spot a bot (`NVF_NETBOT_SPOTS`, the scratch `honest.py`). The bots do not hit back.
+
+Work 154.5 ms a frame (p95 176), 6.5 fps, 4.2 GB, 1203 NPCs, 409 physics squares, 6.6 MB/s
+out. The 150 bots on 16 spots of §26.94 took 50 ms with 334 NPCs and 165 squares: the cost
+follows the places held and their actors, not the players. What leads: the actors'
+controllers (`cast_shape` 37.6, `move_shape` 37.3, `npc_plan` 22.8, `phys::tick` 28.3),
+scripts 32.8, `residents::drive` 29.3, `ai::think` 22.9, `ai::update_moved` 17.2,
+`query_refresh` 13.9. The network is no longer among them.
