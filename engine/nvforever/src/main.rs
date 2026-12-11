@@ -768,6 +768,10 @@ struct Args {
     /// An empty one goes after a minute.
     #[arg(long, requires = "server", default_value_t = 10.0)]
     corpse_minutes: f32,
+    /// Online server: how long a dead player waits before it can come back at the nearest
+    /// spawn point, seconds (online-server.md §26.103).
+    #[arg(long, requires = "server", default_value_t = 120)]
+    respawn_seconds: u16,
     /// Online server (online-server.md §11, D4): game seconds a real second, for everyone
     /// (the TimeScale global; the original's default is 30). Real time by default.
     #[arg(long, requires = "server", default_value_t = 1.0, value_parser = positive_scale)]
@@ -1824,7 +1828,7 @@ fn main() -> AppExit {
         std::env::set_var(online::UNLOCK_ENV, &args.unlock);
         eprintln!("server: locks open for anyone: {}", args.unlock);
         online::snapshot::set_minutes(args.snapshot_minutes.max(1.0));
-        if let Err(e) = online::life::set_settings(args.spawn_points.as_deref(), args.first_join.as_deref(), args.start_kit.as_deref(), args.corpse_minutes) {
+        if let Err(e) = online::life::set_settings(args.spawn_points.as_deref(), args.first_join.as_deref(), args.start_kit.as_deref(), args.corpse_minutes, args.respawn_seconds) {
             error!("online server: {e}");
             std::process::exit(2);
         }

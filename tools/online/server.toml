@@ -150,6 +150,10 @@ snapshot-minutes = 5
 # How long a dead player's body (its bag) stays with what is left in it, minutes. An
 # empty one goes after a minute. 10 when left out.
 corpse-minutes = 10
+# How long a dead player waits before it can come back, seconds. It comes back at the
+# nearest spawn point: a reference a plugin places whose Editor ID starts with NVFRespawn
+# (an XMarkerHeading, say NVFRespawnGoodsprings), or a line of spawn-points.
+respawn-seconds = 120
 
 [scripts]
 # The server's Lua scripts (online-server.md 26.63): a folder of packages, a folder each

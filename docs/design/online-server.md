@@ -7653,3 +7653,45 @@ may renumber it).
 seen in a running game. **Left for the batch**: the form on a first join with and without
 a background picture, the pointer on the boxes, a refusal's words, the bar coming back
 after the log-in.
+### 26.103 A player's respawn: a two-minute wait, at the nearest point a plugin places (2026-12-11)
+
+The owner: "я бы хотел поменять систему респавна, во первых кд - 2 минуты. Спавны нужно
+раставить по миру, я могу сделать это в esp. Когда умираешь то спавнишься на ближайшую."
+Before: a 5 s wait in the code, the points a list in `--spawn-points` only, and a dead
+player chose among them with Jump (§11.1, P7). Branch `online/respawn-points-0`, protocol
+191. Checked with clippy only (nvf-net, nvforever); not built, not seen in a game: it
+waits for a batch. The section's number is the branch's own (a batch may renumber).
+
+- **The wait** is the server's: `respawn-seconds` in server.ini (`--respawn-seconds`, 120
+  by default, 0 for none). `Life::Body` tells it to the dead player's game (`wait`), whose
+  downed screen counts it down; the server keeps it too (`life::lives_server`: a
+  `Life::Respawn` heard earlier than the wait less 2 s of slack is refused and logged), so
+  a changed client gains nothing.
+- **The points** are placed by the owner in a plugin of its own, found by Editor ID and
+  never by FormID, as the bank's terminals are (§26.59): every placed reference whose own
+  Editor ID, or its base's, starts with `NVFRespawn` (`life::ESP_POINT`, any case) is a
+  spawn point; the player comes back at its position, facing its heading. One marked
+  Initially Disabled is left out. The name the downed screen shows is the Editor ID after
+  the prefix, `_` read as a space (`NVFRespawnGoodsprings`: "Goodsprings"), else the
+  cell's. The lines of `--spawn-points` are still read and count the same. The server
+  logs each one at start (`life: spawn point ... of a plugin`) and the total. Only the
+  server needs the plugin for this: a client is sent a place, not a reference.
+- **The nearest** (`life::nearest`) [design]: the nearest point of the place the player
+  fell in (the same worldspace, or the same interior cell). With none there, the way out
+  through the load doors (`fnv_game::quest_targets::DoorGraph`), the fewest doors first:
+  the nearest point of the first place that has any, measured from where its door lets
+  out, so a player that fell in a building or a cave comes back at the point nearest its
+  door outdoors, and one that fell on the Strip with no point there at the nearest to its
+  gate. With no way to any, the list's first point. Only that one point is offered and
+  used: the choice among several (Jump) is gone, and `Life::Respawn`'s choice is no longer
+  read.
+- **With no spawn point at all** the player comes back where it fell, as before: never at
+  the server's start place (§20).
+
+For the batch's live check: a plugin with two `NVFRespawn*` XMarkerHeadings in the Mojave
+and one in an interior; the start line counts them; a death outdoors comes back at the
+nearer one after `Respawn in 120` runs out; a death in a building with no point comes
+back at the one nearest its door; `respawn-seconds = 10` in server.ini is told and kept;
+Activate pressed early does nothing. Not known [hypothesis]: a player that leaves while
+dead and logs in again is found dead anew by the server (§26.92's "logs in dead"), which
+would start the wait over; to be seen in the same check.

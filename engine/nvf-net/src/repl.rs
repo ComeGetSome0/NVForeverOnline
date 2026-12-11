@@ -1303,8 +1303,9 @@ pub enum Life {
     Fell { cell: u32, pos: [f32; 3], yaw: f32 },
     /// Server to client: its body is `container`; the client puts what it carried in it
     /// ([`Stash::Put`]). `points`: the spawn points' names, nearest first (at most
-    /// [`POINTS_MAX`], each at most [`POINT_NAME_MAX`] bytes).
-    Body { container: u32, points: Vec<String> },
+    /// [`POINTS_MAX`], each at most [`POINT_NAME_MAX`] bytes). `wait`: the seconds its
+    /// player waits before it can come back (the server's `respawn-seconds`).
+    Body { container: u32, points: Vec<String>, wait: u16 },
     /// Client to server: the player asks to come back at `choice` of the points offered.
     Respawn { choice: u8 },
     /// Server to client: come back here (an exterior's worldspace, or 0 and an interior
@@ -1329,9 +1330,10 @@ pub fn pack_life(m: &Life) -> Vec<u8> {
                 u(&mut b, v.to_bits());
             }
         }
-        Life::Body { container, points } => {
+        Life::Body { container, points, wait } => {
             u(&mut b, 1);
             u(&mut b, *container);
+            b.extend_from_slice(&wait.to_le_bytes());
             let points: Vec<&String> = points.iter().filter(|p| p.len() <= POINT_NAME_MAX).take(POINTS_MAX).collect();
             u(&mut b, points.len() as u32);
             for p in points {
@@ -1370,7 +1372,7 @@ pub fn unpack_life(item: &[u8]) -> Option<Life> {
     let m = match r.u32()? {
         0 => Life::Fell { cell: r.u32()?, pos: [r.f32()?, r.f32()?, r.f32()?], yaw: r.f32()? },
         1 => {
-            let (container, n) = (r.u32()?, r.u32()? as usize);
+            let (container, wait, n) = (r.u32()?, u16::from_le_bytes([r.u8()?, r.u8()?]), r.u32()? as usize);
             if n > POINTS_MAX {
                 return None;
             }
@@ -1382,7 +1384,7 @@ pub fn unpack_life(item: &[u8]) -> Option<Life> {
                 }
                 points.push(String::from_utf8_lossy(r.take(len)?).into_owned());
             }
-            Life::Body { container, points }
+            Life::Body { container, points, wait }
         }
         2 => Life::Respawn { choice: r.u8()? },
         3 => {
@@ -2376,8 +2378,8 @@ mod tests {
     fn every_life_message_round_trips() {
         let all = [
             Life::Fell { cell: 0x000D_AEBB, pos: [-71608.0, 2048.0, 8377.4], yaw: 1.5 },
-            Life::Body { container: 0xFF00_0123, points: vec!["Goodsprings".into(), "Prospector Saloon".into()] },
-            Life::Body { container: 0xFF00_0124, points: Vec::new() },
+            Life::Body { container: 0xFF00_0123, points: vec!["Goodsprings".into(), "Prospector Saloon".into()], wait: 120 },
+            Life::Body { container: 0xFF00_0124, points: Vec::new(), wait: 0 },
             Life::Respawn { choice: 1 },
             Life::SpawnAt { world: 0, interior: 0x0010_8F39, pos: [1148.0, -1820.0, 3336.0], yaw: 0.0, kit: vec![(0x0F, 25), (0x0001_5169, 2)] },
         ];

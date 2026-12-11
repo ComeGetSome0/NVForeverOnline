@@ -201,7 +201,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 190 (26.84, parties): the server's parties (`repl::Party`, reliable item kind
 /// `repl::kind::PARTY`); a ping goes to the server for the sender's party, no longer to
 /// every player as a table action.
-pub const VERSION: u16 = 190;
+/// 191 (26.103): `repl::Life::Body` says how long its player waits to come back (`wait`,
+/// the server's `respawn-seconds`).
+pub const VERSION: u16 = 191;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

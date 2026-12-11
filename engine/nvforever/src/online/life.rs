@@ -18,12 +18,17 @@
 //!   (`nvf_play::phys::set_walked_through`): players, NPCs and shots pass through it, and
 //!   it is placed on the ground under a player who died in the air. Nobody revives a
 //!   player on a server (`online::downed_body`).
-//! - **Respawn.** After [`RESPAWN_AFTER`] seconds the downed screen offers the nearest
-//!   spawn point; Jump goes to the next, Activate comes back there (`Life::Respawn` with
-//!   the choice); the server answers with where (`Life::SpawnAt`) and the starting kit.
-//!   With no spawn points, the server's own place. The player's level, perks, skills and
-//!   quests are as they were; its stand-in is whole again (health and limbs), and only a
-//!   player the server holds dead comes back.
+//! - **Respawn** (§26.103). After the server's wait ([`Settings::respawn_seconds`], 120 by
+//!   default, told with the body) the downed screen offers the nearest spawn point
+//!   ([`nearest`]) and Activate comes back there (`Life::Respawn`); the server, which
+//!   keeps the wait itself, answers with where (`Life::SpawnAt`) and the starting kit.
+//!   With no spawn points, where the player fell: never the server's start place (§20).
+//!   The player's level, perks, skills and quests are as they were; its stand-in is whole
+//!   again (health and limbs), and only a player the server holds dead comes back.
+//! - **Spawn points** are references of the load order: every one a plugin places whose
+//!   own Editor ID, or its base's, starts with [`ESP_POINT`] (the owner's plugin, read by
+//!   Editor ID, never by FormID; one initially disabled is left out), and the lines of
+//!   `--spawn-points`.
 //! - **First join.** A character new to the server (none kept under its name,
 //!   `online::characters`) starts at the first-join list's point with the starting kit
 //!   (`Life::SpawnAt` without a death); with no list, it stays where its game started
@@ -32,7 +37,7 @@
 //!   <file>` (one reference a line: an Editor ID or hex FormID, of an XMarker or any
 //!   placed reference, then the name the downed screen shows for it, else its cell's or
 //!   its own; `#` for comments), `--start-kit <file>` (`<form> <count>` a line),
-//!   `--corpse-minutes <n>` (10 by default).
+//!   `--corpse-minutes <n>` (10 by default), `--respawn-seconds <n>` (120 by default).
 //!
 //! Not yet [design]: a body drawn as the character's corpse (a bag stands for it),
 //! the time a body lay before a server restart. Log: `life: ...`.
@@ -43,6 +48,7 @@ use fnv_sim::FormId;
 use nvf_net::repl::{self, Life};
 use nvf_play::loading::TravelRequest;
 use nvf_play::Travel;
+use fnv_game::quest_targets::{DoorGraph, Place};
 use std::sync::OnceLock;
 
 /// A player's body: `NVDuffleBagContainerEmpty`, "Duffle Bag", a container with no
@@ -58,8 +64,18 @@ pub const EMPTY_AFTER: f32 = 60.0;
 /// left standing.
 const ADOPT_EVERY: f32 = 10.0;
 
-/// A dead player can ask to come back after this long (seconds) [design].
-pub const RESPAWN_AFTER: f32 = 5.0;
+/// A dead player can ask to come back after this long (seconds) when the server says
+/// nothing else (`respawn-seconds`) [design: the owner's two minutes, 2026-12-11].
+pub const RESPAWN_AFTER: u16 = 120;
+
+/// A placed reference whose Editor ID (its own or its base's) starts with this is a spawn
+/// point (any case) [design: the owner places them in a plugin of its own, as the bank's
+/// terminals (`bank::ESP_TERMINAL`)].
+pub const ESP_POINT: &str = "NVFRespawn";
+
+/// The server takes a respawn asked this much before the wait is over (seconds): the
+/// client counts from when it saw its death, a moment after the server did [design].
+const WAIT_SLACK: f32 = 2.0;
 
 /// The longest spawn point name offered (characters).
 const NAME_MAX: usize = 48;
@@ -73,6 +89,8 @@ pub struct Settings {
     /// The starting kit as written: (form, count).
     pub kit: Vec<(String, i32)>,
     pub corpse_minutes: f32,
+    /// How long a dead player waits before it can come back (seconds).
+    pub respawn_seconds: u16,
 }
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
@@ -83,7 +101,7 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Read the server's settings (main, at start). Errors name the file and the line.
-pub fn set_settings(spawn_points: Option<&std::path::Path>, first_join: Option<&std::path::Path>, start_kit: Option<&std::path::Path>, corpse_minutes: f32) -> Result<(), String> {
+pub fn set_settings(spawn_points: Option<&std::path::Path>, first_join: Option<&std::path::Path>, start_kit: Option<&std::path::Path>, corpse_minutes: f32, respawn_seconds: u16) -> Result<(), String> {
     let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     let list = |p: Option<&std::path::Path>| -> Result<Vec<String>, String> {
         match p {
@@ -104,12 +122,12 @@ pub fn set_settings(spawn_points: Option<&std::path::Path>, first_join: Option<&
             }
         }
     }
-    let _ = SETTINGS.set(Settings { spawn_points, first_join, kit, corpse_minutes });
+    let _ = SETTINGS.set(Settings { spawn_points, first_join, kit, corpse_minutes, respawn_seconds });
     Ok(())
 }
 
 fn settings() -> Settings {
-    SETTINGS.get().cloned().unwrap_or(Settings { corpse_minutes: 10.0, ..Default::default() })
+    SETTINGS.get().cloned().unwrap_or(Settings { corpse_minutes: 10.0, respawn_seconds: RESPAWN_AFTER, ..Default::default() })
 }
 
 /// Spawn points (with the names shown), the first-join list and the starting kit as
@@ -120,6 +138,16 @@ struct Resolved {
     names: std::collections::BTreeMap<FormId, String>,
     first: Vec<FormId>,
     kit: Vec<(FormId, i32)>,
+    /// The load order's doors, for the nearest point of a player that fell where none is.
+    doors: std::sync::Arc<DoorGraph>,
+}
+
+/// The name shown for a plugin's spawn point: its Editor ID after [`ESP_POINT`], `_` as a
+/// space (`NVFRespawnGoodsprings`: "Goodsprings"); none when nothing but digits follows.
+fn point_name(edid: &str) -> Option<String> {
+    let tail = edid.get(ESP_POINT.len()..)?.replace('_', " ");
+    let tail = tail.trim();
+    (!tail.is_empty() && !tail.chars().all(|c| c.is_ascii_digit())).then(|| tail.to_string())
 }
 
 /// A spawn point line: the reference, then its name if one is written.
@@ -138,7 +166,7 @@ pub struct Lives {
     /// (`online::syncing`).
     pub(super) placed: bool,
     /// The server: bodies (reference, its player's name, when made), and each dead
-    /// player's spawn points, nearest where it fell first (by session: a new player in a
+    /// player's spawn point, the nearest where it fell (by session: a new player in a
     /// slot is none of the last one's, stage 5).
     bodies: Vec<(FormId, String, f32)>,
     /// The server: when it last looked for bodies it does not count ([`ADOPT_EVERY`]).
@@ -149,6 +177,10 @@ pub struct Lives {
     fell_at: std::collections::BTreeMap<nvf_net::sessions::SessionId, (FormId, [f32; 3], f32)>,
     /// The server: the players' sessions it holds dead (stage 2), until they come back.
     dead: std::collections::BTreeSet<nvf_net::sessions::SessionId>,
+    /// The server: when each dead player died (the wait before it comes back).
+    died_at: std::collections::BTreeMap<nvf_net::sessions::SessionId, f32>,
+    /// The client: the wait the server told with its body (seconds).
+    wait: Option<u16>,
     resolved: Option<Resolved>,
     /// The client: its death was told, its things went to its body, it asked to come
     /// back; the spawn points offered and the one chosen.
@@ -180,6 +212,12 @@ impl Lives {
         }
     }
 
+    /// The client: how long this player waits before it can come back (seconds): the
+    /// server's word once its body is told, [`RESPAWN_AFTER`] until then.
+    pub(super) fn wait(&self) -> f32 {
+        f32::from(self.wait.unwrap_or(RESPAWN_AFTER))
+    }
+
     /// The server: whether it holds `session`'s player dead (until it comes back).
     pub(super) fn holds_dead(&self, session: nvf_net::sessions::SessionId) -> bool {
         self.dead.contains(&session)
@@ -192,33 +230,46 @@ impl Lives {
     }
 }
 
-/// Space of a cell: its worldspace for an exterior, itself for an interior.
-fn space(world: &fnv_sim::World<'_>, cell: FormId) -> FormId {
-    world.placed.world_of(cell).unwrap_or(cell)
-}
-
 /// A spawn point's place: (cell, feet, heading).
 fn point_at(world: &fnv_sim::World<'_>, r: FormId) -> Option<(FormId, [f32; 3], f32)> {
     world.placed.get(r).and_then(|p| Some((p.cell?, p.pos, p.rot[2])))
 }
 
-/// `spawns` nearest `(cell, pos)` first: those in the same space by distance, then the
-/// rest in the list's order.
-fn nearest_first(world: &fnv_sim::World<'_>, spawns: &[FormId], fell: Option<(u32, [f32; 3])>) -> Vec<FormId> {
-    let mut v: Vec<(FormId, f32)> = spawns
-        .iter()
-        .enumerate()
-        .filter_map(|(i, r)| {
-            let (cell, pos, _) = point_at(world, *r)?;
-            let d = match fell {
-                Some((c, p)) if c != 0 && space(world, cell) == space(world, FormId(c)) => (pos[0] - p[0]).hypot(pos[1] - p[1]),
-                _ => f32::MAX / 2.0 + i as f32,
-            };
-            Some((*r, d))
-        })
-        .collect();
-    v.sort_by(|a, b| a.1.total_cmp(&b.1));
-    v.into_iter().map(|(r, _)| r).collect()
+/// The spawn point of `spawns` nearest where a player fell (`cell`, `pos`):
+///
+/// - the nearest one in the same place (the same worldspace, or the same interior cell);
+/// - with none there, the way out through the load doors, the fewest doors first: the
+///   nearest one of the first place that has any, measured from where its door lets out
+///   (a player that fell in a building comes back at the point nearest its door outdoors);
+/// - with no place the doors lead to that has one (or nowhere known), the list's first.
+///
+/// `None` only with no spawn points at all [design].
+fn nearest(world: &fnv_sim::World<'_>, doors: &DoorGraph, spawns: &[FormId], fell: Option<(FormId, [f32; 3])>) -> Option<FormId> {
+    let mut by_place: std::collections::BTreeMap<Place, Vec<(FormId, [f32; 3])>> = Default::default();
+    for r in spawns {
+        if let Some((cell, pos, _)) = point_at(world, *r) {
+            by_place.entry(Place::of_cell(world.placed, cell)).or_default().push((*r, pos));
+        }
+    }
+    let first = spawns.iter().copied().find(|r| point_at(world, *r).is_some());
+    let Some((cell, pos)) = fell else { return first };
+    let start = Place::of_cell(world.placed, cell);
+    let mut seen = std::collections::BTreeSet::from([start]);
+    let mut frontier = std::collections::VecDeque::from([(start, pos)]);
+    while let Some((place, from)) = frontier.pop_front() {
+        if let Some(here) = by_place.get(&place) {
+            let far = |p: &[f32; 3]| (0..3).map(|k| (p[k] - from[k]).powi(2)).sum::<f32>();
+            return here.iter().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1))).map(|(r, _)| *r);
+        }
+        for &(door, next) in doors.edges.get(&place).into_iter().flatten() {
+            // Where the door lets out, in `next`.
+            let Some(out) = world.placed.get(door).and_then(|d| d.teleport).map(|t| t.pos) else { continue };
+            if seen.insert(next) {
+                frontier.push_back((next, out));
+            }
+        }
+    }
+    first
 }
 
 /// Whether a dead player keeps `item` rather than leave it in its body: the Pip-Boy and
@@ -291,9 +342,25 @@ pub(in crate::online) fn lives_server(
                 })
                 .collect()
         };
-        let (spawns, first) = (placed(&set.spawn_points), placed(&set.first_join));
-        let r = Resolved { spawns, names, first, kit: set.kit.iter().filter_map(|(n, c)| find(n).ok().map(|f| (f, *c))).collect() };
-        info!("life: {} spawn points (of {} listed), {} first-join points (of {}), a starting kit of {} stacks, bodies go after {} minutes", r.spawns.len(), set.spawn_points.len(), r.first.len(), set.first_join.len(), r.kit.len(), set.corpse_minutes);
+        let (mut spawns, first) = (placed(&set.spawn_points), placed(&set.first_join));
+        // A plugin's: every reference whose Editor ID, or its base's, starts with
+        // `NVFRespawn` ([`ESP_POINT`]), by Editor ID, never by FormID.
+        let prefix = ESP_POINT.to_ascii_lowercase();
+        let named = |e: Option<&String>| e.is_some_and(|e| e.to_ascii_lowercase().starts_with(&prefix));
+        let bases: std::collections::BTreeSet<FormId> = rt.game.data.edids.iter().filter(|(e, _)| e.starts_with(&prefix)).map(|(_, id)| *id).collect();
+        let mut plugin = 0;
+        for (r, p) in &sim.world.placed.refs {
+            if !(named(p.edid.as_ref()) || bases.contains(&p.base)) || p.cell.is_none() || p.initially_disabled() || spawns.contains(r) {
+                continue;
+            }
+            let shown = p.edid.as_deref().filter(|_| named(p.edid.as_ref())).and_then(point_name).or_else(|| p.cell.and_then(|c| sim.name(c)).map(str::to_string)).unwrap_or_else(|| "the nearest spawn point".to_string());
+            info!("life: spawn point {r} {} ({shown:?}) of a plugin, in {:#010X}", p.edid.as_deref().unwrap_or("-"), p.cell.map_or(0, |c| c.0));
+            names.entry(*r).or_insert(shown);
+            spawns.push(*r);
+            plugin += 1;
+        }
+        let r = Resolved { spawns, names, first, kit: set.kit.iter().filter_map(|(n, c)| find(n).ok().map(|f| (f, *c))).collect(), doors: std::sync::Arc::new(DoorGraph::build(sim.world.placed)) };
+        info!("life: {} spawn points ({plugin} of plugins by {ESP_POINT}*, {} listed), {} first-join points (of {}), a starting kit of {} stacks, bodies go after {} minutes, a dead player waits {} s", r.spawns.len(), set.spawn_points.len(), r.first.len(), set.first_join.len(), r.kit.len(), set.corpse_minutes, set.respawn_seconds);
         st.resolved = Some(r);
     }
     let res = st.resolved.clone().unwrap_or_default();
@@ -345,7 +412,9 @@ pub(in crate::online) fn lives_server(
         if cell != 0 {
             st.fell_at.insert(session, (FormId(cell), pos, yaw));
         }
-        let order = nearest_first(&sim.world, &res.spawns, Some((cell, pos)));
+        st.died_at.insert(session, now);
+        // Only the nearest is offered (the owner's rule, §26.103).
+        let order: Vec<FormId> = nearest(&sim.world, &res.doors, &res.spawns, (cell != 0).then_some((FormId(cell), pos))).into_iter().collect();
         let points: Vec<String> = order.iter().take(repl::POINTS_MAX).map(|r| res.names.get(r).map_or("?", String::as_str).chars().take(NAME_MAX).collect()).collect();
         st.order.insert(session, order);
         // The body has no collision and does not fall: on the ground under a player who
@@ -392,14 +461,14 @@ pub(in crate::online) fn lives_server(
             }
         }
         st.bodies.push((body, name(id), now));
-        info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; {} spawn points offered", name(id), carried.len(), points.len());
+        info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; it can come back in {} s at {}", name(id), carried.len(), set.respawn_seconds, points.first().map_or("where it fell (no spawn points)", String::as_str));
         super::scripting::emit(nvf_lua::Event::Death { who: super::scripting::who(online_state, &sessions, id), killer: None });
         if let Some(store) = chars.characters.store() {
             store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], carried.len()));
         }
         // Its character as it died goes to the database soon (§26.54).
         chars.characters.save_soon(id);
-        link.send_to(id, repl::pack_life(&Life::Body { container: body.0, points }));
+        link.send_to(id, repl::pack_life(&Life::Body { container: body.0, points, wait: set.respawn_seconds }));
     }
     for (id, m) in heard {
         // The session it is held dead in, if any.
@@ -415,7 +484,7 @@ pub(in crate::online) fn lives_server(
             // On the operations' path (`server::ops::Act`, §26.45): its session, then its
             // checks (held dead, somewhere to go), then applied (whole again, the kit as an
             // operation of its own), then its answer.
-            Life::Respawn { choice } => {
+            Life::Respawn { .. } => {
                 let act = match persist.ops.begin(sessions.if_live(id), "respawn") {
                     Ok(a) => a,
                     Err(why) => {
@@ -428,8 +497,18 @@ pub(in crate::online) fn lives_server(
                     persist.ops.refuse(act);
                     continue;
                 };
-                let order = st.order.get(&dead).cloned().unwrap_or_else(|| nearest_first(&sim.world, &res.spawns, None));
-                let point = order.get(usize::from(choice)).or(order.first()).copied();
+                // The wait is the server's to keep (`respawn-seconds`).
+                let waited = st.died_at.get(&dead).map_or(f32::MAX, |t| now - t);
+                if waited + WAIT_SLACK < f32::from(set.respawn_seconds) {
+                    warn!("life: {} asks to come back {waited:.0} s after it died, and the wait is {} s: not taken", name(id), set.respawn_seconds);
+                    persist.ops.refuse(act);
+                    continue;
+                }
+                // The nearest where it fell, as offered.
+                let point = match st.order.get(&dead) {
+                    Some(o) => o.first().copied(),
+                    None => nearest(&sim.world, &res.doors, &res.spawns, None),
+                };
                 let Some((m, cell)) = spawn_at(&sim.world, point, st.fell_at.get(&dead).copied(), &res.kit) else {
                     warn!("life: {} asks to come back, and there is no spawn point and no place it fell: nowhere to send it", name(id));
                     persist.ops.refuse(act);
@@ -440,6 +519,8 @@ pub(in crate::online) fn lives_server(
                 super::scripting::emit(nvf_lua::Event::Respawn { who: super::scripting::who(online_state, &sessions, dead) });
                 // Whole again (stage 2).
                 st.dead.remove(&dead);
+                st.died_at.remove(&dead);
+                st.order.remove(&dead);
                 if let Some(a) = online_state.peers.stand_in(id) {
                     super::holdings::heal_whole(&mut rt.game, a);
                 }
@@ -536,8 +617,9 @@ pub fn lives_client(
         match m {
             // The server says this player died (stage 2): it dies here if it has not (a
             // god's test), and what it carried is in its body: the server moved it.
-            Life::Body { container, points } if !st.emptied => {
+            Life::Body { container, points, wait } if !st.emptied => {
                 st.emptied = true;
+                st.wait = Some(wait);
                 st.points = points;
                 st.choice = 0;
                 if !dead {
@@ -557,7 +639,7 @@ pub fn lives_client(
                         chars.characters.excuse(item.0, n);
                     }
                 }
-                info!("life: this player's things ({moved} stacks) are in its body {container:#010X}; {} spawn points offered", st.points.len());
+                info!("life: this player's things ({moved} stacks) are in its body {container:#010X}; it can come back in {wait} s at {}", st.points.first().map_or("where it fell", String::as_str));
             }
             Life::SpawnAt { world, interior, pos, yaw, kit } => {
                 if dead {
@@ -590,6 +672,7 @@ impl Lives {
         self.order.remove(&session);
         self.fell_at.remove(&session);
         self.dead.remove(&session);
+        self.died_at.remove(&session);
     }
 }
 
@@ -607,6 +690,20 @@ mod tests {
     fn a_spawn_point_line_may_name_it() {
         assert_eq!(point_line("0x00107583 Goodsprings mailbox"), ("0x00107583", Some("Goodsprings mailbox")));
         assert_eq!(point_line("GSSpawnMarker"), ("GSSpawnMarker", None));
+    }
+
+    #[test]
+    fn a_plugins_point_is_named_by_its_editor_id() {
+        assert_eq!(point_name("NVFRespawnGoodsprings"), Some("Goodsprings".into()));
+        assert_eq!(point_name("nvfrespawn_Camp_McCarran"), Some("Camp McCarran".into()));
+        assert_eq!(point_name("NVFRespawn"), None);
+        assert_eq!(point_name("NVFRespawn03"), None);
+    }
+
+    #[test]
+    fn a_dead_player_waits_two_minutes_until_the_server_says() {
+        assert_eq!(Lives::default().wait(), 120.0);
+        assert_eq!(Lives { wait: Some(30), ..Default::default() }.wait(), 30.0);
     }
 
     #[test]
