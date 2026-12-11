@@ -385,7 +385,7 @@ server.
 
 - **Everything drops.** The body stays in the world as a container with the whole
   inventory: worn and held items, ammo, caps. Anyone may take from it. It goes after a
-  time the server sets (`corpse_minutes`, 30 by default), with whatever is left.
+  time the server sets (`corpse-minutes`, 10 by default, §26.93), with whatever is left.
 - **Respawn.** After a few seconds the player chooses a spawn point and comes back there
   with nothing but the server's starting kit (a setting). The character keeps its level,
   perks, skills and quest progress.
@@ -7308,3 +7308,35 @@ client the server sends away after `login-seconds` (180 s at the form) starts ag
 game of its own, not at the main menu; a character that logs in dead and respawns showed
 a black window in the bridge's screenshots until the next log-in (the log said `the
 screen is back after the revive`; not followed up, and it may be the screenshot alone).
+
+### 26.93 A dead player's bag: walked through, gone sooner (2026-12-11)
+
+The owner: the bags that fall from a player at its death should have no collision and
+should go with time. Branch `online/death-bag-0` (from `online/p1-server` at §26.92),
+checked by clippy only; not built, not seen in a game: for the next batch. No message,
+packet, database or save format changes.
+
+- **No collision** [design]. `nvf_play::phys::set_walked_through` names base forms whose
+  references made at run time get no collision bodies (`PhysState::add_created` returns
+  before the model is read); an online game (server and players alike, `OnlinePlugin`)
+  names the bag, `life::BODY`. Players, NPCs and shots pass through it. It is still
+  opened: the crosshair finds a reference without collision by its drawn bounds
+  (`activate::pick`). Duffle bags the data places are not touched (their collision comes
+  with their cell), and a game that is not online names nothing.
+- **Where it lies.** Without a body the bag does not fall, so the server places it on the
+  ground under the dead player (`authority::floor_below` in the player's physics space);
+  where the server has no collision loaded, or over water, at the feet as before.
+- **Gone with time.** `corpse-minutes` (server.ini `[upkeep]`, `--corpse-minutes`) is the
+  setting, as before; its default is now 10 minutes, not 30. A bag with nothing in it goes
+  after a minute (`life::EMPTY_AFTER`), whenever it is emptied.
+- **Bags of an earlier run.** The database keeps a bag over a restart (`server::placed`,
+  §26.46), but the server counted only those of its own run, so such a bag stood for ever.
+  Every 10 s the server now takes up any run-time reference of the bag's base it does not
+  count, from that moment (`life: body ... stood before this start`). A duffle bag of that
+  base an admin or a script places goes the same way: a box meant to stay is another
+  container.
+
+For the batch's live check: a death's bag walked through by a player and an NPC and
+opened under the crosshair; a death in a jump (the bag on the ground); `corpse-minutes
+0.5` (the bag gone on the other players' screens too); an emptied bag gone within a
+minute; a restart with a bag standing, gone after the setting.

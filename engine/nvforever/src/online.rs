@@ -507,6 +507,9 @@ impl Plugin for OnlinePlugin {
         let c = &self.0;
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         let mut online_state = OnlineState::new(c.base, c.name.clone());
+        // A dead player's bag is walked through, on the server and in its players' games
+        // alike (`life`, §26.93).
+        nvf_play::phys::set_walked_through(&[life::BODY.0]);
         // The main menu's run after the server was left neither hosts nor joins, whatever
         // the command line it was started with says (`leave`).
         let ended = env(leave::NO_LOBBY_ENV).is_some();

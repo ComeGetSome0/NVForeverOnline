@@ -764,8 +764,9 @@ struct Args {
     /// newest back.
     #[arg(long, requires = "server", default_value_t = 5.0)]
     snapshot_minutes: f32,
-    /// Online server: how long a dead player's body (with what is left in it) stays.
-    #[arg(long, requires = "server", default_value_t = 30.0)]
+    /// Online server: how long a dead player's body (with what is left in it) stays, minutes.
+    /// An empty one goes after a minute.
+    #[arg(long, requires = "server", default_value_t = 10.0)]
     corpse_minutes: f32,
     /// Online server (online-server.md §11, D4): game seconds a real second, for everyone
     /// (the TimeScale global; the original's default is 30). Real time by default.

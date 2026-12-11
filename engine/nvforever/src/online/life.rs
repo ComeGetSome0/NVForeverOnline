@@ -12,8 +12,12 @@
 //!   `NVF_ONLINE_TEST_FORGE=god`) and takes the same items out of its own inventory. A
 //!   client's `Life::Fell` is only a hint of where (logged when the server's character
 //!   still lives). The body is a shared container like any other: whoever comes first
-//!   takes from it. It goes after [`Settings::corpse_minutes`] with what is left. Nobody
-//!   revives a player on a server (`online::downed_body`).
+//!   takes from it. It goes after [`Settings::corpse_minutes`] with what is left, an
+//!   empty one after [`EMPTY_AFTER`]; one a restart left standing (the database keeps it,
+//!   `server::placed`) is counted from that start. It has no collision
+//!   (`nvf_play::phys::set_walked_through`): players, NPCs and shots pass through it, and
+//!   it is placed on the ground under a player who died in the air. Nobody revives a
+//!   player on a server (`online::downed_body`).
 //! - **Respawn.** After [`RESPAWN_AFTER`] seconds the downed screen offers the nearest
 //!   spawn point; Jump goes to the next, Activate comes back there (`Life::Respawn` with
 //!   the choice); the server answers with where (`Life::SpawnAt`) and the starting kit.
@@ -28,10 +32,10 @@
 //!   <file>` (one reference a line: an Editor ID or hex FormID, of an XMarker or any
 //!   placed reference, then the name the downed screen shows for it, else its cell's or
 //!   its own; `#` for comments), `--start-kit <file>` (`<form> <count>` a line),
-//!   `--corpse-minutes <n>` (30 by default).
+//!   `--corpse-minutes <n>` (10 by default).
 //!
 //! Not yet [design]: a body drawn as the character's corpse (a bag stands for it),
-//! bodies kept over a server restart. Log: `life: ...`.
+//! the time a body lay before a server restart. Log: `life: ...`.
 
 use super::OnlineState;
 use bevy::prelude::*;
@@ -45,6 +49,14 @@ use std::sync::OnceLock;
 /// contents and no script that does not respawn [observed: FalloutNV.esm CONT 0x000FE2F6,
 /// `fnvtool sim containers`] [design: the bag stands for the body until one is drawn].
 pub const BODY: FormId = FormId(0x000F_E2F6);
+
+/// A body with nothing in it goes after this long (seconds) [design: time to see it
+/// is empty, or to put something back].
+pub const EMPTY_AFTER: f32 = 60.0;
+
+/// How often the server looks for bodies it does not count (seconds): those a restart
+/// left standing.
+const ADOPT_EVERY: f32 = 10.0;
 
 /// A dead player can ask to come back after this long (seconds) [design].
 pub const RESPAWN_AFTER: f32 = 5.0;
@@ -97,7 +109,7 @@ pub fn set_settings(spawn_points: Option<&std::path::Path>, first_join: Option<&
 }
 
 fn settings() -> Settings {
-    SETTINGS.get().cloned().unwrap_or(Settings { corpse_minutes: 30.0, ..Default::default() })
+    SETTINGS.get().cloned().unwrap_or(Settings { corpse_minutes: 10.0, ..Default::default() })
 }
 
 /// Spawn points (with the names shown), the first-join list and the starting kit as
@@ -129,6 +141,8 @@ pub struct Lives {
     /// player's spawn points, nearest where it fell first (by session: a new player in a
     /// slot is none of the last one's, stage 5).
     bodies: Vec<(FormId, String, f32)>,
+    /// The server: when it last looked for bodies it does not count ([`ADOPT_EVERY`]).
+    adopted_at: Option<f32>,
     order: std::collections::BTreeMap<nvf_net::sessions::SessionId, Vec<FormId>>,
     /// The server: where each dead player fell (cell, feet, heading), its place to come
     /// back to with no spawn point.
@@ -243,6 +257,7 @@ pub(in crate::online) fn lives_server(
     mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut phys: Option<ResMut<nvf_play::phys::PhysState>>, loc: Option<Res<nvf_play::Location>>,
 ) {
     let vet = &mut *vet;
     let chars = &mut *chars;
@@ -333,7 +348,20 @@ pub(in crate::online) fn lives_server(
         let order = nearest_first(&sim.world, &res.spawns, Some((cell, pos)));
         let points: Vec<String> = order.iter().take(repl::POINTS_MAX).map(|r| res.names.get(r).map_or("?", String::as_str).chars().take(NAME_MAX).collect()).collect();
         st.order.insert(session, order);
-        let body = match sim.world.place(BODY, (cell != 0).then_some(FormId(cell)), pos, [0.0, 0.0, yaw], 1) {
+        // The body has no collision and does not fall: on the ground under a player who
+        // died in the air, where the server's collision is loaded.
+        let lies = match (phys.as_deref_mut(), loc.as_deref().map(super::place_of)) {
+            (Some(phys), Some(here)) if cell != 0 => {
+                let place = match sim.world.placed.world_of(FormId(cell)) {
+                    Some(w) => nvf_net::net::Place::Exterior(w.0),
+                    None => nvf_net::net::Place::Interior(cell),
+                };
+                let drop = super::space_for(phys, here, place).and_then(|space| super::authority::floor_below(phys, space, pos));
+                [pos[0], pos[1], pos[2] - drop.unwrap_or(0.0)]
+            }
+            _ => pos,
+        };
+        let body = match sim.world.place(BODY, (cell != 0).then_some(FormId(cell)), lies, [0.0, 0.0, yaw], 1) {
             Ok(body) => body,
             Err(e) => {
                 warn!("life: {} died in {cell:#010X}, but no body can be placed there: {e:?}", name(id));
@@ -428,14 +456,25 @@ pub(in crate::online) fn lives_server(
             _ => {}
         }
     }
-    // Bodies that lay their time go, with what is left in them.
+    // Bodies the server does not count: a restart left them standing (the database keeps
+    // them, `server::placed`). Counted from now.
+    if st.adopted_at.is_none_or(|t| now - t >= ADOPT_EVERY) {
+        st.adopted_at = Some(now);
+        let found: Vec<FormId> = sim.world.created().filter(|(id, s)| s.base == BODY && !s.deleted() && !st.bodies.iter().any(|(b, ..)| b == id)).map(|(id, _)| id).collect();
+        for body in found {
+            info!("life: body {body} stood before this start: it goes after {} minutes from now", set.corpse_minutes);
+            st.bodies.push((body, "a player of an earlier run".to_string(), now));
+        }
+    }
+    // Bodies that lay their time go, with what is left in them; an empty one sooner.
     let keep = set.corpse_minutes * 60.0;
-    let (old, young): (Vec<_>, Vec<_>) = std::mem::take(&mut st.bodies).into_iter().partition(|(_, _, made)| now - made >= keep);
+    let stacks = |world: &fnv_sim::World<'_>, body: FormId| world.peek(body).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.len());
+    let (old, young): (Vec<_>, Vec<_>) = std::mem::take(&mut st.bodies).into_iter().partition(|(body, _, made)| now - made >= keep || (now - made >= EMPTY_AFTER && stacks(&sim.world, *body) == 0));
     st.bodies = young;
-    for (body, who, _) in old {
-        let left = sim.world.peek(body).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.len());
+    for (body, who, made) in old {
+        let left = stacks(&sim.world, body);
         let _ = sim.world.set_deleted(body, true);
-        info!("life: {who}'s body {body} goes after {} minutes, {left} stacks left in it", set.corpse_minutes);
+        info!("life: {who}'s body {body} goes after {:.1} minutes ({} at most), {left} stacks left in it", (now - made) / 60.0, set.corpse_minutes);
     }
 }
 
