@@ -7405,3 +7405,11 @@ stranger and a netbot with a script do not pass its door, and the prompt says lo
 container are there after a restart; a party member passes with the owner at the door and
 is put outside 60 s after the owner logs out; a guest's take is refused; `house paid
 <name> -8` loses the house at the next round and `/house claim` gives the things back.
+
+Houses to try (2026-12-11, the owner: "найди сам кандидатов"). `[observed]` in the owner's
+FalloutNV.esm: every house inside Goodsprings and Novac with no actor placed in it is still
+the place of a sleep or sandbox package (GSHouseInterior03: Easy Pete and a settler;
+NovacGenericHouse01/02: Novac settlers), and the others belong to a faction or an NPC. The
+template therefore lists three cells nobody lives in, owns or is sent to, each with one
+door: the abandoned shack east of Goodsprings, the wind farm's maintenance shack north-east
+of Novac, and Harper's Shack. A house in town needs its sleepers moved first (a plugin).

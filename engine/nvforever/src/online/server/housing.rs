@@ -1193,10 +1193,20 @@ mod tests {
         assert_eq!(parse("").unwrap(), (Settings::default(), Vec::new()));
     }
 
-    /// The template names the rules at their defaults and no house.
+    /// The template names the rules at their defaults and the three houses to try.
     #[test]
     fn the_template_is_the_defaults() {
-        assert_eq!(parse(include_str!("../../../../../tools/online/housing.toml")), Ok((Settings::default(), Vec::new())));
+        let (rules, houses) = parse(include_str!("../../../../../tools/online/housing.toml")).expect("the template is read");
+        assert_eq!(rules, Settings::default());
+        let named: Vec<(&str, &str, i64, i64)> = houses.iter().map(|d| (d.name.as_str(), d.door.as_str(), d.price, d.upkeep)).collect();
+        assert_eq!(
+            named,
+            [
+                ("gs-shack", "FalloutNV.esm:00125BB1", 2000, 100),
+                ("windfarm-shack", "FalloutNV.esm:00155951", 3000, 150),
+                ("harper-shack", "FalloutNV.esm:00154AB8", 5000, 250),
+            ]
+        );
     }
 
     #[test]

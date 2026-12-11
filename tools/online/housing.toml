@@ -39,10 +39,25 @@ max-guests = 16
 # always put things in).
 guests-take = 'off'
 
-# An example (take the "#" away and name a real door of your load order):
-#
-# [shack]
-# door = 'FalloutNV.esm:0010ABCD'
-# name = 'The shack by the road'
-# price = 5000
-# upkeep = 250
+# Three houses of FalloutNV.esm to try it with: nobody lives in them, no package sends an
+# actor there, nobody owns them and each has one door (checked in the plugin, 2026-12-11).
+# The houses inside Goodsprings and Novac all have a settler who sleeps there.
+
+# The abandoned shack east of Goodsprings (GSAbandonedShack; a bed, 2 containers).
+[gs-shack]
+door = 'FalloutNV.esm:00125BB1'
+price = 2000
+upkeep = 100
+
+# The maintenance shack of the wind farm north-east of Novac (SLWindfarmShackINT; 8
+# containers, no bed).
+[windfarm-shack]
+door = 'FalloutNV.esm:00155951'
+price = 3000
+upkeep = 150
+
+# Harper's Shack (SLAbandonedShack02INT; a bed, 15 containers).
+[harper-shack]
+door = 'FalloutNV.esm:00154AB8'
+price = 5000
+upkeep = 250
