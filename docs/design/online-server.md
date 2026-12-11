@@ -7465,3 +7465,37 @@ screen that then stayed up 43 s; 363 cells and 388 residents drawn under it, 926
 read) held 17.9 GB for the whole run, not 4.2, and its frame was 127 ms. A run with the
 bots in 0.4 s into the start (start 17 s, 385 residents under the screen) held 4.4 GB,
 and two more runs 4.2. Not explained; the start with players already in is where to look.
+
+### 26.99 The branch on a players' build: bots and two real clients (2026-12-11)
+
+A `--release` build of 9c1eeeb5c for the owner to play before anything goes further (the
+test folder and `NVForever-online-test-9c1eeeb5c.zip`; the old exes kept as
+`*.old-5c18129f9`). What was run on it [observed]:
+
+- The spread-out test of §26.95 without the profiler: work 85.7 ms a frame (p95 100.5),
+  11.8 fps, all 124 bots playing, no panic.
+- Two windowed clients over the agent bridge (§26.81). Joined and synced (0.13 s: 195
+  changes of the area and 36 NPCs). The server's `restart`: both waited and were back by
+  themselves 13 s later, their characters asked for again; they logged in 2 s before the
+  start's loading screen went down, and memory stayed 1.55 GB (the case of §26.98's open
+  finding, not seen here).
+- The same with 10 netbots standing round one client, so 12 players and each player's
+  part of replication on the pool (`PARALLEL_PLAYERS` is 8; one or two players never take
+  that way). The client listed the 10 bots and drew them with their name tags. Raiders
+  and cazadors spawned at the bots fought them and the Powder Gangers there: the client
+  logged 18 `shot(s) of another game drawn here` (an NPC's shots reach a real client by
+  the table `ALL`, §26.93), and its own shot went `to 11 other player(s) (1 sends)`. A
+  gate it closed and opened was closed and opened for everyone. Through the door into
+  Doc Mitchell's house: synced there in 0.13 s (28 changes, 1 NPC), and the two clients
+  saw each other inside, name tag drawn. Server work 11-19 ms a frame at 30 fps; no
+  panic, and no error or warning the build before did not also write.
+
+Not looked at, left for the owner's play: an NPC's blow drawn for a second player (it has
+no log line), NPCs on stairs and in doorways at 30 controller moves a second, actors
+3-4 thousand units away taking their bodies back as a player comes near.
+
+A note for the next live kit: a kit's database that already holds `NetBot<n>` accounts
+under another password leaves the server's own `bots` not logged in ("that name is
+taken", then "wrong name or password"); `netbot.exe` run by hand with `NVF_NETBOT_NAME`
+and `NVF_NETBOT_PASSWORD` of its own gets round it, and such bots are judged as players
+(their circle at one height is refused as a move in the air, which is the bots' doing).
