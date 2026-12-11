@@ -16,21 +16,22 @@
 //!   character creator's), the view does not turn; a click on a field types there, on a
 //!   button takes it.
 //!
-//! - **The look** (owner 2026-12-10, online-server.md §26.90): a terminal's screen, flat over the darkened
-//!   view as `crate::terminal` draws one without its monitor: the same glass, font 5,
-//!   scanlines and colours (`terminal::screen`). The header and the form type out when
-//!   the screen comes up and when it changes between logging in and making an account
-//!   ([`TYPE_RATE`]); the field chosen has the prompt and a blinking block after its
-//!   text, the button chosen the lit box of a terminal's chosen row; the server's words
-//!   stand on the result line at the bottom. [design] Nothing here is taken from the
-//!   original's screens: the layout follows our own terminal menu's.
+//! - **The look** (owner 2026-12-10/11, online-server.md §26.90, §26.93): an ordinary
+//!   form in a terminal's style, not a copy of the game's terminal menu (the owner, on
+//!   seeing the first one: "not the gameplay terminal, just that style"). A framed panel
+//!   in the middle of the view with the terminal's glass, font 5, colour and scanlines
+//!   (`terminal::screen`): a lit title bar, the fields as labelled boxes (the one chosen
+//!   has the bright edge and a blinking block after its text), the buttons as boxes (the
+//!   one chosen filled, its text dark), the server's words under them. The view behind
+//!   (the syncing screen's picture on a first join) is only dimmed. [design] Nothing here
+//!   is taken from the original's screens.
 //!
 //! The words are NVForever's own. Test aid `NVF_PLAY_TEST_ACCOUNT="<seconds>:<action>,..."`
 //! (real seconds): `name=<text>`, `password=<text>`, `again=<text>`, `register` (to the
 //! form that makes an account), `submit`.
 
-use crate::interface::{at, bc_supported, from_top, set_line, u, Face};
-use crate::terminal::screen::{self, BASE, BLOCK, CANVAS, CANVAS_TOP, CHAR, LINE, LIST_ROW, LIST_WIDTH, MENU_HEADER_Y, MENU_X, RESULT_GAP, RESULT_X};
+use crate::interface::{at, bc_supported, set_line, u, Face};
+use crate::terminal::screen::{self, BASE, BLOCK, CHAR, LINE};
 use crate::ui_pointer::{Button, PointerState};
 use crate::PlaySet;
 use bevy::image::CompressedImageFormatSupport;
@@ -38,19 +39,28 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use nvf_assets::GameData;
 
-/// How dark the view behind the screen is (the flat terminal's shade) [design].
-const SHADE: f32 = 0.88;
-/// The characters a second the screen types out at [design: about a second for the form;
-/// a terminal's page, several times as long, takes as long at `screen::TYPE_RATE`].
-const TYPE_RATE: f32 = 160.0;
-/// Where the form's parts stand on the canvas, down from its top [design].
-const INTRO_Y: f32 = 160.0;
-const SEPARATOR_Y: f32 = 196.0;
-const ROWS_Y: f32 = 216.0;
-/// Between the fields and the buttons.
-const GAP: f32 = 16.0;
-/// The most dots a password shows (it may be longer than the row).
-const DOTS_MAX: usize = 30;
+/// How dark the view behind the form is [design: the syncing screen's picture stays seen].
+const SHADE: f32 = 0.5;
+/// The panel, interface units [design]: its width, the room at its sides, its frame.
+const WIDTH: f32 = 720.0;
+const PAD: f32 = 28.0;
+const EDGE: f32 = 2.0;
+/// The title bar's height; the intro line's top.
+const TITLE: f32 = 40.0;
+const INTRO_Y: f32 = TITLE + 18.0;
+/// The first field's top; a field's box, from one to the next, where the boxes start
+/// (after the labels).
+const FIELDS_Y: f32 = INTRO_Y + LINE + 20.0;
+const FIELD: f32 = 36.0;
+const FIELD_STEP: f32 = 48.0;
+const FIELD_X: f32 = PAD + 11.0 * CHAR;
+/// A button's height, the room between buttons.
+const BUTTON: f32 = 38.0;
+const BETWEEN: f32 = 12.0;
+/// The lines kept for the server's words under the buttons.
+const NOTE_LINES: usize = 3;
+/// The most stars a password shows (it may be longer than its box).
+const DOTS_MAX: usize = 26;
 /// The longest name and password typed.
 const NAME_MAX: usize = 24;
 const PASSWORD_MAX: usize = 128;
@@ -282,58 +292,50 @@ fn input(
     }
 }
 
-/// What the screen says: the header (centred), a line under it, the fields and buttons
-/// (each dim or not), the keys, the server's words.
+/// What the form says: the title bar's two ends, a line under it, the fields (their
+/// text as shown) and the buttons (each dim or not), the keys, the server's words.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Page {
-    head: [String; 3],
-    intro: String,
+    title: [&'static str; 2],
+    intro: &'static str,
     rows: Vec<(Act, String, bool)>,
-    keys: String,
+    keys: &'static str,
     note: String,
-}
-
-impl Page {
-    /// Its characters, in the order they type out.
-    fn chars(&self) -> usize {
-        self.head.iter().chain([&self.intro]).chain(self.rows.iter().map(|r| &r.1)).chain([&self.keys, &self.note]).map(|t| t.chars().count()).sum()
-    }
-
-    /// The page with only its first `n` characters typed.
-    fn typed(&self, mut n: usize) -> Page {
-        let mut cut = |t: &String| -> String {
-            let k = t.chars().count().min(n);
-            n -= k;
-            t.chars().take(k).collect()
-        };
-        let head = [cut(&self.head[0]), cut(&self.head[1]), cut(&self.head[2])];
-        let intro = cut(&self.intro);
-        let rows = self.rows.iter().map(|(a, t, dim)| (*a, cut(t), *dim)).collect();
-        Page { head, intro, rows, keys: cut(&self.keys), note: cut(&self.note) }
-    }
 }
 
 fn is_field(a: Act) -> bool {
     matches!(a, Act::Name | Act::Password | Act::Again)
 }
 
+/// A field's label.
+fn label(a: Act) -> &'static str {
+    match a {
+        Act::Name => "ACCOUNT",
+        Act::Password => "PASSWORD",
+        _ => "AGAIN",
+    }
+}
+
 fn page(screen: &AccountScreen) -> Page {
     let dots = |s: &str| "*".repeat(s.chars().count().min(DOTS_MAX));
     let r = screen.register;
-    let head = ["NVFOREVER ONLINE", "ACCOUNT TERMINAL", if r { "NEW ACCOUNT" } else { "LOG IN" }].map(String::from);
-    let intro = if r { "Choose a name and a password for this server." } else { "Give your account's name and password." }.to_string();
-    let mut rows = vec![(Act::Name, format!("ACCOUNT:  {}", screen.name), false), (Act::Password, format!("PASSWORD: {}", dots(&screen.password)), false)];
+    let mut rows = vec![(Act::Name, screen.name.clone(), false), (Act::Password, dots(&screen.password), false)];
     if r {
-        rows.push((Act::Again, format!("AGAIN:    {}", dots(&screen.again)), false));
+        rows.push((Act::Again, dots(&screen.again), false));
     }
-    rows.push((Act::Submit, if r { "Make the account" } else { "Log in" }.into(), screen.waiting));
-    rows.push((Act::Switch, if r { "I have an account" } else { "Make an account" }.into(), false));
-    rows.push((Act::Leave, "Leave the server".into(), false));
-    Page { head, intro, rows, keys: "[TAB] NEXT   [ENTER] TAKE   [ESC] LEAVE".into(), note: screen.note.clone().unwrap_or_default() }
+    rows.push((Act::Submit, if r { "MAKE THE ACCOUNT" } else { "LOG IN" }.into(), screen.waiting));
+    rows.push((Act::Switch, if r { "I HAVE AN ACCOUNT" } else { "NEW ACCOUNT" }.into(), false));
+    rows.push((Act::Leave, "LEAVE THE SERVER".into(), false));
+    Page {
+        title: ["NVFOREVER ONLINE", if r { "NEW ACCOUNT" } else { "LOG IN" }],
+        intro: if r { "Choose a name and a password." } else { "Your account's name and password." },
+        rows,
+        keys: "[TAB] NEXT   [ENTER] OK   [ESC] LEAVE",
+        note: screen.note.clone().unwrap_or_default(),
+    }
 }
 
-/// What was drawn last: the page as far as it had typed, the row chosen, whether the
-/// screen was up.
+/// What was drawn last: the page, the row chosen, whether the form was up.
 type Drawn = (Page, usize, bool);
 
 /// One line of the terminal's font from its top; its width.
@@ -341,6 +343,23 @@ fn line(p: &mut ChildSpawnerCommands, face: &Face, s: &str, x: f32, top: f32, co
     let Some(l) = face.font.lines(s, None).into_iter().next() else { return 0.0 };
     set_line(p, face, &l, x, top + BASE, color);
     l.width
+}
+
+/// Where the form's boxes stand on the panel, by the number of fields: each button's box
+/// (Submit, Switch, Leave), the note's top, the keys' top, the panel's height.
+fn layout(fields: usize) -> ([Rect; 3], f32, f32, f32) {
+    let inner = WIDTH - 2.0 * PAD;
+    let y = FIELDS_Y + fields as f32 * FIELD_STEP + BETWEEN;
+    let half = (inner - BETWEEN) / 2.0;
+    let second = y + BUTTON + BETWEEN;
+    let boxes = [
+        Rect::new(PAD, y, PAD + inner, y + BUTTON),
+        Rect::new(PAD, second, PAD + half, second + BUTTON),
+        Rect::new(PAD + half + BETWEEN, second, PAD + inner, second + BUTTON),
+    ];
+    let note = second + BUTTON + 16.0;
+    let keys = note + NOTE_LINES as f32 * LINE + 10.0;
+    (boxes, note, keys, keys + LINE + 20.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -355,24 +374,12 @@ fn draw(
     mut blinks: Query<&mut Visibility, With<Cursor>>,
     real: Res<Time<Real>>,
     mut last: Local<Option<Drawn>>,
-    mut began: Local<Option<(bool, f32)>>,
 ) {
-    let now = real.elapsed_secs();
-    // The page types out from when the screen came up or changed its form.
-    if !screen.open {
-        *began = None;
-    } else if began.is_none_or(|(r, _)| r != screen.register) {
-        *began = Some((screen.register, now));
-    }
-    let whole = if screen.open { page(&screen) } else { Page::default() };
-    let typed_out = began.map_or(0, |(_, t)| ((now - t) * TYPE_RATE) as usize);
-    let done = typed_out >= whole.chars();
-    let shown = if done { whole } else { whole.typed(typed_out) };
-    let on = done && ((now / screen::BLINK_SECONDS) as u32).is_multiple_of(2);
+    let on = ((real.elapsed_secs() / screen::BLINK_SECONDS) as u32).is_multiple_of(2);
     for mut v in &mut blinks {
         v.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
     }
-    let key = (shown, screen.selected, screen.open);
+    let key = (if screen.open { page(&screen) } else { Page::default() }, screen.selected, screen.open);
     if last.as_ref() == Some(&key) {
         return;
     }
@@ -392,74 +399,77 @@ fn draw(
     let (face, lit_face) = (&f.text, &f.lit);
     let p = &key.0;
     let chosen = screen.acts().get(screen.selected).copied();
-    let (bright, dim) = (screen::bright(), screen::read_green());
+    let (bright, dim, dark) = (screen::bright(), screen::read_green(), screen::lit_text());
+    let fill = bright.with_alpha(224.0 / 255.0);
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-    // Where each row stands: the fields, a gap, the buttons.
     let fields = p.rows.iter().filter(|r| is_field(r.0)).count();
-    let top_of = |i: usize| ROWS_Y + i as f32 * LIST_ROW + if i >= fields { GAP } else { 0.0 };
-    let inset = (LIST_ROW - LINE) / 2.0;
-    // The server's words, wrapped, their last line on the result line.
-    let result_y = CANVAS.y - LINE - RESULT_GAP;
-    let note = face.font.lines(&p.note, Some(CANVAS.x - 2.0 * MENU_X - RESULT_X));
-    let note_y = result_y - note.len().saturating_sub(1) as f32 * LINE;
+    let (boxes, note_y, keys_y, height) = layout(fields);
+    let inner = WIDTH - 2.0 * PAD;
+    let field_top = |i: usize| FIELDS_Y + i as f32 * FIELD_STEP;
+    let field_inset = (FIELD - LINE) / 2.0;
+    let button_inset = (BUTTON - LINE) / 2.0;
+    let centre = |t: &str, r: Rect| r.min.x + (r.width() - face.font.width(t)) / 2.0;
     // Over the syncing screen (150), which a first join holds up until the log-in is done
     // (online-server.md §26.92: the form was hidden behind it for 30 s); under the pause
     // menu's forms and the loading screen.
     commands.spawn((AccountRoot, Name::new("Account screen"), full.clone(), GlobalZIndex(160))).with_children(|root| {
         root.spawn((full, BackgroundColor(Color::BLACK.with_alpha(SHADE)), Button));
-        let canvas = Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), margin: UiRect::left(u(-CANVAS.x / 2.0)), top: from_top(CANVAS_TOP, 0.5), width: u(CANVAS.x), height: u(CANVAS.y), overflow: Overflow::clip(), ..default() };
-        root.spawn(canvas).with_children(|c| {
-            screen::glass(c, f);
-            let mut y = MENU_HEADER_Y;
-            for t in &p.head {
-                line(c, face, t, (CANVAS.x - face.font.width(t)) / 2.0, y, bright);
-                y += LINE;
-            }
-            line(c, face, &p.intro, MENU_X, INTRO_Y, bright);
+        // In the view's middle, whatever the UI scale.
+        let panel = Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(50.0), margin: UiRect { left: u(-WIDTH / 2.0), top: u(-height / 2.0), ..default() }, width: u(WIDTH), height: u(height), overflow: Overflow::clip(), ..default() };
+        root.spawn(panel).with_children(|c| {
+            screen::glass_sized(c, f, Vec2::new(WIDTH, height));
+            // The ink under the scanlines: the bright text.
+            line(c, face, p.intro, PAD, INTRO_Y, bright);
             let mut cursor = None;
-            for (i, (act, t, is_dim)) in p.rows.iter().enumerate() {
-                let top = top_of(i);
-                let is_chosen = chosen == Some(*act);
-                // A row not typed yet shows nothing, its prompt neither.
-                if t.is_empty() || (is_chosen && !is_field(*act)) {
-                    continue;
+            for (i, (act, t, _)) in p.rows.iter().enumerate().filter(|(_, r)| is_field(r.0)) {
+                let top = field_top(i) + field_inset;
+                line(c, face, label(*act), PAD, top, if chosen == Some(*act) { bright } else { dim });
+                let w = line(c, face, t, FIELD_X + 10.0, top, bright);
+                if chosen == Some(*act) {
+                    cursor = Some(Vec2::new(FIELD_X + 10.0 + w + if t.is_empty() { 0.0 } else { 3.0 }, top));
                 }
-                let mark = if is_chosen || !is_field(*act) { ">" } else { " " };
-                c.spawn((at(MENU_X, top, LIST_WIDTH, LIST_ROW), Button, *act)).with_children(|b| {
-                    let w = line(b, face, &format!("{mark} {t}"), 0.0, inset, if *is_dim { dim } else { bright });
-                    if is_chosen {
-                        cursor = Some(Vec2::new(MENU_X + w + 3.0, top + inset));
-                    }
-                });
             }
-            line(c, face, &p.keys, MENU_X, note_y - 2.0 * LINE, dim);
-            line(c, face, ">", MENU_X, note_y, bright);
-            let mut end = 0.0;
-            for (i, l) in note.iter().enumerate() {
-                set_line(c, face, l, MENU_X + RESULT_X, note_y + i as f32 * LINE + BASE, bright);
-                end = l.width + CHAR;
+            for ((act, t, is_dim), r) in p.rows.iter().filter(|r| !is_field(r.0)).zip(boxes) {
+                if chosen != Some(*act) {
+                    line(c, face, t, centre(t, r), r.min.y + button_inset, if *is_dim { dim } else { bright });
+                }
             }
-            // [design] The fills lie over the scanlines, as on a terminal's screen
-            // (`screen::OVER_LINES`); here by the order drawn, the screen being one of
-            // the window's own.
+            for (i, l) in face.font.lines(&p.note, Some(inner)).iter().take(NOTE_LINES).enumerate() {
+                set_line(c, face, l, PAD, note_y + i as f32 * LINE + BASE, bright);
+            }
+            line(c, face, p.keys, PAD + (inner - face.font.width(p.keys)) / 2.0, keys_y, dim);
+            // [design] The fills and edges lie over the scanlines, as a terminal's lit
+            // cells do (`screen::OVER_LINES`); here by the order drawn, the form being
+            // one of the window's own nodes. The scanlines keep the terminal canvas's
+            // pitch: their node has its height, the panel clips it.
             screen::scanlines(c, f);
-            c.spawn((at(MENU_X, SEPARATOR_Y, LIST_WIDTH, 2.0), BackgroundColor(bright)));
-            for (i, (act, t, _)) in p.rows.iter().enumerate() {
-                if chosen != Some(*act) || is_field(*act) {
-                    continue;
-                }
-                let s = format!("> {t}");
-                let w = face.font.width(&s);
-                c.spawn((at(MENU_X, top_of(i), LIST_WIDTH, LIST_ROW), Button, *act)).with_children(|b| {
-                    if !t.is_empty() {
-                        b.spawn((at(0.0, 2.0, w + CHAR, LIST_ROW - 4.0), BackgroundColor(bright.with_alpha(224.0 / 255.0))));
-                        line(b, lit_face, &s, 0.0, inset, screen::lit_text());
-                    }
-                });
+            c.spawn((at(0.0, 0.0, WIDTH, TITLE), BackgroundColor(fill)));
+            line(c, lit_face, p.title[0], PAD, (TITLE - LINE) / 2.0, dark);
+            line(c, lit_face, p.title[1], WIDTH - PAD - face.font.width(p.title[1]), (TITLE - LINE) / 2.0, dark);
+            // The fields' boxes: what the pointer takes.
+            for (i, (act, _, _)) in p.rows.iter().enumerate().filter(|(_, r)| is_field(r.0)) {
+                let edge = if chosen == Some(*act) { bright } else { dim };
+                c.spawn((Node { border: UiRect::all(u(EDGE)), ..at(FIELD_X, field_top(i), WIDTH - PAD - FIELD_X, FIELD) }, BorderColor::all(edge), Button, *act));
             }
-            // The block: after the chosen field's text, or on the result line.
-            let at_block = cursor.unwrap_or(Vec2::new(MENU_X + RESULT_X + end, result_y));
-            c.spawn((Cursor, at(at_block.x, at_block.y + BASE - 18.0, BLOCK, BLOCK), BackgroundColor(bright), if on { Visibility::Inherited } else { Visibility::Hidden }));
+            // The buttons: the one chosen filled, its text dark.
+            for ((act, t, is_dim), r) in p.rows.iter().filter(|r| !is_field(r.0)).zip(boxes) {
+                let is_chosen = chosen == Some(*act);
+                let node = Node { border: UiRect::all(u(EDGE)), ..at(r.min.x, r.min.y, r.width(), r.height()) };
+                let edge = if *is_dim || !is_chosen { dim } else { bright };
+                let mut e = c.spawn((node, BorderColor::all(edge), Button, *act));
+                if is_chosen {
+                    e.insert(BackgroundColor(if *is_dim { dim } else { fill }));
+                    // Inside the edge: a child's place is counted from within it.
+                    e.with_children(|b| {
+                        line(b, lit_face, t, centre(t, r) - r.min.x - EDGE, button_inset - EDGE, dark);
+                    });
+                }
+            }
+            if let Some(at_block) = cursor {
+                c.spawn((Cursor, at(at_block.x, at_block.y + BASE - 18.0, BLOCK, BLOCK), BackgroundColor(bright), if on { Visibility::Inherited } else { Visibility::Hidden }));
+            }
+            // The frame.
+            c.spawn((Node { border: UiRect::all(u(EDGE)), ..at(0.0, 0.0, WIDTH, height) }, BorderColor::all(bright)));
         });
     });
     *last = Some(key);
@@ -487,27 +497,39 @@ mod tests {
         s.again = "whiskey-sour".into();
         assert_eq!(s.not_ready(), None);
         let lines: Vec<String> = page(&s).rows.into_iter().map(|(_, t, _)| t).collect();
-        assert!(lines.contains(&"PASSWORD: ************".to_string()));
+        assert!(lines.contains(&"************".to_string()));
         assert!(!lines.iter().any(|l| l.contains("whiskey")), "{lines:?}");
         s.password = "x".repeat(100);
-        assert!(page(&s).rows.contains(&(Act::Password, format!("PASSWORD: {}", "*".repeat(DOTS_MAX)), false)));
+        assert!(page(&s).rows.contains(&(Act::Password, "*".repeat(DOTS_MAX), false)));
         assert_eq!(s.acts(), vec![Act::Name, Act::Password, Act::Again, Act::Submit, Act::Switch, Act::Leave]);
     }
 
     #[test]
-    fn the_page_types_out_in_reading_order() {
-        let mut s = AccountScreen::default();
-        s.show(Some("wrong name or password".into()));
-        s.name = "Cass".into();
-        let p = page(&s);
-        assert_eq!(p.typed(p.chars()), p);
-        let t = p.typed(20);
-        assert_eq!((t.head[0].as_str(), t.head[1].as_str(), t.head[2].as_str()), ("NVFOREVER ONLINE", "ACCO", ""));
-        assert_eq!(t.rows.len(), p.rows.len(), "the rows keep their places while the text comes");
-        assert!(t.rows.iter().all(|r| r.1.is_empty()) && t.note.is_empty());
-        assert_eq!(t.chars(), 20);
-        // The whole form at the rate: about a second.
-        assert!((0.5..1.5).contains(&(p.chars() as f32 / TYPE_RATE)), "{}", p.chars());
+    fn the_form_fits_its_panel_and_its_boxes() {
+        let inner = WIDTH - 2.0 * PAD;
+        for register in [false, true] {
+            let mut s = AccountScreen { register, ..default() };
+            s.show(None);
+            s.name = "W".repeat(NAME_MAX);
+            s.password = "x".repeat(PASSWORD_MAX);
+            s.again = s.password.clone();
+            let p = page(&s);
+            let fields = p.rows.iter().filter(|r| is_field(r.0)).count();
+            let (boxes, note, keys, height) = layout(fields);
+            assert!(boxes[1].max.x < boxes[2].min.x && boxes[2].max.x <= WIDTH - PAD && boxes[0].max.y < boxes[1].min.y);
+            assert!(boxes[1].max.y < note && note < keys && keys + LINE < height);
+            // Font 5 gives every character the same room.
+            let room = |t: &str| t.chars().count() as f32 * CHAR;
+            assert!(room(p.intro) <= inner && room(p.keys) <= inner);
+            assert!(room(p.title[0]) + room(p.title[1]) + CHAR <= inner);
+            for ((_, t, _), r) in p.rows.iter().filter(|r| !is_field(r.0)).zip(boxes) {
+                assert!(room(t) + 2.0 * CHAR <= r.width(), "{t}");
+            }
+            for (a, t, _) in p.rows.iter().filter(|r| is_field(r.0)) {
+                assert!(PAD + room(label(*a)) + CHAR <= FIELD_X, "{}", label(*a));
+                assert!(FIELD_X + 10.0 + room(t) + 3.0 + BLOCK <= WIDTH - PAD - EDGE, "{t}");
+            }
+        }
     }
 
     #[test]
