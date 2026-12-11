@@ -7626,7 +7626,7 @@ minute; a restart with a bag standing, gone after the setting.
 
 The owner, on seeing §26.90 in the batch 4 build: "not the gameplay terminal, just that
 style", and "while the terminal window is up there is a loading bar standing still under
-it, it should not be there" (numbered 26.102 on its branch `online/login-style-0`; a batch
+it, it should not be there" (numbered 26.93 on its branch `online/login-style-0`; a batch
 may renumber it).
 
 - **The form** (`nvf_play::account_screen`, drawing only; fields, checks, keys, pointer,

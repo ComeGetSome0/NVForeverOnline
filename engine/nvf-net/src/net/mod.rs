@@ -205,7 +205,7 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// the server's `respawn-seconds`).
 /// 192 (26.104, the players' houses): the doors the server lets a player through though
 /// their locks are shut (`repl::House`, reliable item kind `repl::kind::HOUSE`).
-/// 193 (26.100, bankers): the server opens a banker's screen and a vault's menu on a
+/// 193 (26.105, bankers): the server opens a banker's screen and a vault's menu on a
 /// player's game (`repl::Term::Show`, `repl::Term::OpenContainer`).
 pub const VERSION: u16 = 193;
 
