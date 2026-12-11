@@ -1,0 +1,48 @@
+# NVForever online server: houses the players buy (server.toml's
+# `housing = 'server/housing.toml'`, docs/design/online-server.md section 26.93). One
+# [name] block a house (a name of one word: the server's command `house info <name>` takes
+# it), then TOML `key = value` lines; "#" starts a comment.
+#
+# A house is an interior cell of the game. Its door outside is shut for everyone but its
+# owner, the owner's guests and party (while the owner is there) and admins; the door
+# inside always lets players out. A house with an owner never resets: what is kept in its
+# containers stays. Pick cells with no quest and nobody living in them.
+#
+#   door     the door outside: an Editor ID, a load-order FormID, or plugin.esp:<the
+#            door's FormID in the plugin> for a door with no Editor ID
+#   doors    the other doors into the same cell (a list), so no back door stays open
+#   cell     the house, an interior cell (empty: where the door leads)
+#   name     what the players read (empty: the cell's name)
+#   price    caps, taken once when it is bought at its door (/house buy)
+#   upkeep   caps for each period (/house pay)
+#
+# The players' commands: /house, /house list, buy, pay [periods], sell, invite <name>,
+# remove <name>, guests, claim. The server's: houses, house info|evict|log <name>,
+# house give <name> <player>, house paid <name> <days>.
+
+# The rules, for every house (these are the defaults).
+[housing]
+# Houses one character owns at most.
+max-houses = 1
+# Real days one period of upkeep lasts, and how many periods can be paid ahead.
+upkeep-days = 7
+prepay-periods = 4
+# Real days after the paid time before the house is lost and for sale again.
+grace-days = 7
+# Real days the things of a lost or sold house wait in the lost and found (/house claim).
+lost-days = 30
+# Percent of the price given back when its owner sells the house.
+sell-refund = 50
+# Guests on one house's list at most.
+max-guests = 16
+# Whether guests and the owner's party take things out of the house's containers (they
+# always put things in).
+guests-take = 'off'
+
+# An example (take the "#" away and name a real door of your load order):
+#
+# [shack]
+# door = 'FalloutNV.esm:0010ABCD'
+# name = 'The shack by the road'
+# price = 5000
+# upkeep = 250

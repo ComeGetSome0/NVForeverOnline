@@ -350,6 +350,13 @@ pub struct Parties {
     pub(in crate::online) lines: Vec<(SessionId, String)>,
 }
 
+impl Parties {
+    /// Whether sessions `a` and `b` are in one party now.
+    pub(in crate::online) fn together(&self, a: SessionId, b: SessionId) -> bool {
+        self.book.party_of(a).is_some_and(|p| self.book.party_of(b) == Some(p))
+    }
+}
+
 /// What a player asks, from the wheel or the chat.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Ask {

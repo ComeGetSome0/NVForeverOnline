@@ -47,6 +47,8 @@ pub mod kind {
     pub const WINDOW: u8 = 15;
     /// Both ways: an online server's parties ([`Party`], §26.84).
     pub const PARTY: u8 = 16;
+    /// Server to client: the players' houses ([`House`], §26.93).
+    pub const HOUSE: u8 = 17;
 }
 
 /// The lane an item goes on (`crate::rel`, online-server.md §26.52): the operations that
@@ -59,7 +61,7 @@ pub fn lane_of(item: &[u8], from_host: bool) -> crate::rel::Lane {
     use crate::rel::Lane;
     match item {
         [kind::ACCOUNT, 6 | 8, ..] if from_host => Lane::Bulk,
-        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT | kind::TERM | kind::WINDOW | kind::PARTY, ..] => Lane::Ops,
+        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT | kind::TERM | kind::WINDOW | kind::PARTY | kind::HOUSE, ..] => Lane::Ops,
         _ => Lane::State,
     }
 }
@@ -1553,6 +1555,55 @@ pub fn unpack_account(item: &[u8]) -> Option<Account> {
     r.0.is_empty().then_some(m)
 }
 
+/// An online server's houses for players (online-server.md §26.93; the owner, 2026-12-11):
+/// a house's door is shut by a lock only a key opens, and no key is an item: the server
+/// tells each player which of those doors it lets it through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum House {
+    /// Server to client: every door (a reference) the server lets this player through
+    /// now, though its lock is shut; none: no door. Sent whenever the list changes.
+    Doors { doors: Vec<u32> },
+}
+
+/// The most doors one [`House::Doors`] carries.
+pub const HOUSE_DOORS_MAX: usize = 64;
+
+pub fn pack_house(m: &House) -> Vec<u8> {
+    let mut b = vec![kind::HOUSE];
+    match m {
+        House::Doors { doors } => {
+            b.push(0);
+            let doors = &doors[..doors.len().min(HOUSE_DOORS_MAX)];
+            b.push(doors.len() as u8);
+            for d in doors {
+                b.extend_from_slice(&d.to_le_bytes());
+            }
+        }
+    }
+    b
+}
+
+pub fn unpack_house(item: &[u8]) -> Option<House> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::HOUSE {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let m = match r.u8()? {
+        0 => {
+            let n = r.u8()? as usize;
+            (n <= HOUSE_DOORS_MAX).then_some(())?;
+            let mut doors = Vec::with_capacity(n);
+            for _ in 0..n {
+                doors.push(r.u32()?);
+            }
+            House::Doors { doors }
+        }
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
 /// [`Effect::Rules`]'s `unlocked`: doors' locks open for anyone; containers' too.
 pub const UNLOCK_DOORS: u8 = 1;
 pub const UNLOCK_CONTAINERS: u8 = 2;
@@ -2230,6 +2281,18 @@ mod tests {
             assert_eq!(unpack_gm(&b[..b.len() - 1]), None);
         }
         assert_eq!(unpack_gm(&pack_chat(&Chat::Say { channel: 0, text: "hi".into() })), None);
+    }
+
+    /// A house's messages go there and back; one cut short, or of another kind, is none.
+    #[test]
+    fn house_messages_round_trip() {
+        for m in [House::Doors { doors: vec![0x0010_5E7A, 0xFF00_0001] }, House::Doors { doors: Vec::new() }] {
+            let b = pack_house(&m);
+            assert_eq!(unpack_house(&b), Some(m));
+            assert_eq!(unpack_house(&b[..b.len() - 1]), None);
+        }
+        assert_eq!(unpack_house(&pack_party(&Party::Leave)), None);
+        assert_eq!(lane_of(&pack_house(&House::Doors { doors: vec![1] }), true), crate::rel::Lane::Ops);
     }
 
     /// A party's messages go there and back; one cut short, or of another kind, is none.

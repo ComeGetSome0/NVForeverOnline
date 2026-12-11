@@ -74,6 +74,10 @@ impl Game<'_> {
     /// `SetCellEncounterZone` / `SetWorldspaceEncounterZone`, saved `SetZoneRespawns`,
     /// and session `SetZoneFlag` changes.
     pub fn cell_never_resets(&self, cell: FormId) -> bool {
+        // A cell an online server keeps as it is (a player's house, `World::set_kept_cells`).
+        if self.world.cell_kept(cell) {
+            return true;
+        }
         let Some(z) = crate::nvse_jg5::cell_zone(self, cell) else {
             return false;
         };

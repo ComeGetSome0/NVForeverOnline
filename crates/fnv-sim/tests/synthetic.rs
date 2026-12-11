@@ -620,6 +620,29 @@ fn locks_open_for_anyone_when_the_server_says() {
     assert_eq!(w.activate(p, id(PLAIN_DOOR)).unwrap().outcome, Outcome::Locked { level: 25 }, "off again");
 }
 
+/// An online server's house (nvforever online-server.md §26.93): the player passes a door
+/// the server lets it through though its key-only lock stays shut, for the player alone;
+/// a cell the server keeps never resets.
+#[test]
+fn a_granted_door_is_passed_and_stays_locked() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let p = FormId::PLAYER_REF;
+    w.lock(id(DOOR_A), Some(fnv_sim::world::KEY_ONLY_LEVEL)).unwrap();
+    w.set_unlocked(true, true);
+    assert_eq!(w.activate(p, id(DOOR_A)).unwrap().outcome, Outcome::Locked { level: 255 }, "a key-only lock opens for nobody");
+    w.set_granted_doors([id(DOOR_A)]);
+    assert!(w.door_granted(id(DOOR_A)) && !w.door_granted(id(PLAIN_DOOR)));
+    assert!(matches!(w.activate(p, id(DOOR_A)).unwrap().outcome, Outcome::Teleported { .. }), "the player passes");
+    assert!(w.lock_of(id(DOOR_A)).is_some_and(|l| l.locked), "the lock stays shut");
+    w.set_granted_doors([]);
+    assert_eq!(w.granted_doors().count(), 0);
+    assert_eq!(w.activate(p, id(DOOR_A)).unwrap().outcome, Outcome::Locked { level: 255 }, "no longer let through");
+    assert!(!w.cell_kept(id(CELL_B)));
+    w.set_kept_cells([id(CELL_B)]);
+    assert!(w.cell_kept(id(CELL_B)) && !w.cell_kept(id(CELL_A)));
+}
+
 /// A stand-in for the physics placement `fnvtool sim run` supplies.
 struct Lift;
 

@@ -1120,6 +1120,13 @@ fn snapshot_lag(floor: &mut Option<i64>, here_ms: u32, host_ms: u32) -> f32 {
 fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Talk<'_>, pres: &mut crate::online::ClientPresentation, crepl: &mut crate::online::ClientReplication, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
     sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
+    // The houses' doors the server lets this player through (§26.93); none without a server.
+    if !online_state.server_heard() && !online_state.house_doors.is_empty() {
+        online_state.house_doors.clear();
+    }
+    if online_state.house_doors.len() != sim.world.granted_doors().count() || online_state.house_doors.iter().any(|d| !sim.world.door_granted(FormId(*d))) {
+        sim.world.set_granted_doors(online_state.house_doors.iter().map(|d| FormId(*d)));
+    }
     // The references whose place changed here (their collision follows).
     let mut moved = Vec::new();
     let Some(link) = online_state.link.as_ref() else { return moved };
@@ -1237,6 +1244,9 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                     r.window_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_party(&item) {
                     r.party_in.push((SessionId::SERVER, m));
+                } else if let Some(repl::House::Doors { doors }) = repl::unpack_house(&item) {
+                    info!("replication: the server lets this player through {} houses' doors", doors.len());
+                    online_state.house_doors = doors;
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
