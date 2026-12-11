@@ -475,6 +475,16 @@ pub fn share_containers_server(
                     }
                     _ => reach,
                 };
+                // A player's house (§26.104): only its owner takes out of its containers
+                // (its guests put in), unless the houses' rules let them.
+                let reach = match (put, reach.is_ok(), sessions.if_live(id)) {
+                    (false, true, Some(session)) if super::housing::take_rule(sim.world.peek(c).map(|s| s.cell).or_else(|| sim.world.placed.get(c).map(|p| p.cell)).flatten(), session) == Some(false) => {
+                        let l = online_state.langs.get(&id).map_or(super::server::lang::ENGLISH, String::as_str);
+                        link.send_to(id, repl::pack_notice(&super::server::lang::text(l, "house.no-take", &[])));
+                        Err("another's house: only its owner takes here".to_string())
+                    }
+                    _ => reach,
+                };
                 // A bank's vault (§26.83): the player's own at that bank, and what it takes.
                 let vault = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| vault_of(&sim.world, rt, &chars.characters.banks.placed_vaults, container));
                 let mut there = Holder::Container(c);

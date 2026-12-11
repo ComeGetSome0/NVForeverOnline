@@ -7695,3 +7695,107 @@ back at the one nearest its door; `respawn-seconds = 10` in server.ini is told a
 Activate pressed early does nothing. Not known [hypothesis]: a player that leaves while
 dead and logs in again is found dead anew by the server (§26.92's "logs in dead"), which
 would start the wait over; to be seen in the same check.
+### 26.104 Houses the players own: the property, its door, its price and its upkeep (2026-12-11)
+
+The owner, 2026-12-08: "property for the players: houses on the map, the door bought, only
+the owner and its party or guests come in", and 2026-12-11, the start: the housing
+design's stages H1 (the property) and H2 (houses on the map), with one house a character,
+upkeep each week, seven days' grace, then the house's things in a lost and found for
+thirty days, and guests who take nothing out of its containers. The hotel's rooms (H3) are
+later. Branch `online/housing-0` (from `online/p1-server` 5c18129f9; protocol 191, schema
+14). [design] throughout; clippy and the unit tests only, no build and no live check
+(batch testing): what a batch must look at is listed at the end.
+
+**The houses** (`online::server::housing`) are named in a file of their own, as the events
+are: server.toml's `housing = 'server/housing.toml'` (`--housing`; the template
+`tools/online/housing.toml`). A `[name]` table a house: `door` (the door outside, a
+teleport door), `doors` (every other door into the cell), `cell`, `name`, `price`,
+`upkeep`; the table `[housing]` is the rules (`max-houses` 1, `upkeep-days` 7,
+`prepay-periods` 4, `grace-days` 7, `lost-days` 30, `sell-refund` 50, `max-guests` 16,
+`guests-take` off). No house is named by default: the owner picks the cells (an interior
+with no quest and nobody living in it).
+
+**The property** is kept in three tables (`nvf_store`, schema 14): `property` (a row while
+the house has an owner: the house's name in the file, the owner's public id, since when,
+paid until when), `property_access` (its guests) and `property_log` (bought, paid, sold,
+lost, invited, removed, the operator's changes); `property_lost` says until when a
+character's lost and found is kept. They are read once, with the database
+(`characters`), and written by `Op::Property` at each change. A house the file no longer
+names keeps its row (a warning at the start).
+
+**The door.** A house's door outside is shut by a lock only a key opens (level 255, no
+key), as an event's dungeon is (§26.32); the door inside gets a lock of its own, open, so
+nobody is ever shut in. The locks are set again each round if anything changed them. No
+key is an item (nothing to drop, sell or copy): the server tells each player which of
+those doors it lets it through (`repl::House::Doors`, reliable item kind 17, sent when the
+list changes and once to a new session), the player's game passes such a door though its
+lock stays shut (`fnv_sim::World::set_granted_doors`, read by `World::activate` and by the
+prompt, which shows it as an open door), and the server judges every passage itself:
+`housing::door_rule` is asked by the change of place's check (`authority`, before
+`checks::passable`) and by the door's own (`checks::door`). A player's game that passes a
+door it was not let through is put back as for any locked door.
+
+Who comes in (`housing::may_enter`): the owner; a guest on its list (`/house invite`) or a
+member of its party (§26.84), while the owner is in the house or within 1500 units of its
+door; an admin. Once a second the server looks at who is inside each house: one who may
+not be there is put outside by the door (as an event's closing does), at once when it
+never came in rightly (a log-in inside, a house sold or lost) or 60 s after the owner left
+for a guest who did, with a notice first. A player who comes within 600 units of a house's
+door is told once whose it is, or its price.
+
+**Buying** is `/house buy` at the door. The price is taken from the character as one
+operation (`ops::take_player`, kind `house-buy`), then the property's row is written (the
+same batch of the store's thread; not one transaction with the caps: a crash between the
+two keeps the caps taken and no house, which the operator's `house give` mends), the
+containers the plugins placed in the cell are emptied (kept as operation `house-clear`),
+and the cell never resets while it has an owner: `fnv_sim::World::set_kept_cells`, which
+`fnv_game::Game::cell_never_resets` reads first, so neither the cell's own reset nor the
+per-object respawn (§26.28) touches it. What lies on the floor is left as it is.
+
+**Upkeep** runs on real time: a house is paid until a time; `/house pay [periods]` adds
+periods (as many as bring it up to date by default, never more than `prepay-periods`
+ahead). Not paid, the house is in grace (`grace-days`: the door still opens, the owner is
+told as it logs in and at the door), then free again. A house lost, sold (`/house sell`,
+`sell-refund` percent back) or taken by the operator gives what its containers hold, one
+operation a container, to the owner's **lost and found**: a vault of the bank's kind
+(`Holder::Vault` of the bank named `NVFLostAndFound`), so it is kept, read and shown to
+the operator as the bank's vaults are and the units keep their condition and mods.
+`/house claim` gives it back whole, anywhere; after `lost-days` it goes.
+
+**Guests take nothing**: a take from a container in a house with an owner is refused for
+anyone but the owner and admins (`housing::take_rule`, in `stash` before the vault's
+rule), with a notice; a put is taken.
+
+The players' words are notices in each player's language (`house.*` in
+`tools/online/lang`, English and Russian). The operator's: `houses`, `house info|evict|log
+<name>`, `house give <name> <player>`, `house paid <name> <days>` (the paid time set to
+that many days from now, negative for the past: the way to see the grace and the loss in
+a check).
+
+Decided here, the design's open questions the owner did not answer: a house is bought and
+kept by upkeep (not rented); one house a character (not an account); friends come in only
+with the owner there (trusted guests and co-owners are not built: the `role` column is
+there for them); a guest's things put in a container are the owner's to take; `/house
+claim` works anywhere (no mailbox yet); nothing is said of PvP inside or of a house as a
+place to respawn.
+
+Not done: the containers' and beds' authored ownership (a container an NPC owns still
+reads as stolen from in a player's game: pick houses without owned containers, or the next
+step lifts it), the items on the floor at the purchase, the server's window and status
+line, Lua's events and hooks, an unlock of a house's doors when it is taken out of the
+file (its doors stay shut: unlock them with `run` before removing it).
+
+For the batch's live check: a house named in the file starts (`housing: <name> ...`); a
+stranger and a netbot with a script do not pass its door, and the prompt says locked;
+`/house buy` takes the caps and the door then opens for the owner alone; things put in a
+container are there after a restart; a party member passes with the owner at the door and
+is put outside 60 s after the owner logs out; a guest's take is refused; `house paid
+<name> -8` loses the house at the next round and `/house claim` gives the things back.
+
+Houses to try (2026-12-11, the owner: "найди сам кандидатов"). `[observed]` in the owner's
+FalloutNV.esm: every house inside Goodsprings and Novac with no actor placed in it is still
+the place of a sleep or sandbox package (GSHouseInterior03: Easy Pete and a settler;
+NovacGenericHouse01/02: Novac settlers), and the others belong to a faction or an NPC. The
+template therefore lists three cells nobody lives in, owns or is sent to, each with one
+door: the abandoned shack east of Goodsprings, the wind farm's maintenance shack north-east
+of Novac, and Harper's Shack. A house in town needs its sleepers moved first (a plugin).

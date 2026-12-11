@@ -207,6 +207,10 @@ const HELP: &str = "commands:
   respawn now <reference>|all       bring it back now, seen or not
   events                            the server's events (a dungeon's door): shut or open, and until when
   event open|close <name>           open or shut an event's door now
+  houses                            the players' houses: for sale or whose, and until when paid
+  house info|evict|log <name>       a house's owner and guests; take it from its owner; its log
+  house give <name> <player>        give a house for sale to a player in the world
+  house paid <name> <days>          set its paid time to that many days from now (a check)
   vendors                           the merchants' rules: goods, caps, prices, the next restock
   restock <rule>|all                restock those merchants now
   net                               each player's queues (state, operations, bulk): items, KB, oldest wait; the limits
@@ -704,6 +708,13 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
                 reply(l);
             }
         }
+        "houses" if args.is_empty() => {
+            for l in crate::online::housing::shown() {
+                reply(l);
+            }
+        }
+        "house" if args.len() >= 2 => crate::online::housing::ask(rest)?,
+        "house" => reply(crate::online::housing::USAGE),
         "vendors" if args.is_empty() => {
             for l in crate::online::vendors::shown() {
                 reply(l);

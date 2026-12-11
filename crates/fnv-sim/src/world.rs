@@ -621,6 +621,12 @@ pub struct World<'a> {
     /// online-server.md §9.6): doors', and containers' too; not saved.
     unlocked_doors: bool,
     unlocked_containers: bool,
+    /// Doors the player passes though their locks are shut (an online server lets this
+    /// player into a house, nvforever online-server.md §26.104); not saved.
+    granted_doors: std::collections::BTreeSet<FormId>,
+    /// Cells that never reset whatever their zones say (an online server's houses with
+    /// an owner, §26.104); not saved.
+    kept_cells: std::collections::BTreeSet<FormId>,
     /// Encounter zones entered and their levels (`crate::zones`).
     pub(crate) zone_levels: BTreeMap<FormId, u16>,
     /// SetZoneRespawns: zone → whether it respawns, over its "Never Resets" flag.
@@ -704,6 +710,8 @@ impl<'a> World<'a> {
             player_equips_broken: false,
             player_ignores_keys: false,
             unlocked_doors: false,
+            granted_doors: std::collections::BTreeSet::new(),
+            kept_cells: std::collections::BTreeSet::new(),
             unlocked_containers: false,
             zone_levels: BTreeMap::new(),
             zone_respawns: BTreeMap::new(),
@@ -832,6 +840,34 @@ impl<'a> World<'a> {
     /// unlocked ([`World::activate`]; an online server's choice) [design].
     pub fn set_unlocked(&mut self, doors: bool, containers: bool) {
         (self.unlocked_doors, self.unlocked_containers) = (doors, containers);
+    }
+
+    /// The doors the player passes though their locks are shut ([`World::activate`]: the
+    /// lock stays as it is, for everyone else) [design: an online server's word, as a
+    /// key no item is].
+    pub fn set_granted_doors(&mut self, doors: impl IntoIterator<Item = FormId>) {
+        self.granted_doors = doors.into_iter().collect();
+    }
+
+    /// The doors of [`World::set_granted_doors`].
+    pub fn granted_doors(&self) -> impl Iterator<Item = FormId> + '_ {
+        self.granted_doors.iter().copied()
+    }
+
+    /// Whether the player passes door `door` by [`World::set_granted_doors`].
+    pub fn door_granted(&self, door: FormId) -> bool {
+        self.granted_doors.contains(&door)
+    }
+
+    /// The cells that never reset whatever their zones say (an online server's choice)
+    /// [design].
+    pub fn set_kept_cells(&mut self, cells: impl IntoIterator<Item = FormId>) {
+        self.kept_cells = cells.into_iter().collect();
+    }
+
+    /// Whether `cell` never resets by [`World::set_kept_cells`].
+    pub fn cell_kept(&self, cell: FormId) -> bool {
+        self.kept_cells.contains(&cell)
     }
 
     /// Whether a lock of `level` on a door (`door`) or a container opens for anyone by
@@ -2805,6 +2841,9 @@ impl<'a> World<'a> {
                     // sealed event door, nvforever online-server.md §26.32; the server's
                     // own check refuses those without the key as well) [design].
                     None if open_to_all && l.level != KEY_ONLY_LEVEL => self.unlock(target)?,
+                    // The player is let through by an online server's word (its house,
+                    // §26.104): the lock stays shut for everyone else [design].
+                    None if actor == FormId::PLAYER_REF && self.granted_doors.contains(&target) => {}
                     None => return Ok(done(Outcome::Locked { level: l.level }, None)),
                 }
             }

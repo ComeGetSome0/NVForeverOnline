@@ -869,6 +869,11 @@ struct Args {
     /// made anew at each opening); the template is tools/online/events.toml.
     #[arg(long, requires = "server")]
     events: Option<std::path::PathBuf>,
+    /// Online server (online-server.md §26.104): the houses players buy, a `[name]` block
+    /// each (its door, price and upkeep) and the rules in `[housing]`; the template is
+    /// tools/online/housing.toml.
+    #[arg(long, requires = "server")]
+    housing: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.33): loot presets, a `[name]` block each (items
     /// with counts and chances) that events roll into containers; tools/online/loot.toml.
     #[arg(long, requires = "server")]
@@ -1854,6 +1859,13 @@ fn main() -> AppExit {
             Ok(n) => eprintln!("server: {n} events"),
             Err(e) => {
                 error!("online server: events: {e}");
+                std::process::exit(2);
+            }
+        }
+        match online::housing::set_file(args.housing.as_deref()) {
+            Ok(n) => eprintln!("server: {n} houses for players"),
+            Err(e) => {
+                error!("online server: housing: {e}");
                 std::process::exit(2);
             }
         }

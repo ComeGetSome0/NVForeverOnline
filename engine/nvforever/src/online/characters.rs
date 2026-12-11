@@ -231,6 +231,9 @@ pub struct Kept {
     last: std::collections::BTreeMap<SessionId, Last>,
     /// The server: the bank's accounts (`server::bank`, §26.59), read with the database.
     pub(in crate::online) banks: super::server::bank::Banks,
+    /// The server: the properties the database kept (`server::housing`, §26.104), read
+    /// with it and taken by the houses' first round.
+    pub(in crate::online) housing_rows: Option<super::server::housing::Rows>,
     /// The server: players who left, their characters as last kept and as their stand-ins
     /// had them then.
     leaving: Vec<(Last, Option<fnv_game::online::character::OnlineCharacter>)>,
@@ -814,6 +817,14 @@ fn open_store(k: &mut Kept) {
             match k.banks.load(&s) {
                 Ok(()) => info!("characters: the bank's {} accounts read ({} caps in all)", k.banks.accounts().count(), k.banks.total()),
                 Err(e) => error!("characters: the bank's accounts could not be read: {e} (the bank is closed this run)"),
+            }
+            // The players' houses: who owns which, its guests, the lost and founds (§26.104).
+            match super::server::housing::Rows::read(&s) {
+                Ok(rows) => {
+                    info!("characters: {} properties with an owner read", rows.len());
+                    k.housing_rows = Some(rows);
+                }
+                Err(e) => error!("characters: the properties could not be read: {e} (every house is for sale this run)"),
             }
             k.store = Some(nvf_store::StoreThread::spawn(s));
         }

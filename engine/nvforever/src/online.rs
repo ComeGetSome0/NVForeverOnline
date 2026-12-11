@@ -174,7 +174,7 @@ pub use server::admin::note_load_order;
 use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
-pub use server::{admin, events, loot, respawn, scripting, snapshot, vendors};
+pub use server::{admin, events, housing, loot, respawn, scripting, snapshot, vendors};
 pub(crate) use server::bank;
 pub(crate) use server::lang;
 use server::{areas, authority, checks, far_combat, gate, hits, holdings, needs, ownership, passages, sessions};
@@ -783,6 +783,9 @@ pub(crate) struct OnlineState {
     /// Which locks open for anyone (`nvf_net::repl::UNLOCK_DOORS`, `UNLOCK_CONTAINERS`;
     /// an online server's `--unlock`, the host's rules on a guest).
     pub(crate) unlocked: u8,
+    /// A player's game: the doors the server lets this player through though their locks
+    /// are shut (`nvf_net::repl::House::Doors`: a house it may come into, §26.104).
+    pub(crate) house_doors: Vec<u32>,
     /// References whose every body in the world is taken away on the next frame ([`draw`]:
     /// players who left), and when the bodies were last checked for strays.
     strays: Vec<u32>,
@@ -950,6 +953,7 @@ impl OnlineState {
             finding_since: None,
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
             unlocked: unlocked_of_env(),
+            house_doors: Vec::new(),
             strays: Vec::new(),
             swept_at: 0.0,
             doors_seen: HashMap::new(),
@@ -2136,7 +2140,9 @@ fn take_events(
                     // held (`checks`, §26.20).
                     let actor = online_state.peers.stand_in(from);
                     let (k, world) = (&chars.characters, sim.as_deref().map(|s| &s.world));
-                    let passable = |d: FormId| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, from, key.0).unwrap_or(0) > 0));
+                    // A house's door is a way for those its owner lets in, whatever its
+                    // lock (`housing`, §26.104).
+                    let passable = |d: FormId| housing::door_rule(d, from).unwrap_or_else(|| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, from, key.0).unwrap_or(0) > 0)));
                     if !free && !vet.authority.judge_place(srepl.passages.as_ref(), &passable, from, state.place, state.feet, now) {
                         continue;
                     }
@@ -3354,7 +3360,9 @@ fn share_doors(
             let actor = online_state.peers.slot(id).and_then(|p| p.actor);
             let k = &chars.characters;
             let world = &sim.world;
-            match checks::door(world, actor, r, open, |key| characters::held_by(k, actor, world, session, key.0).unwrap_or(0) > 0) {
+            // A house's door opens for those its owner lets in; its lock stays (§26.104).
+            let judged = if housing::door_rule(r, session) == Some(true) { Ok(false) } else { checks::door(world, actor, r, open, |key| characters::held_by(k, actor, world, session, key.0).unwrap_or(0) > 0) };
+            match judged {
                 Err(why) => {
                     let who = label(id.into(), &online_state.peers.slot(id).map_or(String::new(), |p| p.name.clone()));
                     let what = format!("{} door {r}: {why}", if open { "opened" } else { "closed" });

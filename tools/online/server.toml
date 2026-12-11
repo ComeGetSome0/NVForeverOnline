@@ -75,6 +75,9 @@ safe-zones = 'server/safe-zones.txt'
 # the dungeon made anew at each opening (online-server.md 26.32; the template is events.toml).
 # Empty: none.
 events = ''
+# Houses the players buy: a door, a price and an upkeep each (online-server.md 26.104; the
+# template is housing.toml). Empty: none.
+housing = ''
 # Loot presets the events roll into containers (online-server.md 26.33; the template is
 # loot.toml). Empty: none.
 loot = ''

@@ -40,6 +40,10 @@
 //!   `bank_frozen`.
 //! - **Script stores** (schema 13, §26.63): each Lua package's `nvf.store` values, as JSON
 //!   by package and key ([`Store::script_rows`], [`Store::set_script`]).
+//! - **Properties** (schema 14, §26.104): the players' houses, a row each while it has an
+//!   owner (`property`), its guests (`property_access`), what happened to it
+//!   (`property_log`) and until when a character's lost and found is kept
+//!   (`property_lost`); written by [`Op::Property`], read once at the server's start.
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
 //!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
@@ -247,6 +251,40 @@ pub const MIGRATIONS: &[&str] = &[
         value   TEXT NOT NULL,
         at      INTEGER NOT NULL,
         PRIMARY KEY (package, key)
+    );
+",
+    // 14 (online, the players' houses, §26.104): a property with an owner ([`PropertyRow`];
+    // a free one has no row), who else may come in, what happened to it, and until when a
+    // character's lost and found (a vault of the bank's kind) is kept.
+    "
+    CREATE TABLE IF NOT EXISTS property (
+        def         TEXT PRIMARY KEY COLLATE NOCASE,
+        kind        TEXT NOT NULL,
+        owner       INTEGER NOT NULL,
+        since       INTEGER NOT NULL,
+        paid_until  INTEGER NOT NULL,
+        state       TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS property_access (
+        property   TEXT NOT NULL COLLATE NOCASE,
+        character  INTEGER NOT NULL,
+        role       TEXT NOT NULL,
+        by         INTEGER NOT NULL,
+        since      INTEGER NOT NULL,
+        PRIMARY KEY (property, character)
+    );
+    CREATE TABLE IF NOT EXISTS property_log (
+        id         INTEGER PRIMARY KEY,
+        property   TEXT NOT NULL COLLATE NOCASE,
+        at         INTEGER NOT NULL,
+        character  INTEGER NOT NULL,
+        action     TEXT NOT NULL,
+        detail     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS property_log_by_property ON property_log (property, id);
+    CREATE TABLE IF NOT EXISTS property_lost (
+        character  INTEGER PRIMARY KEY,
+        until      INTEGER NOT NULL
     );
 ",
 ];
@@ -533,6 +571,80 @@ pub struct StakeRow {
 
 /// The answer to a [`Op::LoadCharacter`]: the character or none kept, or the error.
 pub type Loaded = Result<Lookup, String>;
+
+/// A property with an owner (schema 14, §26.104): `def` its name in the server's housing
+/// file, `kind` what it is ("house"), `owner` the character's public id, the times seconds
+/// since 1970.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PropertyRow {
+    pub def: String,
+    pub kind: String,
+    pub owner: u32,
+    pub since: i64,
+    pub paid_until: i64,
+    pub state: String,
+}
+
+/// A change to the properties' tables ([`Op::Property`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PropertyOp {
+    /// The property's row, new or replaced.
+    Put(PropertyRow),
+    /// The property has no owner any more: its row and its guests go.
+    Free { def: String },
+    /// `character` may come in as `role` (asked by `by`), or no longer (`None`).
+    Access { def: String, character: u32, role: Option<String>, by: u32 },
+    /// A line of the property's log.
+    Log { def: String, character: u32, action: String, detail: String },
+    /// `character`'s lost and found is kept until `until`, or holds nothing more (`None`).
+    Lost { character: u32, until: Option<i64> },
+}
+
+/// A line of a property's log: when, who (a public id, 0 the server), what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyLogRow {
+    pub at: i64,
+    pub character: u32,
+    pub action: String,
+    pub detail: String,
+}
+
+/// [`Store::property`] on any connection.
+pub fn property_in(db: &Connection, op: &PropertyOp) -> Result<(), Error> {
+    match op {
+        PropertyOp::Put(r) => {
+            db.execute("INSERT OR REPLACE INTO property (def, kind, owner, since, paid_until, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![r.def, r.kind, r.owner, r.since, r.paid_until, r.state])?;
+        }
+        PropertyOp::Free { def } => {
+            db.execute("DELETE FROM property WHERE def = ?1", params![def])?;
+            db.execute("DELETE FROM property_access WHERE property = ?1", params![def])?;
+        }
+        PropertyOp::Access { def, character, role: Some(role), by } => {
+            db.execute("INSERT OR REPLACE INTO property_access (property, character, role, by, since) VALUES (?1, ?2, ?3, ?4, ?5)", params![def, character, role, by, now()])?;
+        }
+        PropertyOp::Access { def, character, role: None, .. } => {
+            db.execute("DELETE FROM property_access WHERE property = ?1 AND character = ?2", params![def, character])?;
+        }
+        PropertyOp::Log { def, character, action, detail } => {
+            db.execute("INSERT INTO property_log (property, at, character, action, detail) VALUES (?1, ?2, ?3, ?4, ?5)", params![def, now(), character, action, detail])?;
+        }
+        PropertyOp::Lost { character, until: Some(until) } => {
+            db.execute("INSERT OR REPLACE INTO property_lost (character, until) VALUES (?1, ?2)", params![character, until])?;
+        }
+        PropertyOp::Lost { character, until: None } => {
+            db.execute("DELETE FROM property_lost WHERE character = ?1", params![character])?;
+        }
+    }
+    Ok(())
+}
+
+/// The last `n` lines of property `def`'s log, newest first, on any connection (a read on
+/// the store's thread, [`StoreThread::read`]).
+pub fn property_log_in(db: &Connection, def: &str, n: usize) -> Result<Vec<PropertyLogRow>, Error> {
+    let mut st = db.prepare_cached("SELECT at, character, action, detail FROM property_log WHERE property = ?1 ORDER BY id DESC LIMIT ?2")?;
+    let rows = st.query_map(params![def, n as i64], |r| Ok(PropertyLogRow { at: r.get(0)?, character: r.get(1)?, action: r.get(2)?, detail: r.get(3)? }))?;
+    rows.collect()
+}
 
 /// A server's operation on items as kept ([`Store::commit`]): its key (unique), what it
 /// was, by whom, and the rows of every container (`0x` and eight hex digits) and character
@@ -825,6 +937,37 @@ impl Store {
         rows.collect()
     }
 
+    /// The properties with an owner (schema 14, §26.104).
+    pub fn properties(&self) -> Result<Vec<PropertyRow>, Error> {
+        let mut st = self.db.prepare("SELECT def, kind, owner, since, paid_until, state FROM property ORDER BY def")?;
+        let rows = st.query_map([], |r| Ok(PropertyRow { def: r.get(0)?, kind: r.get(1)?, owner: r.get(2)?, since: r.get(3)?, paid_until: r.get(4)?, state: r.get(5)? }))?;
+        rows.collect()
+    }
+
+    /// Who else may come into each property: the property, the character's public id, its role.
+    pub fn property_access(&self) -> Result<Vec<(String, u32, String)>, Error> {
+        let mut st = self.db.prepare("SELECT property, character, role FROM property_access ORDER BY property, character")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    /// Until when each character's lost and found is kept: its public id, seconds since 1970.
+    pub fn property_lost(&self) -> Result<Vec<(u32, i64)>, Error> {
+        let mut st = self.db.prepare("SELECT character, until FROM property_lost ORDER BY character")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// The last `n` lines of property `def`'s log, newest first.
+    pub fn property_log(&self, def: &str, n: usize) -> Result<Vec<PropertyLogRow>, Error> {
+        property_log_in(&self.db, def, n)
+    }
+
+    /// A change to the properties' tables.
+    pub fn property(&mut self, op: &PropertyOp) -> Result<(), Error> {
+        property_in(&self.db, op)
+    }
+
     /// A script package's value kept, or deleted (`None`).
     pub fn set_script(&mut self, package: &str, key: &str, value: Option<&str>) -> Result<(), Error> {
         set_script_in(&self.db, package, key, value)
@@ -1092,6 +1235,11 @@ impl Store {
                 Op::BankFrozen { account, frozen, who, reason } => {
                     if let Err(e) = set_frozen_in(&tx, account, frozen, &who, &reason) {
                         errors.push(format!("account {account} could not be {}: {e}", if frozen { "frozen" } else { "thawed" }));
+                    }
+                }
+                Op::Property(p) => {
+                    if let Err(e) = property_in(&tx, &p) {
+                        errors.push(format!("the property change {p:?} could not be kept: {e}"));
                     }
                 }
                 Op::Read(f) => f(&tx),
@@ -1510,6 +1658,8 @@ pub enum Op {
     ReserveRefs(u32),
     /// [`Store::set_frozen`].
     BankFrozen { account: u32, frozen: bool, who: String, reason: String },
+    /// [`Store::property`].
+    Property(PropertyOp),
     /// A read on the store's connection, after the ops queued before it ([`StoreThread::read`]).
     Read(Box<dyn FnOnce(&Connection) + Send>),
     /// [`Store::forget_owners_after_backup`], once the ops before it are committed (the copy
@@ -1750,6 +1900,11 @@ impl StoreThread {
     /// [`Store::set_frozen`], on the thread.
     pub fn set_frozen(&self, account: u32, frozen: bool, who: &str, reason: &str) {
         self.send(Op::BankFrozen { account, frozen, who: who.to_string(), reason: reason.to_string() });
+    }
+
+    /// [`Store::property`], on the thread.
+    pub fn property(&self, op: PropertyOp) {
+        self.send(Op::Property(op));
     }
 
     /// Run `f` on the store's connection after everything queued before it (a read: what
@@ -2530,11 +2685,35 @@ mod tests {
             db.pragma_update(None, "user_version", 11).unwrap();
         }
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.version().unwrap(), 12);
+        assert_eq!(s.version().unwrap() as usize, MIGRATIONS.len());
         assert_eq!(s.load_character("Cass").unwrap().unwrap().items.len(), 1);
         assert_eq!((s.bank_check().unwrap(), s.bank_frozen().unwrap()), (Vec::new(), Vec::new()));
         drop(s);
         assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bak-")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Schema 14 (§26.104): a property is kept with its owner, its guests and its log; freed,
+    /// its row and its guests go, its log stays.
+    #[test]
+    fn a_property_is_kept_with_its_guests_and_its_log() {
+        let mut s = Store::in_memory().unwrap();
+        assert_eq!(s.version().unwrap() as usize, MIGRATIONS.len());
+        let row = PropertyRow { def: "Shack".into(), kind: "house".into(), owner: 7, since: 100, paid_until: 200, state: "owned".into() };
+        s.property(&PropertyOp::Put(row.clone())).unwrap();
+        s.property(&PropertyOp::Put(PropertyRow { paid_until: 300, ..row.clone() })).unwrap();
+        s.property(&PropertyOp::Access { def: "shack".into(), character: 8, role: Some("guest".into()), by: 7 }).unwrap();
+        s.property(&PropertyOp::Access { def: "shack".into(), character: 9, role: Some("guest".into()), by: 7 }).unwrap();
+        s.property(&PropertyOp::Access { def: "shack".into(), character: 9, role: None, by: 7 }).unwrap();
+        s.property(&PropertyOp::Log { def: "Shack".into(), character: 7, action: "buy".into(), detail: "5000 caps".into() }).unwrap();
+        s.property(&PropertyOp::Lost { character: 7, until: Some(900) }).unwrap();
+        assert_eq!(s.properties().unwrap(), vec![PropertyRow { paid_until: 300, ..row }]);
+        assert_eq!(s.property_access().unwrap(), vec![("shack".to_string(), 8, "guest".to_string())]);
+        assert_eq!(s.property_lost().unwrap(), vec![(7, 900)]);
+        s.property(&PropertyOp::Free { def: "SHACK".into() }).unwrap();
+        s.property(&PropertyOp::Lost { character: 7, until: None }).unwrap();
+        assert!(s.properties().unwrap().is_empty() && s.property_access().unwrap().is_empty() && s.property_lost().unwrap().is_empty());
+        let log = s.property_log("shack", 10).unwrap();
+        assert_eq!((log.len(), log[0].character, log[0].action.as_str()), (1, 7, "buy"));
     }
 }
