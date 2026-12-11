@@ -862,6 +862,26 @@ pub struct Ai {
     calm_owed: BTreeMap<FormId, f32>,
     /// Calm actors' updates left out so far ([`Ai::calm_frames`]), for the log.
     pub calm_skipped: u64,
+    /// An online server's calm actors with no player near (set by the engine,
+    /// docs/design/online-server.md §26.100): each waits until it is owed about
+    /// [`Ai::far_seconds`] before its turn among the calm ([`far_wait`]). Nobody watches
+    /// one up close, and it walks on the navmesh for the time owed whatever the step
+    /// (`fnv_nav::Walker::update_with` passes the corners and stops at the doors of a
+    /// long step as of a short one).
+    pub unwatched: std::collections::BTreeSet<FormId>,
+    /// The time a calm actor in [`Ai::unwatched`] is owed before it is updated, seconds (0: as
+    /// any calm actor).
+    pub far_seconds: f32,
+    /// Far calm actors' updates left out beyond the calm ones' ([`Ai::unwatched`]), for the log.
+    pub far_skipped: u64,
+}
+
+/// The time far calm `actor` is owed before its update, of `seconds` ([`Ai::far_seconds`]):
+/// three quarters to five quarters of it by its form id, so the far actors' updates do
+/// not fall in the same frames.
+fn far_wait(actor: FormId, seconds: f32) -> f32 {
+    let share = (actor.0.wrapping_mul(0x85EB_CA6B) >> 24) as f32 / 255.0;
+    seconds * (0.75 + 0.5 * share)
 }
 
 /// Whether calm `actor` is updated in update `frame`, one in `every` ([`Ai::calm_frames`]):
@@ -931,7 +951,7 @@ fn hdist(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new(), calm_frames: 0, calm_frame: 0, calm_owed: BTreeMap::new(), calm_skipped: 0 }
+        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new(), calm_frames: 0, calm_frame: 0, calm_owed: BTreeMap::new(), calm_skipped: 0, unwatched: Default::default(), far_seconds: 0.0, far_skipped: 0 }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -1687,10 +1707,14 @@ impl Ai {
         if quiet || self.calm_frames <= 1 || !self.is_calm(game, actor) {
             return Some(dt + self.calm_owed.remove(&actor).unwrap_or(0.0));
         }
+        let wait = if self.far_seconds > 0.0 && self.unwatched.contains(&actor) { far_wait(actor, self.far_seconds) } else { 0.0 };
         let owed = self.calm_owed.entry(actor).or_insert(0.0);
         *owed += dt;
         if calm_turn(actor, self.calm_frame, self.calm_frames) {
-            return Some(std::mem::take(owed));
+            if *owed >= wait {
+                return Some(std::mem::take(owed));
+            }
+            self.far_skipped += 1;
         }
         self.calm_skipped += 1;
         None
@@ -3783,6 +3807,19 @@ fn same_space(game: &Game, a: FormId, b: FormId) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A far calm actor waits three quarters to five quarters of the far time, the same
+    /// every time, and the actors' waits differ.
+    #[test]
+    fn far_calm_actors_wait_about_the_far_time_each_its_own() {
+        use fnv_sim::FormId;
+        let waits: Vec<f32> = (0..400u32).map(|k| super::far_wait(FormId(0x0010_0000 + k * 7), 1.0)).collect();
+        assert!(waits.iter().all(|w| (0.75..=1.25).contains(w)));
+        let (lo, hi) = waits.iter().fold((f32::MAX, f32::MIN), |(lo, hi), w| (lo.min(*w), hi.max(*w)));
+        assert!(lo < 0.8 && hi > 1.2, "spread over the range: {lo} to {hi}");
+        assert_eq!(super::far_wait(FormId(0x0010_4C0C), 1.0), super::far_wait(FormId(0x0010_4C0C), 1.0));
+        assert_eq!(super::far_wait(FormId(0x0010_4C0C), 0.0), 0.0);
+    }
+
     #[test]
     fn explosion_zones_that_still_give_rads_are_ways_to_avoid() {
         use fnv_game::radiation::RadZone;

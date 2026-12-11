@@ -1382,3 +1382,34 @@ fn a_ragdoll_standing_on_a_floor_below_the_terrain_is_not_lifted() {
     let pose = [(0, [2600.0, 2000.0, t - 200.0]), (1, [2000.0, 2010.0, t - 345.0])];
     assert_eq!(p.lift_from_under(&pose, 0.0), None);
 }
+
+/// `npc_move_steps`: every step moves the actors; an online server's every other step,
+/// for two steps' time; and a frame of more moves than the cap makes them in fewer,
+/// longer ones over the same time, the frame's last move kept.
+#[test]
+fn a_frame_of_many_steps_moves_the_actors_in_fewer_longer_moves() {
+    let dt = 1.0 / 60.0;
+    let total = |m: &[Option<f32>]| m.iter().flatten().sum::<f32>();
+    // Every step, no limit.
+    assert_eq!(npc_move_steps(7, 3, false, 0, dt), vec![Some(dt); 3]);
+    // Every other step, from an even and from an odd step number.
+    assert_eq!(npc_move_steps(4, 4, true, 0, dt), vec![Some(dt * 2.0), None, Some(dt * 2.0), None]);
+    assert_eq!(npc_move_steps(5, 4, true, 0, dt), vec![None, Some(dt * 2.0), None, Some(dt * 2.0)]);
+    // A frame that keeps the rate is as it was: two steps, one move.
+    assert_eq!(npc_move_steps(4, 2, true, 2, dt), npc_move_steps(4, 2, true, 0, dt));
+    // Eight steps are four moves; at most two: the second and the fourth, each for half
+    // the frame's time.
+    let (all, two) = (npc_move_steps(4, 8, true, 0, dt), npc_move_steps(4, 8, true, 2, dt));
+    assert_eq!(all.iter().flatten().count(), 4);
+    assert_eq!(two.iter().flatten().count(), 2);
+    assert!((total(&two) - total(&all)).abs() < 1e-6);
+    assert_eq!(two.iter().rposition(Option::is_some), all.iter().rposition(Option::is_some));
+    assert!(two[2].is_some() && two[6].is_some());
+    // At most one: the frame's last move, for all of its time.
+    let one = npc_move_steps(4, 8, true, 1, dt);
+    assert_eq!(one.iter().flatten().count(), 1);
+    assert!((one[6].unwrap() - dt * 8.0).abs() < 1e-6);
+    // No step, no move.
+    assert!(npc_move_steps(4, 0, true, 2, dt).is_empty());
+}
+

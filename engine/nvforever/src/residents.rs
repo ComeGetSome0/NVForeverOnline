@@ -204,6 +204,77 @@ pub static SERVER_PLAYERS: std::sync::Mutex<Vec<(Space, [f32; 3])>> = std::sync:
 const SERVER_BODY_FAR: f32 = 4096.0;
 const SERVER_BODY_NEAR: f32 = 3072.0;
 
+/// An online server's calm actors it draws no body for, with no player within
+/// [`SERVER_BODY_FAR`] (back under [`SERVER_BODY_NEAR`]), are updated when they are owed
+/// about this long, seconds, not at every calm turn (`fnv_ai::Ai::far_seconds`) [design:
+/// online-server.md §26.100; they walk on the navmesh for the time owed, and the players
+/// are sent each one on its way from its last place to the new one ([`Shown`]), so a
+/// longer step shows as the same walk a step later]. `NVF_SERVER_FAR_SECONDS` sets
+/// another (0: as any calm actor), for measuring.
+const SERVER_FAR_SECONDS: f32 = 1.0;
+
+/// Where an actor an online server draws no body for is shown between two of its updates
+/// (`Residents::simulated_undrawn`): on the straight way from where it was shown when its
+/// walker last moved to where the walker put it, over the time the move before took. Its
+/// walker moves once an update, a calm one's every few frames and a far one's about once
+/// in [`SERVER_FAR_SECONDS`], and the players' games are sent its place ten times a
+/// second: sent where the walker is, it stood for most of a second and was then put a
+/// step on [design: online-server.md §26.100; shown one update late, which nobody is
+/// near enough to tell].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shown {
+    from: [f32; 3],
+    to: [f32; 3],
+    space: Space,
+    /// When the walker moved to `to` (elapsed seconds), and how long the way there is
+    /// shown for.
+    since: f32,
+    span: f32,
+    /// The update it was last looked at in ([`Core::show_undrawn`]).
+    seen: u32,
+}
+
+/// The longest a shown step takes, seconds.
+const SHOWN_SPAN_MAX: f32 = 2.0;
+
+impl Shown {
+    fn standing(feet: [f32; 3], space: Space, now: f32, seen: u32) -> Shown {
+        Shown { from: feet, to: feet, space, since: now, span: 0.0, seen }
+    }
+
+    /// Where it is shown at `now` (pure).
+    fn at(&self, now: f32) -> [f32; 3] {
+        let k = if self.span > 0.0 { ((now - self.since) / self.span).clamp(0.0, 1.0) } else { 1.0 };
+        [0, 1, 2].map(|i| self.from[i] + (self.to[i] - self.from[i]) * k)
+    }
+
+    /// Its walker is at `feet` in `space` at `now`, walking at `speed` (units a second):
+    /// shown on from where it is shown now, over the time the walker's step took at that
+    /// speed (without a speed, the time since it last moved); put there at once after a
+    /// jump (a door, a script's move: [`nav::JUMP_STEP`]) (pure).
+    fn moved(&self, feet: [f32; 3], space: Space, speed: f32, now: f32, seen: u32) -> Shown {
+        let from = self.at(now);
+        let jump = space != self.space || (feet[0] - from[0]).hypot(feet[1] - from[1]) > nav::JUMP_STEP;
+        if jump {
+            return Shown::standing(feet, space, now, seen);
+        }
+        let step = (feet[0] - self.to[0]).hypot(feet[1] - self.to[1]);
+        let span = if speed > 1.0 { step / speed } else { now - self.since };
+        Shown { from, to: feet, space, since: now, span: span.clamp(0.0, SHOWN_SPAN_MAX), seen }
+    }
+}
+/// An online server samples its calm actors' bones one frame in this many
+/// (`locomotion::PoseRest`) [design: online-server.md §26.100]. `NVF_SERVER_POSE_FRAMES`
+/// sets another (1: every frame), for measuring.
+const SERVER_POSE_FRAMES: u32 = 12;
+/// An online server moves its actors by physics at most this many times a frame
+/// (`nvf_play::phys::NPC_MOVES_A_FRAME`) [design: online-server.md §26.100: at 30 frames a
+/// second they move once a frame, so only a server that fell behind is touched].
+/// `NVF_SERVER_NPC_MOVES` sets another (0: no limit), for measuring.
+const SERVER_NPC_MOVES: u32 = 2;
+/// Who they are is looked for this often, seconds ([`SERVER_FAR_SECONDS`]).
+const UNWATCHED_EVERY: f32 = 0.5;
+
 /// Whether an actor at `feet` in `space` (with a body now or not) is left to the walker on
 /// an online server: no player within [`SERVER_BODY_FAR`], or none within
 /// [`SERVER_BODY_NEAR`] while it has no body (pure; `players` from [`SERVER_PLAYERS`]).
@@ -1305,6 +1376,18 @@ struct Core {
     /// walker until when.
     unstuck: HashMap<u32, Unstuck>,
     skip_until: HashMap<u32, Skip>,
+    /// Where an online server shows the actors it draws no body for ([`Shown`]), by
+    /// reference, as of `shown_at` (elapsed seconds), and the updates counted.
+    shown: HashMap<u32, Shown>,
+    shown_at: f32,
+    shown_frame: u32,
+    /// An online server's calm actors with a body, this update's ([`SERVER_POSE_FRAMES`]).
+    calm_bodies: HashSet<u32>,
+    /// One frame in this many their bones are sampled (0: every frame).
+    pose_every: u32,
+    /// When the calm actors with no player near are looked for again
+    /// ([`UNWATCHED_EVERY`], `fnv_ai::Ai::unwatched`), elapsed seconds.
+    unwatched_next: f32,
     hopped: HashMap<u32, (usize, usize)>,
     barred: HashMap<u32, u32>,
     coasting: HashMap<u32, Coasting>,
@@ -1592,15 +1675,18 @@ impl Residents {
                 let a = self.core.ai.agents.get(&r.actor)?;
                 let w = &a.walker;
                 (areas.holds(w.space, w.feet) && !drawn(world, streamer, w.space, w.feet)).then(|| {
+                    // On its way to where its walker put it ([`Shown`]).
+                    let feet = self.core.shown.get(&r.actor.0).filter(|s| s.space == w.space).map_or(w.feet, |s| s.at(self.core.shown_at));
+                    let on_its_way = feet != w.feet;
                     // Not under the land (`actor_feet::on_the_land`).
                     let land = match w.space {
-                        Space::World(ws) => crate::actor_feet::land_height_in(world, ws, w.feet[0], w.feet[1]),
+                        Space::World(ws) => crate::actor_feet::land_height_in(world, ws, feet[0], feet[1]),
                         Space::Interior(_) => None,
                     };
                     // Walking whatever it does (a sandbox's wander, a far fight's approach
                     // too, not only a trip): a guest plays its walk (the owner's online test
                     // of 2026-11-28: NPCs slid standing).
-                    (r.actor.0, r.base, w.space, crate::actor_feet::on_the_land(w.feet, land), w.heading, w.moving)
+                    (r.actor.0, r.base, w.space, crate::actor_feet::on_the_land(feet, land), w.heading, w.moving || on_its_way)
                 })
             })
             .collect()
@@ -1818,6 +1904,12 @@ impl Residents {
             counts: [0; 4],
             unstuck: HashMap::new(),
             skip_until: HashMap::new(),
+            unwatched_next: 0.0,
+            shown: HashMap::new(),
+            shown_at: 0.0,
+            shown_frame: 0,
+            calm_bodies: HashSet::new(),
+            pose_every: 0,
             hopped: HashMap::new(),
             barred: HashMap::new(),
             coasting: HashMap::new(),
@@ -2289,6 +2381,31 @@ impl Core {
             let cell = s.cell.map_or_else(|| "no cell".to_string(), |c| game.data.name(c));
             info!("ai [{}] {label}: at ({:.0}, {:.0}, {:.0}) in {cell}, away from the cell it was placed in: a resident from there", self.clock_text, s.pos[0], s.pos[1], s.pos[2]);
         }
+    }
+
+    /// An online server's actors without a body, each on its way to where its walker
+    /// put it ([`Shown`]), as of `now`: for `Residents::simulated_undrawn`. Nothing
+    /// anywhere else.
+    fn show_undrawn(&mut self, now: f32) {
+        self.shown_at = now;
+        if self.ai.far_seconds <= 0.0 {
+            self.shown.clear();
+            return;
+        }
+        self.shown_frame = self.shown_frame.wrapping_add(1);
+        let seen = self.shown_frame;
+        for r in self.list.iter().filter(|r| r.joined && !r.failed && r.present && !r.spawned) {
+            let Some(a) = self.ai.agents.get(&r.actor).filter(|_| self.ai.is_high(r.actor)) else { continue };
+            let (feet, space) = (a.walker.feet, a.walker.space);
+            match self.shown.get_mut(&r.actor.0) {
+                Some(s) if s.to != feet || s.space != space => *s = s.moved(feet, space, a.walker.moving_speed(), now, seen),
+                Some(s) => s.seen = seen,
+                None => {
+                    self.shown.insert(r.actor.0, Shown::standing(feet, space, now, seen));
+                }
+            }
+        }
+        self.shown.retain(|_, s| s.seen == seen);
     }
 
     /// Who is in the high process: the residents in the loaded area (the cells drawn
@@ -2975,6 +3092,23 @@ impl Core {
         let mut moved = [0usize; 6];
         let searching: HashSet<u32> = self.ai.agents.iter().filter(|(_, a)| a.search.is_some()).map(|(f, _)| f.0).collect();
         let players: Vec<(Space, [f32; 3])> = if crate::online::server() { SERVER_PLAYERS.lock().map(|p| p.clone()).unwrap_or_default() } else { Vec::new() };
+        // The calm actors' bones are sampled in their turn ([`SERVER_POSE_FRAMES`]): who is
+        // calm now, so that one a fight wakes is posed every frame from this one on.
+        self.calm_bodies.clear();
+        if self.pose_every > 1 {
+            let ai = &self.ai;
+            self.calm_bodies.extend(self.list.iter().filter(|r| r.spawned && ai.is_calm(game, r.actor)).map(|r| r.actor.0));
+        }
+        // The calm actors nobody is near think less often ([`SERVER_FAR_SECONDS`]): who has
+        // no body here and no player near, kept until one comes well inside the reach.
+        if self.ai.far_seconds > 0.0 && now >= self.unwatched_next {
+            self.unwatched_next = now + UNWATCHED_EVERY;
+            let had = std::mem::take(&mut self.ai.unwatched);
+            let ai = &self.ai;
+            let far = |r: &&Resident| ai.is_high(r.actor) && ai.agents.get(&r.actor).is_some_and(|a| far_from_players(&players, a.walker.space, a.walker.feet, !had.contains(&r.actor)));
+            let far: BTreeSet<FormId> = self.list.iter().filter(|r| r.joined && !r.failed && !r.spawned).filter(far).map(|r| r.actor).collect();
+            self.ai.unwatched = far;
+        }
         let creatures_fighting: HashSet<u32> = self.list.iter().filter(|r| r.creature && game.awareness.get(r.actor).is_some_and(|x| x.state == fnv_game::awareness::State::Combat)).map(|r| r.actor.0).collect();
         let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting, players: &players };
         {
@@ -3788,6 +3922,10 @@ fn drawn(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -
     }
 }
 
+/// What the actors are drawn from and how fast their parts are read, and an online
+/// server's calm actors whose bones rest (`locomotion::PoseRest`): [`drive`]'s.
+type Drawing<'w> = (Option<Res<'w, ActorWorld>>, ResMut<'w, crate::readahead::ReadAhead>, Res<'w, crate::stream_pace::StreamPace>, Option<ResMut<'w, crate::locomotion::PoseRest>>);
+
 /// The game being played, when there is one: its scripts' state, its simulation and
 /// its collision world.
 type PlayState<'w> = (
@@ -3829,7 +3967,7 @@ pub fn drive(
     mut nav: ResMut<NavState>,
     world: Res<WorldData>,
     streamer: Res<Streamer>,
-    (actor_world, mut ahead, pace): (Option<Res<ActorWorld>>, ResMut<crate::readahead::ReadAhead>, Res<crate::stream_pace::StreamPace>),
+    (actor_world, mut ahead, pace, mut pose_rest): Drawing,
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
     root: Query<Entity, With<WorldRoot>>,
@@ -3929,6 +4067,17 @@ pub fn drive(
         let half = crate::online::server() && nvf_play::online_aid("NVF_SERVER_NPC_FULL_RATE").is_none();
         nvf_play::phys::NPCS_HALF_RATE.store(half, std::sync::atomic::Ordering::Relaxed);
         info!("ai: an online server's actors are moved by physics every other step: {half}");
+        let aid = |name: &str, usual: u32| if crate::online::server() { nvf_play::online_aid(name).and_then(|v| v.parse().ok()).unwrap_or(usual) } else { 0 };
+        let moves = aid("NVF_SERVER_NPC_MOVES", SERVER_NPC_MOVES);
+        nvf_play::phys::NPC_MOVES_A_FRAME.store(moves, std::sync::atomic::Ordering::Relaxed);
+        res.core.pose_every = aid("NVF_SERVER_POSE_FRAMES", SERVER_POSE_FRAMES);
+        if let Some(p) = pose_rest.as_deref_mut() {
+            p.every = res.core.pose_every;
+        }
+        info!("ai: an online server's actors are moved by physics at most {moves} times a frame (0: no limit); its calm actors' bones are sampled one frame in {} (0 or 1: every frame)", res.core.pose_every);
+        let far = if crate::online::server() { nvf_play::online_aid("NVF_SERVER_FAR_SECONDS").and_then(|v| v.parse().ok()).unwrap_or(SERVER_FAR_SECONDS) } else { 0.0 };
+        res.core.ai.far_seconds = far;
+        info!("ai: an online server's calm actors with no player within {SERVER_BODY_FAR} units are updated when owed {far} s (0: as any calm actor)");
         info!("ai: calm actors (not alert, fighting, searching or talking) are updated one frame in {calm} (an online server's; 0 or 1: every frame); actors at rest are left out of the physics steps: {}", calm > 1);
     }
     // The game state: this module's, or the game being played (once its data is in).
@@ -4007,6 +4156,13 @@ pub fn drive(
         }
         _ => return,
     };
+    // Where an online server's actors without a body are shown between their updates.
+    res.core.show_undrawn(now);
+    // An online server's calm actors' bones wait their turn (`locomotion::PoseRest`).
+    if let Some(p) = pose_rest.as_deref_mut().filter(|p| p.every > 1 || !p.calm.is_empty()) {
+        p.frame = p.frame.wrapping_add(1);
+        p.calm.clone_from(&res.core.calm_bodies);
+    }
     let equipment_world = equipment_world(res.own.as_deref().map(|g| &g.world), sim.as_deref().map(|s| &s.world));
     let mut spawn_stats = crate::actors::ActorStats::default();
     let remote = res.remote.as_ref();
@@ -4584,6 +4740,16 @@ pub fn report(
         "social summary: {} hellos said to the player, {} random conversations started, {} walks up to a partner ({} given up); {} tries next to the player, {} chances won; {:.0} actor-seconds next to the player",
         core.social[0], core.social[1], core.social[2], core.social[3], st.tries, st.chances_won, st.near_player_seconds
     );
+    if core.ai.calm_frames > 1 {
+        info!(
+            "levels summary: calm actors' updates left out {} times, {} of them of actors with no player near (updated when owed {} s; {} such at the end); bones sampled one frame in {} for the calm",
+            core.ai.calm_skipped,
+            core.ai.far_skipped,
+            core.ai.far_seconds,
+            core.ai.unwatched.len(),
+            core.pose_every
+        );
+    }
     let p = &core.ai.process_stats;
     let (high, low) = core.ai.process_counts();
     let far = core.ai.far_count();
@@ -5377,3 +5543,53 @@ mod tests {
         assert_eq!(bodies(&mut app, world_root), (vec![stray], vec![stray]));
     }
 }
+
+#[cfg(test)]
+mod levels_tests {
+    use super::{far_from_players, nav, Shown, SERVER_BODY_FAR, SERVER_BODY_NEAR, SHOWN_SPAN_MAX};
+    use fnv_nav::Space;
+
+    /// An actor a server draws no body for is shown on its way to where its walker put
+    /// it, over the time the step took, never where it has not been.
+    #[test]
+    fn an_undrawn_actor_is_shown_on_its_way_between_its_updates() {
+        let space = Space::World(0x000D_A726);
+        let s = Shown::standing([0.0, 0.0, 10.0], space, 5.0, 1);
+        assert_eq!(s.at(9.0), [0.0, 0.0, 10.0]);
+        // A second of walking at 150 units a second, told at 6 s: shown there a second on.
+        let s = s.moved([150.0, 0.0, 10.0], space, 150.0, 6.0, 2);
+        assert_eq!(s.at(6.0), [0.0, 0.0, 10.0]);
+        assert_eq!(s.at(6.5), [75.0, 0.0, 10.0]);
+        assert_eq!(s.at(7.0), [150.0, 0.0, 10.0]);
+        assert_eq!(s.at(30.0), [150.0, 0.0, 10.0]);
+        // The next step told before the last was shown to its end: on from where it is
+        // shown, to the new place.
+        let s2 = s.moved([300.0, 0.0, 10.0], space, 150.0, 6.75, 3);
+        assert_eq!(s2.from, s.at(6.75));
+        assert_eq!(s2.at(7.75), [300.0, 0.0, 10.0]);
+        // A jump (a script's move) and another space (a door): there at once.
+        let far = s.moved([150.0 + nav::JUMP_STEP * 2.0, 0.0, 10.0], space, 150.0, 8.0, 4);
+        assert_eq!(far.at(8.0), far.to);
+        let inside = s.moved([20.0, 0.0, 0.0], Space::Interior(0x0010_5E5B), 150.0, 8.0, 4);
+        assert_eq!(inside.at(8.0), [20.0, 0.0, 0.0]);
+        // No speed: over the time since it last moved, at most SHOWN_SPAN_MAX.
+        let slow = s.moved([160.0, 0.0, 10.0], space, 0.0, 60.0, 5);
+        assert_eq!(slow.span, SHOWN_SPAN_MAX);
+    }
+
+    /// With a body it is far beyond the far reach; without one, until inside the near.
+    #[test]
+    fn an_actor_is_far_from_the_players_with_a_gap_between_the_reaches() {
+        let space = Space::World(0x000D_A726);
+        let players = [(space, [0.0, 0.0, 0.0]), (Space::Interior(0x0010_5E5B), [9000.0, 0.0, 0.0])];
+        let at = |x: f32| [x, 0.0, 0.0];
+        assert!(!far_from_players(&players, space, at(SERVER_BODY_FAR - 1.0), true));
+        assert!(far_from_players(&players, space, at(SERVER_BODY_FAR + 1.0), true));
+        assert!(far_from_players(&players, space, at(SERVER_BODY_NEAR + 1.0), false));
+        assert!(!far_from_players(&players, space, at(SERVER_BODY_NEAR - 1.0), false));
+        // A player in another space is not near.
+        assert!(far_from_players(&players, space, at(9000.0), true));
+        assert!(far_from_players(&[], space, at(0.0), true));
+    }
+}
+

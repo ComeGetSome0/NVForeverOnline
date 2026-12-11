@@ -569,8 +569,15 @@ pub(crate) fn show_actor(
     // smoke strip-fade-in-walk 2026-11-06].
     let found_now = found_now || t.is_added();
     let before = (t.translation, tr_heading(&t));
-    t.translation = Vec3::from_array(feet);
-    t.rotation = Quat::from_rotation_z(-heading);
+    // Written only when it moved or turned: a body that stands is not marked changed, so
+    // its bones are not carried through the transform propagation again every frame
+    // (an online server's calm actors, whose bones rest too, `locomotion::PoseRest`;
+    // docs/design/online-server.md §26.100).
+    let (at, facing) = (Vec3::from_array(feet), Quat::from_rotation_z(-heading));
+    if t.translation != at || t.rotation != facing {
+        t.translation = at;
+        t.rotation = facing;
+    }
     // Locomotion takes the velocity in the actor's axes and own scale (y forward)
     // and the turn rate (positive = left, counter-clockwise; the compass heading
     // turns the other way).

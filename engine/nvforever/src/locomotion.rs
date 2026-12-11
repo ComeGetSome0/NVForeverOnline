@@ -1009,7 +1009,32 @@ type ActorAnimParts = (
     Option<&'static Name>,
     Option<&'static crate::talk_clips::TalkClip>,
     Option<&'static crate::pipboy_check::CheckAnim>,
+    Option<&'static nvf_play::RefVisual>,
 );
+
+/// An online server's calm actors' bones are sampled one frame in [`PoseRest::every`], not
+/// every frame (set by `residents::drive`; docs/design/online-server.md §26.100): nobody
+/// sees a server's poses, the clients play their own, and what the server reads of one
+/// (its hit volumes, for the other actors' shots and blows) stands a little behind on an
+/// actor that is not in a fight. The clips are chosen and go on every frame as before;
+/// only the bones wait. Empty everywhere else.
+#[derive(Resource, Default)]
+pub struct PoseRest {
+    /// The calm actors, by reference.
+    pub calm: std::collections::HashSet<u32>,
+    /// One frame in this many (0 or 1: every frame).
+    pub every: u32,
+    /// The frames counted, for the actors' turns.
+    pub frame: u32,
+}
+
+impl PoseRest {
+    /// Whether `reference`'s bones wait this frame: a calm actor out of its turn, the
+    /// turns spread over the frames by reference.
+    pub fn rests(&self, reference: u32) -> bool {
+        self.every > 1 && self.calm.contains(&reference) && !reference.wrapping_mul(0x9E37_79B1).wrapping_add(self.frame).is_multiple_of(self.every)
+    }
+}
 
 /// Actors posed in one task of [`drive`] on the compute pool.
 const DRIVE_CHUNK: usize = 8;
@@ -1026,19 +1051,21 @@ pub fn drive(
     mut actors: Query<ActorAnimParts>,
     mut transforms: Query<&mut Transform>,
     mut cost: ResMut<ActorAnimCost>,
+    rest: Option<Res<PoseRest>>,
 ) {
     let t0 = std::time::Instant::now();
     let (dt, now) = (time.delta_secs(), time.elapsed_secs());
     let mut items: Vec<_> = actors.iter_mut().collect();
     // A dead actor's pose stands only while nothing else wrote its bones
-    // (`BlendPlayer::pose_held`): asked here, before anything is written.
-    let written: Vec<bool> = items.iter().map(|it| it.3.is_some() && it.1.written_since(&mut transforms)).collect();
-    let mut jobs: Vec<(_, bool)> = items.iter_mut().zip(written).collect();
-    let one_chunk = |chunk: &mut [(&mut ActorAnimItem, bool)]| {
+    // (`BlendPlayer::pose_held`): asked here, before anything is written. A calm actor
+    // of an online server out of its turn is not sampled ([`PoseRest`]).
+    let written: Vec<(bool, bool)> = items.iter().map(|it| (it.3.is_some() && it.1.written_since(&mut transforms), rest.as_deref().is_some_and(|r| it.12.is_some_and(|v| r.rests(v.0))))).collect();
+    let mut jobs: Vec<(_, (bool, bool))> = items.iter_mut().zip(written).collect();
+    let one_chunk = |chunk: &mut [(&mut ActorAnimItem, (bool, bool))]| {
         let mut c = ActorAnimCost::default();
         let (mut scratch, mut out) = (Vec::new(), Vec::new());
-        for (item, written) in chunk.iter_mut() {
-            drive_one(item, *written, dt, now, &mut scratch, &mut out, &mut c);
+        for (item, (written, rests)) in chunk.iter_mut() {
+            drive_one(item, *written, *rests, dt, now, &mut scratch, &mut out, &mut c);
         }
         (c, out)
     };
@@ -1064,8 +1091,9 @@ type ActorAnimItem<'w, 's> = bevy::ecs::query::QueryItem<'w, 's, ActorAnimParts>
 /// One actor of [`drive`]: its clips chosen and blended and its bones sampled into
 /// `out` (written by the caller); `written` is [`BlendPlayer::written_since`] for a dead
 /// one. Only the actor's own components are touched.
-fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32, scratch: &mut Vec<(usize, Transform)>, out: &mut Vec<(Entity, Transform)>, cost: &mut ActorAnimCost) {
-    let (lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk, check) = item;
+#[allow(clippy::too_many_arguments)]
+fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, rests: bool, dt: f32, now: f32, scratch: &mut Vec<(usize, Transform)>, out: &mut Vec<(Entity, Transform)>, cost: &mut ActorAnimCost) {
+    let (lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk, check, _) = item;
     let (flinch, seated, idle, name, talk, check) = (*flinch, *seated, *idle, *name, *talk, *check);
     // Set below for a standing actor's idle only.
     player.over_movement = 0;
@@ -1124,7 +1152,9 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
         if let Some(i) = idle {
             i.layers(player);
         }
-        cost.tracks += player.sample_into(scratch, out) as u64;
+        if !rests {
+            cost.tracks += player.sample_into(scratch, out) as u64;
+        }
         cost.actor_frames += 1;
         return;
     }
@@ -1233,7 +1263,9 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
     let layers = player.layers.iter().flatten().count() as u64 + u64::from(under);
     cost.layer_frames += layers;
     cost.blend_frames += u64::from(layers > 1);
-    cost.tracks += player.sample_into(scratch, out) as u64;
+    if !rests {
+        cost.tracks += player.sample_into(scratch, out) as u64;
+    }
     cost.actor_frames += 1;
 }
 
@@ -1493,6 +1525,25 @@ pub fn walk_test(time: Res<Time>, mut q: Query<(&mut WalkTest, &mut Locomotion, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A calm actor's bones wait but for one frame in `every`; nobody else's do.
+    #[test]
+    fn a_calm_actors_bones_wait_their_turn() {
+        let mut rest = PoseRest { calm: [0x0010_4C0C, 0x0010_4C0D].into_iter().collect(), every: 12, frame: 0 };
+        let mut turns = [0, 0];
+        for f in 0..120 {
+            rest.frame = f;
+            for (k, r) in [0x0010_4C0C_u32, 0x0010_4C0D].into_iter().enumerate() {
+                turns[k] += u32::from(!rest.rests(r));
+            }
+            assert!(!rest.rests(0x0010_4C0E), "one that is not calm is posed every frame");
+        }
+        assert_eq!(turns, [10, 10]);
+        rest.every = 1;
+        assert!(!rest.rests(0x0010_4C0C));
+        rest.every = 0;
+        assert!(!rest.rests(0x0010_4C0C));
+    }
 
     #[test]
     fn turn_moves_remove_exported_root_basis_at_the_pose_consumer() {

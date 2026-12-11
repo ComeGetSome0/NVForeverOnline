@@ -461,6 +461,35 @@ pub static NPCS_REST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// the world takes, the server's own frame rate. Off everywhere else.
 pub static NPCS_HALF_RATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// An online server moves its actors at most this many times in a frame (0: at every
+/// step that would move them; online-server.md §26.100): a frame of many steps, one that
+/// took long, moves them in fewer and longer moves over the same time
+/// ([`npc_move_steps`]). The actors' AI gives each its velocity once a frame, so the
+/// moves of one frame go the same way; a server that keeps its frame rate is not touched
+/// by it.
+pub static NPC_MOVES_A_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// When the actors another system walks are moved in a frame of `n` physics steps of
+/// `dt` seconds, the first of them the world's step number `first`: for each step, the
+/// time they are moved for, or none (they stand where the last move left them). Every
+/// step moves them for its own time; `half` ([`NPCS_HALF_RATE`]): every other step, for
+/// two steps' time; more moves than `cap` ([`NPC_MOVES_A_FRAME`], 0: no limit) become
+/// `cap` moves that share the same time, the frame's last move among them (pure).
+pub fn npc_move_steps(first: u64, n: u32, half: bool, cap: u32, dt: f32) -> Vec<Option<f32>> {
+    let natural: Vec<Option<f32>> = (0..u64::from(n)).map(|i| if half { (first + i).is_multiple_of(2).then_some(dt * 2.0) } else { Some(dt) }).collect();
+    let slots: Vec<usize> = natural.iter().enumerate().filter(|(_, d)| d.is_some()).map(|(i, _)| i).collect();
+    let cap = cap as usize;
+    if cap == 0 || slots.len() <= cap {
+        return natural;
+    }
+    let each = natural.iter().flatten().sum::<f32>() / cap as f32;
+    let mut out = vec![None; natural.len()];
+    for k in 0..cap {
+        out[slots[(k + 1) * slots.len() / cap - 1]] = Some(each);
+    }
+    out
+}
+
 /// Steps standing still before an actor rests ([`NPCS_REST`]).
 pub const REST_STEPS: u8 = 3;
 

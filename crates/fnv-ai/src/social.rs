@@ -349,6 +349,13 @@ impl Ai {
         self.face_listeners(game, dt);
         // A script's Look turning the body wins over facing a listener: last.
         self.face_looks(game, dt);
+        // An online server has no player of its own to greet, to chatter at or to talk
+        // next to: nothing below can start there, and looking every actor's package up
+        // for it every frame was 2.5 ms of a busy server's frame
+        // (docs/design/online-server.md §26.100).
+        if game.online_server && !self.cfg.chats_anywhere {
+            return;
+        }
         let now = game.time;
         let mut free: Vec<Free> = Vec::new();
         for (&actor, a) in &self.agents {

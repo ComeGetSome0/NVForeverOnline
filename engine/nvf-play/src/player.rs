@@ -1467,10 +1467,11 @@ fn step(
         let p = &mut *phys;
         let n = p.stepper.advance(&p.world.params, time.delta_secs());
         let body = p.player.as_ref().filter(|_| !nobody).map(|c| (at, c.params.radius, c.params.height));
-        for _ in 0..n {
+        let moves = npc_moves(&p.world, n, crate::phys::NPC_MOVES_A_FRAME.load(std::sync::atomic::Ordering::Relaxed));
+        for move_dt in moves {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, move_dt);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1503,7 +1504,7 @@ fn step(
         if let Some(f) = falls.as_deref_mut() {
             f.forget(c.id);
         }
-        for _ in 0..n {
+        for move_dt in npc_moves(&p.world, n, 0) {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
             p.prev_feet = c.feet;
@@ -1512,7 +1513,7 @@ fn step(
             // Not falling: no fall, landing or fall damage while it flies.
             c.grounded = true;
             c.ground_gap = Some(0.0);
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, move_dt);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1849,6 +1850,15 @@ fn move_npcs(
     }
 }
 
+/// The time each of a frame's `n` steps moves the actors another system walks for, or
+/// none ([`step_npcs_alone`]'s `move_dt`; `crate::phys::npc_move_steps`): an online
+/// server's every other step, over two steps' time (`phys::NPCS_HALF_RATE`), and at most
+/// `cap` moves a frame (0: no limit).
+fn npc_moves(world: &fnv_phys::PhysWorld, n: u32, cap: u32) -> Vec<Option<f32>> {
+    let half = crate::phys::NPCS_HALF_RATE.load(std::sync::atomic::Ordering::Relaxed);
+    crate::phys::npc_move_steps(world.steps(), n, half, cap, world.params.dt)
+}
+
 /// One step of the actors another system walks while the player's character is not
 /// moved by [`step`]'s own rule: held by furniture, or flying with ToggleCollision. Without
 /// it they stood still the whole time, and the residents' stuck rule moved them on along
@@ -1866,18 +1876,16 @@ fn step_npcs_alone(
     blocks: Option<&mut crate::blocking::ActorBlocks>,
     falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
+    move_dt: Option<f32>,
 ) -> Option<usize> {
     use crate::blocking::{clip, Block, Push, PLAYER};
-    // An online server's actors move every other step, over two steps' time
-    // (`phys::NPCS_HALF_RATE`): on the step between they stand where the last left them.
-    let half = crate::phys::NPCS_HALF_RATE.load(std::sync::atomic::Ordering::Relaxed);
-    if half && world.steps() % 2 == 1 {
+    // A step that does not move them ([`npc_moves`]): they stand where the last left them.
+    let Some(dt) = move_dt else {
         for b in npcs.values_mut() {
             b.prev_feet = b.ch.feet;
         }
         return None;
-    }
-    let dt = if half { world.params.dt * 2.0 } else { world.params.dt };
+    };
     let mut listed = None;
     let mut walking: Vec<[f32; 2]> = npcs.values().map(|b| b.velocity).collect();
     for n in npcs.values_mut() {
