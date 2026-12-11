@@ -701,6 +701,17 @@ fn pose_groups(poses: Option<Res<ObjectPoses>>, script: Option<Res<crate::script
     phys.pose_animated(poses.as_deref(), |id| anims.and_then(|a| a.asked(FormId(id))).map(|(_, n)| n));
 }
 
+/// Base forms whose references made at run time get no collision ([`set_walked_through`]).
+static WALKED_THROUGH: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+
+/// From now on a reference made at run time of one of these base forms has no collision:
+/// actors walk through it and shots pass, and the crosshair still finds it by its drawn
+/// bounds (`crate::activate::pick`). Set once, before any is made (an online game's bag of
+/// a dead player, nvforever `online::life`); references the data places are not touched.
+pub fn set_walked_through(bases: &[u32]) {
+    let _ = WALKED_THROUGH.set(bases.to_vec());
+}
+
 impl PhysState {
     /// Pose every reference of [`PhysState::animated`] ([`group_pose`]): `asked` gives the
     /// last group a script asked of a reference.
@@ -1750,9 +1761,13 @@ impl PhysState {
 
     /// Add a created reference's collision: its base form's model at the simulation's
     /// pose, scale 1. Returns whether it now has collision. A model whose collision is
-    /// several dynamic bodies falls as one ([`one_dynamic_body`]).
+    /// several dynamic bodies falls as one ([`one_dynamic_body`]). One of a base form
+    /// walked through ([`set_walked_through`]) gets none.
     pub fn add_created(&mut self, ctx: &LoadCtx, id: u32) -> bool {
         let Some(s) = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s)) else { return false };
+        if WALKED_THROUGH.get().is_some_and(|b| b.contains(&s.base.0)) {
+            return false;
+        }
         let counts = &mut self.stats.counts;
         let Some(path) = dropped::created_model_path(ctx.d, &ctx.sim.world, s.base, s.extra.mods) else {
             *counts.entry("created_no_model").or_default() += 1;
