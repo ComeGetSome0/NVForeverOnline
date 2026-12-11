@@ -11,6 +11,8 @@
 //!   [`SEGMENTS`] blocks, lit up to the progress; over it the step's words on the left
 //!   and the percent on the right; under it the detail line ([`SyncingDetail`]: the
 //!   server's files being fetched).
+//!   Not while the log-in form is over the screen (`crate::account_screen`): only the
+//!   background then.
 //! - **The progress** ([`SyncingProgress`]): steps reached, not a clock. The bar eases to
 //!   a step, creeps on a little so a long step is not a still picture, and never goes
 //!   back ([`eased`]); bytes fetched of a known total are shown as they are.
@@ -165,8 +167,8 @@ struct Kit {
 }
 
 /// What the screen last drew: the window's width, the detail line, the step's words, the
-/// percent.
-type Drawn = (i32, Option<String>, &'static str, u8);
+/// percent, whether the log-in form was over it.
+type Drawn = (i32, Option<String>, &'static str, u8, bool);
 
 /// The screen's state between frames.
 #[derive(Default)]
@@ -194,9 +196,14 @@ pub(super) fn draw(
     windows: Query<&Window, With<PrimaryWindow>>,
     (data, formats): (Option<Res<GameData>>, Option<Res<CompressedImageFormatSupport>>),
     mut images: ResMut<Assets<Image>>,
+    account: Option<Res<crate::account_screen::AccountScreen>>,
     mut st: Local<State>,
 ) {
     let st = &mut *st;
+    // While the log-in form is up (`crate::account_screen`, drawn over this screen) the
+    // bar and its words are not drawn: nothing moves until the player has logged in, and
+    // the owner took the still bar under the form for a stuck load (2026-12-11, §26.102).
+    let form = account.is_some_and(|a| a.is_open());
     let was = st.last.is_some();
     if !screen.0 {
         if was {
@@ -229,11 +236,13 @@ pub(super) fn draw(
             st.from = pick;
         }
     }
-    st.shown = eased(st.shown, *progress, time.delta_secs());
+    if !form {
+        st.shown = eased(st.shown, *progress, time.delta_secs());
+    }
     let width = windows.single().map_or(1280.0, |w| 960.0 * w.width() / w.height().max(1.0));
     let percent = (st.shown * 100.0).floor().clamp(0.0, 100.0) as u8;
     let label = if progress.label.is_empty() { SYNC_TEXT.trim_end_matches('.') } else { progress.label };
-    let now: Drawn = (width.round() as i32, detail.0.clone(), label, percent);
+    let now: Drawn = (width.round() as i32, detail.0.clone(), label, percent, form);
     if st.last.as_ref() == Some(&now) {
         return;
     }
@@ -250,7 +259,7 @@ pub(super) fn draw(
     let background = st.background.clone();
     // The outlines only on the black screen: made once from the player's own perk
     // picture, decoded to its pixels so its outlines can be drawn from it.
-    let icon = if background.is_some() {
+    let icon = if background.is_some() || form {
         None
     } else {
         st.icon
@@ -277,13 +286,16 @@ pub(super) fn draw(
             let node = Node { position_type: PositionType::Absolute, width: Val::Percent(w), height: Val::Percent(h), left: Val::Percent(x), top: Val::Percent(y), ..default() };
             r.spawn((node, ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
             // The lower part darkened in three steps, the darkest behind the bar.
-            for (height, alpha) in [(340.0, 0.22), (250.0, 0.28), (170.0, 0.34)] {
+            for (height, alpha) in [(340.0, 0.22), (250.0, 0.28), (170.0, 0.34)].into_iter().filter(|_| !form) {
                 r.spawn((at(0.0, 960.0 - height, width, height), BackgroundColor(Color::BLACK.with_alpha(alpha))));
             }
         }
         if let Some(image) = icon {
             let y = 960.0 / 2.0 - ICON_SIZE + 20.0;
             r.spawn((at(cx - ICON_SIZE / 2.0, y, ICON_SIZE, ICON_SIZE), ImageNode { color: bright, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
+        }
+        if form {
+            return;
         }
         // The frame: four lines around the blocks.
         let (fx, fy, fw, fh) = (left - PAD - LINE, top - PAD - LINE, bar_w + 2.0 * (PAD + LINE), BAR_HEIGHT + 2.0 * (PAD + LINE));

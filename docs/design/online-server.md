@@ -7622,3 +7622,34 @@ For the batch's live check: a death's bag walked through by a player and an NPC 
 opened under the crosshair; a death in a jump (the bag on the ground); `corpse-minutes
 0.5` (the bag gone on the other players' screens too); an emptied bag gone within a
 minute; a restart with a bag standing, gone after the setting.
+### 26.102 The log-in form: a terminal's style, not the game's terminal; no bar under it (2026-12-11)
+
+The owner, on seeing §26.90 in the batch 4 build: "not the gameplay terminal, just that
+style", and "while the terminal window is up there is a loading bar standing still under
+it, it should not be there" (numbered 26.102 on its branch `online/login-style-0`; a batch
+may renumber it).
+
+- **The form** (`nvf_play::account_screen`, drawing only; fields, checks, keys, pointer,
+  `AccountSubmit` and the test aid as before) [design]: an ordinary form in the terminal's
+  look instead of a copy of the terminal menu. A framed panel 720 units wide in the
+  middle of the view (at any UI scale), the terminal's glass stretched to it
+  (`terminal::screen::glass_sized`), font 5, the terminal colour, the scanlines at the
+  terminal canvas's pitch (clipped by the panel). On it: a lit title bar ("NVFOREVER
+  ONLINE" left, "LOG IN" or "NEW ACCOUNT" right, dark on the fill), a line saying what
+  to give, the fields as labelled boxes (the one chosen: bright label and edge, a
+  blinking block after its text; a password shows at most 26 stars), the buttons as
+  boxes (the first across the panel, the other two side by side; the one chosen filled
+  with dark text), three lines kept for the server's or the form's words, the keys in the
+  dimmer green. Gone: the `>` rows, the result line, the three centred header lines and
+  the typing out.
+- The view behind is dimmed to 0.5 (was 0.88), so the syncing screen's picture (§26.91)
+  stays seen around the form.
+- **No bar under the form** (`nvf_play::online::sync_screen`): while the form is up the
+  syncing screen draws its background only (no bar, words, percent, detail line, lower
+  darkening or outlines), and the bar's easing waits, so it starts from where it was once
+  the player has logged in.
+
+**Checked**: clippy (`nvf-play`, `--all-targets -D warnings`) only, by the batch rule; not
+seen in a running game. **Left for the batch**: the form on a first join with and without
+a background picture, the pointer on the boxes, a refusal's words, the bar coming back
+after the log-in.

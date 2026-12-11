@@ -722,16 +722,21 @@ pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &S
     rows
 }
 
-/// The glass under a canvas's ink: the undercoat and the tinted background picture (also
-/// under the online log-in screen, `crate::account_screen`).
+/// The glass under a canvas's ink: the undercoat and the tinted background picture.
 pub fn glass(c: &mut ChildSpawnerCommands, faces: &Faces) {
+    glass_sized(c, faces, CANVAS);
+}
+
+/// [`glass`] over a panel of another size, the picture stretched to it (the online log-in
+/// form, `crate::account_screen`).
+pub fn glass_sized(c: &mut ChildSpawnerCommands, faces: &Faces, size: Vec2) {
     // [design] Keep the texture/vignette, accounting for its contribution in the
     // undercoat. Both layers stay beneath ink; compose_screen mirrors this order.
     // Both are raised by what the scanlines take away on average (`lifted`).
     let undercoat = if faces.background.is_some() { screen_color() } else { compose_screen(Color::NONE, None) };
-    c.spawn((at(0.0, 0.0, CANVAS.x, CANVAS.y), BackgroundColor(lifted(undercoat, faces.scan_kept))));
+    c.spawn((at(0.0, 0.0, size.x, size.y), BackgroundColor(lifted(undercoat, faces.scan_kept))));
     if let Some(image) = &faces.background {
-        c.spawn((at(0.0, 0.0, CANVAS.x, CANVAS.y), ImageNode { color: lifted(BACKGROUND_TINT, faces.scan_kept).with_alpha(BACKGROUND_ALPHA), image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) }));
+        c.spawn((at(0.0, 0.0, size.x, size.y), ImageNode { color: lifted(BACKGROUND_TINT, faces.scan_kept).with_alpha(BACKGROUND_ALPHA), image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) }));
     }
 }
 
