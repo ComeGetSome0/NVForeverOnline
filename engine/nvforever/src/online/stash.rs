@@ -315,6 +315,14 @@ pub fn share_containers_server(
                             store.set_meta(super::server::bank::META_VAULTS, chars.characters.banks.vaults_meta());
                         }
                     }
+                    // A banker under its new number (§26.100).
+                    if let Some(b) = chars.characters.banks.placed_bankers.remove(old) {
+                        chars.characters.banks.placed_bankers.insert(*new, b);
+                        chars.characters.banks.rev += 1;
+                        if let Some(store) = chars.characters.store() {
+                            store.set_meta(super::server::bank::META_BANKERS, chars.characters.banks.bankers_meta());
+                        }
+                    }
                     if let Some(e) = kept.iter_mut().find(|(n, _)| *n == owner(*old)) {
                         e.0 = owner(*new);
                         if let Some(k) = keep.iter_mut().find(|(r, _)| r.reference == *new) {

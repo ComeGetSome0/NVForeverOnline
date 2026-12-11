@@ -37124,10 +37124,12 @@ expect = [
   { re = 'terminals: Tester1 talks to the banker [0-9A-F]{8} \(NVFBankVaultTest\): its screen', label = "/bank opens the banker's screen" },
   { re = 'netbot 1: step \d+ `bank \$banker open`: answered: .*page \d+: Welcome to Mojave Credit Union, Tester1', label = "the banker's greeting" },
   { re = 'terminals: Tester1 opens its vault at NVFBankVaultTest through the banker', label = "the banker opens the vault" },
+  { re = 'remote talk: player \d+ talks to the banker [0-9A-F]{8}: the bank.s screen', label = "a talk with the banker is the bank's screen" },
+  { re = 'netbot 1: step \d+ `talk \$banker`: answered: the server shows the banker', label = "the talk opens the screen" },
   { re = 'stash: Tester1 took 1 of .* from its vault at NVFBankVaultTest', label = "a take from the vault the banker opened" },
   { re = 'terminals: Tester2 opens its vault at NVFBankVaultTest through the banker', label = "the other player at the same banker" },
   { re = 'stash: Tester2 opens its vault at NVFBankVaultTest \([0-9A-Fx]+\): 0 stacks', label = "its own vault, empty" },
-  { re = 'NVF-REPLY 1 bankers \(0 of plugins, 0 of \[bank\] bankers, 1 by bank banker\)', label = "the console lists the banker" },
+  { re = 'NVF-REPLY \d+ bankers \(0 of plugins, 0 of \[bank\] bankers, \d+ by bank banker\)', label = "the console lists the banker (the smoke home keeps an earlier run's)" },
   { re = 'NVF-REPLY bank check: \d+ accounts, 0 that do not add up', label = "every account adds up" },
   { re = 'netbot 1: script: \d+ steps reported, \d+ refused, 0 not reached', label = "the script played to its end" },
 ]

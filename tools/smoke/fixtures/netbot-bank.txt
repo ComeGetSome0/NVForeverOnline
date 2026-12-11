@@ -63,6 +63,9 @@ open $vaultbox
 take $vaultbox stim 1
 wait 2
 close $vaultbox
+# A talk with the banker: the bank's screen again, not a conversation.
+talk $banker
+wait 2
 say banker done
 sync
 @2 let caps 0x0000000F

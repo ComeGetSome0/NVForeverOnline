@@ -984,8 +984,14 @@ fn make_bankers(world: &fnv_sim::World<'_>, rt: &nvf_play::script::Runtime, bank
             warn!("terminals: [bank] bankers names {n:?}, no form of the load order");
         }
     }
+    // `bank banker`'s: only an actor there now (one made at run time and not kept over a
+    // restart is gone; its number is not taken for another's).
     for (r, b) in &banks.placed_bankers {
-        add(&mut out, FormId(*r), Some(b.clone()), "placed");
+        let base = world.peek(FormId(*r)).filter(|s| !s.deleted()).map(|s| s.base).or_else(|| world.placed.get(FormId(*r)).map(|p| p.base));
+        match base.filter(|b| actor(*b)) {
+            Some(_) => add(&mut out, FormId(*r), Some(b.clone()), "placed"),
+            None => warn!("terminals: the banker {r:08X} (bank banker, {b}) is not an actor of the world now: left out (bank banker-remove {r:08X})"),
+        }
     }
     // The vaults of the bankers' cells: a `vault-base` container there, when the cell's
     // bankers are of one bank.

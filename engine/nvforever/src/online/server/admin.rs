@@ -1009,7 +1009,11 @@ fn bank_terminals(args: &[&str], online_state: &mut OnlineState, chars: &mut cra
             }
             let name = sim.ref_name(None, r.0).unwrap_or("?").to_string();
             info!("bank: {name} ({:08X}) is a banker of {bank_id}", r.0);
-            Ok(vec![format!("{name} ({:08X}) is a banker of {bank_id}: a talk with it opens the bank (its own talk in a player's game: /bank beside it)", r.0)])
+            let mut out = vec![format!("{name} ({:08X}) is a banker of {bank_id}: a talk with it opens the bank (its own talk in a player's game: /bank beside it)", r.0)];
+            if r.0 >> 24 == 0xFF {
+                out.push("note: an actor made at run time (spawn) may not be there after a restart; a plugin's or the world's own actor is".into());
+            }
+            Ok(out)
         }
         ("banker-remove", 2) => {
             let r = u32::from_str_radix(args[1].trim_start_matches("0x").trim_start_matches("0X"), 16).ok().filter(|r| banks.placed_bankers.contains_key(r)).ok_or_else(|| format!("{:?}: not a banker bank banker named (bank bankers lists them; a plugin's or [bank] bankers' stay)", args[1]))?;
