@@ -35,6 +35,13 @@ pub struct RemoteTerminals {
     pub out: Vec<RemoteAsk>,
     /// The server's pages heard, for the screen.
     pub pages: Vec<RemotePage>,
+    /// Screens the server asked this game to open (a banker's, §26.100), the newest last;
+    /// and the references it has opened so (their screen is the server's, whatever they
+    /// are).
+    pub show: Vec<u32>,
+    pub shown: BTreeSet<u32>,
+    /// A container whose menu the server asked this game to open (a vault, §26.100).
+    pub open_container: Option<u32>,
     /// The last command's own number.
     serial: u32,
 }

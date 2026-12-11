@@ -1106,6 +1106,16 @@ impl Runner {
                     let rows: Vec<String> = p.rows.iter().map(|(r, on)| if *on { r.clone() } else { format!("({r})") }).collect();
                     self.note(format!("page {}: {} | {} | {}{}", p.page, p.body.join("; "), rows.join(", "), p.result, if p.note.is_empty() { String::new() } else { format!(" | note: {}", p.note.join(" / ")) }), refused);
                 }
+                // A banker's screen and a vault the server opens (§26.100): `$banker`,
+                // `$vaultbox` for the script's next steps (`bank $banker open`, `open $vaultbox`).
+                Term::Show { reference } => {
+                    self.vars.insert("banker".into(), reference);
+                    self.note(format!("the server shows the banker {reference:#010X}'s screen"), false);
+                }
+                Term::OpenContainer { reference } => {
+                    self.vars.insert("vaultbox".into(), reference);
+                    self.note(format!("the server opens the vault {reference:#010X}"), false);
+                }
                 _ => {}
             }
         }

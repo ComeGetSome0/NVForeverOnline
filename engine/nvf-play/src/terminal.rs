@@ -523,7 +523,7 @@ impl Plugin for TerminalPlugin {
             .add_systems(Startup, (read_words, setup_image))
             .add_systems(
                 Update,
-                (run_aid, follow_open, open, remote_pages, backdrop, (keys, mouse, apply, timers).chain().run_if(in_state(PlayState::Menu)), draw)
+                (run_aid, follow_open, remote_shown, open, remote_pages, backdrop, (keys, mouse, apply, timers).chain().run_if(in_state(PlayState::Menu)), draw)
                     .chain()
                     .after(crate::menu::open_menus)
                     .in_set(PlaySet::Ui),
@@ -713,7 +713,8 @@ fn open(
         warn!("terminal: {reference} is not a placed reference");
         return;
     };
-    if !rt.game.data.terminals.contains_key(&base) {
+    // A banker's screen the server opened (`remote`) is not a terminal of the data.
+    if !rt.game.data.terminals.contains_key(&base) && !remote.shown.contains(&asked.reference) {
         warn!("terminal: {reference} (base {base}) is not a terminal");
         return;
     }
@@ -724,7 +725,7 @@ fn open(
     let now = time.elapsed_secs();
     let name = rt.game.data.name(base);
     // An online server's terminal: neither its menu nor hacking, the server's pages (`remote`).
-    if remote.refs.contains(&asked.reference) {
+    if remote.refs.contains(&asked.reference) || remote.shown.contains(&asked.reference) {
         info!("terminal: open {reference} {name}: a server's terminal, its pages asked of the server");
         stats.opened += 1;
         remote.out.push(RemoteAsk::Open(asked.reference));
@@ -1449,7 +1450,7 @@ fn close(
 
 /// The server's pages heard (`remote`): the open server's terminal shows its own; the
 /// others are dropped. The wait for a page is counted.
-fn remote_pages(time: Res<Time<Real>>, mut remote: ResMut<RemoteTerminals>, mut screen: ResMut<TerminalScreen>) {
+fn remote_pages(time: Res<Time<Real>>, mut remote: ResMut<RemoteTerminals>, mut screen: ResMut<TerminalScreen>, mut next: ResMut<NextState<PlayState>>) {
     let pages = std::mem::take(&mut remote.pages);
     let Some(s) = screen.0.as_mut() else { return };
     let Page::Remote(v) = &mut s.page else { return };
@@ -1457,8 +1458,30 @@ fn remote_pages(time: Res<Time<Real>>, mut remote: ResMut<RemoteTerminals>, mut 
         v.waited += time.delta_secs();
     }
     for p in pages.into_iter().filter(|p| p.reference == s.reference.0) {
+        // The server's closing page (page 0, nothing on it): the screen closes.
+        if p.page == 0 && p.header.is_empty() && p.rows.is_empty() && p.body.is_empty() {
+            leave(&mut next, "the server closed its screen");
+            return;
+        }
         info!("terminal: server's terminal {}: page {} ({} rows{}), {:?}", s.reference, p.page, p.rows.len(), if p.note.is_empty() { String::new() } else { format!(", a note of {} lines", p.note.len()) }, p.result);
         v.take(p);
+    }
+}
+
+/// What the server opened on this game (`remote`, §26.100): a banker's screen, once no
+/// screen is up and the player is in the world; a vault's menu once the screen is gone.
+fn remote_shown(state: Res<State<PlayState>>, screen: Res<TerminalScreen>, mut remote: ResMut<RemoteTerminals>, mut open: MessageWriter<OpenTerminal>, mut containers: MessageWriter<crate::OpenContainer>) {
+    if *state.get() != PlayState::Playing || screen.0.is_some() {
+        return;
+    }
+    if let Some(reference) = remote.show.pop() {
+        remote.show.clear();
+        info!("terminal: the server opens {reference:08X}'s screen");
+        remote.shown.insert(reference);
+        open.write(OpenTerminal { reference });
+    } else if let Some(container) = remote.open_container.take() {
+        info!("terminal: the server opens container {container:08X}'s menu");
+        containers.write(crate::OpenContainer { container });
     }
 }
 

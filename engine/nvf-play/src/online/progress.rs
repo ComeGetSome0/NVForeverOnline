@@ -68,6 +68,11 @@ pub struct OnlineProgress {
     /// The host of an online server: the conversation view last sent to each player, and
     /// when (`fnv_game::remote_talk`).
     pub talk_sent: std::collections::BTreeMap<u8, (Vec<u8>, std::time::Instant)>,
+    /// An online server's bankers (nvforever `online::terminals`, §26.100): a talk a
+    /// player starts with one is not run, it is queued in [`OnlineProgress::banker_talks`]
+    /// (the player, the banker) for the bank to open its screen.
+    pub bankers: std::collections::BTreeSet<u32>,
+    pub banker_talks: Vec<(u8, u32)>,
 }
 
 /// How often an online server sends an open conversation's view again, for a copy lost
@@ -102,6 +107,10 @@ fn take_inbox(
     for (id, what) in inbox {
         match what {
             // An online server runs its players' talks (`fnv_game::remote_talk`).
+            Shared::TalkStart { npc } if p.role == Role::Host && p.bankers.contains(&npc) => {
+                info!("remote talk: player {id} talks to the banker {npc:08X}: the bank's screen");
+                p.banker_talks.push((id, npc));
+            }
             Shared::TalkStart { .. } | Shared::TalkChoose { .. } | Shared::TalkLeave if p.role == Role::Host => {
                 let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 let Some(&actor) = p.peer_actors.get(&id) else { continue };

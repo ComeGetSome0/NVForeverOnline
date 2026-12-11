@@ -12,6 +12,8 @@
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
 //! - **`/party ...`** from any player goes to the parties (`online::party`, §26.84).
+//! - **`/bank`** from any player opens the bank of the banker within its reach
+//!   (`online::terminals`, §26.100): an actor that talks in the player's own game.
 //! - **`/pay <name> <caps>`** from any player goes to the bank (`online::terminals`,
 //!   §26.61), not to the chat.
 
@@ -69,6 +71,7 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
     chats.last.retain(|s, _| sessions.live(*s));
     // `/pay` lines, for the bank once the link is let go.
     let mut pays = Vec::new();
+    let mut banks = Vec::new();
     for (id, m) in heard {
         let Chat::Say { channel, text } = m else { continue };
         let Some(session) = sessions.if_live(id) else { continue };
@@ -88,6 +91,12 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
                 let rest = it.next().unwrap_or("").trim().to_string();
                 info!("chat: {}: /pay {rest}", p.name);
                 pays.push((session, rest));
+                continue;
+            }
+            // `/bank`: the banker within reach opens its bank (`online::terminals`, §26.100).
+            if words.trim().eq_ignore_ascii_case("bank") {
+                info!("chat: {}: /bank", p.name);
+                banks.push(session);
                 continue;
             }
             // `/party ...`: any player's, the parties' (`online::party`, §26.84).
@@ -151,6 +160,7 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
         info!("chat: [{}] {from}: {text} ({} heard it)", if channel == chat_channel::GLOBAL { "Everyone" } else { "Nearby" }, to.len());
     }
     online_state.terminals.pays.extend(pays);
+    online_state.terminals.asks.extend(banks.into_iter().map(|s| (s, None)));
 }
 
 /// An admin's command from the chat (module notes): the answer for its screen; `None`

@@ -167,7 +167,7 @@ mod tests {
             let lacks: Vec<&String> = en.keys().filter(|k| !t.contains_key(*k)).collect();
             assert!(lacks.is_empty(), "{id} lacks {lacks:?}");
             for (k, v) in &t {
-                for place in ["{name}", "{balance}", "{held}", "{max}", "{credit}", "{fee}", "{why}", "{n}", "{amount}", "{wanted}", "{min}", "{delta}", "{kind}", "{left}", "{total}", "{stacks}", "{weight}"] {
+                for place in ["{name}", "{balance}", "{held}", "{max}", "{credit}", "{fee}", "{why}", "{n}", "{amount}", "{wanted}", "{min}", "{delta}", "{kind}", "{left}", "{total}", "{stacks}", "{weight}", "{player}", "{bank}"] {
                     if en.get(k).is_some_and(|e| e.contains(place)) {
                         assert!(v.contains(place), "{id} {k} lacks {place}");
                     }

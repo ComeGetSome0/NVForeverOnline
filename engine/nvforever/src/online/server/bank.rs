@@ -59,11 +59,20 @@ pub struct Settings {
     pub vault_weight: f32,
     /// The container `bank vault-place` puts down (an Editor ID or a FormID).
     pub vault_base: String,
+    /// Actors that are bankers (§26.100): an Editor ID (a reference's or a base's, every
+    /// reference of it then), `=<bank>` after it naming the bank, else the bank of its cell
+    /// ([`bank_of_cell`]).
+    pub bankers: Vec<String>,
+    /// The banks' names on their screens: `<bank>=<name>` (else the cell's name for a
+    /// bank of a cell, else [`Settings::name`]).
+    pub bank_names: Vec<String>,
+    /// A container of `vault-base`'s base in a banker's cell is that bank's vault.
+    pub banker_cell_vaults: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rules: Rules::default(), name: "Mojave Credit Union".into(), terminal_base: TERMINAL_BASE.into(), terminals: Vec::new(), daily_limit: 0, pay_anywhere: false, alert_over: ALERT_OVER, vault_stacks: VAULT_STACKS, vault_weight: VAULT_WEIGHT, vault_base: VAULT_BASE.into() }
+        Settings { rules: Rules::default(), name: "Mojave Credit Union".into(), terminal_base: TERMINAL_BASE.into(), terminals: Vec::new(), daily_limit: 0, pay_anywhere: false, alert_over: ALERT_OVER, vault_stacks: VAULT_STACKS, vault_weight: VAULT_WEIGHT, vault_base: VAULT_BASE.into(), bankers: Vec::new(), bank_names: Vec::new(), banker_cell_vaults: true }
     }
 }
 
@@ -133,6 +142,9 @@ pub const KEYS: &[(&str, &str)] = &[
     ("vault-stacks", "the most stacks a character's vault at one bank holds (20 by default)"),
     ("vault-weight", "the most weight a character's vault at one bank holds (200 by default)"),
     ("vault-base", "the container `bank vault-place` puts down when given none (LootSafeEmpty by default)"),
+    ("bankers", "actors that are bankers: an Editor ID (a reference's or a base's), =<bank> after it for its bank, else its cell's"),
+    ("bank-names", "the banks' names on their screens: <bank>=<name>"),
+    ("banker-cell-vaults", "a vault-base container in a banker's cell is that bank's vault (true by default)"),
 ];
 
 /// A setting that is on or off.
@@ -168,6 +180,14 @@ pub fn settings_from(keys: &[(String, crate::server_config::Val)]) -> Result<Set
             "pay-anywhere" => s.pay_anywhere = on_off(one()?, "pay-anywhere")?,
             "vault-stacks" => s.vault_stacks = one()?.parse().ok().filter(|m: &usize| *m >= 1).ok_or("[bank] vault-stacks is a whole number above 0")?,
             "vault-base" => s.vault_base = one()?.to_string(),
+            "bankers" => s.bankers = val.items(crate::server_config::list_items)?,
+            "bank-names" => {
+                s.bank_names = val.items(crate::server_config::list_items)?;
+                if let Some(bad) = s.bank_names.iter().find(|n| n.split_once('=').is_none_or(|(b, n)| b.trim().is_empty() || n.trim().is_empty())) {
+                    return Err(format!("[bank] bank-names takes <bank>=<name>, got {bad:?}"));
+                }
+            }
+            "banker-cell-vaults" => s.banker_cell_vaults = on_off(one()?, "banker-cell-vaults")?,
             "vault-weight" => s.vault_weight = number("vault-weight").ok().filter(|w| *w > 0.0).map(|w| w as f32).ok_or("[bank] vault-weight is a number above 0")?,
             _ => return Err(format!("unknown key [bank] {key:?} (known: {})", KEYS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
         }
@@ -235,6 +255,55 @@ pub(in crate::online) struct Banks {
     /// The vault containers placed by `bank vault-place` (meta `bank-vaults`), each with
     /// its bank's Editor ID.
     pub placed_vaults: BTreeMap<u32, String>,
+    /// The actors `bank banker` made bankers (meta `bank-bankers`), each with its bank.
+    pub placed_bankers: BTreeMap<u32, String>,
+    /// The vaults of the bankers' cells (`[bank] banker-cell-vaults`), made with the
+    /// bankers' list (`online::terminals`), each with its bank.
+    pub cell_vaults: BTreeMap<u32, String>,
+}
+
+/// The database's meta key of the bankers `bank banker` named (§26.100).
+pub(in crate::online) const META_BANKERS: &str = "bank-bankers";
+
+/// A plugin's bankers: an actor whose reference's or base's Editor ID starts with this
+/// (§26.100).
+pub const ESP_BANKER: &str = "NVFBanker";
+
+/// The bank of a banker by its Editor ID (§26.100): `NVFBanker<Bank>` banks at
+/// `NVFBankVault<Bank>`; plain `NVFBanker` (the plugin's base) at its cell's bank
+/// ([`bank_of_cell`], `None` here). An Editor ID without the prefix: `None`.
+pub fn bank_of_banker_edid(edid: &str) -> Option<String> {
+    let head = edid.get(..ESP_BANKER.len()).filter(|h| h.eq_ignore_ascii_case(ESP_BANKER))?;
+    let rest = &edid[head.len()..];
+    (!rest.is_empty()).then(|| format!("{ESP_VAULT}{rest}"))
+}
+
+/// The bank of a cell (§26.100): `NVFBankVault` and the cell's Editor ID, its first letter
+/// upper case (`banknovac` banks at `NVFBankVaultBanknovac`).
+pub fn bank_of_cell(cell_edid: &str) -> String {
+    let mut c = cell_edid.chars();
+    let first: String = c.next().map(|f| f.to_uppercase().collect()).unwrap_or_default();
+    format!("{ESP_VAULT}{first}{}", c.as_str())
+}
+
+/// A `[bank] bankers` entry: the Editor ID and the bank it names, if it names one.
+pub fn banker_entry(e: &str) -> (String, Option<String>) {
+    match e.split_once('=') {
+        Some((n, b)) if !b.trim().is_empty() => (n.trim().to_string(), Some(b.trim().to_string())),
+        _ => (e.trim_end_matches('=').trim().to_string(), None),
+    }
+}
+
+/// The name bank `bank` shows (§26.100): `[bank] bank-names`, else `cell_name` (the
+/// cell's own name, for a bank of a cell), else the bank's name.
+pub fn bank_shown(bank: &str, cell_name: Option<&str>, s: &Settings) -> String {
+    s.bank_names
+        .iter()
+        .filter_map(|e| e.split_once('='))
+        .find(|(b, _)| b.trim().eq_ignore_ascii_case(bank))
+        .map(|(_, n)| n.trim().to_string())
+        .or_else(|| cell_name.filter(|n| !n.trim().is_empty()).map(str::to_string))
+        .unwrap_or_else(|| s.name.clone())
 }
 
 /// The database's meta key of the vaults `bank vault-place` put down.
@@ -281,6 +350,7 @@ impl Banks {
             self.vaults.insert((a, b), crate::online::stash::inventory_of(&rows));
         }
         self.placed_vaults = s.meta(META_VAULTS)?.map(|v| v.split(',').filter_map(|e| e.split_once('=')).filter_map(|(r, b)| Some((u32::from_str_radix(r.trim().trim_start_matches("0x"), 16).ok()?, b.trim().to_string()))).collect()).unwrap_or_default();
+        self.placed_bankers = s.meta(META_BANKERS)?.map(|v| v.split(',').filter_map(|e| e.split_once('=')).filter_map(|(r, b)| Some((u32::from_str_radix(r.trim().trim_start_matches("0x"), 16).ok()?, b.trim().to_string()))).collect()).unwrap_or_default();
         self.placed = s.meta(META_TERMINALS)?.map(|v| v.split(',').filter_map(|r| u32::from_str_radix(r.trim().trim_start_matches("0x"), 16).ok()).collect()).unwrap_or_default();
         self.loaded = true;
         Ok(())
@@ -423,6 +493,17 @@ impl Banks {
     /// The meta value of the placed vaults.
     pub fn vaults_meta(&self) -> String {
         self.placed_vaults.iter().map(|(r, b)| format!("{r:08X}={b}")).collect::<Vec<_>>().join(",")
+    }
+
+    /// The bank of container `c` when it is a vault by the server's lists (one
+    /// `bank vault-place` put down, one of a banker's cell), not by its Editor ID.
+    pub fn extra_vault(&self, c: u32) -> Option<&str> {
+        self.placed_vaults.get(&c).or_else(|| self.cell_vaults.get(&c)).map(String::as_str)
+    }
+
+    /// The meta value of the bankers `bank banker` named.
+    pub fn bankers_meta(&self) -> String {
+        self.placed_bankers.iter().map(|(r, b)| format!("{r:08X}={b}")).collect::<Vec<_>>().join(",")
     }
 
     /// The meta value of the placed terminals.
@@ -762,7 +843,7 @@ pub(in crate::online) fn command(args: &[&str], c: Console<'_, '_>) -> Result<Ve
             }
             Ok(out)
         }
-        (Some(_), 1) if !matches!(w(0), Some("place" | "remove" | "terminals" | "plugin" | "vaults")) => {
+        (Some(_), 1) if !matches!(w(0), Some("place" | "remove" | "terminals" | "plugin" | "vaults" | "bankers")) => {
             let account = account_of(banks, online, args[0])?;
             let mut out = vec![format!(
                 "{} ({account}): balance {} caps{}",
@@ -781,7 +862,7 @@ pub(in crate::online) fn command(args: &[&str], c: Console<'_, '_>) -> Result<Ve
 }
 
 /// The `bank` command's forms, for `help` and an error.
-pub(in crate::online) const USAGE: &str = "bank <player> | bank log <player> [N] | bank give|take <player> <caps> [reason] | bank freeze|unfreeze <player> [reason] | bank vault <player> <bank> | bank check | bank stats | bank place [base] | bank remove | bank terminals | bank plugin | bank vault-place <player> [bank] | bank vault-remove <number> | bank vaults";
+pub(in crate::online) const USAGE: &str = "bank <player> | bank log <player> [N] | bank give|take <player> <caps> [reason] | bank freeze|unfreeze <player> [reason] | bank vault <player> <bank> | bank check | bank stats | bank place [base] | bank remove | bank terminals | bank plugin | bank vault-place <player> [bank] | bank vault-remove <number> | bank vaults | bank bankers | bank banker <actor> [bank] | bank banker-remove <number>";
 
 #[cfg(test)]
 mod tests {
@@ -1029,6 +1110,48 @@ mod tests {
         assert_eq!(c + v, 5, "no dupe while the write is under way: ({c}, {v})");
         settle(&mut ops, &mut w, |_| true);
         assert_eq!(db(&path), (1, 4));
+    }
+
+    /// §26.100: a banker's bank by its Editor ID, by its cell, by a `[bank] bankers`
+    /// entry; the name a bank shows; the keys read.
+    #[test]
+    fn a_bankers_bank_comes_from_its_editor_id_or_its_cell() {
+        assert_eq!(bank_of_banker_edid("NVFBankerPrimm").as_deref(), Some("NVFBankVaultPrimm"));
+        assert_eq!(bank_of_banker_edid("nvfbankerNovac").as_deref(), Some("NVFBankVaultNovac"));
+        assert_eq!(bank_of_banker_edid("NVFBanker"), None, "the plugin's base: its cell's bank");
+        assert_eq!(bank_of_banker_edid("bankcashier"), None);
+        assert_eq!(bank_of_banker_edid("NVFBankVaultPrimm"), None);
+        assert_eq!(bank_of_cell("banknovac"), "NVFBankVaultBanknovac");
+        assert_eq!(bank_of_cell("bank"), "NVFBankVaultBank");
+        assert_eq!(banker_entry("bankcashier"), ("bankcashier".into(), None));
+        assert_eq!(banker_entry(" bankcashier = NVFBankVaultPrimm "), ("bankcashier".into(), Some("NVFBankVaultPrimm".into())));
+        let one = |k: &str, v: &str| (k.to_string(), crate::server_config::Val::One(v.into()));
+        let many = |k: &str, v: &[&str]| (k.to_string(), crate::server_config::Val::Many(v.iter().map(|s| s.to_string()).collect()));
+        let s = settings_from(&[one("name", "Mojave Credit Union"), many("bankers", &["bankcashier"]), many("bank-names", &["NVFBankVaultBank=Goodsprings Savings"]), one("banker-cell-vaults", "off")]).unwrap();
+        assert_eq!((s.bankers.len(), s.banker_cell_vaults), (1, false));
+        assert_eq!(bank_shown("nvfbankvaultbank", Some("Goodsprings Bank"), &s), "Goodsprings Savings");
+        assert_eq!(bank_shown("NVFBankVaultBanknovac", Some("Novac Bank"), &s), "Novac Bank");
+        assert_eq!(bank_shown("NVFBankVaultBankfreeside", None, &s), "Mojave Credit Union");
+        assert!(settings_from(&[many("bank-names", &["no equals sign"])]).is_err());
+    }
+
+    /// §26.100: two players at one banker's bank: one bank, each its own vault; another
+    /// bank's vault is another.
+    #[test]
+    fn one_bankers_bank_is_each_players_own_vault() {
+        let mut b = Banks::default();
+        let bank = bank_of_cell("bank");
+        let n = b.bank_no(&bank);
+        assert_eq!(b.bank_no("nvfbankvaultbank"), n, "one bank, any case");
+        b.vault_mut(1, n).add(FormId(STIM), 3);
+        assert_eq!(b.vault(2, n).map(|i| i.count(FormId(STIM))), None);
+        let novac = b.bank_no("NVFBankVaultBanknovac");
+        assert_ne!(novac, n);
+        assert_eq!(b.vault(1, novac).map(|i| i.count(FormId(STIM))), None);
+        assert_eq!((b.vault_owner(1, n), b.vault_owner(2, n)), ("1:NVFBankVaultBank".into(), "2:NVFBankVaultBank".into()));
+        b.cell_vaults.insert(0x0300_0931, bank.clone());
+        assert_eq!(b.extra_vault(0x0300_0931), Some(bank.as_str()));
+        assert_eq!(b.extra_vault(0x0300_0930), None);
     }
 
     /// B2: a transfer to an account whose player is away (only its account here): one
