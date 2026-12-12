@@ -8331,3 +8331,64 @@ head". On top of online/hp-bar-drift-0 (§26.116), which changes the same drawin
   word break and the echo compiled, not run. **Not checked live**: waits for a batch
   (two clients, `NVF_PLAY_TEST_CHAT="5:near:hello;12:all:a long line ..."` on one, the
   other looking at it; then behind a wall, sneaking, and the sayer's own in third person).
+
+### 26.118 Batch 8: the respawn by itself, the dead player's bar, the marks on their heads and the chat over a head, built and checked live (2026-12-12)
+
+`online/batch-8` is `online/p1-server` (578bf2b00, batch 7) with `online/auto-respawn-0`
+(§26.114), `online/dead-hp-bar-0` (§26.115, numbered 26.114 on its branch),
+`online/hp-bar-drift-0` (§26.116, 26.115 on its branch) and `online/chat-bubble-0`
+(§26.117, 26.116 on its branch) merged; the code's references follow the new numbers.
+The only conflicts were this file's notes. **Protocol 194**, schema 14, as before: none of
+the four changes the wire (`Life::Respawn` stays and does nothing). Clippy on `nvf-net`,
+`nvf-play` and `nvforever` is clean; one `--release` build (390893df6); no tests run (the
+owner's standing choice). The live check ran a copy of the owner's `server.toml` (another
+port, a home of its own, `respawn-seconds = 120` where the owner's says 1, no listed spawn
+points, so the plugins' `NVFRespawn*` ones) and two real clients driven over the agent
+bridge. All below is [observed] on that run unless it says otherwise.
+
+- **The respawn by itself** (§26.114): a player killed from the server's console
+  (`player.damageactorvalue`) at 20:35:24.41 ("it comes back in 120 s at GoodSprings");
+  its screen says "Respawn in 118" over "at GoodSprings", later "Respawn in 7", "Respawn
+  in 3", then the loading screen and the game at the point (screenshots), no key pressed
+  on that client at any time. The server: "Tester2 comes back at GoodSprings (0x000DAEBB)
+  with 5 stacks, 120 s after it died (the server's own step, nothing asked)" at
+  20:37:24.41, 120.000 s after the death; the client: "You respawned".
+  - **Seen, not looked into**: in the frame of the return the client's log says "online:
+    you died ... in 120 seconds you respawn" a second time and "online downed screen:
+    Respawn in 120" once, then "death camera: respawned in online play". Nothing of it was
+    on the screenshots (taken seconds apart), the player stood whole (health 200, not
+    down) and the server saw one death.
+  - **Not checked**: `respawn-seconds = 1` and 0; a netbot (the copied database held its
+    name with another password: "wrong name or password"); a dead player who leaves and
+    joins again.
+- **No bar over a dead player** (§26.115): one player shot another (11.5 dealt): the name
+  and the bar over its head; killed 1 s later: 2 s and 11 s after the death (inside the
+  bar's 20 s) the name stands over the body and no bar (screenshots). **Not checked**: no
+  bar again after a respawn inside those 20 s (the wait was 120 s).
+- **The marks on their heads** (§26.116): the game starts (the new `PostUpdate` order is
+  accepted). Looking straight at a player 115 units away, "E) Interact / Tester2" shown,
+  first and third person: the name is over the head. The view turned so that the head is
+  beside the health meter and the compass (four views): the name is over the head, none
+  moved aside. Eight first-person shots, each taken in the bridge call right after a jump
+  of the view of up to 70° across the standing player, name and bar shown: both over the
+  head in all eight; eight more in third person, the same. A shot is not tied to the
+  frame of the turn, so this shows no trailing was caught, not the one frame itself.
+  **Not checked**: an NPC's bar, a ping beside a piece of the HUD.
+- **The chat over a head** (§26.117), the bridge's `say` on one client, the other looking
+  at it from 300 units: Nearby's "hello" white on a dark plate over the name; Everyone's
+  line of 105 characters amber, wrapped in five lines; each in the chat box too
+  (screenshots; log "world marks: chat bubble over Tester2: hello"). The sayer's own, in
+  third person: the plate over its own head, no name. Sneaking: no name and no bubble on
+  the other's screen. Behind a house, 1075 units away (inside `nametag-range`): no name,
+  no bubble, the line in the chat box.
+  - **Cyrillic is drawn as question marks**, in the bubble and in the chat box alike
+    ("Привет, как дела?" is whole in both clients' logs): the interface's font has no such
+    letters here; not from this batch (the chat box does the same).
+  - The log line "chat bubble over <name>" is written when the line is heard, also when
+    nothing is drawn (the sneaking one's was logged, none on screen).
+  - `NVF_PLAY_TEST_CHAT` did nothing: test aids are behind the `online-test-aids`
+    feature, which a `--release` build for players leaves out; `say` took its place.
+- **The rest at a glance**: accounts log in; no panic in the server's or the clients'
+  logs. **Seen, not new**: `NewVegasAdditions.esm` is still not on disk (left out with a
+  warning); a client left alone goes to third person, and the bridge's
+  `control {third_person: false}` did not bring it back (the key F did).
