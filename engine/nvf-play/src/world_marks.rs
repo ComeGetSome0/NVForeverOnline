@@ -20,7 +20,7 @@
 //!   item 136, "fade away, get smaller and then disappear"; [`tag_fade`]]. On an online
 //!   server they are gone by its range at most ([`ServerTagRange`], `nametag-range`,
 //!   online-server.md §26.38), and a player sneaking (crouched) has neither tag nor bar.
-//! - **Chat bubbles** (the owner, 2026-12-12; online-server.md §26.116): what a player
+//! - **Chat bubbles** (the owner, 2026-12-12; online-server.md §26.117): what a player
 //!   wrote in the chat (Nearby or Everyone, [`crate::chat`]) stands over its name tag for
 //!   [`bubble_secs`], wrapped at [`BUBBLE_WIDTH`], on a dark plate, in the chat's colours;
 //!   only where its name tag is (in sight, in range, not sneaking or cloaked, the setting
@@ -558,7 +558,7 @@ fn body_top(t: &GlobalTransform) -> [f32; 3] {
     [f[0], f[1], f[2] + HEAD_HEIGHT]
 }
 
-/// The marks over heads put where this frame draws those heads (§26.115). [`draw`] runs in
+/// The marks over heads put where this frame draws those heads (§26.116). [`draw`] runs in
 /// `Update` and sees the camera and the bodies as the frame before left them (their
 /// `GlobalTransform`s are worked out in `PostUpdate`), so a tag placed there alone stood a
 /// frame behind: it slid off its head whenever the view turned or the body moved, the
@@ -905,7 +905,7 @@ fn draw(
                     continue;
                 }
                 // Its bar only after this player struck it (as an NPC's).
-                // None over a dead player (§26.114).
+                // None over a dead player (§26.115).
                 let health = mate_bar(m, bars.attacked.contains_key(&m.reference));
                 let bar = if health.is_some() { BarPx::at(ppu * fade.1) } else { BarPx::default() };
                 // What it just wrote in the chat, over its name.
@@ -920,7 +920,7 @@ fn draw(
                 let top = [p[0], p[1], p[2] + OWN_HEAD_OVER_PIVOT];
                 if let Some((s, true)) = tag_point(cam, ct, size, top) {
                     if (0.0..=1.0).contains(&s.x) && (0.0..=1.0).contains(&s.y) {
-                        // Over a head, so not moved off the HUD's pieces (§26.115); no
+                        // Over a head, so not moved off the HUD's pieces (§26.116); no
                         // puppet has reference 0, so `place` keeps it over this point.
                         want.push((Shown { kind: MarkKind::NameTag, label: String::new(), distance: None, focus: true, fade: (1.0, 1.0), health: None, bar: BarPx::default(), said: Some(said) }, s, Some(OverHead { reference: 0, mate: true, top })));
                     }
@@ -958,7 +958,7 @@ fn draw(
     // or a health bar is not moved: it says whose head it is over, and moved off a piece of
     // the HUD (the chat, the prompt and the target's meter at the crosshair, a corner
     // message) it stood beside the body or over another one (the owner, 2026-12-12: bars
-    // and names "slide off somewhere"; §26.115).
+    // and names "slide off somewhere"; §26.116).
     if want.iter().any(|(_, _, over)| over.is_none()) {
         zone.want();
     }
@@ -1077,7 +1077,7 @@ fn draw(
 
 /// The health on another player's bar: only after this player struck it (as an NPC's),
 /// only while its health is known, and never while it is dead (its body lies there with
-/// its name alone; owner, 2026-12-12, online-server.md §26.114).
+/// its name alone; owner, 2026-12-12, online-server.md §26.115).
 fn mate_bar(m: &crate::online::social::Mate, attacked: bool) -> Option<u8> {
     Some(m.health).filter(|&h| h <= 100 && attacked && !m.down)
 }
@@ -1106,7 +1106,7 @@ pub(crate) fn overhead_health(
         }
     }
     bars.attacked.retain(|_, at| now - *at <= BAR_AFTER_HIT);
-    // A dead player's attacker starts anew: no bar over it as it respawns (§26.114).
+    // A dead player's attacker starts anew: no bar over it as it respawns (§26.115).
     for m in mates.mates.iter().filter(|m| m.down) {
         bars.attacked.remove(&m.reference);
     }

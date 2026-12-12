@@ -21,7 +21,7 @@ pub struct MateHeadsPlugin;
 impl Plugin for MateHeadsPlugin {
     fn build(&self, app: &mut App) {
         // Once this frame's bones are placed, before the tags are put over them
-        // (`world_marks::place`, §26.115): read in `Update`, a head was the frame before's.
+        // (`world_marks::place`, §26.116): read in `Update`, a head was the frame before's.
         app.add_systems(PostUpdate, track.after(bevy::transform::TransformSystems::Propagate).before(nvf_play::world_marks::PlaceMarks));
         if std::env::var_os("NVF_PLAY_TEST_MARKS_LOG").is_some() {
             app.add_systems(Update, trace_bodies);

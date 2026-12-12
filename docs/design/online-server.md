@@ -8242,7 +8242,7 @@ it (§26.103, §26.111).
   its `respawn` step; a dead player who leaves and joins again (not looked into here:
   whether its wait starts anew).
 
-### 26.114 No health bar over a dead player (2026-12-12, online/dead-hp-bar-0)
+### 26.115 No health bar over a dead player (2026-12-12, online/dead-hp-bar-0)
 
 The owner: "надо убирать хп бар у мертвого игрока". Read in the code, not seen in a game
 (clippy only: waits for a batch).
@@ -8261,7 +8261,7 @@ The owner: "надо убирать хп бар у мертвого игрока
 - **Batch live check**: kill a player (or a netbot told `down`) after striking it: the bar
   goes at once, the name stays; after its respawn no bar until the next hit.
 
-### 26.115 Name tags and health bars keep to their heads (2026-12-12, online/hp-bar-drift-0)
+### 26.116 Name tags and health bars keep to their heads (2026-12-12, online/hp-bar-drift-0)
 
 The owner, 2026-12-12: the health bars and the names "sometimes slide off somewhere". No
 picture and no case named; two causes were found by reading `nvf_play::world_marks`, none
@@ -8299,11 +8299,10 @@ was reproduced live (clippy only, the batch checks it).
   is ordered after `TransformSystems::Propagate` and before `UiSystems::Layout`; a
   schedule that cannot be ordered would stop the client at its start.
 
-### 26.116 What a player wrote in the chat stands over its head (2026-12-12, online/chat-bubble-0)
+### 26.117 What a player wrote in the chat stands over its head (2026-12-12, online/chat-bubble-0)
 
 The owner, 2026-12-12: "when a player wrote something in the chat, it should be over its
-head". On top of online/hp-bar-drift-0 (§26.115), which changes the same drawing. (The
-number may change in a batch: §26.114 is the dead player's bar, on its own branch.)
+head". On top of online/hp-bar-drift-0 (§26.116), which changes the same drawing.
 
 - **What is drawn** (`nvf_play::world_marks`, the name tags' own drawing): a player's
   newest chat line over its name tag, on a dark plate, wrapped at 330 interface units, at
@@ -8319,7 +8318,7 @@ number may change in a batch: §26.114 is the dead player's bar, on its own bran
   (`nametag-range`), not sneaking, not cloaked by a Stealth Boy, and the setting Player
   name tags on. A line on Everyone from a player out of sight is only in the chat box.
 - **This player's own**: over its own body while its view is third person (no name, only
-  the bubble, kept over its head and off the safe zone as the tags are, §26.115), when the
+  the bubble, kept over its head and off the safe zone as the tags are, §26.116), when the
   server has sent the line back, so a line the server dropped (too
   soon after the last, a script's filter) has none. A chat line carries its sayer's name
   and no player number, so the client knows its own by time: the first player's line on
