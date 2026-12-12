@@ -3652,8 +3652,6 @@ fn downed(
     time: Res<Time>,
     mut online_state: ResMut<OnlineState>, mut pres: ResMut<crate::online::ClientPresentation>, mut chars: ResMut<crate::online::ServerCharacters>,
     (mut script, mut ragdolls, mut phys): (Option<ResMut<nvf_play::script::ScriptState>>, ResMut<crate::ragdoll::Ragdolls>, Option<ResMut<nvf_play::phys::PhysState>>),
-    input: nvf_play::bindings::ControlInput,
-    mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     mut hits: MessageWriter<ActorHit>,
     mut cam: Option<ResMut<crate::death_cam::DeathCam>>,
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
@@ -3685,7 +3683,7 @@ fn downed(
         return;
     }
     let now = time.elapsed_secs();
-    downed_body(online_state, pres, chars, &mut rt.game, &input, &mut corner, &mut hits, (&mut ragdolls, phys.as_deref_mut()), &mut shown, now);
+    downed_body(online_state, pres, chars, &mut rt.game, &mut hits, (&mut ragdolls, phys.as_deref_mut()), &mut shown, now);
     if screen.0 != shown {
         screen.0 = shown;
     }
@@ -3696,8 +3694,6 @@ fn downed(
 fn downed_body(
     online_state: &mut OnlineState, pres: &mut crate::online::ClientPresentation, chars: &mut crate::online::ServerCharacters,
     g: &mut fnv_game::Game<'static>,
-    input: &nvf_play::bindings::ControlInput,
-    corner: &mut Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     hits: &mut MessageWriter<ActorHit>,
     (ragdolls, mut phys): (&mut crate::ragdoll::Ragdolls, Option<&mut nvf_play::phys::PhysState>),
     shown: &mut Option<nvf_play::online::downed::Downed>,
@@ -3747,35 +3743,18 @@ fn downed_body(
         return;
     }
     let since = *pres.downed_at.get_or_insert_with(|| {
-        info!("online: you died: what you carried is left where you fell; in {} seconds you can respawn", chars.life.wait());
+        info!("online: you died: what you carried is left where you fell; in {} seconds you respawn", chars.life.wait());
         now
     });
-    let (point, index, count) = chars.life.offered();
-    // The server's wait (`respawn-seconds`), told with the body.
-    let wait = chars.life.wait();
-    if now - since < wait {
-        let seconds = (wait - (now - since)).ceil().max(1.0) as u32;
-        *shown = Some(nvf_play::online::downed::Downed::Online { seconds, point, index, count });
-        return;
-    }
-    if !pres.told_respawn {
+    // The server's wait (`respawn-seconds`), told with the body; when it is over the
+    // server brings this player back itself: nothing to press (§26.114).
+    let (point, wait) = (chars.life.point(), chars.life.wait());
+    let seconds = if now - since < wait { (wait - (now - since)).ceil().max(1.0) as u32 } else { 0 };
+    if seconds == 0 && !pres.told_respawn {
         pres.told_respawn = true;
-        info!("online: you can respawn{}", point.as_ref().map_or(String::new(), |p| format!(" at {p} ({count} spawn points)")));
+        info!("online: the wait is over: the server brings you back{}", point.as_ref().map_or(String::new(), |p| format!(" at {p}")));
     }
-    // Jump: the next spawn point.
-    if input.just_pressed(nvf_play::bindings::Control::Jump) && count > 1 {
-        chars.life.next_point();
-        let (p, i, _) = chars.life.offered();
-        info!("online: respawn at {} ({}/{count})", p.unwrap_or_default(), i + 1);
-    }
-    let (point, index, count) = chars.life.offered();
-    *shown = Some(nvf_play::online::downed::Downed::Online { seconds: 0, point, index, count });
-    if input.just_pressed(nvf_play::bindings::Control::Activate) && chars.life.ask_respawn() {
-        info!("online: Respawning");
-        if let Some(c) = corner.as_mut() {
-            c.push("Respawning".to_string().into());
-        }
-    }
+    *shown = Some(nvf_play::online::downed::Downed::Online { seconds, point });
 }
 
 /// Shared progression between the link and `nvf_play::online::progress` (quest rewards, a

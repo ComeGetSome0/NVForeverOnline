@@ -8199,3 +8199,45 @@ its own, `respawn-seconds = 120` where the owner's now says 1, the owner's plugi
 - **Seen, not new**: `NewVegasAdditions.esm` of the owner's plugin list is still not on
   disk (left out with a warning). `/god on` sent by an admin's client did not keep a
   grenade's damage off it (not looked into).
+
+### 26.114 A respawn is the server's own step: nothing to press (2026-12-12, online/auto-respawn-0)
+
+The owner: "нужно что бы респавн сам был автоматический, без нажатия подтверждения".
+Until now the downed screen counted the wait and then offered "E) Respawn at <point>";
+the client's `Life::Respawn` was the ask and the server, which kept the wait, answered
+it (§26.103, §26.111).
+
+- **The server does it** (`online/life.rs`, `lives_server`): each frame, every player it
+  holds dead whose wait (`respawn-seconds`, counted from the death the server saw) is
+  over comes back: the same steps as the answered ask before (on the operations' path,
+  the nearest spawn point told with the body, else where it fell; whole again; the
+  starting kit; the audit line; Lua's `respawn` event; `Life::SpawnAt`). Server authority:
+  no client message starts it, so a client can neither bring it forward nor hold it back
+  [design: chosen over a client that sends the ask by itself; that would leave the
+  moment to the client and to its clock].
+- **One that cannot come back now** (its session not live, no spawn point and no place
+  it fell) is tried again 10 s later (`RETRY_AFTER`), with a warning each time, not
+  each frame.
+- **`Life::Respawn` stays on the wire and does nothing** (a debug line): the protocol is
+  194 as before, a client of batch 7 that still shows "E) Respawn" is brought back all
+  the same, and its E changes nothing. Netbot's `respawn` step is left, to no effect.
+  The 2 s the server allowed an early ask (`WAIT_SLACK`) is gone with the ask.
+- **The client** no longer asks (`ask_respawn`, the Jump choice among points and the
+  "Respawning" corner note are gone). The downed screen (`nvf_play`'s `online/downed.rs`)
+  says "Respawn in N" over "at <point>" as before, then "Respawning" over "at <point>"
+  with the picture at full strength, for the moment until the server's word arrives (the
+  client counts from when it saw its death, a moment after the server did, so that is
+  usually a frame or none). "You respawned" in the corner stays.
+- **A wait of 0 s**: the body and the return can arrive in one frame; the client now asks
+  whether its player is dead when the return is read, not before the frame's messages
+  (it would have stayed dead where it came back) [hypothesis: read in the code, not
+  run]. The owner's `server.toml` says `respawn-seconds = 1`.
+- **Wording**: the client's log said "death camera: revived in online play" at a
+  respawn (seen in batch 7, §26.113); it says "respawned in online play" now.
+- **Checked**: clippy only (nvf-net, nvf-play, nvforever). **For the batch's live
+  check**: a player the server kills comes back at the nearest point after the wait
+  with nothing pressed (server log "comes back at ... (the server's own step, nothing
+  asked)"), with `respawn-seconds = 1` and with 120; the screen shows "Respawn in N"
+  then at most a moment of "Respawning"; a netbot the server kills comes back without
+  its `respawn` step; a dead player who leaves and joins again (not looked into here:
+  whether its wait starts anew).

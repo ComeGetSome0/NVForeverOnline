@@ -919,7 +919,7 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
             // Down on a server (the respawn screen is up): its lines, as with the keys E
             // and Space; the state stays Playing and the health reads as the server's.
             "down": screens.downed.as_ref().and_then(|d| d.0.as_ref()).map(|d| {
-                let (line, under, _) = d.lines("E)", "Space)");
+                let (line, under, _) = d.lines();
                 json!({ "line": line, "under": under })
             }),
         },

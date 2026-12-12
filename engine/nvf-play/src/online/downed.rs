@@ -5,8 +5,10 @@
 //!
 //! - while the respawn waits: "Respawn in 42" over "at <spawn point>", the picture
 //!   dimmed (4A);
-//! - once it can: "E) Respawn at <spawn point>", E being the Activate control as bound
-//!   (4B).
+//! - once the wait is over: "Respawning" over "at <spawn point>" for the moment until the
+//!   server has brought the player back. Nothing is pressed: the respawn is the server's
+//!   own step (owner, 2026-12-12, online-server.md §26.114; before, "E) Respawn at
+//!   <spawn point>", mockup 4B).
 //!
 //! Nobody revives a player (owner, 2026-12-12, online-server.md §26.111): a dead player
 //! only waits and comes back at a spawn point.
@@ -49,19 +51,20 @@ const SMALL: f32 = 0.72;
 /// What the downed screen says now.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Downed {
-    /// Dead on an online server (nobody is revived): it comes back in `seconds` (0:
-    /// now) at `point`, `index` of `count` spawn points (none: where the server puts it).
-    Online { seconds: u32, point: Option<String>, index: usize, count: usize },
+    /// Dead on an online server (nobody is revived): the server brings it back in
+    /// `seconds` (0: now) at `point` (none: where the server puts it).
+    Online { seconds: u32, point: Option<String> },
 }
 
 impl Downed {
-    /// The lines shown, given the Activate and Jump controls' prompts (`"E)"`), and
-    /// whether the picture is dimmed.
-    pub fn lines(&self, key: &str, next: &str) -> (String, Option<String>, bool) {
-        match self {
-            Downed::Online { seconds, point, .. } if *seconds > 0 => (format!("Respawn in {seconds}"), point.as_ref().map(|p| format!("at {p}")), true),
-            Downed::Online { point: Some(p), index, count, .. } => (format!("{key} Respawn at {p}"), (*count > 1).then(|| format!("{next} Next spawn point ({}/{count})", index + 1)), false),
-            Downed::Online { point: None, .. } => (format!("{key} Respawn"), None, false),
+    /// The lines shown, and whether the picture is dimmed.
+    pub fn lines(&self) -> (String, Option<String>, bool) {
+        let Downed::Online { seconds, point } = self;
+        let at = point.as_ref().map(|p| format!("at {p}"));
+        if *seconds > 0 {
+            (format!("Respawn in {seconds}"), at, true)
+        } else {
+            ("Respawning".to_string(), at, false)
         }
     }
 }
@@ -124,14 +127,11 @@ fn draw(
     windows: Query<&Window, With<PrimaryWindow>>,
     (data, formats): (Option<Res<GameData>>, Option<Res<CompressedImageFormatSupport>>),
     mut images: ResMut<Assets<Image>>,
-    bindings: Option<Res<crate::bindings::Bindings>>,
-    mut last: Local<Option<(Downed, String, String, i32)>>,
+    mut last: Local<Option<(Downed, i32)>>,
     mut kit: Local<Option<Kit>>,
 ) {
     let width = windows.single().map_or(1280.0, |w| 960.0 * w.width() / w.height().max(1.0));
-    let key = bindings.as_deref().map_or_else(|| "E)".to_string(), |b| b.prompt(crate::bindings::Control::Activate));
-    let next = bindings.as_deref().map_or_else(|| "Space)".to_string(), |b| b.prompt(crate::bindings::Control::Jump));
-    let now = screen.0.clone().map(|d| (d, key.clone(), next.clone(), width.round() as i32));
+    let now = screen.0.clone().map(|d| (d, width.round() as i32));
     if now == *last {
         return;
     }
@@ -139,14 +139,14 @@ fn draw(
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let Some((shown, key, next, _)) = now else { return };
+    let Some((shown, _)) = now else { return };
     let bc = crate::interface::bc_supported(formats.as_deref());
     let data = data.as_deref();
     let kit = kit.get_or_insert_with(|| {
         let large = face(crate::hud::FONT, plain_font(36.0, 15.0), data, &mut images, bc);
         Kit { small: scaled(&large, SMALL), large, pictures: Pictures::load(data) }
     });
-    let (first, second, dim) = shown.lines(&key, &next);
+    let (first, second, dim) = shown.lines();
     let bright = amber(255.0);
     let (cx, top) = (width / 2.0, 960.0 / 2.0 - ICON_SIZE + 20.0);
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
@@ -171,9 +171,10 @@ mod tests {
     #[test]
     fn the_lines_follow_the_mockups() {
         // An online server's dead player: no revive, a spawn point to come back at.
-        let at = |seconds, count| Downed::Online { seconds, point: Some("Goodsprings".into()), index: 0, count };
-        assert_eq!(at(3, 2).lines("E)", "Space)"), ("Respawn in 3".into(), Some("at Goodsprings".into()), true));
-        assert_eq!(at(0, 2).lines("E)", "Space)"), ("E) Respawn at Goodsprings".into(), Some("Space) Next spawn point (1/2)".into()), false));
-        assert_eq!(at(0, 1).lines("E)", "Space)"), ("E) Respawn at Goodsprings".into(), None, false));
+        let at = |seconds| Downed::Online { seconds, point: Some("Goodsprings".into()) };
+        assert_eq!(at(3).lines(), ("Respawn in 3".into(), Some("at Goodsprings".into()), true));
+        // The wait over: nothing to press, the server brings the player back (§26.114).
+        assert_eq!(at(0).lines(), ("Respawning".into(), Some("at Goodsprings".into()), false));
+        assert_eq!(Downed::Online { seconds: 0, point: None }.lines(), ("Respawning".into(), None, false));
     }
 }
