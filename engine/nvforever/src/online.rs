@@ -80,7 +80,8 @@
 //! each the counter went up, so a lost packet loses none. A shot is heard where it is
 //! fired (the gun's sound, near or distant, as an NPC's: [`shot_sound`]), and so is a
 //! shot of an NPC a player follows. A puppet's flashlight is lit on it ([`peer_lights`]).
-//! A puppet's head is left to its animation: it does not turn to look at the player.
+//! A puppet's head looks where its player's view does, up and down as far as a neck
+//! goes ([`look_point`]); with a weapon out the whole body bends with the aim.
 //!
 //! **How they look.** Each game sends its player's look from the character creator
 //! (race, sex, hair, eyes, face; [`encode_look`]) every `net::LOOK_EVERY`; the others draw
@@ -1286,8 +1287,6 @@ struct Peer {
     /// The attack and reload counters played up to (None until the first state: those
     /// before it are not played).
     played: Option<(u16, u16)>,
-    /// When its last attack was played (seconds of `Time`).
-    attacked_at: Option<f32>,
     /// Its look, once heard: `Some(None)` for the player record's own (no character
     /// creator look).
     look: Option<Option<Look>>,
@@ -2580,7 +2579,7 @@ fn draw(
     roots: Query<(Entity, &RefVisual, &ChildOf)>,
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<crate::furniture::OnFurniture>>,
     mut holds: Query<&mut WeaponHold>,
-    dressed: Query<(Option<&PuppetEquipment>, Has<Puppet>, Has<crate::stealth_field::ForceCloak>)>,
+    dressed: Query<Dressed>,
     (mut fighters, mut attacks, main_menu, mut shots): (ResMut<Fighters>, MessageWriter<PlayAttack>, Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<PuppetShot>),
     (sfx, listener, mut sounds, lying, seats, arm): (Option<Res<Sfx>>, Option<Res<Player>>, MessageWriter<PlaySound>, Query<(), Or<(With<Dying>, With<crate::ragdoll::Corpse>)>>, Query<(Has<crate::furniture::SitOn>, Has<crate::furniture::OnFurniture>, Has<crate::furniture::GetUp>)>, Option<Res<nvf_play::online::minigames::armwrestle::ArmBodies>>),
 ) {
@@ -2694,7 +2693,7 @@ fn draw(
                 _ => {}
             }
         }
-        if let Some(weapon) = act(&mut commands, e, reference, p, newest, now, actor_world.as_deref(), &mut actors, &mut holds, &dressed, &mut fighters, &mut attacks) {
+        if let Some(weapon) = act(&mut commands, e, reference, p, newest, actor_world.as_deref(), &mut actors, &mut holds, &dressed, &mut fighters, &mut attacks) {
             shots.write(PuppetShot { shooter: FormId(reference), weapon });
             if let Some(s) = shot_sound(sfx.as_deref(), listener.as_deref(), weapon, feet) {
                 debug!("online: {} fires {weapon}: sound {}", label(id, &p.name), s.sound);
@@ -3969,6 +3968,23 @@ fn unlock(sim: &mut nvf_play::sim::SimState, g: &mut fnv_game::Game, r: FormId, 
     locked
 }
 
+/// What `act` reads of a puppet: what it wears, whether it is marked a puppet and cloaked,
+/// and where its head is told to look.
+type Dressed = (Option<&'static PuppetEquipment>, Has<Puppet>, Has<crate::stealth_field::ForceCloak>, Option<&'static crate::head_look::LookOverride>);
+
+/// How far ahead of a puppet's eyes the point its head looks at is (game units): far
+/// enough that the place between two states does not turn the head.
+const LOOK_AHEAD: f32 = 4096.0;
+
+/// The point a player's view looks at, for its puppet's head (`head_look::LookAt::Point`):
+/// straight ahead of its eyes along its heading and pitch.
+fn look_point(s: &PlayerState) -> [f32; 3] {
+    let (sy, cy) = s.yaw.sin_cos();
+    let (sp, cp) = s.pitch.sin_cos();
+    let eye = nvf_play::player::EYE_HEIGHT * if s.has(flag::SNEAKING) { 0.7 } else { 1.0 };
+    [s.feet[0] + LOOK_AHEAD * sy * cp, s.feet[1] + LOOK_AHEAD * cy * cp, s.feet[2] + eye + LOOK_AHEAD * sp]
+}
+
 /// Make a drawn puppet do what its player's newest state says (module notes). A new
 /// attack with a gun gives the gun, for the shot to be heard.
 #[allow(clippy::too_many_arguments)]
@@ -3978,21 +3994,32 @@ fn act(
     reference: u32,
     p: &mut Peer,
     s: PlayerState,
-    now: f32,
     world: Option<&ActorWorld>,
     actors: &mut Query<(&mut Transform, Option<&mut Locomotion>), Without<crate::furniture::OnFurniture>>,
     holds: &mut Query<&mut WeaponHold>,
-    dressed: &Query<(Option<&PuppetEquipment>, Has<Puppet>, Has<crate::stealth_field::ForceCloak>)>,
+    dressed: &Query<Dressed>,
     fighters: &mut Fighters,
     attacks: &mut MessageWriter<PlayAttack>,
 ) -> Option<FormId> {
     let weapon = (s.weapon != 0).then_some(FormId(s.weapon));
     // The weapon's mods as its player's game says (§26.41): its modded model.
     let gear = Equipment { worn: s.worn().iter().map(|&w| FormId(w)).collect(), weapon, weapon_mods: if weapon.is_some() { s.weapon_mods } else { 0 } };
-    if let Ok((worn, marked, cloaked)) = dressed.get(e) {
+    if let Ok((worn, marked, cloaked, looks)) = dressed.get(e) {
         if !marked {
-            // Its head is the other player's: it does not turn to look at this one.
-            commands.entity(e).insert((Puppet, crate::head_look::NoHeadLook));
+            commands.entity(e).insert(Puppet);
+        }
+        // Its head is the other player's: it looks where that player's view does, up and
+        // down too (`look_point`, §26.112), never at whoever is near; down or lying on
+        // the ground it is left to its animation.
+        let look = (!s.has(flag::DOWN) && !s.has(flag::LYING)).then(|| crate::head_look::LookOverride(crate::head_look::LookAt::Point(look_point(&s))));
+        match look {
+            Some(at) if looks != Some(&at) => {
+                commands.entity(e).remove::<crate::head_look::NoHeadLook>().insert(at);
+            }
+            None if !marked || looks.is_some() => {
+                commands.entity(e).remove::<crate::head_look::LookOverride>().insert(crate::head_look::NoHeadLook);
+            }
+            _ => {}
         }
         // A Stealth Boy's field on it (§26.37): drawn see-through (`stealth_field`) while
         // its state says so, plain again once it does not.
@@ -4025,10 +4052,11 @@ fn act(
         None => (false, false),
     };
     p.played = Some((s.attacks, s.reloads));
-    if attacked {
-        p.attacked_at = Some(now);
-    }
-    let fighting = drawn && (s.has(flag::AIMING) || attacked || p.attacked_at.is_some_and(|t| now - t < AIM_AFTER_ATTACK));
+    // A player with a weapon out holds its aim, as that player's own body does in third
+    // person (`player_body`): the aim's up and down forms bend the body with the view's
+    // pitch whether Aim is held or not (§26.112). Before, a puppet aimed only while its
+    // player held Aim or had just attacked, and stood level the rest of the time.
+    let fighting = drawn;
     let sights = s.has(flag::SIGHTS);
     // The attack clips play only on an actor with an aim (attack_anims::start).
     fighters.set_puppet(reference, fighting.then_some(PuppetPose { pitch: s.pitch, weapon, sights, crouched: sneaking }));
@@ -4057,6 +4085,24 @@ fn act(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §26.112: the point a puppet's head looks at is ahead of its player's eyes along the
+    /// heading, and above or below them by the view's pitch.
+    #[test]
+    fn a_puppets_head_looks_along_its_players_view() {
+        let mut s = PlayerState::at(Place::Interior(1), [100.0, 200.0, 50.0], std::f32::consts::FRAC_PI_2);
+        let eye = 50.0 + nvf_play::player::EYE_HEIGHT;
+        let level = look_point(&s);
+        assert!((level[0] - (100.0 + LOOK_AHEAD)).abs() < 0.5 && (level[1] - 200.0).abs() < 0.5 && (level[2] - eye).abs() < 0.01, "{level:?}");
+        s.pitch = 0.5;
+        let up = look_point(&s);
+        assert!((up[2] - (eye + LOOK_AHEAD * 0.5f32.sin())).abs() < 0.5 && up[0] < level[0], "{up:?}");
+        s.pitch = -0.5;
+        assert!(look_point(&s)[2] < eye - 1000.0);
+        s.flags = flag::SNEAKING;
+        s.pitch = 0.0;
+        assert!(look_point(&s)[2] < eye);
+    }
 
     /// Stage 5 (§26.47): a player's command heard while the server's world (or its scripts)
     /// is loading waits in its queue for it, rather than being taken and dropped: a take

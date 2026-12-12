@@ -8094,3 +8094,42 @@ since P7 (§11.1), but co-op's revive was still in the code, and part of it stil
   "Respawn in N" over "at <point>", then "E) Respawn at <point>"; a player knocked down
   by an explosion still gets up on both screens; netbot's `fell` then `respawn` still
   works; old clients (protocol 193) are refused.
+
+### 26.112 Another player is seen looking up and down (2026-12-12)
+
+The owner: "нужно синхронизировать когда персонаж смотрит вверх и вниз". Read in the
+code, not reproduced live:
+
+- The view's pitch was already in every player's state (`net::PlayerState::pitch`, sent by
+  `online::send` from `Player::pitch`, passed on by the server); nothing new goes over the
+  network and the protocol stays 193.
+- What was drawn from it: a puppet's flashlight, and its aim, but the aim only while its
+  player held Aim (the block or sights key: `flag::AIMING`) or for 1.5 s after an attack.
+  A player walking about with a weapon out and looking up or down was drawn standing
+  level; so was one with the weapon away, whose puppet's head was switched off
+  (`head_look::NoHeadLook`).
+
+Now (`online::act`, client only):
+
+- **Weapon out**: the puppet holds its aim for as long as its player's weapon is out
+  (`fighting = drawn`), as that player's own body does in third person (`player_body`:
+  the aim clip plays whenever the weapon is in hand). The aim's up and down forms
+  (`attack_anims`) bend the body with the pitch, as they did before under Aim.
+- **Always, weapon out or away**: the puppet's head looks at a point 4096 units ahead of
+  its player's eyes along the heading and pitch (`online::look_point`, a
+  `head_look::LookOverride` in place of `NoHeadLook`), so the head and neck tilt up and
+  down within the neck's limits (`fnv_actor::head_look`: 30° up, 25° down [design]) and
+  ease there as any head does. It still never turns to whoever stands near. A player
+  down or lying (`flag::DOWN`, `flag::LYING`) has the head left to its animation, as
+  before.
+
+Not done: a player with the weapon away looking steeply up or down bends only the head
+and neck (the original's third-person body does no more with the hands empty
+[hypothesis, not checked against the original]).
+
+Checked: clippy on `nvforever`, and the unit test
+`online::tests::a_puppets_head_looks_along_its_players_view`. **For the batch's live
+check**: two clients facing each other; one looks up and down with the weapon away (the
+other sees the head tilt), then with a weapon out and without holding Aim (the body and
+the weapon follow); drawing and putting away the weapon still plays its clips; a downed
+player's body is not disturbed.
