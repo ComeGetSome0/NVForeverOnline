@@ -616,6 +616,28 @@ fn shift_talks(keys: Res<ButtonInput<KeyCode>>, tweaks: Option<Res<crate::tweaks
     sim.world.set_player_ignores_keys(tweaks.is_some_and(|t| t.pick_locks_with_key) && shift);
 }
 
+/// An online server's actors with a screen of the server's (its bankers,
+/// `crate::terminal::RemoteTerminals::refs`): a guest is offered a talk with one though
+/// the actor has nothing to say to it, and E opens the server's screen instead of a
+/// conversation ([`SERVER_TALKS`], taken by `crate::terminal`). Those of them a guest
+/// cannot talk to are in the second set, kept by [`actor_action_in`].
+static SERVER_TALKERS: std::sync::Mutex<(std::collections::BTreeSet<u32>, std::collections::BTreeSet<u32>)> = std::sync::Mutex::new((std::collections::BTreeSet::new(), std::collections::BTreeSet::new()));
+static SERVER_TALKS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// The references whose screens the server makes, as it last named them.
+pub(crate) fn set_server_talkers(refs: &std::collections::BTreeSet<u32>) {
+    let mut g = SERVER_TALKERS.lock().unwrap_or_else(|p| p.into_inner());
+    if g.0 != *refs {
+        g.0 = refs.clone();
+        g.1.retain(|r| refs.contains(r));
+    }
+}
+
+/// The server's screens E asked for since the last call.
+pub(crate) fn take_server_talks() -> Vec<u32> {
+    std::mem::take(&mut *SERVER_TALKS.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
 fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mut HashMap<u32, (bool, f64)>) -> Action {
     let r = FormId(id);
     // Another player of an online game: only its name (there is no one to talk to).
@@ -663,6 +685,13 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
                 t
             }
         };
+        // One of the server's (a banker) with nothing of its own to say: its screen.
+        let mut server = SERVER_TALKERS.lock().unwrap_or_else(|p| p.into_inner());
+        if !talks && server.0.contains(&id) {
+            server.1.insert(id);
+            return Action::Talk;
+        }
+        server.1.remove(&id);
         return if talks { Action::Talk } else { Action::Name };
     }
     if !creature {
@@ -1066,6 +1095,12 @@ pub(crate) fn activate(
     }
     if matches!(t.action, Action::Name | Action::Hostile) {
         info!("activate 0x{:08X} {}: nothing to do ({})", t.form_id, t.name, if t.action == Action::Hostile { "hostile" } else { "name only" });
+        return;
+    }
+    // An online server's banker with no talk of its own: the server's screen.
+    if t.action == Action::Talk && SERVER_TALKERS.lock().unwrap_or_else(|p| p.into_inner()).1.contains(&t.form_id) {
+        info!("activate 0x{:08X} {}: the server's screen (nothing of its own to say to a guest)", t.form_id, t.name);
+        SERVER_TALKS.lock().unwrap_or_else(|p| p.into_inner()).push(t.form_id);
         return;
     }
     // An object with an animation before its activation (`HeldActivation`): held while it

@@ -522,12 +522,17 @@ pub(in crate::online) fn terminals_server(
         }
     }
     let link = online_state.link.as_ref().expect("hosting");
+    // The bankers are told with the terminals: a player's game offers a talk with one
+    // though the actor has nothing to say to a guest (no service of its own, or its
+    // quest not running on this server: `server-quests = 'own'`), and opens its screen
+    // (`nvf_play::activate::server_talkers`; the owner's test of 2026-12-12).
+    let screens: Vec<u32> = t.refs.iter().copied().chain(t.bankers.keys().copied()).collect();
     for e in sessions.iter().filter(|e| e.closing.is_none() && e.account.is_some()) {
-        if online_state.peers.of(e.id).is_none() || t.told.get(&e.id) == Some(&t.refs) {
+        if online_state.peers.of(e.id).is_none() || t.told.get(&e.id) == Some(&screens) {
             continue;
         }
-        link.send_to(e.id, repl::pack_term(&Term::Remote { references: t.refs.clone() }));
-        t.told.insert(e.id, t.refs.clone());
+        link.send_to(e.id, repl::pack_term(&Term::Remote { references: screens.clone() }));
+        t.told.insert(e.id, screens.clone());
     }
     let langs = &online_state.langs;
     let lang_of = |s: SessionId| langs.get(&s).map_or(lang::ENGLISH, String::as_str).to_string();
