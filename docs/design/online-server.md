@@ -8241,3 +8241,22 @@ it (§26.103, §26.111).
   then at most a moment of "Respawning"; a netbot the server kills comes back without
   its `respawn` step; a dead player who leaves and joins again (not looked into here:
   whether its wait starts anew).
+
+### 26.114 No health bar over a dead player (2026-12-12, online/dead-hp-bar-0)
+
+The owner: "надо убирать хп бар у мертвого игрока". Read in the code, not seen in a game
+(clippy only: waits for a batch).
+
+- **Cause**: another player's bar (§26.34) was drawn whenever this player had struck it in
+  the last 20 s (`OverheadHealth.attacked`) and its health was known. Nothing asked
+  whether it was alive, so the killer saw an empty bar over the body for the rest of the
+  20 s, and a bar again over the same player if it respawned within them.
+- **Now** (`nvf_play::world_marks` only, nothing new over the network, protocol 194 kept):
+  `mate_bar` gives no bar while the player's state carries `flag::DOWN` (its own game says
+  it is dead; `social::Mate::down`), and `overhead_health` forgets that this player struck
+  it. After the respawn it has no bar until it is struck again, as any player not yet hit.
+- **The name stays** over the body (my choice: whose body and bag it is; the owner asked
+  only for the bar). To hide it too: add `!m.down` to the tags' filter in `draw`.
+- NPCs were not touched: a dead NPC already had no bar (`is_dead` in `overhead_health`).
+- **Batch live check**: kill a player (or a netbot told `down`) after striking it: the bar
+  goes at once, the name stays; after its respawn no bar until the next hit.

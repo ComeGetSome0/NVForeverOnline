@@ -748,7 +748,8 @@ fn draw(
                     continue;
                 }
                 // Its bar only after this player struck it (as an NPC's).
-                let health = Some(m.health).filter(|&h| h <= 100 && bars.attacked.contains_key(&m.reference));
+                // None over a dead player (§26.114).
+                let health = mate_bar(m, bars.attacked.contains_key(&m.reference));
                 let bar = if health.is_some() { BarPx::at(ppu * fade.1) } else { BarPx::default() };
                 want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health, bar }, s));
             }
@@ -873,6 +874,13 @@ fn draw(
     }
 }
 
+/// The health on another player's bar: only after this player struck it (as an NPC's),
+/// only while its health is known, and never while it is dead (its body lies there with
+/// its name alone; owner, 2026-12-12, online-server.md §26.114).
+fn mate_bar(m: &crate::online::social::Mate, attacked: bool) -> Option<u8> {
+    Some(m.health).filter(|&h| h <= 100 && attacked && !m.down)
+}
+
 /// [`OverheadHealth`] read again (module notes): in an online or online game, with the name
 /// tags on.
 #[allow(clippy::too_many_arguments)]
@@ -897,6 +905,10 @@ pub(crate) fn overhead_health(
         }
     }
     bars.attacked.retain(|_, at| now - *at <= BAR_AFTER_HIT);
+    // A dead player's attacker starts anew: no bar over it as it respawns (§26.114).
+    for m in mates.mates.iter().filter(|m| m.down) {
+        bars.attacked.remove(&m.reference);
+    }
     if now < bars.next {
         return;
     }
@@ -1117,6 +1129,17 @@ fn root_node(s: Vec2, size: Vec2, sf: f32) -> Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dead_player_has_no_bar() {
+        use crate::online::social::Mate;
+        let mate = |down: bool, health: u8| Mate { id: 1, name: "Doug".into(), reference: 7, here: true, feet: [0.0; 3], yaw: 0.0, down, lost: false, weapon: 0, attacks: 0, sights: false, pitch: 0.0, health, cloaked: false, sneaking: false };
+        assert_eq!(mate_bar(&mate(false, 40), true), Some(40), "struck and alive: its bar");
+        assert_eq!(mate_bar(&mate(false, 40), false), None, "not struck: none");
+        assert_eq!(mate_bar(&mate(true, 0), true), None, "dead: none");
+        assert_eq!(mate_bar(&mate(true, 100), true), None, "dead with a full health told: none");
+        assert_eq!(mate_bar(&mate(false, 255), true), None, "health not known: none");
+    }
 
     #[test]
     fn a_bar_tells_level_name_and_health() {
