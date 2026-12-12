@@ -188,6 +188,9 @@ pub struct PhysState {
     /// again ([`PhysState::standing_drawn_feet`], #2149).
     left: HashMap<u32, ([f32; 3], f32)>,
     pub stats: PhysStats,
+    /// How long ago the walked actors' characters were last moved, and for how long
+    /// ([`NpcMoved`], [`PhysState::npc_draw_alpha`]).
+    pub npc_moved: NpcMoved,
     /// Feet before the last fixed step (the camera interpolates from it).
     pub(crate) prev_feet: [f32; 3],
     /// The worldspace's persistent references by the grid square they stand in.
@@ -326,6 +329,7 @@ impl Default for PhysState {
             standing: HashMap::new(),
             left: HashMap::new(),
             stats: PhysStats::default(),
+            npc_moved: NpcMoved::default(),
             prev_feet: [0.0; 3],
             persistent_by_grid: HashMap::new(),
             reach: Arc::default(),
@@ -488,6 +492,45 @@ pub fn npc_move_steps(first: u64, n: u32, half: bool, cap: u32, dt: f32) -> Vec<
         out[slots[(k + 1) * slots.len() / cap - 1]] = Some(each);
     }
     out
+}
+
+/// The last move of the actors another system walks, as the physics steps went: a step
+/// that does not move them ([`npc_move_steps`]: an online server's every other step) leaves
+/// each character's feet before and after its last move as they are, and the body is drawn
+/// on its way between them over the time that move was for, not over one step
+/// ([`PhysState::npc_draw_alpha`]). Drawn over one step, a server's actor stood for a step
+/// and was put two steps' walk on in the next: a frame that ended on a step without a move
+/// drew it where the frame before had, so it read as standing (no speed, no `MOVING` in
+/// the state its players are sent) in the middle of a walk, and its players' games broke
+/// off its walk clip and started it again (owner's report 2026-12-12, online-server.md
+/// §26.107).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NpcMoved {
+    /// The time the last move was for, seconds (0 before any: one step's).
+    pub over: f32,
+    /// Steps taken since the one that moved them (0: the last step moved them).
+    pub since: u32,
+}
+
+impl NpcMoved {
+    /// A physics step was taken: `move_dt` the time it moved the actors for, or none.
+    pub fn step(&mut self, move_dt: Option<f32>) {
+        match move_dt {
+            Some(dt) => *self = NpcMoved { over: dt, since: 0 },
+            None => self.since = self.since.saturating_add(1),
+        }
+    }
+
+    /// How far from its feet before the last move to its feet after it a character is
+    /// drawn, 0 to 1: the time gone since that move began (`since` steps of `dt` seconds
+    /// and `alpha` of the next) over the time the move was for (pure). A move for one
+    /// step, drawn in the step it was made: `alpha`.
+    pub fn share(&self, alpha: f32, dt: f32) -> f32 {
+        if self.over <= dt || dt <= 0.0 {
+            return if self.since == 0 { alpha } else { 1.0 };
+        }
+        ((self.since as f32 + alpha) * dt / self.over).clamp(0.0, 1.0)
+    }
 }
 
 /// Steps standing still before an actor rests ([`NPCS_REST`]).
@@ -996,6 +1039,13 @@ impl PhysState {
         self.stepper.alpha(self.world.params.dt)
     }
 
+    /// [`PhysState::draw_alpha`] for the characters of the actors another system walks:
+    /// how far from its feet before its last move to its feet after it each is drawn
+    /// ([`NpcMoved::share`]). The same as `draw_alpha` where every step moves them.
+    pub fn npc_draw_alpha(&self) -> f32 {
+        self.npc_moved.share(self.draw_alpha(), self.world.params.dt)
+    }
+
     /// The reference pose (position, row-major rotation) to draw reference `id` at this
     /// frame, from its body drawn between the last two steps (`fnv_phys::drawn`,
     /// [`PhysState::draw_alpha`]): for placed clutter physics has moved and dropped items
@@ -1038,7 +1088,7 @@ impl PhysState {
     /// The body is drawn [`drawn_sink`] below the character's feet.
     pub fn npc_drawn_feet(&self, id: u32) -> Option<[f32; 3]> {
         let b = self.npcs.get(&id)?;
-        let a = self.draw_alpha();
+        let a = self.npc_draw_alpha();
         Some(std::array::from_fn(|i| b.prev_feet[i] + (b.ch.feet[i] - b.prev_feet[i]) * a - if i == 2 { b.sink - b.lift.at(a) } else { 0.0 }))
     }
 
@@ -1125,11 +1175,10 @@ impl PhysState {
     /// a step or a bump ([`step_lift::StepLift`]; the player is `FormId::PLAYER_REF`); 0
     /// for an actor without a character.
     pub fn drawn_lift_of(&self, id: u32) -> f32 {
-        let a = self.draw_alpha();
         if id == fnv_sim::FormId::PLAYER_REF.0 {
-            if self.player.is_some() { self.player_lift.at(a) } else { 0.0 }
+            if self.player.is_some() { self.player_lift.at(self.draw_alpha()) } else { 0.0 }
         } else {
-            self.npcs.get(&id).map_or(0.0, |b| b.lift.at(a))
+            self.npcs.get(&id).map_or(0.0, |b| b.lift.at(self.npc_draw_alpha()))
         }
     }
 
