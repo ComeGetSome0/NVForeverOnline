@@ -552,6 +552,38 @@ fn catch_up(from: [f32; 3], to: [f32; 3], run: f32, dt: f32) -> [f32; 3] {
     [from[0] + d[0] * k, from[1] + d[1] * k, from[2] + d[2] * k]
 }
 
+/// A walker's step further than this (units) is drawn at once, not glided to ([`glide`])
+/// [design: three slow frames of the fastest runner's 955 units/s are about 100].
+const GLIDE_MAX: f32 = 128.0;
+
+/// Where an online server draws an actor that walks without a character this frame. Its
+/// walker is moved in its calm turn only, one frame in `frames`, for all the time owed
+/// (`fnv_ai::Ai::calm_frames`); drawn where the walker is, the body stood for the frames
+/// between and was put their walk on in the next. The frames it stood it had no speed,
+/// so the state its players were sent said not moving, and their games broke off its
+/// walk clip in the last stretch of almost every walk (the walker's:
+/// [`LAST_STRETCH`]; online-server.md §26.110). Instead the body goes from where it was
+/// drawn (`from`) to where the walker has it (`to`) over `frames` frames: `state` keeps
+/// the place it goes to and its pace (units/s), set again when the walker moves. A step
+/// longer than [`GLIDE_MAX`] is a placement, drawn at once.
+fn glide(state: &mut ([f32; 3], f32), from: [f32; 3], to: [f32; 3], frames: u32, dt: f32) -> [f32; 3] {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let far = d[0].hypot(d[1]);
+    if far > GLIDE_MAX || dt <= 0.0 {
+        *state = (to, 0.0);
+        return to;
+    }
+    if state.0 != to || state.1 <= 0.0 {
+        *state = (to, far / (frames.max(1) as f32 * dt));
+    }
+    let reach = state.1 * dt;
+    if far <= reach || far <= 1e-3 {
+        return to;
+    }
+    let k = reach / far;
+    [from[0] + d[0] * k, from[1] + d[1] * k, from[2] + d[2] * k]
+}
+
 /// The length of one update of the walks of an hour passed in the Wait menu, seconds
 /// [our choice].
 const WAITED_STEP: f32 = 0.25;
@@ -1186,6 +1218,9 @@ struct Resident {
     last_feet: [f32; 3],
     /// Where its body was drawn last frame (`npc_drawn_feet`).
     drawn_feet: [f32; 3],
+    /// An online server's actor walking without a character: where its walker last put
+    /// it, and the pace its body is drawn on towards that (units/s; [`glide`]).
+    glide: ([f32; 3], f32),
     /// Frames in a row drawn standing while on its way (the walk summary).
     standing_frames: StopRun,
     seat: Seat,
@@ -2188,6 +2223,7 @@ impl Core {
             doors_opened: 0,
             last_feet: pos,
             drawn_feet: pos,
+            glide: (pos, 0.0),
             standing_frames: StopRun::default(),
             seat: Seat::None,
             may_ask_again: false,
@@ -4326,6 +4362,16 @@ pub fn drive(
         } else {
             phys.as_deref_mut().map_or(w.feet, |p| p.npc_drawn_feet(r.actor.0).unwrap_or_else(|| p.standing_drawn_feet(r.actor.0, w.feet, on_landscape)))
         };
+        // An online server's actor walking without a character (its walk's last stretch,
+        // a walk on the navmesh): its walker is moved in its calm turn, one frame in
+        // `calm_frames`, so its body is drawn on its way there over those frames ([`glide`]).
+        let bodied = phys.as_deref().is_some_and(|p| p.npcs.contains_key(&r.actor.0));
+        let feet = if core.ai.calm_frames > 1 && remote.is_none() && !bodied && visible && r.spawned && !on && !moved && r.last_space == Some(w.space) {
+            glide(&mut r.glide, r.drawn_feet, feet, core.ai.calm_frames, dt)
+        } else {
+            r.glide = (feet, 0.0);
+            feet
+        };
         let step = [feet[0] - r.drawn_feet[0], feet[1] - r.drawn_feet[1]];
         let moving = agent.activity == Activity::Travelling && step[0].hypot(step[1]) > 1e-4;
         // Its own actor's drawn body put further on in a frame than any run goes (not a
@@ -5548,7 +5594,30 @@ mod tests {
 
 #[cfg(test)]
 mod levels_tests {
-    use super::{far_from_players, nav, Shown, SERVER_BODY_FAR, SERVER_BODY_NEAR, SHOWN_SPAN_MAX};
+    use super::{far_from_players, glide, nav, Shown, GLIDE_MAX, SERVER_BODY_FAR, SERVER_BODY_NEAR, SHOWN_SPAN_MAX};
+
+    /// A walker moved one frame in three is drawn moving in every frame, and where the
+    /// walker stops; a long step is drawn at once.
+    #[test]
+    fn a_walker_moved_one_frame_in_three_is_drawn_moving_every_frame() {
+        let dt = 1.0 / 30.0;
+        let (mut state, mut drawn, mut walker) = (([0.0; 3], 0.0), [0.0f32; 3], [0.0f32; 3]);
+        for frame in 0..30 {
+            // Its calm turn: three frames' walk at 90 units/s.
+            if frame % 3 == 0 && frame < 24 {
+                walker[1] += 90.0 * dt * 3.0;
+            }
+            let next = glide(&mut state, drawn, walker, 3, dt);
+            let step = next[1] - drawn[1];
+            if frame < 23 {
+                assert!(step > 1.0 && step < 90.0 * dt * 1.5, "frame {frame}: {step}");
+            }
+            drawn = next;
+        }
+        assert_eq!(drawn, walker);
+        let far = [0.0, walker[1] + GLIDE_MAX + 1.0, 0.0];
+        assert_eq!(glide(&mut state, drawn, far, 3, dt), far);
+    }
     use fnv_nav::Space;
 
     /// An actor a server draws no body for is shown on its way to where its walker put

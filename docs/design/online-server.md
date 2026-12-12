@@ -8023,3 +8023,36 @@ over the agent bridge. All below is [observed] on that run unless it says otherw
 - **Seen, not new**: `NewVegasAdditions.esm` of the owner's plugin list is not in `Data`
   or `mods` and is left out with a warning, on the owner's server too; a new account's
   start kit is given twice (50 caps for 25), as noted in §26.100's run.
+
+### 26.110 The last stretch of a walk: drawn standing two frames in three (2026-12-12, online/npc-walk-1)
+
+Batch 6's live check (§26.109): after §26.108 the middle of a walk is sent as moving
+throughout, but in the last 0.5-0.7 s of almost every walk the states said moving / not
+moving / moving while the actor went on at full speed, with `NVF_SERVER_NPC_FULL_RATE=1`
+and with `NVF_SERVER_FAR_SECONDS=0` + `NVF_SERVER_NPC_MOVES=0` too [observed there, one
+settler]. Found in the code [observed in the code; not run]:
+
+- The last 64 units of a walk are the navmesh walker's, the character taken away
+  (`residents::LAST_STRETCH`: packages send actors to chairs, beds and markers a character
+  cannot stand in). 64 units at a walk is those 0.5-0.7 s.
+- An online server updates a calm actor one frame in three, for the time owed
+  (`SERVER_CALM_FRAMES`, §25). A character hides that: physics moves it every frame by the
+  velocity it was given. The walker does not: its feet stand for two frames and go three
+  frames' walk on in the third, and the body was drawn at the walker's feet.
+- So two frames in three the body had not moved: no speed, and a state sampled on one of
+  them went without `npc_flag::MOVING` (the same road as §26.108).
+
+Now a server's actor that walks without a character is drawn on its way to where its
+walker put it, over the frames until the walker's next turn (`residents::glide`: the pace
+is set when the walker moves, the body arrives as the next step comes; a step over 128
+units is a placement, drawn at once). It applies to any walk on the navmesh near a player
+(the last stretch, a stuck actor's retry on the surface), not to the actors without a
+body, which §26.100's `Shown` already sends on their way. The drawn body is up to three
+frames (0.1 s) behind its walker; nothing changes off a server or with
+`NVF_SERVER_CALM_FRAMES=1`.
+
+Checked: clippy; the test `a_walker_moved_one_frame_in_three_is_drawn_moving_every_frame`
+passes built alone (the engine's test build not run). **For the batch's live check**: the
+trace of §26.109 on a settler's walk to its end: every state moving until the stop. To
+tell it apart on batch 6's build: `NVF_SERVER_CALM_FRAMES=1` on the server should take
+the end-of-walk breaks away there.
