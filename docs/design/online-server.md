@@ -8133,3 +8133,69 @@ check**: two clients facing each other; one looks up and down with the weapon aw
 other sees the head tilt), then with a weapon out and without holding Aim (the body and
 the weapon follow); drawing and putting away the weapon still plays its clips; a downed
 player's body is not disturbed.
+
+### 26.113 Batch 7: the end of a walk, no revive and the look up and down, built and checked live (2026-12-12)
+
+`online/batch-7` is `online/p1-server` (150cbbaee, batch 6) with `online/npc-walk-1`
+(§26.110), `online/no-revive-0` (§26.111, numbered 26.110 on its branch) and
+`online/look-pitch-0` (§26.112, numbered 26.111 on its branch) merged; the code's
+references follow the new numbers. **Protocol 194** (no revive; §26.112's "the protocol
+stays 193" was written before this merge), schema 14 as before. The golden packets are
+no-revive-0's, unchanged by the merge. `tools/smoke verify` is fine; clippy on `nvf-net`,
+`nvf-play`, `nvforever` and `fnv-game` is clean; `nvf-net`'s tests pass (107); one
+`--release` build (9edfb3f18); the engine's other tests were not run (the owner's standing
+choice). The live check ran a copy of the owner's `server.toml` (another port, a home of
+its own, `respawn-seconds = 120` where the owner's now says 1, the owner's plugins with
+`SpawnPoints.esp`) and two real clients driven over the agent bridge. All below is
+[observed] on that run unless it says otherwise.
+
+- **The end of a walk** (§26.110): Goodsprings settler 00104F03 traced on a client
+  (`NVF_ONLINE_NPC_TRACE`), about 2900 units from the two players, over two runs: 49
+  walks (1.7 to 10.7 s). In all 49 every frame of the last 0.8 s is drawn moving; 48 are
+  moving from the first frame to the stop. One, the first after the client joined, was
+  drawn not moving for 0.42 s (one state heard without the flag) 1.5 s before its stop
+  while the place went on, then moving to the end: not the last stretch's pattern of
+  §26.109, seen once, cause not looked for. "placed, not walked": one line a run, the
+  actor's first place at the join. Proven by the client's log, not looked at on screen.
+- **No revive** (§26.111):
+  - A player killed 115 units from another (`player.damageactorvalue` from the server's
+    console): the crosshair on the body shows no prompt at all (screenshot), on the bag
+    beside it "E) Open Duffle Bag", and E opens the bag.
+  - The dead player's screen: "Respawn in 117" over "at Goodsprings mailbox", then
+    "E) Respawn at Goodsprings mailbox", no other line (screenshots). E pressed with 117 s
+    left does nothing; at the end it comes back at the mailbox, the nearest point (a
+    listed one). With the listed points taken out of the copy ("4 spawn points (4 of
+    plugins by NVFRespawn*, 0 listed)") the same death offers "GoodSprings" and the player
+    comes back there after the wait (`NVFRespawnGoodSprings`, 1500 units from where it
+    fell).
+  - The server holds the wait against a client that does not: a netbot the server killed
+    asked to come back 98 s later, "the wait is 120 s: not taken".
+  - The message is gone: netbot's script refuses `revive` ("no such step"), and the wire
+    has no kind 14 (`nvf-net`'s tests). A netbot of batch 6's build (protocol 193) is not
+    let in: "packet(s) of another build dropped unanswered ... (protocol 193; this server
+    speaks protocol 194)", 0 of 1 joined.
+  - **Not checked**: a player knocked down by a blast getting up on both screens. A frag
+    grenade at a player's own feet (70 health lost) and `player.pushactoraway` from the
+    server's console knocked nobody down ("0 knockdowns"), so no knockdown was produced.
+  - Netbot's `fell` then `respawn`: as before this batch, the server takes a bot's `fell`
+    only as a hint ("the server's character lives: the server decides"), so the respawn
+    after it is "not taken"; the bot's death and wait above were the server's.
+  - Seen, wording only: the client's log still says "death camera: revived in online
+    play" when a player respawns.
+- **The look up and down** (§26.112), one client photographing the other from the side,
+  about 180 units away (screenshots):
+  - weapon away: the head and neck tilt up at +60° and down at -60°, the body stays;
+  - a 9mm pistol out, Aim not held: at +50° the arm and the pistol point up and the body
+    leans back, at -50° the body bends down with the weapon;
+  - putting the pistol away and drawing it again play their clips (the hand goes to the
+    hip and back, frames 0.2 s apart);
+  - a downed player's view turned to +55° and -55°: its body on the ground is the same in
+    all three shots.
+- **The rest at a glance**: accounts register and log in again (`--register`,
+  `--account`); no panic in the server's or the clients' logs; the clients' only errors
+  are "Couldn't get swap chain texture: Timeout" while their windows were minimised. A
+  server stopped with `stop` sends its players to the main menu ("The server has ended
+  the game."), as it should; they were started again by hand.
+- **Seen, not new**: `NewVegasAdditions.esm` of the owner's plugin list is still not on
+  disk (left out with a warning). `/god on` sent by an admin's client did not keep a
+  grenade's damage off it (not looked into).
