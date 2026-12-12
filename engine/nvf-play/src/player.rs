@@ -1472,6 +1472,7 @@ fn step(
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
             let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, move_dt);
+            p.npc_moved.step(move_dt);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1514,6 +1515,7 @@ fn step(
             c.grounded = true;
             c.ground_gap = Some(0.0);
             let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, move_dt);
+            p.npc_moved.step(move_dt);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1767,6 +1769,7 @@ fn step(
         }
         drop(move_span);
         move_npcs(&mut p.world, &mut p.npcs, walking, falls.as_deref_mut(), &mut fell, dt);
+        p.npc_moved.step(Some(dt));
         {
             let _span = info_span!("phys::world_step").entered();
             p.world.step();
@@ -1879,13 +1882,10 @@ fn step_npcs_alone(
     move_dt: Option<f32>,
 ) -> Option<usize> {
     use crate::blocking::{clip, Block, Push, PLAYER};
-    // A step that does not move them ([`npc_moves`]): they stand where the last left them.
-    let Some(dt) = move_dt else {
-        for b in npcs.values_mut() {
-            b.prev_feet = b.ch.feet;
-        }
-        return None;
-    };
+    // A step that does not move them ([`npc_moves`]): they stand where the last left them,
+    // each still drawn on its way there (`crate::phys::NpcMoved`: its feet before that
+    // move are kept).
+    let dt = move_dt?;
     let mut listed = None;
     let mut walking: Vec<[f32; 2]> = npcs.values().map(|b| b.velocity).collect();
     for n in npcs.values_mut() {

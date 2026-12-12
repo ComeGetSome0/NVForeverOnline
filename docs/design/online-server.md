@@ -7944,3 +7944,40 @@ keeps it, `/bank` beside it as before. [observed] with `--server-quests own` and
 `bank.esp`: Talk on the Novac bank's cashier, "the server's screen (nothing of its own to
 say to a guest)", the bank's page with the greeting. A server and its players need this
 build together: an older game is not offered the talk.
+
+### 26.108 A walking actor stood for a step: its walk broke off on the players' screens (2026-12-12, online/npc-walk-0)
+
+The owner's report on batch 5: "NPCs jerk, as if their walk animation breaks off, and they
+move in small steps". Found in the code [observed in the code; not run]: it is §26.96's
+30 moves a second met with how a character is drawn between steps.
+
+- A character is drawn between its feet before and after the last physics step, by the
+  time gone towards the next (`PhysState::npc_drawn_feet`, `draw_alpha`). Since §26.96 a
+  server's actors are moved in every other step, for two steps' time, and the step
+  between set "before" to "after": so the drawn feet went the whole double step within
+  the step of the move and stood for the next.
+- A server's frame (1/30 s) is two steps, but by the clock it is one, two or three. A
+  frame that ended on a step without a move drew the actor exactly where the frame before
+  had: `residents` took it as not moving, `nav::show_actor` gave its locomotion no speed,
+  and `online::server::world::share_npcs` sent its state without `npc_flag::MOVING`. A
+  player's game draws the walk clip only between states that say moving
+  (`NpcTrack::pose`), so for a tenth of a second the actor slid on its idle and its walk
+  started again. The places sent were uneven too: up to a double step (5 units of a 15-unit
+  walk between two states) on or back by where in a step the frame ended.
+- The same stand made `residents::hop_or_obstacle` read a walker as walking into
+  something (no move since "before") on those frames, and look for an obstacle to jump.
+
+Now the step without a move leaves "before" and "after" as they are, and the body is drawn
+on its way over the time its last move was for (`nvf_play::phys::NpcMoved`,
+`PhysState::npc_draw_alpha`: the steps since the move and the share of the next, over the
+move's time). The walked-into measure takes the move's time too. Where every step moves
+the actors (every game but an online server) the share is `draw_alpha` as before. A long
+frame's fewer, longer moves (§26.100, at most two a frame) are drawn the same way, never
+past the move's end.
+
+Checked: clippy, and `phys::tests` (`an_actor_moved_every_other_step_is_drawn_on_its_way_over_both`)
+passes. **For the batch's live check**: a walking actor near a player with
+`NVF_ONLINE_NPC_TRACE=<ref>` on the client: every state heard while it walks says moving,
+and no "placed, not walked" line; on the server no state of a walking actor without
+`MOVING`. To tell it apart on batch 5's build: `NVF_SERVER_NPC_FULL_RATE=1` on the server
+(every step moves the actors) should take the jerks away there.

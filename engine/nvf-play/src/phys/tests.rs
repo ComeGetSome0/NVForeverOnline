@@ -1413,3 +1413,37 @@ fn a_frame_of_many_steps_moves_the_actors_in_fewer_longer_moves() {
     assert!(npc_move_steps(4, 0, true, 2, dt).is_empty());
 }
 
+
+/// `NpcMoved`: an online server's actors, moved every other step for two steps' time, are
+/// drawn on their way over both steps, so a frame that ends on either step draws them on
+/// from the frame before (drawn over one step they stood for a step in the middle of a walk).
+#[test]
+fn an_actor_moved_every_other_step_is_drawn_on_its_way_over_both() {
+    let dt = 1.0 / 60.0;
+    let mut m = NpcMoved::default();
+    // Before any move, and where every step moves them: the step's own share.
+    assert_eq!(m.share(0.25, dt), 0.25);
+    m.step(Some(dt));
+    assert_eq!(m.share(0.25, dt), 0.25);
+    // Every other step, the move for two steps: the drawn share goes on through both and
+    // meets the next move's start.
+    let mut last = 0.0;
+    for (step, alpha) in [(Some(Some(dt * 2.0)), 0.0), (None, 0.5), (Some(None), 0.0), (None, 0.5), (None, 1.0)] {
+        if let Some(step) = step {
+            m.step(step);
+        }
+        let s = m.share(alpha, dt);
+        assert!(s >= last, "{s} after {last}");
+        last = s;
+    }
+    assert_eq!(last, 1.0);
+    m.step(Some(dt * 2.0));
+    assert_eq!(m.share(0.0, dt), 0.0);
+    assert!((m.share(1.0, dt) - 0.5).abs() < 1e-6);
+    m.step(None);
+    assert!((m.share(0.0, dt) - 0.5).abs() < 1e-6);
+    // A long frame's fewer, longer moves: never past the move's end.
+    m.step(Some(dt * 3.0));
+    (0..5).for_each(|_| m.step(None));
+    assert_eq!(m.share(0.5, dt), 1.0);
+}

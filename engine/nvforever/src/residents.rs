@@ -485,7 +485,9 @@ fn hop_or_obstacle(phys: &mut PhysState, id: u32, f: &fnv_nav::Follower, walker:
     if !grounded || asked < 1.0 {
         return (want, false);
     }
-    let step = phys.world.params.dt;
+    // The time its last move was for: a step's, or an online server's longer one
+    // (`nvf_play::phys::NpcMoved`).
+    let step = phys.world.params.dt.max(phys.npc_moved.over);
     let got = (feet[0] - b.prev_feet[0]).hypot(feet[1] - b.prev_feet[1]);
     if got >= BLOCKED_SHARE * asked * step {
         return (want, false);
