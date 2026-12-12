@@ -266,16 +266,9 @@ pub mod flag {
     pub const DOWN: u8 = 32;
     /// The flashlight is on.
     pub const LIGHT: u8 = 64;
-    /// Revived, the body still lies before getting up (the others' copies of it start
-    /// their get-up when this clears).
+    /// Knocked down, the body still lies before getting up (the others' copies of it
+    /// start their get-up when this clears).
     pub const LYING: u8 = 128;
-}
-
-/// [`Msg::Revive`]'s `perks` bits: the reviver's online perks that act on the revived
-/// (`fnv_game::online::perks`).
-pub mod revive_perk {
-    /// Healing Hands: the revived is cured of all radiation.
-    pub const CURE_RADS: u8 = 1;
 }
 
 /// [`PlayerState::attack_kind`]: what the newest attack was.
@@ -737,9 +730,6 @@ pub enum Event {
     Door { id: u8, reference: u32, open: bool },
     /// Guest `id` lit campfire `reference` (host only). It may come more than once.
     Campfire { id: u8, reference: u32 },
-    /// Player `by` revived this player, with its online perks ([`revive_perk`]). It may
-    /// come more than once.
-    Revived { by: PlayerId, perks: u8 },
     /// Player `id` at a table: a view (newest only; `game` [`TABLE_LEFT`]: it left), or
     /// an action (`game` with [`TABLE_ACTION`], each once).
     Table { id: PlayerId, table: u32, game: u8, blob: Vec<u8> },
@@ -793,7 +783,6 @@ impl Event {
             | Event::Lines(_)
             | Event::Presence { .. }
             | Event::Wear(_)
-            | Event::Revived { .. }
             | Event::Actors { .. }
             | Event::MoveAck(_) => None,
         }

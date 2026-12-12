@@ -334,7 +334,7 @@ mod tests {
     use crate::online::social::{Mate, SocialMates};
 
     fn mates() -> SocialMates {
-        SocialMates { me: Some(0), interior: false, mates: vec![Mate { id: 1, name: "Veronica".into(), reference: 1, here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false, weapon: 0, attacks: 0, sights: false, pitch: 0.0, health: 100, cloaked: false, sneaking: false }] }
+        SocialMates { me: Some(0), interior: false, mates: vec![Mate { id: 1, name: "Veronica".into(), reference: 1, here: true, feet: [0.0; 3], yaw: 0.0, down: false, lost: false, weapon: 0, attacks: 0, sights: false, pitch: 0.0, health: 100, cloaked: false, sneaking: false }] }
     }
 
     #[test]

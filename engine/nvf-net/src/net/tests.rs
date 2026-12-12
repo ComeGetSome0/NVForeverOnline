@@ -251,28 +251,6 @@ fn guests_learn_every_players_name() {
     assert!(named(&seen[0]).is_empty(), "the host has the names from the guests' Hello");
 }
 
-/// A guest's revive reaches the other guest through the host, and the host's own.
-#[test]
-fn revives_reach_the_one_revived() {
-    let (mut host, mut guests, _) = host_and(2);
-    let (a, b) = guests.split_at_mut(1);
-    let (a, b) = (&mut a[0], &mut b[0]);
-    let mut clock = Instant::now();
-    let step = Duration::from_millis(20);
-    run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
-    let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
-    a.send_revive(PlayerId::from(idb), revive_perk::CURE_RADS);
-    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[2].iter().any(|e| matches!(e, Event::Revived { .. })));
-    assert!(seen[2].contains(&Event::Revived { by: PlayerId::from(ida), perks: revive_perk::CURE_RADS }));
-    assert!(!seen[0].iter().any(|e| matches!(e, Event::Revived { .. })));
-    b.send_revive(0, 0);
-    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::Revived { .. })));
-    assert!(seen[0].contains(&Event::Revived { by: PlayerId::from(idb), perks: 0 }));
-    host.send_revive(PlayerId::from(ida), 0);
-    let seen = run(&mut [&mut host, a, b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Revived { .. })));
-    assert!(seen[1].contains(&Event::Revived { by: 0, perks: 0 }));
-}
-
 /// The host's NPCs' lines reach every guest, again while they last and at once when
 /// they change; an empty list goes once, so the lines end on the guests too.
 #[test]

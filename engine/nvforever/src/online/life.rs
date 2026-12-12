@@ -1,6 +1,6 @@
 //! A player's death and respawn on an online server (private fork,
 //! docs/design/online-server.md §11.1, D5, phase P7). A player whose health runs out is
-//! down first (`online::downed`): another player may revive it there.
+//! down (`online::downed`) until it respawns: nobody revives it (§26.110).
 //!
 //! - **Death** is the server's word (server authority, stage 2): a player dies when its
 //!   stand-in's health (the truth, `online::holdings`) is gone. The server places a body

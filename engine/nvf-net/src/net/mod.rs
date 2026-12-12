@@ -26,8 +26,7 @@
 //! door or terminal goes to everyone ([`Session::send_unlock`]), and so does a door one
 //! opens or closes ([`Session::send_door`]): a guest's to the host alone, which checks it
 //! and sends on what it takes (online-server.md §26.20); the host's world's presence and its doors'
-//! open flags go to the guests as lists ([`Msg::Presence`]). A player another revives
-//! is told so through the host ([`Session::send_revive`]). An animation a player plays
+//! open flags go to the guests as lists ([`Msg::Presence`]). An animation a player plays
 //! for an item (eating, a stimpak, skinning) goes to everyone through the host
 //! ([`Session::send_anim`], [`AnimCue`]); an older game drops the kind it does not know.
 //! The lines the host's NPCs are saying (a scene between two of them, a Say, a hello) go
@@ -64,7 +63,7 @@
 //! ([`Session::admit`]: an online server's, once logged in to an account): until then
 //! nobody hears its state, look or animations, it hears nobody's, it is on nobody's list
 //! of names, and what it would pass on to the others (a door, an unlock, a table game, a
-//! revive, progress passed on, an animation) is dropped here; its state, steps, hits,
+//! progress passed on, an animation) is dropped here; its state, steps, hits,
 //! progress for the host alone (its character's parts) and reliable
 //! items still reach the game, whose gate decides (nvforever `online::server::gate`).
 
@@ -207,7 +206,8 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// their locks are shut (`repl::House`, reliable item kind `repl::kind::HOUSE`).
 /// 193 (26.105, bankers): the server opens a banker's screen and a vault's menu on a
 /// player's game (`repl::Term::Show`, `repl::Term::OpenContainer`).
-pub const VERSION: u16 = 193;
+/// 194 (26.110): nobody revives a player: `Msg::Revive` (kind 14) is gone.
+pub const VERSION: u16 = 194;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);
@@ -889,25 +889,6 @@ impl Session {
         }
         h.1 = Some(seq);
         true
-    }
-
-    /// This player revives player `target` (down; its public id, the host's 0): to the
-    /// host, which passes it on, or from the host to that guest ([`HIT_COPIES`] times).
-    pub fn send_revive(&mut self, target: PlayerId, perks: u8) {
-        if self.id().is_none() {
-            return;
-        }
-        let by = self.me().unwrap_or(NOBODY);
-        let msg = Msg::Revive { target, by, perks };
-        let to = match &self.role {
-            Role::Host => self.peers.iter().find(|p| p.pid == target && target != NOBODY).and_then(|p| p.addr),
-            Role::Guest { host, .. } => *host,
-        };
-        if let Some(addr) = to {
-            for _ in 0..HIT_COPIES {
-                self.sock_send(&msg, addr);
-            }
-        }
     }
 
     /// This player plays an animation for an item: to the host, which passes it on, or
@@ -1699,17 +1680,6 @@ impl Session {
                 let Some(id) = self.sender(from) else { return };
                 self.events.push(Event::Door { id, reference, open });
             }
-            Msg::Revive { target, perks, .. } => {
-                // From a let-in guest only, named by its public id whatever it says; for the
-                // host, or passed on to the guest with that public id.
-                let Some(id) = self.sender(from) else { return };
-                let by = self.public_of(id);
-                if target == NOBODY {
-                    self.events.push(Event::Revived { by: PlayerId::from(id), perks });
-                } else if let Some(addr) = self.peers.iter().find(|p| p.pid == target && by != NOBODY).and_then(|p| p.addr) {
-                    self.sock_send(&Msg::Revive { target, by, perks }, addr);
-                }
-            }
             Msg::Table { table, game, seq, blob, .. } => {
                 // The sender is the guest its address belongs to, whatever id it claims.
                 let Some(id) = self.sender(from) else { return };
@@ -2029,11 +1999,6 @@ impl Session {
                 self.heard_lines = Some(seq);
                 self.events.push(Event::Lines(lines));
             }
-            Msg::Revive { target, by, perks } => {
-                if target != NOBODY && Some(target) == self.me {
-                    self.events.push(Event::Revived { by, perks });
-                }
-            }
             Msg::Table { id: peer, table, game, seq, blob } => {
                 if Some(peer) == self.me || !self.table_fresh(peer, game, seq) {
                     return;
@@ -2321,10 +2286,6 @@ impl Link {
 
     pub fn send_hit_to(&self, id: u8, hit: Vec<u8>) {
         self.with(|s| s.send_hit_to(id, hit));
-    }
-
-    pub fn send_revive(&self, target: PlayerId, perks: u8) {
-        self.with(|s| s.send_revive(target, perks));
     }
 
     /// [`Session::me`].

@@ -24,7 +24,7 @@
 //! - `open <container>`, `close <container>`, `put <container> <item> <n>`,
 //!   `take <container> <item> <n>`, `steal <npc> <item> <n> [put]`, `sneak on|off`
 //! - `hit <target> <damage> [weapon] [location] [crit]` (target: a reference, or
-//!   `player <name>`), `hurt <amount>`, `fell`, `respawn [choice]`, `revive <name>`
+//!   `player <name>`), `hurt <amount>`, `fell`, `respawn [choice]`
 //! - `barter-open <merchant> [stock]`, `barter <merchant> <stock> [sell=<item>*<n>,...]
 //!   [buy=<item>*<n>,...] [paid=<caps>]`, `craft <recipe> <times> uses=... makes=...`
 //! - `wager <game> <payer> <place> <item> <change> [with=<name>,...]` (`nvf_play::wager`:
@@ -105,7 +105,6 @@ enum Cmd {
     Hurt(f32),
     Fell,
     Respawn(u8),
-    Revive(String),
     BarterOpen(Val, Val),
     Barter { merchant: Val, stock: Val, sell: Vec<(Val, i32)>, buy: Vec<(Val, i32)>, paid: i32 },
     Craft { recipe: Val, times: i32, uses: Vec<(Val, i32)>, makes: Vec<(Val, i32)> },
@@ -230,7 +229,6 @@ fn parse_cmd(words: &[&str], rest: &str) -> Result<Cmd, String> {
         "hurt" => { need(1)?; Cmd::Hurt(float(a[0])?) }
         "fell" => Cmd::Fell,
         "respawn" => Cmd::Respawn(a.first().map_or(Ok(0), |c| num(c))? as u8),
-        "revive" => { need(1)?; Cmd::Revive(a[0].trim_start_matches('@').to_string()) }
         "barter-open" => { need(1)?; Cmd::BarterOpen(val(a[0])?, a.get(1).map_or(Ok(Val::Num(0)), |s| val(s))?) }
         "barter" => { need(2)?; Cmd::Barter { merchant: val(a[0])?, stock: val(a[1])?, sell: stacks(kv("sell").unwrap_or(""))?, buy: stacks(kv("buy").unwrap_or(""))?, paid: kv("paid").map_or(Ok(0), int)? } }
         "craft" => { need(2)?; Cmd::Craft { recipe: val(a[0])?, times: int(a[1])?, uses: stacks(kv("uses").unwrap_or(""))?, makes: stacks(kv("makes").unwrap_or(""))? } }
@@ -757,12 +755,6 @@ impl Runner {
                 reliable(s, repl::pack_life(&Life::Fell { cell: self.cell(), pos: self.feet, yaw: self.yaw }));
             }
             Cmd::Respawn(choice) => reliable(s, repl::pack_life(&Life::Respawn { choice: *choice })),
-            Cmd::Revive(name) => {
-                let target = self.slot(name)?;
-                for _ in 0..times {
-                    s.send_revive(target, 0);
-                }
-            }
             Cmd::BarterOpen(m, stock) => {
                 let (merchant, stock) = (self.get(m)?, self.get(stock)?);
                 self.vars.insert("#merchant".into(), merchant);
@@ -929,10 +921,6 @@ impl Runner {
                 let by = u32::from_le_bytes(hit[0..4].try_into().unwrap_or_default());
                 let dealt = f32::from_le_bytes(hit[8..12].try_into().unwrap_or_default());
                 self.note(format!("hit by {by:#010X} for {dealt:.1}"), false);
-            }
-            Event::Revived { by, .. } => {
-                self.down = false;
-                self.note(format!("revived by player {}", by + 1), false);
             }
             Event::Progress { what, .. } => self.hear_progress(what),
             Event::Reliable { item, .. } => self.hear_reliable(item),

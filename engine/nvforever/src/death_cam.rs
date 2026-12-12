@@ -34,12 +34,11 @@
 //!   the blur: the slow motion does not stretch it. It is drawn over the blur and over
 //!   whatever fade a modifier puts on the screen (`imagespace.rs`, as sleeping's fade).
 //! - **In online play** (private fork; `online_state.rs` sets [`DeathCam::downed_online`]): the
-//!   player is down, not dead, and waits to be revived or to respawn: no slow motion (the
-//!   host's clock is everyone's world); the blur and the fade to black stay (owner's pick
-//!   2026-11-06, queue item 46: the respawn and revive lines are drawn on the black,
-//!   `nvf_play::online::downed`). Revived, the screen stays black for [`REVIVED_HOLD`]
-//!   ("<name> is reviving you") and comes back over [`REVIVED_FADE`], in time to watch
-//!   the get-up.
+//!   player is down and waits to respawn (nobody revives it, online-server.md §26.110):
+//!   no slow motion (the host's clock is everyone's world); the blur and the fade to
+//!   black stay (owner's pick 2026-11-06, queue item 46: the respawn lines are drawn on
+//!   the black, `nvf_play::online::downed`). Alive again (a respawn), the screen stays
+//!   black for [`REVIVED_HOLD`] and comes back over [`REVIVED_FADE`].
 //! - The player alive again (a save loaded, a script resurrecting): the ragdoll leaves
 //!   the world, the body and the view are the player's again and the clock runs at full
 //!   speed.
@@ -147,12 +146,6 @@ impl DeathCam {
             return revived_black(from, t);
         }
         self.down.as_ref().map_or(0.0, |d| black_at(d.real))
-    }
-
-    /// Online: revived, the screen still black ([`REVIVED_HOLD`]): what was said on it
-    /// stays (`online_state.rs`).
-    pub fn revived_hold(&self) -> bool {
-        self.revived.is_some_and(|(from, t)| from > 0.0 && t < REVIVED_HOLD)
     }
 }
 

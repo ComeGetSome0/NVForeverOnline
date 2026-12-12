@@ -155,7 +155,6 @@ pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
         | Event::Lines(_)
         | Event::Presence { .. }
         | Event::Wear(_)
-        | Event::Revived { .. }
         | Event::Actors { .. }
         | Event::MoveAck(_) => return None,
     })

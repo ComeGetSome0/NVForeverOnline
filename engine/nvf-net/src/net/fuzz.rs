@@ -24,7 +24,6 @@ pub(super) fn samples() -> Vec<Msg> {
     Msg::Hit { id: 65_000, hit: vec![9, 8, 7] },
     Msg::Unlock { reference: 0x0001_2345, terminal: true },
     Msg::Clock(ClockView { year: 2281.0, month: 9.0, day: 19.0, hour: 13.25, days_passed: 6.05, scale: 30.0 }),
-    Msg::Revive { target: 70_002, by: 70_001, perks: revive_perk::CURE_RADS },
     Msg::Presence { list: LIST_ENABLED, serial: 7, page: 0, pages: 1, refs: Vec::new() },
     Msg::Presence { list: LIST_OPEN, serial: 8, page: 2, pages: 3, refs: vec![(0x0010_A202, true), (0x0016_8A92, false)] },
     Msg::Door { reference: 0x0010_C0DE, open: true },

@@ -90,16 +90,12 @@
 //! **Down, not dead.** A player whose health runs out is down ([`downed`]): the body
 //! drops as a ragdoll (here and on the others' screens) and the view stays with it,
 //! without the death camera's slow motion (`death_cam::DeathCam::downed_online`) but
-//! fading to black, where the downed screen says how to respawn or that someone revives
-//! (`nvf_play::online::downed`). Another player who aims at the body where it lies on their
-//! screen (its pelvis, [`revive`]) gets the game's own rollover, "E) Revive" over the
-//! name (`nvf_play::online::social::target`), and pressing Activate revives them with a
-//! Stimpak of their own (one is used up): the downed player, healed (`Game::resurrect`),
-//! gets up from where the body lies as a knocked-down player does (`player_knockdown.rs`,
-//! [`crate::player_knockdown::PlayerKnockdown::revived`]); on the others' screens its
-//! puppet plays the get-up clip from its own ragdoll's pose ([`revive`]). After
-//! [`RESPAWN_AFTER`] a downed player can respawn at a spawn point the server offers
-//! (`life`).
+//! fading to black, where the downed screen says when and where it respawns
+//! (`nvf_play::online::downed`). Nobody revives a player (owner, 2026-12-12,
+//! online-server.md §26.110): after the server's wait a downed player comes back at the
+//! spawn point the server offers (`life`). A player knocked down in its own game (a
+//! blast) gets up there, and its puppet on the others' screens plays the get-up clip
+//! from its own ragdoll's pose ([`revive`]).
 //!
 //! **Dropouts.** A player whose link goes quiet stays where it was last seen, frozen,
 //! while the link reconnects (net.rs); only a player who quit or stayed away past
@@ -126,13 +122,12 @@ use crate::residents::{RemotePose, Residents};
 use nvf_net::net::{self, attack, flag, npc_flag, Event, Link, NpcState, Place, PlayerId, PlayerState, Session};
 use nvf_play::lockpick::{LockOpened, OpenedBy};
 use nvf_play::combat::{ActorHit, CombatStats, RelayedHit, RemoteHit};
-use nvf_play::loading::TravelRequest;
 use nvf_play::lobby::{Joining, LobbyRequest, LobbyState};
 use nvf_play::online::minigames::tables::Tables;
 use nvf_net::sessions::{Heard, SessionId};
 use nvf_play::player::Player;
 use nvf_play::sfx::{PlaySound, Sfx};
-use nvf_play::{Location, PlayState, RefVisual, Travel};
+use nvf_play::{Location, PlayState, RefVisual};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::Duration;
@@ -346,12 +341,6 @@ const GUN_HEIGHT: f32 = 100.0;
 /// A guest takes the host's clock when they differ by more than this (game hours: three
 /// game minutes, six real seconds at TimeScale 30).
 const CLOCK_SLACK: f32 = 0.05;
-/// A downed player can respawn after this long (seconds).
-const RESPAWN_AFTER: f32 = 60.0;
-/// A revived player's body gets up where it lies only within this of where its player
-/// stands (units); farther, it came back elsewhere and is drawn anew there [design: the
-/// two games' ragdolls rest tens of units apart, `revive::BLEND_FROM`].
-const RISE_REACH: f32 = 400.0;
 /// Env var (a test aid): `1` starts a session with Friendly Fire on.
 pub const FRIENDLY_FIRE_ENV: &str = "NVF_ONLINE_FRIENDLY_FIRE";
 /// An online server's `--unlock` (main): `doors`, `all` or `none`.
@@ -1319,9 +1308,7 @@ struct Peer {
     /// The throw its fallen puppet's ragdoll is still to get (game units a second, game
     /// space), and since when it waits for the ragdoll ([`knockdown_falls`]).
     fall_shove: Option<([f32; 3], f32)>,
-    /// Down: where its puppet's body lies here (pelvis, game space; [`revive`]).
-    body: Option<[f32; 3]>,
-    /// Revived: its puppet getting up from where the body lay ([`revive`]).
+    /// Knocked down and up again: its puppet getting up from where the body lay ([`revive`]).
     rising: Option<revive::Rising>,
     /// Its own body was seen knocked down (`flag::LYING`) and its puppet fell here for it
     /// ([`knockdown_falls`]); cleared once the body is up again, so one knockdown is one
@@ -1491,7 +1478,7 @@ fn social_mates(time: Res<Time>, online_state: Res<OnlineState>, loc: Option<Res
                         // Here only while heard: a player gone out of hearing (a fast travel,
                         // a door) has no body here, and its newest state is where it was last
                         // heard: its name tag hung in the air there (§26.86).
-                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(), here: s.place == here && p.heard(now), feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), body: p.body.filter(|_| s.has(flag::DOWN)), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_net::net::more_flag::CLOAKED != 0, sneaking: s.has(flag::SNEAKING) })
+                        Some(Mate { id, name: label(id, &p.name), reference: p.reference(), here: s.place == here && p.heard(now), feet: s.feet, yaw: s.yaw, down: s.has(flag::DOWN), lost: p.lost, weapon: s.weapon, attacks: s.attacks, sights: s.has(flag::SIGHTS), pitch: s.pitch, health: s.health, cloaked: s.more & nvf_net::net::more_flag::CLOAKED != 0, sneaking: s.has(flag::SNEAKING) })
                     })
                     .collect(),
             }
@@ -2003,7 +1990,7 @@ fn take_events(
     mut remote_hits: MessageWriter<RemoteHit>,
     (mut sim, mut script, _quest_lines): (Option<ResMut<nvf_play::sim::SimState>>, Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::quest_messages::QuestMessages>>),
     (mut opened, real, mut tables, mut anims_out, mut anims_in): (MessageReader<LockOpened>, Res<Time<Real>>, Option<ResMut<Tables>>, MessageReader<crate::consume_anims::SendAnim>, MessageWriter<crate::consume_anims::PeerAnim>),
-    (joined, mut knock, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<ResMut<crate::player_knockdown::PlayerKnockdown>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
+    (joined, creator, combat): (Option<Res<nvf_play::save::JoinedServer>>, Option<Res<nvf_play::creator::CreatorData>>, Option<Res<nvf_play::combat::Combat>>),
     (mut phys, parts, loc, mut zones, mut fires, mut scripts): (Option<ResMut<nvf_play::phys::PhysState>>, Option<Res<nvf_play::hitvol::ActorParts>>, Option<Res<Location>>, ResMut<zones::Zones>, ResMut<campfires::Shared>, Option<NonSendMut<server::scripting::Scripts>>),
 ) {
     let crepl = &mut *crepl;
@@ -2034,7 +2021,7 @@ fn take_events(
     let is_host = link.is_host();
     // A player hears nothing of the other players joining, leaving, losing connection or
     // coming back (owner, 2026-12-01); the server logs them.
-    let mut notes = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     let mut refused = false;
     // Players whose lanes ran over past what a fresh state mends (online-server.md
     // §26.52): sent away once the link is back, with the reason; their characters are kept.
@@ -2421,26 +2408,6 @@ fn take_events(
                 None => warn!("online: player {} sent a hit this game cannot read", id + 1),
             },
             // One of the host's actors hit this player there.
-            Event::Revived { by, perks } => {
-                if let Some(rt) = rt.as_deref_mut().filter(|rt| rt.game.is_dead(FormId::PLAYER_REF)) {
-                    rt.game.resurrect(FormId::PLAYER_REF, false);
-                    // The reviver's Healing Hands (`fnv_game::online::perks`).
-                    if perks & net::revive_perk::CURE_RADS != 0 {
-                        let rads = fnv_game::online::perks::cure_rads(&mut rt.game);
-                        info!("online: revived with Healing Hands: {rads:.0} rads cured");
-                        notes.push(format!("Healing Hands: {rads:.0} rads cured"));
-                    }
-                    // Up from where the body lies, as a knocked-down player gets up
-                    // (`player_knockdown.rs`).
-                    if let Some(k) = knock.as_deref_mut() {
-                        k.revived = true;
-                    }
-                    pres.downed_at = None;
-                    let name = label(by, &online_state.peers.get(&by).map_or(String::new(), |p| p.name.clone()));
-                    pres.revived_by = Some(name.clone());
-                    notes.push(format!("{name} revived you"));
-                }
-            }
             Event::Lines(lines) => pres.host_lines = Some((now, lines)),
             Event::Presence { list: net::LIST_ENABLED, serial, page, pages, refs } => crepl.presence.hear(serial, page, pages, refs),
             Event::Presence { list: net::LIST_OPEN, serial, page, pages, refs } => crepl.doors_heard.hear(serial, page, pages, refs),
@@ -2657,7 +2624,7 @@ fn draw(
         // player who is up is never drawn lying (a body that missed getting up); but for
         // a player knocked down in its own game, while it lies ([`knockdown_falls`]).
         let lies = p.root.is_some_and(|e| lying.contains(e));
-        // Getting up after a revive ([`revive`]): its body plays the clip where it lay.
+        // Getting up after a knockdown ([`revive`]): its body plays the clip where it lay.
         if p.rising.is_some() && p.root.is_some() && !p.redraw {
             continue;
         }
@@ -3679,22 +3646,19 @@ fn peer_lights(mut commands: Commands, time: Res<Time>, online_state: Res<Online
     }
 }
 
-/// Down, revived and respawned (module notes): this player down, the others' puppets
-/// lying down while they are, and reviving one in reach.
+/// Down and respawned (module notes): this player down, and the others' puppets lying
+/// down while they are. Nobody revives a player (§26.110).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn downed(
     time: Res<Time>,
     mut online_state: ResMut<OnlineState>, mut pres: ResMut<crate::online::ClientPresentation>, mut chars: ResMut<crate::online::ServerCharacters>,
-    (mut script, mut sim, mut ragdolls, mut phys): (Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::sim::SimState>>, ResMut<crate::ragdoll::Ragdolls>, Option<ResMut<nvf_play::phys::PhysState>>),
-    player: Option<Res<Player>>,
-    loc: Option<Res<Location>>,
+    (mut script, mut ragdolls, mut phys): (Option<ResMut<nvf_play::script::ScriptState>>, ResMut<crate::ragdoll::Ragdolls>, Option<ResMut<nvf_play::phys::PhysState>>),
     input: nvf_play::bindings::ControlInput,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
-    mut travel: MessageWriter<TravelRequest>,
     mut hits: MessageWriter<ActorHit>,
     mut cam: Option<ResMut<crate::death_cam::DeathCam>>,
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
-    (target, mut screen, kit): (Res<nvf_play::activate::Target>, ResMut<nvf_play::online::downed::DownedScreen>, Res<nvf_play::online::social::ReviveKit>),
+    mut screen: ResMut<nvf_play::online::downed::DownedScreen>,
 ) {
     let pres = &mut *pres;
     let chars = &mut *chars;
@@ -3703,15 +3667,9 @@ fn downed(
     if let Some(c) = cam.as_deref_mut().filter(|c| c.downed_online != is_online) {
         c.downed_online = is_online;
     }
-    // What the downed screen says this frame (set below while this player is down, or
-    // revived while the black lifts).
+    // What the downed screen says this frame (set below while this player is down).
     let mut shown: Option<nvf_play::online::downed::Downed> = None;
-    if cam.as_deref().is_some_and(|c| c.revived_hold()) {
-        shown = pres.revived_by.clone().map(|by| nvf_play::online::downed::Downed::Reviving { by });
-    } else if cam.as_deref().is_none_or(|c| !c.down()) {
-        pres.revived_by = None;
-    }
-    let (Some(rt), Some(sim), Some(player), Some(loc)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut(), player, loc) else {
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
         if screen.0 != shown {
             screen.0 = shown;
         }
@@ -3728,7 +3686,7 @@ fn downed(
         return;
     }
     let now = time.elapsed_secs();
-    downed_body(online_state, pres, chars, &mut rt.game, sim, &player, &loc, &input, (&target, &kit), &mut corner, &mut travel, &mut hits, (&mut ragdolls, phys.as_deref_mut()), &mut shown, now);
+    downed_body(online_state, pres, chars, &mut rt.game, &input, &mut corner, &mut hits, (&mut ragdolls, phys.as_deref_mut()), &mut shown, now);
     if screen.0 != shown {
         screen.0 = shown;
     }
@@ -3739,28 +3697,15 @@ fn downed(
 fn downed_body(
     online_state: &mut OnlineState, pres: &mut crate::online::ClientPresentation, chars: &mut crate::online::ServerCharacters,
     g: &mut fnv_game::Game<'static>,
-    sim: &mut nvf_play::sim::SimState,
-    player: &Player,
-    loc: &Location,
     input: &nvf_play::bindings::ControlInput,
-    (target, kit): (&nvf_play::activate::Target, &nvf_play::online::social::ReviveKit),
     corner: &mut Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
-    travel: &mut MessageWriter<TravelRequest>,
     hits: &mut MessageWriter<ActorHit>,
     (ragdolls, mut phys): (&mut crate::ragdoll::Ragdolls, Option<&mut nvf_play::phys::PhysState>),
     shown: &mut Option<nvf_play::online::downed::Downed>,
     now: f32,
 ) {
-    let here = place_of(loc);
-    // On an online server the others' falls and get-ups are no note (owner, 2026-12-01).
-    let online = online_state.server_heard();
-    let mut say = |n: String| {
-        info!("online: {n}");
-        if let Some(c) = corner.as_mut() {
-            c.push(n.into());
-        }
-    };
     // The others' puppets: down, they lie down as the dead do; up, they are drawn anew.
+    // Their falls and returns are no note on the screen (owner, 2026-12-01).
     for (&id, p) in online_state.peers.iter_mut() {
         let Some(&(_, s)) = p.samples.back() else { continue };
         let down = s.has(flag::DOWN);
@@ -3783,149 +3728,55 @@ fn downed_body(
                 p.forget_bodies(ragdolls, phys.as_deref_mut());
             }
             hits.write(ActorHit { form_id: r, died: true, knocked_out: false, location: -1, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 1.0, guard_broken: false, weapon: None });
-            if online {
-                info!("online: {} is down", label(id, &p.name));
-            } else {
-                say(format!("{} is down: go to them and revive them", label(id, &p.name)));
-            }
+            info!("online: {} is down", label(id, &p.name));
         } else {
-            // Revived: its body gets up from where it lies ([`revive`]); a body this game
-            // cannot raise is drawn anew standing there. Up somewhere else (a respawn: on
-            // an online server nobody is revived, §26.68) it is drawn anew standing where
-            // it came back: a get-up laid over where it died slid it across to there.
-            let lay = p.body.take();
-            let far = lay.is_none_or(|b| s.place != here || (0..3).map(|k| (s.feet[k] - b[k]).powi(2)).sum::<f32>().sqrt() > RISE_REACH);
-            if online || far {
-                p.rising = None;
-                p.redraw = true;
-                p.forget_bodies(ragdolls, phys.as_deref_mut());
-                info!("online: {} came back elsewhere: drawn anew standing there", label(id, &p.name));
-            } else {
-                p.rising = Some(revive::Rising::Start { since: now });
-            }
-            if online {
-                info!("online: {} is back up", label(id, &p.name));
-            } else {
-                say(format!("{} is back up", label(id, &p.name)));
-            }
+            // Up again is a respawn (nobody is revived, §26.110): it is drawn anew
+            // standing where it came back; a get-up laid over where it died slid it
+            // across to there (§26.68).
+            p.rising = None;
+            p.redraw = true;
+            p.forget_bodies(ragdolls, phys.as_deref_mut());
+            info!("online: {} came back elsewhere: drawn anew standing there", label(id, &p.name));
+            info!("online: {} is back up", label(id, &p.name));
         }
     }
-    let pressed = input.just_pressed(nvf_play::bindings::Control::Activate);
-    // On an online server nobody is down: a dead player's things are left in its body and
-    // it comes back at a spawn point (`life`); nobody revives another.
-    if online_state.server_heard() {
-        pres.revive_offer = None;
-        if !g.is_dead(FormId::PLAYER_REF) {
-            pres.downed_at = None;
-            pres.told_respawn = false;
-            return;
-        }
-        let since = *pres.downed_at.get_or_insert_with(|| {
-            info!("online: you died: what you carried is left where you fell; in {} seconds you can respawn", chars.life.wait());
-            now
-        });
-        let (point, index, count) = chars.life.offered();
-        // The server's wait (`respawn-seconds`), told with the body.
-        let wait = chars.life.wait();
-        if now - since < wait {
-            let seconds = (wait - (now - since)).ceil().max(1.0) as u32;
-            *shown = Some(nvf_play::online::downed::Downed::Online { seconds, point, index, count });
-            return;
-        }
-        if !pres.told_respawn {
-            pres.told_respawn = true;
-            info!("online: you can respawn{}", point.as_ref().map_or(String::new(), |p| format!(" at {p} ({count} spawn points)")));
-        }
-        // Jump: the next spawn point.
-        if input.just_pressed(nvf_play::bindings::Control::Jump) && count > 1 {
-            chars.life.next_point();
-            let (p, i, _) = chars.life.offered();
-            info!("online: respawn at {} ({}/{count})", p.unwrap_or_default(), i + 1);
-        }
-        let (point, index, count) = chars.life.offered();
-        *shown = Some(nvf_play::online::downed::Downed::Online { seconds: 0, point, index, count });
-        if pressed && chars.life.ask_respawn() {
-            say("Respawning".into());
-        }
+    // This player: dead, its things are left in its body and it comes back at a spawn
+    // point after the server's wait (`life`).
+    if !g.is_dead(FormId::PLAYER_REF) {
+        pres.downed_at = None;
+        pres.told_respawn = false;
         return;
     }
-    // This player.
-    if g.is_dead(FormId::PLAYER_REF) {
-        let feet = player.feet;
-        let since = *pres.downed_at.get_or_insert_with(|| {
-            info!("online: you are down: another player can revive you with a Stimpak; in {RESPAWN_AFTER:.0} seconds you can respawn");
-            now
-        });
-        if now - since < RESPAWN_AFTER {
-            *shown = Some(nvf_play::online::downed::Downed::Waiting { seconds: (RESPAWN_AFTER - (now - since)).ceil().max(1.0) as u32 });
-            return;
+    let since = *pres.downed_at.get_or_insert_with(|| {
+        info!("online: you died: what you carried is left where you fell; in {} seconds you can respawn", chars.life.wait());
+        now
+    });
+    let (point, index, count) = chars.life.offered();
+    // The server's wait (`respawn-seconds`), told with the body.
+    let wait = chars.life.wait();
+    if now - since < wait {
+        let seconds = (wait - (now - since)).ceil().max(1.0) as u32;
+        *shown = Some(nvf_play::online::downed::Downed::Online { seconds, point, index, count });
+        return;
+    }
+    if !pres.told_respawn {
+        pres.told_respawn = true;
+        info!("online: you can respawn{}", point.as_ref().map_or(String::new(), |p| format!(" at {p} ({count} spawn points)")));
+    }
+    // Jump: the next spawn point.
+    if input.just_pressed(nvf_play::bindings::Control::Jump) && count > 1 {
+        chars.life.next_point();
+        let (p, i, _) = chars.life.offered();
+        info!("online: respawn at {} ({}/{count})", p.unwrap_or_default(), i + 1);
+    }
+    let (point, index, count) = chars.life.offered();
+    *shown = Some(nvf_play::online::downed::Downed::Online { seconds: 0, point, index, count });
+    if input.just_pressed(nvf_play::bindings::Control::Activate) && chars.life.ask_respawn() {
+        info!("online: Respawning");
+        if let Some(c) = corner.as_mut() {
+            c.push("Respawning".to_string().into());
         }
-        // Beside the nearest player up, else anyone.
-        let dist = |q: &PlayerState| if q.place == here { (q.feet[0] - feet[0]).hypot(q.feet[1] - feet[1]) } else { f32::MAX / 2.0 };
-        let target = online_state
-            .peers
-            .iter()
-            .filter_map(|(&id, p)| p.samples.back().map(|&(_, q)| (id, p, q)))
-            .min_by(|a, b| (a.2.has(flag::DOWN) || a.1.lost, dist(&a.2), a.0).partial_cmp(&(b.2.has(flag::DOWN) || b.1.lost, dist(&b.2), b.0)).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|(id, p, q)| (label(id, &p.name), q));
-        if !pres.told_respawn {
-            pres.told_respawn = true;
-            info!("online: you can respawn{}", target.as_ref().filter(|(n, _)| !n.is_empty()).map_or(String::new(), |(n, _)| format!(" by {n}")));
-        }
-        *shown = Some(nvf_play::online::downed::Downed::Ready { by: target.as_ref().map(|(n, _)| n.clone()).filter(|n| !n.is_empty()) });
-        if pressed {
-            g.resurrect(FormId::PLAYER_REF, false);
-            if let Some((name, q)) = target {
-                let (world, interior) = match q.place {
-                    Place::Interior(c) => (None, Some(c)),
-                    Place::Exterior(w) => (Some(w), None),
-                };
-                travel.write(TravelRequest(Travel { world, interior, feet: q.feet, heading_deg: q.yaw.to_degrees(), pitch_deg: None }));
-                say(if name.is_empty() { "You respawned".into() } else { format!("You respawned by {name}") });
-            } else {
-                say("You respawned".into());
-            }
-            pres.downed_at = None;
-            pres.told_respawn = false;
-            *shown = None;
-        }
-        return;
     }
-    pres.downed_at = None;
-    pres.told_respawn = false;
-    // A downed player aimed at where the body lies: the crosshair's "Revive" rollover
-    // (`nvf_play::online::social::target`); Activate revives them with a Stimpak.
-    let aimed = target.0.as_ref().filter(|t| matches!(t.action, nvf_play::activate::outcome::Action::Revive { .. })).map(|t| t.form_id);
-    let near = aimed.and_then(|r| online_state.peers.iter().find(|(_, p)| p.down && !p.lost && p.reference() == r)).map(|(&id, p)| (id, label(id, &p.name)));
-    let Some((id, name)) = near else {
-        pres.revive_offer = None;
-        return;
-    };
-    if pres.revive_offer != Some(id) {
-        pres.revive_offer = Some(id);
-        info!("online: aiming at {name}'s body: Revive");
-    }
-    if !pressed {
-        return;
-    }
-    // What the revive uses: the crosshair's rollover named it (`ReviveKit`: a Stimpak,
-    // or a drink with Quack Surgeon, `fnv_game::online::perks`).
-    let Some((item, item_name)) = kit.0.clone() else {
-        say(format!("You need a Stimpak to revive {name}"));
-        return;
-    };
-    let have = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.count(item));
-    if have < 1 {
-        say(format!("You need a Stimpak to revive {name}"));
-        return;
-    }
-    let _ = sim.world.remove_item(FormId::PLAYER_REF, item, 1);
-    // Healing Hands goes with the revive: the revived is cured of its rads.
-    let perks = if fnv_game::online::perks::has(g, fnv_game::online::perks::HEALING_HANDS) { net::revive_perk::CURE_RADS } else { 0 };
-    if let Some(link) = online_state.link.as_ref() {
-        link.send_revive(id, perks);
-    }
-    say(format!("You revived {name} ({item_name} used, {} left){}", have - 1, if perks & net::revive_perk::CURE_RADS != 0 { ": Healing Hands flushes their rads" } else { "" }));
 }
 
 /// Shared progression between the link and `nvf_play::online::progress` (quest rewards, a

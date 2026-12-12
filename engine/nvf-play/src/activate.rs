@@ -1074,8 +1074,7 @@ pub(crate) fn activate(
     // An actor shown by name only (hostile, or a creature with nothing to say): E does
     // nothing (playtest list 4, item 19).
     // Another player (online): the interaction wheel takes E (`crate::online::social`).
-    // A downed player: the revive takes E (`nvforever`'s `online.rs`).
-    if matches!(t.action, Action::Player | Action::Revive { .. }) {
+    if t.action == Action::Player {
         return;
     }
     if let Action::HostOnly { host } = &t.action {
