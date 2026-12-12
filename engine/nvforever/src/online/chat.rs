@@ -215,10 +215,10 @@ pub fn chat_client(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut ch
     let Some(c) = chat.as_deref_mut() else { return };
     c.on = on;
     let Some(link) = online_state.link.as_ref().filter(|_| on) else { return };
-    for (channel, text) in std::mem::take(&mut c.said) {
+    let now = time.elapsed_secs();
+    for (channel, text) in c.take_said(now) {
         link.send_reliable(None, repl::pack_chat(&Chat::Say { channel, text }));
     }
-    let now = time.elapsed_secs();
     for (_, m) in heard {
         if let Chat::Line { channel, from, text } = m {
             c.hear(now, channel, from, text);

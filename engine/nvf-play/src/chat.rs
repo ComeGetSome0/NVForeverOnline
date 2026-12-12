@@ -10,6 +10,11 @@
 //!   Backspace takes the last character away. While it is open no game control reads a
 //!   key (`crate::bindings::KeyboardCapture`, set by `crate::pause`).
 //!
+//! - **Over the head** (the owner, 2026-12-12: "what a player wrote in the chat is over
+//!   its head"): a player's newest line is also drawn over that player
+//!   (`crate::world_marks`, [`ChatBox::said_by`]); this player's own, heard back from the
+//!   server, over its own body in third person ([`ChatBox::own`]).
+//!
 //! The words are NVForever's own. Log: `chat: ...`.
 //!
 //! Test aid `NVF_PLAY_TEST_CHAT="<seconds>:<all|near>:<text>;..."` (real seconds): says
@@ -53,11 +58,20 @@ pub struct ChatBox {
     lines: VecDeque<(f32, u8, String, String)>,
     /// Lines said, for nvforever to send: (channel, text).
     pub said: Vec<(u8, String)>,
+    /// This player's last line sent and not heard back yet: when, and its channel.
+    sent: Option<(f32, u8)>,
+    /// This player's own newest line as the server sent it back: when, the channel, what.
+    own: Option<(f32, u8, String)>,
 }
+
+/// How long after a line was sent the server's line on its channel counts as its echo,
+/// seconds [design: the server sends it back at once; a line carries its sayer's name and
+/// no player number].
+const ECHO_SECS: f32 = 3.0;
 
 impl Default for ChatBox {
     fn default() -> ChatBox {
-        ChatBox { on: false, open: false, channel: NEAR, typed: String::new(), lines: VecDeque::new(), said: Vec::new() }
+        ChatBox { on: false, open: false, channel: NEAR, typed: String::new(), lines: VecDeque::new(), said: Vec::new(), sent: None, own: None }
     }
 }
 
@@ -72,8 +86,35 @@ impl ChatBox {
         self.lines.iter()
     }
 
+    /// The lines said since the last call, for nvforever to send at `now` (this run's
+    /// seconds). The newest that is not a command (`/...`, which the server answers and
+    /// sends to nobody) is remembered, to know its echo ([`ChatBox::own`]).
+    pub fn take_said(&mut self, now: f32) -> Vec<(u8, String)> {
+        let said = std::mem::take(&mut self.said);
+        if let Some((channel, _)) = said.iter().rev().find(|(_, t)| !t.trim_start().starts_with('/')) {
+            self.sent = Some((now, *channel));
+        }
+        said
+    }
+
+    /// The newest line `name` said: when, the channel and what.
+    pub fn said_by(&self, name: &str) -> Option<(f32, u8, &str)> {
+        self.lines.iter().rev().find(|(_, _, from, _)| !from.is_empty() && from == name).map(|(at, ch, _, t)| (*at, *ch, t.as_str()))
+    }
+
+    /// This player's own newest line as the server sent it back: when, the channel, what.
+    pub fn own(&self) -> Option<(f32, u8, &str)> {
+        self.own.as_ref().map(|(at, ch, t)| (*at, *ch, t.as_str()))
+    }
+
     /// A line heard (nvforever `online::chat`); `now` this run's seconds.
     pub fn hear(&mut self, now: f32, channel: u8, from: String, text: String) {
+        // This player's own, sent back: the first player's line on the channel it wrote
+        // to, soon after.
+        if !from.is_empty() && self.sent.is_some_and(|(at, ch)| ch == channel && now - at <= ECHO_SECS) {
+            self.sent = None;
+            self.own = Some((now, channel, text.clone()));
+        }
         info!("chat: [{}] {}: {text}", channel_name(channel), if from.is_empty() { "Server" } else { from.as_str() });
         self.lines.push_back((now, channel, from, text));
         while self.lines.len() > KEPT {
@@ -282,5 +323,28 @@ mod tests {
             c.hear(0.0, NEAR, "a".into(), i.to_string());
         }
         assert_eq!(c.lines.len(), KEPT);
+    }
+
+    /// The newest line of a player is the one over its head; this player's own is the
+    /// first line on its channel heard soon after it was sent, not a command's answer.
+    #[test]
+    fn a_players_newest_line_and_this_players_own_echo() {
+        let mut chat = ChatBox::default();
+        chat.hear(1.0, NEAR, "Doug".into(), "one".into());
+        chat.hear(2.0, GLOBAL, "Doug".into(), "two".into());
+        chat.hear(3.0, GLOBAL, String::new(), "the server's".into());
+        assert_eq!(chat.said_by("Doug"), Some((2.0, GLOBAL, "two")));
+        assert_eq!(chat.said_by(""), None);
+        assert_eq!(chat.own(), None, "nothing was sent");
+        chat.said.push((NEAR, "/party".into()));
+        assert_eq!(chat.take_said(4.0).len(), 1);
+        chat.hear(4.1, NEAR, "Doug".into(), "three".into());
+        assert_eq!(chat.own(), None, "a command has no echo");
+        chat.said.push((NEAR, "mine".into()));
+        chat.take_said(5.0);
+        chat.hear(5.1, GLOBAL, "Doug".into(), "another channel".into());
+        chat.hear(5.2, NEAR, "Me".into(), "mine".into());
+        chat.hear(5.3, NEAR, "Doug".into(), "four".into());
+        assert_eq!(chat.own(), Some((5.2, NEAR, "mine")));
     }
 }
