@@ -8199,3 +8199,41 @@ its own, `respawn-seconds = 120` where the owner's now says 1, the owner's plugi
 - **Seen, not new**: `NewVegasAdditions.esm` of the owner's plugin list is still not on
   disk (left out with a warning). `/god on` sent by an admin's client did not keep a
   grenade's damage off it (not looked into).
+
+### 26.115 Name tags and health bars keep to their heads (2026-12-12, online/hp-bar-drift-0)
+
+The owner, 2026-12-12: the health bars and the names "sometimes slide off somewhere". No
+picture and no case named; two causes were found by reading `nvf_play::world_marks`, none
+was reproduced live (clippy only, the batch checks it).
+
+- **Moved off the HUD's pieces** [observed in the code]. Every mark went through
+  `safe_zone::SafeZone::clear`, which moves a mark's box the least way that leaves every
+  piece of the HUD (each shown text, picture and box: the chat, the prompt and the target's
+  meter at the crosshair, the corner's messages, the compass and the meters). That is right
+  for a ping, which marks a place. A name tag or a bar says whose head it is over: moved, it
+  stood beside the body or over another one, most often when the player looked straight at
+  the other one (the prompt under the crosshair) or when the head passed behind the chat.
+  Now only the pings are kept clear of the HUD; a tag or a bar stays over its head and may
+  overlap a piece of the HUD.
+- **A frame behind** [observed in the code]. `draw` runs in `Update` (`PlaySet::Ui`) and
+  read the camera's and the bodies' `GlobalTransform`s, which are worked out in
+  `PostUpdate`: the tag was placed with the frame before's view while the world was drawn
+  with this frame's. Turning the view at 180° a second at 60 frames a second that is 3°,
+  about 50 pixels of a 1080-line screen: the tags trailed their heads while the mouse moved
+  and came back when it stopped. Now `world_marks::place` (`PostUpdate`, set `PlaceMarks`,
+  after the transforms are propagated and before the interface is laid out) places each
+  head mark's root again from this frame's camera and body; the mark carries whose head it
+  is over (`OverHead`). nvforever's `mate_heads::track` (the other players' head bones)
+  runs there too, just before it, so the head is this frame's as well.
+- No protocol change, client only. Pings are placed as before (a frame behind; they are
+  held at the screen's edge and moved off the HUD in `draw`).
+- **Not changed, may still look off**: an NPC's bar stands `HEAD_HEIGHT` (144 units) over
+  its feet whatever its body is (a gecko, a crouching or lying NPC); a player's tag follows
+  its head bone, so it bobs with the head in a clip.
+- **The batch's check**: two clients. (1) Look straight at the other player close by, with
+  the prompt shown, and walk so that its head passes behind the chat and the compass: the
+  name stays over the head. (2) Turn the view fast across a standing player and an NPC
+  with a bar (hit it first): the tag and the bar stay on the heads, no trailing.
+  (3) A ping (in a party) near a HUD piece still moves off it. (4) The game starts: `place`
+  is ordered after `TransformSystems::Propagate` and before `UiSystems::Layout`; a
+  schedule that cannot be ordered would stop the client at its start.

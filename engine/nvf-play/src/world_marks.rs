@@ -444,6 +444,65 @@ fn bar_nodes(p: &mut ChildSpawnerCommands, bar: BarPx, sf: f32, health: u8, colo
 #[derive(Component)]
 struct MarkRoot;
 
+/// On the root of a mark that stands over a head (a name tag, a health bar): whose head,
+/// so [`place`] can put it over the body as this frame draws it.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+struct OverHead {
+    reference: u32,
+    /// Another player (its head bone, [`crate::emotes::MateHeads`]); else an NPC (its
+    /// drawn body).
+    mate: bool,
+    /// The top of the head as [`draw`] had it (game space), for a head no longer found.
+    top: [f32; 3],
+}
+
+/// [`place`]'s set in `PostUpdate`: what tells where a head is this frame (nvforever
+/// `mate_heads.rs`) runs before it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlaceMarks;
+
+/// The top of an NPC's head for its bar (game space): [`HEAD_HEIGHT`] over its drawn body.
+fn body_top(t: &GlobalTransform) -> [f32; 3] {
+    let f = space::to_game(t.translation());
+    [f[0], f[1], f[2] + HEAD_HEIGHT]
+}
+
+/// The marks over heads put where this frame draws those heads (§26.115). [`draw`] runs in
+/// `Update` and sees the camera and the bodies as the frame before left them (their
+/// `GlobalTransform`s are worked out in `PostUpdate`), so a tag placed there alone stood a
+/// frame behind: it slid off its head whenever the view turned or the body moved, the
+/// more the faster [observed in the code: the camera's `Transform` is written in
+/// `PlaySet::Physics`, `control.rs`]. Here, after the frame's transforms are worked out and
+/// before the interface is laid out, each such mark's root is placed again.
+fn place(
+    cameras: Query<(&Camera, &GlobalTransform), With<PlayerCamera>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    heads: Res<crate::emotes::MateHeads>,
+    bodies: Query<(&crate::RefVisual, &GlobalTransform), With<crate::hitvol::ActorBoundsCandidate>>,
+    mut roots: Query<(&OverHead, &mut Node), With<MarkRoot>>,
+) {
+    if roots.is_empty() {
+        return;
+    }
+    let (Ok((cam, ct)), Ok(window)) = (cameras.single(), windows.single()) else { return };
+    let size = window.size();
+    let sf = window.scale_factor().max(0.1);
+    for (over, mut node) in &mut roots {
+        let top = if over.mate {
+            heads.0.get(&over.reference).map_or(over.top, |h| head_top(Some(h), over.top))
+        } else {
+            bodies.iter().find(|(v, _)| v.0 == over.reference).map_or(over.top, |(_, t)| body_top(t))
+        };
+        // Off the screen this frame: left where it was; `draw` takes it away next frame.
+        let Some((s, true)) = tag_point(cam, ct, size, top) else { continue };
+        let at = root_node(s, size, sf);
+        if node.left != at.left || node.top != at.top {
+            node.left = at.left;
+            node.top = at.top;
+        }
+    }
+}
+
 struct Kit {
     face: Face,
     arrow: Option<Handle<Image>>,
@@ -458,6 +517,7 @@ impl Plugin for WorldMarksPlugin {
             (take_pings, ping_sound, overhead_health, draw, trace_tags).chain().in_set(PlaySet::Ui),
         );
         app.init_resource::<OverheadHealth>().init_resource::<NpcHealthHeard>();
+        app.add_systems(PostUpdate, place.in_set(PlaceMarks).after(bevy::transform::TransformSystems::Propagate).before(bevy::ui::UiSystems::Layout));
         add_setting(
             app,
             Setting {
@@ -724,7 +784,7 @@ fn draw(
     // Physical pixels per interface unit, as `u` sizes them (960 units: the view's height).
     let ppu = window.physical_height() as f32 * crate::interface::unit_scale() / 960.0;
     let eye = ct.translation();
-    let mut want: Vec<(Shown, Vec2)> = Vec::new();
+    let mut want: Vec<(Shown, Vec2, Option<OverHead>)> = Vec::new();
     if playing {
         let focus = |s: Vec2| {
             let d = Vec2::new((s.x - 0.5) * size.x / size.y.max(1.0), s.y - 0.5);
@@ -750,21 +810,18 @@ fn draw(
                 // Its bar only after this player struck it (as an NPC's).
                 let health = Some(m.health).filter(|&h| h <= 100 && bars.attacked.contains_key(&m.reference));
                 let bar = if health.is_some() { BarPx::at(ppu * fade.1) } else { BarPx::default() };
-                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health, bar }, s));
+                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health, bar }, s, Some(OverHead { reference: m.reference, mate: true, top })));
             }
             // The NPCs' bars, over each one's drawn body this frame (the bars' own read is
             // a quarter second old: drawn there, they jerked behind it).
             for bar in &bars.actors {
-                let top = bodies.iter().find(|(v, _)| v.0 == bar.reference).map_or(bar.top, |(_, t)| {
-                    let f = space::to_game(t.translation());
-                    [f[0], f[1], f[2] + HEAD_HEIGHT]
-                });
+                let top = bodies.iter().find(|(v, _)| v.0 == bar.reference).map_or(bar.top, |(_, t)| body_top(t));
                 let Some(fade) = tag_fade(space::to_bevy(top).distance(eye), tags.near, tags.far) else { continue };
                 let Some((s, true)) = tag_point(cam, ct, size, top) else { continue };
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
                 }
-                want.push((Shown { kind: MarkKind::Health, label: bar.label.clone(), distance: None, focus: focus(s), fade, health: Some(bar.health), bar: BarPx::at(ppu * fade.1) }, s));
+                want.push((Shown { kind: MarkKind::Health, label: bar.label.clone(), distance: None, focus: focus(s), fade, health: Some(bar.health), bar: BarPx::at(ppu * fade.1) }, s, Some(OverHead { reference: bar.reference, mate: false, top })));
             }
         }
         for p in pings.0.iter().filter(|p| p.msg.here(loc)) {
@@ -773,7 +830,7 @@ fn draw(
             let Some((s, _)) = on_screen(cam, ct, size, at) else { continue };
             let s = Vec2::new(s.x.clamp(EDGE.x, 1.0 - EDGE.x), s.y.clamp(EDGE.y, 1.0 - EDGE.y));
             let feet = (space::to_bevy(at).distance(eye) / UNITS_PER_FOOT).round() as i64;
-            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0), health: None, bar: BarPx::default() }, s));
+            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0), health: None, bar: BarPx::default() }, s, None));
         }
     }
     let bc = crate::interface::bc_supported(formats.as_deref());
@@ -783,12 +840,16 @@ fn draw(
         info!("world marks: {}", if arrow.is_some() { "JAM's JVO arrow found: pings use it" } else { "no JVO arrow in the load order: pings use a diamond" });
         *kit = Some(Kit { face, arrow });
     }
-    // Off the HUD's pieces (`crate::safe_zone`): each mark's box over its point.
-    if !want.is_empty() {
+    // Off the HUD's pieces (`crate::safe_zone`): each ping's box over its point. A name tag
+    // or a health bar is not moved: it says whose head it is over, and moved off a piece of
+    // the HUD (the chat, the prompt and the target's meter at the crosshair, a corner
+    // message) it stood beside the body or over another one (the owner, 2026-12-12: bars
+    // and names "slide off somewhere"; §26.115).
+    if want.iter().any(|(_, _, over)| over.is_none()) {
         zone.want();
     }
     if let Some(kit) = kit.as_ref() {
-        for (shown, s) in want.iter_mut() {
+        for (shown, s, _) in want.iter_mut().filter(|(_, _, over)| over.is_none()) {
             let area = mark_box(kit, shown, sf);
             let p = *s * size;
             let d = zone.clear(Rect { min: p + area.min, max: p + area.max });
@@ -803,11 +864,15 @@ fn draw(
         return;
     }
     let Some(kit) = kit.as_ref() else { return };
-    for (k, (shown, s)) in want.iter().enumerate() {
+    for (k, (shown, s, over)) in want.iter().enumerate() {
         // Only moved: its root placed again; only the marks that changed are made again.
         if let Some((was, e)) = last.get(k) {
             if was == shown {
                 commands.entity(*e).insert(root_node(*s, size, sf));
+                // Whose head it is over may change with the mark's look the same.
+                if let Some(over) = over {
+                    commands.entity(*e).insert(*over);
+                }
                 continue;
             }
             commands.entity(*e).despawn();
@@ -820,6 +885,9 @@ fn draw(
         // The root unscaled, so the bar keeps to whole pixels; the words and the arrow in a
         // child scaled by the distance fade, from the bar's top (or the point) up.
         let root = commands.spawn((MarkRoot, crate::safe_zone::SafeZoneIgnore, root_node(*s, size, sf), GlobalZIndex(3))).id();
+        if let Some(over) = over {
+            commands.entity(root).insert(*over);
+        }
         match last.get_mut(k) {
             Some(l) => *l = (shown.clone(), root),
             None => last.push((shown.clone(), root)),
