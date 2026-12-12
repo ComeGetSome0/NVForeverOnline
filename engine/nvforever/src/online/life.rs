@@ -18,10 +18,11 @@
 //!   (`nvf_play::phys::set_walked_through`): players, NPCs and shots pass through it, and
 //!   it is placed on the ground under a player who died in the air. Nobody revives a
 //!   player on a server (`online::downed_body`).
-//! - **Respawn** (§26.103). After the server's wait ([`Settings::respawn_seconds`], 120 by
-//!   default, told with the body) the downed screen offers the nearest spawn point
-//!   ([`nearest`]) and Activate comes back there (`Life::Respawn`); the server, which
-//!   keeps the wait itself, answers with where (`Life::SpawnAt`) and the starting kit.
+//! - **Respawn** (§26.103, §26.114). The downed screen counts the server's wait
+//!   ([`Settings::respawn_seconds`], 120 by default, told with the body) over the nearest
+//!   spawn point's name ([`nearest`]). When the wait is over the server brings the player
+//!   back there itself: nothing is pressed and the client asks for nothing (owner,
+//!   2026-12-12); the server says where (`Life::SpawnAt`) and gives the starting kit.
 //!   With no spawn points, where the player fell: never the server's start place (§20).
 //!   The player's level, perks, skills and quests are as they were; its stand-in is whole
 //!   again (health and limbs), and only a player the server holds dead comes back.
@@ -64,7 +65,7 @@ pub const EMPTY_AFTER: f32 = 60.0;
 /// left standing.
 const ADOPT_EVERY: f32 = 10.0;
 
-/// A dead player can ask to come back after this long (seconds) when the server says
+/// A dead player comes back after this long (seconds) when the server says
 /// nothing else (`respawn-seconds`) [design: the owner's two minutes, 2026-12-11].
 pub const RESPAWN_AFTER: u16 = 120;
 
@@ -73,9 +74,9 @@ pub const RESPAWN_AFTER: u16 = 120;
 /// terminals (`bank::ESP_TERMINAL`)].
 pub const ESP_POINT: &str = "NVFRespawn";
 
-/// The server takes a respawn asked this much before the wait is over (seconds): the
-/// client counts from when it saw its death, a moment after the server did [design].
-const WAIT_SLACK: f32 = 2.0;
+/// A dead player whose wait is over and who cannot come back now (its session not live,
+/// nowhere to send it) is tried again this much later (seconds) [design].
+const RETRY_AFTER: f32 = 10.0;
 
 /// The longest spawn point name offered (characters).
 const NAME_MAX: usize = 48;
@@ -182,13 +183,11 @@ pub struct Lives {
     /// The client: the wait the server told with its body (seconds).
     wait: Option<u16>,
     resolved: Option<Resolved>,
-    /// The client: its death was told, its things went to its body, it asked to come
-    /// back; the spawn points offered and the one chosen.
+    /// The client: its death was told, its things went to its body; the spawn point it
+    /// comes back at (the nearest, the server's choice).
     fell_told: bool,
     emptied: bool,
-    asked: bool,
     points: Vec<String>,
-    choice: usize,
     /// The client: a respawn's trip is asked for, and this player stays dead until its
     /// loading screen is up (frames waited): stood up first, it was seen to get up where it
     /// died and its state there went out before the trip (§26.68).
@@ -200,19 +199,7 @@ pub struct Lives {
 const REVIVE_WAIT_FRAMES: u32 = 30;
 
 impl Lives {
-    /// The client asks to come back (`online::downed_body`, Activate pressed).
-    pub(super) fn ask_respawn(&mut self) -> bool {
-        !std::mem::replace(&mut self.asked, true)
-    }
-
-    /// The client's next spawn point (Jump on the downed screen).
-    pub(super) fn next_point(&mut self) {
-        if !self.points.is_empty() {
-            self.choice = (self.choice + 1) % self.points.len();
-        }
-    }
-
-    /// The client: how long this player waits before it can come back (seconds): the
+    /// The client: how long this player waits before it comes back (seconds): the
     /// server's word once its body is told, [`RESPAWN_AFTER`] until then.
     pub(super) fn wait(&self) -> f32 {
         f32::from(self.wait.unwrap_or(RESPAWN_AFTER))
@@ -223,10 +210,10 @@ impl Lives {
         self.dead.contains(&session)
     }
 
-    /// What the downed screen offers: the chosen point's name, its place in the list
-    /// and the list's length.
-    pub(super) fn offered(&self) -> (Option<String>, usize, usize) {
-        (self.points.get(self.choice).cloned(), self.choice, self.points.len())
+    /// The client: the name of the spawn point this player comes back at (none: where
+    /// the server puts it).
+    pub(super) fn point(&self) -> Option<String> {
+        self.points.first().cloned()
     }
 }
 
@@ -461,7 +448,7 @@ pub(in crate::online) fn lives_server(
             }
         }
         st.bodies.push((body, name(id), now));
-        info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; it can come back in {} s at {}", name(id), carried.len(), set.respawn_seconds, points.first().map_or("where it fell (no spawn points)", String::as_str));
+        info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; it comes back in {} s at {}", name(id), carried.len(), set.respawn_seconds, points.first().map_or("where it fell (no spawn points)", String::as_str));
         super::scripting::emit(nvf_lua::Event::Death { who: super::scripting::who(online_state, &sessions, id), killer: None });
         if let Some(store) = chars.characters.store() {
             store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], carried.len()));
@@ -481,61 +468,62 @@ pub(in crate::online) fn lives_server(
                 }
                 let _ = yaw;
             }
-            // On the operations' path (`server::ops::Act`, §26.45): its session, then its
-            // checks (held dead, somewhere to go), then applied (whole again, the kit as an
-            // operation of its own), then its answer.
+            // Nothing to ask: the server brings a dead player back itself when its wait
+            // is over (below, §26.114). An older client's or a bot's ask changes nothing.
             Life::Respawn { .. } => {
-                let act = match persist.ops.begin(sessions.if_live(id), "respawn") {
-                    Ok(a) => a,
-                    Err(why) => {
-                        warn!("life: {} asks to come back: {why}", name(id));
-                        continue;
-                    }
-                };
-                let Some(dead) = dead else {
-                    warn!("life: {} asks to come back, and the server does not hold it dead: not taken", name(id));
-                    persist.ops.refuse(act);
-                    continue;
-                };
-                // The wait is the server's to keep (`respawn-seconds`).
-                let waited = st.died_at.get(&dead).map_or(f32::MAX, |t| now - t);
-                if waited + WAIT_SLACK < f32::from(set.respawn_seconds) {
-                    warn!("life: {} asks to come back {waited:.0} s after it died, and the wait is {} s: not taken", name(id), set.respawn_seconds);
-                    persist.ops.refuse(act);
-                    continue;
-                }
-                // The nearest where it fell, as offered.
-                let point = match st.order.get(&dead) {
-                    Some(o) => o.first().copied(),
-                    None => nearest(&sim.world, &res.doors, &res.spawns, None),
-                };
-                let Some((m, cell)) = spawn_at(&sim.world, point, st.fell_at.get(&dead).copied(), &res.kit) else {
-                    warn!("life: {} asks to come back, and there is no spawn point and no place it fell: nowhere to send it", name(id));
-                    persist.ops.refuse(act);
-                    continue;
-                };
-                let what = point.map_or_else(|| "where it fell (no spawn points)".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
-                info!("life: {} comes back at {what} ({cell}) with {} stacks", name(id), res.kit.len());
-                super::scripting::emit(nvf_lua::Event::Respawn { who: super::scripting::who(online_state, &sessions, dead) });
-                // Whole again (stage 2).
-                st.dead.remove(&dead);
-                st.died_at.remove(&dead);
-                st.order.remove(&dead);
-                if let Some(a) = online_state.peers.stand_in(id) {
-                    super::holdings::heal_whole(&mut rt.game, a);
-                }
-                let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
-                let actors = super::server::ops::Live::actors_of(&online_state.peers, &sessions);
-                super::server::ops::give_player(&mut persist.ops, &mut chars.characters, actors, &mut sim.world, (id, sessions.live(id)), "kit", &kit);
-                if let Some(store) = chars.characters.store() {
-                    store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
-                }
-                expect(&mut vet.authority, sessions.if_live(id), &m, now);
-                link.send_to(id, repl::pack_life(&m));
-                persist.ops.done(act);
+                debug!("life: {} asks to come back: the server brings it back itself when its wait is over, nothing to take", name(id));
             }
             _ => {}
         }
+    }
+    // A dead player comes back by itself when its wait (`respawn-seconds`) is over: the
+    // server's own step, nothing a client asks for or confirms (owner, 2026-12-12,
+    // §26.114). On the operations' path (`server::ops::Act`, §26.45): its session, then its
+    // checks (somewhere to go), then applied (whole again, the kit as an operation of its
+    // own), then its word to the client (`Life::SpawnAt`). One that cannot come back now
+    // (its session not live, nowhere to send it) is tried again [`RETRY_AFTER`] later.
+    let wait = f32::from(set.respawn_seconds);
+    let due: Vec<nvf_net::sessions::SessionId> = st.died_at.iter().filter(|(s, t)| st.dead.contains(s) && now - **t >= wait).map(|(s, _)| *s).collect();
+    for id in due {
+        let later = now - wait + RETRY_AFTER;
+        let act = match persist.ops.begin(sessions.if_live(id), "respawn") {
+            Ok(a) => a,
+            Err(why) => {
+                warn!("life: {}'s wait is over, and it cannot come back now ({why}): tried again in {RETRY_AFTER:.0} s", name(id));
+                st.died_at.insert(id, later);
+                continue;
+            }
+        };
+        // The nearest where it fell, as told with its body.
+        let point = match st.order.get(&id) {
+            Some(o) => o.first().copied(),
+            None => nearest(&sim.world, &res.doors, &res.spawns, None),
+        };
+        let Some((m, cell)) = spawn_at(&sim.world, point, st.fell_at.get(&id).copied(), &res.kit) else {
+            warn!("life: {}'s wait is over, and there is no spawn point and no place it fell: nowhere to send it, tried again in {RETRY_AFTER:.0} s", name(id));
+            st.died_at.insert(id, later);
+            persist.ops.refuse(act);
+            continue;
+        };
+        let what = point.map_or_else(|| "where it fell (no spawn points)".to_string(), |r| res.names.get(&r).cloned().unwrap_or_default());
+        info!("life: {} comes back at {what} ({cell}) with {} stacks, {wait:.0} s after it died (the server's own step, nothing asked)", name(id), res.kit.len());
+        super::scripting::emit(nvf_lua::Event::Respawn { who: super::scripting::who(online_state, &sessions, id) });
+        // Whole again (stage 2).
+        st.dead.remove(&id);
+        st.died_at.remove(&id);
+        st.order.remove(&id);
+        if let Some(a) = online_state.peers.stand_in(id) {
+            super::holdings::heal_whole(&mut rt.game, a);
+        }
+        let kit: Vec<(u32, i32)> = res.kit.iter().map(|(f, n)| (f.0, *n)).collect();
+        let actors = super::server::ops::Live::actors_of(&online_state.peers, &sessions);
+        super::server::ops::give_player(&mut persist.ops, &mut chars.characters, actors, &mut sim.world, (id, sessions.live(id)), "kit", &kit);
+        if let Some(store) = chars.characters.store() {
+            store.audit("respawn", &name(id), &format!("at {what} ({cell})"));
+        }
+        expect(&mut vet.authority, sessions.if_live(id), &m, now);
+        link.send_to(id, repl::pack_life(&m));
+        persist.ops.done(act);
     }
     // Bodies the server does not count: a restart left them standing (the database keeps
     // them, `server::placed`). Counted from now.
@@ -607,12 +595,6 @@ pub fn lives_client(
             link.send_reliable(None, repl::pack_life(&Life::Fell { cell, pos: s.pos, yaw: s.rot[2] }));
         }
     }
-    if st.asked {
-        st.asked = false;
-        let choice = u8::try_from(st.choice).unwrap_or(0);
-        info!("life: this player asks to come back at {}", st.points.get(st.choice).map_or("the server's place", String::as_str));
-        link.send_reliable(None, repl::pack_life(&Life::Respawn { choice }));
-    }
     for (_, m) in heard {
         match m {
             // The server says this player died (stage 2): it dies here if it has not (a
@@ -621,7 +603,6 @@ pub fn lives_client(
                 st.emptied = true;
                 st.wait = Some(wait);
                 st.points = points;
-                st.choice = 0;
                 if !dead {
                     info!("life: the server says this player died: it dies here too");
                     let _ = rt.game.kill(FormId::PLAYER_REF, None);
@@ -639,9 +620,12 @@ pub fn lives_client(
                         chars.characters.excuse(item.0, n);
                     }
                 }
-                info!("life: this player's things ({moved} stacks) are in its body {container:#010X}; it can come back in {wait} s at {}", st.points.first().map_or("where it fell", String::as_str));
+                info!("life: this player's things ({moved} stacks) are in its body {container:#010X}; it comes back in {wait} s at {}", st.points.first().map_or("where it fell", String::as_str));
             }
             Life::SpawnAt { world, interior, pos, yaw, kit } => {
+                // Asked anew: a death the server told in this same frame (a wait of 0 s)
+                // is a death too.
+                let dead = rt.game.is_dead(FormId::PLAYER_REF);
                 if dead {
                     st.revive = Some(0);
                 }
@@ -659,7 +643,6 @@ pub fn lives_client(
                 st.fell_told = false;
                 st.emptied = false;
                 st.points.clear();
-                st.choice = 0;
             }
             _ => {}
         }
@@ -707,15 +690,9 @@ mod tests {
     }
 
     #[test]
-    fn the_next_point_goes_round_and_none_offers_nothing() {
-        let mut l = Lives { points: vec!["A".into(), "B".into()], ..Default::default() };
-        assert_eq!(l.offered(), (Some("A".into()), 0, 2));
-        l.next_point();
-        l.next_point();
-        l.next_point();
-        assert_eq!(l.offered(), (Some("B".into()), 1, 2));
-        let mut none = Lives::default();
-        none.next_point();
-        assert_eq!(none.offered(), (None, 0, 0));
+    fn the_point_shown_is_the_nearest_and_none_shows_nothing() {
+        let l = Lives { points: vec!["A".into(), "B".into()], ..Default::default() };
+        assert_eq!(l.point(), Some("A".into()));
+        assert_eq!(Lives::default().point(), None);
     }
 }

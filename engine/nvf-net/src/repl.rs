@@ -1306,9 +1306,12 @@ pub enum Life {
     /// Server to client: its body is `container`; the client puts what it carried in it
     /// ([`Stash::Put`]). `points`: the spawn points' names, nearest first (at most
     /// [`POINTS_MAX`], each at most [`POINT_NAME_MAX`] bytes). `wait`: the seconds its
-    /// player waits before it can come back (the server's `respawn-seconds`).
+    /// player waits before the server brings it back (the server's `respawn-seconds`).
     Body { container: u32, points: Vec<String>, wait: u16 },
     /// Client to server: the player asks to come back at `choice` of the points offered.
+    /// No longer acted on: the server brings a dead player back itself when its wait is
+    /// over, and the game does not send this (online-server.md §26.114); kept so that the
+    /// wire stays as it was (netbot's `respawn` still sends it, to no effect).
     Respawn { choice: u8 },
     /// Server to client: come back here (an exterior's worldspace, or 0 and an interior
     /// cell), with `kit` (form, count; at most [`KIT_MAX`]).

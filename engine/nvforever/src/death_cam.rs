@@ -305,12 +305,13 @@ pub(crate) fn watch(
             }
         }
         (Some(d), false) => {
-            // Down in online play and revived: the black goes slowly (module notes).
+            // Down in online play and back up (a respawn: nobody is revived, §26.111):
+            // the black goes slowly (module notes).
             if cam.downed_online {
                 let from = black_at(d.real);
                 if from > 0.0 {
                     cam.revived = Some((from, 0.0));
-                    info!("death camera: revived in online play with the screen {:.0}% black: it comes back over {REVIVED_FADE:.1} s after {REVIVED_HOLD:.1} s", from * 100.0);
+                    info!("death camera: respawned in online play with the screen {:.0}% black: it comes back over {REVIVED_FADE:.1} s after {REVIVED_HOLD:.1} s", from * 100.0);
                 }
             }
             if let Some((root, _)) = d.body {
