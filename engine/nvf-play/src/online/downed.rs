@@ -3,11 +3,13 @@
 //! camera fades the view to black (`nvforever`'s `death_cam.rs`), and on it, centred, the
 //! Life Giver perk picture in the HUD's colour with one or two lines in the HUD's font:
 //!
-//! - while the respawn waits: "Respawn in 42" over "or wait for a revive", the picture
+//! - while the respawn waits: "Respawn in 42" over "at <spawn point>", the picture
 //!   dimmed (4A);
-//! - once it can: "E) Respawn by <name>" over "or wait for a revive", E being the
-//!   Activate control as bound (4B);
-//! - while another player revives this one: "<name> is reviving you" (4D).
+//! - once it can: "E) Respawn at <spawn point>", E being the Activate control as bound
+//!   (4B).
+//!
+//! Nobody revives a player (owner, 2026-12-12, online-server.md §26.111): a dead player
+//! only waits and comes back at a spawn point.
 //!
 //! What to show is written by `nvforever`'s `online.rs` ([`DownedScreen`]); this module
 //! only draws it. No backing and no border: the black is the death camera's.
@@ -47,13 +49,7 @@ const SMALL: f32 = 0.72;
 /// What the downed screen says now.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Downed {
-    /// The respawn waits this many seconds more.
-    Waiting { seconds: u32 },
-    /// The player can respawn beside `by` (`None`: where the game puts it).
-    Ready { by: Option<String> },
-    /// Another player is reviving this one.
-    Reviving { by: String },
-    /// Dead on an online server (nobody revives there): it comes back in `seconds` (0:
+    /// Dead on an online server (nobody is revived): it comes back in `seconds` (0:
     /// now) at `point`, `index` of `count` spawn points (none: where the server puts it).
     Online { seconds: u32, point: Option<String>, index: usize, count: usize },
 }
@@ -62,12 +58,7 @@ impl Downed {
     /// The lines shown, given the Activate and Jump controls' prompts (`"E)"`), and
     /// whether the picture is dimmed.
     pub fn lines(&self, key: &str, next: &str) -> (String, Option<String>, bool) {
-        const WAIT: &str = "or wait for a revive";
         match self {
-            Downed::Waiting { seconds } => (format!("Respawn in {seconds}"), Some(WAIT.into()), true),
-            Downed::Ready { by: Some(n) } => (format!("{key} Respawn by {n}"), Some(WAIT.into()), false),
-            Downed::Ready { by: None } => (format!("{key} Respawn"), Some(WAIT.into()), false),
-            Downed::Reviving { by } => (format!("{by} is reviving you"), None, false),
             Downed::Online { seconds, point, .. } if *seconds > 0 => (format!("Respawn in {seconds}"), point.as_ref().map(|p| format!("at {p}")), true),
             Downed::Online { point: Some(p), index, count, .. } => (format!("{key} Respawn at {p}"), (*count > 1).then(|| format!("{next} Next spawn point ({}/{count})", index + 1)), false),
             Downed::Online { point: None, .. } => (format!("{key} Respawn"), None, false),
@@ -179,10 +170,7 @@ mod tests {
 
     #[test]
     fn the_lines_follow_the_mockups() {
-        assert_eq!(Downed::Waiting { seconds: 42 }.lines("E)", "Space)"), ("Respawn in 42".into(), Some("or wait for a revive".into()), true));
-        assert_eq!(Downed::Ready { by: Some("Emi".into()) }.lines("F)", "Space)"), ("F) Respawn by Emi".into(), Some("or wait for a revive".into()), false));
-        assert_eq!(Downed::Reviving { by: "Emi".into() }.lines("E)", "Space)"), ("Emi is reviving you".into(), None, false));
-        // An online server's dead player: no revive, a spawn point to choose.
+        // An online server's dead player: no revive, a spawn point to come back at.
         let at = |seconds, count| Downed::Online { seconds, point: Some("Goodsprings".into()), index: 0, count };
         assert_eq!(at(3, 2).lines("E)", "Space)"), ("Respawn in 3".into(), Some("at Goodsprings".into()), true));
         assert_eq!(at(0, 2).lines("E)", "Space)"), ("E) Respawn at Goodsprings".into(), Some("Space) Next spawn point (1/2)".into()), false));

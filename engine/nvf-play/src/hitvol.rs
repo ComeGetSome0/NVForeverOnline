@@ -104,8 +104,7 @@ pub struct ActorBoundsCandidate;
 /// placed nor created references, so [`SimState::is_actor`] never accepts them, yet a shot
 /// must meet them like any body for friendly fire (owner's playtest 119, item 158: a
 /// guest's shots went through the host). They get a hit volume, part capsules and a block
-/// (in each other's way, the owner's online test of 2026-11-28; not while down, for a
-/// revive), but are not among the living actors
+/// (in each other's way, the owner's online test of 2026-11-28; not while down), but are not among the living actors
 /// (no "enemies nearby" refusal, no combat music from a fellow player) [design].
 pub const PLAYER_PUPPETS: std::ops::Range<u32> = 0xFE00_C000..0xFE00_C100;
 
@@ -446,7 +445,7 @@ fn sync_volumes(
         // In the player's way where its body is now, unless the character controller
         // walks it (its block is where its character is, `crate::player`).
         // Another player is in the way too (the owner's online test of 2026-11-28), but not
-        // one down: the others reach its body to revive it.
+        // one down: its body is in nobody's way.
         let down_puppet = puppet && mates.as_deref().is_some_and(|m| m.mates.iter().any(|x| x.reference == id && x.down));
         if !dead && id != FormId::PLAYER_REF.0 && !down_puppet && !phys.npcs.contains_key(&id) && !blocks.in_nobodys_way.contains(&id) {
             let mut block = blocking::block_for(id, lo, hi, posed.and_then(|p| blocking::torso(&p.segments)));

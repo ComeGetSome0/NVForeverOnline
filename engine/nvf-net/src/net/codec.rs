@@ -57,9 +57,6 @@ pub(super) enum Msg {
     /// A guest lit campfire `reference` (or kept it burning): to the host, which lights it
     /// and lists it ([`LIST_CAMPFIRE`]).
     Campfire { reference: u32 },
-    /// Player `by` revived player `target` (who is down); `perks`: the reviver's online
-    /// perks that act on the revived ([`revive_perk`]).
-    Revive { target: PlayerId, by: PlayerId, perks: u8 },
     /// Player `id` at a minigame table: what it shows (a view, the newest wins) or an
     /// action for the table's owner (`game` with [`TABLE_ACTION`]). `table` names the
     /// table (a casino's FormID, a dartboard's reference), `blob` is the game's own
@@ -240,12 +237,6 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
             b.push(20);
             b.extend_from_slice(&reference.to_le_bytes());
             b.push(u8::from(*open));
-        }
-        Msg::Revive { target, by, perks } => {
-            b.push(14);
-            b.extend_from_slice(&target.to_le_bytes());
-            b.extend_from_slice(&by.to_le_bytes());
-            b.push(*perks);
         }
         Msg::Table { id, table, game, seq, blob } => {
             b.push(15);
@@ -704,7 +695,7 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
             Msg::Hit { id, hit: r.take(len)?.to_vec() }
         }
         12 => Msg::Unlock { reference: r.u32()?, terminal: r.u8()? != 0 },
-        14 => Msg::Revive { target: r.u32()?, by: r.u32()?, perks: r.u8()? },
+        // 14 was a player reviving another: gone with protocol 194 (nobody is revived).
         15 => {
             let (id, table, game, seq) = (r.u32()?, r.u32()?, r.u8()?, r.u32()?);
             let len = r.u16()? as usize;

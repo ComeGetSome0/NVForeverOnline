@@ -393,8 +393,9 @@ server.
   XMarker or XMarkerHeading) or a place (worldspace or cell, position, heading). The
   first player join uses the server's first-join list (another setting) the same way.
 
-P1 keeps co-op's rule: a downed player is revived by another or respawns beside the
-server's own player, at the start place.
+P1 kept co-op's rule (a downed player revived by another, or respawning beside the
+server's own player at the start place); that is gone: the respawn is §26.103's, and the
+revive was taken out of the code in §26.111.
 
 ## 12. Phases
 
@@ -8056,3 +8057,40 @@ passes built alone (the engine's test build not run). **For the batch's live che
 trace of §26.109 on a settler's walk to its end: every state moving until the stop. To
 tell it apart on batch 6's build: `NVF_SERVER_CALM_FRAMES=1` on the server should take
 the end-of-walk breaks away there.
+
+### 26.111 Revive taken out: a dead player only waits and respawns (2026-12-12, online/no-revive-0)
+
+Owner, 2026-12-12: "надо вырезать revive". On a server nobody was meant to be revived
+since P7 (§11.1), but co-op's revive was still in the code, and part of it still worked.
+
+- **What a player still met** [observed: the code as of batch 6, not a run]: aiming at a
+  dead player's body gave the rollover "E) Revive <name> (Stimpak)" (`nvf_play`'s
+  `online::social::target` did not ask whether a server is played on); E did nothing
+  there, and the rollover took Activate from whatever lay under it. A client's
+  `Msg::Revive` was still passed on by the server to the player it named, whose game
+  then stood its dead character up (`Event::Revived`, `Game::resurrect`) while the
+  server went on holding it dead: a client that sent it (netbot's `revive`, or a changed
+  client) could bring anyone back past the 120 s wait and the spawn points.
+- **Taken out**: the message (`Msg::Revive`, kind 14, `Event::Revived`,
+  `Session::send_revive`, the `revive_perk` bits; **protocol 193 → 194**, the golden
+  packets written anew), netbot's `revive` command, the rollover and its action
+  (`Action::Revive`, `ReviveKit`, the greyed "[No Stimpak]" prompt), the downed screen's
+  co-op lines ("or wait for a revive", "Respawn by <name>", "<name> is reviving you":
+  only the server's wait and spawn point are left), co-op's own 60 s respawn beside
+  another player, the notes "<name> is down: go to them and revive them", and the
+  revived player's get-up with the camera following the body (`player_knockdown.rs`).
+- **Kept**: `online/client/revive.rs` under its name, now only the get-up of a player
+  knocked down by a blast on the others' screens (`flag::LYING`); the death camera's
+  slow lift of the black after a respawn; the Revive Unconscious Companions tweak
+  (Stewie's, a single-player rule for companions, not a player's revive).
+- **The two revive perks** (Healing Hands, Quack Surgeon, §"online perks") did nothing
+  without a revive. Their records stay so that a character who took one still holds a
+  perk the data knows, but they are not playable (nobody is offered them) and their
+  descriptions say they are retired [design: mine; the owner may want them given a new
+  use or the taken ones refunded].
+- **Checked**: clippy only (nvf-net, nvf-play, nvforever, fnv-game) and nvf-net's own
+  tests for the golden packets. **For the batch's live check**: a dead player's body
+  shows no "Revive" rollover and the bag under it opens; the downed screen says
+  "Respawn in N" over "at <point>", then "E) Respawn at <point>"; a player knocked down
+  by an explosion still gets up on both screens; netbot's `fell` then `respawn` still
+  works; old clients (protocol 193) are refused.

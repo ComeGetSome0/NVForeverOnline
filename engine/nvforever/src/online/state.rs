@@ -176,7 +176,7 @@ pub(crate) struct ClientReplication {
 }
 
 /// What a player's game shows of the online game besides the world (stage 5): its own
-/// downed and respawn notices, the revive offer, its standing and name-tag range as the
+/// downed and respawn notices, its standing and name-tag range as the
 /// server set them, the server's lines and the replication line on screen. Read and set
 /// only by the player's game; the server never reads it, and nothing here drives a
 /// character. Inserted for both roles; a server leaves it empty.
@@ -192,10 +192,6 @@ pub(crate) struct ClientPresentation {
     /// A player's: how far the other players' name tags are seen at most (game units), as
     /// the server last said (`standing`, §26.38).
     pub(in crate::online) tag_range: Option<u16>,
-    /// The downed player this one was last told it can revive.
-    pub(in crate::online) revive_offer: Option<nvf_net::net::PlayerId>,
-    /// Revived by this player (name), shown on the black until it lifts.
-    pub(in crate::online) revived_by: Option<String>,
     /// A guest's: the lines the host's NPCs are saying, and when they came.
     pub(in crate::online) host_lines: Option<(f32, Vec<nvf_net::net::LineView>)>,
     pub(in crate::online) repl_hud: Option<String>,

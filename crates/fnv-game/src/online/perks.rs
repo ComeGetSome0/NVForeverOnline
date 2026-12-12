@@ -1,23 +1,22 @@
 //! Online perks (the online fork's own, queue item 65, owner 2026-11-06): two perks that
-//! only mean something with another player, and the items a revive uses.
+//! only meant something with a revive, which is gone (owner, 2026-12-12: nobody revives
+//! a player online, docs/design/online-server.md §26.111), and what the other players'
+//! companion perks give.
 //!
 //! - **The perks** are NVForever's own records, put into the game's data when it is built
 //!   ([`add`]), with FormIDs no plugin uses ([`HEALING_HANDS`], [`QUACK_SURGEON`]): there
-//!   is no NVForever patch plugin yet to carry them [design]. Each is one rank, playable,
+//!   is no NVForever patch plugin yet to carry them [design]. Each is one rank,
 //!   level [`LEVEL`], and requires Medicine 30 and Charisma 5 (the owner's requirements)
 //!   written as the masters write a requirement (GetPermanentActorValue ≥ n on the
 //!   subject) [observed: Rapid Reload's two conditions, Guns 30 and Agility 5, at level
 //!   2: the one perk of the masters with a 30 skill and a 5 S.P.E.C.I.A.L., so the same
 //!   level here]. Their names, descriptions and pictures are NVForever's words and
 //!   drawings (LEGAL.md: nothing transcribed).
-//! - **Only in online play**: out of a session they are listed but cannot be taken
-//!   (`crate::levelup::PerkSheet::of_player`, [`Game::online_session`]) [design: the
-//!   queue's "show as unavailable"].
-//! - **Healing Hands**: a player revived by one who has it is also cured of all
-//!   radiation, as RadAway's full course does (Rad level to 0) (nvforever `online.rs`).
-//! - **Quack Surgeon**: a revive may use an alcoholic drink in place of a Stimpak
-//!   ([`revive_item`]): a drink first, the least worth of those carried, a Stimpak only
-//!   when there is none.
+//! - **Retired**: Healing Hands (a revived player was cured of its rads) and Quack
+//!   Surgeon (a revive could use a drink for a Stimpak) acted only on a revive. Their
+//!   records stay, not playable, so that a character who took one still has a perk the
+//!   data knows; nobody is offered them at a level-up
+//!   (`crate::levelup::PerkSheet::of_player`) and they do nothing.
 //! - **The others' companion perks** ([`FromOthers`]): each player is the others'
 //!   companion. Its Companion Nerve comes from the others' Charisma (the highest of the
 //!   others in the session, wherever they are: one leader's, as a companion has one)
@@ -33,11 +32,6 @@
 //!   their data (they act on factions and creatures) [observed]; Lonesome Road's own
 //!   perk counts teammates (GetPlayerTeammateCount), and the other players are not
 //!   counted there [design: left as it is].
-//! - **What is alcohol**: an ingestible of equip type Alcohol (ETYP 13) [documented:
-//!   xEdit wbEquipTypeEnum] with an effect whose Editor ID is `ChemRedINAlcohol`
-//!   [observed: every drink of FalloutNV.esm and the DLCs has it (Beer, Whiskey, Vodka,
-//!   Wine, Scotch, Dixon's Whiskey, Absinthe, Moonshine, Wasteland Tequila…); the
-//!   scorpion poisons and Datura Antivenom are also of equip type 13 and have not].
 
 use crate::cond::{Cmp, Condition, Operand, RunOn};
 use crate::data::{GameData, PerkDef};
@@ -52,8 +46,6 @@ pub const HEALING_HANDS: FormId = FormId(0xFE00_B001);
 pub const QUACK_SURGEON: FormId = FormId(0xFE00_B002);
 /// Both perks' level (see the module notes).
 pub const LEVEL: u8 = 2;
-/// The Stimpak [observed: FalloutNV.esm 00015169].
-pub const STIMPAK: FormId = FormId(0x0001_5169);
 /// GetPermanentActorValue's condition index [observed: the masters' requirements, 495].
 const GET_PERMANENT_ACTOR_VALUE: u16 = 0x1EF;
 /// The pictures: NVForever's own, in its texture folder (installed beside the engine's
@@ -74,7 +66,7 @@ fn perk(name: &str, description: &str, icon: &str) -> PerkDef {
         is_trait: false,
         min_level: LEVEL,
         ranks: 1,
-        playable: true,
+        playable: false,
         hidden: false,
         conditions: Some(vec![at_least(MEDICINE, 30.0), at_least(CHARISMA, 5.0)]),
         entries: Vec::new(),
@@ -87,7 +79,7 @@ pub fn add(data: &mut GameData) {
         HEALING_HANDS,
         perk(
             "Healing Hands",
-            "Online only. Your touch does more than patch a friend up: anyone you revive gets back on their feet with every rad flushed out of their system.",
+            "Retired: nobody is revived in online play any more, so this perk does nothing.",
             HEALING_HANDS_ICON,
         ),
     );
@@ -95,7 +87,7 @@ pub fn add(data: &mut GameData) {
         QUACK_SURGEON,
         perk(
             "Quack Surgeon",
-            "Online only. Who needs a Stimpak? You can revive a downed friend with a bottle of liquor instead. A Stimpak is used only when you have nothing to drink.",
+            "Retired: nobody is revived in online play any more, so this perk does nothing.",
             QUACK_SURGEON_ICON,
         ),
     );
@@ -110,50 +102,9 @@ pub fn has(g: &Game, perk: FormId) -> bool {
     g.player.perks.get(&perk).is_some_and(|&r| r > 0)
 }
 
-/// Healing Hands on the revived player: its rads go to 0 (as a growing value moves,
-/// `RestoreActorValue RadiationRads`). The rads it had.
-pub fn cure_rads(g: &mut Game) -> f64 {
-    use crate::aid::RAD_LEVEL;
-    let rads = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, RAD_LEVEL).unwrap_or(0.0);
-    if rads > 0.0 {
-        let _ = crate::functions::actor::shift_growing(g, FormId::PLAYER_REF, RAD_LEVEL, -rads);
-    }
-    rads
-}
-
 /// Whether `perk` is one of the online perks.
 pub fn is_online_perk(perk: FormId) -> bool {
     perk == HEALING_HANDS || perk == QUACK_SURGEON
-}
-
-/// Whether `item` is an alcoholic drink (see the module notes).
-pub fn is_alcohol(data: &GameData, item: FormId) -> bool {
-    const ALCOHOL: i64 = 13;
-    data.ingestibles.get(&item).is_some_and(|i| i.equip_type == ALCOHOL)
-        && data.effect_items.get(&item).is_some_and(|effects| effects.iter().any(|e| data.edid_of.get(&e.effect).is_some_and(|n| n.eq_ignore_ascii_case("ChemRedINAlcohol"))))
-}
-
-/// What the player revives with: with Quack Surgeon the least worth drink carried, else
-/// a Stimpak if carried; `None` with neither. `carried` is the player's inventory (item,
-/// count).
-pub fn revive_item(g: &Game, carried: impl IntoIterator<Item = (FormId, i32)>) -> Option<FormId> {
-    let quack = has(g, QUACK_SURGEON);
-    let mut stimpak = false;
-    let mut drink: Option<(i32, FormId)> = None;
-    for (item, n) in carried {
-        if n <= 0 {
-            continue;
-        }
-        if item == STIMPAK {
-            stimpak = true;
-        } else if quack && is_alcohol(g.data, item) {
-            let worth = g.data.ingestibles.get(&item).map_or(0, |i| i.value);
-            if drink.is_none_or(|(w, f)| (worth, item.0) < (w, f.0)) {
-                drink = Some((worth, item));
-            }
-        }
-    }
-    drink.map(|(_, f)| f).or(stimpak.then_some(STIMPAK))
 }
 
 /// What the other players' companion perks give this player (see the module notes).
@@ -298,12 +249,12 @@ mod tests {
     }
 
     #[test]
-    fn the_online_perks_need_medicine_and_charisma() {
+    fn the_online_perks_are_kept_but_not_offered() {
         let p = perk("x", "y", "z");
-        assert_eq!((p.min_level, p.ranks, p.playable), (LEVEL, 1, true));
+        assert_eq!((p.min_level, p.ranks, p.playable), (LEVEL, 1, false));
         let c = p.conditions.unwrap();
         assert_eq!(c.len(), 2);
         assert!(c.iter().all(|c| c.function == GET_PERMANENT_ACTOR_VALUE && c.cmp == Cmp::Ge));
-        assert!(is_online_perk(HEALING_HANDS) && is_online_perk(QUACK_SURGEON) && !is_online_perk(STIMPAK));
+        assert!(is_online_perk(HEALING_HANDS) && is_online_perk(QUACK_SURGEON) && !is_online_perk(FormId(0x0001_5169)));
     }
 }

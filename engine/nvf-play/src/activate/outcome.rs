@@ -56,11 +56,6 @@ pub enum Action {
     /// Another player in online play (the fork): E opens the interaction wheel
     /// (`crate::online::social`), not the world's activation.
     Player,
-    /// Another player down in online play, aimed at where the body lies: E revives them
-    /// (`nvforever`'s `online.rs`), not the world's activation, using `with` (its name: a
-    /// Stimpak, or a drink with Quack Surgeon, `fnv_game::online::perks::revive_item`);
-    /// `None`: this player has nothing to revive with.
-    Revive { with: Option<String> },
     /// An online guest at an NPC the host's active quest is on: the host leads it, so E only
     /// says to wait for them (`host`: the host's name; owner, item 130 Q1).
     HostOnly { host: String },
@@ -126,8 +121,6 @@ impl Action {
             Action::Inaccessible => "Inaccessible".into(),
             // [design: the owner's "an interact prompt (like Talk on NPCs)", 2026-11-04]
             Action::Player => "Interact".into(),
-            // [design: queue item 29, the game's own rollover with the verb]
-            Action::Revive { .. } => "Revive".into(),
             // [design: owner, item 130: "Wait for <host name>"]
             Action::HostOnly { host } => format!("Wait for {host}"),
             // Our word for the tweak's prompt.
@@ -144,8 +137,6 @@ pub fn prompt(name: &str, action: &Action) -> (String, String) {
     match action {
         Action::Take { count } if *count > 1 => (action.label(), format!("{name} ({count})")),
         Action::Travel { to: Some(to) } => ("Open".into(), to.clone()),
-        // [design: the owner, 2026-11-06: "E) Revive <name> (Stimpak)"]
-        Action::Revive { with: Some(with) } => (action.label(), format!("{name} ({with})")),
         _ => (action.label(), name.to_string()),
     }
 }

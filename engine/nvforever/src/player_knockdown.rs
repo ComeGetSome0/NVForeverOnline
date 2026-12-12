@@ -10,11 +10,7 @@
 //!   §5.4]: while the body flies and lies the camera stays exactly where it was when the
 //!   player fell, not turning: at the eye in first person, which then shows the body from
 //!   outside (the view leaves first person), and where the third-person camera was in third
-//!   person. A revived player (online, NVForever's own) is followed
-//!   instead: the camera moves behind and above the body on the side it already looked from
-//!   ([`CHASE_BACK`], [`CHASE_UP`]) and keeps looking at it (halfway from the pelvis to
-//!   the head), so the player sees their own fall, and getting up [design: owner
-//!   2026-11-05]. Otherwise, for the getting up the view is the third-person camera
+//!   person. For the getting up the view is the third-person camera
 //!   behind the player (in first person too: the view is put in third person each frame
 //!   over the held controls' first person), and a first-person view comes back once the
 //!   player stands.
@@ -71,26 +67,14 @@ pub struct PlayerKnockdown {
     /// Knockdowns shown and get-up clips played, for the exit report.
     shown: u32,
     clips: u32,
-    /// Online: another player revived this one where the body lies (`online_state.rs`). The next
-    /// frame knocks the player down in that pose, so they get up followed by the camera,
-    /// the camera following the body.
-    pub revived: bool,
-    /// The knockdown being started is that revive's.
-    reviving: bool,
 }
 
 impl PlayerKnockdown {
-    /// Revived in online play, the body still lies: about to get up (`online_state.rs`, the others'
-    /// copies of this player wait for it, `online_state/revive.rs`).
-    pub fn revive_lying(&self) -> bool {
-        self.revived || self.reviving || self.down.as_ref().is_some_and(|d| d.revive && matches!(d.phase, Phase::Lying))
-    }
-
-    /// The body lies, about to get up: knocked down (a blast, a revive) and not yet
-    /// rising. Online tells the others (`flag::LYING`), whose copies of this player get up
-    /// when it does (`online_state/revive.rs`).
+    /// The body lies, about to get up: knocked down (a blast) and not yet rising. Online
+    /// tells the others (`flag::LYING`), whose copies of this player get up when it does
+    /// (`online/client/revive.rs`).
     pub fn lying(&self) -> bool {
-        self.revive_lying() || self.down.as_ref().is_some_and(|d| matches!(d.phase, Phase::Lying))
+        self.down.as_ref().is_some_and(|d| matches!(d.phase, Phase::Lying))
     }
 
     /// The body lies as a ragdoll: `player_body.rs` leaves it alone.
@@ -134,9 +118,6 @@ struct Down {
     real: f32,
     /// The camera as it was when the player fell: it stays there while the body lies.
     held: Option<Transform>,
-    /// A revive: the camera follows the body from this side (game space, flat, unit), and
-    /// its last place.
-    chase: Option<(Vec2, Option<Transform>)>,
     /// The side the body was seen lying on.
     face_up: Option<bool>,
     /// The ragdoll's last pose, each rig node in the space of the rig root's parent, and
@@ -145,8 +126,6 @@ struct Down {
     parent: Option<Affine3A>,
     /// When the get-up clip was first seen playing (real seconds since the fall).
     seen_at: Option<f32>,
-    /// An online revive's knockdown.
-    revive: bool,
 }
 
 /// How long the get-up takes to go from the ragdoll's last pose to its clip (real
@@ -251,16 +230,6 @@ fn watch(
     let me = FormId::PLAYER_REF;
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let kd = &mut *kd;
-    // Revived in online play: down again at once, in the pose the body lies in (no shove), to
-    // get up from it. Not while still dead or the death camera still has the body.
-    if kd.revived && !rt.game.is_dead(me) && !death.down() {
-        kd.revived = false;
-        if kd.down.is_none() && rt.game.knock_down(me, None, [0.0; 3]) {
-            kd.reviving = true;
-            kd.outside_before = false;
-            info!("player knockdown: revived where the body lies: the player gets up from it");
-        }
-    }
     let knocked = rt.game.knockout(me);
     // Killed while down, or the knockdown gone (a load, ResurrectActor): let go.
     if kd.down.is_some() && (rt.game.is_dead(me) || death.down() || knocked.is_none()) {
@@ -323,18 +292,7 @@ fn watch(
         kd.shown += 1;
         // The camera as the player fell (the eye in first person): it stays there.
         let held = cams.single().ok().copied();
-        // A revive: followed, from the side the camera already looks from.
-        let reviving = std::mem::take(&mut kd.reviving);
-        let from_camera = || {
-            let pelvis = body.as_ref().and_then(|(_, rig)| bone_at(rig, &globals, "Bip01 Pelvis"))?;
-            let (c, p) = (space::to_game(held?.translation), space::to_game(pelvis));
-            Some(Vec2::new(c[0] - p[0], c[1] - p[1]))
-        };
-        let chase = reviving.then(from_camera).flatten().or(reviving.then_some(Vec2::NEG_Y)).filter(|_| body.is_some()).map(|back| (back.try_normalize().unwrap_or(Vec2::NEG_Y), None));
-        if chase.is_some() {
-            info!("player knockdown: {}: the camera follows the body", if reviving { "a revive" } else { "a knockdown" });
-        }
-        kd.down = Some(Down { was_first: was_first && body.is_some(), outside: !was_first, body, phase: Phase::Lying, real: 0.0, held, chase, face_up: None, from: None, parent: None, seen_at: None, revive: reviving });
+        kd.down = Some(Down { was_first: was_first && body.is_some(), outside: !was_first, body, phase: Phase::Lying, real: 0.0, held, face_up: None, from: None, parent: None, seen_at: None });
         return;
     }
     let d = kd.down.as_mut().expect("checked");
@@ -456,45 +414,14 @@ fn watch(
     }
 }
 
-/// How far behind the body and above its middle the camera follows a revived player,
-/// game units [design].
-pub const CHASE_BACK: f32 = 170.0;
-pub const CHASE_UP: f32 = 70.0;
-/// How quickly the following camera closes on its place (per second) [design].
-const CHASE_RATE: f32 = 5.0;
-
 /// While the body lies, hold the camera where it was when the player fell, and while the
-/// player gets up leave it to the third-person camera; a revived player is followed
-/// throughout (see the module notes).
+/// player gets up leave it to the third-person camera (see the module notes).
 pub(crate) fn follow(
-    real: Res<Time<Real>>,
     mut kd: ResMut<PlayerKnockdown>,
-    mut phys: ResMut<PhysState>,
-    globals: Query<&GlobalTransform>,
     mut cams: Query<&mut Transform, With<PlayerCamera>>,
 ) {
     let Some(d) = kd.down.as_mut() else { return };
     let Ok(mut t) = cams.single_mut() else { return };
-    // A revived player is followed through the getting up too.
-    if let Some((back, last)) = d.chase.as_mut() {
-        // Between the pelvis and the head: on the ground while the body lies, the chest
-        // once it stands.
-        let bones = d.body.as_ref().and_then(|(_, rig)| Some((bone_at(rig, &globals, "Bip01 Pelvis")?, bone_at(rig, &globals, "Bip01 Head")?)));
-        let Some((pelvis, head)) = bones else { return };
-        let pelvis = (pelvis + head) * 0.5;
-        let p = space::to_game(pelvis);
-        let at = space::to_bevy([p[0] + back.x * CHASE_BACK, p[1] + back.y * CHASE_BACK, p[2] + CHASE_UP]);
-        let at = crate::death_cam::clear(&mut phys, pelvis, at);
-        let want = Transform::from_translation(at).looking_at(pelvis, Vec3::Y);
-        let k = 1.0 - (-real.delta_secs() * CHASE_RATE).exp();
-        let from = last.unwrap_or(*t);
-        let out = Transform { translation: from.translation.lerp(want.translation, k), rotation: from.rotation.slerp(want.rotation, k).normalize(), scale: Vec3::ONE };
-        if out.translation.is_finite() && out.rotation.is_finite() {
-            *last = Some(out);
-            *t = out;
-        }
-        return;
-    }
     if !matches!(d.phase, Phase::Lying) {
         return;
     }

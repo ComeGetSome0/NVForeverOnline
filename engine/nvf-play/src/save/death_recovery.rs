@@ -104,10 +104,10 @@ pub(super) fn update(world: &mut World) {
     if world.contains_resource::<PendingEngine>() {
         return;
     }
-    // In online play a player at 0 Health is down, waiting to be revived: online's own rules
+    // In online play a player at 0 Health is down, waiting to respawn: online's own rules
     // decide what follows (`crate::online::progress`: everyone down loads the last shared
     // save, a guest down alone its own last save). Recovering here would send a downed
-    // player to the Load menu mid-revive and race the host's shared-save load (private
+    // player to the Load menu before its respawn and race the host's shared-save load (private
     // fork; shared-progression plan §11.2) [design].
     if world.get_resource::<crate::online::progress::OnlineProgress>().is_some_and(|p| p.role != crate::online::progress::Role::Solo) {
         *world.resource_mut::<DeathRecovery>() = DeathRecovery::default();

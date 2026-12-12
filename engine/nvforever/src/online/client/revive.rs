@@ -1,12 +1,11 @@
-//! A downed player's body on the others' screens (queue items 23 and 29, owner playtest
-//! 2026-11-06).
+//! A knocked-down player's body getting up on the others' screens (queue items 23 and 29,
+//! owner playtest 2026-11-06). Nobody revives a dead player (owner, 2026-12-12,
+//! online-server.md §26.111): a dead player's puppet lies until its player respawns and
+//! is then drawn anew where it came back (`online.rs`, `downed_body`); only a knockdown
+//! (a blast, `flag::LYING`) gets up here.
 //!
-//! - **Where it lies.** While a player is down, its puppet's pelvis here is where it is
-//!   revived from: [`Peer::body`], told to the crosshair's targeting through
-//!   `nvf_play::online::social::Mate::body`, so the "Revive" rollover is on the body where it
-//!   slid or rolled to, not where the player stood when it went down.
-//! - **Getting up.** Revived, its own game gets the player up from where its body lies
-//!   with the knockdown's get-up clip (`player_knockdown.rs`). Here its puppet does the
+//! - **Getting up.** Knocked down, its own game gets the player up from where its body
+//!   lies with the knockdown's get-up clip (`player_knockdown.rs`). Here its puppet does the
 //!   same from its own ragdoll's pose, as a knocked-out actor gets up (`knockouts.rs`):
 //!   the ragdoll leaves the world, the get-up clip of the side it lies on plays once as a
 //!   [`Dying`] clip from its first frame, laid so that the clip's pelvis and pelvis → head
@@ -15,12 +14,12 @@
 //!   got up differ (each game runs its own ragdoll): the difference is taken off over the
 //!   second half of the clip, while the body rises, so the puppet ends on its player
 //!   without a snap (owner, 2026-11-09: "adjust discrepancies while they get up, try not
-//!   to snap/teleport"; [`BLEND_FROM`]). A corpse that stays down is left where it lies. It starts when the revived player's own body starts (its state stops
+//!   to snap/teleport"; [`BLEND_FROM`]). A corpse that stays down is left where it lies. It starts when the player's own body starts (its state stops
 //!   saying `flag::LYING`), so both screens see it get up together. Without a body, a ragdoll pose or a clip, the puppet is drawn anew
 //!   standing, as before. Log: `online: <name> gets up face up (<clip>, 2.3 s)`.
 
 use crate::online::{label, OnlineState, Puppet};
-use crate::knockouts::{bone, face_up, pelvis_head};
+use crate::knockouts::{face_up, pelvis_head};
 use crate::limbs::ActorRig;
 use crate::locomotion::{Dying, Locomotion};
 use crate::ragdoll::{Corpse, Ragdolls};
@@ -28,10 +27,10 @@ use bevy::prelude::*;
 use nvf_play::RefVisual;
 use std::sync::Arc;
 
-/// A revived player's puppet getting up ([`crate::online::Peer::rising`]).
+/// A knocked-down player's puppet getting up ([`crate::online::Peer::rising`]).
 #[derive(Clone, Copy, Debug)]
 pub(in crate::online) enum Rising {
-    /// Revived at `since` (seconds of `Time`): its body still lies.
+    /// Fell at `since` (seconds of `Time`): its body still lies.
     Start { since: f32 },
     /// Its get-up clip starts this frame: the ragdoll's pelvis and head (world space).
     Align { pelvis: Vec3, head: Vec3, length: f32 },
@@ -56,8 +55,8 @@ fn left(t: f32, length: f32) -> f32 {
     1.0 - u * u * (3.0 - 2.0 * u)
 }
 
-/// A get-up that has not started this long after the revive is given up: the puppet is
-/// drawn anew, standing (seconds) [design: the revived game's body lies about 2.5 s,
+/// A get-up that has not started this long after the fall is given up: the puppet is
+/// drawn anew, standing (seconds) [design: the fallen game's body lies about 2.5 s,
 /// observed 2026-11-07].
 const START_WAIT: f32 = 6.0;
 
@@ -67,7 +66,7 @@ const MIN_LIE: f32 = 1.0;
 
 type Body = (Entity, &'static RefVisual, &'static ActorRig, Option<&'static Locomotion>, &'static mut Transform, &'static GlobalTransform, Has<Corpse>);
 
-/// Where each downed puppet's body lies, and the revived ones' get-ups (module notes).
+/// The knocked-down puppets' get-ups (module notes).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn bodies(
     mut commands: Commands,
@@ -83,7 +82,6 @@ pub(in crate::online) fn bodies(
     for (&id, p) in online_state.peers.iter_mut() {
         let found = p.root.and_then(|e| puppets.get_mut(e).ok());
         if p.down {
-            p.body = found.as_ref().and_then(|(_, _, rig, ..)| bone(rig, &globals, "Bip01 Pelvis")).map(nvf_play::space::to_game);
             continue;
         }
         let Some(rising) = p.rising else { continue };
@@ -97,7 +95,7 @@ pub(in crate::online) fn bodies(
             continue;
         };
         match rising {
-            // The revived player's own body still lies (`flag::LYING`): so does this one.
+            // The player's own body still lies (`flag::LYING`): so does this one.
             // (At least [`MIN_LIE`]: a knocked-down player starts here at its fall, maybe
             // before its first sample saying it lies has come.)
             Rising::Start { since } if now - since < START_WAIT && (now - since < MIN_LIE || p.samples.back().is_some_and(|(_, s)| s.has(nvf_net::net::flag::LYING))) => {}
