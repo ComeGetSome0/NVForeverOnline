@@ -20,6 +20,12 @@
 //!   item 136, "fade away, get smaller and then disappear"; [`tag_fade`]]. On an online
 //!   server they are gone by its range at most ([`ServerTagRange`], `nametag-range`,
 //!   online-server.md §26.38), and a player sneaking (crouched) has neither tag nor bar.
+//! - **Chat bubbles** (the owner, 2026-12-12; online-server.md §26.116): what a player
+//!   wrote in the chat (Nearby or Everyone, [`crate::chat`]) stands over its name tag for
+//!   [`bubble_secs`], wrapped at [`BUBBLE_WIDTH`], on a dark plate, in the chat's colours;
+//!   only where its name tag is (in sight, in range, not sneaking or cloaked, the setting
+//!   on). This player's own line, as the server sent it back, over its own body while the
+//!   view is third person.
 //! - **Pings** (control Ping, C or the mouse's back button [design]): the point under the
 //!   crosshair, out to [`PING_REACH`], is marked for every player for [`PING_SECONDS`],
 //!   the pinger's name over it, with the thing pinged when it has a name ("Player 2:
@@ -266,6 +272,91 @@ struct Shown {
     health: Option<u8>,
     /// The bar's sizes on the screen as drawn now (none without a bar).
     bar: BarPx,
+    /// What the player just wrote in the chat, over its name (a name tag).
+    said: Option<Said>,
+}
+
+/// A chat bubble as drawn ([`bubble`]).
+#[derive(Debug, Clone, PartialEq)]
+struct Said {
+    text: String,
+    /// Written to Everyone (the chat's amber), not Nearby (white).
+    global: bool,
+    /// Its strength in tenths: 10 until its last [`BUBBLE_FADE`] seconds.
+    strength: u8,
+}
+
+/// A chat bubble's widest line and most lines (interface units; more is cut, with dots),
+/// its plate's edge round the words and its gap over the name [design].
+const BUBBLE_WIDTH: f32 = 330.0;
+const BUBBLE_LINES: usize = 5;
+const BUBBLE_PAD: f32 = 5.0;
+const BUBBLE_GAP: f32 = 4.0;
+/// A bubble's last seconds, fading [design].
+const BUBBLE_FADE: f32 = 1.0;
+/// A word longer than this many characters is broken, so a bubble keeps its width.
+const BUBBLE_WORD: usize = 24;
+/// This player's own head's top over its body's third-person pivot (game units)
+/// [design: the pivot is 5 over the eye, `crate::control::BodyView`].
+const OWN_HEAD_OVER_PIVOT: f32 = 9.0;
+
+/// How long a chat line of `chars` characters stays over its player's head, seconds: 4
+/// for a short one, longer to read a long one, 10 at most [design].
+pub fn bubble_secs(chars: usize) -> f32 {
+    (3.0 + chars as f32 * 0.08).clamp(4.0, 10.0)
+}
+
+/// The bubble of a line said at `at` (this run's real seconds) as drawn at `now`; none
+/// once its time is over.
+fn bubble(now: f32, (at, channel, text): (f32, u8, &str)) -> Option<Said> {
+    let left = at + bubble_secs(text.chars().count()) - now;
+    if left <= 0.0 || text.trim().is_empty() {
+        return None;
+    }
+    let strength = ((left / BUBBLE_FADE).clamp(0.0, 1.0) * 10.0).ceil() as u8;
+    Some(Said { text: text.trim().to_string(), global: channel == crate::chat::GLOBAL, strength })
+}
+
+/// `text` with each word longer than [`BUBBLE_WORD`] characters broken into pieces of
+/// that length (a line is wrapped only between words).
+fn break_long_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut run = 0;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            run = 0;
+        } else if run == BUBBLE_WORD {
+            out.push(' ');
+            run = 0;
+        }
+        if !c.is_whitespace() {
+            run += 1;
+        }
+        out.push(if c.is_whitespace() { ' ' } else { c });
+    }
+    out
+}
+
+/// A bubble's lines in `font`: wrapped at [`BUBBLE_WIDTH`], at most [`BUBBLE_LINES`] (the
+/// last ending in dots when more were cut).
+fn bubble_lines(font: &fnv_font::Font, text: &str) -> Vec<fnv_font::Line> {
+    let text = break_long_words(text);
+    let mut lines = font.lines(&text, Some(BUBBLE_WIDTH));
+    lines.retain(|l| !l.glyphs.is_empty());
+    if lines.len() > BUBBLE_LINES {
+        lines.truncate(BUBBLE_LINES);
+        if let Some(last) = lines.pop() {
+            lines.extend(font.lines(&format!("{}...", last.text()), None).into_iter().take(1));
+        }
+    }
+    lines
+}
+
+/// A bubble's size over its lines (interface units): its width and height with the
+/// plate's edge, for lines `line_h` apart.
+fn bubble_size(lines: &[fnv_font::Line], line_h: f32) -> Vec2 {
+    let w = lines.iter().map(|l| l.width).fold(0.0, f32::max);
+    Vec2::new(w + 2.0 * BUBBLE_PAD, lines.len() as f32 * line_h + 2.0 * BUBBLE_PAD)
 }
 
 /// The health bars over the NPCs near this player in an online or online game (the owner's
@@ -748,12 +839,16 @@ type PlayAndPipBoy<'w> = (Res<'w, State<PlayState>>, Option<Res<'w, crate::pipbo
 
 /// The name tags' switches: on, the hidden ones, and the drinking contest's screen and
 /// win shot, which hide them.
-type TagParams<'w> = (Res<'w, NameTags>, Res<'w, ServerTagRange>, Res<'w, HiddenTags>, Option<Res<'w, crate::drink_contest::DrinkScreen>>, Option<Res<'w, crate::drink_world::DrinkWorld>>);
+type TagParams<'w> = (Res<'w, NameTags>, Res<'w, ServerTagRange>, Res<'w, HiddenTags>, Option<Res<'w, crate::drink_contest::DrinkScreen>>, Option<Res<'w, crate::drink_world::DrinkWorld>>, ChatSaid<'w>);
+
+/// What the chat bubbles read: the chat's lines and the clock they are timed by, and this
+/// player's own view and body (its own bubble, in third person).
+type ChatSaid<'w> = (Option<Res<'w, crate::chat::ChatBox>>, Res<'w, Time<Real>>, Option<Res<'w, crate::control::PlayerControl>>, Option<Res<'w, crate::control::BodyView>>);
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
-    (tags, range, hidden, drink, stage): TagParams,
+    (tags, range, hidden, drink, stage, (chat, real, control, body)): TagParams,
     (pings, bars, bodies): MarkSources,
     mates: Res<SocialMates>,
     heads: Res<crate::emotes::MateHeads>,
@@ -795,6 +890,8 @@ fn draw(
         // the loser's screen by a moment.
         let contest = drink.as_deref().is_some_and(|d| d.0.is_some()) || stage.as_deref().is_some_and(|w| w.stage.is_some());
         if tags.on && !contest {
+            let chat = chat.as_deref().filter(|c| c.on);
+            let now = real.elapsed_secs();
             // Only the players this one sees (not through walls, not sneaking,
             // `overhead_health`), out to the server's range at most.
             let (near, far) = mate_tag_range(&tags, *range);
@@ -811,7 +908,23 @@ fn draw(
                 // None over a dead player (§26.114).
                 let health = mate_bar(m, bars.attacked.contains_key(&m.reference));
                 let bar = if health.is_some() { BarPx::at(ppu * fade.1) } else { BarPx::default() };
-                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health, bar }, s, Some(OverHead { reference: m.reference, mate: true, top })));
+                // What it just wrote in the chat, over its name.
+                let said = chat.and_then(|c| c.said_by(&m.name)).and_then(|line| bubble(now, line));
+                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health, bar, said }, s, Some(OverHead { reference: m.reference, mate: true, top })));
+            }
+            // This player's own line, as the server sent it back, over its own body while
+            // its view is third person (no name: only the bubble).
+            let own = chat.and_then(|c| c.own()).and_then(|line| bubble(now, line));
+            let pivot = body.as_deref().and_then(|b| b.pivot).filter(|_| control.as_deref().is_some_and(|c| c.own_third_person() && c.third_person_view()));
+            if let (Some(said), Some(p)) = (own, pivot) {
+                let top = [p[0], p[1], p[2] + OWN_HEAD_OVER_PIVOT];
+                if let Some((s, true)) = tag_point(cam, ct, size, top) {
+                    if (0.0..=1.0).contains(&s.x) && (0.0..=1.0).contains(&s.y) {
+                        // Over a head, so not moved off the HUD's pieces (§26.115); no
+                        // puppet has reference 0, so `place` keeps it over this point.
+                        want.push((Shown { kind: MarkKind::NameTag, label: String::new(), distance: None, focus: true, fade: (1.0, 1.0), health: None, bar: BarPx::default(), said: Some(said) }, s, Some(OverHead { reference: 0, mate: true, top })));
+                    }
+                }
             }
             // The NPCs' bars, over each one's drawn body this frame (the bars' own read is
             // a quarter second old: drawn there, they jerked behind it).
@@ -822,7 +935,7 @@ fn draw(
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
                 }
-                want.push((Shown { kind: MarkKind::Health, label: bar.label.clone(), distance: None, focus: focus(s), fade, health: Some(bar.health), bar: BarPx::at(ppu * fade.1) }, s, Some(OverHead { reference: bar.reference, mate: false, top })));
+                want.push((Shown { kind: MarkKind::Health, label: bar.label.clone(), distance: None, focus: focus(s), fade, health: Some(bar.health), bar: BarPx::at(ppu * fade.1), said: None }, s, Some(OverHead { reference: bar.reference, mate: false, top })));
             }
         }
         for p in pings.0.iter().filter(|p| p.msg.here(loc)) {
@@ -831,7 +944,7 @@ fn draw(
             let Some((s, _)) = on_screen(cam, ct, size, at) else { continue };
             let s = Vec2::new(s.x.clamp(EDGE.x, 1.0 - EDGE.x), s.y.clamp(EDGE.y, 1.0 - EDGE.y));
             let feet = (space::to_bevy(at).distance(eye) / UNITS_PER_FOOT).round() as i64;
-            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0), health: None, bar: BarPx::default() }, s, None));
+            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0), health: None, bar: BarPx::default(), said: None }, s, None));
         }
     }
     let bc = crate::interface::bc_supported(formats.as_deref());
@@ -867,6 +980,7 @@ fn draw(
     let Some(kit) = kit.as_ref() else { return };
     for (k, (shown, s, over)) in want.iter().enumerate() {
         // Only moved: its root placed again; only the marks that changed are made again.
+        let mut said_before = None;
         if let Some((was, e)) = last.get(k) {
             if was == shown {
                 commands.entity(*e).insert(root_node(*s, size, sf));
@@ -876,7 +990,11 @@ fn draw(
                 }
                 continue;
             }
+            said_before = was.said.as_ref().map(|b| b.text.clone());
             commands.entity(*e).despawn();
+        }
+        if let Some(b) = shown.said.as_ref().filter(|b| said_before.as_deref() != Some(b.text.as_str())) {
+            info!("world marks: chat bubble over {}: {}", if shown.label.is_empty() { "this player" } else { shown.label.as_str() }, b.text);
         }
         let alpha = if shown.focus { 1.0 } else { AWAY_ALPHA } * shown.fade.0;
         // An NPC's bar in the hostile red; the players' tags and pings in the HUD's colour.
@@ -936,6 +1054,21 @@ fn draw(
                     }
                 }
                 set_line(p, &kit.face, &line, -line.width / 2.0, top + base, color);
+            }
+            // The chat bubble over the name: a dark plate, the lines centred on it, at
+            // full strength wherever the crosshair is (it is there to be read).
+            if let Some(said) = &shown.said {
+                let lines = bubble_lines(&kit.face.font, &said.text);
+                let a = shown.fade.0 * f32::from(said.strength) / 10.0;
+                let size = bubble_size(&lines, line_h);
+                let bottom = top - BUBBLE_GAP;
+                p.spawn((at(-size.x / 2.0, bottom - size.y, size.x, size.y), BackgroundColor(Color::BLACK.with_alpha(0.55 * a))));
+                let c = if said.global { Color::srgba(1.0, 0.75, 0.3, a) } else { Color::srgba(1.0, 1.0, 1.0, a) };
+                let mut y = bottom - size.y + BUBBLE_PAD;
+                for line in &lines {
+                    set_line(p, &kit.face, line, -line.width / 2.0, y + base, c);
+                    y += line_h;
+                }
             }
             });
         });
@@ -1086,6 +1219,11 @@ fn mark_box(kit: &Kit, shown: &Shown, sf: f32) -> Rect {
         top -= line_h;
         half = half.max(line.width / 2.0);
     }
+    if let Some(said) = &shown.said {
+        let size = bubble_size(&bubble_lines(&kit.face.font, &said.text), line_h);
+        top -= BUBBLE_GAP + size.y;
+        half = half.max(size.x / 2.0);
+    }
     let k = words_scale(shown);
     // The bar in whole pixels, unscaled; the words over it scaled by the fade.
     let (lift, bar_half) = if shown.health.is_some() { (shown.bar.lift() as f32 / sf, shown.bar.outer().x as f32 / 2.0 / sf) } else { (0.0, 0.0) };
@@ -1197,6 +1335,26 @@ fn root_node(s: Vec2, size: Vec2, sf: f32) -> Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chat bubble stays 4 to 10 seconds by its length, fades in its last second and is
+    /// gone after; Everyone's is told from Nearby's.
+    #[test]
+    fn a_chat_bubble_stays_by_its_length_and_fades() {
+        assert_eq!((bubble_secs(2), bubble_secs(50), bubble_secs(180)), (4.0, 7.0, 10.0));
+        let said = bubble(10.0, (10.0, crate::chat::NEAR, " hi ")).unwrap();
+        assert_eq!((said.text.as_str(), said.global, said.strength), ("hi", false, 10));
+        assert_eq!(bubble(13.5, (10.0, crate::chat::GLOBAL, "hi")).map(|b| (b.global, b.strength)), Some((true, 5)));
+        assert_eq!(bubble(14.0, (10.0, crate::chat::NEAR, "hi")), None);
+        assert_eq!(bubble(10.0, (10.0, crate::chat::NEAR, "  ")), None);
+    }
+
+    /// A word too long for a bubble's line is broken; the others are left as they are.
+    #[test]
+    fn a_long_word_in_a_bubble_is_broken() {
+        assert_eq!(break_long_words("hello there"), "hello there");
+        let broken = break_long_words(&"a".repeat(BUBBLE_WORD * 2 + 3));
+        assert_eq!(broken.split(' ').map(str::len).collect::<Vec<_>>(), vec![BUBBLE_WORD, BUBBLE_WORD, 3]);
+    }
 
     #[test]
     fn a_dead_player_has_no_bar() {

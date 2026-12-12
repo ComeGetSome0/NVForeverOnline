@@ -8298,3 +8298,37 @@ was reproduced live (clippy only, the batch checks it).
   (3) A ping (in a party) near a HUD piece still moves off it. (4) The game starts: `place`
   is ordered after `TransformSystems::Propagate` and before `UiSystems::Layout`; a
   schedule that cannot be ordered would stop the client at its start.
+
+### 26.116 What a player wrote in the chat stands over its head (2026-12-12, online/chat-bubble-0)
+
+The owner, 2026-12-12: "when a player wrote something in the chat, it should be over its
+head". On top of online/hp-bar-drift-0 (§26.115), which changes the same drawing. (The
+number may change in a batch: §26.114 is the dead player's bar, on its own branch.)
+
+- **What is drawn** (`nvf_play::world_marks`, the name tags' own drawing): a player's
+  newest chat line over its name tag, on a dark plate, wrapped at 330 interface units, at
+  most 5 lines (more is cut, with dots; a word over 24 characters is broken). Nearby's
+  line is white and Everyone's amber, as in the chat box. It stays 4 to 10 seconds by its
+  length (3 s and 0.08 s a character) and fades in its last second; a newer line takes
+  its place. The line is still in the chat box as before.
+- **Which lines** [design]: a player's on Nearby and on Everyone. Not the server's own
+  words (`say`, they have no player), not a command (`/party`, `/pay`...: the server
+  sends those to nobody) and not a notice.
+- **Who sees it** [design]: whoever sees that player's name tag, by the same rules
+  (§26.34, §26.38): in sight (not through walls), within the name tags' range
+  (`nametag-range`), not sneaking, not cloaked by a Stealth Boy, and the setting Player
+  name tags on. A line on Everyone from a player out of sight is only in the chat box.
+- **This player's own**: over its own body while its view is third person (no name, only
+  the bubble, kept over its head and off the safe zone as the tags are, §26.115), when the
+  server has sent the line back, so a line the server dropped (too
+  soon after the last, a script's filter) has none. A chat line carries its sayer's name
+  and no player number, so the client knows its own by time: the first player's line on
+  the channel it wrote to within 3 s of sending (`ChatBox::take_said`, `own`).
+- **No protocol change**: everything is the client's drawing over the lines it already
+  hears; the server is untouched but for `chat_client` taking the said lines through
+  `take_said`.
+- Log: `world marks: chat bubble over <name>: <text>` (`this player` for its own).
+- **Checked**: clippy (`nvf-play`, `nvforever`), with the unit tests of the timing, the
+  word break and the echo compiled, not run. **Not checked live**: waits for a batch
+  (two clients, `NVF_PLAY_TEST_CHAT="5:near:hello;12:all:a long line ..."` on one, the
+  other looking at it; then behind a wall, sneaking, and the sayer's own in third person).
