@@ -7981,3 +7981,45 @@ passes. **For the batch's live check**: a walking actor near a player with
 and no "placed, not walked" line; on the server no state of a walking actor without
 `MOVING`. To tell it apart on batch 5's build: `NVF_SERVER_NPC_FULL_RATE=1` on the server
 (every step moves the actors) should take the jerks away there.
+
+### 26.109 Batch 6: the banker's talk and the walking actor, built and checked live (2026-12-12)
+
+`online/batch-6` is `online/batch-5` (92d30dc08) with `online/banker-talk-0` (§26.107)
+and `online/npc-walk-0` (§26.108, numbered 26.107 on its branch) merged. Protocol 193 and
+schema 14 are as in batch 5. Clippy on `nvf-play` and `nvforever` is clean; one
+`--release` build (3e47e71b7); the engine's tests were not run (the owner's standing
+choice). The live check ran a copy of the owner's `server.toml` (another port, a home of
+its own, `server-quests = 'own'`, `bank.esp`, `SpawnPoints.esp`) with real clients driven
+over the agent bridge. All below is [observed] on that run unless it says otherwise.
+
+- **The banker** (§26.107): a new player standing by the Novac bank's cashier
+  (`bankcashier`, the bank's reference 0x904) is offered Talk; E opens the server's screen
+  ("the server opens 0F000904's screen", "Tester2 opens the bank at 0F000904 (balance 0)"):
+  the greeting, the balance, Deposit, Statement, Vault.
+- **The walking actor** (§26.108): Goodsprings settler 00104F03 traced on a client
+  (`NVF_ONLINE_NPC_TRACE`), 10 netbots beside the player. Through the middle of every walk
+  (3 to 10 s each) every frame is drawn moving, 9 to 11 units a tenth of a second, with no
+  stand and no jump; the one "placed, not walked" line is the actor's first place at the
+  join. **What is left**: in the last 0.5 to 0.7 s of nearly every walk the states heard
+  go moving, not moving, moving (0.1 to 0.4 s each) while the place still goes on at the
+  walk's speed, so the walk clip breaks once or twice just before the actor stops. It is
+  the same with `NVF_SERVER_FAR_SECONDS=0` and `NVF_SERVER_NPC_MOVES=0`, and the same with
+  `NVF_SERVER_NPC_FULL_RATE=1` (every step moves the actors): so it is not the every-other-
+  step move of §26.96 and not this section's fix; where the flag is lost at a walk's end is
+  not found yet [hypothesis: the actor's arrival at its target]. Those two runs had the
+  two real clients only (the `bots` line was lost to a mistake of the test kit).
+- **Respawn points of a plugin** (§26.103, not checked live in batch 5): the owner's
+  `SpawnPoints.esp` names four references `NVFRespawn*`; the server finds them ("6 spawn
+  points (4 of plugins by NVFRespawn*, 2 listed)"). A player killed inside the Novac bank
+  waits 120 s, is offered "Novac" and comes back there ("comes back at Novac
+  (0x0008434B)"); one killed at the Goodsprings mailbox is offered the mailbox (a listed
+  point, the nearest). The Editor IDs were first spelled `NVFRespawm*` and the server then
+  found none of them ("0 of plugins by NVFRespawn*"); the copy in the game's `Data` folder
+  still has that spelling, the one in the server's `mods` is the one read.
+- **The rest at a glance**: accounts register and log in (`--register`, `--account`; the
+  log-in form itself was not opened again); with 10 netbots and a client for 7 minutes
+  the status line says 125 frames a second at the middle (19 at the least, as the bots
+  came in), 1.6 GB, and no error or panic in the server's or the clients' logs.
+- **Seen, not new**: `NewVegasAdditions.esm` of the owner's plugin list is not in `Data`
+  or `mods` and is left out with a warning, on the owner's server too; a new account's
+  start kit is given twice (50 caps for 25), as noted in §26.100's run.
