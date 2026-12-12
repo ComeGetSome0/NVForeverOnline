@@ -1471,6 +1471,14 @@ fn remote_pages(time: Res<Time<Real>>, mut remote: ResMut<RemoteTerminals>, mut 
 /// What the server opened on this game (`remote`, §26.105): a banker's screen, once no
 /// screen is up and the player is in the world; a vault's menu once the screen is gone.
 fn remote_shown(state: Res<State<PlayState>>, screen: Res<TerminalScreen>, mut remote: ResMut<RemoteTerminals>, mut open: MessageWriter<OpenTerminal>, mut containers: MessageWriter<crate::OpenContainer>) {
+    // The actors among the server's screens (its bankers), for E (`crate::activate`).
+    if remote.is_changed() {
+        crate::activate::set_server_talkers(&remote.refs);
+    }
+    let asked = crate::activate::take_server_talks();
+    if !asked.is_empty() {
+        remote.show.extend(asked);
+    }
     if *state.get() != PlayState::Playing || screen.0.is_some() {
         return;
     }

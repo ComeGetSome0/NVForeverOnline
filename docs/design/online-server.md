@@ -7924,3 +7924,23 @@ Findings, not fixed:
   kills it.
 - A listed spawn point where something hostile stands (the kit's cazador at the mailbox)
   kills a player again and again as it comes back: no grace after a respawn.
+
+### 26.107 A banker with nothing to say to a guest still opens the bank (2026-12-12)
+
+The owner's test of the batch-5 build: "the talk does not start at the cashiers". The
+server had the four bankers; the player's game logged `activate ... Cashier: nothing to do
+(name only)`. A guest is offered a talk only with an actor whose conversation has a
+service for it (`fnv_game::Game::guest_can_talk`), and on a server with `server-quests =
+'own'` the quest of the cashier's lines does not run, so E did nothing and no
+`TalkStart` reached the server. The live check of §26.106 ran every quest, where the same
+cashier talks.
+
+Now the server names its bankers with its terminals (`Term::Remote`, no new message, the
+protocol stays 193), and a player's game offers Talk on such an actor that has nothing of
+its own to say; E opens the server's screen (`nvf_play::activate::SERVER_TALKERS`, taken by
+`terminal::remote_shown`), whose first ask the server checks as before (alive, within
+reach, not fighting). An actor with a talk of its own (a master's merchant made a banker)
+keeps it, `/bank` beside it as before. [observed] with `--server-quests own` and
+`bank.esp`: Talk on the Novac bank's cashier, "the server's screen (nothing of its own to
+say to a guest)", the bank's page with the greeting. A server and its players need this
+build together: an older game is not offered the talk.
