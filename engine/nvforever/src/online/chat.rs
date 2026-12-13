@@ -11,6 +11,9 @@
 //!   screen.
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
+//! - **The faction's channel** (`chat_channel::FACTION`, or `/f <words>` on any channel;
+//!   §26.126) goes to the factions (`server::factions`), which send it to the sayer's
+//!   faction's members in the world.
 //! - **`/party ...`** from any player goes to the parties (`online::party`, §26.84).
 //! - **`/bank`** from any player opens the bank of the banker within its reach
 //!   (`online::terminals`, §26.105): an actor that talks in the player's own game.
@@ -52,6 +55,14 @@ fn take_line(text: &str, last: Option<f32>, now: f32) -> Result<String, &'static
     Ok(text.to_string())
 }
 
+/// The words of a line `/f <words>` (said to the sayer's faction, §26.126); none for any
+/// other line (`/faction ...` too).
+fn faction_line(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('/')?;
+    let (verb, words) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    verb.eq_ignore_ascii_case("f").then_some(words.trim())
+}
+
 /// Who hears a line on `channel` from a sayer at `me`: everyone on Everyone, else the
 /// players (`players`: id, place, feet) in the same place within [`NEAR`] across.
 fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]) -> Vec<u8> {
@@ -85,6 +96,15 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
             }
         };
         chats.last.insert(session, now);
+        // `/f <words>`: said to the sayer's faction (§26.126), whatever the channel.
+        let (channel, text) = match faction_line(&text) {
+            Some(words) => (chat_channel::FACTION, words.to_string()),
+            None => (channel, text),
+        };
+        if text.is_empty() {
+            link.send_to(session, repl::pack_notice("/f <words>: say them to your faction"));
+            continue;
+        }
         if let Some(words) = text.strip_prefix('/') {
             // `/pay <name> <caps>`: any player's, the bank's (`online::terminals`, §26.61).
             let mut it = words.splitn(2, char::is_whitespace);
@@ -145,7 +165,11 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
             continue;
         }
         // The scripts' chat filter, then their `chat` event (§26.63).
-        let ch = if channel == chat_channel::GLOBAL { "global" } else { "near" };
+        let ch = match channel {
+            chat_channel::GLOBAL => "global",
+            chat_channel::FACTION => "faction",
+            _ => "near",
+        };
         let text = match scripts.as_deref_mut().filter(|s| s.hooks("chat_filter")) {
             Some(sc) => {
                 let who = super::scripting::who(&online_state, &sessions, session);
@@ -162,6 +186,11 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
         };
         if super::scripting::on() {
             super::scripting::emit(nvf_lua::Event::Chat { who: super::scripting::who(&online_state, &sessions, session), channel: ch.into(), text: text.clone() });
+        }
+        // The faction's channel: the factions know who is of the sayer's (§26.126).
+        if channel == chat_channel::FACTION {
+            factions.said.push((session, text));
+            continue;
         }
         let from = p.name.clone();
         let line = repl::pack_chat(&Chat::Line { channel, from: from.clone(), text: text.clone() });
@@ -218,11 +247,13 @@ fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, slot
 
 /// A player's game, each frame (module notes): the chat box is on while it plays on a
 /// server.
-pub fn chat_client(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut chats: ResMut<Chats>, mut chat: Option<ResMut<nvf_play::chat::ChatBox>>) {
+pub fn chat_client(time: Res<Time<Real>>, online_state: Res<OnlineState>, mut chats: ResMut<Chats>, mut chat: Option<ResMut<nvf_play::chat::ChatBox>>, factions: Option<Res<nvf_play::online::factions::Factions>>) {
     let heard = std::mem::take(&mut chats.inbox);
     let on = online_state.server_heard();
     let Some(c) = chat.as_deref_mut() else { return };
     c.on = on;
+    // One of a faction writes on its channel too (§26.126).
+    c.faction = on && factions.is_some_and(|f| f.mine().is_some());
     let Some(link) = online_state.link.as_ref().filter(|_| on) else { return };
     let now = time.elapsed_secs();
     for (channel, text) in c.take_said(now) {
@@ -247,6 +278,14 @@ mod tests {
         assert_eq!(take_line("   ", None, 10.0), Err("empty"));
         assert_eq!(take_line("again", Some(9.8), 10.0), Err("too soon after the last"));
         assert_eq!(take_line("again", Some(9.5), 10.0), Ok("again".to_string()));
+    }
+
+    /// `/f` is the faction's channel; `/faction` and the rest are not.
+    #[test]
+    fn slash_f_is_said_to_the_faction() {
+        assert_eq!(faction_line("/f  hold the gate "), Some("hold the gate"));
+        assert_eq!((faction_line("/F hi"), faction_line("/f")), (Some("hi"), Some("")));
+        assert_eq!((faction_line("/faction invite Bob"), faction_line("f hi"), faction_line("/fx hi")), (None, None, None));
     }
 
     /// Everyone hears Everyone; Nearby is heard in the same place within [`NEAR`] (the

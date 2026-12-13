@@ -129,6 +129,8 @@ pub mod chat_channel {
     pub const GLOBAL: u8 = 0;
     /// The players near the sayer.
     pub const NEAR: u8 = 1;
+    /// The members of the sayer's faction, wherever they are (§26.126).
+    pub const FACTION: u8 = 2;
 }
 
 /// The longest chat line, bytes (longer is cut at a character's edge).

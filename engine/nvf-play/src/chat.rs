@@ -4,9 +4,10 @@
 //!
 //! - **Lines**: the newest at the bottom left, over the HUD, each shown [`SHOWN_SECS`]
 //!   then fading; all of the last [`KEPT_OPEN`] while the chat is open. Nearby lines are
-//!   white, everyone's amber, the server's green.
+//!   white, everyone's amber, the faction's blue, the server's green.
 //! - **Writing**: Y opens it (an online server's player, playing); Tab switches between
-//!   Nearby and Everyone; Enter sends (an empty line only closes); Escape closes;
+//!   Nearby, Everyone and, for one of a faction ([`ChatBox::faction`]), Faction (heard by
+//!   its members wherever they are, §26.126; `/f <words>` says so on any channel); Enter sends (an empty line only closes); Escape closes;
 //!   Backspace takes the last character away. While it is open no game control reads a
 //!   key (`crate::bindings::KeyboardCapture`, set by `crate::pause`).
 //!
@@ -17,7 +18,7 @@
 //!
 //! The words are NVForever's own. Log: `chat: ...`.
 //!
-//! Test aid `NVF_PLAY_TEST_CHAT="<seconds>:<all|near>:<text>;..."` (real seconds): says
+//! Test aid `NVF_PLAY_TEST_CHAT="<seconds>:<all|near|faction>:<text>;..."` (real seconds): says
 //! each line at its time, as typed.
 
 use crate::interface::{bc_supported, u};
@@ -45,12 +46,26 @@ const WIDTH: f32 = 640.0;
 /// The channels (nvf-net `repl::chat_channel`).
 pub const GLOBAL: u8 = 0;
 pub const NEAR: u8 = 1;
+/// The members of this player's faction (§26.126).
+pub const FACTION: u8 = 2;
+
+/// The channel Tab goes to from `channel`: Nearby, Everyone, then Faction for one of a
+/// faction (`faction`).
+fn next_channel(channel: u8, faction: bool) -> u8 {
+    match channel {
+        NEAR => GLOBAL,
+        GLOBAL if faction => FACTION,
+        _ => NEAR,
+    }
+}
 
 /// The chat (module notes).
 #[derive(Resource)]
 pub struct ChatBox {
     /// This game is an online server's player (set by nvforever each frame).
     pub on: bool,
+    /// This player is of a faction (set by nvforever each frame): Tab reaches its channel.
+    pub faction: bool,
     open: bool,
     channel: u8,
     typed: String,
@@ -71,7 +86,7 @@ const ECHO_SECS: f32 = 3.0;
 
 impl Default for ChatBox {
     fn default() -> ChatBox {
-        ChatBox { on: false, open: false, channel: NEAR, typed: String::new(), lines: VecDeque::new(), said: Vec::new(), sent: None, own: None }
+        ChatBox { on: false, faction: false, open: false, channel: NEAR, typed: String::new(), lines: VecDeque::new(), said: Vec::new(), sent: None, own: None }
     }
 }
 
@@ -88,18 +103,20 @@ impl ChatBox {
 
     /// The lines said since the last call, for nvforever to send at `now` (this run's
     /// seconds). The newest that is not a command (`/...`, which the server answers and
-    /// sends to nobody) is remembered, to know its echo ([`ChatBox::own`]).
+    /// sends to nobody) nor the faction's (never over a head) is remembered, to know its
+    /// echo ([`ChatBox::own`]).
     pub fn take_said(&mut self, now: f32) -> Vec<(u8, String)> {
         let said = std::mem::take(&mut self.said);
-        if let Some((channel, _)) = said.iter().rev().find(|(_, t)| !t.trim_start().starts_with('/')) {
+        if let Some((channel, _)) = said.iter().rev().find(|(ch, t)| *ch != FACTION && !t.trim_start().starts_with('/')) {
             self.sent = Some((now, *channel));
         }
         said
     }
 
-    /// The newest line `name` said: when, the channel and what.
+    /// The newest line `name` said for those round it to read (not its faction's, which
+    /// is its members' alone): when, the channel and what.
     pub fn said_by(&self, name: &str) -> Option<(f32, u8, &str)> {
-        self.lines.iter().rev().find(|(_, _, from, _)| !from.is_empty() && from == name).map(|(at, ch, _, t)| (*at, *ch, t.as_str()))
+        self.lines.iter().rev().find(|(_, ch, from, _)| *ch != FACTION && !from.is_empty() && from == name).map(|(at, ch, _, t)| (*at, *ch, t.as_str()))
     }
 
     /// This player's own newest line as the server sent it back: when, the channel, what.
@@ -124,10 +141,10 @@ impl ChatBox {
 }
 
 fn channel_name(channel: u8) -> &'static str {
-    if channel == GLOBAL {
-        "Everyone"
-    } else {
-        "Nearby"
+    match channel {
+        GLOBAL => "Everyone",
+        FACTION => "Faction",
+        _ => "Nearby",
     }
 }
 
@@ -147,7 +164,11 @@ impl Plugin for ChatPlugin {
             .filter_map(|s| {
                 let mut p = s.splitn(3, ':');
                 let t: f32 = p.next()?.trim().parse().ok()?;
-                let channel = if p.next()?.trim() == "all" { GLOBAL } else { NEAR };
+                let channel = match p.next()?.trim() {
+                    "all" => GLOBAL,
+                    "faction" => FACTION,
+                    _ => NEAR,
+                };
                 Some((t, channel, p.next()?.to_string()))
             })
             .collect();
@@ -172,6 +193,10 @@ fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, capture: Op
         let (_, channel, text) = aid.0.remove(0);
         info!("test aid NVF_PLAY_TEST_CHAT: [{}] {text}", channel_name(channel));
         chat.said.push((channel, text));
+    }
+    // Out of its faction: its channel is no more.
+    if chat.channel == FACTION && !chat.faction {
+        chat.channel = NEAR;
     }
     if !chat.open {
         // Not while another window has the keys (the game master window's search), nor
@@ -200,7 +225,7 @@ fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, capture: Op
                 chat.open = false;
                 return;
             }
-            Key::Tab => chat.channel = if chat.channel == GLOBAL { NEAR } else { GLOBAL },
+            Key::Tab => chat.channel = next_channel(chat.channel, chat.faction),
             Key::Backspace => {
                 chat.typed.pop();
             }
@@ -247,7 +272,7 @@ fn draw(
     let shown: Vec<(String, u8, u8)> = if !chat.on {
         Vec::new()
     } else if chat.open {
-        chat.lines.iter().rev().take(KEPT_OPEN).rev().map(|(_, ch, from, t)| (line_text(*ch, from, t), *ch | if from.is_empty() { 2 } else { 0 }, 10)).collect()
+        chat.lines.iter().rev().take(KEPT_OPEN).rev().map(|(_, ch, from, t)| (line_text(*ch, from, t), line_kind(*ch, from), 10)).collect()
     } else {
         chat.lines
             .iter()
@@ -255,7 +280,7 @@ fn draw(
             .map(|(at, ch, from, t)| {
                 let left = SHOWN_SECS - (now - *at);
                 let strength = (left / FADE_SECS).clamp(0.0, 1.0);
-                (line_text(*ch, from, t), *ch | if from.is_empty() { 2 } else { 0 }, (strength * 10.0).round() as u8)
+                (line_text(*ch, from, t), line_kind(*ch, from), (strength * 10.0).round() as u8)
             })
             .collect()
     };
@@ -286,9 +311,10 @@ fn draw(
             let mut y = 4.0;
             for (t, kind, strength) in &shown {
                 let a = f32::from(*strength) / 10.0;
-                let c = match (kind & 2 != 0, kind & 1) {
-                    (true, _) => Color::srgba(0.55, 1.0, 0.55, a),
-                    (false, 1) => Color::srgba(1.0, 1.0, 1.0, a),
+                let c = match *kind {
+                    SERVER_LINE => Color::srgba(0.55, 1.0, 0.55, a),
+                    NEAR => Color::srgba(1.0, 1.0, 1.0, a),
+                    FACTION => Color::srgba(0.45, 0.8, 1.0, a),
                     _ => Color::srgba(1.0, 0.75, 0.3, a),
                 };
                 p.spawn(Node { position_type: PositionType::Absolute, left: u(6.0), top: u(y), width: u(WIDTH - 12.0), height: u(LINE_H), ..default() }).with_children(|n| text(n, &f.small, t, 0.0, LINE_H * 0.8, c));
@@ -300,13 +326,25 @@ fn draw(
         });
 }
 
+/// The kind of a drawn line that is the server's own (the others are their channels).
+const SERVER_LINE: u8 = 3;
+
+/// What a heard line is drawn as: its channel, or the server's own.
+fn line_kind(channel: u8, from: &str) -> u8 {
+    if from.is_empty() {
+        SERVER_LINE
+    } else {
+        channel.min(FACTION)
+    }
+}
+
 /// A heard line as shown.
 fn line_text(channel: u8, from: &str, text: &str) -> String {
     let who = if from.is_empty() { "Server" } else { from };
-    if channel == GLOBAL {
-        format!("[Everyone] {who}: {text}")
-    } else {
-        format!("{who}: {text}")
+    match channel {
+        GLOBAL => format!("[Everyone] {who}: {text}"),
+        FACTION => format!("[Faction] {who}: {text}"),
+        _ => format!("{who}: {text}"),
     }
 }
 
@@ -318,11 +356,29 @@ mod tests {
     fn lines_say_who_and_where() {
         assert_eq!(line_text(GLOBAL, "Cass", "hi"), "[Everyone] Cass: hi");
         assert_eq!(line_text(NEAR, "", "restart soon"), "Server: restart soon");
+        assert_eq!(line_text(FACTION, "Cass", "hi"), "[Faction] Cass: hi");
+        assert_eq!((line_kind(FACTION, "Cass"), line_kind(FACTION, ""), line_kind(GLOBAL, "Cass"), line_kind(NEAR, "Cass")), (FACTION, SERVER_LINE, GLOBAL, NEAR));
         let mut c = ChatBox::default();
         for i in 0..(KEPT + 5) {
             c.hear(0.0, NEAR, "a".into(), i.to_string());
         }
         assert_eq!(c.lines.len(), KEPT);
+    }
+
+    /// Tab reaches the faction's channel only for one of a faction, and a faction's line
+    /// is never the one over a head.
+    #[test]
+    fn the_factions_channel_is_its_members_alone() {
+        assert_eq!((next_channel(NEAR, false), next_channel(GLOBAL, false), next_channel(FACTION, false)), (GLOBAL, NEAR, NEAR));
+        assert_eq!((next_channel(NEAR, true), next_channel(GLOBAL, true), next_channel(FACTION, true)), (GLOBAL, FACTION, NEAR));
+        let mut chat = ChatBox::default();
+        chat.hear(1.0, NEAR, "Doug".into(), "aloud".into());
+        chat.hear(2.0, FACTION, "Doug".into(), "the plan".into());
+        assert_eq!(chat.said_by("Doug"), Some((1.0, NEAR, "aloud")));
+        chat.said.push((FACTION, "mine".into()));
+        chat.take_said(3.0);
+        chat.hear(3.1, FACTION, "Me".into(), "mine".into());
+        assert_eq!(chat.own(), None);
     }
 
     /// The newest line of a player is the one over its head; this player's own is the

@@ -16,7 +16,8 @@
 //!
 //! Steps:
 //! - `wait <s>`, `pace <s>`, `let <name> <value>`
-//! - `say <text>`, `near <text>` (the Everyone and Nearby channels; `/god` is a command)
+//! - `say <text>`, `near <text>`, `fsay <text>` (the Everyone, Nearby and Faction channels;
+//!   `/god` is a command)
 //! - `wield <weapon>`, `unwield`, `wear <item>`, `takeoff <item>` (the equip intents and
 //!   the state's weapon and worn list)
 //! - `use <item> [n]`, `spend <item> <n>`, `mods <weapon> <flags>` (intents)
@@ -207,6 +208,7 @@ fn parse_cmd(words: &[&str], rest: &str) -> Result<Cmd, String> {
         "let" => { need(2)?; Cmd::Let(a[0].to_string(), val(a[1])?) }
         "say" => Cmd::Say(chat_channel::GLOBAL, rest.to_string()),
         "near" => Cmd::Say(chat_channel::NEAR, rest.to_string()),
+        "fsay" => Cmd::Say(chat_channel::FACTION, rest.to_string()),
         "wield" => { need(1)?; Cmd::Wield(val(a[0])?) }
         "unwield" => Cmd::Unwield,
         "wear" => { need(1)?; Cmd::Wear(val(a[0])?) }
@@ -1066,7 +1068,11 @@ impl Runner {
                 self.woke = true;
                 self.chat_seen = self.chat.len();
             }
-            self.note(format!("chat [{}] {}: {text}", if channel == chat_channel::NEAR { "near" } else { "all" }, if from.is_empty() { "server" } else { &from }), false);
+            self.note(format!("chat [{}] {}: {text}", match channel {
+                chat_channel::NEAR => "near",
+                chat_channel::FACTION => "faction",
+                _ => "all",
+            }, if from.is_empty() { "server" } else { &from }), false);
         } else if let Some(text) = repl::unpack_notice(item) {
             // A server console's `say`/`tell`, the bank's words: `waitchat` hears a notice too.
             {

@@ -235,7 +235,7 @@ xp-range = 5000
 xp-bonus = 0
 
 [faction]
-# The players' own factions (online-server.md section 26.123): founded and run in a window
+# The players' own factions (online-server.md sections 26.123, 26.126): founded and run in a window
 # of their own (F6 in the game, or the chat's /faction). Each key may be left out: its
 # default is given.
 # The players found factions: true or false.
@@ -244,6 +244,9 @@ enabled = true
 price = 5000
 # The most members in one faction (2 to 64).
 max-members = 30
+# Who takes caps out of a faction's treasury (section 26.126; any member puts caps in):
+# 'leader', 'officer' (the officers and the leader) or 'member' (anyone of it).
+treasury-withdraw = 'officer'
 
 [experiments]
 # The server predicts players' movement from their key presses: on or off.
