@@ -8727,3 +8727,56 @@ their questions; the name over the other player's head (above its name, under a 
 bubble, gone when it is removed), nothing over one of no faction; the server restarted:
 the faction, its members and their ranks are back; a script's window (the daily reward)
 still works; `factions` and `faction disband` in the server's console.
+
+### 26.124 Batch 10: the players' factions, built and checked live (2026-12-13)
+
+`online/batch-10` is `online/p1-server` 3c0af435f (batch 9, §26.122) with
+`online/factions-0` a19bdfc45 merged (§26.123, numbered 26.122 on its branch: batch 9 took
+that number first). **Protocol 196**, schema 15. No other `online/*` branch was waiting.
+Clippy -D warnings (nvforever, nvf-play, nvf-net, nvf-store), `--release` builds only (18
+min; two more for the fixes below), no tests run (the owner's standing choice). The live
+check ran a copy of the owner's `server.toml` (another port, a home of its own carried
+over from batch 9, so the database went from schema 14 to 15 on it; no `[faction]` section,
+so the defaults) and two real clients, 1280x720, driven over the agent bridge; the
+window's keys were posted to the game's window as key messages, since the bridge's `key`
+gives no keyboard event and the window reads those. All below is [observed] on that run.
+
+**Passed**: F6 and the chat's `/faction` open the window; founding with 250 caps is
+refused with what it costs and what is carried; a name of two letters is refused; a name
+taken is refused whatever its case; founding with enough asks once more, takes the 5000
+caps once (6250 to 1250) and turns the window to the faction's; the list of the server's
+factions for one of none; an invitation from the window's list and from `/faction invite`
+(the notice, Join and Decline in the invited one's window, `/faction accept` and
+`/faction decline`); the member's line with its rank and "here"; Promote and Demote (the
+notice "you are Officer now"); Hand over with its question (the old leader an officer
+then); Remove with its question (the notice to the one removed); Leave with its question;
+Disband with its question; `<name>` over the other player's name, under its chat bubble,
+gone when it is removed or the faction ends; the server stopped and started: "1 kept, 2
+members", ranks as they were, the tag back over the head; the operator's `factions`,
+`faction info <name>` and `faction disband <name>` (the members told). The buttons are
+each rank's: a member has Leave and Close, an officer Invite, Remove, Leave, Close, the
+leader all seven.
+
+**Fixed in the batch** (nvf-play `script_window`, so every server window, a script's too):
+
+- The leader's seven buttons shared one row and were drawn over each other; four with a
+  long label too. The buttons stand in rows now, as many in a row as the longest label
+  leaves room for, three at most; with no list, Up and Down go a row up and down.
+- A line of the text ran out of the frame: the wrap was at 90 characters, the frame holds
+  about 57 of the small face. It wraps at 56; the hint line under the buttons is shorter.
+- Escape closed the window and opened the pause menu on the same press. The pause menu
+  leaves that press to the window now (`ScriptWindows::closed_now`, as the social wheel's).
+- "(1 members)" in the invitation's line.
+
+**Not checked**: a Cyrillic name (posted key messages type none; the rule has its unit
+test); the kills and deaths in the figures (nobody killed or died while of a faction); a
+script's window after the change (the daily reward of both accounts was on its wait: its
+chat line came, no window); a faction that is full; an invitation running out.
+
+**Seen, left as it is**: one removed from a faction while its window is up keeps the old
+window until it presses something; the leader is not told when its invitation is
+declined; the invite list still names one already invited; a name typed is kept in the
+case typed, and nothing typed here had a capital (the posted keys carry no Shift), so
+capitals in a name over a head were not looked at. The console's `restart` ends the
+server for whatever started it to start it again: run from a shell, as here, it stays
+down (as before this batch).

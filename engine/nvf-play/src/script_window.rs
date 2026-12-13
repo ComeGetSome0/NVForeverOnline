@@ -31,10 +31,21 @@ const LIST_SHOWN: usize = 12;
 /// The longest line typed, characters.
 const TYPED_MAX: usize = 120;
 /// The characters a line of the text is wrapped at: what the window's width holds of the
-/// small face [observed: batch 10's live check, a line of 81 characters ran out of it].
-const WRAP: usize = 74;
+/// small face [observed: batch 10's live check, a character of it is about 12.7 units wide,
+/// and a line of 72 characters ran out of the window].
+const WRAP: usize = 56;
 /// The most buttons in a row; more go to the next row.
 const BUTTONS_ROW: usize = 3;
+/// A character's width in the small face, for the buttons' columns [observed, as `WRAP`].
+const CHAR_W: f32 = 12.8;
+
+/// How many buttons stand in a row: as many as the longest label leaves room for, three at
+/// most (a label is drawn as `[ label ]`).
+fn per_row(buttons: &[(String, String)]) -> usize {
+    let longest = buttons.iter().map(|b| b.1.chars().count() + 4).max().unwrap_or(6);
+    let fit = ((WIDTH - PAD * 2.0) / (longest as f32 * CHAR_W + 8.0)).floor() as usize;
+    fit.clamp(1, BUTTONS_ROW).min(buttons.len().max(1))
+}
 
 /// A window as the server sent it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -153,6 +164,7 @@ fn input(mut w: ResMut<ScriptWindows>, mut typed: MessageReader<KeyboardInput>, 
     }
     let Some(shown) = w.shown.clone() else { return };
     let (lines, buttons) = (shown.list.len(), shown.buttons.len());
+    let in_row = per_row(&shown.buttons);
     for k in events.iter().filter(|k| k.state.is_pressed()) {
         match &k.logical_key {
             Key::Escape => {
@@ -165,8 +177,8 @@ fn input(mut w: ResMut<ScriptWindows>, mut typed: MessageReader<KeyboardInput>, 
                 return;
             }
             // With no list, Up and Down go a row of buttons up and down.
-            Key::ArrowUp if lines == 0 => w.button = w.button.saturating_sub(BUTTONS_ROW),
-            Key::ArrowDown if lines == 0 => w.button = if w.button + BUTTONS_ROW < buttons { w.button + BUTTONS_ROW } else { w.button },
+            Key::ArrowUp if lines == 0 => w.button = if w.button >= in_row { w.button - in_row } else { w.button },
+            Key::ArrowDown if lines == 0 => w.button = if w.button + in_row < buttons { w.button + in_row } else { w.button },
             Key::ArrowUp => w.picked = w.picked.saturating_sub(1),
             Key::ArrowDown => w.picked = (w.picked + 1).min(lines.saturating_sub(1)),
             Key::ArrowLeft => w.button = w.button.saturating_sub(1),
@@ -241,7 +253,8 @@ fn draw(
     let text_lines = wrap(&shown.text);
     let first = picked.saturating_sub(LIST_SHOWN - 1);
     let list: Vec<(usize, &String)> = shown.list.iter().enumerate().skip(first).take(LIST_SHOWN).collect();
-    let button_rows = shown.buttons.len().max(1).div_ceil(BUTTONS_ROW);
+    let in_row = per_row(&shown.buttons);
+    let button_rows = shown.buttons.len().max(1).div_ceil(in_row);
     let rows = 1 + text_lines.len() + list.len() + usize::from(shown.input.is_some()) + button_rows + 1;
     let height = rows as f32 * LINE_H + PAD * 3.0;
     let amber = Color::srgb(1.0, 0.75, 0.3);
@@ -281,16 +294,15 @@ fn draw(
                 y += LINE_H;
             }
             y += PAD;
-            let n = shown.buttons.len().clamp(1, BUTTONS_ROW);
-            let bw = inner / n as f32;
+            let bw = inner / in_row as f32;
             if shown.buttons.is_empty() {
                 row(p, PAD, y, bw, "[ OK ]", amber, true);
             }
             for (i, (_, label)) in shown.buttons.iter().enumerate() {
-                row(p, PAD + bw * (i % BUTTONS_ROW) as f32, y + LINE_H * (i / BUTTONS_ROW) as f32, bw - 6.0, &format!("[ {label} ]"), if i == button { amber } else { grey }, i == button);
+                row(p, PAD + bw * (i % in_row) as f32, y + LINE_H * (i / in_row) as f32, bw - 6.0, &format!("[ {label} ]"), if i == button { amber } else { grey }, i == button);
             }
             y += LINE_H * button_rows as f32;
-            row(p, PAD, y, inner, "Up/Down: pick   Left/Right: button   Enter: press   Esc: close", Color::srgb(0.6, 0.6, 0.6), false);
+            row(p, PAD, y, inner, "Arrows: pick   Enter: press   Esc: close", Color::srgb(0.6, 0.6, 0.6), false);
         });
 }
 
