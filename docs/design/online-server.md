@@ -8544,3 +8544,94 @@ the log; faces and heads in sunlight and under a lamp (no holes in their shadows
 on a wall after a shot (red, not soot) and none drawn over the body; a fire under FSR;
 TAA on and a window resize; the Goodsprings camper; a dismembered limb's cap; frame time
 against the last build in Goodsprings.
+
+### 26.122 Batch 9: the parent's small fixes and its picture fixes, built and checked live (2026-12-13)
+
+`online/batch-9` is `online/upstream-render-0` (836144f49: §26.121 on top of §26.120 on
+top of `online/p1-server` 52db5e304) as it is: nothing merged, nothing changed in the
+code, the build needed no fix. **Protocol 195**, schema 14, as before. One `release-quick`
+build (26 min, a new worktree) for the live check, one `--release` build (20 min,
+836144f49) for the players' build and the frame times; clippy was the branches' own; no
+tests run (the owner's standing choice). The live check ran a copy of the owner's
+`server.toml` (another port, a home of its own, without `Titans of The New West.esp`) and
+two real clients driven over the agent bridge, 1280x720 windows. The owner's own server
+and four games ran on the machine the whole time (CPU at 80-100 %), which bounds what the
+frame times below can show. All below is [observed] on that run unless it says otherwise.
+Screenshots: `Desktop\NVForever-batch-9-shots` (their names in brackets).
+
+**§26.120, the small fixes**
+
+- **Start and exit**: passed. The server and both clients start; a client closed by its
+  window (five times) and the server ended by `stop` (twice) each end with "run log: the
+  game exited normally", no crash line, no process left (#4997). A client's first start
+  says "pipeline cache: cleared (3 files), written by an earlier build" and builds it anew
+  (#5584).
+- **NPCs find their way and fight**: passed. Three coyotes spawned beside a player in
+  godmode attack at once ("npc combat: ... swings at ... from 73 units", hits of 16.4
+  doubled by `npc-damage`), follow it 750 units over a slope and attack again (a1); feral
+  ghouls the same. The server's `work_ms` stays 7.9-8.0 ms a frame through it (quick
+  build, 144 Hz, two players), the slowest frame 10.8 ms.
+- **An NPC that cannot reach the player**: not checked. No place a player can stand where
+  a fighter has no way was found with what the bridge and the console offer (no teleport
+  online: the server's `player.setpos` does not move a client; `walk_to` only goes where
+  the navmesh does), and the wait of #4886 writes no log line to tell it by. Worth a log
+  line, or a netbot parked off the navmesh, for the next batch.
+- **World Map zoom**: passed. The Pip-Boy's World Map opened (a key bound to it), the
+  wheel turned 20 notches in: "magnification 1.25 ... 4.00", the map drawn at each step,
+  no error (a3). Zooming out again was not sent.
+- **Scripts of the load order**: passed. The same as batch 8's run line for line: "80637
+  units decoded", "source compile: 5 of 80637 units picked", "5 units run from their
+  source text, 0 kept their bytes".
+
+**§26.121, the picture fixes** (the shaders' first compile)
+
+- **Shaders**: passed. No shader, pipeline or validation error in any client log (default
+  settings, FSR 3.1 Quality, TAA, lamp shadows on Quality); the first start: "219
+  pipelines asked ... 0 failed, 0 left to build", "composed shaders: saved 161".
+- **Faces and heads**: passed. A player's face in the 11 o'clock sun from 59 units: the
+  shaded side whole, no lit holes (b1-face-in-sunlight, its crop). In the Prospector
+  Saloon with lamp shadows on Quality ("24 cast"): a player's head against a bulb and a
+  settler at the bar, each a whole dark shape, the stools' shadows on the floor
+  (b1-head-under-lamp). Actors in the saloon are drawn very dark; the build before
+  (52db5e304) draws the same settler as dark from the same spot (b1-saloon-old-left).
+- **Blood**: passed in part. A 9mm kill of a coyote leaves a red splatter on the ground
+  behind it ("BloodSpoutRedData splatters blood (DecalBloodSplatter01) on the world
+  behind a shot actor"), red after 5 s too, and the red wound on the hide (b2). **Not
+  caught**: blood on a wall (the one coyote shot in front of a brick wall left none that
+  the shots show), and a body lying in its own blood (the bodies fell beside the
+  splatters). **Seen once, not again in nine more kills**: a soft black patch on the
+  ground about two coyotes wide beside the bodies, in a shot taken in the frame of a
+  kill; no later shot of the place has it.
+- **A fire under FSR**: passed. A Flamer's flame over a bush under FSR 3.1 Quality
+  (853x480 to 1280x720): the flame whole, no smear behind it in two shots a second apart
+  (b3). A campfire was not looked at (none listed near).
+- **TAA and a resize**: passed. TAA on ("taa: on for a view: its history starts over"),
+  the window set to 1000x620, 1700x950 and back to 1296x759: the picture whole at each
+  size, no error, no black frame (b5).
+- **The Goodsprings camper**: passed from 500 units and nearer (b6): no white streaks on
+  its skin, also under FSR (b3 has it behind the flame). No shot from beside it.
+- **A severed limb's cap**: not checked. Online nothing is dismembered: fourteen kills
+  with a Riot Shotgun and Bloody Mess write no "dismember:" line on the server or a
+  client (§26's replication list has dismemberment as work to come).
+- **Frame time**: no difference that this machine can show. `--release` against the test
+  build before (52db5e304), the same account at the same spot and view in Goodsprings at
+  11:00, default settings, 50 s each, old-new-old-new: the old build's frame split reads
+  main 9.0-13.2 ms, render 6.5-8.7, GPU 2.7-5.7; the new one main 10.3-12.8, render
+  6.5-9.1, GPU 2.4-5.0 (one reading 8.6). With the display's cap off both ran 70-87
+  frames a second. The spread inside a run is larger than any gap between the builds.
+
+**The players' build**: `Desktop\NVForever-online-test` has the new `nvforever.exe` and
+`netbot.exe` (`--release`, build-id 836144f49); the ones before are
+`NVForever-online-test-backups\nvforever.exe.old-52db5e304` and
+`netbot.exe.old-52db5e304`. Nothing else there was touched (`server.toml`, the `home-*`
+folders, `ads_sway.ini`). `NVForever-online-test-836144f49.zip` beside it: 72 files, no
+`home-*`, no `ads_sway.ini`.
+
+**Seen, not new**: `NewVegasAdditions.esm` is not on disk (left out with a warning); the
+server's start writes "ERROR bevy_extract ... Sub app did not exist ... ClearColor" (the
+headless server has no render app; batch 8's log has the line too); a client's window
+left alone is minimised by something on this desktop and the bridge's screenshot is then
+1x1 (restore it first); the bridge's `control {third_person: false}` does not leave the
+third-person view; the server's `spawn <form> 2` names one reference twice in its
+answer. `online/house-panel-0` (§26.119) still owes its live check: it was not part of
+this batch.
