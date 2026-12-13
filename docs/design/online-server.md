@@ -8780,3 +8780,53 @@ case typed, and nothing typed here had a capital (the posted keys carry no Shift
 capitals in a name over a head were not looked at. The console's `restart` ends the
 server for whatever started it to start it again: run from a shell, as here, it stays
 down (as before this batch).
+
+### 26.125 The events' manager: statuses, needs between events, kept through a restart (2026-12-13, online/event-manager-0)
+
+The owner's pick from the FOnline ideas list (item 6; the idea only, none of FOnline's
+code or text was read for it here). Before, `server::events` (§26.32) ran each dungeon
+door on its own schedule, from the server's start: nothing tied one event to another and
+a restart started every schedule again. No protocol change, no schema change (one meta
+row). The number of this section is this branch's: a batch gives it the next free one.
+
+- **Status** [design]: every event is `never` (it has not run), `running` (open now),
+  `passed` (it ran to its end and will run again) or `finished` (it ran its `times` and
+  runs no more).
+- **`needs`** in events.toml: a list of `<event>: <status>` (`ended` for passed or
+  finished). An event with needs has no schedule of its own: each time all its needs come
+  to hold it opens `first` minutes later (only if they still hold then), stays open for
+  `open` minutes, and then waits until they stop holding and hold again; `every` is not
+  read for it. Needs are asked of the statuses as the round found them, so the file's
+  order does not matter. An event may not need itself or one the file does not have.
+- **`times`**: how many times it runs (0: no limit); after the last, `finished`.
+- **No `door`**: an event may have none. It says its words (those left empty are not
+  said) and tells the scripts `event_open` / `event_close`; a script does the rest. So a
+  chain "announcement, then the fight, then the prize" is three tables, the second with
+  `needs = ['announce: passed']`, the third `needs = ['fight: passed']`.
+- **Kept**: the meta row `events-state`, a line an event (its count, whether its needs
+  held, its phase and the real time its phase ends), written when it changes. A server
+  started again goes on from the same step, the time it was down counted: an opening that
+  fell due meanwhile happens at the first round, an event found open is open again (its
+  door unlocked, the dungeon not made anew) until its own time. An event new to the file
+  starts as before. Not read before the database is (`Kept::store_opened`).
+- **Seen**: `events` shows each event's status, its count ("run 2 times of 3"), its phase
+  and whether its needs hold; `event open|close <name>` as before, now whatever its needs
+  say; `event reset <name>`: as if it never ran. Lua: `nvf.events.status(name)`,
+  `nvf.events.count(name)`; `list()` is unchanged.
+- **Log**: `event: <name>: needs announce: passed; runs 3 times`, `... its needs hold
+  (...): it opens in N min`, `... its needs hold no more (...): it waits`, `... shut; run
+  N times, passed`, `... goes on as the database kept it: ...`.
+
+Checked here: clippy -D warnings (nvf-lua, nvforever); the state's encoding and the
+statuses in a scratch crate (the game's test binary does not link in the cloud container:
+out of memory), the module's own tests written but not run. **For the batch's live
+check**: an events.toml with `[first]` (no door, `first = 1`, `open = 1`, `times = 2`)
+and `[second]` (`needs = ['first: ended']`, `first = 0`, `open = 1`): the chat says each
+in turn, `events` shows never, running, passed; the server stopped while `first` is open
+and started again: "goes on as the database kept it", it shuts at its old time and
+`second` follows; after the second run `first` is `finished`; a script reading
+`nvf.events.status('first')`; the owner's bunker event unchanged.
+
+Not done [design]: conditions on anything but other events (a quest's stage, the players
+online: a script opens the event then); a need of "not running"; the windows of an event
+without a door for players (a script's).

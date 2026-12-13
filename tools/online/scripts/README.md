@@ -106,7 +106,8 @@ closes the window.
 
 **World** `nvf.world.spawn(form, count, place)`, `lock(reference, level)`,
 `unlock(reference)`, `respawn(reference)`, `run(line, p?)`, `hour()`, `days()`;
-`nvf.events.list()`, `open(name)`, `close(name)`; `nvf.chat.broadcast(text, from?)`,
+`nvf.events.list()`, `status(name)` (`never`, `running`, `passed`, `finished`), `count(name)`,
+`open(name)`, `close(name)`; `nvf.chat.broadcast(text, from?)`,
 `notify_all(text)`, `admins(text)`.
 
 **Quests** `nvf.quests.rule(edid, {cooldown = seconds, per = "player"|"server",

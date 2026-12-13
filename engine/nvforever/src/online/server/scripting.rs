@@ -565,7 +565,7 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
     }
     players.sort_by_key(|p| p.slot);
     let days = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_DAYS_PASSED).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
-    nvf_lua::View { players, events: crate::online::events::states(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize }
+    nvf_lua::View { players, events: crate::online::events::states().into_iter().map(|e| nvf_lua::EventView { name: e.name, open: e.status == crate::online::events::Status::Running, status: e.status.word(), count: e.count }).collect(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize }
 }
 
 fn reply(t: impl AsRef<str>) {
@@ -820,10 +820,10 @@ fn act(
             }
         }
         Action::EventOpen { name } => {
-            crate::online::events::ask(name, true)?;
+            crate::online::events::ask(name, crate::online::events::Ask::Open)?;
         }
         Action::EventClose { name } => {
-            crate::online::events::ask(name, false)?;
+            crate::online::events::ask(name, crate::online::events::Ask::Close)?;
         }
         Action::Run { line, on } => {
             match on {

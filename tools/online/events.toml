@@ -1,13 +1,41 @@
 # NVForever online server events (server.toml's `events = 'server/events.toml'`,
 # docs/design/online-server.md section 26.32). One [name] block an event (a name of one
 # word: the server's command `event open <name>` takes it), then TOML `key = value` lines;
-# "#" starts a comment. An old events.txt is converted once, at the server's start. Times are real minutes from the server's start; a restart starts the
-# schedule again with the door shut.
+# "#" starts a comment. An old events.txt is converted once, at the server's start. Times are
+# real minutes. Each event's state is kept in the server's database: a server started again
+# goes on from the same step (the time it was down counts).
+#
+# Every event has a status: never (it has not run), running (open now), passed (it ran to
+# its end and will run again), finished (it ran its `times` and runs no more). The command
+# `events` shows them; `event reset <name>` makes one as if it never ran.
+#
+#   needs       a list of "<event>: <status>" (never, running, passed, finished, or ended
+#               for passed or finished). An event with needs has no schedule of its own:
+#               each time all its needs come to hold it opens `first` minutes later, stays
+#               open for `open` minutes, then waits until they stop holding and hold again
+#   times       how many times it runs (0 or left out: no limit)
+#
+# An event with no `door` only says its words and tells the scripts (event_open,
+# event_close): an announcement, a fight's start. A chain, the second only after the first:
+#
+#   [announce]
+#   every = 180
+#   first = 10
+#   open = 5
+#   warn = []
+#   say-open = 'The arena opens in {minutes} min.'
+#   say-close = ''
+#
+#   [arena]
+#   door = 'ArenaDoor'
+#   needs = ['announce: passed']
+#   first = 0
+#   open = 30
 #
 # A dungeon door: shut (a lock only a key opens, with no key) until it opens; while open
 # anyone passes; the door inside always lets players out.
 #
-#   door        the door outside: an Editor ID, a load-order FormID, or plugin.esp:<the
+#   door        the door outside (left out: an event without a door): an Editor ID, a load-order FormID, or plugin.esp:<the
 #               door's FormID in the plugin> for a door with no Editor ID
 #   cell        the dungeon, an interior cell (empty: where the door leads)
 #   every       minutes from one opening to the next

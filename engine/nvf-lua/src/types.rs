@@ -45,12 +45,23 @@ pub struct PlayerView {
 }
 
 /// The world as the scripts read it this frame ([`crate::Host::set_view`]).
+/// One of the server's events as a script sees it (online-server.md §26.126).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventView {
+    pub name: String,
+    pub open: bool,
+    /// `never`, `running`, `passed` or `finished`.
+    pub status: &'static str,
+    /// How many times it has run to its end.
+    pub count: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct View {
     /// The players logged in, by slot.
     pub players: Vec<PlayerView>,
-    /// The server's events (events.toml): name, open.
-    pub events: Vec<(String, bool)>,
+    /// The server's events (events.toml).
+    pub events: Vec<EventView>,
     /// The game's clock: hour (0 to 24) and days passed.
     pub game_hour: f32,
     pub game_days: f64,

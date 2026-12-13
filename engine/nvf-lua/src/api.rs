@@ -650,12 +650,16 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "list",
         lua.create_function(|lua, ()| {
             let t = lua.create_table()?;
-            for (name, open) in &view(lua).events {
-                t.set(name.clone(), *open)?;
+            for e in &view(lua).events {
+                t.set(e.name.clone(), e.open)?;
             }
             Ok(t)
         })?,
     )?;
+    // An event's status (`never`, `running`, `passed`, `finished`; nil: no such event) and
+    // how many times it has run to its end.
+    events.set("status", lua.create_function(|lua, name: String| Ok(view(lua).events.iter().find(|e| e.name.eq_ignore_ascii_case(&name)).map(|e| e.status)))?)?;
+    events.set("count", lua.create_function(|lua, name: String| Ok(view(lua).events.iter().find(|e| e.name.eq_ignore_ascii_case(&name)).map(|e| e.count)))?)?;
     nvf.set("events", events)?;
 
     // nvf.store
