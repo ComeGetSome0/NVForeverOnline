@@ -619,7 +619,7 @@ fn window_outside(book: &Book, set: &Settings, held: i64, invite: Option<(&Invit
     text += &format!("Type its name below ({NAME_MIN} to {} Latin letters, digits and spaces) and press Found.\n", repl::FACTION_NAME_MAX);
     let mut buttons = vec![("found".to_string(), format!("Found ({} caps)", set.price))];
     if let Some((i, g)) = invite {
-        text += &format!("\n{} invites you to {} ({} members).\n", i.by, g.name, g.members.len());
+        text += &format!("\n{} invites you to {} ({}).\n", i.by, g.name, if g.members.len() == 1 { "1 member".to_string() } else { format!("{} members", g.members.len()) });
         buttons.push(("join".into(), format!("Join {}", g.name)));
         buttons.push(("decline".into(), "Decline".into()));
     }

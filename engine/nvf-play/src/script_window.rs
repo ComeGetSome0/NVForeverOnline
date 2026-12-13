@@ -30,8 +30,11 @@ const PAD: f32 = 12.0;
 const LIST_SHOWN: usize = 12;
 /// The longest line typed, characters.
 const TYPED_MAX: usize = 120;
-/// The characters a line of the text is wrapped at.
-const WRAP: usize = 90;
+/// The characters a line of the text is wrapped at: what the window's width holds of the
+/// small face [observed: batch 10's live check, a line of 81 characters ran out of it].
+const WRAP: usize = 74;
+/// The most buttons in a row; more go to the next row.
+const BUTTONS_ROW: usize = 3;
 
 /// A window as the server sent it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -65,11 +68,19 @@ pub struct ScriptWindows {
     typed: String,
     /// The buttons pressed, for nvforever to send.
     pub pressed: Vec<Pressed>,
+    /// A key closed the window since the keys were last read ([`Self::closed_now`]).
+    shut: bool,
 }
 
 impl ScriptWindows {
     pub fn is_open(&self) -> bool {
         self.shown.is_some()
+    }
+
+    /// A key closed the window this frame: that press (Escape, Enter) is the window's, so
+    /// the pause menu does not also open on it (`crate::pause`).
+    pub fn closed_now(&self) -> bool {
+        self.shut
     }
 
     /// Show `w` (in place of the one up).
@@ -95,6 +106,7 @@ impl ScriptWindows {
         let selected = (!w.list.is_empty()).then_some(self.picked.min(w.list.len() - 1) as u32);
         let input = w.input.is_some().then(|| self.typed.clone());
         info!("window: {:?} pressed on {:?}", button, w.id);
+        self.shut = true;
         self.pressed.push(Pressed { window: w.id, button, selected, input });
     }
 }
@@ -129,6 +141,7 @@ impl Plugin for ScriptWindowPlugin {
 fn input(mut w: ResMut<ScriptWindows>, mut typed: MessageReader<KeyboardInput>, real: Res<Time<Real>>, mut aid: ResMut<WindowAid>) {
     let events: Vec<KeyboardInput> = typed.read().cloned().collect();
     let now = real.elapsed_secs();
+    w.shut = false;
     while aid.0.first().is_some_and(|(t, _)| *t <= now) {
         let (_, button) = aid.0.remove(0);
         if w.is_open() {
@@ -151,6 +164,9 @@ fn input(mut w: ResMut<ScriptWindows>, mut typed: MessageReader<KeyboardInput>, 
                 w.press(b);
                 return;
             }
+            // With no list, Up and Down go a row of buttons up and down.
+            Key::ArrowUp if lines == 0 => w.button = w.button.saturating_sub(BUTTONS_ROW),
+            Key::ArrowDown if lines == 0 => w.button = if w.button + BUTTONS_ROW < buttons { w.button + BUTTONS_ROW } else { w.button },
             Key::ArrowUp => w.picked = w.picked.saturating_sub(1),
             Key::ArrowDown => w.picked = (w.picked + 1).min(lines.saturating_sub(1)),
             Key::ArrowLeft => w.button = w.button.saturating_sub(1),
@@ -225,7 +241,8 @@ fn draw(
     let text_lines = wrap(&shown.text);
     let first = picked.saturating_sub(LIST_SHOWN - 1);
     let list: Vec<(usize, &String)> = shown.list.iter().enumerate().skip(first).take(LIST_SHOWN).collect();
-    let rows = 1 + text_lines.len() + list.len() + usize::from(shown.input.is_some()) + 2;
+    let button_rows = shown.buttons.len().max(1).div_ceil(BUTTONS_ROW);
+    let rows = 1 + text_lines.len() + list.len() + usize::from(shown.input.is_some()) + button_rows + 1;
     let height = rows as f32 * LINE_H + PAD * 3.0;
     let amber = Color::srgb(1.0, 0.75, 0.3);
     let grey = Color::srgb(0.85, 0.85, 0.85);
@@ -264,15 +281,15 @@ fn draw(
                 y += LINE_H;
             }
             y += PAD;
-            let n = shown.buttons.len().max(1);
+            let n = shown.buttons.len().clamp(1, BUTTONS_ROW);
             let bw = inner / n as f32;
             if shown.buttons.is_empty() {
                 row(p, PAD, y, bw, "[ OK ]", amber, true);
             }
             for (i, (_, label)) in shown.buttons.iter().enumerate() {
-                row(p, PAD + bw * i as f32, y, bw - 6.0, &format!("[ {label} ]"), if i == button { amber } else { grey }, i == button);
+                row(p, PAD + bw * (i % BUTTONS_ROW) as f32, y + LINE_H * (i / BUTTONS_ROW) as f32, bw - 6.0, &format!("[ {label} ]"), if i == button { amber } else { grey }, i == button);
             }
-            y += LINE_H;
+            y += LINE_H * button_rows as f32;
             row(p, PAD, y, inner, "Up/Down: pick   Left/Right: button   Enter: press   Esc: close", Color::srgb(0.6, 0.6, 0.6), false);
         });
 }

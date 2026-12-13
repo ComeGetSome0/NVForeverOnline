@@ -3033,6 +3033,7 @@ fn open(
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     social: Option<Res<crate::online::social::Social>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
+    windows: Option<Res<crate::script_window::ScriptWindows>>,
     photo: Option<Res<crate::photo_mode::PhotoMode>>,
 ) {
     let keys = keys.snapshot();
@@ -3060,8 +3061,9 @@ fn open(
     }
     // Esc closes the weapon wheel (`crate::weapon_wheel`), not the game; the online
     // interaction wheel and trade panel too (`crate::online::social`), also on the frame the
-    // wheel shut on that Esc (its input runs first), and photo mode (`crate::photo_mode`).
-    if (wheel.is_some_and(|w| w.holds_input()) || social.is_some_and(|s| s.holds_input() || s.closed_now()) || photo.is_some_and(|p| p.on)) && !by_aid && by_script.is_none() {
+    // wheel shut on that Esc (its input runs first), photo mode (`crate::photo_mode`), and an
+    // online server's window (`crate::script_window`), also on the frame Esc closed it.
+    if (wheel.is_some_and(|w| w.holds_input()) || social.is_some_and(|s| s.holds_input() || s.closed_now()) || photo.is_some_and(|p| p.on) || windows.is_some_and(|w| w.is_open() || w.closed_now())) && !by_aid && by_script.is_none() {
         return;
     }
     if by_aid {
