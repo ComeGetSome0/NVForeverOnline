@@ -130,6 +130,8 @@ pub(crate) struct ServerChecks {
     pub(in crate::online) checks: super::checks::Checks,
     /// Its players' hits judged by its own rules (`server::hits`).
     pub(in crate::online) hits: super::hits::Hits,
+    /// Its players' bodies that stay when their games go (`server::offline_body`).
+    pub(in crate::online) bodies: super::server::offline_body::Bodies,
 }
 
 /// A player's game's copy of its server's world (stage 5): the server's own state as

@@ -203,6 +203,12 @@ impl Hits {
         [(a, b), (b, a)].iter().any(|(x, y)| self.struck.get(&(x.0, y.0)).is_some_and(|t| now - t <= FIGHT_MEMORY))
     }
 
+    /// Whether `a` struck anyone or was struck by a player within [`FIGHT_MEMORY`] of `now`
+    /// (`offline_body`: a fight holds a body in the world).
+    pub(in crate::online) fn fought_lately(&self, a: FormId, now: f32) -> bool {
+        self.struck.iter().any(|((x, y), t)| (*x == a.0 || *y == a.0) && now - t <= FIGHT_MEMORY)
+    }
+
     /// The kind of `choices` player `id`'s gun is loaded with, as far as the server knows:
     /// the one it spent last, unless it reloaded since (module notes).
     pub(in crate::online) fn loaded(&self, id: SessionId, choices: &[u32]) -> Option<u32> {

@@ -17,6 +17,7 @@ pub(super) mod gate;
 pub(super) mod hits;
 pub(super) mod loose;
 pub(super) mod needs;
+pub mod offline_body;
 pub(super) mod ops;
 pub(super) mod holdings;
 pub mod factions;

@@ -323,11 +323,16 @@ struct Peer {
     /// is loaded (0 before: it is named to nobody), a guest's the key it knows the player
     /// by (`id` is 0 there).
     pid: PlayerId,
+    /// The host: it said goodbye and its body stays in the world ([`Session::set_bodies`]):
+    /// it is heard no more (`addr` is none) and no Hello is its own; `was` is the
+    /// address it left from.
+    left: bool,
+    was: Option<SocketAddr>,
 }
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { pid: 0, id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, stalled_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0 }
+        Self { pid: 0, id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, stalled_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0, left: false, was: None }
     }
 
     /// Keep `look`; whether it is new.
@@ -447,6 +452,8 @@ pub struct Session {
     /// An online server's word on who is cloaked ([`Session::set_cloaked`]): `None` passes
     /// on what each player's own state says.
     cloaked: Option<std::collections::HashSet<u8>>,
+    /// The players whose bodies stay when their games go ([`Session::set_bodies`]).
+    bodies: HashMap<u8, (u32, Duration)>,
     per_address: usize,
     refused_address: u64,
     last_prune: Option<Instant>,
@@ -524,7 +531,8 @@ impl Session {
 
     /// The address player `id` is heard from (the host's).
     pub fn peer_addr(&self, id: u8) -> Option<SocketAddr> {
-        self.peers.iter().find(|p| p.id == id)?.addr
+        let p = self.peers.iter().find(|p| p.id == id)?;
+        p.addr.or(p.was)
     }
 
     /// Join the host at the first of `candidates` that answers; `name` is shown to the
@@ -558,7 +566,7 @@ impl Session {
     }
 
     fn on(net: Transport, role: Role) -> Self {
-        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None }
+        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, bodies: HashMap::new() }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -616,6 +624,26 @@ impl Session {
     /// for these and for no one else, whatever their own games say.
     pub fn set_cloaked(&mut self, cloaked: std::collections::HashSet<u8>) {
         self.cloaked = Some(cloaked);
+    }
+
+    /// The players whose bodies stay in an online server's world when their games go
+    /// (online-server.md §26.125): each slot's generation and how long its link may be
+    /// quiet before it is dropped, in place of [`GRACE`] (`Duration::MAX`: not while the
+    /// game says so, a fight's timeout). A goodbye from one of them does not drop it: it
+    /// is lost from then on, heard no more and told nothing, and dropped when that time
+    /// is over. One that said goodbye and is listed no more is dropped at once.
+    pub fn set_bodies(&mut self, bodies: HashMap<u8, (u32, Duration)>) {
+        self.bodies = bodies;
+    }
+
+    /// How long peer `p` may be quiet before it is dropped ([`Session::set_bodies`]);
+    /// none for one that said goodbye and whose body does not stay.
+    fn quiet_limit(&self, p: &Peer) -> Option<Duration> {
+        match self.bodies.get(&p.id).filter(|(g, _)| *g == p.generation) {
+            Some((_, d)) => Some(*d),
+            None if p.left => None,
+            None => Some(GRACE),
+        }
     }
 
     /// An online server's sessions as its game knows them now (`crate::sessions`): from
@@ -1019,8 +1047,10 @@ impl Session {
             return;
         }
         let mut welcome = Vec::new();
+        let bodies = &self.bodies;
         for p in self.peers.iter_mut().filter(|p| to.is_none_or(|t| t == p.id)) {
-            if p.doomed.is_some() {
+            // One that said goodbye reads nothing more ([`Session::set_bodies`]).
+            if p.doomed.is_some() || p.left {
                 continue;
             }
             let Pushed::Over(l) = p.rel.push(lane, item.clone(), &limits) else { continue };
@@ -1028,7 +1058,10 @@ impl Session {
             let (items, bytes) = (r.pending(), r.pending_bytes());
             let again = p.over_at.is_some_and(|t| now.saturating_duration_since(t) < OVER_AGAIN);
             p.over_at = Some(now);
-            let action = if l == Lane::State && !again {
+            // A quiet player whose body stays is not sent away for what waits for it (it
+            // would take its body out of the world early): its stream starts again.
+            let stays = p.lost && bodies.get(&p.id).is_some_and(|(g, _)| *g == p.generation);
+            let action = if l == Lane::State && !again || stays {
                 p.epoch = next_epoch(p.epoch);
                 p.rel = Lanes::new();
                 p.spoken = false;
@@ -1520,7 +1553,7 @@ impl Session {
         match msg {
             Msg::Hello { token, epoch: theirs, name } => {
                 // A known token is a guest coming back, from wherever it now is.
-                if let Some(p) = self.peers.iter_mut().find(|p| p.token == token) {
+                if let Some(p) = self.peers.iter_mut().find(|p| p.token == token && !p.left) {
                     p.addr = Some(from);
                     p.last_heard = now;
                     // It still follows the stream this side has for it (a Hello doubled, an
@@ -1654,6 +1687,20 @@ impl Session {
             }
             Msg::Bye { .. } => {
                 if let Some(i) = self.peers.iter().position(|p| p.addr == Some(from)) {
+                    // Its body stays in the world ([`Session::set_bodies`]): lost from now
+                    // on, with no address to hear it from or to send to, and the others
+                    // are not told it left.
+                    if self.bodies.get(&self.peers[i].id).is_some_and(|(g, _)| *g == self.peers[i].generation) {
+                        let p = &mut self.peers[i];
+                        p.left = true;
+                        p.was = p.addr.take();
+                        p.last_heard = now;
+                        p.rel = Lanes::new();
+                        if !std::mem::replace(&mut p.lost, true) {
+                            self.events.push(Event::Lost(PlayerId::from(p.id)));
+                        }
+                        return;
+                    }
                     let p = self.peers.remove(i);
                     self.relay_bye(p.pid);
                     self.events.push(Event::Left(PlayerId::from(p.id)));
@@ -2045,9 +2092,13 @@ impl Session {
     fn check_peers(&mut self, now: Instant) {
         let host = self.is_host();
         let mut gone = Vec::new();
-        for p in &mut self.peers {
+        for i in 0..self.peers.len() {
+            // A server's player whose body stays is dropped by its own time
+            // ([`Session::set_bodies`]).
+            let limit = if host { self.quiet_limit(&self.peers[i]) } else { Some(GRACE) };
+            let p = &mut self.peers[i];
             let silent = now - p.last_heard;
-            if silent >= GRACE {
+            if limit.is_none_or(|l| silent >= l) {
                 gone.push((Self::key(host, p), p.pid));
             } else if !p.lost && silent >= LOST_AFTER {
                 p.lost = true;
@@ -2338,6 +2389,11 @@ impl Link {
     /// [`Session::set_cloaked`].
     pub fn set_cloaked(&self, cloaked: std::collections::HashSet<u8>) {
         self.with(|s| s.set_cloaked(cloaked));
+    }
+
+    /// [`Session::set_bodies`].
+    pub fn set_bodies(&self, bodies: HashMap<u8, (u32, Duration)>) {
+        self.with(|s| s.set_bodies(bodies));
     }
 
     /// [`Session::admit`].
