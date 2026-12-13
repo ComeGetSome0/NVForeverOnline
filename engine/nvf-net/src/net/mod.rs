@@ -213,7 +213,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// faction told (`repl::Faction`, kind 18).
 /// 197 (26.129, a faction's chat): the chat's third channel, `repl::chat_channel::FACTION`
 /// (the bytes are as they were: a game of 196 would write such a line over a head).
-pub const VERSION: u16 = 197;
+/// 198 (26.131, building in a house with a preview): the catalogue of what is built, and
+/// a thing built or taken away where the player aims (`repl::House::Catalog`, `Place`,
+/// `Remove`).
+pub const VERSION: u16 = 198;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

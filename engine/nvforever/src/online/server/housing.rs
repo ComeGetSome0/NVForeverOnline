@@ -362,6 +362,9 @@ struct Shared {
     enter: BTreeMap<usize, BTreeSet<SessionId>>,
     /// Who may take out of each house's containers now.
     take: BTreeMap<usize, BTreeSet<SessionId>>,
+    /// Each owned house's cell → its owner (a character's public id), where its doors
+    /// inside stand, and its name (`building`, §26.130).
+    homes: BTreeMap<FormId, (u32, Vec<[f32; 3]>, String)>,
 }
 
 static SHARED: RwLock<Option<Shared>> = RwLock::new(None);
@@ -386,6 +389,13 @@ pub(in crate::online) fn take_rule(cell: Option<FormId>, s: SessionId) -> Option
     let sh = g.as_ref()?;
     let i = sh.cells.get(&cell?)?;
     sh.take.get(i).map(|t| t.contains(&s))
+}
+
+/// The house whose cell is `cell`, if it has an owner: the owner (a character's public
+/// id), where its doors inside stand, and its name (`building`, §26.130).
+pub(in crate::online) fn home(cell: FormId) -> Option<(u32, Vec<[f32; 3]>, String)> {
+    let g = SHARED.read().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()?.homes.get(&cell).cloned()
 }
 
 /// The operator's `house <words>`: run by the next round, answered then.
@@ -489,7 +499,10 @@ fn shut(world: &mut fnv_sim::World<'_>, f: &Found) -> bool {
 /// The containers the plugins placed in `cell`.
 fn containers(world: &fnv_sim::World<'_>, cell: FormId) -> Vec<FormId> {
     let placed = world.placed;
-    placed.by_cell.get(&cell).into_iter().flatten().copied().filter(|r| placed.get(*r).is_some_and(|p| world.forms.sig(p.base).as_ref() == Some(b"CONT"))).collect()
+    let mut list: Vec<FormId> = placed.by_cell.get(&cell).into_iter().flatten().copied().filter(|r| placed.get(*r).is_some_and(|p| world.forms.sig(p.base).as_ref() == Some(b"CONT"))).collect();
+    // The containers its owner built there (`building`, §26.130).
+    list.extend(super::building::built_in(world, cell).into_iter().filter(|r| world.peek(*r).is_some_and(|s| world.forms.sig(s.base).as_ref() == Some(b"CONT"))));
+    list
 }
 
 /// A player in the world, as a round sees it.
@@ -633,6 +646,17 @@ impl Round<'_> {
     fn free(&mut self, house: &mut House, lost: &mut BTreeMap<u32, i64>, why: &str) -> Option<(u32, i64)> {
         let owned = house.owned.take()?;
         let moved = house.found.clone().map_or(0, |f| self.move_to_lost(&f, owned.owner));
+        // What its owner built there goes with the owner (`building`, §26.130), after the
+        // containers among it gave their things to the lost and found.
+        if let Some(f) = &house.found {
+            let gone = super::building::strip(&mut self.sim.world, f.cell);
+            if gone > 0 {
+                if let Some(s) = self.chars.characters.store() {
+                    s.set_meta(super::building::META_BUILT, super::building::meta());
+                }
+                info!("housing: {}: {gone} objects its owner built taken away", house.def.name);
+            }
+        }
         if moved > 0 {
             let until = lost.get(&owned.owner).copied().unwrap_or(0).max(self.wall + self.set.lost_days * DAY);
             lost.insert(owned.owner, until);
@@ -1142,8 +1166,10 @@ pub(in crate::online) fn housing_server(
                 take.insert(p.s);
             }
         }
-        if hs.owned.is_some() {
+        if let Some(o) = &hs.owned {
             shared.cells.insert(f.cell, i);
+            let exits = f.inner.iter().filter_map(|d| round.sim.world.placed.get(*d).map(|p| p.pos)).collect();
+            shared.homes.insert(f.cell, (o.owner, exits, f.title.clone()));
         }
     }
     // A house with an owner never resets (module notes).

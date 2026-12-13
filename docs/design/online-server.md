@@ -9050,3 +9050,104 @@ to the leader); Tab reaching Faction only for a member, `/f hello` from Nearby; 
 member far away (another cell) reading it, one of no faction not; no bubble over the
 sayer's head for a faction's line, one for a Nearby line still; `treasury-withdraw =
 'leader'` in server.toml.
+
+### 26.130 Building in one's own house, stage B0: the server's side and `/build` (2026-12-13, online/house-build-0)
+
+The owner, 2026-12-12: building in one's own property (furniture, containers), and
+2026-12-13: go, with no answer yet to the open choices, so the defaults below are this
+session's [design] and are listed for the owner. Branch `online/house-build-0` (from
+`online/p1-server` 9e914b25d; no protocol change, no schema change). Clippy and the unit
+tests only, no build and no live check (batch testing): what a batch must look at is at
+the end. Stages: B0 this, B1 a placing mode with a preview in the player's game, B2 a
+catalogue window, B3 furniture that works and hiding a house's own clutter, B4 the batch.
+
+**The catalogue** (`server::building`; server.toml's `building`, `--building <file>`, the
+template `tools/online/building.toml`): one `[name]` table a thing, its `base` (an Editor
+ID or a FormID; a static, furniture, a container, a light, an activator or a movable
+static, nothing else), its `price` in caps and the `name` shown. `[building]` holds the
+rules: `max-objects` 60 a house, `max-containers` 6 of them, `turn-step` 15 degrees,
+`remove-refund` 50 percent. The template names 14 things of FalloutNV.esm (Editor IDs read
+from the owner's plugin: empty containers, beds, a couch, chairs, tables, a rug) at prices
+this session chose.
+
+**Who and where**: only the house's owner (and an admin), standing in the house's cell
+(`housing::home`: each owned house's cell, its owner, its doors inside). Houses are
+interior cells, so nothing is built outside.
+
+**A built thing** is a reference the world makes at run time (`World::place`), as a
+bank's terminal is (§26.59): the players' games draw it and give it collision (nvf-play
+`dropped`), `placed` (§26.46) keeps its row, so it stands after a restart or a fall. Which
+references are built is a set in the server (`building::BUILT`) and the database's meta
+`built`, written at each change and read before `placed` brings the world to its rows; a
+number moved by that restore is renamed in it. A container built is emptied of what its
+base holds (else a container bought and taken away again and again would be a source of
+loot), and is one of the house's containers from then on: the house's rule of who takes
+applies, and at a sale or an eviction its things go to the lost and found with the
+others'; then everything built is taken away, nothing given back for it. A built
+container whose move to the lost and found was refused stays until it is empty.
+
+**Where it stands**: 120 units in front of the player, on the height of its feet, facing
+the player, its heading brought to the turn step; not within 100 units of a door inside
+the house (the way out stays free) nor within 50 of another player. No check against the
+walls or other things yet: the player sees where it came to stand and moves it (B1's
+preview is the answer to that).
+
+**The chat's `/build`**: nothing or `list` (names and prices), `info` (how much is
+built), `<name> [degrees]`, `remove` (the built thing nearest within 250 units: taken
+away, half its price back; a container must be empty), `turn [degrees]`, `move` (the
+nearest brought in front of the player). A turn or a move makes the thing anew under a
+new number, so a container must be empty for those too. The price is taken as one
+operation (`ops`) before the thing is made; the audit log names each build and removal.
+Texts: `build.*` of the server's language files (English and Russian).
+
+**Left for later**: the preview and free placing with a snap to the floor (B1); the
+catalogue's window (B2); beds one sleeps in checked, lights, hiding the house's own
+clutter (B3); the server's nav graph does not know the built things (NPCs do not come into
+a house, so nothing walks into them); a co-owner or guest who builds.
+
+**A batch must look at**: `/build bed` in an owned house (the thing seen by a second
+player, walked into, there after a restart); a built footlocker starts empty, keeps what
+is put in it through a restart, and a guest cannot take from it; `/build remove` gives
+half back and refuses a full container; the limits; `/house sell` takes the built things
+away and sends a built container's things to the lost and found; outside one's house
+`/build bed` is refused.
+
+### 26.131 Building in one's own house, stage B1: a placing mode with a preview (2026-12-13, online/house-build-0)
+
+On top of §26.130, the same branch (protocol 198; no schema change). Clippy and the unit
+tests only, never run: what a batch must look at is at the end. [design] throughout.
+
+**The protocol** (198; `repl::House`, kind 17): `Catalog { first, total, step, items }`,
+server to client, what there is to build (each thing's base object, price and name; 16
+things an item, so a catalogue of any length comes in parts) and the turn step;
+`Place { item, pos, yaw }` and `Remove { reference }`, client to server.
+
+**The server** (`server::building`) tells each player's game the catalogue once a
+session. A `Place` is `/build`'s own line `@place <number> <x> <y> <z> <heading>`, a
+`Remove` is `remove <reference>`: the same checks and the same words as a line typed in
+the chat (one's own house, the limits, the doors and other players, the price), and one
+more: the place is within 600 units of the player's feet (`PLACE_REACH`). The heading is
+brought to the turn step by the server whatever the game sent. `/build remove
+<reference>` names the thing; without a number it is still the nearest.
+
+**A player's game** (nvf-play `online::build`, nvforever `online::houses` moves the
+messages): F8 opens and closes the mode while playing on a server with things to build.
+Open, the thing chosen is drawn where the crosshair's line first meets the world within
+450 units (the floor, a table's top: a free place, the height its own), facing the player
+on the turn step: its model's shapes under the cell, no collision, no reference, seen by
+this player only. Left and Right choose, Up and Down turn a step, Enter builds there,
+Delete takes away the built thing the crosshair is on (a run-time reference; the server
+says whether it is one of the house's). A panel at the top names the thing, its price and
+the keys. The words are English (the HUD's font has no Cyrillic).
+
+**Not done**: the preview is not tinted and does not say whether the place will be
+refused (the server's words say so after Enter); no check against walls or other things
+(the preview shows it); a thing's model stands on its own origin, so a model whose origin
+is not at its foot stands in the floor or over it; F8 is fixed, not a binding of the
+settings; arrows and Enter are read as typed keys and may also reach what else reads them.
+
+**A batch must look at**: F8 in one's house shows the panel and the preview following the
+crosshair, turning by 15 degrees; Enter builds where the preview stood and a second
+player sees it; Delete on it takes it away; outside one's house Enter gets the server's
+"only inside a house you own"; the preview goes when the mode closes or a door is taken;
+no preview's collision (walk through it); a bed's and a footlocker's height on the floor.

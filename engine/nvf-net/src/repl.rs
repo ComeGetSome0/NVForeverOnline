@@ -1567,7 +1567,7 @@ pub fn unpack_account(item: &[u8]) -> Option<Account> {
 /// An online server's houses for players (online-server.md §26.104; the owner, 2026-12-11):
 /// a house's door is shut by a lock only a key opens, and no key is an item: the server
 /// tells each player which of those doors it lets it through.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum House {
     /// Server to client: every door (a reference) the server lets this player through
     /// now, though its lock is shut; none: no door. Sent whenever the list changes.
@@ -1578,6 +1578,15 @@ pub enum House {
     /// Client to server: this player buys house `id` (a [`HouseCard::id`]), standing at
     /// its door. The server answers with the house's new card, or in words when it refuses.
     Buy { id: u16 },
+    /// Server to client: a part of what a house's owner builds inside it (§26.131): the
+    /// things from number `first` on of `total`, and the turn step in degrees. A game
+    /// holds the catalogue once it has all `total`.
+    Catalog { first: u16, total: u16, step: u8, items: Vec<BuildItem> },
+    /// Client to server: this player builds thing `item` of the catalogue at `pos`,
+    /// heading `yaw` (radians), in the house it stands in. The server answers in words.
+    Place { item: u16, pos: [f32; 3], yaw: f32 },
+    /// Client to server: this player takes the built thing `reference` away.
+    Remove { reference: u32 },
 }
 
 /// A house as one player reads it at its door (the panel under the crosshair, nvf-play
@@ -1602,6 +1611,20 @@ pub struct HouseCard {
     /// before the house is lost. Zero for anyone else.
     pub left: i16,
 }
+
+/// A thing to build, as a player's game is told of it ([`House::Catalog`]): its base
+/// object (for the preview's model), its price in caps and its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildItem {
+    pub base: u32,
+    pub price: u32,
+    pub name: String,
+}
+
+/// The most things one [`House::Catalog`] carries (an item stays under
+/// `crate::rel::ITEM_MAX`), and the longest name of one (bytes).
+pub const BUILD_ITEMS_MAX: usize = 16;
+pub const BUILD_NAME_MAX: usize = 40;
 
 /// [`HouseCard::role`]: nobody to this house; its owner; one its owner lets in (a guest,
 /// or a member of its party).
@@ -1646,6 +1669,30 @@ pub fn pack_house(m: &House) -> Vec<u8> {
             b.push(2);
             b.extend_from_slice(&id.to_le_bytes());
         }
+        House::Catalog { first, total, step, items } => {
+            b.push(3);
+            b.extend_from_slice(&first.to_le_bytes());
+            b.extend_from_slice(&total.to_le_bytes());
+            b.push(*step);
+            let items = &items[..items.len().min(BUILD_ITEMS_MAX)];
+            b.push(items.len() as u8);
+            for i in items {
+                b.extend_from_slice(&i.base.to_le_bytes());
+                b.extend_from_slice(&i.price.to_le_bytes());
+                put_str16(&mut b, &i.name, BUILD_NAME_MAX);
+            }
+        }
+        House::Place { item, pos, yaw } => {
+            b.push(4);
+            b.extend_from_slice(&item.to_le_bytes());
+            for v in pos.iter().chain([yaw]) {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        House::Remove { reference } => {
+            b.push(5);
+            b.extend_from_slice(&reference.to_le_bytes());
+        }
     }
     b
 }
@@ -1682,6 +1729,24 @@ pub fn unpack_house(item: &[u8]) -> Option<House> {
             House::Card(HouseCard { id, doors, title, price, upkeep, days, owner, role, left: r.u16()? as i16 })
         }
         2 => House::Buy { id: r.u16()? },
+        3 => {
+            let (first, total, step) = (r.u16()?, r.u16()?, r.u8()?);
+            let n = r.u8()? as usize;
+            (n <= BUILD_ITEMS_MAX).then_some(())?;
+            let mut items = Vec::with_capacity(n);
+            for _ in 0..n {
+                let (base, price) = (r.u32()?, r.u32()?);
+                items.push(BuildItem { base, price, name: get_str16(&mut r, BUILD_NAME_MAX)? });
+            }
+            House::Catalog { first, total, step, items }
+        }
+        4 => {
+            let item = r.u16()?;
+            let (pos, yaw) = ([r.f32()?, r.f32()?, r.f32()?], r.f32()?);
+            (pos.iter().chain([&yaw]).all(|v| v.is_finite())).then_some(())?;
+            House::Place { item, pos, yaw }
+        }
+        5 => House::Remove { reference: r.u32()? },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2440,7 +2505,7 @@ mod tests {
     #[test]
     fn house_messages_round_trip() {
         let card = HouseCard { id: 2, doors: vec![0x0012_5BB1], title: "Abandoned Shack".into(), price: 5000, upkeep: 250, days: 7, owner: "Боб".into(), role: HOUSE_OWNER, left: -3 };
-        for m in [House::Doors { doors: vec![0x0010_5E7A, 0xFF00_0001] }, House::Doors { doors: Vec::new() }, House::Card(card.clone()), House::Card(HouseCard { owner: String::new(), role: HOUSE_STRANGER, left: 0, ..card }), House::Buy { id: 2 }] {
+        for m in [House::Doors { doors: vec![0x0010_5E7A, 0xFF00_0001] }, House::Doors { doors: Vec::new() }, House::Card(card.clone()), House::Card(HouseCard { owner: String::new(), role: HOUSE_STRANGER, left: 0, ..card }), House::Buy { id: 2 }, House::Catalog { first: 16, total: 18, step: 15, items: vec![BuildItem { base: 0x0009_874E, price: 300, name: "Footlocker".into() }, BuildItem { base: 0x0001_5838, price: 500, name: "Bed".into() }] }, House::Place { item: 3, pos: [10.5, -200.0, 64.25], yaw: 1.5 }, House::Remove { reference: 0xFF00_0123 }] {
             let b = pack_house(&m);
             assert_eq!(unpack_house(&b), Some(m));
             assert_eq!(unpack_house(&b[..b.len() - 1]), None);

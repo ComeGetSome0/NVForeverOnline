@@ -821,6 +821,12 @@ fn open_store(k: &mut Kept) {
                 Ok(()) => info!("characters: the bank's {} accounts read ({} caps in all)", k.banks.accounts().count(), k.banks.total()),
                 Err(e) => error!("characters: the bank's accounts could not be read: {e} (the bank is closed this run)"),
             }
+            // What the players built in their houses (§26.130), before `placed` brings the
+            // world to its rows.
+            match super::server::building::load(&s) {
+                Ok(n) => info!("characters: {n} built references read"),
+                Err(e) => error!("characters: the built references could not be read: {e} (what was built is not kept as built this run)"),
+            }
             // The players' houses: who owns which, its guests, the lost and founds (§26.104).
             match super::server::housing::Rows::read(&s) {
                 Ok(rows) => {

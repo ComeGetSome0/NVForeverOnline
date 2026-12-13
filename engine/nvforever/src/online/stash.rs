@@ -308,6 +308,12 @@ pub fn share_containers_server(
                             store.set_meta(super::server::bank::META_TERMINALS, chars.characters.banks.placed_meta());
                         }
                     }
+                    // A thing a player built under its new number (§26.130).
+                    if super::server::building::renumber(*old, *new) {
+                        if let Some(store) = chars.characters.store() {
+                            store.set_meta(super::server::building::META_BUILT, super::server::building::meta());
+                        }
+                    }
                     // A bank's vault under its new number (§26.83).
                     if let Some(b) = chars.characters.banks.placed_vaults.remove(old) {
                         chars.characters.banks.placed_vaults.insert(*new, b);

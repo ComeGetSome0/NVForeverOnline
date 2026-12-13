@@ -1,0 +1,99 @@
+# NVForever online server: what a house's owner builds inside it (server.toml's
+# `building = 'server/building.toml'`, docs/design/online-server.md section 26.130). One
+# [name] block a thing to build (a name of one word: the players type /build <name>),
+# then TOML `key = value` lines; "#" starts a comment.
+#
+#   base     the base object: an Editor ID, a load-order FormID, or plugin.esp:<its FormID
+#            in the plugin>. A static, a piece of furniture, a container, a light, an
+#            activator or a movable static; nothing else is built.
+#   price    caps, taken when it is built
+#   name     what the players read (empty: the block's name)
+#
+# Only the house's owner builds, and only inside the house. A thing stands in front of
+# the player, facing it. The players' commands: /build (the list), /build info,
+# /build <name> [degrees], /build remove, /build turn [degrees], /build move.
+
+# The rules, for every house (these are the defaults).
+[building]
+# Built things one house holds at most, and how many of them may be containers.
+max-objects = 60
+max-containers = 6
+# Degrees every heading is brought to.
+turn-step = 15
+# Percent of the price given back for a thing taken away (/build remove).
+remove-refund = 50
+
+# Things of FalloutNV.esm to start with (Editor IDs read from the plugin, 2026-12-13).
+
+# Containers (they start empty).
+[footlocker]
+base = 'Footlocker01Empty'
+name = 'Footlocker'
+price = 300
+
+[locker]
+base = 'Locker01Empty'
+name = 'Locker'
+price = 300
+
+[metalbox]
+base = 'MetalBox01Empty'
+name = 'Metal box'
+price = 200
+
+[cabinet]
+base = 'FilingCabinetEmpty'
+name = 'Filing cabinet'
+price = 250
+
+[desk]
+base = 'DeskOfficeMetalEMPTY'
+name = 'Desk'
+price = 350
+
+[fridge]
+base = 'SafehouseRefrigerator'
+name = 'Refrigerator'
+price = 400
+
+# Furniture.
+[bed]
+base = 'BedTwin01L'
+name = 'Bed'
+price = 500
+
+[mattress]
+base = 'BedMattress01FloorL'
+name = 'Mattress'
+price = 150
+
+[couch]
+base = 'SubCouch01F'
+name = 'Couch'
+price = 300
+
+[chair]
+base = 'SubChairF'
+name = 'Chair'
+price = 100
+
+[bench]
+base = 'Bench02'
+name = 'Bench'
+price = 100
+
+# Statics.
+[table]
+base = 'Table01'
+name = 'Table'
+price = 150
+
+[coffeetable]
+base = 'SubCoffeeTable01'
+name = 'Coffee table'
+price = 100
+
+[rug]
+base = 'RugSmall01'
+name = 'Rug'
+price = 50

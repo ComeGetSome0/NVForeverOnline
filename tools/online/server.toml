@@ -78,6 +78,9 @@ events = ''
 # Houses the players buy: a door, a price and an upkeep each (online-server.md 26.104; the
 # template is housing.toml). Empty: none.
 housing = ''
+# What a house's owner builds inside it: furniture, containers, lights, each with a price
+# (online-server.md 26.130; the template is building.toml). Empty: nothing is built.
+building = ''
 # Loot presets the events roll into containers (online-server.md 26.33; the template is
 # loot.toml). Empty: none.
 loot = ''
