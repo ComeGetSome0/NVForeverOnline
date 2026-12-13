@@ -19,6 +19,7 @@ pub(super) mod loose;
 pub(super) mod needs;
 pub(super) mod ops;
 pub(super) mod holdings;
+pub mod factions;
 pub mod housing;
 pub(super) mod ownership;
 pub(super) mod passages;
@@ -43,6 +44,7 @@ pub(super) fn add(app: &mut App) {
         .init_resource::<events::Events>()
         .init_resource::<vendors::Vendors>()
         .init_resource::<housing::Housing>()
+        .init_resource::<factions::Factions>()
         // Receive: its players' messages sorted into each system's queue, after the link's
         // events (`replication::receive`).
         .add_systems(Update, replication::receive.after(take_events).in_set(Receive))
@@ -79,6 +81,8 @@ pub(super) fn add(app: &mut App) {
                 // after the chat's `/house` and the parties (a party's members come in
                 // with the owner).
                 housing::housing_server.after(chat::chat_server).after(super::party::party_server),
+                // The players' own factions (`factions`, §26.123), after the chat's `/faction`.
+                factions::factions_server.after(chat::chat_server),
                 // The server's own terminals: the bank's pages (`terminals`, §26.59).
                 super::terminals::terminals_server,
                 trade::trades_server,

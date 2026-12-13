@@ -44,6 +44,10 @@
 //!   owner (`property`), its guests (`property_access`), what happened to it
 //!   (`property_log`) and until when a character's lost and found is kept
 //!   (`property_lost`); written by [`Op::Property`], read once at the server's start.
+//! - **Factions** (schema 15, §26.123): the players' own factions, a row each (`faction`),
+//!   their members (`faction_member`, a character in one faction at most) and what
+//!   happened to them (`faction_log`); written by [`Op::Faction`], read once at the
+//!   server's start.
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
 //!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
@@ -286,6 +290,35 @@ pub const MIGRATIONS: &[&str] = &[
         character  INTEGER PRIMARY KEY,
         until      INTEGER NOT NULL
     );
+",
+    // 15 (online, the players' own factions, §26.123): a faction ([`FactionRow`]), its
+    // members (a character is in one at most; its name kept beside it, to be listed while
+    // it is away) and what happened to it.
+    "
+    CREATE TABLE IF NOT EXISTS faction (
+        id       INTEGER PRIMARY KEY,
+        name     TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        founded  INTEGER NOT NULL,
+        kills    INTEGER NOT NULL,
+        deaths   INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS faction_member (
+        character  INTEGER PRIMARY KEY,
+        faction    INTEGER NOT NULL,
+        rank       INTEGER NOT NULL,
+        joined     INTEGER NOT NULL,
+        name       TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS faction_member_by_faction ON faction_member (faction);
+    CREATE TABLE IF NOT EXISTS faction_log (
+        id         INTEGER PRIMARY KEY,
+        faction    INTEGER NOT NULL,
+        at         INTEGER NOT NULL,
+        character  INTEGER NOT NULL,
+        action     TEXT NOT NULL,
+        detail     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS faction_log_by_faction ON faction_log (faction, id);
 ",
 ];
 
@@ -607,6 +640,68 @@ pub struct PropertyLogRow {
     pub character: u32,
     pub action: String,
     pub detail: String,
+}
+
+/// A faction of the players' own (schema 15, §26.123): its number, its name (unique,
+/// any case), when it was founded (seconds since 1970) and what its members did since.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactionRow {
+    pub id: u32,
+    pub name: String,
+    pub founded: i64,
+    /// NPCs and creatures its members killed, and its members' deaths, while of it.
+    pub kills: u64,
+    pub deaths: u64,
+}
+
+/// A faction's member: the character's public id, its faction, its rank there (the
+/// server's own numbers), since when, and the character's name as last seen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactionMemberRow {
+    pub character: u32,
+    pub faction: u32,
+    pub rank: u8,
+    pub joined: i64,
+    pub name: String,
+}
+
+/// A change to the factions' tables ([`Op::Faction`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FactionOp {
+    /// The faction's row, new or replaced.
+    Put(FactionRow),
+    /// The faction is no more: its row and its members go, its log stays.
+    Drop { id: u32 },
+    /// The member's row, new or replaced (a character joined, its rank or name changed).
+    Member(FactionMemberRow),
+    /// `character` is of no faction any more.
+    Out { character: u32 },
+    /// A line of the faction's log: who (a public id, 0 the server), what.
+    Log { faction: u32, character: u32, action: String, detail: String },
+}
+
+/// [`Store::faction`] on any connection.
+pub fn faction_in(db: &Connection, op: &FactionOp) -> Result<(), Error> {
+    match op {
+        // By its number: a name another faction holds is an error, not that faction replaced.
+        FactionOp::Put(r) => {
+            db.execute("INSERT INTO faction (id, name, founded, kills, deaths) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET name = excluded.name, founded = excluded.founded, kills = excluded.kills, deaths = excluded.deaths", params![r.id, r.name, r.founded, r.kills as i64, r.deaths as i64])?;
+        }
+        FactionOp::Drop { id } => {
+            db.execute("DELETE FROM faction WHERE id = ?1", params![id])?;
+            db.execute("DELETE FROM faction_member WHERE faction = ?1", params![id])?;
+        }
+        FactionOp::Member(m) => {
+            db.execute("INSERT OR REPLACE INTO faction_member (character, faction, rank, joined, name) VALUES (?1, ?2, ?3, ?4, ?5)", params![m.character, m.faction, m.rank, m.joined, m.name])?;
+        }
+        FactionOp::Out { character } => {
+            db.execute("DELETE FROM faction_member WHERE character = ?1", params![character])?;
+        }
+        FactionOp::Log { faction, character, action, detail } => {
+            db.execute("INSERT INTO faction_log (faction, at, character, action, detail) VALUES (?1, ?2, ?3, ?4, ?5)", params![faction, now(), character, action, detail])?;
+        }
+    }
+    Ok(())
 }
 
 /// [`Store::property`] on any connection.
@@ -968,6 +1063,32 @@ impl Store {
         property_in(&self.db, op)
     }
 
+    /// The players' factions (schema 15, §26.123), by number.
+    pub fn factions(&self) -> Result<Vec<FactionRow>, Error> {
+        let mut st = self.db.prepare("SELECT id, name, founded, kills, deaths FROM faction ORDER BY id")?;
+        let rows = st.query_map([], |r| Ok(FactionRow { id: r.get(0)?, name: r.get(1)?, founded: r.get(2)?, kills: r.get::<_, i64>(3)?.max(0) as u64, deaths: r.get::<_, i64>(4)?.max(0) as u64 }))?;
+        rows.collect()
+    }
+
+    /// Every faction's members, by character.
+    pub fn faction_members(&self) -> Result<Vec<FactionMemberRow>, Error> {
+        let mut st = self.db.prepare("SELECT character, faction, rank, joined, name FROM faction_member ORDER BY character")?;
+        let rows = st.query_map([], |r| Ok(FactionMemberRow { character: r.get(0)?, faction: r.get(1)?, rank: r.get(2)?, joined: r.get(3)?, name: r.get(4)? }))?;
+        rows.collect()
+    }
+
+    /// The last `n` lines of faction `id`'s log, newest first: when, who, what, its detail.
+    pub fn faction_log(&self, id: u32, n: usize) -> Result<Vec<PropertyLogRow>, Error> {
+        let mut st = self.db.prepare_cached("SELECT at, character, action, detail FROM faction_log WHERE faction = ?1 ORDER BY id DESC LIMIT ?2")?;
+        let rows = st.query_map(params![id, n as i64], |r| Ok(PropertyLogRow { at: r.get(0)?, character: r.get(1)?, action: r.get(2)?, detail: r.get(3)? }))?;
+        rows.collect()
+    }
+
+    /// A change to the factions' tables.
+    pub fn faction(&mut self, op: &FactionOp) -> Result<(), Error> {
+        faction_in(&self.db, op)
+    }
+
     /// A script package's value kept, or deleted (`None`).
     pub fn set_script(&mut self, package: &str, key: &str, value: Option<&str>) -> Result<(), Error> {
         set_script_in(&self.db, package, key, value)
@@ -1240,6 +1361,11 @@ impl Store {
                 Op::Property(p) => {
                     if let Err(e) = property_in(&tx, &p) {
                         errors.push(format!("the property change {p:?} could not be kept: {e}"));
+                    }
+                }
+                Op::Faction(f) => {
+                    if let Err(e) = faction_in(&tx, &f) {
+                        errors.push(format!("the faction change {f:?} could not be kept: {e}"));
                     }
                 }
                 Op::Read(f) => f(&tx),
@@ -1660,6 +1786,8 @@ pub enum Op {
     BankFrozen { account: u32, frozen: bool, who: String, reason: String },
     /// [`Store::property`].
     Property(PropertyOp),
+    /// [`Store::faction`].
+    Faction(FactionOp),
     /// A read on the store's connection, after the ops queued before it ([`StoreThread::read`]).
     Read(Box<dyn FnOnce(&Connection) + Send>),
     /// [`Store::forget_owners_after_backup`], once the ops before it are committed (the copy
@@ -1905,6 +2033,11 @@ impl StoreThread {
     /// [`Store::property`], on the thread.
     pub fn property(&self, op: PropertyOp) {
         self.send(Op::Property(op));
+    }
+
+    /// [`Store::faction`], on the thread.
+    pub fn faction(&self, op: FactionOp) {
+        self.send(Op::Faction(op));
     }
 
     /// Run `f` on the store's connection after everything queued before it (a read: what
@@ -2715,5 +2848,29 @@ mod tests {
         assert!(s.properties().unwrap().is_empty() && s.property_access().unwrap().is_empty() && s.property_lost().unwrap().is_empty());
         let log = s.property_log("shack", 10).unwrap();
         assert_eq!((log.len(), log[0].character, log[0].action.as_str()), (1, 7, "buy"));
+    }
+
+    /// Schema 15 (§26.123): a faction is kept with its members and its log; dropped, its
+    /// row and its members go, its log stays; a name is one faction's whatever its case.
+    #[test]
+    fn a_faction_is_kept_with_its_members_and_its_log() {
+        let mut s = Store::in_memory().unwrap();
+        let row = FactionRow { id: 1, name: "Desert Rangers".into(), founded: 100, kills: 0, deaths: 0 };
+        s.faction(&FactionOp::Put(row.clone())).unwrap();
+        s.faction(&FactionOp::Put(FactionRow { kills: 3, deaths: 1, ..row.clone() })).unwrap();
+        assert!(s.faction(&FactionOp::Put(FactionRow { id: 2, name: "desert rangers".into(), ..row.clone() })).is_err());
+        let ann = FactionMemberRow { character: 7, faction: 1, rank: 2, joined: 100, name: "Ann".into() };
+        s.faction(&FactionOp::Member(ann.clone())).unwrap();
+        s.faction(&FactionOp::Member(FactionMemberRow { character: 8, faction: 1, rank: 0, joined: 150, name: "Bob".into() })).unwrap();
+        s.faction(&FactionOp::Member(FactionMemberRow { character: 9, faction: 1, rank: 0, joined: 160, name: "Cy".into() })).unwrap();
+        s.faction(&FactionOp::Member(FactionMemberRow { character: 8, faction: 1, rank: 1, joined: 150, name: "Bob".into() })).unwrap();
+        s.faction(&FactionOp::Out { character: 9 }).unwrap();
+        s.faction(&FactionOp::Log { faction: 1, character: 7, action: "found".into(), detail: "5000 caps".into() }).unwrap();
+        assert_eq!(s.factions().unwrap(), vec![FactionRow { kills: 3, deaths: 1, ..row }]);
+        assert_eq!(s.faction_members().unwrap(), vec![ann, FactionMemberRow { character: 8, faction: 1, rank: 1, joined: 150, name: "Bob".into() }]);
+        s.faction(&FactionOp::Drop { id: 1 }).unwrap();
+        assert!(s.factions().unwrap().is_empty() && s.faction_members().unwrap().is_empty());
+        let log = s.faction_log(1, 10).unwrap();
+        assert_eq!((log.len(), log[0].character, log[0].action.as_str()), (1, 7, "found"));
     }
 }

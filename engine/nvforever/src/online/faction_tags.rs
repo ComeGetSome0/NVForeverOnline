@@ -1,0 +1,33 @@
+//! The players' factions in a player's game (docs/design/online-server.md §26.123): which
+//! faction each player is of, as the server tells it (`repl::Faction::Tag`), goes to
+//! `nvf_play::online::factions::Factions` for the line over a name tag, and the key's ask
+//! for the factions' window goes back (`repl::Faction::Open`). The factions themselves
+//! and their window are the server's (`server::factions`).
+
+use super::OnlineState;
+use bevy::prelude::*;
+use nvf_net::repl;
+use nvf_play::online::factions::Factions;
+
+/// A player's game, each frame (module notes).
+pub fn factions_client(mut online_state: ResMut<OnlineState>, state: Option<ResMut<Factions>>) {
+    let heard = std::mem::take(&mut online_state.repl.faction_in);
+    let Some(mut st) = state else { return };
+    if !online_state.server_heard() {
+        if st.on {
+            st.clear();
+        }
+        return;
+    }
+    st.on = true;
+    for (_, m) in heard {
+        if let repl::Faction::Tag { player, name } = m {
+            st.told(player, name);
+        }
+    }
+    if std::mem::take(&mut st.ask) {
+        if let Some(link) = online_state.link.as_ref() {
+            link.send_reliable(None, repl::pack_faction(&repl::Faction::Open));
+        }
+    }
+}

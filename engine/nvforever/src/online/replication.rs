@@ -169,6 +169,9 @@ pub(super) struct Repl {
     /// An online server's houses' messages heard, by sender (`server::housing`; a
     /// player's game: the houses' cards, `nvforever`'s `online::houses`; §26.119).
     pub house_in: Vec<(SessionId, repl::House)>,
+    /// An online server's factions' messages heard, by sender (`server::factions`; a
+    /// player's game: each player's faction, `online::factions`; §26.123).
+    pub faction_in: Vec<(SessionId, repl::Faction)>,
     /// An online server's deaths and respawns heard, by sender (`online::life`).
     pub life_in: Vec<(SessionId, repl::Life)>,
     /// An online server's accounts' messages heard, by sender (`online::accounts`).
@@ -772,6 +775,8 @@ fn host_inbox(online_state: &mut OnlineState, talk: Talk<'_>, vet: &mut crate::o
                     r.party_in.push((id, m));
                 } else if let Some(m @ repl::House::Buy { .. }) = repl::unpack_house(&item) {
                     r.house_in.push((id, m));
+                } else if let Some(m @ repl::Faction::Open) = repl::unpack_faction(&item) {
+                    r.faction_in.push((id, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((id, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
@@ -1341,6 +1346,8 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                     online_state.house_doors = doors;
                 } else if let Some(m @ repl::House::Card(_)) = repl::unpack_house(&item) {
                     r.house_in.push((SessionId::SERVER, m));
+                } else if let Some(m @ repl::Faction::Tag { .. }) = repl::unpack_faction(&item) {
+                    r.faction_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_account(&item) {
@@ -2305,6 +2312,7 @@ impl Repl {
         self.window_in.retain(|(id, _)| *id != slot);
         self.party_in.retain(|(id, _)| *id != slot);
         self.house_in.retain(|(id, _)| *id != slot);
+        self.faction_in.retain(|(id, _)| *id != slot);
         self.life_in.retain(|(id, _)| *id != slot);
         self.account_in.retain(|(id, _)| *id != slot);
     }

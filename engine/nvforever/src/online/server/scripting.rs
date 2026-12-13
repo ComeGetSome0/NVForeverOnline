@@ -857,6 +857,10 @@ fn act(
             rt.game.add_online_participants(q, &[actor]);
         }
         Action::Window { session, window } => {
+            // The factions' windows are the server's own (`factions`, §26.123).
+            if window.id.starts_with(super::factions::WINDOW) {
+                return Err(format!("a window's id may not start with {:?}: those are the server's own", super::factions::WINDOW));
+            }
             let s = live(*session)?;
             windows.insert((s, window.id.clone()), package.to_string());
             link.send_to(s, repl::pack_window(&repl::Window::Show(to_wire(window))));
