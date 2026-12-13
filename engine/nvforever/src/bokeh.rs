@@ -1,6 +1,6 @@
 //! Photo mode's lens blur (bokeh depth of field), the rules the passes in
 //! `imagespace_blur.wesl` (`bokeh`, `bokeh_fill`) follow, kept here to be tested
-//! (docs/design/photo-mode.md, "Depth of field") [design: owner request 2026-11-14, a
+//! (docs/design/photo-mode.md, "Depth of field") [design: a
 //! real lens blur in place of the Gaussian depth of field photo mode used].
 //!
 //! - **The blur's size** is a circle of confusion from a thin lens [documented: the thin

@@ -143,7 +143,15 @@ impl Plugin for WeatherFxPlugin {
             aid: Aid::from_env(),
             flashes: 0,
         })
-        .add_systems(Update, weather_fx.before(crate::sky::update_sky).before(nvf_play::sfx::SfxSet).run_if(nvf_play::photo_mode::view_live).run_if(nvf_play::own_player));
+        .add_systems(
+            Update,
+            weather_fx
+                .after(crate::codemod_weather::sync_and_fold)
+                .before(crate::sky::update_sky)
+                .before(nvf_play::sfx::SfxSet)
+                .run_if(nvf_play::photo_mode::view_live)
+                .run_if(nvf_play::own_player),
+        );
     }
 }
 
@@ -338,7 +346,7 @@ fn weather_fx(
         plays.write(PlaySound { sound: FormId(id), at: None });
         info!("weather fx: thunder {} after the flash", sound_name(sfx, id));
     }
-    let light = match &mut fx.flash {
+    let mut light = match &mut fx.flash {
         Some((t, colour)) if outdoors => {
             let s = flash_strength(*t) * FLASH_PEAK;
             *t += dt;
@@ -348,6 +356,13 @@ fn weather_fx(
     };
     if fx.flash.is_some_and(|(t, _)| t >= FLASH_SECONDS) || !outdoors {
         fx.flash = None;
+    }
+    if outdoors {
+        if let Some(ov) = sky.codemod_override.as_deref() {
+            light[0] += ov.lightning_flash[0];
+            light[1] += ov.lightning_flash[1];
+            light[2] += ov.lightning_flash[2];
+        }
     }
     sky.set_flash(light);
 }

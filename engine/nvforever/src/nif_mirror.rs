@@ -1103,3 +1103,10 @@ mod tests {
         assert_eq!(world.get::<Transform>(third_bone).unwrap().scale, Vec3::splat(3.0));
     }
 }
+
+/// On the node of a light a script attached (JIP's AttachLight) to the player's or an actor's
+/// model: it goes with them, so the bounce light's capture leaves it out of the room
+/// (rtgi_collect/capture.rs) [design]. Not inserted online yet: attached lights fall back to
+/// the capture's own "under an actor" test (§26.125).
+#[derive(Component)]
+pub(crate) struct OnActor;

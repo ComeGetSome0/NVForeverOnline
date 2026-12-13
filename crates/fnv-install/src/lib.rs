@@ -559,6 +559,27 @@ pub fn ini_get(text: &str, section: &str, key: &str) -> Option<String> {
     None
 }
 
+/// `[Game] FirstStart`: `1` in an INI NVForever has not started with yet. Whatever makes a
+/// new INI (the first start, `fnvtool setup`, the launcher) writes it, and the engine's
+/// start sets it to `0` [design, #3909: an INI without the key was made before it, by a
+/// player who has started the game, so nothing is taken for a first start].
+pub const FIRST_START_KEY: &str = "FirstStart";
+
+/// `text` marked as an INI the engine has not started with yet ([`FIRST_START_KEY`]).
+pub fn with_first_start(text: &str) -> String {
+    ini_set(text, "Game", FIRST_START_KEY, "1")
+}
+
+/// Whether the INI `text` is marked as not started with yet ([`FIRST_START_KEY`]).
+pub fn first_start_pending(text: &str) -> bool {
+    ini_get(text, "Game", FIRST_START_KEY).is_some_and(|v| v.trim() == "1")
+}
+
+/// `text` marked as started with ([`FIRST_START_KEY`] `0`).
+pub fn after_first_start(text: &str) -> String {
+    ini_set(text, "Game", FIRST_START_KEY, "0")
+}
+
 /// `text` with `key=value` in `[section]`: the first such line replaced, else the key added
 /// after the section's last line, else the section added at the end. Other lines are kept.
 pub fn ini_set(text: &str, section: &str, key: &str, value: &str) -> String {

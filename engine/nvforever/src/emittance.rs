@@ -5,13 +5,7 @@
 //! brightness, level-design.md §2), drives them [hypothesis]. It scales:
 //! - shapes whose shader property sets BSShaderFlags bit 29 "External_Emittance": the
 //!   surface colour of unlit shapes (light beams and rays), the emitted light of lit ones
-//!   (glowing windows). A lit one with a glow map and a black emissive colour emits its
-//!   glow map in the source's colour, as if its emissive colour were white
-//!   ([`driven_emissive`]): Long 15's "The Mad Roman" sign by Baker's thermometer
-//!   (`advertfallen1.nif` shape `AD`, emissive 0, 0, 0, the Mad Roman texture set's glow
-//!   map `L15PostersRoman_gl.dds`, XEMI InvertedDaylightRegion) glows warm orange at
-//!   night in the original and stayed dark here [observed: the files, the owner's frame
-//!   of 2026-11-12; hypothesis: the rule];
+//!   (glowing windows);
 //! - the colour of LIGH references.
 //!
 //! The Prospector Saloon shows why: its porch lamp beam and the two lights above the porch
@@ -61,10 +55,21 @@ pub struct EmittanceState {
     hour: Option<f32>,
     /// The weather on screen (and the fade's progress) at the last update.
     shown: Option<(u32, Option<u32>, f32)>,
-    /// The whole hour whose source colours were last logged.
-    logged_hour: Option<i32>,
     /// Canonical light record revision used by cached light-backed sources.
     light_revision: Option<u64>,
+    /// Each source's factor as display values, as the last update put it on the lights.
+    applied: HashMap<u32, [f32; 3]>,
+    /// Peak linear luminance (0..1) of active weather-backed (`Source::Weather`) emittance
+    /// sources in the current scene (`0.0` at night or when no weather XEMI is active).
+    pub weather_daylight_luma: f32,
+}
+
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoomRayEmittance {
+    Daylight,
+    OtherRegion,
+    Light,
 }
 
 enum Source {
@@ -83,6 +88,14 @@ pub struct LightEmittance {
 }
 
 impl EmittanceState {
+    /// The factor (display values) a region's weather, a source that follows the clock, puts on a
+    /// light's own colour: the one the last update actually put on the lights (it skips a step of
+    /// less than a game minute); none of a light-backed source (its colour is as the game's light
+    /// records and scripts leave it), one not resolved, or before the first update.
+    pub(crate) fn weather_factor(&self, source: u32) -> Option<[f32; 3]> {
+        matches!(self.sources.get(&source)?.as_ref()?, Source::Weather(..)).then(|| self.applied.get(&source).copied())?
+    }
+
     /// The material copies the light emittance writes (the profile aid's `profile change
     /// sources:` line).
     pub fn copies(&self) -> impl Iterator<Item = AssetId<NifMaterial>> + '_ {
@@ -93,14 +106,17 @@ impl EmittanceState {
         if !self.sources.contains_key(&xemi) { self.light_revision = None; }
         self.sources
             .entry(xemi)
-            .or_insert_with(|| {
-                let s = resolve(world, xemi);
-                match &s {
-                    Some(Source::Weather(r, ws)) => info!("emittance: source {xemi:#010x} is a region, {} weathers loaded, likeliest {:#010x}", ws.len(), r.best),
-                    Some(Source::Color(c, _)) => info!("emittance: source {xemi:#010x} is a light, colour {c:?}"),
-                    None => info!("emittance: source {xemi:#010x} resolves to nothing"),
+            .or_insert_with(|| match emittance(world.lo, world.schema, xemi)? {
+                Emittance::Weather(r) => {
+                    let ws: HashMap<u32, Weather> =
+                        r.listed.iter().filter_map(|&f| Some((f, weather(world.lo, world.schema, f)?))).collect();
+                    ws.contains_key(&r.best).then_some(Source::Weather(r, ws))
                 }
-                s
+                Emittance::Light { color: c, fade } => {
+                    let f = fade.max(0.0);
+                    let shown = c.map(|b| b as f32 / 255.0 * f);
+                    Some(Source::Color(LinearRgba::rgb(srgb_to_linear(c[0]) * f, srgb_to_linear(c[1]) * f, srgb_to_linear(c[2]) * f), LinearRgba::rgb(shown[0], shown[1], shown[2])))
+                }
             })
             .is_some()
     }
@@ -133,13 +149,7 @@ impl EmittanceState {
             return Some(h.clone());
         }
         let m = materials.get(shared)?.clone();
-        let (base_color, unlit) = (m.base.base_color.to_linear(), m.base.unlit);
-        let emissive = driven_emissive(m.base.emissive, m.base.emissive_texture.is_some());
-        info!(
-            "emittance: material copy for source {xemi:#010x}: unlit {unlit}, glow map {}, emissive {:?} driven {emissive:?}",
-            m.base.emissive_texture.is_some(),
-            m.base.emissive
-        );
+        let (base_color, emissive, unlit) = (m.base.base_color.to_linear(), m.base.emissive, m.base.unlit);
         let copy = materials.add(m);
         self.copies.insert((shared.id(), xemi), copy.clone());
         self.driven.push(Driven { copy: copy.clone(), source: xemi, base_color, emissive, unlit });
@@ -156,6 +166,24 @@ impl EmittanceState {
         s
     }
 
+    /// Classify a placed ray's cached XEMI for the room beam census [design, #4698].
+    /// The material path resolves this source before attaching the census mark.
+    #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+    pub(crate) fn room_ray_emittance(&self, sky: &SkyState, xemi: u32) -> Option<RoomRayEmittance> {
+        match self.sources.get(&xemi)?.as_ref()? {
+            Source::Weather(region, weathers) => {
+                let weather = weathers.get(&region.best)?;
+                let sunlight = |hour| weather.color(&sky.climate, ColorType::Sunlight, hour).iter().sum::<f32>();
+                Some(if sunlight(12.0) > sunlight(0.0) {
+                    RoomRayEmittance::Daylight
+                } else {
+                    RoomRayEmittance::OtherRegion
+                })
+            }
+            Source::Color(..) => Some(RoomRayEmittance::Light),
+        }
+    }
+
     /// Mark a light as driven by `xemi`, if that resolves.
     pub fn light(&mut self, world: &WorldData, xemi: u32, color: LinearRgba) -> Option<LightEmittance> {
         self.hour = None;
@@ -168,12 +196,11 @@ impl EmittanceState {
 /// their model was let go of (its material's id is never asked for again). Without this
 /// every copy, its textures and its bindless slot stayed for the session, and each was
 /// recoloured every game minute (issue #904). A reference drawn again gets a fresh copy.
-fn release_copies(time: Res<Time<Real>>, mut state: ResMut<EmittanceState>, mut since: Local<f32>) {
-    *since += time.delta_secs();
-    if *since < nvf_assets::release::SWEEP_SECS {
+/// On a travel trim's frames at once, whatever the timer (`TravelTrim::sweep_due`, #5439).
+fn release_copies(time: Res<Time<Real>>, mut state: ResMut<EmittanceState>, trim: Option<Res<nvf_assets::release::TravelTrim>>, mut since: Local<f32>) {
+    if !nvf_assets::release::TravelTrim::sweep_due(&mut since, time.delta_secs(), trim.as_deref()) {
         return;
     }
-    *since = 0.0;
     let s = &mut *state;
     if nvf_assets::release::retain_held(&mut s.copies, 2) > 0 {
         let kept: std::collections::HashSet<AssetId<NifMaterial>> = s.copies.values().map(Handle::id).collect();
@@ -231,26 +258,15 @@ fn color(source: &Source, sky: &SkyState) -> (LinearRgba, LinearRgba) {
     }
 }
 
-/// An XEMI target as a source: a region with the weathers that load (its likeliest among
-/// them), or a light's colour × fade; `None` for anything else.
-fn resolve(world: &WorldData, xemi: u32) -> Option<Source> {
-    match emittance(world.lo, world.schema, xemi)? {
-        Emittance::Weather(r) => {
-            let ws: HashMap<u32, Weather> = r.listed.iter().filter_map(|&f| Some((f, weather(world.lo, world.schema, f)?))).collect();
-            ws.contains_key(&r.best).then_some(Source::Weather(r, ws))
-        }
-        Emittance::Light { color: c, fade } => {
-            let f = fade.max(0.0);
-            let shown = c.map(|b| b as f32 / 255.0 * f);
-            Some(Source::Color(LinearRgba::rgb(srgb_to_linear(c[0]) * f, srgb_to_linear(c[1]) * f, srgb_to_linear(c[2]) * f), LinearRgba::rgb(shown[0], shown[1], shown[2])))
-        }
-    }
-}
-
 fn scale(a: LinearRgba, b: LinearRgba) -> LinearRgba {
     LinearRgba::new(a.red * b.red, a.green * b.green, a.blue * b.blue, a.alpha)
 }
 
+fn linear_luma(c: LinearRgba) -> f32 {
+    (0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue).clamp(0.0, 1.0)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update_emittance(
     sky: Res<SkyState>,
     world: Option<Res<WorldData>>,
@@ -259,6 +275,7 @@ pub(crate) fn update_emittance(
     mut materials: ResMut<Assets<NifMaterial>>,
     mut lights: Query<(&LightEmittance, Option<&mut PointLight>, Option<&mut SpotLight>)>,
     changed: Query<(), Changed<LightEmittance>>,
+    mut removed_lights: RemovedComponents<LightEmittance>,
 ) {
     if let (Some(world), Some(game)) = (world, script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game)) {
         state.refresh_session_lights(&world, game);
@@ -266,19 +283,16 @@ pub(crate) fn update_emittance(
     let moved = state.hour.is_none_or(|h| (h - sky.hour).abs() > 1.0 / 60.0);
     let shown = (sky.weather.form_id, sky.prev.as_ref().map(|p| p.form_id), if sky.prev.is_some() { sky.fade } else { 1.0 });
     let weather_moved = state.shown.is_none_or(|(w, p, f)| w != shown.0 || p != shown.1 || (f - shown.2).abs() > 0.01);
-    if !moved && !weather_moved && changed.is_empty() {
+    let removed = !removed_lights.is_empty();
+    removed_lights.clear();
+    if !moved && !weather_moved && changed.is_empty() && !removed {
         return;
     }
     state.hour = Some(sky.hour);
     state.shown = Some(shown);
     let colors: HashMap<u32, (LinearRgba, LinearRgba)> =
         state.sources.iter().filter_map(|(&k, s)| Some((k, color(s.as_ref()?, &sky)))).collect();
-    if state.logged_hour != Some(sky.hour as i32) && !colors.is_empty() {
-        state.logged_hour = Some(sky.hour as i32);
-        for (k, (e, _)) in &colors {
-            info!("emittance: source {k:#010x} at hour {:.2} weather {:#010x}: colour {e:?}", sky.hour, sky.weather.form_id);
-        }
-    }
+    state.applied = colors.iter().map(|(&k, (_, d))| (k, [d.red, d.green, d.blue])).collect();
     for d in &state.driven {
         let Some(&(e, _)) = colors.get(&d.source) else { continue };
         // Only a colour that changes is written: taking the material mutably marks it
@@ -300,9 +314,13 @@ pub(crate) fn update_emittance(
             }
         }
     }
+    let mut weather_luma = 0.0f32;
     for (l, point, spot) in &mut lights {
-        let Some(&(_, e)) = colors.get(&l.source) else { continue };
-        let c = Color::LinearRgba(scale(l.color, e));
+        let Some(&(lin_e, disp_e)) = colors.get(&l.source) else { continue };
+        if matches!(state.sources.get(&l.source), Some(Some(Source::Weather(..)))) {
+            weather_luma = weather_luma.max(linear_luma(lin_e));
+        }
+        let c = Color::LinearRgba(scale(l.color, disp_e));
         if let Some(mut p) = point {
             p.color = c;
         }
@@ -310,13 +328,7 @@ pub(crate) fn update_emittance(
             s.color = c;
         }
     }
-}
-
-/// The emitted light a lit shape's emittance source scales: its emissive colour, or white
-/// when that is black and the shape has a glow map (the module's doc) [hypothesis].
-fn driven_emissive(emissive: LinearRgba, glow: bool) -> LinearRgba {
-    let black = emissive.red <= 0.0 && emissive.green <= 0.0 && emissive.blue <= 0.0;
-    if black && glow { LinearRgba::WHITE } else { emissive }
+    state.weather_daylight_luma = weather_luma;
 }
 
 #[cfg(test)]
@@ -324,19 +336,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_glow_map_with_a_black_emissive_colour_takes_the_sources_colour() {
-        // The Mad Roman sign: emissive black, a glow map: white, so the source colours it.
-        assert_eq!(driven_emissive(LinearRgba::BLACK, true), LinearRgba::WHITE);
-        let warm = LinearRgba::rgb(0.4, 0.33, 0.15);
-        assert_eq!(driven_emissive(warm, true), warm, "a colour of its own stays");
-        assert_eq!(driven_emissive(LinearRgba::BLACK, false), LinearRgba::BLACK, "no glow map: nothing to emit");
-        let s = scale(driven_emissive(LinearRgba::BLACK, true), LinearRgba::rgb(0.9, 0.5, 0.1));
-        assert!(s.red > s.green && s.green > s.blue && s.blue > 0.0);
-    }
-
-    #[test]
     fn scales_per_channel() {
         let s = scale(LinearRgba::new(1.0, 0.5, 0.25, 0.3), LinearRgba::rgb(0.5, 1.0, 0.0));
         assert_eq!((s.red, s.green, s.blue, s.alpha), (0.5, 0.5, 0.0, 0.3));
+    }
+
+    #[test]
+    fn weather_daylight_luma_follows_time_and_presence() {
+        assert_eq!(linear_luma(LinearRgba::BLACK), 0.0);
+        assert!(linear_luma(LinearRgba::rgb(0.9, 0.8, 0.5)) > 0.7);
+
+        let mut w = Weather { form_id: 0x15e, colors: vec![vec![[0; 3]; 4]; 10], ..Default::default() };
+        // 4 times: sunrise, day, sunset, night; ColorType::Sunlight == 2.
+        w.colors[ColorType::Sunlight as usize] = vec![
+            [200, 160, 100],
+            [255, 227, 170],
+            [200, 140, 90],
+            [0, 0, 0],
+        ];
+        let mut ws = HashMap::new();
+        ws.insert(w.form_id, w);
+        let region = RegionEmittance { listed: vec![0x15e], best: 0x15e };
+
+        let mut world = World::new();
+        let mut sky = SkyState::default();
+        sky.climate.sunrise = (5.0, 7.0);
+        sky.climate.sunset = (18.0, 20.0);
+        sky.weather.form_id = 0x15e;
+        sky.hour = 12.0;
+
+        let mut state = EmittanceState::default();
+        state.sources.insert(1, Some(Source::Weather(region, ws)));
+        world.insert_resource(sky);
+        world.insert_resource(state);
+        world.insert_resource(Assets::<NifMaterial>::default());
+
+        let light_e = world
+            .spawn((LightEmittance { source: 1, color: LinearRgba::WHITE }, PointLight::default()))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(update_emittance);
+
+        // Noon: weather source lights up and reports positive daylight luminance.
+        schedule.run(&mut world);
+        assert!(world.resource::<EmittanceState>().weather_daylight_luma > 0.5);
+
+        // Midnight: weather source turns black and daylight luminance drops to 0.
+        world.resource_mut::<SkyState>().hour = 0.0;
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<EmittanceState>().weather_daylight_luma, 0.0);
+
+        // Back to noon, then despawn the cell's light: removal triggers reset to 0.
+        world.resource_mut::<SkyState>().hour = 12.0;
+        schedule.run(&mut world);
+        assert!(world.resource::<EmittanceState>().weather_daylight_luma > 0.5);
+        world.despawn(light_e);
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<EmittanceState>().weather_daylight_luma, 0.0);
     }
 }

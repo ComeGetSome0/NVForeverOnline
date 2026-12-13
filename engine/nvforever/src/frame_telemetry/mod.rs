@@ -4,7 +4,7 @@
 mod plugin;
 pub use plugin::{finish_for_exit, FrameTelemetryPlugin};
 
-mod git_paths;
+pub(crate) mod git_paths;
 
 pub mod capture;
 pub mod records;
@@ -109,3 +109,4 @@ fn parse_id(raw: Option<&str>, field: &'static str) -> Result<Option<String>, Co
 
 #[cfg(test)]
 mod tests;
+

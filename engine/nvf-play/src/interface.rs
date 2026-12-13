@@ -558,9 +558,8 @@ pub fn glow_offsets(mut lines: Query<(&TextGlow, &bevy::ui::ComputedNode, &mut b
 
 /// A game texture for the interface: not repeated, so that a stretched picture's two
 /// ends do not run into each other.
-/// Full size, outside the world textures' side cap (`nvf_assets::texture::dds_image_full`).
 pub fn texture(path: &str, data: &GameData, images: &mut Assets<Image>, bc: bool) -> Option<(Handle<Image>, Vec2)> {
-    texture_read(path, data, images, bc, nvf_assets::texture::dds_image_full)
+    texture_read(path, data, images, bc, nvf_assets::texture::dds_image)
 }
 
 /// A font's texture: [`texture`] with its largest level only, so a glyph cut out of it

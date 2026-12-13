@@ -33,6 +33,12 @@ fnv-spt.workspace = true
 fnv-font.workspace = true
 nvf-play.workspace = true
 nvf-net.workspace = true
+# The bounce light volume the lighting reads, and its read on the CPU (rtgi_volume.rs, #3009).
+nvf-rtgi.workspace = true
+# Which build this is (the parent's render code names it in its logs).
+nvf-build.workspace = true
+# The bounce light solved on the GPU with ray queries as a room is entered (rtgi_volume/entry.rs, #3009).
+nvf-rtgi-live.workspace = true
 fnv-actor.workspace = true
 fnv-sim.workspace = true
 fnv-combat.workspace = true
@@ -115,8 +121,15 @@ winresource = "0.1"
 # [design, #2403] Exercise the real reports system with synthetic UI navigation states.
 # [design, #2652] Authored-plugin runtimes for the Use Weapon shooter tests.
 nvf-play = { workspace = true, features = ["test-support", "report-test-support"] }
+# wgpu's no-op backend: a device without a GPU for the bind group layout and view key tests
+# (rtgi_volume/tests.rs, taa.rs, ssgi.rs). A feature of the wgpu already in the build.
+wgpu = { version = "30", default-features = false, features = ["noop"] }
+# A ready reflection cube and its attach step for the physical IBL tests (physical_ibl.rs).
+nvf-assets = { workspace = true, features = ["test-support"] }
 
 [features]
+# The developer aids kept out of release builds (dev_aids.rs, from the parent repository).
+dev-aids = ["nvf-play/dev-aids"]
 default = ["intro-video", "online-test-aids"]
 # The online game's test aids (`nvf_play::online_aid`: NVF_SERVER_TEST_*, NVF_ONLINE_TEST_*,
 # NVF_SERVER_HZ...), docs/design/online-server.md §26.1 stage 6. A build for players and

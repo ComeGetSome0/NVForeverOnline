@@ -120,6 +120,11 @@ pub(crate) fn remote_spot() -> SpotLight {
     SpotLight { shadow_map_near_z: REMOTE_NEAR, ..spot() }
 }
 
+
+/// Game units in a metre: 1 unit is 1/70 m [documented in the parent repository's
+/// flashlight.rs; its render code scales Bevy's metre-scale defaults by it].
+pub const UNITS_PER_METRE: f32 = 70.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,7 +175,7 @@ mod tests {
         let cos_outer = OUTER_DEG.to_radians().cos();
         let cos_inner = INNER_DEG.to_radians().cos();
         let cone = ((cd - cos_outer) / (cos_inner - cos_outer)).clamp(0.0, 1.0);
-        let scale = crate::lights::spot_display_scale(first_person, casts_shadows);
+        let scale = crate::lights::flashlight_display_scale(first_person, casts_shadows);
         let factor = BRIGHTNESS * attenuation * n_dot_l * cone * cone * scale;
         COLOUR.map(|c| c * factor)
     }
@@ -220,7 +225,7 @@ mod tests {
         }
 
         // Specular on first-person shapes is attenuated as well to stop white highlights.
-        let fp_spec = crate::lights::spot_specular_scale(true, true);
+        let fp_spec = crate::lights::flashlight_specular_scale(true, true);
         assert_eq!(fp_spec, crate::lights::FIRST_PERSON_FLASHLIGHT_SPECULAR);
         assert!(fp_spec < 0.25);
     }
@@ -240,14 +245,14 @@ mod tests {
 
         // Third-person body/weapon (BODY_LAYER) and world surfaces (!FIRST_PERSON_DEPTH)
         // keep full flashlight diffuse and specular strength.
-        assert_eq!(crate::lights::spot_display_scale(false, true), 1.0);
-        assert_eq!(crate::lights::spot_specular_scale(false, true), 1.0);
+        assert_eq!(crate::lights::flashlight_display_scale(false, true), 1.0);
+        assert_eq!(crate::lights::flashlight_specular_scale(false, true), 1.0);
         let world_wall = spot_diffuse_display(&light, light.translation + light.forward().as_vec3() * 200.0, facing_light, false, true);
         assert!(world_wall[0] > BRIGHTNESS * 0.98, "world illumination unchanged: {world_wall:?}");
 
         // Non-shadow-casting world spot lamps (LIGH SPOT records) still light first-person
         // weapons and hands at full strength.
-        assert_eq!(crate::lights::spot_display_scale(true, false), 1.0);
-        assert_eq!(crate::lights::spot_specular_scale(true, false), 1.0);
+        assert_eq!(crate::lights::flashlight_display_scale(true, false), 1.0);
+        assert_eq!(crate::lights::flashlight_specular_scale(true, false), 1.0);
     }
 }

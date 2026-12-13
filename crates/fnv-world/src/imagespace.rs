@@ -371,6 +371,57 @@ pub fn sun_scale(dimmer: f32, c: &Climate, hour: f32) -> f32 {
     }
 }
 
+
+/// The plugins that carry form `fid`, in load order: the first adds it, the last one's
+/// record is the one read.
+pub fn plugins_of<'a>(lo: &LoadOrder<'a>, fid: u32) -> Vec<&'a str> {
+    lo.index.get(&fid).map_or_else(Vec::new, |defs| defs.iter().filter_map(|d| lo.plugins.get(d.plugin as usize)).map(|p| p.name.as_str()).collect())
+}
+
+/// One form for the log: its editor ID, form ID and the plugins that carry it
+/// (`NVDefaultExterior 0008809D from FalloutNV.esm`, `... from A.esm, B.esp` when B.esp
+/// overrides it).
+fn form_source(lo: &LoadOrder, fid: u32) -> String {
+    let edid = winner(lo, fid).and_then(|(_, r)| fnv_esm::inventory::names(r).ok()?.0);
+    let plugins = plugins_of(lo, fid);
+    let from = if plugins.is_empty() { "no plugin".to_string() } else { plugins.join(", ") };
+    format!("{} {fid:08X} from {from}", edid.as_deref().unwrap_or("?"))
+}
+
+/// The times of day a weather names an adapter for, in its `\x00IAD`..`\x05IAD` order.
+const ADAPTER_TIMES: [&str; 6] = ["sunrise", "day", "sunset", "night", "high noon", "midnight"];
+
+/// Where the outdoor light and grade come from, for the log: the climate, the weather, the
+/// adapter the weather names for each time of day and the worldspace's image space, each
+/// with the plugins that carry it, the last one's record being read. A player's report
+/// (#6054) showed a mod's climate and a weather whose fog and grade were not the record's
+/// own, but not which plugin had changed them.
+pub fn grade_sources(lo: &LoadOrder, schema: &Schema, climate: Option<u32>, weather: u32, image_space: Option<u32>) -> String {
+    let ids = weather_adapters(lo, schema, &Weather { form_id: weather, ..Default::default() });
+    let mut groups: Vec<(Option<u32>, Vec<&str>)> = Vec::new();
+    for (id, time) in ids.into_iter().zip(ADAPTER_TIMES) {
+        match groups.iter_mut().find(|g| g.0 == id) {
+            Some(g) => g.1.push(time),
+            None => groups.push((id, vec![time])),
+        }
+    }
+    let adapters: Vec<String> = groups
+        .iter()
+        .map(|(id, times)| {
+            let when = if times.len() == ADAPTER_TIMES.len() { "every time".to_string() } else { times.join(", ") };
+            format!("{when}: {}", id.map_or_else(|| "none".to_string(), |id| form_source(lo, id)))
+        })
+        .collect();
+    let named = |id: Option<u32>| id.map_or_else(|| "none".to_string(), |id| form_source(lo, id));
+    format!(
+        "climate {}  weather {}  adapters ({})  image space {}",
+        named(climate),
+        form_source(lo, weather),
+        adapters.join("; "),
+        named(image_space)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

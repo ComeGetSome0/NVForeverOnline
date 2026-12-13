@@ -204,8 +204,8 @@ pub struct DetailQuadrant {
     pub normal_sampler: u16,
     /// The overlays in drawing order: diffuse and optional normal palette numbers, and
     /// whether the normal map is a two-component one. The first `folded` are folded into
-    /// the base draw (their colour takes the base material's colour and their normal maps
-    /// its decoding, terrain.wesl); the rest are separately drawn overflow layers.
+    /// the base draw (their colour takes the base material's colour); each normal map uses
+    /// its own format when decoded. The rest are separately drawn overflow layers.
     pub overlays: Vec<(u16, Option<u16>, bool)>,
     pub folded: usize,
     /// The base normal map is a two-component one (StandardMaterial's rule).
@@ -255,9 +255,7 @@ impl DetailQuadrant {
         let mut decode = u32::from(self.base_two_component) | u32::from(self.flip_y) << 1;
         for (k, &(diffuse, normal, two)) in self.overlays.iter().take(total).enumerate() {
             w[3] |= u32::from(normal.is_some()) << k;
-            // Folded overlays decode with the base's flags (terrain.wesl), overflow ones
-            // with their own material's.
-            let two = if k < self.folded { self.base_two_component } else { two };
+            // Folded and overflow normals both retain their own texture format.
             decode |= (u32::from(two) | u32::from(self.flip_y) << 1) << (2 + 2 * k);
             w[15 + k] = u32::from(diffuse) | u32::from(normal.unwrap_or(0)) << 16;
         }
@@ -451,7 +449,8 @@ pub fn source_material<'a>(ordinary: Option<&'a MeshMaterial3d<NifMaterial>>, bl
 /// put the landscape palette in the same table row in bindless mode.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(50, NifSurfaceBlendUniform, binding_array(101))]
-#[bindless(limit(512), index_table(range(50..454), binding(100)))]
+#[cfg_attr(any(target_os = "macos", target_os = "ios"), bindless(index_table(range(50..454), binding(100))))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), bindless(limit(512), index_table(range(50..454), binding(100))))]
 #[bind_group_data(NifSurfaceBlendKey)]
 pub struct NifSurfaceBlendColour {
     pub falloff: Vec4,
@@ -499,6 +498,8 @@ pub struct NifSurfaceBlendColour {
     /// How that height atlas is packed (the publication's [`HeightLayout`]); no binding,
     /// it reaches the shader through the key ([`NifSurfaceBlendKey`], [`blend_shader_defs`]).
     pub mesh_terrain_layout: HeightLayout,
+    pub skin: bool,
+    pub foliage: bool,
 }
 
 #[derive(Clone, Default, ShaderType)]
@@ -554,7 +555,17 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             // An object blended into the landscape, not a landscape layer: bevy_pbr's rule
             // decides its ambient occlusion.
             terrain_layer: false,
+            lod_terrain: false,
+            skin: s.skin,
+            foliage: s.foliage,
+            eye: false,
             // Hair is never blended into the landscape.
+            hair: false,
+            outfit: false,
+            // A soft distance, as in the ordinary type's key (NVF_SOFT_FADE, #2868).
+            soft: s.soft.x > 0.0,
+            // HDR output, as in the ordinary type's key (a live switch prepares both again).
+            hdr: crate::nif_material::hdr_output(),
             // An actor's head is never blended into the landscape.
             shadow_both_sides: false,
         }, s.mesh_terrain_layout)
@@ -704,6 +715,8 @@ impl NifSurfaceBlendColour {
             mesh_terrain_colour: Some(colour),
             mesh_terrain_height: Some(height.0),
             mesh_terrain_layout: height.1,
+            skin: source.skin,
+            foliage: source.foliage,
         }
     }
 }
@@ -713,6 +726,9 @@ impl MaterialExtension for NifSurfaceBlend {
     fn specialize(pipeline: &MaterialExtensionPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         NifSurface::specialize(pipeline, descriptor, layout, MaterialExtensionKey::<NifSurface> { mesh_key: key.mesh_key, bind_group_data: key.bind_group_data.0 })?;
         blend_interface(descriptor, key.bind_group_data.1);
+        // The landscape takes no bounce light, and this surface is partly the landscape's.
+        rtgi_volume_opt_out(descriptor);
+        rt_effects_opt_out(descriptor);
         Ok(())
     }
 }
@@ -734,6 +750,11 @@ fn blend_interface(descriptor: &mut RenderPipelineDescriptor, layout: HeightLayo
 mod tests {
     use super::*;
     use bevy::render::render_resource::{BindlessDescriptor, BindlessResourceType as R, FragmentState, MultisampleState};
+    #[test]
+    fn blend_keeps_the_ordinary_material_slab_limit() {
+        assert_eq!(NifBlendMaterial::bindless_slot_count().unwrap().resolve(), NifMaterial::bindless_slot_count().unwrap().resolve());
+    }
+
     #[test]
     fn enabled_interface_preserves_descriptors_and_keeps_blend_out_of_prepass() {
         for samples in [1, 4, 8] { for prepass in [false, true] {
@@ -772,11 +793,9 @@ mod tests {
         // type's `bind_group_layout_entries` is that type's, checked below): the same slot
         // types and texture count as the ordinary NIF type.
         let colour = NifSurfaceBlendColour::bindless_descriptor().unwrap();
-        // The ordinary type has three more: since #2462 the window environment map's cube
-        // and mask at 54 and 56, and the fork's grass-fire burn map at 57
-        // (NifSurface::scorch_map, landscape only), which the blend type has not, so the
-        // blend binds fewer.
-        assert_eq!((textures(&colour), textures(&ordinary)), (2, 5));
+        // The ordinary type has two more since #2462 (the window environment map's cube and
+        // mask at 54 and 56, which the blend type has not), so the blend binds fewer.
+        assert_eq!((textures(&colour), textures(&ordinary)), (2, 4));
         assert_eq!(&colour.resources[50..], &ordinary.resources[50..54], "same slot types: 50 data, 51 texture, 52 sampler, 53 texture");
         assert_eq!((colour.buffers[0].binding_number.0, colour.buffers[0].bindless_index.0, colour.buffers[0].size), (101, 50, Some(192)));
         let source = include_str!("nif_surface_blend.rs");
@@ -799,7 +818,7 @@ mod tests {
         assert_eq!(blend.index_tables.len(), 1, "no second table and no second storage binding");
         let (b, o) = (&blend.index_tables[0], &ordinary.index_tables[0]);
         assert_eq!((b.indices.start.0, b.indices.end.0, b.binding_number.0), (50, PALETTE_END, 100));
-        assert_eq!((o.indices.start.0, o.indices.end.0, o.binding_number.0), (50, 58, 100), "the ordinary NifSurface table: main's 50-56 and the burn map at 57");
+        assert_eq!((o.indices.start.0, o.indices.end.0, o.binding_number.0), (50, 57, 100), "the ordinary NifSurface table is main's");
         assert_eq!(PALETTE_END, 454, "the attribute on NifSurfaceBlendColour spells it out");
         assert!(palette_index_table(&blend).is_some_and(|t| t.binding_number.0 == 100));
         assert_eq!(blend.buffers.len(), colour.buffers.len(), "no buffer of its own");
@@ -862,9 +881,10 @@ mod tests {
         assert_eq!(w[0], 1 | 2 | 4 | 8 | 2 << 8 | 3 << 12);
         assert_eq!(&w[28..], &[0, 0, 0, 0], "neither feature: words 28-31 zero");
         assert_eq!((w[1], w[2], w[3]), (3 | 4 << 16, 1 | 2 << 16, 0b101));
-        // Base: flip only. Folded overlays 0 and 1 decode as the base (two-component off even
-        // where their own map is one); overflow overlay 2 with its own two-component map.
-        assert_eq!(w[4], 0b10 | 0b10 << 2 | 0b10 << 4 | 0b11 << 6);
+        // Each folded or overflow map keeps its own format and the shared flip flag.
+        assert_eq!(w[4], 0b10 | 0b11 << 2 | 0b10 << 4 | 0b11 << 6);
+        let reverse = DetailQuadrant { base_two_component: true, overlays: vec![(5, Some(6), false), (8, Some(9), true)], folded: 1, flip_y: false, ..q.clone() }.words();
+        assert_eq!(reverse[4], 0b01_00_01, "BC5 base, three-component folded normal and BC5 overflow without flip");
         assert_eq!((f32::from_bits(w[5]), f32::from_bits(w[7]), f32::from_bits(w[12]), f32::from_bits(w[13]), f32::from_bits(w[14])), (0.5, 1.0, 0.25, -0.5, 256.0));
         assert_eq!((w[15], w[16], w[17], w[18]), (5 | 6 << 16, 7, 8 | 9 << 16, 0));
         assert_eq!(f32::from_bits(w[27]), -1.0, "the tangents' handedness");

@@ -73,6 +73,7 @@ impl Plugin for FrameTelemetryPlugin {
                 // Observe only: order telemetry after the engine's systems, never reorder theirs.
                 TelemetrySystems::Producers
                     .after(nvf_play::PlaySet::Sync)
+                    .after(nvf_play::save::SaveSnapshotSystems)
                     .after(crate::frame_pace::ApplyFramePace)
                     .after(crate::window_mode::ApplyWindowMode)
                     .after(crate::world::loading_gate)
@@ -362,7 +363,9 @@ fn collect(mut telemetry: ResMut<Telemetry>, inputs: Inputs) {
         }
         session.phase = Some(phase);
     }
-    capture.frame_at(t_ns, inputs.frame.0, duration_ns, phase);
+    // Code mods are not ported (render port): no code-mod time in a frame.
+    let codemod_ns = Default::default();
+    capture.frame_at(t_ns, inputs.frame.0, duration_ns, phase, codemod_ns);
     if session.config.gpu && capture.stop_reason().is_none() {
         if let Some(store) = inputs.diagnostics.as_deref() {
             let mut watermark = session.cursors.watermark;
@@ -496,6 +499,7 @@ fn terminal_reason(timestamp_queries: Option<bool>) -> DiagnosticReason {
 fn build_features() -> Vec<String> {
     [
         ("default", cfg!(feature = "default")),
+        ("dev-aids", cfg!(feature = "dev-aids")),
         ("intro-video", cfg!(feature = "intro-video")),
         ("profile", cfg!(feature = "profile")),
         ("tracy", cfg!(feature = "tracy")),

@@ -181,8 +181,6 @@ mod ffi;
 // The download, the signature checks and the folder rule live in `nvf-dlss-files`, shared with
 // the launcher (#2765); they keep their paths here.
 pub(crate) use nvf_dlss_files::download;
-#[cfg(any(windows, test))]
-mod fg_cap;
 #[cfg(windows)]
 mod frame_gen;
 #[cfg(windows)]
@@ -307,12 +305,7 @@ pub(crate) fn frame_generation_on() -> bool {
 /// pacing's own ([`frame_generation_running`]).
 static FG_ENDED: AtomicBool = AtomicBool::new(false);
 
-/// What frame pacing's cap is divided by while frame generation runs: the frames DLSS-G presents
-/// per real frame, 1 while it does not generate (menus, a pause in generation), from
-/// `frame_gen.rs` `state` (`fg_cap.rs`; #2731).
-static FG_DIVISOR: AtomicU32 = AtomicU32::new(1);
-
-/// The frame limit Reflex is to keep, in microseconds per real frame (0: none), from frame
+/// The frame limit Reflex is to keep, in microseconds per frame shown (0: none), from frame
 /// pacing's cap while frame generation runs (`frame_pace.rs` `wait_for_cap`).
 static REFLEX_LIMIT_US: AtomicU32 = AtomicU32::new(0);
 
@@ -320,18 +313,12 @@ static REFLEX_LIMIT_US: AtomicU32 = AtomicU32::new(0);
 /// ended by a failed status. While it does, latency reduction is on with it (`crate::frame_gen`
 /// `follow_switch`, `LatencyReduction::by_frame_generation`) and the frame cap is Reflex's
 /// (`frame_pace.rs`), also in menus, where DLSS-G's mode is off for a while but frame generation
-/// is not over (the cap then is not divided: [`frame_generation_divisor`]).
+/// is not over.
 pub(crate) fn frame_generation_running() -> bool {
     frame_generation_on() && !FG_ENDED.load(Ordering::Relaxed) && frame_generation_loaded()
 }
 
-/// What frame pacing's cap is divided by while frame generation runs: the frames DLSS-G presents
-/// per real frame, smoothed, or 1 while it does not generate (`fg_cap.rs`); 1 otherwise.
-pub(crate) fn frame_generation_divisor() -> u32 {
-    if frame_generation_running() { FG_DIVISOR.load(Ordering::Relaxed).max(1) } else { 1 }
-}
-
-/// The frame limit Reflex keeps (microseconds per real frame, 0: none), set by frame pacing
+/// The frame limit Reflex keeps (microseconds per frame shown, 0: none), set by frame pacing
 /// while frame generation runs; applied with Reflex's options at the next frame's input
 /// ([`reflex_options`]).
 pub(crate) fn set_reflex_frame_limit(frame_limit_us: u32) {
@@ -400,7 +387,7 @@ pub(crate) fn reflex_options(on: bool) -> Result<(), String> {
 /// A Reflex frame limit for the log.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn limit_text(frame_limit_us: u32) -> String {
-    if frame_limit_us == 0 { "none".to_string() } else { format!("{frame_limit_us} us a real frame") }
+    if frame_limit_us == 0 { "none".to_string() } else { format!("{frame_limit_us} us a frame shown") }
 }
 
 /// The `NVF_PACE_LOG` line from `slReflexGetState` while Streamline's Reflex runs (the main
@@ -961,7 +948,7 @@ fn release_now(main: DlssMainState, dlss_view: bool) -> bool {
 pub(crate) fn configure(views: Query<(&ExtractedView, &PreparedUpscale)>, sizes: Res<OptimalSizes>, main: Res<DlssMainState>) {
     let dlss_view = views.iter().find_map(|(view, prepared)| match prepared.camera.settings {
         UpscaleSettings::Dlss(quality) => Some((view, quality)),
-        UpscaleSettings::Fsr(_) => None,
+        UpscaleSettings::Fsr(_) | UpscaleSettings::Sgsr2(_) | UpscaleSettings::Bilinear(_) | UpscaleSettings::Scale(_) => None,
     });
     if release_now(*main, dlss_view.is_some()) {
         release();
@@ -1080,11 +1067,14 @@ pub(crate) fn dlss_pass(
 ///
 /// Both carry the GPU allocator's block sizes for this machine's GPU budget
 /// (memory_budget.rs, #2754).
-pub fn render_plugin() -> bevy::render::RenderPlugin {
+pub fn render_plugin(benchmarking: bool) -> bevy::render::RenderPlugin {
     let adapter_name = adapter_pin();
     let memory_hints = crate::memory_budget::hints_at_start();
+    // Benchmark diagnostics need timestamps. Pipeline-statistics queries can be left
+    // open by the exterior prepass when its draw list is still being built.
+    let disabled_features = benchmarking.then_some(wgpu::Features::PIPELINE_STATISTICS_QUERY);
     bevy::render::RenderPlugin {
-        render_creation: bevy::render::settings::WgpuSettings { adapter_name, memory_hints, ..default() }.into(),
+        render_creation: bevy::render::settings::WgpuSettings { adapter_name, memory_hints, disabled_features, ..default() }.into(),
         ..default()
     }
 }
@@ -1328,9 +1318,17 @@ mod tests {
     fn without_a_pin_the_renderer_plugin_is_bevys_default() {
         // No loader ran in the tests: no pin.
         assert_eq!(adapter_pin(), None);
-        let plugin = render_plugin();
+        let plugin = render_plugin(false);
         let bevy::render::settings::RenderCreation::Automatic(settings) = plugin.render_creation else { panic!("automatic creation") };
         assert_eq!(settings.adapter_name, None);
+        assert_eq!(settings.disabled_features, None);
+    }
+
+    #[test]
+    fn benchmark_renderer_disables_only_pipeline_statistics() {
+        let plugin = render_plugin(true);
+        let bevy::render::settings::RenderCreation::Automatic(settings) = plugin.render_creation else { panic!("automatic creation") };
+        assert_eq!(settings.disabled_features, Some(wgpu::Features::PIPELINE_STATISTICS_QUERY));
     }
 
     #[test]

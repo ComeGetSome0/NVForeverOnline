@@ -35,6 +35,13 @@ pub enum TimeOfDay {
     Midnight = 5,
 }
 
+/// Game hours a change to a weather of Trans Delta 0 takes [observed: #5491, HVDustStorm
+/// and NVDLC01VillaWeather, 1.20 s at TimeScale 30].
+pub const TRANSITION_HOURS_MIN: f32 = 0.01;
+/// Game hours each step of Trans Delta adds: (0.25 − 0.01) ÷ 255 [observed: #5491, 255
+/// takes 0.25 game hours; hypothesis: linear between 0 and 255].
+pub const TRANSITION_HOURS_PER_DELTA: f32 = 0.24 / 255.0;
+
 /// One WLST entry: a weather, its chance, and an optional global variable gating it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WeatherChoice {
@@ -194,9 +201,18 @@ impl Weather {
         (secs * f64::from(self.cloud_scroll(layer))).rem_euclid(1.0) as f32
     }
 
+    /// Game hours a change to this weather takes: 0.01 + 0.24 × Trans Delta ÷ 255 (the
+    /// parent repository's reading, [observed] there; docs/spec-notes/world.md §6).
+    ///
     /// Real seconds a change to this weather takes: 30 × Trans Delta ÷ 255, at most the
     /// documented 30 s; 0 is at once [hypothesis: the time grows with the byte;
     /// docs/spec-notes/world.md §6 "Weather transitions and glare"].
+    pub fn transition_hours(&self) -> f32 {
+        TRANSITION_HOURS_MIN + TRANSITION_HOURS_PER_DELTA * f32::from(self.trans_delta.unwrap_or(255))
+    }
+
+    /// Real seconds a change to this weather takes (as before the parent's game-hour
+    /// reading above; this tree's sky still uses it).
     pub fn transition_seconds(&self) -> f32 {
         30.0 * f32::from(self.trans_delta.unwrap_or(255)) / 255.0
     }

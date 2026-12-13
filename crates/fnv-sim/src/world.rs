@@ -646,6 +646,9 @@ pub struct World<'a> {
     /// saved: every world made (a new or a restored one) starts from a number no other
     /// world of this process used, so a reader sees the change of world as a change.
     lock_serial: u64,
+    /// This `World` instance's identity, unique in the process (the starting lock serial):
+    /// caches that follow one world tell a new one (a loaded save) by it.
+    instance_id: u64,
     /// Counts the changes that can change [`World::is_enabled`] or a reference's
     /// `deleted` flag ([`World::presence_serial`]): a reference's state made with flags
     /// other than its placement's, put in or taken out of `refs`, and every write of
@@ -719,6 +722,7 @@ impl<'a> World<'a> {
             death_items: BTreeMap::new(),
             deleted_created: BTreeMap::new(),
             lock_serial: serial,
+            instance_id: serial,
             presence_serial: serial,
             container_respawns: BTreeMap::new(),
             zone_session: ZoneSession::default(),
@@ -2476,6 +2480,11 @@ impl<'a> World<'a> {
         self.lock_serial += 1;
         Ok(())
     }
+    /// Unique ID of this `World` instance in the process.
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
 
     /// [design] Goes up with every lock change ([`World::lock`], [`World::unlock`],
     /// [`World::set_open_key`]): a reader that

@@ -55,6 +55,17 @@ impl GameData {
         })
     }
 
+    /// Whether the VFS holds a material pack: any file under `textures\pbr\` (what
+    /// `fnv_pbr::PbrIndex::is_empty` says of the index), asked of the built index when there
+    /// is one, else of the VFS's paths without building it (Physical lighting's start rule,
+    /// #7711, asks with Authored materials off too, when the index is never built).
+    pub fn has_material_pack(&self) -> bool {
+        match self.pbr.index.get() {
+            Some(index) => !index.is_empty(),
+            None => !self.vfs.paths(|k| k.starts_with(fnv_pbr::PBR_DIR)).is_empty(),
+        }
+    }
+
     /// Whether [`GameData::pbr_index`] has been built (the setting off never asks: tests and
     /// the field, `pbr_field.rs`).
     pub(crate) fn pbr_index_built(&self) -> bool {
@@ -101,12 +112,29 @@ impl GameData {
         Ok(GameData::new(Arc::new(vfs), Arc::new(schema)))
     }
 
+    /// The launcher's mods folder: `layers` over `Data`, lowest priority first.
+    /// A file in `data_dir` is still read. The same relative path in a later layer wins.
+    pub fn open_launcher_mods<S: AsRef<str>>(data_dir: &Path, mods_dir: &Path, layers: &[PathBuf], plugins: &[S], schema_dir: &Path) -> Result<GameData, String> {
+        let vfs = Vfs::open_launcher_mods(data_dir, mods_dir, layers, plugins).map_err(|e| e.to_string())?;
+        let schema = Schema::load_dir(schema_dir).map_err(|e| e.to_string())?;
+        Ok(GameData::new(Arc::new(vfs), Arc::new(schema)))
+    }
+
     /// [`GameData::open_for_plugins`] with loose files of the mods folders `roots` layered
     /// over `Data`, lowest precedence first (#1526, Mod Organizer 2's profile).
     pub fn open_for_plugins_layered<S: AsRef<str>>(data_dir: &Path, roots: &[PathBuf], plugins: &[S], schema_dir: &Path) -> Result<GameData, String> {
         let vfs = Vfs::open_for_plugins_layered(data_dir, roots, plugins).map_err(|e| e.to_string())?;
         let schema = Schema::load_dir(schema_dir).map_err(|e| e.to_string())?;
         Ok(GameData::new(Arc::new(vfs), Arc::new(schema)))
+    }
+
+    /// [`GameData::read`] of a file of at most this size, stored and decoded
+    /// (`Vfs::read_at_most`), for reading one a second time: an error is given back, not logged.
+    pub fn read_at_most(&self, path: &str, stored: usize, contents: usize) -> Option<std::io::Result<Vec<u8>>> {
+        match self.vfs.read_at_most(path, stored, contents)? {
+            Ok(bytes) => test_broken(path, bytes).map(Ok),
+            Err(e) => Some(Err(e)),
+        }
     }
 
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
@@ -223,13 +251,19 @@ mod tests {
         }
         let data = GameData::new(Arc::new(Vfs::open(&dir, &[]).unwrap()), Arc::new(Schema::default()));
         assert!(data.pbr.index.get().is_none(), "built before it was asked for");
+        assert!(data.has_material_pack(), "files under textures\\pbr\\: a pack");
+        assert!(data.pbr.index.get().is_none(), "asking for a pack builds no index");
         let clone = data.clone();
         assert_eq!(data.pbr_index().counts().authored, 1);
+        assert!(data.has_material_pack());
         assert!(clone.pbr.index.get().is_some(), "a clone shares the built index");
         assert!(data.pbr_index().lookup(r"textures\walls\brick07.dds").is_some());
         let fresh = GameData::new(Arc::new(Vfs::open(&other, &[]).unwrap()), data.schema.clone());
         assert!(fresh.pbr.index.get().is_none());
+        assert!(!fresh.has_material_pack(), "no file under textures\\pbr\\: no pack");
+        assert!(fresh.pbr.index.get().is_none(), "asking for a pack builds no index");
         assert!(fresh.pbr_index().is_empty());
+        assert!(!fresh.has_material_pack(), "the built index says the same");
         // Mounting another VFS in place renews the index; the clone keeps the old pair.
         let mut moved = data.clone();
         moved.set_vfs(Arc::new(Vfs::open(&other, &[]).unwrap()));

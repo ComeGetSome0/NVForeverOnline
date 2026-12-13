@@ -207,6 +207,19 @@ pub struct Loading {
     /// it comes down. Set by nvforever every frame (`light_shadows`, its pre-draw, which gives
     /// up after a few seconds of its own); stays false without it.
     pub lamp_shadows_busy: bool,
+    /// The bounce light of the destination is being made under the screen (nvforever
+    /// `rtgi_volume::entry`, the parent repository's render port), so the room is lit on its
+    /// first frame. It gives up on its own within a limit of real time; stays false without it.
+    pub rtgi_busy: bool,
+    /// Made, and waiting to be drawn under the screen: counted as pipelines; stays false
+    /// without it.
+    pub rtgi_drawing: bool,
+    /// The volumetric clouds are asked for but not yet drawn behind the screen (nvforever
+    /// `medium.rs` `clouds_gate`, set every frame). Read for the log only here: the screen
+    /// does not wait for them.
+    pub clouds_busy: bool,
+    /// They are drawn (false also without them).
+    pub clouds_ready: bool,
     /// Since when only pipelines have been waited for (real time), and whether
     /// [`PIPELINE_CAP_SECS`] has passed this screen.
     pipelines_since: Option<f64>,
@@ -297,6 +310,12 @@ impl LoadPhases {
 }
 
 impl Loading {
+    /// A start's screen that is up, and settling or not, for the tests of who follows it.
+    #[cfg(feature = "test-support")]
+    pub fn starting_for_test(settling: bool) -> Loading {
+        Loading { start: Some(StartHold { started: 0.0, ready: settling.then_some((0.0, 0)) }), ..default() }
+    }
+
     /// Whether a loading screen is up.
     pub fn active(&self) -> bool {
         self.trip.is_some() || self.cover || self.start.is_some()
@@ -380,7 +399,7 @@ impl Plugin for LoadingPlugin {
                 hold_input.after(bevy::input::InputSystems).after(crate::pad::menu_keys).after(crate::test_aid::real_presses).before(bevy::ui::UiSystems::Focus),
             )
             .add_systems(Update, (send.in_set(PlaySet::Input), (begin_start, begin, hold, look::fit_tip, look::turn_emblem).chain().in_set(PlaySet::Sync)))
-            .add_systems(Last, finish);
+            .add_systems(Last, finish.in_set(LoadingFinish));
     }
 }
 
@@ -684,11 +703,25 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
     if loading.lamp_shadows_busy {
         out.push("ALC shadows");
     }
+    if loading.rtgi_busy {
+        out.push(BOUNCE_LIGHT);
+    }
+    if loading.rtgi_drawing && !out.contains(&PIPELINES) {
+        out.push(PIPELINES);
+    }
     out
 }
 
 /// What [`missing`] names for an online server's state of the place ([`Loading::server_busy`]).
 pub const ARRIVING_SERVER: &str = "the server's state of this place";
+
+/// What [`missing`] names for the bounce light of the destination ([`Loading::rtgi_busy`]).
+pub const BOUNCE_LIGHT: &str = "the bounce light";
+
+/// The system in `Last` that takes a finished screen down: what tells it of a wait in the
+/// same frame runs before it ([`Loading::rtgi_busy`]).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoadingFinish;
 
 /// What [`missing`] names for pipelines.
 const PIPELINES: &str = "pipelines";

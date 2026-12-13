@@ -157,11 +157,11 @@ impl Posing<'_, '_> {
             // Installing it also tells the top layer to derive its cloak again.
             let handle = if fading || slot.mine.as_ref() == Some(source) {
                 if let Some(mut m) = self.materials.get_mut(source) {
-                    pose_material(&mut m, &look, write, true);
+                    pose_material(&mut m, &look, write, Some(stored.0.mult));
                 }
                 source.clone()
             } else if let Some(mut m) = self.materials.get(source).cloned() {
-                pose_material(&mut m, &look, write, true);
+                pose_material(&mut m, &look, write, Some(stored.0.mult));
                 let h = self.materials.add(m);
                 slot.mine = Some(h.clone());
                 h

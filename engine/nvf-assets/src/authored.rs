@@ -153,10 +153,14 @@ pub const PARALLAX_MASK_ENV: &str = "NVF_PBR_PARALLAX_MASK";
 pub const GAME_PARALLAX_DEPTH: f32 = 0.015;
 
 /// The least view steepness (|Vt.z|, the cosine of the view's angle to the surface normal)
-/// the parallax march divides by: the vendored `parallax_mapping.wesl` "NVForever grazing
-/// clamp" (engine/vendor/README.md). A shallower view shifts no further than at about 81
-/// degrees, and a view along the surface stays finite [design, #2979].
-pub const PARALLAX_MIN_STEEPNESS: f32 = 0.15;
+/// the parallax march divides by, together with its smooth grazing fade window
+/// ([`PARALLAX_GRAZING_FADE_LO`]..=[`PARALLAX_GRAZING_FADE_HI`]): the vendored
+/// `parallax_mapping.wesl` "NVForever grazing attenuation & clamp" (engine/vendor/README.md).
+/// Views steeper than ~63 deg (`|Vt.z| >= 0.45`) keep exact ray-cast parallax; shallower views
+/// smoothly taper to zero at rock/prop silhouettes so curved edges never stretch [design, #6375].
+pub const PARALLAX_MIN_STEEPNESS: f32 = 0.35;
+pub const PARALLAX_GRAZING_FADE_LO: f32 = 0.10;
+pub const PARALLAX_GRAZING_FADE_HI: f32 = 0.45;
 
 /// The environment variable of the game depth switch ([`game_parallax_depth`]).
 pub const GAME_PARALLAX_DEPTH_ENV: &str = "NVF_GAME_PARALLAX_DEPTH";
@@ -370,10 +374,14 @@ impl Parallax {
 
     /// The march's shift at full depth (layers x step) for a tangent-space view vector `vt`, as
     /// the vendored `parallax_mapping.wesl` `parallaxed_uv` computes it with its "NVForever
-    /// grazing clamp": `depth_scale x vt.xy x (1, -1) / max(|vt.z|, PARALLAX_MIN_STEEPNESS)`.
-    /// A CPU mirror for tests; the GPU does not call it [design, #2979].
+    /// grazing attenuation & clamp":
+    /// `depth_scale x smoothstep(0.10, 0.45, |vt.z|) x vt.xy x (1, -1) / max(|vt.z|, PARALLAX_MIN_STEEPNESS)`.
+    /// A CPU mirror for tests; the GPU does not call it [design, #2979, #6375].
     pub fn full_depth_shift(depth_scale: f32, vt: Vec3) -> Vec2 {
-        depth_scale * vt.truncate() * Vec2::new(1.0, -1.0) / vt.z.abs().max(PARALLAX_MIN_STEEPNESS)
+        let steepness = vt.z.abs();
+        let t = ((steepness - PARALLAX_GRAZING_FADE_LO) / (PARALLAX_GRAZING_FADE_HI - PARALLAX_GRAZING_FADE_LO)).clamp(0.0, 1.0);
+        let grazing_fade = t * t * (3.0 - 2.0 * t);
+        depth_scale * grazing_fade * vt.truncate() * Vec2::new(1.0, -1.0) / steepness.max(PARALLAX_MIN_STEEPNESS)
     }
 
     /// A NIF's own height map (#2979): `image` (texture-set slot 3, linear) at the run's game
@@ -404,12 +412,27 @@ impl Parallax {
     }
 }
 
-/// The files [`find`] and the decoders already warned about (one warning per file), and the
-/// own formats and sizes of the members decoded under `textures\pbr\` ([`note_source`]).
+/// The files [`find`] and the decoders already warned about (one warning per file and
+/// [`Warned`] kind), and the own formats and sizes of the members decoded under
+/// `textures\pbr\` ([`note_source`]) or read from their headers before a load
+/// ([`header_source`]), and the loose members whose header could not be read there.
 #[derive(Default)]
 pub struct Memo {
-    warned: Mutex<HashSet<String>>,
+    warned: Mutex<HashSet<(String, Warned)>>,
     sources: Mutex<HashMap<String, Source>>,
+    unread_heads: Mutex<HashSet<String>>,
+}
+
+/// What a warning about a file says ([`Memo::warn_once`]): each kind is logged once per file,
+/// so the sRGB note of a `_p` does not hide its refusal (#5132).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Warned {
+    /// The file could not be loaded.
+    Read,
+    /// Its DX10 header names an sRGB format ([`srgb_warning`]).
+    Srgb,
+    /// It loads, or would, but is refused by its format or size.
+    Refused,
 }
 
 /// A decoded member file's own format and its top level's size, before any decode on the
@@ -446,11 +469,13 @@ pub(crate) fn scalars_cached(cache: &ScalarCache, path: &str, read: impl FnOnce(
 }
 
 impl Memo {
-    /// Log `message` the first time `path` is warned about.
-    pub(crate) fn warn_once(&self, path: &str, message: impl FnOnce() -> String) {
-        if self.warned.lock().expect("authored warnings").insert(path.to_string()) {
+    /// Log `message` the first time `path` is warned about for `kind`; whether it was logged.
+    pub(crate) fn warn_once(&self, path: &str, kind: Warned, message: impl FnOnce() -> String) -> bool {
+        let first = self.warned.lock().expect("authored warnings").insert((path.to_string(), kind));
+        if first {
             warn!("{}", message());
         }
+        first
     }
 }
 
@@ -471,8 +496,10 @@ pub(crate) type Loaded = (Handle<Image>, Option<TextureFormat>);
 /// The set for the resolved diffuse `key` with its maps loaded by `load` (path as the index
 /// names it, exactly: never resolved again, so a `\xbox\` member stays the one listed; role),
 /// or `None`: the setting off (`enabled`; nothing is asked of the index then), no active
-/// set, an authored set whose `_orm` does not load (one warning per file; the shape keeps the
-/// game's material), or a height-only set without a height map to draw ([`height_map`]). An
+/// set, an authored set whose `_orm` does not load or is refused by its format
+/// ([`orm_refusal`]: one whose channels would be misread; judged by a loose file's header
+/// before the load) (one warning per file; the shape keeps the game's material), or a
+/// height-only set without a height map to draw ([`height_map`]). An
 /// `_n` that does not load leaves the game's normal map in use; an authored set's `_p` that
 /// gives no height map leaves the rest of the set in use.
 pub(crate) fn find(data: &GameData, enabled: bool, key: &str, memo: &Memo, mut load: impl FnMut(&str, TextureUsage) -> Option<Loaded>) -> Option<PbrSet> {
@@ -484,26 +511,41 @@ pub(crate) fn find(data: &GameData, enabled: bool, key: &str, memo: &Memo, mut l
     match found.state() {
         SetState::Authored => {
             let orm_path = found.path(Member::Orm)?;
+            // An `_orm` in a format whose channels would be misread is not used (#5132):
+            // judged by its header before it is loaded where the file is loose, else by its
+            // own format once decoded ([`note_source`]).
+            let refused = |source: Option<Source>| {
+                let why = source.and_then(orm_refusal)?;
+                Stats::add(&stats().orm_failed);
+                memo.warn_once(&orm_path, Warned::Refused, || format!("authored materials: {orm_path} {why}, so surfaces drawn with {key} keep the game's material (`fnvtool pbr check` refuses it too)"));
+                Some(())
+            };
+            if refused(header_source(data, memo, &orm_path)).is_some() {
+                return None;
+            }
             let Some((orm, _)) = load(&orm_path, TextureUsage::Linear) else {
                 Stats::add(&stats().orm_failed);
-                memo.warn_once(&orm_path, || format!("authored materials: {orm_path} could not be loaded; surfaces drawn with {key} keep the game's material"));
+                memo.warn_once(&orm_path, Warned::Read, || format!("authored materials: {orm_path} could not be loaded; surfaces drawn with {key} keep the game's material"));
                 return None;
             };
+            if refused(memo.source(&orm_path)).is_some() {
+                return None;
+            }
             let normal = found.path(Member::Normal).and_then(|path| {
                 let h = load(&path, TextureUsage::NormalTwoChannel).map(|(h, _)| h);
                 if h.is_none() {
-                    memo.warn_once(&path, || format!("authored materials: {path} could not be loaded; the game's normal map is used"));
+                    memo.warn_once(&path, Warned::Read, || format!("authored materials: {path} could not be loaded; the game's normal map is used"));
                 }
                 h
             });
             let scalars = scalars(&found);
-            let height = height_map(&found, &scalars, memo, &mut load);
+            let height = height_map(data, &found, &scalars, memo, &mut load);
             let metal_gain = set_metal_gain(&scalars, metal_gain_override());
             Some(PbrSet::Authored(AuthoredSet { stem: found.stem, orm, normal, height, scalars, metal_gain }))
         }
         SetState::HeightOnly => {
             // Of the scalars only the depth applies to a height-only set.
-            let height = height_map(&found, &scalars(&found), memo, &mut load)?;
+            let height = height_map(data, &found, &scalars(&found), memo, &mut load)?;
             Some(PbrSet::HeightOnly(HeightSet { stem: found.stem, height }))
         }
         SetState::Incomplete => None,
@@ -526,37 +568,94 @@ pub(crate) fn find_height(data: &GameData, enabled: bool, key: &str, memo: &Memo
         return None;
     }
     let scalars = found.path(Member::Scalars).map(|path| data.pbr_scalars(&path)).unwrap_or_default();
-    height_map(&found, &scalars, memo, &mut load)
+    height_map(data, &found, &scalars, memo, &mut load)
 }
 
 /// The set's `_p` as a height map at the scalars' depth ([`Scalars::parallax_depth_or_default`]),
 /// or `None`: no `_p`, a depth of 0 (the file is then not loaded), a `_p` that does not
-/// load, or a signed one ([`signed_format`]; refused, as `fnvtool pbr check` refuses it), one
-/// warning per file either way.
-fn height_map(found: &Found, scalars: &Scalars, memo: &Memo, load: &mut impl FnMut(&str, TextureUsage) -> Option<Loaded>) -> Option<Parallax> {
+/// load, or one refused by its format or size, as `fnvtool pbr check` refuses it, one warning
+/// per file either way. A loose `_p` is judged by its header before it is loaded, so a refused
+/// one is never decoded or uploaded (#5132); one in an archive is judged once decoded.
+fn height_map(data: &GameData, found: &Found, scalars: &Scalars, memo: &Memo, load: &mut impl FnMut(&str, TextureUsage) -> Option<Loaded>) -> Option<Parallax> {
     let path = found.path(Member::Height)?;
     let depth = scalars.parallax_depth_or_default();
     if depth <= 0.0 {
         return None;
     }
+    let refuse = |why: String| -> Option<Parallax> {
+        Stats::add(&stats().height_refused);
+        memo.warn_once(&path, Warned::Refused, || format!("authored materials: {path} {why}"));
+        None
+    };
+    if let Some(why) = header_source(data, memo, &path).and_then(height_source_refusal) {
+        return refuse(why);
+    }
     let Some((image, format)) = load(&path, TextureUsage::Linear) else {
         Stats::add(&stats().height_failed);
-        memo.warn_once(&path, || format!("authored materials: {path} could not be loaded; no height map is drawn from it"));
+        memo.warn_once(&path, Warned::Read, || format!("authored materials: {path} could not be loaded; no height map is drawn from it"));
         return None;
     };
     let source = memo.source(&path);
     if !height_source_ok(source.map(|s| s.format), format) {
-        Stats::add(&stats().height_refused);
-        let why = height_refusal(source.map(|s| s.format), format);
-        memo.warn_once(&path, || format!("authored materials: {path} {why}, so it is not drawn (export it as BC4_UNORM)"));
-        return None;
+        return refuse(format!("{}, so it is not drawn (export it as BC4_UNORM)", height_refusal(source.map(|s| s.format), format)));
     }
-    if let Some(why) = source.and_then(|s| height_size_refusal(s.width, s.height)) {
-        Stats::add(&stats().height_refused);
-        memo.warn_once(&path, || format!("authored materials: {path} {why}, so it is not drawn (`fnvtool pbr check` refuses it too)"));
-        return None;
+    if let Some(why) = source.and_then(height_source_refusal) {
+        return refuse(why);
     }
     Some(Parallax::height(image, depth))
+}
+
+/// Why a `_p` is refused by its file's own format and top-level size (`source`), as the end
+/// of its warning, or `None`: a format `fnvtool pbr check` does not allow for `_p`
+/// ([`height_refusal`]) or a side not a multiple of 4 ([`height_size_refusal`]).
+fn height_source_refusal(source: Source) -> Option<String> {
+    if !fnv_pbr::allowed_formats(Member::Height).contains(&source.format) {
+        return Some(format!("{}, so it is not drawn (export it as BC4_UNORM)", height_refusal(Some(source.format), None)));
+    }
+    height_size_refusal(source.width, source.height).map(|why| format!("{why}, so it is not drawn (`fnvtool pbr check` refuses it too)"))
+}
+
+/// Why an `_orm` is refused by its file's own format (`source`), or `None`: the rule is
+/// [`fnv_pbr::orm_refusal`] (only a format whose channels would be misread is refused), shared
+/// with `fnvtool pbr survey` so both refuse the same files [design, #5132;
+/// docs/spec-notes/pbr-materials.md "Compression and sizes"]. `fnvtool pbr check` is stricter
+/// (BC7, BC1 or BC3: [`fnv_pbr::allowed_formats`], the publishing rule).
+pub(crate) fn orm_refusal(source: Source) -> Option<String> {
+    fnv_pbr::orm_refusal(source.format)
+}
+
+/// The own format and top-level size of the member at `path`: as noted by an earlier decode
+/// or header read, else from the header of a loose file (its first bytes only; noted in
+/// `memo`, so each file's header is read once), else `None` (an archived file, which is
+/// judged once decoded; a file whose header cannot be read or names no known format, which
+/// then fails to load: noted too, so its header is not read again on every lookup).
+pub(crate) fn header_source(data: &GameData, memo: &Memo, path: &str) -> Option<Source> {
+    use std::io::Read;
+    if let Some(known) = memo.source(path) {
+        return Some(known);
+    }
+    let file = data.vfs.loose_path(path)?;
+    let key = fnv_vfs::normalize(path);
+    if memo.unread_heads.lock().expect("authored unread heads").contains(&key) {
+        return None;
+    }
+    let read = || {
+        let most = (fnv_dds::HEADER_LEN + fnv_dds::DX10_HEADER_LEN) as u64;
+        let mut head = Vec::new();
+        std::fs::File::open(file).ok()?.take(most).read_to_end(&mut head).ok()?;
+        let header = fnv_dds::DdsHeader::parse(&head).ok()?;
+        Some(Source { format: header.format().ok()?, width: header.width, height: header.height })
+    };
+    match read() {
+        Some(source) => {
+            memo.sources.lock().expect("authored sources").insert(key, source);
+            Some(source)
+        }
+        None => {
+            memo.unread_heads.lock().expect("authored unread heads").insert(key);
+            None
+        }
+    }
 }
 
 /// Why a `_p` whose top level is `width` x `height` is refused by its size, or `None`: each
@@ -579,10 +678,9 @@ pub fn height_size_refusal(width: u32, height: u32) -> Option<String> {
 /// format is not known here (not decoded through this memo) is taken only in a format that
 /// names its source (`Rgba8Unorm` comes from a block file off the grid or an uncompressed one).
 pub fn height_source_ok(source: Option<fnv_dds::Format>, format: Option<TextureFormat>) -> bool {
-    use fnv_dds::Format;
     height_format_ok(format)
         && match source {
-            Some(f) => matches!(f, Format::Bc4U | Format::Dxt1 | Format::Dxt5),
+            Some(f) => fnv_pbr::allowed_formats(Member::Height).contains(&f),
             None => format != Some(TextureFormat::Rgba8Unorm),
         }
 }
@@ -733,9 +831,12 @@ pub fn key_eligible(key: &str) -> bool {
 /// channel is the per-texel value the view shows, under the metallic debug switch
 /// ([`metallic_debug`]), so the blue channel takes effect, and with reflections on
 /// (`reflection_cube::enabled`), where nif_material.wesl holds the sampled value at 0 in every
-/// view without a reflection cube, so only a view with one shades a metal as a metal.
+/// view without a reflection cube, so only a view with one shades a metal as a metal; and
+/// under Physical lighting ([`physical_pbr`]), where the world views' cube is the sky's
+/// image-based light unless reflections keep the reflection cube, with the same hold and the
+/// metal gain (nif_material.rs `METAL_DEF`).
 pub fn authored_metallic() -> f32 {
-    if view() == PbrView::Metallic || metallic_debug() || crate::reflection_cube::enabled() { 1.0 } else { 0.0 }
+    if view() == PbrView::Metallic || metallic_debug() || crate::reflection_cube::enabled() || physical_pbr() { 1.0 } else { 0.0 }
 }
 
 /// The environment variable of the metallic debug switch ([`metallic_debug`]).
@@ -963,31 +1064,43 @@ pub fn restore(material: &mut crate::NifMaterial, legacy: &LegacyLook) {
     remove_height(material, legacy);
 }
 
-/// Why a set's height map is not drawn on a material ([`height_gate`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeightSkip {
-    /// Alpha-tested (`AlphaMode::Mask`: cut-outs), without the alpha-tested switch
-    /// ([`parallax_mask`]).
-    AlphaTested,
-    /// Any other alpha mode but opaque (blends, fades, blended cut-outs, hair).
-    Blended,
-    DoubleSided,
-    Decal,
-    /// The drawn mesh has no tangents (a copy of a drawn mesh, a swap onto one).
-    NoTangents,
-    /// Unlit, refracting, or eaten by an effect shader's holes.
-    Other,
+/// Why a height map is not drawn on a material ([`height_gate`]): fnv-pbr's, shared with
+/// `fnvtool pbr survey`.
+pub use fnv_pbr::height::HeightSkip;
+
+/// The class of an alpha mode the height gate asks: `Opaque`; `Mask` (cut-outs) is tested;
+/// every other mode (blends, fades, premultiplied, coverage, additive, multiplied) blends.
+pub fn alpha_class(alpha_mode: AlphaMode) -> fnv_pbr::height::AlphaClass {
+    use fnv_pbr::height::AlphaClass;
+    match alpha_mode {
+        AlphaMode::Opaque => AlphaClass::Opaque,
+        AlphaMode::Mask(_) => AlphaClass::Tested,
+        _ => AlphaClass::Blended,
+    }
 }
 
 /// Whether a shape drawn with `alpha_mode` may take a height map, `mask` being the run's
 /// alpha-tested switch ([`parallax_mask`]): opaque always, alpha-tested (`Mask`) only with
-/// the switch, any other mode never ([`height_gate`]).
+/// the switch, any other mode never ([`fnv_pbr::height::height_alpha`], [`height_gate`]).
 pub fn height_alpha(alpha_mode: AlphaMode, mask: bool) -> Result<(), HeightSkip> {
-    match alpha_mode {
-        AlphaMode::Opaque => Ok(()),
-        AlphaMode::Mask(_) if mask => Ok(()),
-        AlphaMode::Mask(_) => Err(HeightSkip::AlphaTested),
-        _ => Err(HeightSkip::Blended),
+    fnv_pbr::height::height_alpha(alpha_class(alpha_mode), mask)
+}
+
+/// What [`height_gate`] reads of `material` (its drawn mesh having tangents: `tangents`), as
+/// the shared gate's inputs: unlit, refracting, any holes set-up (a holes value at or above 0,
+/// 255 included, or a holes texture), the alpha class, this run's alpha-tested switch,
+/// double-sided, decal.
+pub fn height_inputs(material: &crate::NifMaterial, tangents: bool) -> fnv_pbr::height::HeightInputs {
+    let (b, e) = (&material.base, &material.extension);
+    fnv_pbr::height::HeightInputs {
+        unlit: b.unlit,
+        refract: e.refract,
+        holes: e.holes.x >= 0.0 || e.holes_texture.is_some(),
+        alpha: alpha_class(b.alpha_mode),
+        mask_switch: parallax_mask(),
+        double_sided: b.double_sided,
+        decal: e.decal,
+        tangents,
     }
 }
 
@@ -1004,22 +1117,11 @@ pub fn height_alpha(alpha_mode: AlphaMode, mask: bool) -> Result<(), HeightSkip>
 /// nif_material.wesl `NVF_PBR_PARALLAX_MASK`; a blend has no such test to move); the march
 /// takes the incoming tangent frame without turning it for back faces; decals already lean
 /// on a depth bias. Asked when a material is built, when a swap puts a set on it
-/// ([`retexture`]) and when a copy changes how it draws ([`recheck_height`]).
+/// ([`retexture`]) and when a copy changes how it draws ([`recheck_height`]). The decision is
+/// [`fnv_pbr::height::height_gate`] over [`height_inputs`], the one `fnvtool pbr survey`
+/// reports.
 pub fn height_gate(material: &crate::NifMaterial, tangents: bool) -> Result<(), HeightSkip> {
-    let (b, e) = (&material.base, &material.extension);
-    if b.unlit || e.refract || e.holes.x >= 0.0 || e.holes_texture.is_some() {
-        Err(HeightSkip::Other)
-    } else if let Err(why) = height_alpha(b.alpha_mode, parallax_mask()) {
-        Err(why)
-    } else if b.double_sided {
-        Err(HeightSkip::DoubleSided)
-    } else if e.decal {
-        Err(HeightSkip::Decal)
-    } else if !tangents {
-        Err(HeightSkip::NoTangents)
-    } else {
-        Ok(())
-    }
+    fnv_pbr::height::height_gate(&height_inputs(material, tangents))
 }
 
 /// Put a set's height map on `material` (the depth map, its depth, method and layers) when
@@ -1140,6 +1242,23 @@ fn mount_has_sets_when(data: &GameData, on: bool) -> bool {
     on && data.pbr_index().counts().active() > 0
 }
 
+/// Whether a NIF shape of `data`'s mount can read a reflection cube: the run's setting on
+/// (`enabled`) and at least one set with an `_orm` (an authored set) in the mount's index,
+/// the only sets that put the authored mark on a material (`apply`; a height-only set keeps
+/// the game's material, and the landscape's texture layers take a set's height map alone,
+/// [`find_height`]). The world camera's cube is made only for such a mount (nvforever
+/// reflection_sky.rs `decide`), and under Physical lighting the run's reflections state asks
+/// it too (`run_switch`), so the two agree [design, #5131]. A landscape stem is not left
+/// out: the index cannot tell a terrain layer's texture from one a model uses (rocks and
+/// plants under `textures\landscape\`), so an `_orm` set there counts.
+pub fn mount_has_reflecting_sets(data: &GameData) -> bool {
+    mount_has_reflecting_sets_when(data, enabled())
+}
+
+fn mount_has_reflecting_sets_when(data: &GameData, on: bool) -> bool {
+    on && data.pbr_index().counts().authored > 0
+}
+
 /// Whether `material` is shaded from an authored set.
 pub fn is_authored(material: &crate::NifMaterial) -> bool {
     material.extension.emissive_rule.w == AUTHORED_MARK
@@ -1251,8 +1370,9 @@ pub struct Stats {
     pub not_eligible: AtomicU64,
     /// Shapes whose diffuse is under `textures\pipboy3000\` or `textures\interface\`.
     pub excluded_texture: AtomicU64,
-    /// Sets whose `_orm` did not load, asked for by a material build or by a swap's
-    /// [`retexture`] alike ([`find`]; the shape stays the game's).
+    /// Sets whose `_orm` did not load or was refused by its format ([`orm_refusal`]), asked
+    /// for by a material build or by a swap's [`retexture`] alike ([`find`]; the shape stays
+    /// the game's).
     pub orm_failed: AtomicU64,
     /// Sets put on a material without their `_n`, the drawn mesh having no tangents.
     pub normal_without_tangents: AtomicU64,
@@ -1309,7 +1429,7 @@ impl Stats {
     /// The summary line (without its prefix).
     pub fn line(&self) -> String {
         format!(
-            "{} material builds applied an ORM set ({} distinct ORM set stems at build), {} a height-only set's height map; builds without one: {} not eligible, {} on excluded textures; {} ORM load failures at build or swap; {} applied without their _n (no tangents); {} role copies made legacy; {} retexture calls ({} to an ORM set, {} to a loaded height-only set ({} with its height map applied), {} to the legacy look); height maps: {} material builds applied one; not put on at build or swap: {} alpha-tested, {} blended, {} double-sided, {} decals, {} without tangents, {} unlit, refracting or holed; {} _p not loaded, {} _p refused (signed, in no height map's format or a side not a multiple of 4); {} later copies dropped one",
+            "{} material builds applied an ORM set ({} distinct ORM set stems at build), {} a height-only set's height map; builds without one: {} not eligible, {} on excluded textures; {} ORM load failures or refusals at build or swap; {} applied without their _n (no tangents); {} role copies made legacy; {} retexture calls ({} to an ORM set, {} to a loaded height-only set ({} with its height map applied), {} to the legacy look); height maps: {} material builds applied one; not put on at build or swap: {} alpha-tested, {} blended, {} double-sided, {} decals, {} without tangents, {} unlit, refracting or holed; {} _p not loaded, {} _p refused (signed, in no height map's format or a side not a multiple of 4); {} later copies dropped one",
             Self::get(&self.built),
             self.stems.lock().expect("authored stats").len(),
             Self::get(&self.height_only_built),
@@ -1427,8 +1547,87 @@ fn no_tangents_once(stem: &str) {
 /// the decode of a (path, role) happens once).
 pub(crate) fn srgb_warning(memo: &Memo, path: &str, usage: TextureUsage, srgb_code: bool) {
     if srgb_code && usage != TextureUsage::Color && path.starts_with(fnv_pbr::PBR_DIR) {
-        memo.warn_once(path, || format!("authored materials: {path} names an sRGB format in its DX10 header; it is read as linear data, as its role is"));
+        memo.warn_once(path, Warned::Srgb, || format!("authored materials: {path} names an sRGB format in its DX10 header; it is read as linear data, as its role is"));
     }
+}
+
+
+/// The run's Physical PBR lighting state (the settings row `physical-pbr`, nvforever
+/// graphics.rs; docs/design/graphics-enhanced.md §3.25), fixed before the first shader hook
+/// and material: off unless the start set it ([`set_physical_pbr`]).
+static PHYSICAL_PBR: OnceLock<bool> = OnceLock::new();
+
+/// Fix the run's Physical PBR state before the first shader hook and material are made. A
+/// later call with another value is logged and ignored: the row takes effect at the next
+/// start.
+pub fn set_physical_pbr(on: bool) {
+    if PHYSICAL_PBR.set(on).is_err() && physical_pbr() != on {
+        warn!("physical PBR: already {} for this run; the setting takes effect at the next start", if physical_pbr() { "on" } else { "off" });
+    }
+}
+
+/// Whether this run lights the world physically (Oren-Nayar diffuse and Cook-Torrance GGX
+/// specular with Schlick Fresnel, image-based light from the sky, linear fog and exposure)
+/// in place of the display-value lighting sum. Off unless [`set_physical_pbr`] said so.
+pub fn physical_pbr() -> bool {
+    *PHYSICAL_PBR.get_or_init(|| false)
+}
+
+/// The run's Subsurface scattering state (the settings row `subsurface-scattering`;
+/// docs/design/graphics-enhanced.md §3.26), fixed at the start as [`PHYSICAL_PBR`] is. It
+/// needs Physical PBR: [`sss_enabled`] is off without it.
+static SSS: OnceLock<bool> = OnceLock::new();
+
+/// Fix the run's Subsurface scattering state before the first shader hook and material.
+pub fn set_sss_enabled(on: bool) {
+    if SSS.set(on).is_err() && sss_enabled() != on {
+        warn!("subsurface scattering: already {} for this run; the setting takes effect at the next start", if sss_enabled() { "on" } else { "off" });
+    }
+}
+
+/// Whether this run shades skin (pre-integrated scattering, screen-space diffusion), eyes
+/// (cornea, iris depth, lids), hair (the strand BSDF) and foliage (translucency): set at the
+/// start and only with [`physical_pbr`].
+pub fn sss_enabled() -> bool {
+    *SSS.get_or_init(|| false) && physical_pbr()
+}
+
+/// The environment variable of the screen-space skin scattering switch ([`screen_sss_enabled`]).
+pub const SCREEN_SSS_ENV: &str = "NVF_SSSS";
+
+/// The shader def of a skin shape whose diffuse light the screen-space scattering blurs
+/// (nif_material.rs `specialize`; nvforever sss/screen.rs).
+pub const SKIN_SPLIT_DEF: &str = "NVF_SKIN_SPLIT";
+
+static SCREEN_SSS: OnceLock<bool> = OnceLock::new();
+
+/// Whether `NVF_SSSS` turns the screen-space scattering off: `0`, `off`, `false` or `no`.
+pub fn screen_sss_env_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// The developer aid `NVF_SSSS=0` (nvforever reads it through its `dev_aids::var`, so only in
+/// a build with the aids; [`set_screen_sss_off`]) keeps the pre-integrated skin alone.
+static SCREEN_SSS_OFF: OnceLock<bool> = OnceLock::new();
+
+/// Fix the run's `NVF_SSSS` aid before the first material ([`screen_sss_env_off`] of its value).
+pub fn set_screen_sss_off(off: bool) {
+    let _ = SCREEN_SSS_OFF.set(off);
+}
+
+/// Screen-space skin scattering (Jimenez et al. 2015, separable; nvforever sss/screen.rs): on
+/// with subsurface scattering ([`sss_enabled`], which needs Physical lighting), unless the
+/// developer aid `NVF_SSSS=0` ([`set_screen_sss_off`]) keeps the pre-integrated skin alone.
+/// Skin's diffuse light, from every light and the sky, is then blurred across the skin by the
+/// diffusion profile after the opaque pass.
+pub fn screen_sss_enabled() -> bool {
+    *SCREEN_SSS.get_or_init(|| {
+        let on = sss_enabled() && !SCREEN_SSS_OFF.get().copied().unwrap_or(false);
+        if on {
+            info!("authored materials: screen-space skin scattering on");
+        }
+        on
+    })
 }
 
 #[cfg(test)]

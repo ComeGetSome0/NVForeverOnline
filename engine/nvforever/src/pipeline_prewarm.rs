@@ -1,6 +1,8 @@
-//! Under a start's or a travel's loading screen, every mesh of the loaded cells is drawn
-//! whatever the view's frustum, so the pipelines of what is behind the camera are compiled
-//! before the screen comes down instead of while the player turns and walks.
+//! Under a start's or a travel's loading screen, and under a seamless door's black once the
+//! place entered is the current one (`nvf_play::seamless::Staged::arrival_black`), every mesh
+//! of the loaded cells is drawn whatever the view's frustum, so the pipelines of what is
+//! behind the camera are compiled before the screen comes down instead of while the player
+//! turns and walks.
 //!
 //! Bevy specializes a mesh's material pipelines only for the views that see it [documented:
 //! bevy_pbr 0.20.1 `material.rs` `specialize_material_meshes`, over each view's visible
@@ -69,11 +71,13 @@ struct PrewarmState {
 }
 
 /// The screen as prewarming sees it: whether one that warms is up (a start's or a
-/// travel's, not a cover's: a save loading in a new run, the main menu), and whether it
-/// only settles before coming down (`Loading::settling`: everything is in and its
-/// pipelines are ready).
-fn screen_up(loading: Option<Res<Loading>>) -> (bool, bool) {
-    loading.map_or((false, false), |l| (l.starting() || l.travelling(), l.settling()))
+/// travel's, not a cover's: a save loading in a new run, the main menu; or a seamless door's
+/// black after its swap), and whether it only settles before coming down (`Loading::settling`:
+/// everything is in and its pipelines are ready; the door's black: its place drawn).
+fn screen_up(loading: Option<Res<Loading>>, staged: Option<Res<nvf_play::seamless::Staged>>) -> (bool, bool) {
+    let (screen, settling) = loading.map_or((false, false), |l| (l.starting() || l.travelling(), l.settling()));
+    let black = staged.as_deref().and_then(nvf_play::seamless::Staged::arrival_black);
+    (screen || black.is_some(), settling || black == Some(true))
 }
 
 /// Marks the meshes while a warming screen is up; takes the marks off once it settles,
@@ -98,12 +102,13 @@ fn prewarm(
     }
     if screen && !state.released {
         for e in &unmarked {
-            commands.entity(e).insert((NoFrustumCulling, Prewarmed));
+            // A solid core (solid_cores.rs) may go before this is applied.
+            commands.entity(e).try_insert((NoFrustumCulling, Prewarmed));
             state.marked += 1;
         }
     } else if state.marked > 0 {
         for e in &marked {
-            commands.entity(e).remove::<(NoFrustumCulling, Prewarmed)>();
+            commands.entity(e).try_remove::<(NoFrustumCulling, Prewarmed)>();
         }
         info!(
             "pipeline prewarm: {} meshes drawn unculled under the screen; {} pipelines asked by then",
@@ -177,4 +182,5 @@ mod tests {
         app.update();
         assert!(app.world().entity(mesh).contains::<Prewarmed>(), "the next screen warms again");
     }
+
 }

@@ -56,7 +56,11 @@ use bevy::light::SimulationLightSystems;
 use bevy::math::reflection_matrix;
 use bevy::pbr::DistanceFog;
 use bevy::prelude::*;
-use bevy::render::gpu_readback::{Readback, ReadbackComplete};
+use bevy::render::gpu_readback::ReadbackComplete;
+#[cfg(any(not(target_os = "android"), test))]
+use bevy::render::gpu_readback::Readback;
+#[cfg(any(target_os = "android", test))]
+use bevy::render::gpu_readback::ReadbackOnce;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::renderer::RenderQueue;
@@ -67,6 +71,11 @@ use bevy::window::{PrimaryWindow, WindowResized};
 use fnv_world::cell_of;
 use nvf_play::RefVisual;
 use bevy::camera::primitives::Aabb;
+use std::collections::HashMap;
+
+mod clouds;
+pub(crate) use clouds::MIRROR_CLOUD_LAYER;
+pub(crate) use clouds::ReflectedClouds;
 
 /// Render layer of water surfaces: seen by the main camera, not by the reflection camera
 /// (which would otherwise sample the texture it renders into).
@@ -90,7 +99,11 @@ const SAMPLE_PHASES: u32 = 16;
 /// Ignore stale samples, and use the CPU view test alone if a probe never answers.
 const READBACK_WAIT: f32 = 2.0;
 
-/// Below the water plane by this much, so the water surface itself is clipped away.
+/// The reflection camera's near plane lies this far above the water plane: it keeps what
+/// lies above `h + CLIP_MARGIN` ([`update_reflection`]). The margin keeps the plane in
+/// front of the mirrored camera however close the main camera comes to the surface (a
+/// plane through the eye would leave the oblique projection nothing to clip by). The
+/// water surface itself is on [`WATER_LAYER`], which the camera does not draw.
 const CLIP_MARGIN: f32 = 1.0;
 
 #[derive(Component)]
@@ -105,7 +118,8 @@ pub struct ReflectionPlugin;
 
 impl Plugin for ReflectionPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WaterPixels>().init_resource::<WaterProbe>().add_systems(Startup, setup_reflection).add_systems(
+        clouds::install(app);
+        app.init_resource::<WaterPixels>().init_resource::<WaterProbe>().init_resource::<ReflectionGate>().add_systems(Startup, setup_reflection).add_systems(
             PostUpdate,
             (resize_reflection, read_water_pixels, update_reflection)
                 .chain()
@@ -154,20 +168,32 @@ fn setup_reflection(mut commands: Commands, mut images: ResMut<Assets<Image>>, w
         Hdr,
         Tonemapping::Linear,
         Msaa::Off,
+        // Depth prepass eliminates PBR fragment overdraw behind terrain/buildings
+        // in the planar water mirror [design].
+        bevy::core_pipeline::prepass::DepthPrepass,
         Projection::Perspective(PerspectiveProjection::default()),
         crate::sky::initial_fog(),
-        // The world without the water; the player's first-person arms and seen body as
-        // before they had layers of their own.
-        RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER, crate::sky::BODY_LAYER]),
+        // The world without the water, and the player's seen body. Not the first-person
+        // arms, weapon and Pip-Boy (`sky::ARMS_LAYER`): they float before the eye, and
+        // mirrored they hung over the reflected scenery. Keep the flat sky until the
+        // mirror's own volume has rendered and the mirror can draw its dome.
+        RenderLayers::from_layers(&[0, crate::sky::BODY_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER, MIRROR_CLOUD_LAYER]),
+        // On the current seamless doors place's slot (place_layers.rs).
+        crate::place_layers::SlotAware,
     ));
     commands.insert_resource(Reflection { image });
 }
 
+/// A new window size makes the reflection texture anew at its size; the water materials
+/// that sample it are marked changed, or they would keep sampling the old texture until
+/// something else changed them ([`WaterCache::rebind`]).
 fn resize_reflection(
     mut resized: MessageReader<WindowResized>,
     window: Query<&Window, With<PrimaryWindow>>,
     reflection: Option<Res<Reflection>>,
     mut images: ResMut<Assets<Image>>,
+    cache: Res<WaterCache>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
 ) {
     if resized.read().last().is_none() {
         return;
@@ -177,6 +203,7 @@ fn resize_reflection(
     if let Some(mut img) = images.get_mut(&r.image) {
         if img.texture_descriptor.size != size {
             img.resize(size);
+            cache.rebind(&mut materials);
         }
     }
 }
@@ -245,7 +272,12 @@ impl WaterSample {
 
 #[derive(Resource, Default)]
 struct WaterPixels {
+    #[cfg(any(not(target_os = "android"), test))]
     requested: Option<(AssetId<ShaderBuffer>, Entity)>,
+    #[cfg(any(target_os = "android", test))]
+    pending: Option<(Entity, AssetId<ShaderBuffer>)>,
+    #[cfg(any(target_os = "android", test))]
+    counter: Option<AssetId<ShaderBuffer>>,
     /// Start of the current probe and the newest result for it.
     started: f32,
     last: Option<WaterSample>,
@@ -316,27 +348,75 @@ impl WaterPixels {
 
 /// Follow the shared counter asset. Old observers cannot deliver into a new probe.
 fn read_water_pixels(mut commands: Commands, cache: Res<WaterCache>, mut px: ResMut<WaterPixels>) {
-    let counter = cache.seen_counter();
-    if px.requested.map(|(id, _)| id) == counter.map(Handle::id) {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(counter) = cache.seen_counter() {
+            request_android_water_pixels(&mut commands, counter, &mut px);
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let counter = cache.seen_counter();
+        if px.requested.map(|(id, _)| id) == counter.map(Handle::id) {
+            return;
+        }
+        if let Some((_, entity)) = px.requested.take() {
+            commands.entity(entity).despawn();
+        }
+        let Some(counter) = counter else { return };
+        let entity = commands.spawn((Name::new("Water pixel readback"), Readback::buffer(counter.clone()))).observe(
+            |ev: On<ReadbackComplete>, probe: Res<WaterProbe>, mut px: ResMut<WaterPixels>, time: Res<Time<Real>>| {
+                if let Some(sample) = WaterSample::decode(&ev.data) {
+                    px.read(sample, &probe, time.elapsed_secs());
+                }
+            },
+        ).id();
+        px.requested = Some((counter.id(), entity));
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn request_android_water_pixels(commands: &mut Commands, counter: &Handle<ShaderBuffer>, px: &mut WaterPixels) {
+    if px.counter != Some(counter.id()) {
+        px.counter = Some(counter.id());
+        px.last = None;
+        px.last_drawn = None;
+        px.empty_since = None;
+    }
+    if px.pending.is_some() {
         return;
     }
-    if let Some((_, entity)) = px.requested.take() {
-        commands.entity(entity).despawn();
+    let entity = commands
+        .spawn((Name::new("Water pixel readback"), ReadbackOnce::buffer(counter.clone())))
+        .observe(complete_android_water_pixels)
+        .id();
+    px.pending = Some((entity, counter.id()));
+}
+
+#[cfg(any(target_os = "android", test))]
+fn complete_android_water_pixels(
+    ev: On<ReadbackComplete>,
+    mut commands: Commands,
+    probe: Res<WaterProbe>,
+    mut px: ResMut<WaterPixels>,
+    time: Res<Time<Real>>,
+) {
+    let Some((entity, counter)) = px.pending.filter(|(entity, _)| *entity == ev.entity) else {
+        commands.entity(ev.entity).despawn();
+        return;
+    };
+    if px.counter == Some(counter) {
+        if let Some(sample) = WaterSample::decode(&ev.data) {
+            px.read(sample, &probe, time.elapsed_secs());
+        }
     }
-    let Some(counter) = counter else { return };
-    let entity = commands.spawn((Name::new("Water pixel readback"), Readback::buffer(counter.clone()))).observe(
-        |ev: On<ReadbackComplete>, probe: Res<WaterProbe>, mut px: ResMut<WaterPixels>, time: Res<Time<Real>>| {
-            if let Some(sample) = WaterSample::decode(&ev.data) {
-                px.read(sample, &probe, time.elapsed_secs());
-            }
-        },
-    ).id();
-    px.requested = Some((counter.id(), entity));
+    px.pending = None;
+    commands.entity(entity).despawn();
 }
 
 /// CPU retention is independent of GPU coverage. Track the selected world and height
 /// even while out of view so the grace period never holds an unrelated plane on.
-#[derive(Default)]
+#[derive(Resource, Default)]
 struct ReflectionGate {
     plane: Option<(u32, f32)>,
     last_in_view: Option<f32>,
@@ -354,6 +434,7 @@ type PlacedWater<'w, 's> = Query<
 /// What put water on screen (module notes, "Only when water is seen").
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SeenWater {
+    Synthetic,
     /// A cell's water surface (its grid position).
     Cell((i32, i32)),
     /// A placed water object (its reference's FormID).
@@ -366,7 +447,7 @@ const SAME_HEIGHT: f32 = 1.0;
 /// The first water at height `h` (game z) that some part of lies inside the main
 /// camera's view (`clip_from_world`, Bevy space): the part of every loaded cell and every
 /// distant-water cell where the water stands above the land ([`DistantWater::wet_area`],
-/// so planes under the ground never count), and placed water
+/// so planes under the ground never count; [`drawn_surface`]), and placed water
 /// objects whose bounds reach that height. Water at another height reflects only the sky
 /// and does not need the camera. What hides it from view (a hill, a wall) is not taken
 /// into account.
@@ -379,11 +460,26 @@ fn water_on_screen(
     h: f32,
     cam: Vec3,
 ) -> Option<SeenWater> {
+    cell_water_on_screen(world, &streamer.loaded, dw, clip_from_world, h, cam).or_else(|| {
+        placed_water_on_screen(placed.iter().map(|(t, aabb, r, v)| (t.affine(), aabb, r.0, v.get())), clip_from_world, h, cam)
+    })
+}
+
+/// [`water_on_screen`]'s cells: the nearest loaded (`loaded`) or distant-water cell whose
+/// water at height `h` ([`drawn_surface`]) has its wet part in view.
+fn cell_water_on_screen(
+    world: &WorldData,
+    loaded: &HashMap<(i32, i32), Entity>,
+    dw: &mut DistantWater,
+    clip_from_world: Mat4,
+    h: f32,
+    cam: Vec3,
+) -> Option<SeenWater> {
     // Nearest first, so the water named is the same every run (the maps' order is not).
     let g = bevy_to_game(cam);
-    let cells = nearest_first(streamer.loaded.keys().copied().chain(dw.plane_cells()), cell_of(g.x, g.y));
+    let cells = nearest_first(loaded.keys().copied().chain(dw.plane_cells()), cell_of(g.x, g.y));
     for c in cells {
-        let Some((height, _)) = dw.surface(world, c) else { continue };
+        let Some((height, _)) = drawn_surface(world, loaded, dw, c) else { continue };
         if (height - h).abs() > SAME_HEIGHT {
             continue;
         }
@@ -392,7 +488,7 @@ fn water_on_screen(
             return Some(SeenWater::Cell(c));
         }
     }
-    placed_water_on_screen(placed.iter().map(|(t, aabb, r, v)| (t.affine(), aabb, r.0, v.get())), clip_from_world, h, cam)
+    None
 }
 
 /// The nearest placed water object (to `cam`, Bevy space; the lower FormID on a tie) that
@@ -433,6 +529,18 @@ fn placed_water_on_screen<'a>(
         }
     }
     best.map(|(_, f)| SeenWater::Placed(f))
+}
+
+/// Cell `g`'s visible water (height, type) as it is drawn: a loaded cell's as the
+/// near-cell renderer draws it, No LOD Water included ([`DistantWater::near_surface`]:
+/// Zion Canyon and the worlds flagged No LOD Water keep their reflections); any other
+/// cell's as distant water draws it ([`DistantWater::surface`]).
+fn drawn_surface(world: &WorldData, loaded: &HashMap<(i32, i32), Entity>, dw: &mut DistantWater, g: (i32, i32)) -> Option<(f32, u32)> {
+    if loaded.contains_key(&g) {
+        dw.near_surface(world, g)
+    } else {
+        dw.surface(world, g)
+    }
 }
 
 /// `cells` without repeats, nearest `centre` first (by grid steps both ways, then the
@@ -512,14 +620,14 @@ fn box_in_view(clip_from_world: Mat4, corners: &[Vec3; 8]) -> bool {
 }
 
 /// The water surface (Bevy y) to reflect in: the nearest cell around the camera with
-/// visible water below the camera.
-fn reflection_height(world: &WorldData, dw: &mut DistantWater, cam_game: Vec3) -> Option<f32> {
+/// visible water below the camera ([`drawn_surface`] of each; `loaded`: the loaded cells).
+fn reflection_height(world: &WorldData, loaded: &HashMap<(i32, i32), Entity>, dw: &mut DistantWater, cam_game: Vec3) -> Option<f32> {
     let c = cell_of(cam_game.x, cam_game.y);
     (0..=SEARCH).find_map(|r| {
         (-r..=r)
             .flat_map(|dx| (-r..=r).map(move |dy| (dx, dy)))
             .filter(|&(dx, dy)| dx.abs().max(dy.abs()) == r)
-            .filter_map(|(dx, dy)| dw.surface(world, (c.0 + dx, c.1 + dy)))
+            .filter_map(|(dx, dy)| drawn_surface(world, loaded, dw, (c.0 + dx, c.1 + dy)))
             .map(|(h, _)| h)
             .filter(|&h| h < cam_game.z)
             .min_by(|a, b| (cam_game.z - a).total_cmp(&(cam_game.z - b)))
@@ -547,24 +655,37 @@ fn update_reflection(
     mut materials: ResMut<Assets<WaterMaterial>>,
     graphics: Option<Res<crate::graphics::Graphics>>,
     placed: PlacedWater,
+    pool: Option<Res<crate::benchmark::Pool>>,
     time: Res<Time<Real>>,
     hidden: Option<Res<crate::console_toggles::Hidden>>,
     mut probe: ResMut<WaterProbe>,
     mut pixels: ResMut<WaterPixels>,
-    mut gate: Local<ReflectionGate>,
+    mut gate: ResMut<ReflectionGate>,
+    submerged: Option<Res<crate::underwater::CameraSubmerged>>,
 ) {
     let Ok((mut camera, mut t, mut gt, mut proj, mut fog)) = refl.single_mut() else { return };
     let main = main.single().ok().filter(|(camera, ..)| camera.is_active);
     let mirror = graphics.as_ref().is_none_or(|g| g.water_mirror);
     let water_drawn = !hidden.is_some_and(|h| h.water);
+    // Under water no plane is reflected in: a lower lake near by would be chosen (the
+    // nearest surface below the camera) and the mirror would take the under-water fog.
+    let under = submerged.is_some_and(|s| s.0);
     let near_water = match (streamer.interior, main) {
-        (None, Some((_, main_gt, Projection::Perspective(_), _))) if mirror && water_drawn && !no_reflection() => {
-            reflection_height(&world, &mut dw, bevy_to_game(main_gt.translation()))
+        (None, Some((_, main_gt, Projection::Perspective(_), _))) if mirror && water_drawn && !under && !no_reflection() => {
+            match &pool {
+                Some(pool) => (main_gt.translation().y > pool.center.y).then_some(pool.center.y),
+                None => reflection_height(&world, &streamer.loaded, &mut dw, bevy_to_game(main_gt.translation())),
+            }
         }
         _ => None,
     };
     let seen = near_water.zip(main).and_then(|(h, (_, main_gt, main_proj, _))| {
         let clip_from_world = main_proj.get_clip_from_view() * main_gt.to_matrix().inverse();
+        if let Some(pool) = &pool {
+            let r = pool.half_width;
+            let corners = [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, z)| pool.center + Vec3::new(x, 0.0, z));
+            return polygon_in_view(clip_from_world, &corners).then_some(SeenWater::Synthetic);
+        }
         water_on_screen(&world, &streamer, &mut dw, &placed, clip_from_world, h, main_gt.translation())
     });
     let now = time.elapsed_secs();
@@ -611,9 +732,11 @@ fn update_reflection(
         match (height, seen) {
             (Some(_), Some(SeenWater::Cell(c))) => info!("water reflection: on (the water of cell {},{} on screen)", c.0, c.1),
             (Some(_), Some(SeenWater::Placed(r))) => info!("water reflection: on (placed water {r:08X} on screen)"),
+            (Some(_), Some(SeenWater::Synthetic)) => info!("water reflection: on (benchmark pool on screen)"),
             (Some(_), None) => {}
             (None, _) if !mirror => info!("water reflection: off (mirrored water switched off)"),
             (None, _) if !water_drawn => info!("water reflection: off (water hidden)"),
+            (None, _) if under => info!("water reflection: off (camera under water)"),
             (None, _) if gpu == GpuWater::Hidden => info!(
                 "water reflection: off (no water pixels sampled for {GPU_HIDDEN_HOLD} s)"
             ),
@@ -632,7 +755,9 @@ fn update_reflection(
     *t = Transform::from_matrix(mirror * main_gt.to_matrix());
     *gt = GlobalTransform::from(*t);
     // Keep only what lies above the plane: in the main camera's view space the mirrored
-    // scene must lie below it (see Bevy's mirror example).
+    // scene must lie below it (see Bevy's mirror example). For a world point at height y
+    // the plane gives y - h - CLIP_MARGIN, kept where positive: the cut is CLIP_MARGIN
+    // above the water.
     let normal = (main_gt.compute_transform().rotation.inverse() * Vec3::NEG_Y).normalize();
     *proj = Projection::Perspective(PerspectiveProjection {
         near_clip_plane: normal.extend(h - CLIP_MARGIN - cam.y),
@@ -648,6 +773,8 @@ mod tests {
     use crate::fly::FlyCam;
     use crate::lod::LodState;
     use crate::world::{game_to_bevy, ReadAhead, StreamStats, WorldRoot};
+    use bevy::asset::{AssetApp, AssetPlugin};
+    use bevy::ecs::message::Messages;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
     use fnv_esm::{LoadOrder, Plugin as EsmPlugin, Schema};
     use fnv_world::index::{Cell, Worldspace};
@@ -1064,6 +1191,222 @@ mod tests {
         tick(&mut app, 0.25);
         assert_reflection(&mut app, false);
         assert!(app.world().resource::<WaterProbe>().target.is_none());
+    }
+
+    #[derive(Resource)]
+    struct CounterFixture(Handle<ShaderBuffer>);
+
+    fn request_fixture(mut commands: Commands, counter: Res<CounterFixture>, mut px: ResMut<WaterPixels>) {
+        request_android_water_pixels(&mut commands, &counter.0, &mut px);
+    }
+
+    fn readback_app() -> App {
+        let mut app = App::new();
+        // Real one-shot removal runs in First; no RenderApp or GPU device is made.
+        app.add_plugins((MinimalPlugins, bevy::render::gpu_readback::GpuReadbackPlugin::default()))
+            .init_resource::<Assets<ShaderBuffer>>()
+            .init_resource::<WaterPixels>()
+            .insert_resource(WaterProbe { target: Some((0, 0.0)), buffer: None, generation: 1, frame: 1, time: 0.0 })
+            .add_systems(Update, request_fixture);
+        let counter = app.world_mut().resource_mut::<Assets<ShaderBuffer>>()
+            .add(ShaderBuffer::new(vec![0_u32; 4], default()));
+        app.insert_resource(CounterFixture(counter));
+        app
+    }
+
+    fn request_entities(app: &mut App) -> Vec<Entity> {
+        let world = app.world_mut();
+        let mut query = world.query::<(Entity, &Name)>();
+        query.iter(world).filter(|(_, name)| name.as_str() == "Water pixel readback").map(|(entity, _)| entity).collect()
+    }
+
+    fn complete_readback(app: &mut App, entity: Entity, data: Vec<u8>) {
+        app.world_mut().trigger(ReadbackComplete { entity, data });
+        app.world_mut().flush();
+    }
+
+    #[test]
+    fn android_water_readback_stall_retains_one_request_and_existing_fallback() {
+        let mut app = readback_app();
+        app.update();
+        let first = app.world().resource::<WaterPixels>().pending.unwrap().0;
+        assert_eq!(request_entities(&mut app), vec![first]);
+        assert!(app.world().get::<ReadbackOnce>(first).is_some());
+        for _ in 1..=180 {
+            app.update();
+            assert_eq!(app.world().resource::<WaterPixels>().pending.unwrap().0, first);
+            assert_eq!(request_entities(&mut app), vec![first], "stalled callback cannot allocate more request entities");
+            assert!(app.world().get::<Readback>(first).is_none(), "real plugin removed the one-shot request after its single extraction frame");
+        }
+        assert_eq!(app.world().resource::<WaterPixels>().state(READBACK_WAIT + 1.0), GpuWater::Unavailable, "existing initial timeout fallback survives without a callback");
+        assert!(app.world().resource::<WaterPixels>().last.is_none());
+    }
+
+    #[test]
+    fn android_water_readback_completion_retires_once_and_preserves_counter_semantics() {
+        let mut app = readback_app();
+        for (i, count) in [10_u32, 0, 25, 0].into_iter().enumerate() {
+            let now = app.world().resource::<Time<Real>>().elapsed_secs();
+            let sample = WaterSample { count, generation: 1, frame: i as u32 + 1, time: now };
+            app.update();
+            let entity = app.world().resource::<WaterPixels>().pending.unwrap().0;
+            assert_eq!(request_entities(&mut app), vec![entity]);
+            complete_readback(&mut app, entity, sample.bytes().to_vec());
+            assert!(app.world().resource::<WaterPixels>().pending.is_none());
+            assert!(request_entities(&mut app).is_empty(), "completion retires the actual request entity");
+            let px = app.world().resource::<WaterPixels>();
+            assert_eq!(px.last.map(|s| s.count), Some(count));
+            assert_eq!(px.state(now), GpuWater::Drawn);
+        }
+        app.update();
+        assert_eq!(request_entities(&mut app).len(), 1, "one successor is admitted after the previous completion");
+    }
+
+    #[test]
+    fn android_water_readback_late_old_counter_and_short_result_cannot_pollute_new_counter() {
+        let mut app = readback_app();
+        app.update();
+        let old = app.world().resource::<WaterPixels>().pending.unwrap();
+        let replacement = app.world_mut().resource_mut::<Assets<ShaderBuffer>>()
+            .add(ShaderBuffer::new(vec![0_u32; 4], default()));
+        app.insert_resource(CounterFixture(replacement.clone()));
+        app.update();
+        assert_eq!(request_entities(&mut app), vec![old.0], "counter replacement must still wait for the existing request");
+        assert_eq!(app.world().resource::<WaterPixels>().counter, Some(replacement.id()));
+        let now = app.world().resource::<Time<Real>>().elapsed_secs();
+        let old_sample = WaterSample { count: 999, generation: 1, frame: 1, time: now };
+        complete_readback(&mut app, old.0, old_sample.bytes().to_vec());
+        let px = app.world().resource::<WaterPixels>();
+        assert!(px.pending.is_none());
+        assert!(px.last.is_none(), "late old-counter bytes cannot become the new counter baseline");
+        assert!(px.last_drawn.is_none());
+        app.update();
+        let fresh = app.world().resource::<WaterPixels>().pending.unwrap();
+        assert_eq!(fresh.1, replacement.id());
+        complete_readback(&mut app, fresh.0, vec![1, 2, 3]);
+        assert!(app.world().resource::<WaterPixels>().last.is_none(), "short payload is not a counter value");
+        app.update();
+        let fresh = app.world().resource::<WaterPixels>().pending.unwrap().0;
+        let now = app.world().resource::<Time<Real>>().elapsed_secs();
+        let valid = WaterSample { count: 7, generation: 1, frame: 2, time: now };
+        complete_readback(&mut app, fresh, valid.bytes().to_vec());
+        assert_eq!(app.world().resource::<WaterPixels>().last.map(|s| s.count), Some(7));
+        assert_eq!(app.world().resource::<WaterPixels>().state(now), GpuWater::Drawn);
+        assert!(request_entities(&mut app).is_empty());
+    }
+
+    /// A new window size makes the reflection image anew and marks every cached water
+    /// material changed, so its bind group is prepared again with the new texture; a
+    /// resize message at the same size changes neither.
+    #[test]
+    fn resizing_the_window_rebinds_the_water_materials() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<WaterMaterial>()
+            .add_message::<WindowResized>()
+            .add_systems(Update, resize_reflection);
+        let size = Extent3d { width: 640, height: 400, depth_or_array_layers: 1 };
+        let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::new_uninit(
+            size,
+            TextureDimension::D2,
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        ));
+        let material = app.world_mut().resource_mut::<Assets<WaterMaterial>>().add(WaterMaterial {
+            params: crate::water::WaterParams::default(),
+            wind_layers: [Vec4::ZERO; 3],
+            current_layers: [Vec4::ZERO; 3],
+            noise: None,
+            reflection: Some(image.clone()),
+            ripples: None,
+            seen: Handle::default(),
+        });
+        app.insert_resource(Reflection { image: image.clone() })
+            .insert_resource(WaterCache::holding(material.clone()));
+        let window = app
+            .world_mut()
+            .spawn((Window { resolution: bevy::window::WindowResolution::new(1280, 720), ..default() }, PrimaryWindow))
+            .id();
+        app.update();
+        app.world_mut().resource_mut::<Messages<AssetEvent<WaterMaterial>>>().clear();
+        // Asset events are sent in PostUpdate; a second frame leaves no ordering doubt.
+        let resize = |app: &mut App| {
+            app.world_mut().write_message(WindowResized { window, width: 1280.0, height: 720.0 });
+            app.update();
+            app.update();
+            app.world_mut().resource_mut::<Messages<AssetEvent<WaterMaterial>>>().drain().collect::<Vec<_>>()
+        };
+        assert_eq!(resize(&mut app), vec![AssetEvent::Modified { id: material.id() }]);
+        let resized = app.world().resource::<Assets<Image>>().get(&image).unwrap().texture_descriptor.size;
+        assert_eq!((resized.width, resized.height), (640, 360));
+        assert!(resize(&mut app).is_empty(), "the same size again: nothing to rebind");
+    }
+
+    static NO_LOD_INDEX: LazyLock<fnv_world::WorldIndex> = LazyLock::new(|| {
+        let mut index = fnv_world::WorldIndex::default();
+        // WRLD DATA bit 4, No LOD Water (the Big MT's world, Zion Canyon's cells).
+        let mut ws = Worldspace { form_id: 2, water: Some(WATER), data_flags: 0x10, ..Default::default() };
+        ws.grid.insert((0, 0), 0xA00);
+        index.cells.insert(
+            0xA00,
+            Cell { form_id: 0xA00, world: Some(2), grid: Some((0, 0)), data_flags: 2, water_height: Some(100.0), water_type: Some(WATER), ..Default::default() },
+        );
+        index.worldspaces.insert(2, ws);
+        index
+    });
+
+    /// In a world flagged No LOD Water a loaded cell still draws its water, so it is
+    /// reflected in and its wet part counts as on screen ([`cell_water_on_screen`]: review
+    /// 2026-11-30, a near surface without its wet part left the Zion mirror off); the same
+    /// cell not loaded has no water drawn and none to reflect in.
+    #[test]
+    fn loaded_no_lod_water_cells_are_reflected_in() {
+        let world = WorldData {
+            lo: &LOAD_ORDER,
+            schema: &SCHEMA,
+            index: &NO_LOD_INDEX,
+            world: 2,
+            persistent_by_grid: HashMap::new(),
+            imposters: &IMPOSTERS,
+            weather_regions: &[],
+            dropped_plugins: Vec::new(),
+        };
+        let loaded = HashMap::from([((0, 0), Entity::PLACEHOLDER)]);
+        // On screen through its wet part (DistantWater::wet_area), from a cold cache: the
+        // camera over the cell looking down. Not loaded, or at another height: not seen.
+        let eye = game_point(Vec3::new(2048.0, 2048.0, 300.0));
+        let down = view(eye, -80.0);
+        assert_eq!(cell_water_on_screen(&world, &loaded, &mut DistantWater::default(), down, 100.0, eye), Some(SeenWater::Cell((0, 0))));
+        assert_eq!(cell_water_on_screen(&world, &HashMap::new(), &mut DistantWater::default(), down, 100.0, eye), None);
+        assert_eq!(cell_water_on_screen(&world, &loaded, &mut DistantWater::default(), down, 200.0, eye), None);
+        let mut dw = DistantWater::default();
+        let cam = Vec3::new(1024.0, 1024.0, 300.0);
+        assert_eq!(reflection_height(&world, &HashMap::new(), &mut dw, cam), None);
+        assert_eq!(reflection_height(&world, &loaded, &mut dw, cam), Some(100.0));
+        // No landscape: the whole cell is wet.
+        assert_eq!(dw.wet_area(&world, (0, 0)), Some([0.0, 0.0, 4096.0, 4096.0]));
+        // Distant water still has none there.
+        assert_eq!(dw.surface(&world, (0, 0)), None);
+        // Above the camera: nothing to reflect in.
+        assert_eq!(reflection_height(&world, &loaded, &mut dw, Vec3::new(1024.0, 1024.0, 50.0)), None);
+    }
+
+    /// #10 of the water review: with the camera under water no plane is reflected in,
+    /// where the CPU fallback alone would switch the camera on; out of the water it is.
+    #[test]
+    fn no_reflection_while_the_camera_is_under_water() {
+        let (mut app, _, _data) = scheduled_reflection();
+        app.insert_resource(crate::underwater::CameraSubmerged(true));
+        tick(&mut app, 0.25);
+        tick(&mut app, READBACK_WAIT);
+        assert_reflection(&mut app, false);
+        assert!(app.world().resource::<WaterProbe>().target.is_none());
+        app.insert_resource(crate::underwater::CameraSubmerged(false));
+        tick(&mut app, 0.25);
+        let _ = probe_sample(&app, 0);
+        tick(&mut app, READBACK_WAIT);
+        assert_reflection(&mut app, true);
     }
 
     #[test]

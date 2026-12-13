@@ -972,6 +972,7 @@ fn indexed_rig_spawn_preserves_group_rig_and_unrelated_prepared_materials() {
                     mesh: s.mesh.clone(),
                     material: s.material.clone(),
                     skin: None,
+                    block: 0,
                     look: (o.name.clone().unwrap_or_default(), [0.; 3], 1., 1.),
                     refraction: 0.,
                     animated: true,

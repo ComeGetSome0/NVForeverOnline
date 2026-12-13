@@ -228,6 +228,59 @@ mod sun_heightfield;
 mod imagespace;
 mod imposters;
 mod sky;
+// The parent repository's render modules (render port, online-server.md §26).
+mod atmo_luts;
+mod place_layers;
+mod benchmark;
+mod codemod_weather;
+mod mobile_performance;
+mod camera_overlay;
+mod cloud_archetypes;
+mod cloud_noise;
+#[cfg(not(target_os = "android"))]
+mod deferred_present;
+mod dev_aids;
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+mod env_light_log;
+mod gpu_occlusion;
+mod hdr;
+mod hdr_calibrate;
+mod lut;
+mod medium;
+mod medium_air;
+mod medium_air_compose;
+mod medium_air_demand;
+mod medium_air_grid;
+mod medium_air_light;
+mod medium_air_local;
+mod physical_aerial;
+mod physical_aerial_hook;
+mod physical_ibl;
+mod quality_governor;
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+mod room_beam_census;
+mod rt_settings;
+mod rt_shadows;
+mod rtgi_collect;
+mod rtgi_volume;
+mod rtgi_window;
+mod scene_cube;
+mod solid_cores;
+mod ssgi;
+mod sss;
+// The thin surface buffer (#6151), slice S1: plumbing behind a developer aid.
+mod surface_buffer;
+mod texture_size;
+mod tone_presets;
+mod volumetric_clouds;
+mod volumetric_clouds_light;
+mod volumetric_clouds_lightvol;
+mod volumetric_clouds_model2;
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+mod volumetric_clouds_tune;
+mod volumetric_clouds_wisp;
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+mod wind_dust;
 mod smp_physics;
 mod night_sky;
 mod start_times;
@@ -2000,10 +2053,15 @@ fn main() -> AppExit {
     // NVFOREVER_HOME, every file created new, then mounted over every other loose layer for
     // this run only (nvf_assets pbr_field/ground.rs `seed_ground_pack`, terrain.rs
     // `ground_pack_diffuses`). No mods folder is written.
-    let ground_pack: Option<PathBuf> = if nvf_assets::ground_pack_requested() {
-        match terrain::ground_pack_diffuses(&opened.plugins, &args.esm_schema).and_then(|d| nvf_assets::seed_ground_pack(&d)) {
+    let ground_pack: Option<PathBuf> = if let Some(kind) = nvf_assets::ground_pack_requested() {
+        match terrain::ground_pack_diffuses(&opened.plugins, &args.esm_schema).and_then(|d| nvf_assets::seed_ground_pack(kind, &d)) {
             Ok((dir, sets, files)) => {
                 eprintln!("pbr ground pack: {sets} height-only sets for the landscape textures ({files} generated files, depth {}) written under {} (this run's own folder, mounted over every other loose layer)", nvf_assets::GROUND_DEPTH, dir.display());
+                match kind {
+                    nvf_assets::GroundPack::Heights => {}
+                    nvf_assets::GroundPack::Alpha => eprintln!("pbr ground pack: and a diffuse for each, one flat colour with a checkerboard alpha, and a flat normal map"),
+                    nvf_assets::GroundPack::AlphaHeight => eprintln!("pbr ground pack: no sets; a diffuse for each landscape texture with the height map in its alpha, and a flat normal map"),
+                }
                 Some(dir)
             }
             Err(e) => {
@@ -2224,7 +2282,7 @@ fn main() -> AppExit {
         sky_state.restore_saved(saved);
     }
     sky_state.load_plugin_inis(&game.vfs);
-    sky_state.shadows = (args.sun_shadows.is_some() || (args.play && !args.no_sun_shadows)) && args.shadow_distance > 0.0;
+    sky_state.shadows = shadow_rate::sun_shadows_start(args.sun_shadows.is_some(), args.play, args.no_sun_shadows) && args.shadow_distance > 0.0;
     let performance_shadows = args.sun_shadows == Some(shadow_rate::SunShadowMode::Performance);
     if performance_shadows {
         sky_state.shadow_layout = sky::CascadeLayout::Performance;
@@ -2481,33 +2539,103 @@ fn main() -> AppExit {
     // `fix_smooth_terrain`), still before the first cell.
     nvf_play::smooth_terrain::set_setting(if args.no_smooth_terrain { nvf_play::smooth_terrain::Smoothing::Off } else { args.smooth_terrain.unwrap_or(nvf_play::smooth_terrain::Smoothing::DEFAULT) });
     nvf_play::smooth_terrain::fix();
+    let start_given = play.is_some().then(|| settings::given_switches(&args, &command_line()));
     // Authored materials (#2981): the run's state, fixed before the first material is made
     // (the command line's, then the INI's saved row by its precedence), so cached models
     // never mix the two; the page's row changes the next start's.
-    let authored = settings::authored_after_ini(graphics.authored_materials, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    let authored = settings::authored_after_ini(graphics.authored_materials, start_given.as_ref());
     nvf_assets::authored::set_enabled(authored);
+    // Physical PBR lighting (graphics-enhanced.md §3.25): the run's state by the same rule,
+    // fixed before the first shader hook and material; the page's row changes the next start's.
+    // The row's stored choice is held off while the mount has no material pack (#7711,
+    // settings.rs `physical_pbr_start`), and the game's page greys the row for it.
+    let material_pack = game.has_material_pack();
+    app.insert_resource(settings::MaterialPack(material_pack));
+    let (physical_pbr, physical_words) = settings::physical_pbr_start(settings::physical_pbr_asked(graphics.physical_pbr, start_given.as_ref()), || material_pack);
+    nvf_assets::authored::set_physical_pbr(physical_pbr);
+    let sss = settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref());
+    nvf_assets::authored::set_sss_enabled(sss);
+    // The Texture size row (#3780), before any texture is loaded: read once at the start.
+    let mip_skip = texture_size::wanted(start_given.is_some());
+    nvf_assets::texture::set_mip_skip(mip_skip);
+    app.add_systems(Startup, move || info!("texture size: {}", texture_size::describe(mip_skip)));
+    // The screen-space skin pass's developer aid (`NVF_SSSS=0`, only in a build with the aids).
+    nvf_assets::authored::set_screen_sss_off(nvf_assets::authored::screen_sss_env_off(dev_aids::var(nvf_assets::authored::SCREEN_SSS_ENV).as_deref()));
+    app.add_systems(Startup, move || info!("subsurface scattering: {}", if !sss { "off" } else if nvf_assets::authored::sss_enabled() { "on" } else { "off (needs Physical lighting)" }));
+    app.add_systems(Startup, move || info!("physical PBR: {physical_words}"));
+    // The ray-traced lighting rows (rt_settings.rs, #3009): the run's choice by the same rule,
+    // fixed before the bounce light and the RT effects are added (in play only) and
+    // before the lighting hooks are installed; the page's rows change the next start's.
+    let rt = rt_settings::decide(&graphics, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    rt_settings::set(rt);
+    app.add_systems(Startup, move || info!("ray-traced lighting: {}", rt.words()));
     app.add_systems(Startup, move || info!("authored materials: {}", if authored { "on (sets under textures\\pbr\\ are used where a pack has them)" } else { "off (setting)" }));
     // Reflections on authored materials (#2981): the run's state by the same rule, fixed
     // before the first NIF pipeline (the opt-in def and the metallic factor); the world
     // camera's cube is made later, only where the mount has authored sets
-    // (reflection_sky.rs).
-    let reflections = settings::reflections_after_ini(graphics.authored_reflections, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
-    nvf_assets::reflection_cube::set_enabled(reflections && authored);
+    // (reflection_sky.rs). Under Physical lighting the state also says who has the world
+    // views' environment map, the reflection cube or the sky's image-based light, so there it
+    // is on only where the mount has an authored set with an `_orm`, a reader of the cube
+    // (reflection_sky.rs `run_switch`, the predicate its `decide` asks too; #5131).
+    // The mount's set index is then built here, before the log is set up, so its line is
+    // logged at the start in its place.
+    // The row is a list since #6035 (Off, Sky and room, Scene: graphics-enhanced.md §8.9);
+    // every rule below that asks for it on takes Sky and room and Scene alike.
+    let reflection_choice = settings::reflections_after_ini(graphics.reflections(), start_given.as_ref());
+    let reflections = reflection_choice != graphics::Reflections::Off;
+    let mut index_line = None;
+    let reflection_run = reflection_sky::run_switch(reflections, authored, physical_pbr, || {
+        index_line = Some(game.pbr_index().summary());
+        nvf_assets::authored::mount_has_reflecting_sets(&game)
+    });
+    nvf_assets::reflection_cube::set_enabled(reflection_run);
+    if let Some(line) = index_line {
+        app.add_systems(Startup, move || info!("{line}"));
+    }
+    // Under Physical lighting the line says which of the two has the environment map: the cube
+    // only once the reflection gate goes in (lights.rs logs it; physical_ibl.rs logs the
+    // sky's light when it reaches a camera).
     app.add_systems(Startup, move || {
         info!(
             "authored reflections: {}",
             match (reflections, authored) {
+                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube; under Physical lighting every surface keeps the sky's diffuse image-based light and the rest reflect the sky's diffuse cube)",
+                (true, true) if physical_pbr => "on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)",
                 (true, true) => "on (authored materials reflect the world camera's cube where the mount has authored sets)",
                 (true, false) => "off (Authored materials is off)",
                 _ => "off (setting)",
             }
         )
     });
-    app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored });
+    // The row's Scene (#6035, scene_cube.rs): the world camera's cube captured from the
+    // scene, fixed at the start with the row; it needs Authored materials too, and under
+    // Physical lighting it is not added (the materials reflect the synthetic cube there, as
+    // with Sky and room). Otherwise nothing of it is added; a start that asked for it says
+    // why in one line. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
+    let scene_row = reflection_choice == graphics::Reflections::Scene;
+    let scene_aid = dev_aids::var(scene_cube::ENV);
+    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref());
+    // Only with the capture installed is the bound capture's room left without a room probe
+    // (the capture serves it, reflection_sky.rs `wanted_probes`); otherwise every near room keeps one.
+    app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored, scene: scene_mode.is_some() });
+    // The start's line names the choice in effect: the row's Scene, or the row's choice the
+    // developer aid overrides.
+    let scene_source = scene_aid.as_ref().map_or_else(
+        || format!("the {} choice of Reflections on authored materials", reflection_choice.name()),
+        |v| format!("{}={v} over the {} choice of Reflections on authored materials", scene_cube::ENV, reflection_choice.name()),
+    );
+    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref()) {
+        app.add_systems(Startup, move || info!("scene cube: off ({why})"));
+    }
+    scene_cube::install(&mut app, scene_mode, &scene_source);
+    // The developer aid NVF_PLAY_DEBUG_ENV_LIGHT_LOG=1 (env_light_log.rs, #6467): one line per
+    // change of the world camera's environment sources, each source's light up, toward the
+    // horizon and down in one unit; only in a build with the aids, and nothing is added without it.
+    #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+    env_light_log::install(&mut app, scene_mode.is_some());
     let start_upscaler = {
-        let given = play.is_some().then(|| settings::given_switches(&args, &command_line()));
-        let ini = given.as_ref().and_then(|_| settings::settings_text_at_start()).map(|text| settings::UpscalerIni::read(&text));
-        settings::upscaler_after_ini(graphics.upscaler, ini.as_ref(), given.as_ref())
+        let ini = start_given.as_ref().and_then(|_| settings::settings_text_at_start()).map(|text| settings::UpscalerIni::read(&text));
+        settings::upscaler_after_ini(graphics.upscaler, ini.as_ref(), start_given.as_ref())
     };
     let startup = upscaler::UpscalerStartup::new(start_upscaler, std::env::var_os(upscaler::PRELOAD_ENV).as_deref(), upscaler::platform_supports_dlss(), dlss::bundle_present);
     app.insert_resource(startup);
@@ -2567,7 +2695,7 @@ fn main() -> AppExit {
     let render_plugin = if headless {
         bevy::render::RenderPlugin { render_creation: bevy::render::settings::WgpuSettings { backends: None, ..default() }.into(), ..default() }
     } else {
-        dlss::render_plugin()
+        dlss::render_plugin(false)
     };
     let plugins = DefaultPlugins
             // No wgpu memory budget threshold (`instance_memory_budget_thresholds`, queue
@@ -2616,7 +2744,7 @@ fn main() -> AppExit {
             .disable::<bevy::ui_widgets::TabPlugin>()
             .disable::<bevy::input_focus::pointer_focus::PointerFocusPlugin>()
             // The console's lines go to the run log too (crash.rs).
-            .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
+            .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: profile::log_filter(reports::log_filter()), ..default() })
             .set(window_plugin);
     let plugins = if headless {
         // Frames a second: an online server's `--tick-hz` (`tick-hz` in server.toml, 30 by
@@ -2633,15 +2761,29 @@ fn main() -> AppExit {
         plugins
     };
     app.add_plugins(plugins)
-    .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin))
+    .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, presentation::drawn(drawn, hdr::HdrPlugin)))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, presentation::drawn(drawn, fog::FogPlugin), presentation::drawn(drawn, haze::HazePlugin), presentation::drawn(drawn, aerial::AerialPlugin), eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, presentation::drawn(drawn, underwater_caustics::UnderwaterCausticsPlugin), tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, presentation::drawn(drawn, ripples::RipplesPlugin)))
     .add_plugins(presentation::drawn(drawn, night_sky::NightSkyPlugin))
-    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, cloud_shadows::CloudShadowsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), presentation::drawn(drawn, minimap_render::MinimapRenderPlugin)))
+    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, presentation::drawn(drawn, atmo_luts::AtmoLutsPlugin), presentation::drawn(drawn, cloud_archetypes::CloudArchetypesPlugin), presentation::drawn(drawn, physical_aerial::PhysicalAerialPlugin), cloud_shadows::CloudShadowsPlugin, presentation::drawn(drawn, volumetric_clouds::VolumetricCloudsPlugin), graphics::GraphicsPlugin(graphics, msaa, frame_times), presentation::drawn(drawn, minimap_render::MinimapRenderPlugin)))
+    // The volumetric medium's light in the air (#3032 stage 3; off unless its row or its debug aid asks).
+    .add_plugins((presentation::drawn(drawn, medium_air_grid::MediumAirPlugin), presentation::drawn(drawn, medium_air_light::AirLightPlugin)))
+    // Its solid cores of blended shapes (most only while the light is drawn).
+    .add_plugins(presentation::drawn(drawn, solid_cores::SolidCoresPlugin))
+    // Physical lighting's image-based light from the sky (graphics-enhanced.md §3.25); idle
+    // without the row.
+    .add_plugins(presentation::drawn(drawn, physical_ibl::PhysicalIblPlugin))
+    .add_plugins((presentation::drawn(drawn, tone_presets::TonePresetsPlugin), presentation::drawn(drawn, lut::PresetLutPlugin)))
     // The sun visibility factor: cloud and terrain shadows on the sun (off until a producer sets it).
     .add_plugins(sun_visibility::SunVisibilityPlugin)
     // The ambient occlusion's shader for the lighting (imported only under its def).
     .add_plugins(presentation::drawn(drawn, ssao_lighting::SsaoLightingPlugin))
+    // Subsurface scattering (the row, part 6 of #3828's split): skin, eyes, hair, outfits.
+    .add_plugins(presentation::drawn(drawn, sss::SssPlugin))
+    // The thin surface buffer (#6151): one start line unless its developer aid asks for it.
+    .add_plugins(presentation::drawn(drawn, surface_buffer::SurfaceBufferPlugin))
+    // The bounce light volume: its shader for the lighting (imported only under its def), its bindings (only on request).
+    .add_plugins(presentation::drawn(drawn, rtgi_volume::RtgiVolumePlugin))
     // Shadows of placed lights, the ALC shadows row (off by default).
     .add_plugins(light_shadows::LightShadowsPlugin(args.light_shadows.unwrap_or(light_shadows::LightShadowMode::Off)))
     .add_plugins(presentation::drawn(drawn, light_shadow_detail::LightShadowDetailPlugin))
@@ -2660,11 +2802,20 @@ fn main() -> AppExit {
     .add_plugins(presentation::drawn(drawn, blit_warm::BlitWarmPlugin))
     // The driver's pipeline cache kept on disk (pipeline_disk_cache.rs).
     .add_plugins(presentation::drawn(drawn, pipeline_disk_cache::PipelineDiskCachePlugin))
+    // Bevy's GPU occlusion culling: the Graphics row Occlusion culling, read at the start
+    // (the test aid NVF_OCCLUSION_CULLING overrides it).
+    .add_plugins(presentation::drawn(drawn, gpu_occlusion::GpuOcclusionPlugin { read_ini: play.is_some() }))
     // Lights clustered on the CPU, Bevy's own fallback: its GPU clustering made about six
     // new GPU buffers a frame (10,235 in 30 s at night against 4,060 on the CPU), GPU
     // memory made and freed every frame behind the night stalls (#897; wgpu trace,
     // 2026-10-29).
+    // NVF_GPU_CLUSTERING=1: Bevy's GPU clustering, with its per-view buffers kept from frame
+    // to frame (bevy#25869 and bevy#26588 backported, engine/vendor/README.md).
     .add_systems(Startup, |mut clusters: ResMut<bevy::light::cluster::GlobalClusterSettings>| {
+        if std::env::var("NVF_GPU_CLUSTERING").is_ok_and(|v| v == "1") && clusters.gpu_clustering.is_some() {
+            info!("lights: clustered on the GPU (NVF_GPU_CLUSTERING=1)");
+            return;
+        }
         clusters.gpu_clustering = None;
         info!("lights: clustered on the CPU (GPU clustering made new buffers every frame)");
     })
@@ -2684,6 +2835,9 @@ fn main() -> AppExit {
     .add_plugins(presentation::drawn(drawn, shadow_anchor::ShadowAnchorPlugin))
     // Interiors draw the rooms seen through portals only (rooms.rs).
     .add_plugins(rooms::RoomsPlugin { off: args.no_room_culling, planes_off: args.no_occlusion_planes, planes_outdoors: args.occlusion_planes_outdoors })
+    // The cameras and lights on the current place's layer slot (place_layers.rs; online has
+    // no seamless doors, so only slot 0 is used).
+    .add_plugins(presentation::drawn(drawn, place_layers::PlaceLayersPlugin))
     .insert_resource(ClearColor(Color::srgb(0.62, 0.72, 0.85)))
     .insert_resource(GlobalAmbientLight { brightness: 600.0, ..default() })
     .insert_resource(sky_state)
@@ -2750,6 +2904,7 @@ fn main() -> AppExit {
     .insert_resource(args.clone())
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
+    .add_systems(Update, sky::tell_grade_sources.after(sky::update_sky))
     .add_systems(Update, (fly::fly.run_if(move || play.is_none()), sky::sky_keys.run_if(move || play.is_none()), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys).chain())
     .add_systems(Update, world::note_other_cameras.after(world::stream))
     // 4 x 4 near's redraws by distance (#2676): after streaming spawned this frame's cells.
@@ -2890,6 +3045,20 @@ fn main() -> AppExit {
         app.add_plugins(object_anims::ObjectAnimsPlugin);
         // The flashlight's light on the front of the player's body (flashlight.rs).
         app.add_plugins(flashlight::FlashlightPlugin);
+        if drawn {
+            // A room as the bounce light's solver takes it: only with its developer aid (rtgi_collect.rs).
+            rtgi_collect::add(&mut app, rtgi_collect::wanted());
+            // The bounce light solved on the GPU under the loading screen: only with its row or developer aid (rtgi_volume/entry.rs).
+            rtgi_volume::entry::add(&mut app);
+            // The exterior bounce light's window, solved a frame at a time: only with its row or developer aid (rtgi_window.rs).
+            rtgi_window::add(&mut app);
+            // The bounce light's budget: the driver's structure sizes and the ceiling's aid (rtgi_volume/budget.rs).
+            rtgi_volume::budget::configure();
+            // Ray-traced lamp shadows, slice S1a's plumbing: only with its developer aid (rt_shadows.rs).
+            rt_shadows::add(&mut app);
+            #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+            room_beam_census::install(&mut app);
+        }
         // Textures scripts swap on references' shapes (texture_swap.rs).
         app.add_plugins(texture_swap::TextureSwapPlugin);
         // Effect shaders and actor alpha scripts and magic effects ask for (effect_shaders.rs).
@@ -3063,7 +3232,7 @@ fn main() -> AppExit {
         }
     }
     if play.is_some() {
-        app.add_systems(Update, (script_weather, worldspace::script_sky, sky_follows_game, sky::sync_weather_fog, sky::sync_weather_visuals).chain().before(sky::update_sky));
+        app.add_systems(Update, (script_weather, worldspace::script_sky, sky::fade_cadence, sky_follows_game, sky::sync_weather_fog, sky::sync_weather_visuals).chain().before(sky::update_sky));
         app.add_systems(Update, settings::script_fov.before(nvf_play::PlaySet::Scripts));
         // The weather's sounds, precipitation and lightning (weather_fx.rs).
         app.add_plugins(weather_fx::WeatherFxPlugin);
@@ -3300,6 +3469,10 @@ fn main() -> AppExit {
         // Their meshes' data goes as a drawn game's extraction takes it (§26.61).
         app.init_resource::<headless_draw::Released>().add_systems(Last, headless_draw::release_mesh_data);
     }
+    // The frame presented a moment later, off the main thread's critical path (deferred_present.rs).
+    if drawn {
+        deferred_present::install(&mut app);
+    }
     heap_stats::mark("app built");
     app.add_systems(Last, heap_stats::log_system);
     let exit = app.run();
@@ -3444,7 +3617,9 @@ fn setup(mut commands: Commands, start: Res<StartPose>) {
         // The world, the water (which the reflection camera leaves out), the player's
         // first-person arms and seen body, and the impact decals (which need this
         // camera's prepass).
-        bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER]),
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER, camera_overlay::OVERLAY_PRE_IS_LAYER, volumetric_clouds::VOLUME_LAYER]),
+        // On the current place's layer slot (place_layers.rs).
+        place_layers::SlotAware,
     )).id();
     if start.play {
         commands.entity(cam).insert(nvf_play::PlayerCamera);
@@ -3628,6 +3803,11 @@ fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky: ResMut<sk
         }
     } else if let Ok(c) = sim.world.calendar() {
         sky.follow_game_clock(c.hour, c.days_passed);
+    }
+    // The clouds' time jumps read the date, which turns at midnight (#7797): noted on the
+    // frames the sky follows or sets the game clock, the hand-set first frame of a run included.
+    if let Ok(c) = sim.world.calendar() {
+        sky.note_calendar(&c, sim.world.instance_id());
     }
     *shown = Some(sky.hour);
 }

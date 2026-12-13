@@ -744,8 +744,6 @@ dependencies = [
 [[package]]
 name = "bevy_core_pipeline"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2463cf477b683bfe8567c43142295d00ed980f8e2a293c0a69e2f9e10e9c0aaf"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -767,6 +765,7 @@ dependencies = [
  "bevy_utils",
  "bevy_window",
  "bitflags 2.13.2",
+ "bytemuck",
  "indexmap",
  "nonmax",
 ]
@@ -3058,6 +3057,7 @@ dependencies = [
  "fnv-inflate",
  "fnv-util",
  "rayon",
+ "same-file",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -3089,6 +3089,7 @@ dependencies = [
 name = "fnv-dds"
 version = "0.8.1"
 dependencies = [
+ "png",
  "thiserror 2.0.21",
 ]
 
@@ -3188,6 +3189,7 @@ dependencies = [
 name = "fnv-pbr"
 version = "0.8.1"
 dependencies = [
+ "fnv-dds",
  "fnv-vfs",
  "toml",
 ]
@@ -4908,7 +4910,13 @@ dependencies = [
  "fnv-world",
  "half",
  "naga",
+ "nvf-rtgi",
+ "texpresso",
 ]
+
+[[package]]
+name = "nvf-build"
+version = "0.8.1"
 
 [[package]]
 name = "nvf-dlss-files"
@@ -4976,6 +4984,25 @@ dependencies = [
  "serde",
  "serde_json",
  "swash",
+]
+
+[[package]]
+name = "nvf-rtgi"
+version = "0.8.1"
+
+[[package]]
+name = "nvf-rtgi-live"
+version = "0.8.1"
+dependencies = [
+ "bytemuck",
+ "log",
+ "naga",
+ "nvf-rtgi",
+ "serde",
+ "serde_json",
+ "texpresso",
+ "tracing",
+ "wgpu",
 ]
 
 [[package]]
@@ -5051,10 +5078,13 @@ dependencies = [
  "libc",
  "libloading",
  "nvf-assets",
+ "nvf-build",
  "nvf-dlss-files",
  "nvf-lua",
  "nvf-net",
  "nvf-play",
+ "nvf-rtgi",
+ "nvf-rtgi-live",
  "nvf-store",
  "png",
  "rapier3d",
