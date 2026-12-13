@@ -1331,10 +1331,10 @@ impl PhysState {
         #[cfg(test)]
         if let Some(fake) = self.fake {
             let job = Job { models: self.fake_models(), ..job };
-            return Box::new(move || fake(&job));
+            return Box::new(move || prepare::guarded_cell(cell, || fake(&job)));
         }
         let src = self.source(ctx);
-        Box::new(move || prepare::cell(&src, &job))
+        Box::new(move || prepare::guarded_cell(cell, || prepare::cell(&src, &job)))
     }
 
     /// Load one cell now, on this thread: terrain, then its references' collision by

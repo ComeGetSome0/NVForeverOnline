@@ -8447,3 +8447,52 @@ two presses, the caps taken and the panel turned to "Your house" within a second
 caps; the confirmation gone after five seconds and when the crosshair leaves the door;
 no notice at the top on coming near a door; the door of one's own house still opened by
 Activate; with a controller, the button's name in the line.
+
+### 26.120 Small fixes taken from the parent repository (2026-12-13, online/upstream-fixes-0)
+
+The owner, 2026-12-13: what can be taken from the parent repository
+(LootJunkieAzza/NVForever), bug fixes, the picture and speed first; of the groups offered
+the owner chose the small fixes. Branch `online/upstream-fixes-0` (from `online/p1-server`
+52db5e304; no protocol or schema change). Each is the parent's own pull request, taken as
+its diff against our tree (the parent at 7985c3124); clippy only, no build and no live
+check (batch testing).
+
+Taken whole, the diff applied as it is:
+
+- #6501 serde_json 1.0.157 (RUSTSEC-2026-0649), both lock files.
+- #4952 wgpu-hal: no descriptor pool of size zero (a crash at the start on Intel HD 630).
+- #5056 lamp shadows: a point or spot view without its light's lists is skipped, not a panic.
+- #4859 wgpu-hal: VK_TIMEOUT on acquiring the swapchain's image is tried again; a lost
+  exclusive full screen is mapped.
+- #5584 the pipeline cache is emptied when another build wrote it or a warm-up crashed
+  (our test build changes often).
+- #6617 DLSS keeps the frame on an out-of-VRAM warning.
+- #7640 baked UI images stay within the GPU's texture limit (World Map zoom crash).
+- #4842 fnv-sim: the equipped forms of an inventory are cached.
+- #4833 the missing-texture cache is shared with the workers.
+- #4758 residents: two per-frame sets keep their memory.
+
+Taken by hand (a three-way merge, the conflicts settled for our tree):
+
+- #7160 physics: a panic while a cell is prepared skips the cell instead of ending the
+  run; on the server one bad cell no longer ends the server. The parallel `arrival` of
+  #6876 that stood beside it in the parent is not taken.
+- #5122 nav: a goal that cannot be reached is proved so by a backwards search instead of
+  a search to the limit; #4886 a fighter with no way to its target waits before it
+  searches again (`Agent::no_way_to`). Together these are the "cache failed path
+  searches" idea of the paused performance work. Our `probe` timing in `find_path` is
+  kept; the parent's slow-search log line is not taken.
+- #5505, #4963 nav: incoming area doors indexed; walkable areas rebuilt only for spaces
+  whose triangles changed.
+- #4869 a CompileScript that failed is remembered until `force`.
+- #4997 the GPU polling thread is stopped before the driver's teardown at exit.
+- #4444 GPU memory over the budget is given back, shadows first, then multisampling.
+
+Not taken: #6121 (the Pip-Boy's lost clicks: the code it mends, `sync_closed_pipboy`,
+is not in our tree), #6314 (the main menu's MessageBoxEx deadlock: it stands on later
+parent work, `BoxIdentity` and `save_repairs`; left for a larger port).
+
+For the batch's live check: the server and a client start and exit cleanly (#4997:
+no crash line at exit); NPCs still find their way and fight in Goodsprings, and one put
+where it cannot reach the player stops searching every frame (the NVF-STATUS frame time
+with such an NPC); a World Map zoom; scripts of the load order still compile.
