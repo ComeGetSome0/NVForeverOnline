@@ -23,7 +23,8 @@
 //!   (`fnv_game::Game::reset_dungeon`: dead guards back alive as authored, containers back
 //!   to their contents, taken loot back, locks locked again, dropped items gone).
 //! - `name` (empty: the cell's name) and the words said (`say-warn`, `say-open`,
-//!   `say-close-warn`, `say-close`, `say-moved`; `{name}` and `{minutes}` are filled in).
+//!   `say-close-warn`, `say-close`, `say-moved`; `{name}` and `{minutes}` are filled in;
+//!   words left empty are not said).
 //!
 //! **Shut** is a lock only a key opens (level 255, no key) on the door outside, in the
 //! server's world and so on every player's (the lock is replicated). The server's checks
@@ -33,9 +34,33 @@
 //! outside one: the way out is never shut. **Open** is that lock opened; the door's
 //! respawn clock (an authored lock) does not run while the event holds it.
 //!
-//! The times are real time from the server's start (not saved: a restart starts the
-//! schedule again, the door shut until `first`). Commands: `events` (each event, its
-//! state and when it next changes), `event open|close <name>` (now, for a check).
+//! **The manager** (§26.133; the idea is FOnline's game events, none of its code): every
+//! event has a status, [`Status`]: `never` (it has not run), `running` (open now),
+//! `passed` (it ran to its end and will run again) or `finished` (it ran `times` times
+//! and runs no more). An event may wait for others:
+//!
+//! - `needs`: a list of `<event>: <status>` (`never`, `running`, `passed`, `finished`, or
+//!   `ended` for passed or finished). An event with needs has no schedule of its own: each
+//!   time all its needs come to hold it opens `first` minutes later (if they still hold
+//!   then), runs for `open` minutes, and then waits until they stop holding and hold
+//!   again. `every` is not read for it.
+//! - `times`: how many times it runs (0, the default: no limit); after the last its
+//!   status is `finished`.
+//! - `door` may be left out: such an event only says its words and tells the scripts
+//!   (`event_open`, `event_close`), which do the rest: an announcement, a fight's start.
+//!
+//! So a chain is `[announce]` on a schedule, `[fight] needs = ['announce: passed']`,
+//! `[prize] needs = ['fight: passed']`. The state is kept in the database (the meta row
+//! [`META_STATE`]: each event's count, its phase and the real time its phase ends,
+//! written when it changes): a server started again goes on from the same step, the time
+//! it was down counted (an opening that fell due meanwhile happens at the start; an event
+//! found open is open again, not made anew). An event new to the file starts as before:
+//! shut until `first`.
+//!
+//! Commands: `events` (each event, its status, its state and when it next changes),
+//! `event open|close <name>` (now, for a check, whatever its needs say), `event reset
+//! <name>` (as if it never ran). The scripts read `nvf.events.status(name)` and
+//! `count(name)`.
 //!
 //! Log: `event: ...`.
 
@@ -44,6 +69,7 @@ use bevy::prelude::*;
 use fnv_sim::FormId;
 use nvf_net::net::Place;
 use nvf_net::repl::{self, chat_channel, Chat};
+use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 /// Seconds between the events' rounds.
@@ -63,11 +89,73 @@ pub enum OnClose {
     Stay,
 }
 
+/// Where an event is in its life (module notes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Never,
+    Running,
+    Passed,
+    Finished,
+}
+
+impl Status {
+    pub fn word(self) -> &'static str {
+        match self {
+            Status::Never => "never",
+            Status::Running => "running",
+            Status::Passed => "passed",
+            Status::Finished => "finished",
+        }
+    }
+}
+
+/// What an event needs of another's status (`needs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    Is(Status),
+    /// Passed or finished.
+    Ended,
+}
+
+impl Need {
+    fn holds(self, s: Status) -> bool {
+        match self {
+            Need::Is(want) => s == want,
+            Need::Ended => matches!(s, Status::Passed | Status::Finished),
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Need::Is(s) => s.word(),
+            Need::Ended => "ended",
+        }
+    }
+}
+
+/// One `needs` line: `<event>: <status>`.
+fn need(value: &str) -> Result<(String, Need), String> {
+    let (name, word) = value.rsplit_once(':').filter(|(n, w)| !n.trim().is_empty() && !w.trim().is_empty()).ok_or_else(|| format!("needs is <event>: <status>, not {value:?}"))?;
+    let need = match word.trim().to_ascii_lowercase().as_str() {
+        "never" => Need::Is(Status::Never),
+        "running" => Need::Is(Status::Running),
+        "passed" => Need::Is(Status::Passed),
+        "finished" => Need::Is(Status::Finished),
+        "ended" => Need::Ended,
+        w => return Err(format!("a status is never, running, passed, finished or ended, not {w:?}")),
+    };
+    Ok((name.trim().to_string(), need))
+}
+
 /// One event as the file gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rule {
     pub name: String,
+    /// The door outside; empty: an event without one (module notes).
     pub door: String,
+    /// The other events' statuses it waits for, and how many times it runs (0: no limit).
+    pub needs: Vec<(String, Need)>,
+    pub times: u32,
     pub cell: Option<String>,
     pub every: f32,
     pub first: f32,
@@ -92,6 +180,8 @@ impl Rule {
         Rule {
             name: name.to_string(),
             door: String::new(),
+            needs: Vec::new(),
+            times: 0,
             cell: None,
             every: 120.0,
             first: 5.0,
@@ -153,6 +243,16 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
                 }
                 continue;
             }
+            if key == "needs" {
+                let items = match val {
+                    Val::One(v) => vec![v.clone()],
+                    Val::Many(v) => v.clone(),
+                };
+                for value in items.iter().filter(|v| !v.trim().is_empty()) {
+                    r.needs.push(need(value).map_err(at)?);
+                }
+                continue;
+            }
             // `warn` and `close-warn` may be arrays of minutes.
             let value = match (key.as_str(), val) {
                 ("warn" | "close-warn", Val::Many(v)) => v.join(" "),
@@ -161,6 +261,7 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
             let value = value.as_str();
             match key.as_str() {
                 "door" => r.door = value.to_string(),
+                "times" => r.times = value.parse::<u32>().map_err(|_| at(format!("times is a whole number (0: no limit), not {value:?}")))?,
                 "cell" => r.cell = (!value.is_empty()).then(|| value.to_string()),
                 "every" => r.every = minutes(value, 1.0).map_err(at)?,
                 "first" => r.first = minutes(value, 0.0).map_err(at)?,
@@ -193,11 +294,20 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
         rules.push(r);
     }
     for r in &rules {
-        if r.door.is_empty() {
-            return Err(format!("event [{}]: no door", r.name));
+        // An event without a door has nothing of a dungeon's.
+        if r.door.is_empty() && (r.cell.is_some() || !r.loot.is_empty()) {
+            return Err(format!("event [{}]: no door (a cell or loot needs one)", r.name));
         }
-        if r.open >= r.every {
+        if r.needs.is_empty() && r.open >= r.every {
             return Err(format!("event [{}]: open ({} min) must be less than every ({} min)", r.name, r.open, r.every));
+        }
+        for (other, _) in &r.needs {
+            if other.eq_ignore_ascii_case(&r.name) {
+                return Err(format!("event [{}]: it cannot need itself", r.name));
+            }
+            if !rules.iter().any(|o| o.name.eq_ignore_ascii_case(other)) {
+                return Err(format!("event [{}]: needs names {other:?}, which is no event of this file", r.name));
+            }
         }
     }
     Ok(rules)
@@ -220,23 +330,51 @@ pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
     Ok(n)
 }
 
-/// What the operator asked for (`event open|close <name>`), taken by the next round.
-static ASKED: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+/// The meta row the events' state is kept in (module notes).
+pub(in crate::online) const META_STATE: &str = "events-state";
+
+/// What the operator or a script asks of an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Open,
+    Close,
+    /// As if it never ran: its count gone, its schedule from the start.
+    Reset,
+}
+
+/// One event's state for the scripts and the commands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventState {
+    pub name: String,
+    pub status: Status,
+    pub count: u32,
+}
+
+/// What the operator asked for (`event open|close|reset <name>`), taken by the next round.
+static ASKED: Mutex<Vec<(String, Ask)>> = Mutex::new(Vec::new());
 /// Each event's state in words, for `events`.
 static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// Each event's name and whether it is open, for the scripts (§26.63).
-static STATES: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+/// Each event's state, for the scripts (§26.63, §26.133).
+static STATES: Mutex<Vec<EventState>> = Mutex::new(Vec::new());
 
-/// Each event's name and whether it is open (the scripts' `nvf.events.list`).
-pub(in crate::online) fn states() -> Vec<(String, bool)> {
+/// Each event's name, status and count (the scripts' `nvf.events`).
+pub(in crate::online) fn states() -> Vec<EventState> {
     STATES.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
-/// `event open|close <name>` (admin): `Err` when no event has that name.
-pub(in crate::online) fn ask(name: &str, open: bool) -> Result<String, String> {
+/// `event open|close|reset <name>` (admin, the scripts): `Err` when no event has that name.
+pub(in crate::online) fn ask(name: &str, what: Ask) -> Result<String, String> {
     let rule = RULES.get().into_iter().flatten().find(|r| r.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no event {name:?} (events lists them)"))?;
-    ASKED.lock().map_err(|_| "busy")?.push((rule.name.clone(), open));
-    Ok(format!("event {}: {} at the next round", rule.name, if open { "opens" } else { "closes" }))
+    ASKED.lock().map_err(|_| "busy")?.push((rule.name.clone(), what));
+    Ok(format!(
+        "event {}: {} at the next round",
+        rule.name,
+        match what {
+            Ask::Open => "opens",
+            Ask::Close => "closes",
+            Ask::Reset => "is as if it never ran",
+        }
+    ))
 }
 
 /// `events` (admin).
@@ -267,16 +405,110 @@ struct Found {
 enum Phase {
     /// Shut, opening at this time.
     Shut { opens: f32 },
-    /// Open, shutting at this time; the next opening after.
+    /// Open, shutting at this time; the next opening after (an event with a schedule).
     Open { shuts: f32, next: f32 },
+    /// Shut, until its needs come to hold.
+    Waiting,
+    /// It ran its `times`: shut for good.
+    Done,
 }
 
 struct Running {
     rule: Rule,
+    /// Its door and dungeon; none for an event without a door, or one not found (`broken`).
     found: Option<Found>,
+    broken: bool,
     phase: Phase,
     /// The warnings already said for this phase (their minutes).
     said: Vec<f32>,
+    /// How many times it ran to its end.
+    count: u32,
+    /// Whether its needs held at the last round (it opens when they come to hold).
+    met: bool,
+    /// Opened by a command: its needs are not asked.
+    forced: bool,
+}
+
+impl Running {
+    fn status(&self) -> Status {
+        status_of(self.phase, self.count)
+    }
+
+    /// Where a new event starts: on its schedule, or waiting for its needs.
+    fn first_phase(rule: &Rule, now: f32) -> Phase {
+        if rule.needs.is_empty() { Phase::Shut { opens: now + rule.first * 60.0 } } else { Phase::Waiting }
+    }
+}
+
+fn status_of(phase: Phase, count: u32) -> Status {
+    match phase {
+        Phase::Open { .. } => Status::Running,
+        Phase::Done => Status::Finished,
+        _ if count == 0 => Status::Never,
+        _ => Status::Passed,
+    }
+}
+
+/// Whether every need of `rule` holds by the statuses `of`.
+fn needs_met(rule: &Rule, of: &BTreeMap<String, Status>) -> bool {
+    rule.needs.iter().all(|(n, need)| of.get(&n.to_ascii_lowercase()).is_some_and(|s| need.holds(*s)))
+}
+
+/// One event's state as the database keeps it: its count, whether its needs held, its
+/// phase and the real times (seconds since 1970) its phase ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Kept {
+    count: u32,
+    met: bool,
+    phase: KeptPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KeptPhase {
+    Shut(i64),
+    Open(i64, i64),
+    Waiting,
+    Done,
+}
+
+/// The events' state as the meta row has it: a line an event, tab between its fields.
+fn encode_state(all: &[(String, Kept)]) -> String {
+    all.iter()
+        .map(|(name, k)| {
+            let (word, a, b) = match k.phase {
+                KeptPhase::Shut(a) => ("shut", a, 0),
+                KeptPhase::Open(a, b) => ("open", a, b),
+                KeptPhase::Waiting => ("waiting", 0, 0),
+                KeptPhase::Done => ("done", 0, 0),
+            };
+            format!("{name}\t{}\t{}\t{word}\t{a}\t{b}", k.count, u8::from(k.met))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// [`encode_state`] read back; a line that does not read is left out.
+fn decode_state(text: &str) -> BTreeMap<String, Kept> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let [name, count, met, word, a, b] = f[..] else { continue };
+        let (Ok(count), Ok(a), Ok(b)) = (count.parse::<u32>(), a.parse::<i64>(), b.parse::<i64>()) else { continue };
+        let phase = match word {
+            "shut" => KeptPhase::Shut(a),
+            "open" => KeptPhase::Open(a, b),
+            "waiting" => KeptPhase::Waiting,
+            "done" => KeptPhase::Done,
+            _ => continue,
+        };
+        out.insert(name.to_ascii_lowercase(), Kept { count, met: met == "1", phase });
+    }
+    out
+}
+
+/// Real time now, seconds since 1970.
+fn wall_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The events' state (each frame on a server).
@@ -284,6 +516,8 @@ struct Running {
 pub struct Events {
     running: Option<Vec<Running>>,
     last: f32,
+    /// What the database has of it (`META_STATE`), to write only what changed.
+    kept: String,
 }
 
 /// `{name}` and `{minutes}` filled in.
@@ -369,6 +603,10 @@ fn inside(online_state: &OnlineState, cell: FormId) -> Vec<u8> {
 
 /// Words to every player: a chat line on Everyone and a notice.
 fn announce(online_state: &OnlineState, text: &str) {
+    // Words left empty in the file are not said.
+    if text.trim().is_empty() {
+        return;
+    }
     let Some(link) = online_state.link.as_ref() else { return };
     let line = repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: SPEAKER.into(), text: text.into() });
     for (id, _) in online_state.peers.slots() {
@@ -405,6 +643,7 @@ fn left(at: f32, now: f32) -> f32 {
 pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, sessions: Res<crate::online::Sessions>, mut ev: ResMut<Events>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let vet = &mut *vet;
     let chars = &mut *chars;
+    let ev = &mut *ev;
     let now = time.elapsed_secs();
     if now - ev.last < EVERY {
         return;
@@ -416,143 +655,293 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let online_state = &mut *online_state;
-    // Started once the world is there: each door found and shut.
+    // Not before the database was read: the events' state is in it.
+    if ev.running.is_none() && !chars.characters.store_opened() {
+        return;
+    }
+    let wall = wall_now();
+    // Started once the world is there: each door found, and each event where the database
+    // kept it (module notes), else at its start.
     if ev.running.is_none() {
+        let kept_text = chars.characters.take_events_state().unwrap_or_default();
+        let kept = decode_state(&kept_text);
+        ev.kept = kept_text;
+        let at = |w: i64| now + (w - wall) as f32;
         let mut list = Vec::new();
         for rule in rules {
-            let found = match nvf_play::script::with_world(rt, sim, |rt| find(&rt.game, rule)) {
-                Ok(f) => {
-                    set_door(&mut sim.world, &f, false);
-                    info!(
-                        "event: {} ({}): door {} into {} ({}), open {} min every {} min, the first in {} min, players inside on closing: {}, made anew at each opening: {}",
-                        rule.name,
-                        f.title,
-                        f.door,
-                        rt.game.data.name(f.cell),
-                        f.cell,
-                        rule.open,
-                        rule.every,
-                        rule.first,
-                        if rule.on_close == OnClose::Out { "moved out" } else { "stay" },
-                        if rule.reset { "yes" } else { "no" }
-                    );
-                    Some(f)
-                }
-                Err(e) => {
-                    error!("event: {}: {e}; the event does not run", rule.name);
-                    None
+            let was = kept.get(&rule.name.to_ascii_lowercase()).copied();
+            let (phase, count, met) = match was {
+                Some(k) => (
+                    match k.phase {
+                        KeptPhase::Shut(a) => Phase::Shut { opens: at(a) },
+                        KeptPhase::Open(a, b) => Phase::Open { shuts: at(a), next: at(b) },
+                        KeptPhase::Waiting => Phase::Waiting,
+                        KeptPhase::Done => Phase::Done,
+                    },
+                    k.count,
+                    k.met,
+                ),
+                None => (Running::first_phase(rule, now), 0, false),
+            };
+            let open = matches!(phase, Phase::Open { .. });
+            let (found, broken) = if rule.door.is_empty() {
+                (None, false)
+            } else {
+                match nvf_play::script::with_world(rt, sim, |rt| find(&rt.game, rule)) {
+                    Ok(f) => {
+                        set_door(&mut sim.world, &f, open);
+                        info!(
+                            "event: {} ({}): door {} into {} ({}), open {} min every {} min, the first in {} min, players inside on closing: {}, made anew at each opening: {}",
+                            rule.name,
+                            f.title,
+                            f.door,
+                            rt.game.data.name(f.cell),
+                            f.cell,
+                            rule.open,
+                            rule.every,
+                            rule.first,
+                            if rule.on_close == OnClose::Out { "moved out" } else { "stay" },
+                            if rule.reset { "yes" } else { "no" }
+                        );
+                        (Some(f), false)
+                    }
+                    Err(e) => {
+                        error!("event: {}: {e}; the event does not run", rule.name);
+                        (None, true)
+                    }
                 }
             };
-            list.push(Running { rule: rule.clone(), found, phase: Phase::Shut { opens: now + rule.first * 60.0 }, said: Vec::new() });
+            if rule.door.is_empty() {
+                info!("event: {}: no door (its words and the scripts' events only), open {} min", rule.name, rule.open);
+            }
+            if !rule.needs.is_empty() || rule.times > 0 {
+                info!("event: {}: needs {}; runs {}", rule.name, if rule.needs.is_empty() { "nothing".to_string() } else { needs_words(rule) }, if rule.times == 0 { "without limit".to_string() } else { format!("{} times", rule.times) });
+            }
+            if was.is_some() {
+                info!("event: {}: goes on as the database kept it: {}, run {count} times, {}", rule.name, status_of(phase, count).word(), phase_words(phase, now));
+            }
+            list.push(Running { rule: rule.clone(), found, broken, phase, said: Vec::new(), count, met, forced: false });
         }
         ev.running = Some(list);
     }
-    let asked: Vec<(String, bool)> = ASKED.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
+    let asked: Vec<(String, Ask)> = ASKED.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
     let Some(running) = ev.running.as_mut() else { return };
+    // Each event's status as this round found it: what the others' needs are asked of.
+    let before: BTreeMap<String, Status> = running.iter().map(|r| (r.rule.name.to_ascii_lowercase(), r.status())).collect();
     let mut shown = Vec::new();
     let mut states = Vec::new();
     for run in running.iter_mut() {
-        let Some(f) = run.found.clone() else {
+        if run.broken {
             shown.push(format!("{}: not running (its door or cell was not found; see the log)", run.rule.name));
             continue;
-        };
+        }
+        let f = run.found.clone();
         let rule = &run.rule;
-        for (name, open) in asked.iter().filter(|(n, _)| *n == rule.name) {
-            run.phase = match (run.phase, *open) {
-                (Phase::Shut { .. }, true) => Phase::Shut { opens: now },
-                (Phase::Open { next, .. }, false) => Phase::Open { shuts: now, next },
-                (p, _) => {
-                    info!("event: {name}: already {}", if *open { "open" } else { "shut" });
+        let title = f.as_ref().map_or_else(|| rule.title.clone().unwrap_or_else(|| rule.name.clone()), |f| f.title.clone());
+        let met = needs_met(rule, &before);
+        for (name, what) in asked.iter().filter(|(n, _)| *n == rule.name) {
+            run.phase = match (run.phase, *what) {
+                (Phase::Shut { .. } | Phase::Waiting | Phase::Done, Ask::Open) => {
+                    run.forced = true;
+                    Phase::Shut { opens: now }
+                }
+                (Phase::Open { next, .. }, Ask::Close) => Phase::Open { shuts: now, next },
+                (p, Ask::Reset) => {
+                    if let (Phase::Open { .. }, Some(f)) = (p, f.as_ref()) {
+                        set_door(&mut sim.world, f, false);
+                    }
+                    run.count = 0;
+                    run.met = false;
+                    run.forced = false;
+                    run.said.clear();
+                    info!("event: {name}: as if it never ran (asked)");
+                    Running::first_phase(rule, now)
+                }
+                (p, what) => {
+                    info!("event: {name}: already {}", if what == Ask::Open { "open" } else { "shut" });
                     p
                 }
             };
         }
         match run.phase {
+            // Its needs came to hold: it opens `first` minutes on.
+            Phase::Waiting => {
+                if met && !run.met {
+                    run.phase = Phase::Shut { opens: now + rule.first * 60.0 };
+                    run.said.clear();
+                    info!("event: {title}: its needs hold ({}): it opens in {} min", needs_words(rule), rule.first);
+                }
+            }
+            // An event with needs opens only while they hold.
+            Phase::Shut { .. } if !rule.needs.is_empty() && !met && !run.forced => {
+                run.phase = Phase::Waiting;
+                run.said.clear();
+                info!("event: {title}: its needs hold no more ({}): it waits", needs_words(rule));
+            }
             Phase::Shut { opens } => {
                 if let Some(&m) = rule.warn.iter().rev().find(|&&m| now + SLACK >= opens - m * 60.0 && now < opens && !run.said.contains(&m)) {
                     // Only the nearest warning due is said (a late start skips the larger ones).
                     run.said.extend(rule.warn.iter().filter(|&&w| w >= m));
-                    announce(online_state, &words(&rule.say_warn, &f.title, left(opens, now).ceil().max(1.0).min(m)));
+                    announce(online_state, &words(&rule.say_warn, &title, left(opens, now).ceil().max(1.0).min(m)));
                 }
                 if now >= opens {
-                    // Nobody stands inside while it is made anew.
-                    move_out(online_state, vet, &sessions, &f, &words(&rule.say_moved, &f.title, 0.0), now);
-                    if rule.reset {
-                        // The dungeon made anew and its loot given in one lending of the
-                        // world to the scripts (stage 5); the database told after.
-                        let (done, filled) = nvf_play::script::with_world(rt, sim, |rt| {
-                            let done = rt.game.reset_dungeon(f.cell);
-                            (done, fill_loot(&mut rt.game, &f, &mut ev_rng()))
-                        });
-                        if let Some(store) = chars.characters.store() {
-                            for r in done.kept() {
-                                store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.0));
+                    if let Some(f) = f.as_ref() {
+                        // Nobody stands inside while it is made anew.
+                        move_out(online_state, vet, &sessions, f, &words(&rule.say_moved, &f.title, 0.0), now);
+                        if rule.reset {
+                            // The dungeon made anew and its loot given in one lending of the
+                            // world to the scripts (stage 5); the database told after.
+                            let (done, filled) = nvf_play::script::with_world(rt, sim, |rt| {
+                                let done = rt.game.reset_dungeon(f.cell);
+                                (done, fill_loot(&mut rt.game, f, &mut ev_rng()))
+                            });
+                            if let Some(store) = chars.characters.store() {
+                                for r in done.kept() {
+                                    store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.0));
+                                }
+                                // Items back and drops cleared: their loose rows go (§26.45).
+                                let gone: Vec<u32> = done.items.iter().chain(&done.cleared).map(|r| r.0).collect();
+                                if !gone.is_empty() {
+                                    store.set_loose(Vec::new(), gone, false);
+                                }
                             }
-                            // Items back and drops cleared: their loose rows go (§26.45).
-                            let gone: Vec<u32> = done.items.iter().chain(&done.cleared).map(|r| r.0).collect();
-                            if !gone.is_empty() {
-                                store.set_loose(Vec::new(), gone, false);
+                            // Given by the loot presets: kept as one operation, each container's
+                            // rows as they are now (§26.45).
+                            if !filled.is_empty() {
+                                use super::ops::{Command, Holder, Live};
+                                let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Default::default() };
+                                let mut cmd = Command::new("loot", "server", format!("{}: {} containers from presets", f.title, filled.len()), fnv_game::online::ops::Plan::new());
+                                for r in &filled {
+                                    cmd = cmd.rows_of(Holder::Container(*r));
+                                }
+                                persist.ops.keep(&mut live, cmd);
                             }
+                            let filled = filled.len();
+                            info!(
+                                "event: {} made anew: {filled} containers given loot from presets, {} guards back alive, {} containers refilled, {} items back, {} locks locked again, {} dropped items cleared",
+                                f.title,
+                                done.actors.len(),
+                                done.containers.len(),
+                                done.items.len(),
+                                done.locks.len(),
+                                done.cleared.len()
+                            );
                         }
-                        // Given by the loot presets: kept as one operation, each container's
-                        // rows as they are now (§26.45).
-                        if !filled.is_empty() {
-                            use super::ops::{Command, Holder, Live};
-                            let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Default::default() };
-                            let mut cmd = Command::new("loot", "server", format!("{}: {} containers from presets", f.title, filled.len()), fnv_game::online::ops::Plan::new());
-                            for r in &filled {
-                                cmd = cmd.rows_of(Holder::Container(*r));
-                            }
-                            persist.ops.keep(&mut live, cmd);
-                        }
-                        let filled = filled.len();
-                        info!(
-                            "event: {} made anew: {filled} containers given loot from presets, {} guards back alive, {} containers refilled, {} items back, {} locks locked again, {} dropped items cleared",
-                            f.title,
-                            done.actors.len(),
-                            done.containers.len(),
-                            done.items.len(),
-                            done.locks.len(),
-                            done.cleared.len()
-                        );
+                        set_door(&mut sim.world, f, true);
                     }
-                    set_door(&mut sim.world, &f, true);
                     run.phase = Phase::Open { shuts: now + rule.open * 60.0, next: opens.max(now - rule.every * 60.0) + rule.every * 60.0 };
                     run.said.clear();
-                    announce(online_state, &words(&rule.say_open, &f.title, rule.open));
-                    info!("event: {} open: door {} unlocked", f.title, f.door);
+                    announce(online_state, &words(&rule.say_open, &title, rule.open));
+                    match f.as_ref() {
+                        Some(f) => info!("event: {title} open: door {} unlocked", f.door),
+                        None => info!("event: {title} open (run {} begins)", run.count + 1),
+                    }
                     super::scripting::emit(nvf_lua::Event::EventOpen { name: rule.name.clone() });
                 }
             }
             Phase::Open { shuts, next } => {
-                world_hold(&mut sim.world, &f);
+                if let Some(f) = f.as_ref() {
+                    world_hold(&mut sim.world, f);
+                }
                 if let Some(&m) = rule.close_warn.iter().rev().find(|&&m| now + SLACK >= shuts - m * 60.0 && now < shuts && !run.said.contains(&m)) {
                     run.said.extend(rule.close_warn.iter().filter(|&&w| w >= m));
-                    announce(online_state, &words(&rule.say_close_warn, &f.title, left(shuts, now).ceil().max(1.0).min(m)));
+                    announce(online_state, &words(&rule.say_close_warn, &title, left(shuts, now).ceil().max(1.0).min(m)));
                 }
                 if now >= shuts {
-                    set_door(&mut sim.world, &f, false);
-                    let moved = if rule.on_close == OnClose::Out { move_out(online_state, vet, &sessions, &f, &words(&rule.say_moved, &f.title, 0.0), now) } else { 0 };
-                    run.phase = Phase::Shut { opens: next.max(now + 1.0) };
+                    let mut moved = 0;
+                    if let Some(f) = f.as_ref() {
+                        set_door(&mut sim.world, f, false);
+                        if rule.on_close == OnClose::Out {
+                            moved = move_out(online_state, vet, &sessions, f, &words(&rule.say_moved, &f.title, 0.0), now);
+                        }
+                    }
+                    // It ran to its end: once more of its `times`, then on its schedule
+                    // again, or waiting for its needs to hold anew.
+                    run.count += 1;
+                    run.forced = false;
+                    run.phase = if rule.times > 0 && run.count >= rule.times {
+                        Phase::Done
+                    } else if rule.needs.is_empty() {
+                        Phase::Shut { opens: next.max(now + 1.0) }
+                    } else {
+                        Phase::Waiting
+                    };
                     run.said.clear();
-                    announce(online_state, &words(&rule.say_close, &f.title, 0.0));
-                    info!("event: {} shut: door {} locked, {moved} players moved out, {} still inside", f.title, f.door, inside(online_state, f.cell).len());
+                    announce(online_state, &words(&rule.say_close, &title, 0.0));
+                    match f.as_ref() {
+                        Some(f) => info!("event: {title} shut: door {} locked, {moved} players moved out, {} still inside; run {} times, {}", f.door, inside(online_state, f.cell).len(), run.count, run.status().word()),
+                        None => info!("event: {title} shut; run {} times, {}", run.count, run.status().word()),
+                    }
                     super::scripting::emit(nvf_lua::Event::EventClose { name: rule.name.clone() });
                 }
             }
+            Phase::Done => {}
         }
-        let inside_now = inside(online_state, f.cell).len();
-        states.push((rule.name.clone(), matches!(run.phase, Phase::Open { .. })));
-        shown.push(match run.phase {
-            Phase::Shut { opens } => format!("{} ({}): shut, opens in {:.1} min; {inside_now} players inside", rule.name, f.title, left(opens, now)),
-            Phase::Open { shuts, .. } => format!("{} ({}): open, shuts in {:.1} min; {inside_now} players inside", rule.name, f.title, left(shuts, now)),
-        });
+        run.met = met;
+        let inside_now = f.as_ref().map_or(0, |f| inside(online_state, f.cell).len());
+        states.push(EventState { name: rule.name.clone(), status: run.status(), count: run.count });
+        let needs = if rule.needs.is_empty() { String::new() } else { format!("; needs {} ({})", needs_words(rule), if met { "they hold" } else { "they do not hold" }) };
+        shown.push(format!("{} ({title}): {}, run {} times{}; {}; {inside_now} players inside{needs}", rule.name, run.status().word(), run.count, if rule.times > 0 { format!(" of {}", rule.times) } else { String::new() }, phase_words(run.phase, now)));
+    }
+    // Kept in the database when it changed: each phase's end as real time.
+    let to_wall = |t: f32| wall + (t - now).round() as i64;
+    let all: Vec<(String, Kept)> = running
+        .iter()
+        .filter(|r| !r.broken)
+        .map(|r| {
+            let phase = match r.phase {
+                Phase::Shut { opens } => KeptPhase::Shut(to_wall(opens)),
+                Phase::Open { shuts, next } => KeptPhase::Open(to_wall(shuts), to_wall(next)),
+                Phase::Waiting => KeptPhase::Waiting,
+                Phase::Done => KeptPhase::Done,
+            };
+            (r.rule.name.clone(), Kept { count: r.count, met: r.met, phase })
+        })
+        .collect();
+    // The same step read a second later differs by a second's rounding: only a real
+    // change is written.
+    let same = |a: &BTreeMap<String, Kept>, b: &BTreeMap<String, Kept>| {
+        let near = |x: i64, y: i64| (x - y).abs() <= 2;
+        a.len() == b.len()
+            && a.iter().all(|(n, k)| {
+                b.get(n).is_some_and(|o| {
+                    k.count == o.count
+                        && k.met == o.met
+                        && match (k.phase, o.phase) {
+                            (KeptPhase::Shut(x), KeptPhase::Shut(y)) => near(x, y),
+                            (KeptPhase::Open(x, p), KeptPhase::Open(y, q)) => near(x, y) && near(p, q),
+                            (x, y) => x == y,
+                        }
+                })
+            })
+    };
+    let text = encode_state(&all);
+    if !same(&decode_state(&text), &decode_state(&ev.kept)) {
+        if let Some(store) = chars.characters.store() {
+            store.set_meta(META_STATE, text.clone());
+            ev.kept = text;
+        }
     }
     if let Ok(mut s) = SHOWN.lock() {
         *s = shown;
     }
     if let Ok(mut s) = STATES.lock() {
         *s = states;
+    }
+}
+
+/// An event's needs in words: `announce: passed, fight: ended`.
+fn needs_words(rule: &Rule) -> String {
+    rule.needs.iter().map(|(n, need)| format!("{n}: {}", need.word())).collect::<Vec<_>>().join(", ")
+}
+
+/// A phase in words, for `events` and the log.
+fn phase_words(phase: Phase, now: f32) -> String {
+    match phase {
+        Phase::Shut { opens } => format!("shut, opens in {:.1} min", left(opens, now)),
+        Phase::Open { shuts, .. } => format!("open, shuts in {:.1} min", left(shuts, now)),
+        Phase::Waiting => "shut, waits for its needs".to_string(),
+        Phase::Done => "shut for good".to_string(),
     }
 }
 
@@ -614,10 +1003,58 @@ mod tests {
     #[test]
     fn an_events_file_refuses_what_cannot_run() {
         assert!(parse("door = 'x'\n").is_err());
-        assert!(parse("[a]\ncell = 'c'\n").is_err());
         assert!(parse("[a]\ndoor = 'd'\nevery = 10\nopen = 10\n").is_err());
         assert!(parse("[a]\ndoor = 'd'\nbogus = 1\n").is_err());
         assert!(parse("[a]\ndoor = 'd'\n[A]\ndoor = 'e'\n").is_err());
+    }
+
+    #[test]
+    fn an_events_file_reads_a_chain() {
+        let r = parse("[announce]\nevery = 60\nopen = 1\n\n[fight]\ndoor = 'd'\nneeds = ['announce: passed']\nfirst = 0\nopen = 20\n\n[prize]\nneeds = ['fight: Ended', 'announce:passed']\ntimes = 3\nevery = 1\nopen = 5\n").unwrap();
+        assert_eq!(r.len(), 3);
+        assert!(r[0].door.is_empty() && r[0].needs.is_empty());
+        assert_eq!(r[1].needs, vec![("announce".to_string(), Need::Is(Status::Passed))]);
+        assert_eq!(r[2].needs, vec![("fight".to_string(), Need::Ended), ("announce".to_string(), Need::Is(Status::Passed))]);
+        assert_eq!(r[2].times, 3);
+        // An unknown event, itself, a status that is none, a cell with no door.
+        assert!(parse("[a]\nneeds = ['b: passed']\n").is_err());
+        assert!(parse("[a]\nneeds = ['a: passed']\n").is_err());
+        assert!(parse("[a]\n[b]\nneeds = ['a: sometime']\n").is_err());
+        assert!(parse("[a]\ncell = 'c'\n").is_err());
+    }
+
+    #[test]
+    fn a_status_follows_the_phase_and_the_count() {
+        assert_eq!(status_of(Phase::Shut { opens: 1.0 }, 0), Status::Never);
+        assert_eq!(status_of(Phase::Waiting, 0), Status::Never);
+        assert_eq!(status_of(Phase::Open { shuts: 1.0, next: 2.0 }, 0), Status::Running);
+        assert_eq!(status_of(Phase::Shut { opens: 1.0 }, 2), Status::Passed);
+        assert_eq!(status_of(Phase::Waiting, 1), Status::Passed);
+        assert_eq!(status_of(Phase::Done, 3), Status::Finished);
+        let rules = parse("[a]\n[b]\n[c]\nneeds = ['a: ended', 'b: running']\n").unwrap();
+        let of = |a, b| BTreeMap::from([("a".to_string(), a), ("b".to_string(), b)]);
+        assert!(needs_met(&rules[2], &of(Status::Passed, Status::Running)));
+        assert!(needs_met(&rules[2], &of(Status::Finished, Status::Running)));
+        assert!(!needs_met(&rules[2], &of(Status::Never, Status::Running)));
+        assert!(!needs_met(&rules[2], &of(Status::Passed, Status::Passed)));
+        assert!(needs_met(&rules[0], &of(Status::Never, Status::Never)));
+    }
+
+    #[test]
+    fn the_state_kept_reads_back() {
+        let all = vec![
+            ("Announce".to_string(), Kept { count: 4, met: false, phase: KeptPhase::Shut(1_797_000_000) }),
+            ("fight".to_string(), Kept { count: 3, met: true, phase: KeptPhase::Open(1_797_000_600, 1_797_003_600) }),
+            ("prize".to_string(), Kept { count: 3, met: true, phase: KeptPhase::Done }),
+            ("later".to_string(), Kept { count: 0, met: false, phase: KeptPhase::Waiting }),
+        ];
+        let back = decode_state(&encode_state(&all));
+        assert_eq!(back.len(), 4);
+        for (name, k) in &all {
+            assert_eq!(back.get(&name.to_ascii_lowercase()), Some(k));
+        }
+        assert!(decode_state("").is_empty());
+        assert_eq!(decode_state("x\tnot\t0\tshut\t1\t0\nfight\t1\t1\tdone\t0\t0").len(), 1);
     }
 
     #[test]

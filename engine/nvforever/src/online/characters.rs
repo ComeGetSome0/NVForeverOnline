@@ -155,6 +155,8 @@ pub struct Kept {
     /// The server: the Lua packages' stores the database keeps (§26.63), read at start, for
     /// `server::scripting`.
     kept_scripts: Option<Vec<(String, String, String)>>,
+    /// The events' state as the database kept it (`server::events`, §26.133).
+    kept_events: Option<String>,
     /// The server: players whose character is saved soon (XP, a level, a death came:
     /// `server::revisions::SAVE_SOON`), since when.
     save_due: std::collections::BTreeMap<SessionId, Instant>,
@@ -380,6 +382,11 @@ impl Kept {
     /// it kept (once: `server::scripting` takes them).
     pub(super) fn store_opened(&self) -> bool {
         self.store_tried
+    }
+
+    /// The events' state the database kept, once (`server::events`).
+    pub(super) fn take_events_state(&mut self) -> Option<String> {
+        self.kept_events.take()
     }
 
     pub(super) fn take_script_rows(&mut self) -> Vec<(String, String, String)> {
@@ -811,6 +818,10 @@ fn open_store(k: &mut Kept) {
                     k.kept_facts = Some((facts, days.and_then(|d| d.parse().ok())));
                 }
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => error!("characters: the world's facts could not be read: {e}"),
+            }
+            match s.meta(super::server::events::META_STATE) {
+                Ok(state) => k.kept_events = state,
+                Err(e) => error!("characters: the events' state could not be read: {e} (their schedule starts again)"),
             }
             match s.script_rows() {
                 Ok(rows) => k.kept_scripts = Some(rows),

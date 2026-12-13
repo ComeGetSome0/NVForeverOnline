@@ -206,7 +206,7 @@ const HELP: &str = "commands:
   respawn                           the world's respawn clocks: what comes back, and when
   respawn now <reference>|all       bring it back now, seen or not
   events                            the server's events (a dungeon's door): shut or open, and until when
-  event open|close <name>           open or shut an event's door now
+  event open|close|reset <name>     open or shut an event now; reset: as if it never ran
   houses                            the players' houses: for sale or whose, and until when paid
   house info|evict|log <name>       a house's owner and guests; take it from its owner; its log
   house give <name> <player>        give a house for sale to a player in the world
@@ -735,8 +735,14 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         "restock" if args.len() == 1 => {
             reply(crate::online::vendors::ask(args[0])?);
         }
-        "event" if args.len() == 2 && matches!(args[0].to_ascii_lowercase().as_str(), "open" | "close") => {
-            reply(crate::online::events::ask(args[1], args[0].eq_ignore_ascii_case("open"))?);
+        "event" if args.len() == 2 && matches!(args[0].to_ascii_lowercase().as_str(), "open" | "close" | "reset") => {
+            use crate::online::events::Ask;
+            let what = match args[0].to_ascii_lowercase().as_str() {
+                "open" => Ask::Open,
+                "close" => Ask::Close,
+                _ => Ask::Reset,
+            };
+            reply(crate::online::events::ask(args[1], what)?);
         }
         "time" if args.len() == 1 => {
             let hour: f32 = args[0].parse().ok().filter(|h| (0.0..=24.0).contains(h)).ok_or("time <hour>, 0 to 24")?;
