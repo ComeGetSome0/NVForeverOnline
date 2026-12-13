@@ -9,6 +9,7 @@ pub mod dialogue;
 pub mod downed;
 pub mod heads;
 pub mod factions;
+pub mod build;
 pub mod houses;
 pub mod minigames;
 pub mod party;

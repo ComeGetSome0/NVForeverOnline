@@ -211,7 +211,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// purchase there (`repl::House::Card`, `repl::House::Buy`).
 /// 196 (26.123, the players' factions): the factions' window asked for and each player's
 /// faction told (`repl::Faction`, kind 18).
-pub const VERSION: u16 = 196;
+/// 197 (26.126, building in a house with a preview): the catalogue of what is built, and
+/// a thing built or taken away where the player aims (`repl::House::Catalog`, `Place`,
+/// `Remove`).
+pub const VERSION: u16 = 197;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

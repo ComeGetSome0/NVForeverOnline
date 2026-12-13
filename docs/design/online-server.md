@@ -8841,3 +8841,43 @@ is put in it through a restart, and a guest cannot take from it; `/build remove`
 half back and refuses a full container; the limits; `/house sell` takes the built things
 away and sends a built container's things to the lost and found; outside one's house
 `/build bed` is refused.
+
+### 26.126 Building in one's own house, stage B1: a placing mode with a preview (2026-12-13, online/house-build-0)
+
+On top of §26.125, the same branch (protocol 197; no schema change). Clippy and the unit
+tests only, never run: what a batch must look at is at the end. [design] throughout.
+
+**The protocol** (197; `repl::House`, kind 17): `Catalog { first, total, step, items }`,
+server to client, what there is to build (each thing's base object, price and name; 16
+things an item, so a catalogue of any length comes in parts) and the turn step;
+`Place { item, pos, yaw }` and `Remove { reference }`, client to server.
+
+**The server** (`server::building`) tells each player's game the catalogue once a
+session. A `Place` is `/build`'s own line `@place <number> <x> <y> <z> <heading>`, a
+`Remove` is `remove <reference>`: the same checks and the same words as a line typed in
+the chat (one's own house, the limits, the doors and other players, the price), and one
+more: the place is within 600 units of the player's feet (`PLACE_REACH`). The heading is
+brought to the turn step by the server whatever the game sent. `/build remove
+<reference>` names the thing; without a number it is still the nearest.
+
+**A player's game** (nvf-play `online::build`, nvforever `online::houses` moves the
+messages): F8 opens and closes the mode while playing on a server with things to build.
+Open, the thing chosen is drawn where the crosshair's line first meets the world within
+450 units (the floor, a table's top: a free place, the height its own), facing the player
+on the turn step: its model's shapes under the cell, no collision, no reference, seen by
+this player only. Left and Right choose, Up and Down turn a step, Enter builds there,
+Delete takes away the built thing the crosshair is on (a run-time reference; the server
+says whether it is one of the house's). A panel at the top names the thing, its price and
+the keys. The words are English (the HUD's font has no Cyrillic).
+
+**Not done**: the preview is not tinted and does not say whether the place will be
+refused (the server's words say so after Enter); no check against walls or other things
+(the preview shows it); a thing's model stands on its own origin, so a model whose origin
+is not at its foot stands in the floor or over it; F8 is fixed, not a binding of the
+settings; arrows and Enter are read as typed keys and may also reach what else reads them.
+
+**A batch must look at**: F8 in one's house shows the panel and the preview following the
+crosshair, turning by 15 degrees; Enter builds where the preview stood and a second
+player sees it; Delete on it takes it away; outside one's house Enter gets the server's
+"only inside a house you own"; the preview goes when the mode closes or a door is taken;
+no preview's collision (walk through it); a bed's and a footlocker's height on the floor.

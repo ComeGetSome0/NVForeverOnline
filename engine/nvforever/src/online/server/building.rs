@@ -1,7 +1,9 @@
 //! What a house's owner builds inside it (private fork, docs/design/online-server.md
 //! §26.125; the owner, 2026-12-12: "building in one's own property: furniture,
-//! containers", and 2026-12-13: go). Stage B0 of the building plan: the server's side and
-//! the chat's `/build`; the placing mode with its preview, the catalogue's window and
+//! containers", and 2026-12-13: go). Stages B0 and B1 of the building plan: the server's
+//! side, the chat's `/build`, and what a player's game asks from its placing mode
+//! (nvf-play `online::build`, §26.126: the catalogue told to each game, a thing built or
+//! taken away where the player aims, [`PLACE_REACH`]); the catalogue's window and
 //! furniture that works are later stages.
 //!
 //! **The catalogue** is a file of its own (server.toml's `building`, `--building <file>`;
@@ -65,6 +67,9 @@ pub const DOOR_CLEAR: f32 = 100.0;
 pub const PLAYER_CLEAR: f32 = 50.0;
 /// How far the built thing a command means may be (units) [design].
 pub const REACH: f32 = 250.0;
+/// How far from the player a thing is built where it aims (`repl::House::Place`; units)
+/// [design: across a room, not through the house].
+pub const PLACE_REACH: f32 = 600.0;
 /// Bottle caps [observed: FalloutNV.esm Caps001].
 const CAPS: u32 = 0x0F;
 /// The database's meta that names the built references (hexadecimal, comma-separated).
@@ -277,6 +282,8 @@ pub struct Building {
     pub(in crate::online) lines: Vec<(SessionId, String)>,
     /// The catalogue found in the load order, once the world is there.
     items: Option<Vec<Item>>,
+    /// The players told the catalogue (`repl::House::Catalog`, §26.126).
+    told: BTreeSet<SessionId>,
 }
 
 /// A player who asks, as a round sees it.
@@ -314,7 +321,7 @@ fn nearest(world: &fnv_sim::World<'_>, cell: FormId, feet: [f32; 3]) -> Option<F
 /// Each frame on a server: the chat's `/build` (module notes).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn building_server(
-    online_state: Res<OnlineState>,
+    mut online_state: ResMut<OnlineState>,
     mut chars: ResMut<crate::online::ServerCharacters>,
     mut persist: ResMut<crate::online::PersistenceQueue>,
     sessions: Res<crate::online::Sessions>,
@@ -322,6 +329,14 @@ pub(in crate::online) fn building_server(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
+    // What a player's game asks where it aims (§26.126) is a line of `/build`'s own.
+    for (s, m) in std::mem::take(&mut online_state.repl.build_in) {
+        match m {
+            repl::House::Place { item, pos, yaw } => building.lines.push((s, format!("@place {item} {} {} {} {yaw}", pos[0], pos[1], pos[2]))),
+            repl::House::Remove { reference } => building.lines.push((s, format!("remove {reference:08X}"))),
+            _ => {}
+        }
+    }
     let online_state = &*online_state;
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
     let say = |to: SessionId, key: &str, with: &[(&str, &dyn Display)]| {
@@ -358,11 +373,23 @@ pub(in crate::online) fn building_server(
         info!("building: {} of {} things to build found; {} built things stand; at most {} a house, {} of them containers", items.len(), defs.len(), there.len(), set.max_objects, set.max_containers);
         building.items = Some(items);
     }
-    let lines = std::mem::take(&mut building.lines);
+    // The catalogue to each player's game, once a session (§26.126).
+    let Building { lines, items, told } = &mut *building;
+    let items = items.as_deref().unwrap_or_default();
+    told.retain(|s| sessions.live(*s));
+    for e in sessions.iter().filter(|e| e.closing.is_none() && sessions.phase(e.id) == Some(Phase::Playing)) {
+        if !told.insert(e.id) {
+            continue;
+        }
+        for (n, chunk) in items.chunks(repl::BUILD_ITEMS_MAX).enumerate() {
+            let part = chunk.iter().map(|i| repl::BuildItem { base: i.base.0, price: i.price.clamp(0, i64::from(u32::MAX)) as u32, name: i.title.clone() }).collect();
+            link.send_to(e.id, repl::pack_house(&repl::House::Catalog { first: (n * repl::BUILD_ITEMS_MAX) as u16, total: items.len() as u16, step: set.turn_step as u8, items: part }));
+        }
+    }
+    let lines = std::mem::take(lines);
     if lines.is_empty() {
         return;
     }
-    let items = building.items.as_deref().unwrap_or_default();
     let players: Vec<Asker> = sessions
         .iter()
         .filter(|e| e.closing.is_none() && sessions.phase(e.id) == Some(Phase::Playing))
@@ -404,7 +431,9 @@ pub(in crate::online) fn building_server(
         match word.as_str() {
             "info" => say(s, "info", &[("name", &title), ("objects", &there.len()), ("max", &set.max_objects), ("containers", &boxes), ("max-containers", &set.max_containers)]),
             "remove" => {
-                let Some(r) = nearest(&sim.world, cell, p.feet) else {
+                // The one named (a player's game names what it aims at, §26.126), else the nearest.
+                let named = args.get(1).and_then(|h| u32::from_str_radix(h, 16).ok()).map(FormId).filter(|r| there.contains(r));
+                let Some(r) = named.or_else(|| nearest(&sim.world, cell, p.feet)) else {
                     say(s, "none-near", &[]);
                     continue;
                 };
@@ -465,13 +494,31 @@ pub(in crate::online) fn building_server(
                 say(s, if word == "turn" { "turned" } else { "moved" }, &[("item", &what), ("degrees", &(yaw.to_degrees().round() as i32))]);
             }
             _ => {
-                let Some(item) = items.iter().find(|i| i.name.eq_ignore_ascii_case(&word)) else {
-                    say(s, "unknown", &[("item", &word)]);
-                    continue;
-                };
-                let Some(turn) = turn_of(1).unwrap_or(Some(0.0)) else {
-                    say(s, "usage", &[]);
-                    continue;
+                // Where the player's game aims (`@place <number> <x> <y> <z> <heading>`,
+                // §26.126), or by name in front of the player.
+                let (item, pos, yaw) = if word == "@place" {
+                    let n: Vec<f32> = args[1..].iter().filter_map(|a| a.parse::<f32>().ok().filter(|v| v.is_finite())).collect();
+                    let (Some(item), true) = (args.get(1).and_then(|i| i.parse::<usize>().ok()).and_then(|i| items.get(i)), n.len() == 5 && args.len() == 6) else {
+                        say(s, "usage", &[]);
+                        continue;
+                    };
+                    let pos = [n[1], n[2], n[3]];
+                    if dist(pos, p.feet) > PLACE_REACH {
+                        say(s, "too-far", &[]);
+                        continue;
+                    }
+                    (item, pos, snap(n[4], set.turn_step))
+                } else {
+                    let Some(item) = items.iter().find(|i| i.name.eq_ignore_ascii_case(&word)) else {
+                        say(s, "unknown", &[("item", &word)]);
+                        continue;
+                    };
+                    let Some(turn) = turn_of(1).unwrap_or(Some(0.0)) else {
+                        say(s, "usage", &[]);
+                        continue;
+                    };
+                    let (pos, yaw) = spot(p.feet, p.yaw, turn, set.turn_step);
+                    (item, pos, yaw)
                 };
                 if there.len() >= set.max_objects {
                     say(s, "full", &[("max", &set.max_objects)]);
@@ -481,7 +528,6 @@ pub(in crate::online) fn building_server(
                     say(s, "full-containers", &[("max", &set.max_containers)]);
                     continue;
                 }
-                let (pos, yaw) = spot(p.feet, p.yaw, turn, set.turn_step);
                 if let Some(why) = blocked(pos, &exits, &others) {
                     say(s, why, &[]);
                     continue;
