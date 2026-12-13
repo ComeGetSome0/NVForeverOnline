@@ -4,10 +4,20 @@
 //! No code comes from the server: only what is in the window. The network side is
 //! nvforever's `online::script_windows`.
 //!
-//! - **Keys**: Up and Down pick a line of the list, Left and Right (or Tab) a button, Enter
-//!   presses it; what is typed goes to the input line when the window has one. Escape
-//!   closes the window (the server hears the button `close`). While a window is up no game
-//!   control reads a key (`crate::bindings::KeyboardCapture`, set by `crate::pause`).
+//! - **Look** [design: the owner, 2026-12-13, "the window is no good: a pretty one, and
+//!   worked with the mouse"]: a framed panel in the menus' amber over a dimmed game, its
+//!   title over a rule, the words wrapped at the panel's width by their real widths (a
+//!   line `Word: value` with its word dim, a line ending in `:` a dim heading), the list
+//!   as rows (a row `a - b - c` with `a` at the left and the rest at the right), the line
+//!   typed in a field, the buttons as framed boxes in centred rows.
+//! - **Mouse**: the pointer is free while a window is up (`crate::player`); a click picks
+//!   a row of the list or presses a button, the wheel moves the pick, the cross in the
+//!   corner closes; what the pointer is over is lit.
+//! - **Keys**: Up and Down pick a line of the list (with no list, a row of buttons), Left
+//!   and Right (or Tab) a button, Enter presses it; what is typed goes to the input line
+//!   when the window has one. Escape closes the window (the server hears the button
+//!   `close`). While a window is up no game control reads a key
+//!   (`crate::bindings::KeyboardCapture`, set by `crate::pause`).
 //! - One window at a time: a new one replaces the one up; the server may close it.
 //!
 //! The words are the server's (its owner's script) and NVForever's own. Log: `window: ...`.
@@ -15,37 +25,41 @@
 //! Test aid `NVF_PLAY_TEST_WINDOW="<seconds>:<button>;..."` (real seconds): presses that
 //! button of the window up at that time (the list's first line picked).
 
-use crate::interface::{bc_supported, u};
-use crate::start_menu::{text, Faces};
+use crate::interface::{amber, bc_supported, u, Face};
+use crate::start_menu::{base_in, highlight_colors, text, Faces};
+use crate::ui_pointer::{Button, PointerState};
 use crate::PlaySet;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use nvf_assets::GameData;
 
-const WIDTH: f32 = 760.0;
-const LINE_H: f32 = 24.0;
-const PAD: f32 = 12.0;
+/// The panel's width and the room inside its frame, interface units.
+const WIDTH: f32 = 880.0;
+const PAD: f32 = 30.0;
+/// The frame's and the rules' thickness.
+const EDGE: f32 = 2.0;
+/// A title's line, a line of the words, an empty line, a row of the list.
+const TITLE_H: f32 = 52.0;
+const LINE_H: f32 = 30.0;
+const GAP_H: f32 = 14.0;
+const ROW_H: f32 = 36.0;
+/// The field typed into, and a button: heights; a button's least width, the room beside
+/// its label, the room between two.
+const FIELD_H: f32 = 44.0;
+const BUTTON_H: f32 = 46.0;
+const BUTTON_MIN: f32 = 150.0;
+const BUTTON_ROOM: f32 = 26.0;
+const BUTTON_GAP: f32 = 14.0;
+/// The most buttons in a row; more go to the next row.
+const BUTTONS_ROW: usize = 4;
 /// The most list lines shown at once (the list scrolls with the pick).
-const LIST_SHOWN: usize = 12;
+const LIST_SHOWN: usize = 10;
 /// The longest line typed, characters.
 const TYPED_MAX: usize = 120;
-/// The characters a line of the text is wrapped at: what the window's width holds of the
-/// small face [observed: batch 10's live check, a character of it is about 12.7 units wide,
-/// and a line of 72 characters ran out of the window].
-const WRAP: usize = 56;
-/// The most buttons in a row; more go to the next row.
-const BUTTONS_ROW: usize = 3;
-/// A character's width in the small face, for the buttons' columns [observed, as `WRAP`].
-const CHAR_W: f32 = 12.8;
-
-/// How many buttons stand in a row: as many as the longest label leaves room for, three at
-/// most (a label is drawn as `[ label ]`).
-fn per_row(buttons: &[(String, String)]) -> usize {
-    let longest = buttons.iter().map(|b| b.1.chars().count() + 4).max().unwrap_or(6);
-    let fit = ((WIDTH - PAD * 2.0) / (longest as f32 * CHAR_W + 8.0)).floor() as usize;
-    fit.clamp(1, BUTTONS_ROW).min(buttons.len().max(1))
-}
+/// The longest word of a `Word: value` line that is drawn as a dim label.
+const LABEL_MAX: usize = 16;
 
 /// A window as the server sent it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -128,6 +142,28 @@ struct WindowLook(Faces);
 #[derive(Component)]
 struct WindowRoot;
 
+/// What a click on a piece of the window does.
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+enum Act {
+    /// Nothing: the dimmed game behind the panel takes the click.
+    Behind,
+    /// Picks that line of the list.
+    Row(usize),
+    /// Presses that button.
+    Press(usize),
+    /// The cross: closes.
+    Close,
+}
+
+/// A clickable piece's fill when the pointer is not over it.
+#[derive(Component, Clone, Copy)]
+struct Rest(Color);
+
+/// How many buttons the window up has in a row, as it was last drawn (the keys' Up and
+/// Down go by it).
+#[derive(Resource)]
+struct Rows(usize);
+
 /// The test aid's presses (module notes), soonest first.
 #[derive(Resource, Default)]
 struct WindowAid(Vec<(f32, String)>);
@@ -145,12 +181,22 @@ impl Plugin for ScriptWindowPlugin {
             })
             .collect();
         aid.sort_by(|a, b| a.0.total_cmp(&b.0));
-        app.init_resource::<ScriptWindows>().insert_resource(WindowAid(aid)).add_systems(Update, (input, draw).chain().in_set(PlaySet::Ui));
+        app.init_resource::<ScriptWindows>().insert_resource(WindowAid(aid)).insert_resource(Rows(1)).add_systems(Update, (input, draw, hover).chain().in_set(PlaySet::Ui));
     }
 }
 
-fn input(mut w: ResMut<ScriptWindows>, mut typed: MessageReader<KeyboardInput>, real: Res<Time<Real>>, mut aid: ResMut<WindowAid>) {
+#[allow(clippy::too_many_arguments)]
+fn input(
+    mut w: ResMut<ScriptWindows>,
+    mut typed: MessageReader<KeyboardInput>,
+    mut wheel: MessageReader<MouseWheel>,
+    clicked: Query<(&PointerState, &Act), Changed<PointerState>>,
+    rows: Res<Rows>,
+    real: Res<Time<Real>>,
+    mut aid: ResMut<WindowAid>,
+) {
     let events: Vec<KeyboardInput> = typed.read().cloned().collect();
+    let turned: f32 = wheel.read().map(|m| m.y).sum();
     let now = real.elapsed_secs();
     w.shut = false;
     while aid.0.first().is_some_and(|(t, _)| *t <= now) {
@@ -164,7 +210,32 @@ fn input(mut w: ResMut<ScriptWindows>, mut typed: MessageReader<KeyboardInput>, 
     }
     let Some(shown) = w.shown.clone() else { return };
     let (lines, buttons) = (shown.list.len(), shown.buttons.len());
-    let in_row = per_row(&shown.buttons);
+    // The mouse: a click on a row, a button or the cross; the wheel moves the pick.
+    for (state, act) in &clicked {
+        if *state != PointerState::Pressed {
+            continue;
+        }
+        match *act {
+            Act::Behind => {}
+            Act::Row(i) => w.picked = i.min(lines.saturating_sub(1)),
+            Act::Press(i) => {
+                w.button = i;
+                let b = shown.buttons.get(i).map_or_else(|| "ok".to_string(), |b| b.0.clone());
+                w.press(b);
+                return;
+            }
+            Act::Close => {
+                w.press("close".into());
+                return;
+            }
+        }
+    }
+    if turned > 0.0 {
+        w.picked = w.picked.saturating_sub(1);
+    } else if turned < 0.0 {
+        w.picked = (w.picked + 1).min(lines.saturating_sub(1));
+    }
+    let in_row = rows.0.max(1);
     for k in events.iter().filter(|k| k.state.is_pressed()) {
         match &k.logical_key {
             Key::Escape => {
@@ -201,23 +272,86 @@ fn input(mut w: ResMut<ScriptWindows>, mut typed: MessageReader<KeyboardInput>, 
     }
 }
 
-/// The text cut into lines of at most [`WRAP`] characters, at spaces where it can be.
-fn wrap(t: &str) -> Vec<String> {
+/// What the pointer is over is lit; left, it is as it was drawn.
+fn hover(mut pieces: Query<(&PointerState, &Rest, &mut BackgroundColor), Changed<PointerState>>) {
+    for (state, rest, mut fill) in &mut pieces {
+        let lit = amber(255.0).with_alpha(0.22);
+        fill.0 = match state {
+            PointerState::None => rest.0,
+            _ if rest.0.alpha() > lit.alpha() => rest.0,
+            _ => lit,
+        };
+    }
+}
+
+/// A line of the window's words, as it is drawn.
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    /// An empty line: a gap.
+    Gap,
+    Plain(String),
+    /// `Word: value`: the word dim, the value bright.
+    Pair(String, String),
+    /// A line ending in `:`: a dim heading for what follows.
+    Head(String),
+}
+
+/// The words cut into lines no wider than `room` as `wide` measures them, at spaces where
+/// it can be, each told apart (module notes).
+fn lines_of(t: &str, room: f32, wide: &dyn Fn(&str) -> f32) -> Vec<Line> {
     let mut out = Vec::new();
-    for para in t.lines() {
+    for para in t.trim_end().lines() {
+        let para = para.trim_end();
+        if para.is_empty() {
+            if out.last().is_some_and(|l| *l != Line::Gap) {
+                out.push(Line::Gap);
+            }
+            continue;
+        }
+        if let Some((word, value)) = para.split_once(": ") {
+            if word.chars().count() <= LABEL_MAX && !word.contains(['.', ',', ';']) && wide(para) <= room {
+                out.push(Line::Pair(format!("{word}:"), value.trim().to_string()));
+                continue;
+            }
+        }
+        if para.ends_with(':') && wide(para) <= room {
+            out.push(Line::Head(para.to_string()));
+            continue;
+        }
         let mut line = String::new();
         for word in para.split(' ') {
-            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > WRAP {
-                out.push(std::mem::take(&mut line));
+            if !line.is_empty() && wide(&format!("{line} {word}")) > room {
+                out.push(Line::Plain(std::mem::take(&mut line)));
             }
             if !line.is_empty() {
                 line.push(' ');
             }
             line.push_str(word);
         }
-        out.push(line);
+        out.push(Line::Plain(line));
     }
     out
+}
+
+/// A row of the list in two parts: `a - b - c` is `a` at the left and `b  c` at the right.
+fn row_parts(l: &str) -> (String, String) {
+    match l.split_once(" - ") {
+        Some((a, rest)) => (a.to_string(), rest.split(" - ").collect::<Vec<_>>().join("   ")),
+        None => (l.to_string(), String::new()),
+    }
+}
+
+/// The buttons' common width and how many stand in a row, for labels `widest` wide in a
+/// panel with `inner` room.
+fn button_grid(widest: f32, count: usize, inner: f32) -> (f32, usize) {
+    let bw = (widest + 2.0 * BUTTON_ROOM).clamp(BUTTON_MIN, inner);
+    let fit = ((inner + BUTTON_GAP) / (bw + BUTTON_GAP)).floor() as usize;
+    (bw, fit.clamp(1, BUTTONS_ROW).min(count.max(1)))
+}
+
+/// A word's width in a face.
+fn wide(f: &Face, t: &str) -> f32 {
+    crate::quick_loot::ink_width(f, t)
 }
 
 /// What is drawn: the window, the pick, the button, the typed line.
@@ -232,6 +366,7 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     roots: Query<Entity, With<WindowRoot>>,
+    mut rows: ResMut<Rows>,
     mut last: Local<Option<Option<Drawn>>>,
 ) {
     let key = w.shown.clone().map(|s| (s, w.picked, w.button, w.typed.clone()));
@@ -250,60 +385,128 @@ fn draw(
         return;
     };
     let f = &look.0;
-    let text_lines = wrap(&shown.text);
+    let inner = WIDTH - PAD * 2.0;
+    let small = |t: &str| wide(&f.small, t);
+    let words = lines_of(&shown.text, inner, &small);
+    // The values of the `Word: value` lines stand in one column.
+    let column = words.iter().filter_map(|l| if let Line::Pair(word, _) = l { Some(small(word)) } else { None }).fold(0.0, f32::max) + 18.0;
     let first = picked.saturating_sub(LIST_SHOWN - 1);
     let list: Vec<(usize, &String)> = shown.list.iter().enumerate().skip(first).take(LIST_SHOWN).collect();
-    let in_row = per_row(&shown.buttons);
-    let button_rows = shown.buttons.len().max(1).div_ceil(in_row);
-    let rows = 1 + text_lines.len() + list.len() + usize::from(shown.input.is_some()) + button_rows + 1;
-    let height = rows as f32 * LINE_H + PAD * 3.0;
-    let amber = Color::srgb(1.0, 0.75, 0.3);
-    let grey = Color::srgb(0.85, 0.85, 0.85);
-    let row = |p: &mut ChildSpawnerCommands, x: f32, y: f32, wd: f32, t: &str, c: Color, lit: bool| {
-        p.spawn((
-            Node { position_type: PositionType::Absolute, left: u(x), top: u(y), width: u(wd), height: u(LINE_H), ..default() },
-            BackgroundColor(if lit { Color::srgba(1.0, 0.75, 0.3, 0.25) } else { Color::NONE }),
-        ))
-        .with_children(|n| text(n, &f.small, t, 4.0, LINE_H * 0.8, c));
-    };
-    commands
-        .spawn((
-            WindowRoot,
-            Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(16.0), margin: UiRect::left(u(-WIDTH / 2.0)), width: u(WIDTH), height: u(height), ..default() },
-            GlobalZIndex(76),
-            Pickable::IGNORE,
-            BackgroundColor(Color::BLACK.with_alpha(0.85)),
-            BorderColor::all(amber),
-        ))
-        .with_children(|p| {
-            let inner = WIDTH - PAD * 2.0;
-            let mut y = PAD;
-            row(p, PAD, y, inner, &shown.title, amber, false);
-            y += LINE_H + PAD / 2.0;
-            for l in &text_lines {
-                row(p, PAD, y, inner, l, Color::WHITE, false);
+    let labels: Vec<&str> = if shown.buttons.is_empty() { vec!["OK"] } else { shown.buttons.iter().map(|b| b.1.as_str()).collect() };
+    let (bw, in_row) = button_grid(labels.iter().map(|l| small(l)).fold(0.0, f32::max), labels.len(), inner);
+    rows.0 = in_row;
+    let button_rows = labels.len().div_ceil(in_row);
+    // The heights, top to bottom.
+    let words_h: f32 = words.iter().map(|l| if *l == Line::Gap { GAP_H } else { LINE_H }).sum();
+    let list_h = if list.is_empty() { 0.0 } else { GAP_H / 2.0 + ROW_H * list.len() as f32 };
+    let field_h = if shown.input.is_some() { GAP_H + LINE_H + FIELD_H } else { 0.0 };
+    let buttons_h = button_rows as f32 * BUTTON_H + (button_rows - 1) as f32 * BUTTON_GAP;
+    let height = PAD * 0.6 + TITLE_H + EDGE + GAP_H + words_h + list_h + field_h + GAP_H * 1.5 + buttons_h + PAD * 0.8;
+    let bright = amber(255.0);
+    let soft = amber(255.0).with_alpha(0.62);
+    let (edge, fill) = highlight_colors();
+    let at = |x: f32, y: f32, wd: f32, h: f32| Node { position_type: PositionType::Absolute, left: u(x), top: u(y), width: u(wd), height: u(h), ..default() };
+    let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+    commands.spawn((WindowRoot, full.clone(), GlobalZIndex(76))).with_children(|root| {
+        // The game behind is dimmed and takes no click.
+        root.spawn((full.clone(), BackgroundColor(Color::BLACK.with_alpha(0.5)), Button, Act::Behind));
+        let panel = Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(50.0),
+            top: Val::Percent(46.0),
+            margin: UiRect { left: u(-WIDTH / 2.0), top: u(-height / 2.0), ..default() },
+            width: u(WIDTH),
+            height: u(height),
+            border: UiRect::all(u(EDGE)),
+            ..default()
+        };
+        root.spawn((panel, BackgroundColor(Color::srgba(0.02, 0.015, 0.0, 0.97)), BorderColor::all(amber(200.0)), Button, Act::Behind)).with_children(|p| {
+            // The title, the cross, the rule under them.
+            let mut y = PAD * 0.6;
+            p.spawn(at(PAD, y, inner - TITLE_H, TITLE_H)).with_children(|n| text(n, &f.title, &shown.title, 0.0, base_in(&f.title, TITLE_H), bright));
+            let cross = TITLE_H - 12.0;
+            p.spawn((Node { border: UiRect::all(u(EDGE)), ..at(WIDTH - PAD - cross, y + 4.0, cross, cross) }, BorderColor::all(amber(140.0)), BackgroundColor(Color::NONE), Rest(Color::NONE), Button, Act::Close))
+                .with_children(|n| text(n, &f.small, "X", (cross - small("X")) / 2.0 - EDGE, base_in(&f.small, cross - EDGE), bright));
+            y += TITLE_H;
+            p.spawn((at(PAD, y, inner, EDGE), BackgroundColor(amber(200.0).with_alpha(0.7))));
+            y += EDGE + GAP_H;
+            // The words.
+            for l in &words {
+                let base = base_in(&f.small, LINE_H);
+                match l {
+                    Line::Gap => {
+                        y += GAP_H;
+                        continue;
+                    }
+                    Line::Plain(t) => {
+                        p.spawn(at(PAD, y, inner, LINE_H)).with_children(|n| text(n, &f.small, t, 0.0, base, bright));
+                    }
+                    Line::Head(t) => {
+                        p.spawn(at(PAD, y, inner, LINE_H)).with_children(|n| text(n, &f.small, t, 0.0, base, soft));
+                    }
+                    Line::Pair(word, value) => {
+                        p.spawn(at(PAD, y, inner, LINE_H)).with_children(|n| {
+                            text(n, &f.small, word, 0.0, base, soft);
+                            text(n, &f.small, value, column, base, bright);
+                        });
+                    }
+                }
                 y += LINE_H;
             }
-            for (i, l) in list {
-                row(p, PAD, y, inner, l, if i == picked { Color::WHITE } else { grey }, i == picked);
-                y += LINE_H;
+            // The list: rows to click, the pick boxed.
+            if !list.is_empty() {
+                y += GAP_H / 2.0;
+                let more = shown.list.len() > LIST_SHOWN;
+                let row_w = if more { inner - 14.0 } else { inner };
+                for (i, l) in &list {
+                    let chosen = *i == picked;
+                    let rest = if chosen { fill } else { Color::NONE };
+                    let node = Node { border: UiRect::all(u(EDGE)), ..at(PAD, y, row_w, ROW_H - 2.0) };
+                    let (a, b) = row_parts(l);
+                    p.spawn((node, BorderColor::all(if chosen { edge } else { Color::NONE }), BackgroundColor(rest), Rest(rest), Button, Act::Row(*i))).with_children(|n| {
+                        let base = base_in(&f.small, ROW_H - 2.0 - EDGE);
+                        text(n, &f.small, &a, 12.0, base, bright);
+                        if !b.is_empty() {
+                            text(n, &f.small, &b, row_w - 2.0 * EDGE - 12.0 - small(&b), base, if chosen { bright } else { soft });
+                        }
+                    });
+                    y += ROW_H;
+                }
+                if more {
+                    // Where the rows shown stand in the whole list.
+                    let all = ROW_H * list.len() as f32 - 2.0;
+                    let top = y - ROW_H * list.len() as f32;
+                    let (part, from) = (list.len() as f32 / shown.list.len() as f32, first as f32 / shown.list.len() as f32);
+                    p.spawn((at(WIDTH - PAD - 6.0, top, 6.0, all), BackgroundColor(amber(255.0).with_alpha(0.12))));
+                    p.spawn((at(WIDTH - PAD - 6.0, top + all * from, 6.0, all * part), BackgroundColor(amber(220.0).with_alpha(0.8))));
+                }
             }
+            // The line typed, in its field.
             if let Some(hint) = &shown.input {
-                let t = if typed.is_empty() { format!("{hint}: _") } else { format!("{hint}: {typed}_") };
-                row(p, PAD, y, inner, &t, Color::WHITE, false);
+                y += GAP_H;
+                p.spawn(at(PAD, y, inner, LINE_H)).with_children(|n| text(n, &f.small, hint, 0.0, base_in(&f.small, LINE_H), soft));
                 y += LINE_H;
+                p.spawn((Node { border: UiRect::all(u(EDGE)), ..at(PAD, y, inner, FIELD_H) }, BorderColor::all(amber(200.0)), BackgroundColor(amber(255.0).with_alpha(0.07))))
+                    .with_children(|n| text(n, &f.small, &format!("{typed}_"), 12.0, base_in(&f.small, FIELD_H - EDGE), bright));
+                y += FIELD_H;
             }
-            y += PAD;
-            let bw = inner / in_row as f32;
-            if shown.buttons.is_empty() {
-                row(p, PAD, y, bw, "[ OK ]", amber, true);
+            // The buttons, in centred rows.
+            y += GAP_H * 1.5;
+            for (r, chunk) in labels.chunks(in_row).enumerate() {
+                let row_w = chunk.len() as f32 * bw + (chunk.len() - 1) as f32 * BUTTON_GAP;
+                let x0 = (WIDTH - row_w) / 2.0 - EDGE;
+                for (c, label) in chunk.iter().enumerate() {
+                    let i = r * in_row + c;
+                    let chosen = i == button;
+                    let rest = if chosen { fill } else { Color::NONE };
+                    let node = Node { border: UiRect::all(u(EDGE)), ..at(x0 + c as f32 * (bw + BUTTON_GAP), y, bw, BUTTON_H) };
+                    p.spawn((node, BorderColor::all(if chosen { edge } else { amber(120.0) }), BackgroundColor(rest), Rest(rest), Button, Act::Press(i)))
+                        .with_children(|n| text(n, &f.small, label, (bw - small(label)) / 2.0 - EDGE, base_in(&f.small, BUTTON_H - EDGE), bright));
+                }
+                y += BUTTON_H + BUTTON_GAP;
             }
-            for (i, (_, label)) in shown.buttons.iter().enumerate() {
-                row(p, PAD + bw * (i % in_row) as f32, y + LINE_H * (i / in_row) as f32, bw - 6.0, &format!("[ {label} ]"), if i == button { amber } else { grey }, i == button);
-            }
-            y += LINE_H * button_rows as f32;
-            row(p, PAD, y, inner, "Arrows: pick   Enter: press   Esc: close", Color::srgb(0.6, 0.6, 0.6), false);
         });
+    });
 }
 
 #[cfg(test)]
@@ -318,8 +521,35 @@ mod tests {
         w.typed = "Ann".into();
         w.press("ok".into());
         assert!(!w.is_open());
+        assert!(w.closed_now());
         assert_eq!(w.pressed, [Pressed { window: "a".into(), button: "ok".into(), selected: Some(1), input: Some("Ann".into()) }]);
-        assert_eq!(wrap("a b c").len(), 1);
-        assert!(wrap(&"word ".repeat(40)).len() > 1);
+    }
+
+    #[test]
+    fn the_words_are_wrapped_and_told_apart() {
+        let wide = |t: &str| t.chars().count() as f32;
+        let l = lines_of("Done.\n\nLeader: Ann\nMembers: 2 of 30\nThe factions of this server:\none two three four five six seven\n", 20.0, &wide);
+        assert_eq!(l[0], Line::Plain("Done.".into()));
+        assert_eq!(l[1], Line::Gap);
+        assert_eq!(l[2], Line::Pair("Leader:".into(), "Ann".into()));
+        assert_eq!(l[3], Line::Pair("Members:".into(), "2 of 30".into()));
+        assert_eq!(l[4], Line::Plain("The factions of this".into()), "too wide for a heading: wrapped");
+        assert_eq!(l[5], Line::Plain("server:".into()));
+        assert_eq!(l[6], Line::Plain("one two three four".into()));
+        assert_eq!(l[7], Line::Plain("five six seven".into()));
+        assert_eq!(lines_of("Players:", 20.0, &wide), [Line::Head("Players:".into())]);
+        // A sentence with a colon in it is no label.
+        assert_eq!(lines_of("Founding it, then: no.", 40.0, &wide), [Line::Plain("Founding it, then: no.".into())]);
+    }
+
+    #[test]
+    fn a_row_is_split_and_the_buttons_fit_their_rows() {
+        assert_eq!(row_parts("Ann - Leader - here"), ("Ann".to_string(), "Leader   here".to_string()));
+        assert_eq!(row_parts("Ann"), ("Ann".to_string(), String::new()));
+        // Seven short buttons: four in a row; two long ones: two; one wider than half: one.
+        assert_eq!(button_grid(100.0, 7, 820.0).1, 4);
+        assert_eq!(button_grid(300.0, 3, 820.0).1, 2);
+        assert_eq!(button_grid(500.0, 2, 820.0).1, 1);
+        assert_eq!(button_grid(100.0, 2, 820.0).1, 2);
     }
 }

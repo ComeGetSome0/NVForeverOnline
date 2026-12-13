@@ -8943,3 +8943,35 @@ Batch live check: netbots before/after on p1-server vs this branch (NVF-STATUS f
 with 10 and 30 bots in Goodsprings and the Strip), NPC fights and deaths, items dropped and
 picked up, doors, stimpak use, a faction-ally pair not fighting; server log free of new
 warnings.
+
+### 26.128 A server's window in the menus' look, worked with the mouse (2026-12-13, online/window-style-0)
+
+The owner, 2026-12-13, on batch 10's factions window: "the window is no good: it must be
+pretty, and worked with the mouse". The window is the one every server window is drawn by
+(nvf-play `script_window`: the factions', a Lua script's), so all of them change; what the
+server sends (`repl::Window`) is as it was, **protocol 196** unchanged. [design] throughout.
+
+- **Look**: a framed panel in the menus' amber over a dimmed game, in the middle of the
+  screen; its title in the menus' large face over a rule, a cross in the corner. The words
+  are wrapped by their real widths in the small face (not by a count of characters). A
+  line `Word: value` has its word dim and the values of all such lines in one column; a
+  line ending in `:` is a dim heading. The list is rows, the pick in the menus' highlight
+  box; a row `a - b - c` has `a` at the left and the rest at the right; a bar at the right
+  when the list is longer than the ten rows shown. The line typed stands in a field under
+  its hint. The buttons are framed boxes of one width (the widest label's), up to four in
+  a row, the rows centred. The hint line of the keys is gone.
+- **Mouse**: the pointer is free while a window is up (`player::grab_cursor`, as for the
+  log-in form) and the view does not turn; a click picks a row or presses a button, the
+  cross closes (the server hears `close`), the wheel moves the pick; the piece under the
+  pointer is lit. The dimmed game and the panel itself take the click and do nothing.
+- **Keys** as before (Up and Down go a row of buttons when there is no list).
+- The agent bridge has `click {x, y}`: a touch on the window at that point, which the
+  menus take as they take the mouse, so a check clicks without moving the desktop's own
+  pointer (key messages posted to the window carry no pointer: it leaves at once).
+
+Verified: clippy -D warnings (nvforever, nvf-play); a `--release` build, a server and two
+real clients [observed]: the windows of one of no faction (with and without an
+invitation), the question before founding, the leader's with two members, the invite
+list; by clicks: Invite, a row of the list, Promote, Join, the cross. Not looked at: the
+light under a real mouse's pointer and the wheel (the clicks were touches), a list longer
+than ten rows, a Lua script's window, other screen sizes than 1280x720.

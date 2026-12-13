@@ -89,7 +89,7 @@ impl Plugin for AgentBridgePlugin {
         // A conversation the agent holds is not left by the screen's unattended rule.
         nvf_play::dialogue::set_piloted(true);
         app.insert_resource(AgentBridge { rx: Mutex::new(Some(rx)), qa: self.qa, ..default() })
-            .add_systems(PreUpdate, press_keys.after(bevy::input::InputSystems))
+            .add_systems(PreUpdate, (press_keys, press_touches).after(bevy::input::InputSystems))
             .add_systems(Update, serve.in_set(nvf_play::PlaySet::Input).after(nvf_play::control::read_controls));
     }
 }
@@ -160,6 +160,7 @@ const HELP: &[&str] = &[
     "menu {op: take|store|move, side?, row, count?} | {op: take_all|store_all|accept|close} | {op: equip|drop, row, count?} | open_inventory",
     "use_item {item}",
     "control {sneak?, weapon_out?, aim?, fire_seconds?, at?, reload?, third_person?}: firing holds the view (on ref `at`, else where it looks) against the weapon's kick",
+    "click {x, y, seconds?}: a click on the window at that point (logical pixels, as a screenshot's), given as a touch: the menus' rows and buttons take it",
     "key {key, seconds?}: presses a key (a-z, 0-9, enter, escape, tab, space, up, down, left, right, f1-f12, shift, ctrl, alt, backspace)",
     "say {text, channel?: near|global}: online chat",
     "screenshot: a PNG of the window, its path",
@@ -223,6 +224,11 @@ pub(crate) struct AgentBridge {
     /// until when.
     keys: Vec<(KeyCode, f64)>,
     down: Vec<(KeyCode, f64)>,
+    /// Clicks to make ([`press_touches`]): where in the window (logical pixels) and for how
+    /// long; and those held, with their touch's number, until when.
+    clicks: Vec<(Vec2, f64)>,
+    touching: Vec<(u64, Vec2, f64)>,
+    touch_id: u64,
     shots: u32,
 }
 
@@ -256,6 +262,28 @@ fn press_keys(time: Res<Time<Real>>, mut bridge: ResMut<AgentBridge>, mut keys: 
     for (k, secs) in std::mem::take(&mut b.keys) {
         keys.press(k);
         b.down.push((k, now + secs));
+    }
+}
+
+/// A click is a touch on the window: the menus take a touch as they take the mouse
+/// (`nvf_play::ui_pointer`), and the desktop's own pointer is left where it is.
+fn press_touches(time: Res<Time<Real>>, mut bridge: ResMut<AgentBridge>, mut touches: MessageWriter<bevy::input::touch::TouchInput>, window: Query<Entity, With<bevy::window::PrimaryWindow>>) {
+    use bevy::input::touch::{TouchInput, TouchPhase};
+    let Ok(window) = window.single() else { return };
+    let now = time.elapsed_secs_f64();
+    let b = &mut *bridge;
+    b.touching.retain(|&(id, position, until)| {
+        if now >= until {
+            touches.write(TouchInput { phase: TouchPhase::Ended, position, window, force: None, id });
+            false
+        } else {
+            true
+        }
+    });
+    for (position, secs) in std::mem::take(&mut b.clicks) {
+        b.touch_id += 1;
+        touches.write(TouchInput { phase: TouchPhase::Started, position, window, force: None, id: b.touch_id });
+        b.touching.push((b.touch_id, position, now + secs));
     }
 }
 
@@ -620,6 +648,11 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
             let k = key_code(name).ok_or_else(|| format!("key {name}: not known"))?;
             bridge.keys.push((k, f64::from(f(a, "seconds").unwrap_or(0.1).clamp(0.02, 10.0))));
             ok(json!({ "pressed": name }))
+        }
+        "click" => {
+            let (x, y) = (f(a, "x").ok_or("x is needed")?, f(a, "y").ok_or("y is needed")?);
+            bridge.clicks.push((Vec2::new(x, y), f64::from(f(a, "seconds").unwrap_or(0.1).clamp(0.02, 10.0))));
+            ok(json!({ "clicked": [x, y] }))
         }
         "say" => {
             let text = a.get("text").and_then(Value::as_str).ok_or("text is needed")?;
