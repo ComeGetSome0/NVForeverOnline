@@ -8392,3 +8392,58 @@ bridge. All below is [observed] on that run unless it says otherwise.
   logs. **Seen, not new**: `NewVegasAdditions.esm` is still not on disk (left out with a
   warning); a client left alone goes to third person, and the bridge's
   `control {third_person: false}` did not bring it back (the key F did).
+
+### 26.119 A house's panel at its door: price, owner, bought there (2026-12-13)
+
+The owner, 2026-12-13: dealing with a house is to be pleasant, not a line of words at the
+top of the screen; aiming at it shows its price and what there is to know as a part of the
+screen, it is bought right there, and a house with an owner shows only its owner's name.
+Branch `online/house-panel-0` (from `online/p1-server` 74408bd0f; protocol 195, schema
+14 as before). [design] throughout; clippy and the unit tests only, no build and no live
+check (batch testing): what a batch must look at is listed at the end.
+
+**What the server tells** (`server::housing::card_of`, `repl::House::Card`, a
+`repl::HouseCard`): each house as each player reads it: its number, its doors outside,
+its name, price, upkeep and the days a period lasts, its owner's name (empty: for sale),
+what the reader is to it (nobody, its owner, one the owner lets in: a guest of its list or
+a member of its party) and, for the owner, the days of upkeep paid ahead (negative: the
+days before the house is lost). Sent to a player come into the world and whenever its
+card changes (once a round, as the doors' list is). The notices a player got as it came
+near a door ("for sale ...", "...'s house") are gone: the panel says it. Only the owner
+behind with its upkeep is still told so in words, and `/house` answers as before.
+
+**The panel** (`nvf_play::online::houses`) shows while the crosshair is on one of a
+house's doors outside, within the reach of Activate: a framed box in the HUD's colour and
+font over the place of the crosshair's prompt, the house's name as its head. For sale:
+"For sale", "Price N caps", "Upkeep N caps / D days" (no row without upkeep) and
+"E) Buy", E being the Activate control as bound. One's own: "Your house", the upkeep and
+"Paid for N days", or "Not paid: lost in N days" with "Pay: /house pay". Another
+player's: "Owner <name>" and nothing more ("You are a guest" under it for one it lets
+in). The words are this game's own, in English: the HUD's font draws no Cyrillic yet.
+
+**Bought there.** Activate on a house for sale asks once more ("E) Confirm: buy for N
+caps", five seconds to press again, so that no house is bought by a slip of the finger),
+then sends `repl::House::Buy` with the house's number. The server runs it as `/house buy`
+of that house (the player must stand within 600 units of its door, as before; one
+purchase a player a round), and its new card ("Your house") is the answer; a refusal
+comes in words as `/house buy`'s does. With fewer caps than the price the line is greyed
+("Not enough caps (you have N)") and Activate does nothing.
+
+**The door's own prompt** ("Locked (Requires Key)") is not drawn and Activate does not
+go to the door while the server does not let this player through it: the panel stands
+for it (`houses::holds`, `houses::take_activate`, read by `reticle` and `activate` as
+Quick Loot's are). A door the player passes (its own house, one it is a guest of while
+the owner is there) keeps its prompt under the panel. An admin, whom every house's door
+lets through, reads a house for sale with "Buy: /house buy" and opens the door with
+Activate.
+
+Verified: clippy -D warnings (nvforever, nvf-play, nvf-net); the unit tests of
+`repl` (the card and the purchase there and back), of the panel (what it says for a house
+for sale, one's own, another's; the two presses; the lines' order in the frame).
+
+A batch must look at: the panel on a house for sale, on one's own and on another
+player's (its place over the prompt, nothing cut, readable over a bright wall); Buy in
+two presses, the caps taken and the panel turned to "Your house" within a second; too few
+caps; the confirmation gone after five seconds and when the crosshair leaves the door;
+no notice at the top on coming near a door; the door of one's own house still opened by
+Activate; with a controller, the button's name in the line.

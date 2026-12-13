@@ -143,6 +143,7 @@ mod trade;
 pub mod chat;
 mod gm;
 pub(crate) mod party;
+mod houses;
 pub mod life;
 pub mod zones;
 mod standing;

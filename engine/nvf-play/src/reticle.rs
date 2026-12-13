@@ -822,8 +822,9 @@ fn draw(
     }
     let barred = |t: &Targeted| bar.as_ref().and_then(|b| b.0.as_ref()).is_some_and(|b| under_bar(t, b.form_id));
     let no_prompt = no_prompt.is_some_and(|p| p.0);
-    // Quick Loot's list stands for the prompt while it shows (`crate::quick_loot`).
-    let want = target.0.as_ref().filter(|t| !locks.rollover && !no_prompt && t.prompted() && !barred(t) && !crate::quick_loot::holds_input()).map(|t| Prompt::bound(t, &sim, bindings.as_deref()).with_second(t, &sim, campfires.as_deref(), bindings.as_deref()));
+    // Quick Loot's list stands for the prompt while it shows (`crate::quick_loot`); so
+    // does a house's panel at a door the player does not pass (`crate::online::houses`).
+    let want = target.0.as_ref().filter(|t| !locks.rollover && !no_prompt && t.prompted() && !barred(t) && !crate::quick_loot::holds_input() && !crate::online::houses::holds()).map(|t| Prompt::bound(t, &sim, bindings.as_deref()).with_second(t, &sim, campfires.as_deref(), bindings.as_deref()));
     if *shown != want {
         let Ok(e) = texts.single() else { return };
         commands.entity(e).despawn_related::<Children>().with_children(|p| {

@@ -62,7 +62,7 @@ impl Plugin for ActivatePlugin {
             .add_message::<PickedUp>()
             .insert_resource(AutoActivate::from_env())
             .insert_resource(AutoPickup::from_env())
-            .add_systems(Update, (pickup_aid, shift_talks, find_target.run_if(crate::own_player), crate::quick_loot::follow, activate).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)))
+            .add_systems(Update, (pickup_aid, shift_talks, find_target.run_if(crate::own_player), crate::quick_loot::follow, crate::online::houses::follow, activate).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)))
             .add_systems(Update, sync_visuals.in_set(PlaySet::Sync));
     }
 }
@@ -1053,6 +1053,11 @@ pub(crate) fn activate(
         seat.leave |= seat.hold.is_some() && !crate::tweaks::SEAT_KEEPS_ON_ACTIVATE.load(std::sync::atomic::Ordering::Relaxed);
         return;
     };
+    // A house's door an online server does not let this player through: its panel has
+    // Activate (it buys the house, `crate::online::houses`) [design].
+    if queued.is_none() && crate::online::houses::take_activate(t.form_id) {
+        return;
+    }
     // A drinking contest's bottle: the contest's stake page (`crate::drink_world`), never
     // taken or held.
     if fnv_game::drink_table::bar_of_bottle(FormId(t.form_id)).is_some() {

@@ -36,6 +36,12 @@
 //! inside who may not be there is put outside by the door: at once, or [`GUEST_LEAVE`]
 //! seconds after the owner left for one who came in rightly.
 //!
+//! **At the door** a player reads the house on a panel under its crosshair (nvf-play
+//! `online::houses`, §26.119; the owner, 2026-12-13): the server tells each player of
+//! each house as it reads it ([`card_of`], `repl::House::Card`: its name, price, upkeep,
+//! its owner's name, what the reader is to it), and the panel's Buy asks for it
+//! (`repl::House::Buy`), which is `/house buy` of that house.
+//!
 //! **Bought** at the door (`/house buy` within [`DOOR_REACH`] of it): the price is taken
 //! from the character as one operation (`ops`), the house's containers are emptied of
 //! what the plugins put in them, and the cell never resets while it has an owner
@@ -334,6 +340,9 @@ pub struct Housing {
     leaving: BTreeMap<SessionId, f32>,
     /// When each player was last put outside.
     put_out: BTreeMap<SessionId, f32>,
+    /// Each house as each player was last told of it ([`repl::House::Card`]: the panel
+    /// at its door, §26.119).
+    cards: BTreeMap<(SessionId, usize), repl::HouseCard>,
     /// The doors each player stands by, told of once an approach.
     near: BTreeSet<(SessionId, usize)>,
     /// The players told what is due as they came in.
@@ -712,11 +721,42 @@ fn line_of(h: &House, wall: i64, set: &Settings, name: &dyn Fn(u32) -> String) -
     }
 }
 
+/// House `i` as the character `public` reads it at its door ([`repl::HouseCard`]):
+/// `owner` its owner's name, `party` whether the reader is in the owner's party.
+#[allow(clippy::too_many_arguments)]
+fn card_of(i: usize, hs: &House, f: &Found, set: &Settings, wall: i64, public: u32, owner: Option<&str>, party: bool) -> repl::HouseCard {
+    let caps = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
+    let (role, left) = match &hs.owned {
+        Some(o) if o.owner == public => (
+            repl::HOUSE_OWNER,
+            match due(wall, o.paid_until, set.grace_days) {
+                Due::Paid(n) => n.clamp(0, i64::from(i16::MAX)) as i16,
+                Due::Grace(n) => -(n.clamp(0, i64::from(i16::MAX)) as i16),
+                Due::Over => 0,
+            },
+        ),
+        Some(o) if party || o.guests.contains(&public) => (repl::HOUSE_GUEST, 0),
+        _ => (repl::HOUSE_STRANGER, 0),
+    };
+    repl::HouseCard {
+        id: i as u16,
+        doors: f.doors.iter().take(repl::HOUSE_CARD_DOORS_MAX).map(|d| d.0).collect(),
+        title: f.title.clone(),
+        price: caps(hs.def.price),
+        upkeep: caps(hs.def.upkeep),
+        days: set.upkeep_days.clamp(0, i64::from(u16::MAX)) as u16,
+        // A house with an owner always names one (the panel reads "for sale" from none).
+        owner: hs.owned.as_ref().map_or(String::new(), |o| owner.filter(|n| !n.is_empty()).map_or_else(|| format!("#{}", o.owner), str::to_string)),
+        role,
+        left,
+    }
+}
+
 /// Each frame on a server (module notes).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn housing_server(
     time: Res<Time<Real>>,
-    online_state: Res<OnlineState>,
+    mut online_state: ResMut<OnlineState>,
     mut vet: ResMut<crate::online::ServerChecks>,
     mut chars: ResMut<crate::online::ServerCharacters>,
     mut persist: ResMut<crate::online::PersistenceQueue>,
@@ -732,6 +772,16 @@ pub(in crate::online) fn housing_server(
         return;
     }
     h.last = now;
+    // A purchase asked on a door's panel (`repl::House::Buy`, §26.119) is `/house buy` of
+    // that house: one a player a round.
+    let mut bought = BTreeSet::new();
+    for (s, m) in std::mem::take(&mut online_state.repl.house_in) {
+        if let repl::House::Buy { id } = m {
+            if bought.insert(s) {
+                h.lines.push((s, format!("buy #{id}")));
+            }
+        }
+    }
     let online_state = &*online_state;
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
     let lines = std::mem::take(&mut h.lines);
@@ -795,7 +845,7 @@ pub(in crate::online) fn housing_server(
         h.lost = rows.lost.into_iter().collect();
         h.houses = Some(list);
     }
-    let Housing { houses, told, welcome, leaving, put_out, near, greeted, lost, .. } = h;
+    let Housing { houses, told, welcome, leaving, put_out, near, greeted, lost, cards, .. } = h;
     let Some(houses) = houses.as_mut() else { return };
     // The players in the world.
     let players: Vec<Seen> = sessions
@@ -910,7 +960,9 @@ pub(in crate::online) fn housing_server(
                 }
             }
             "buy" => {
-                let Some(i) = here.filter(|i| houses[*i].found.as_ref().is_some_and(|f| at_door(f, p, DOOR_REACH))) else {
+                // The house the panel named (`buy #<its number>`), else the one stood by.
+                let named = rest.strip_prefix('#').map(|n| n.parse::<usize>().ok().filter(|i| *i < houses.len()));
+                let Some(i) = named.unwrap_or(here).filter(|i| houses[*i].found.as_ref().is_some_and(|f| at_door(f, p, DOOR_REACH))) else {
                     round.say(s, "not-at-door", &[]);
                     continue;
                 };
@@ -1107,6 +1159,20 @@ pub(in crate::online) fn housing_server(
         }
     }
 
+    // Each house as each player reads it at its door, told when it changes.
+    cards.retain(|(s, _), _| sessions.live(*s));
+    for (i, hs) in houses.iter().enumerate() {
+        let Some(f) = &hs.found else { continue };
+        let owner_name = hs.owned.as_ref().map(|o| round.name_of(o.owner, &players));
+        for p in &players {
+            let card = card_of(i, hs, f, set, wall, p.public, owner_name.as_deref(), hs.owned.as_ref().and_then(|o| players.iter().find(|q| q.public == o.owner)).is_some_and(|o| o.s != p.s && parties.together(o.s, p.s)));
+            if cards.get(&(p.s, i)) != Some(&card) {
+                link.send_to(p.s, repl::pack_house(&repl::House::Card(card.clone())));
+                cards.insert((p.s, i), card);
+            }
+        }
+    }
+
     // Whoever is inside and may not be: outside by the door (module notes).
     put_out.retain(|s, _| sessions.live(*s));
     let mut still = BTreeSet::new();
@@ -1147,7 +1213,7 @@ pub(in crate::online) fn housing_server(
     welcome.retain(|s| still.contains(s));
     leaving.retain(|s, _| still.contains(s));
 
-    // A player come to a house's door is told whose it is, once an approach.
+    // The owner come to its house's door is told what is due, once an approach.
     near.retain(|(s, _)| sessions.live(*s));
     for (i, hs) in houses.iter().enumerate() {
         let Some(f) = &hs.found else { continue };
@@ -1159,15 +1225,12 @@ pub(in crate::online) fn housing_server(
             if !near.insert((p.s, i)) {
                 continue;
             }
-            match &hs.owned {
-                None => round.say(p.s, "for-sale", &[("name", &f.title), ("price", &hs.def.price), ("upkeep", &hs.def.upkeep), ("days", &set.upkeep_days)]),
-                Some(o) if o.owner == p.public => {
-                    if let Due::Grace(n) = due(wall, o.paid_until, set.grace_days) {
-                        round.say(p.s, "grace", &[("name", &f.title), ("days", &n), ("upkeep", &hs.def.upkeep)]);
-                    }
+            // Whose it is and what it costs is the door's panel (§26.119), no line of
+            // words; only the owner behind with its upkeep is told so.
+            if let Some(o) = hs.owned.as_ref().filter(|o| o.owner == p.public) {
+                if let Due::Grace(n) = due(wall, o.paid_until, set.grace_days) {
+                    round.say(p.s, "grace", &[("name", &f.title), ("days", &n), ("upkeep", &hs.def.upkeep)]);
                 }
-                Some(o) if !shared.enter.get(&i).is_some_and(|e| e.contains(&p.s)) => round.say(p.s, "locked", &[("name", &f.title), ("owner", &round.name_of(o.owner, &players))]),
-                Some(_) => {}
             }
         }
     }

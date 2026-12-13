@@ -47,7 +47,7 @@ pub mod kind {
     pub const WINDOW: u8 = 15;
     /// Both ways: an online server's parties ([`Party`], §26.84).
     pub const PARTY: u8 = 16;
-    /// Server to client: the players' houses ([`House`], §26.104).
+    /// Both ways: the players' houses ([`House`], §26.104, §26.119).
     pub const HOUSE: u8 = 17;
 }
 
@@ -1568,10 +1568,48 @@ pub enum House {
     /// Server to client: every door (a reference) the server lets this player through
     /// now, though its lock is shut; none: no door. Sent whenever the list changes.
     Doors { doors: Vec<u32> },
+    /// Server to client: one house as this player reads it at its door ([`HouseCard`];
+    /// §26.119). Sent to a player come into the world and whenever the card changes.
+    Card(HouseCard),
+    /// Client to server: this player buys house `id` (a [`HouseCard::id`]), standing at
+    /// its door. The server answers with the house's new card, or in words when it refuses.
+    Buy { id: u16 },
 }
+
+/// A house as one player reads it at its door (the panel under the crosshair, nvf-play
+/// `online::houses`; the owner, 2026-12-13: the price and what there is to know as a part
+/// of the screen, bought there; a house with an owner: only its name).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HouseCard {
+    /// The house's number on this server, the same while the server runs.
+    pub id: u16,
+    /// Its doors outside (references): the panel shows on any of them.
+    pub doors: Vec<u32>,
+    pub title: String,
+    /// Caps, once; and caps for each period of `days` days.
+    pub price: u32,
+    pub upkeep: u32,
+    pub days: u16,
+    /// Its owner's name; empty: for sale.
+    pub owner: String,
+    /// What this player is to it ([`HOUSE_STRANGER`], [`HOUSE_OWNER`], [`HOUSE_GUEST`]).
+    pub role: u8,
+    /// The owner's: whole days of upkeep paid ahead; negative: not paid, that many days
+    /// before the house is lost. Zero for anyone else.
+    pub left: i16,
+}
+
+/// [`HouseCard::role`]: nobody to this house; its owner; one its owner lets in (a guest,
+/// or a member of its party).
+pub const HOUSE_STRANGER: u8 = 0;
+pub const HOUSE_OWNER: u8 = 1;
+pub const HOUSE_GUEST: u8 = 2;
 
 /// The most doors one [`House::Doors`] carries.
 pub const HOUSE_DOORS_MAX: usize = 64;
+/// The most doors a [`HouseCard`] names, and the longest title and owner's name (bytes).
+pub const HOUSE_CARD_DOORS_MAX: usize = 8;
+pub const HOUSE_TEXT_MAX: usize = 64;
 
 pub fn pack_house(m: &House) -> Vec<u8> {
     let mut b = vec![kind::HOUSE];
@@ -1583,6 +1621,26 @@ pub fn pack_house(m: &House) -> Vec<u8> {
             for d in doors {
                 b.extend_from_slice(&d.to_le_bytes());
             }
+        }
+        House::Card(c) => {
+            b.push(1);
+            b.extend_from_slice(&c.id.to_le_bytes());
+            let doors = &c.doors[..c.doors.len().min(HOUSE_CARD_DOORS_MAX)];
+            b.push(doors.len() as u8);
+            for d in doors {
+                b.extend_from_slice(&d.to_le_bytes());
+            }
+            put_str16(&mut b, &c.title, HOUSE_TEXT_MAX);
+            b.extend_from_slice(&c.price.to_le_bytes());
+            b.extend_from_slice(&c.upkeep.to_le_bytes());
+            b.extend_from_slice(&c.days.to_le_bytes());
+            put_str16(&mut b, &c.owner, HOUSE_TEXT_MAX);
+            b.push(c.role);
+            b.extend_from_slice(&c.left.to_le_bytes());
+        }
+        House::Buy { id } => {
+            b.push(2);
+            b.extend_from_slice(&id.to_le_bytes());
         }
     }
     b
@@ -1604,6 +1662,22 @@ pub fn unpack_house(item: &[u8]) -> Option<House> {
             }
             House::Doors { doors }
         }
+        1 => {
+            let id = r.u16()?;
+            let n = r.u8()? as usize;
+            (n <= HOUSE_CARD_DOORS_MAX).then_some(())?;
+            let mut doors = Vec::with_capacity(n);
+            for _ in 0..n {
+                doors.push(r.u32()?);
+            }
+            let title = get_str16(&mut r, HOUSE_TEXT_MAX)?;
+            let (price, upkeep, days) = (r.u32()?, r.u32()?, r.u16()?);
+            let owner = get_str16(&mut r, HOUSE_TEXT_MAX)?;
+            let role = r.u8()?;
+            (role <= HOUSE_GUEST).then_some(())?;
+            House::Card(HouseCard { id, doors, title, price, upkeep, days, owner, role, left: r.u16()? as i16 })
+        }
+        2 => House::Buy { id: r.u16()? },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2310,7 +2384,8 @@ mod tests {
     /// A house's messages go there and back; one cut short, or of another kind, is none.
     #[test]
     fn house_messages_round_trip() {
-        for m in [House::Doors { doors: vec![0x0010_5E7A, 0xFF00_0001] }, House::Doors { doors: Vec::new() }] {
+        let card = HouseCard { id: 2, doors: vec![0x0012_5BB1], title: "Abandoned Shack".into(), price: 5000, upkeep: 250, days: 7, owner: "Боб".into(), role: HOUSE_OWNER, left: -3 };
+        for m in [House::Doors { doors: vec![0x0010_5E7A, 0xFF00_0001] }, House::Doors { doors: Vec::new() }, House::Card(card.clone()), House::Card(HouseCard { owner: String::new(), role: HOUSE_STRANGER, left: 0, ..card }), House::Buy { id: 2 }] {
             let b = pack_house(&m);
             assert_eq!(unpack_house(&b), Some(m));
             assert_eq!(unpack_house(&b[..b.len() - 1]), None);

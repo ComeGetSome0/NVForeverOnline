@@ -207,7 +207,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 193 (26.105, bankers): the server opens a banker's screen and a vault's menu on a
 /// player's game (`repl::Term::Show`, `repl::Term::OpenContainer`).
 /// 194 (26.111): nobody revives a player: `Msg::Revive` (kind 14) is gone.
-pub const VERSION: u16 = 194;
+/// 195 (26.119, a house's panel): a house as a player reads it at its door, and its
+/// purchase there (`repl::House::Card`, `repl::House::Buy`).
+pub const VERSION: u16 = 195;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

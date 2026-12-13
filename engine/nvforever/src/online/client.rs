@@ -42,6 +42,9 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, gm::gm_client.after(replication::replicate))
         // This player's party as the server says it, and its asks (`party`, §26.84).
         .add_systems(Update, super::party::party_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
+        // The houses as the server tells them, for the panel at a house's door, and what
+        // this player buys there (`houses`, §26.119).
+        .add_systems(Update, super::houses::houses_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         .add_systems(Update, super::script_windows::windows_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         // The server's own terminals: its list, its pages and what this player chooses
         // (`terminals`, §26.59).
