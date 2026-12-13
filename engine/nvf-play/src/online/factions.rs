@@ -25,6 +25,8 @@ pub struct Factions {
     tags: HashMap<PlayerId, String>,
     /// The window asked for, for nvforever to send.
     pub ask: bool,
+    /// This player's own number on the server (set by nvforever).
+    pub me: Option<PlayerId>,
 }
 
 impl Factions {
@@ -45,10 +47,16 @@ impl Factions {
         self.tags.get(&player).map(|n| tag_line(n))
     }
 
+    /// This player's own faction, for the chat's channel of it (§26.129).
+    pub fn mine(&self) -> Option<&str> {
+        self.tags.get(&self.me?).map(String::as_str)
+    }
+
     /// No server: nothing known.
     pub fn clear(&mut self) {
         self.on = false;
         self.ask = false;
+        self.me = None;
         self.tags.clear();
     }
 }
@@ -89,7 +97,11 @@ mod tests {
         f.told(7, String::new());
         assert_eq!(f.tag(7), None);
         f.told(8, "Khans".into());
+        assert_eq!(f.mine(), None);
+        f.me = Some(8);
+        assert_eq!(f.mine(), Some("Khans"));
         f.clear();
+        assert_eq!(f.mine(), None);
         assert_eq!(f.tag(8), None);
     }
 }

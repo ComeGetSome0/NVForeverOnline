@@ -8975,3 +8975,78 @@ invitation), the question before founding, the leader's with two members, the in
 list; by clicks: Invite, a row of the list, Promote, Join, the cross. Not looked at: the
 light under a real mouse's pointer and the wheel (the clicks were touches), a list longer
 than ten rows, a Lua script's window, other screen sizes than 1280x720.
+
+### 26.129 A faction's treasury and its own chat channel (2026-12-13, online/factions-1)
+
+The owner, 2026-12-13, picked the factions' second stage, and said of its third part: harm
+between a faction's members stays on, always. So this stage is two things, and **there is
+no setting that stops members hurting each other**: nothing in the hits' code asks about a
+faction. Branch `online/factions-1` (from `online/window-style-0` ebe235a4e, §26.128, itself from `online/p1-server` 9e914b25d, batch 10;
+**protocol 197**, **schema 16**). [design] throughout; clippy and the unit tests only, no
+build and no live check (batch testing): what a batch must look at is at the end.
+
+**The treasury** (`server::factions`: `Book::deposit`, `withdraw`, `put_back`): caps a
+faction holds as one sum, 1,000,000,000 at most.
+
+- **Any member puts caps in**, from what it carries: the caps are taken as one operation
+  (`ops`, kind `faction-deposit`), then the treasury grows. Were the treasury gone between
+  the two, the caps are given back (`faction-deposit-back`).
+- **`[faction]`'s `treasury-withdraw`** says who takes caps out: `leader`, `officer` (the
+  officers and the leader; the default) or `member` (anyone of it). The treasury shrinks
+  first, then the caps are given as one operation (`faction-withdraw`, in the audit log
+  too); were they not given, the treasury is as it was and nothing is written.
+- **Kept**: the sum in `faction_treasury` (schema 16, a row a faction, gone with it); who
+  and how much in `faction_log` (`deposit`, `withdraw`; detail `<caps> caps, <name>`).
+  The server's start reads the sum and the last 20 ins and outs of each faction back.
+- **The window**: the faction's page reads `Treasury: N caps` and has a Treasury button,
+  for every rank (the leader has eight buttons now, the most a window holds). It opens a
+  page of its own (window id `faction-treasury`): the sum, the caps the member carries,
+  the last 20 ins and outs as its list (`today - Ann put in 500 caps`), a field for the
+  amount, Put in, Take out (only for a rank that may; the others read who may) and Back.
+  The page is the server's window as the others are, so the window of §26.128 draws it:
+  its `Word: value` lines in a column, a row of the list split at its first ` - `.
+- **The chat's** `/faction deposit <caps>` and `/faction withdraw <caps>` do the same.
+- The members in the world are told of each (`<Faction>: Ann put 500 caps into the
+  treasury`).
+- **A faction disbanded** by its leader hands its treasury to that leader (the question
+  says so). Disbanded by the operator, to its leader when that one is in the world;
+  otherwise the caps are gone, and the console and the log say how many. `faction info`
+  names the sum.
+
+**The faction's chat**: the chat has a third channel, `repl::chat_channel::FACTION` (2).
+The bytes of a chat line are as they were; the protocol's number rose because a game of
+196 would take such a line for a Nearby one and write it over a head.
+
+- **Writing**: Tab in the chat box goes Nearby, Everyone, Faction, the last only for one
+  of a faction (the game knows its own faction from the tags the server tells, by its own
+  public id: `Factions::mine`). `/f <words>` says them to the faction on any channel.
+- **The server** (`chat_server`): the line passes the scripts' chat filter and their
+  `chat` event as any other (its channel is named `faction` there), then goes to the
+  factions (`Factions::said`), which send it to the sayer's faction's members in the
+  world, wherever they are, the sayer too (`Frame::say`). One of no faction is told so.
+  Log: `factions: [<Faction>] <name>: <text> (N heard it)`.
+- **Reading**: `[Faction] Ann: text`, in blue (Nearby white, Everyone amber, the server
+  green). A faction's line is never the one over a head (`ChatBox::said_by`, `own`): it is
+  its members' alone.
+- Test aids: netbot's script `fsay <text>`; `NVF_PLAY_TEST_CHAT`'s channel `faction`; the
+  agent bridge's `say` with `channel: "faction"`.
+
+**Defaults taken, the owner's to change**: the officers take caps out as the leader does
+(no limit a day); nothing is charged on either way; members that leave or are removed
+take nothing with them; an operator's disband with the leader away loses the caps.
+
+**Not done**: a rank's own limit a day; the treasury paying for anything (a faction's
+house, its upkeep); the whole log on a page (only the treasury's lines are shown); the
+faction's chat read back after a rejoin (lines are not kept); Lua's events for either.
+
+**A batch must check**: the database going from schema 15 to 16 on the owner's home (a
+`.bak` beside it); Treasury on the faction's page for a member, an officer and the
+leader, by clicks in the window of §26.128; Put in with more than is carried, with 0, with letters; Take out by a member
+(no button; `/faction withdraw 5` refused), by an officer, more than the treasury holds;
+the caps on the player really changing (the Pip-Boy) and surviving a rejoin; the server
+restarted: the sum and the ins and outs are back; the leader's eight buttons fitting
+their rows in the window as it is drawn now; disband with caps in the treasury (they come
+to the leader); Tab reaching Faction only for a member, `/f hello` from Nearby; a second
+member far away (another cell) reading it, one of no faction not; no bubble over the
+sayer's head for a faction's line, one for a Nearby line still; `treasury-withdraw =
+'leader'` in server.toml.

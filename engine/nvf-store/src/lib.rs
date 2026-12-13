@@ -48,6 +48,8 @@
 //!   their members (`faction_member`, a character in one faction at most) and what
 //!   happened to them (`faction_log`); written by [`Op::Faction`], read once at the
 //!   server's start.
+//! - **A faction's treasury** (schema 16, §26.129): the caps it holds (`faction_treasury`),
+//!   who put them in and took them out in `faction_log`.
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
 //! - **Accounts** ([`Store::register`], [`Store::log_in`]): a name (the rules of
 //!   [`valid_name`], unique ignoring case) and its password as an Argon2id hash with its
@@ -319,6 +321,15 @@ pub const MIGRATIONS: &[&str] = &[
         detail     TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS faction_log_by_faction ON faction_log (faction, id);
+",
+    // 16 (online, a faction's treasury, §26.129): the caps a faction holds, a row each
+    // faction that ever held any. Who put caps in and took them out is in `faction_log`
+    // (`deposit`, `withdraw`).
+    "
+    CREATE TABLE IF NOT EXISTS faction_treasury (
+        faction  INTEGER PRIMARY KEY,
+        caps     INTEGER NOT NULL
+    );
 ",
 ];
 
@@ -678,6 +689,8 @@ pub enum FactionOp {
     Out { character: u32 },
     /// A line of the faction's log: who (a public id, 0 the server), what.
     Log { faction: u32, character: u32, action: String, detail: String },
+    /// The caps in the faction's treasury now (schema 16, §26.129).
+    Treasury { faction: u32, caps: i64 },
 }
 
 /// [`Store::faction`] on any connection.
@@ -690,6 +703,10 @@ pub fn faction_in(db: &Connection, op: &FactionOp) -> Result<(), Error> {
         FactionOp::Drop { id } => {
             db.execute("DELETE FROM faction WHERE id = ?1", params![id])?;
             db.execute("DELETE FROM faction_member WHERE faction = ?1", params![id])?;
+            db.execute("DELETE FROM faction_treasury WHERE faction = ?1", params![id])?;
+        }
+        FactionOp::Treasury { faction, caps } => {
+            db.execute("INSERT OR REPLACE INTO faction_treasury (faction, caps) VALUES (?1, ?2)", params![faction, caps])?;
         }
         FactionOp::Member(m) => {
             db.execute("INSERT OR REPLACE INTO faction_member (character, faction, rank, joined, name) VALUES (?1, ?2, ?3, ?4, ?5)", params![m.character, m.faction, m.rank, m.joined, m.name])?;
@@ -1080,6 +1097,21 @@ impl Store {
     /// The last `n` lines of faction `id`'s log, newest first: when, who, what, its detail.
     pub fn faction_log(&self, id: u32, n: usize) -> Result<Vec<PropertyLogRow>, Error> {
         let mut st = self.db.prepare_cached("SELECT at, character, action, detail FROM faction_log WHERE faction = ?1 ORDER BY id DESC LIMIT ?2")?;
+        let rows = st.query_map(params![id, n as i64], |r| Ok(PropertyLogRow { at: r.get(0)?, character: r.get(1)?, action: r.get(2)?, detail: r.get(3)? }))?;
+        rows.collect()
+    }
+
+    /// The caps in each faction's treasury (schema 16, §26.129), by faction.
+    pub fn faction_treasuries(&self) -> Result<Vec<(u32, i64)>, Error> {
+        let mut st = self.db.prepare("SELECT faction, caps FROM faction_treasury ORDER BY faction")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// The last `n` lines of faction `id`'s log that are its treasury's (`deposit`,
+    /// `withdraw`), newest first.
+    pub fn faction_ledger(&self, id: u32, n: usize) -> Result<Vec<PropertyLogRow>, Error> {
+        let mut st = self.db.prepare_cached("SELECT at, character, action, detail FROM faction_log WHERE faction = ?1 AND action IN ('deposit', 'withdraw') ORDER BY id DESC LIMIT ?2")?;
         let rows = st.query_map(params![id, n as i64], |r| Ok(PropertyLogRow { at: r.get(0)?, character: r.get(1)?, action: r.get(2)?, detail: r.get(3)? }))?;
         rows.collect()
     }
@@ -2848,6 +2880,26 @@ mod tests {
         assert!(s.properties().unwrap().is_empty() && s.property_access().unwrap().is_empty() && s.property_lost().unwrap().is_empty());
         let log = s.property_log("shack", 10).unwrap();
         assert_eq!((log.len(), log[0].character, log[0].action.as_str()), (1, 7, "buy"));
+    }
+
+    /// Schema 16 (§26.129): a faction's treasury is kept as its newest figure, its ins and
+    /// outs are read back from its log newest first, and it goes with its faction.
+    #[test]
+    fn a_factions_treasury_is_kept_and_goes_with_it() {
+        let mut s = Store::in_memory().unwrap();
+        s.faction(&FactionOp::Put(FactionRow { id: 1, name: "Khans".into(), founded: 100, kills: 0, deaths: 0 })).unwrap();
+        assert!(s.faction_treasuries().unwrap().is_empty());
+        s.faction(&FactionOp::Treasury { faction: 1, caps: 500 }).unwrap();
+        s.faction(&FactionOp::Log { faction: 1, character: 7, action: "deposit".into(), detail: "500 caps, Ann".into() }).unwrap();
+        s.faction(&FactionOp::Log { faction: 1, character: 7, action: "rank".into(), detail: "Bob is Officer".into() }).unwrap();
+        s.faction(&FactionOp::Treasury { faction: 1, caps: 350 }).unwrap();
+        s.faction(&FactionOp::Log { faction: 1, character: 8, action: "withdraw".into(), detail: "150 caps, Bob".into() }).unwrap();
+        assert_eq!(s.faction_treasuries().unwrap(), vec![(1, 350)]);
+        let ledger = s.faction_ledger(1, 10).unwrap();
+        assert_eq!(ledger.iter().map(|l| (l.character, l.action.as_str())).collect::<Vec<_>>(), [(8, "withdraw"), (7, "deposit")]);
+        assert_eq!(s.faction_ledger(1, 1).unwrap().len(), 1);
+        s.faction(&FactionOp::Drop { id: 1 }).unwrap();
+        assert!(s.faction_treasuries().unwrap().is_empty());
     }
 
     /// Schema 15 (§26.123): a faction is kept with its members and its log; dropped, its

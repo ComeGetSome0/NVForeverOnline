@@ -20,6 +20,8 @@ pub fn factions_client(mut online_state: ResMut<OnlineState>, state: Option<ResM
         return;
     }
     st.on = true;
+    // Its public id (§26.57): its own faction is the one told for it (the chat's channel).
+    st.me = online_state.link.as_ref().and_then(|l| l.me());
     for (_, m) in heard {
         if let repl::Faction::Tag { player, name } = m {
             st.told(player, name);

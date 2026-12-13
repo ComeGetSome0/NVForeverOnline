@@ -658,6 +658,7 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
             let text = a.get("text").and_then(Value::as_str).ok_or("text is needed")?;
             let channel = match a.get("channel").and_then(Value::as_str) {
                 Some("global") => nvf_play::chat::GLOBAL,
+                Some("faction") => nvf_play::chat::FACTION,
                 _ => nvf_play::chat::NEAR,
             };
             let chat = screens.chat.as_mut().filter(|c| c.on).ok_or("no online chat: this game is not on a server")?;
