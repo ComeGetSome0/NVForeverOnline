@@ -1661,11 +1661,20 @@ fn a_goodbye_leaves_the_body_until_its_time() {
     let ida = a.id().unwrap();
     let (sa, sb) = (joined(&seen[0], ida), joined(&seen[0], b.id().unwrap()));
     host.set_bodies(HashMap::from([(ida, (sa.generation, Duration::MAX))]));
+    a.set_state(PlayerState { feet: [7.0, 8.0, 9.0], ..state(0.0) });
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[0].iter().any(|e| matches!(e, Event::State { .. })));
     a.bye();
     drop(a);
     let seen = run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[0].contains(&Event::Lost(PlayerId::from(ida))));
     assert!(!seen[0].contains(&Event::Left(PlayerId::from(ida))) && !seen[1].contains(&Event::Left(PlayerId::from(ida))), "{seen:?}");
     assert_eq!(host.peer_addr(ida).map(|a| a.ip()), Some(addr.ip()), "the address it left from is kept");
+    // The others go on hearing where it stands: its body is drawn there for them.
+    let mut states = 0;
+    run(&mut [&mut host, &mut b], &mut clock, step, |seen| {
+        states = seen[1].iter().filter(|e| matches!(e, Event::State { id, state } if *id == PlayerId::from(ida) && state.feet == [7.0, 8.0, 9.0])).count();
+        states >= 3
+    });
+    assert!(states >= 3, "{states}");
     // One not listed goes with its goodbye.
     b.bye();
     drop(b);

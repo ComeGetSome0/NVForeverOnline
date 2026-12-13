@@ -113,6 +113,10 @@ pub enum Place {
 /// is sent again (it changes rarely; a lost one is made up for by the next).
 pub const LOOK_MAX: usize = 1200;
 pub const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// How often the host shows a quiet player's body that stays to the others
+/// ([`Session::set_bodies`]): well within the two seconds after which a game takes a
+/// player it does not hear for gone.
+pub const BODY_EVERY: Duration = Duration::from_millis(500);
 /// States this far behind the last are from a game started again (10 s of them).
 pub(super) const RESTARTED: u32 = 200;
 /// A reliable frame of a stream this few behind the guest's is one late on the way (each

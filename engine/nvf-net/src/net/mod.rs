@@ -333,11 +333,19 @@ struct Peer {
     /// address it left from.
     left: bool,
     was: Option<SocketAddr>,
+    /// The host: the newest state heard of it, and how many states of it were passed on to
+    /// the others (their number for them: a body's are repeated, [`Session::show_bodies`],
+    /// and a player back from a dropout goes on after those).
+    state: Option<PlayerState>,
+    relayed: u32,
+    /// When its body was last shown to the others, and when its look was.
+    shown: Option<Instant>,
+    look_shown: Option<Instant>,
 }
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { pid: 0, id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, stalled_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0, left: false, was: None }
+        Self { pid: 0, id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, stalled_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0, left: false, was: None, state: None, relayed: 0, shown: None, look_shown: None }
     }
 
     /// Keep `look`; whether it is new.
@@ -1260,6 +1268,7 @@ impl Session {
         self.net.set_now(now);
         self.receive(now);
         self.check_peers(now);
+        self.show_bodies(now);
         if self.is_host() {
             self.watch_queues(now);
         }
@@ -1656,9 +1665,11 @@ impl Session {
                 if let Some(c) = &self.cloaked {
                     state.more = if c.contains(&id) { state.more | more_flag::CLOAKED } else { state.more & !more_flag::CLOAKED };
                 }
+                p.state = Some(state);
+                p.relayed = p.relayed.wrapping_add(1);
                 // Named to the others by its public id, once it has one.
                 let pid = p.pid;
-                let relay = Msg::State { id: pid, seq, state };
+                let relay = Msg::State { id: pid, seq: p.relayed, state };
                 for addr in if self.held.contains(&id) || pid == NOBODY { Vec::new() } else { self.hearers(id) } {
                     self.sock_send(&relay, addr);
                 }
@@ -2114,6 +2125,39 @@ impl Session {
             self.peers.retain(|p| Self::key(host, p) != key);
             self.relay_bye(pid);
             self.events.push(Event::Left(key));
+        }
+    }
+
+    /// A quiet player whose body stays ([`Session::set_bodies`]) says nothing more, and the
+    /// others take a player they do not hear for one out of hearing and draw it no more: its
+    /// last state goes to those near it again and again ([`BODY_EVERY`]), and its look as
+    /// its own game would send it, so the body stands there for them (online-server.md
+    /// §26.134).
+    fn show_bodies(&mut self, now: Instant) {
+        if !self.is_host() || self.bodies.is_empty() {
+            return;
+        }
+        let mut out = Vec::new();
+        for p in &mut self.peers {
+            let stays = p.lost && p.pid != NOBODY && self.bodies.get(&p.id).is_some_and(|(g, _)| *g == p.generation);
+            if !stays || self.held.contains(&p.id) || p.shown.is_some_and(|t| now.saturating_duration_since(t) < BODY_EVERY) {
+                continue;
+            }
+            let Some(state) = p.state else { continue };
+            p.shown = Some(now);
+            p.relayed = p.relayed.wrapping_add(1);
+            out.push((p.id, Msg::State { id: p.pid, seq: p.relayed, state }));
+            if p.look_shown.is_none_or(|t| now.saturating_duration_since(t) >= LOOK_EVERY) {
+                if let Some(look) = p.look.clone() {
+                    p.look_shown = Some(now);
+                    out.push((p.id, Msg::Look { id: p.pid, look }));
+                }
+            }
+        }
+        for (id, msg) in out {
+            for addr in self.hearers(id) {
+                self.sock_send(&msg, addr);
+            }
         }
     }
 
