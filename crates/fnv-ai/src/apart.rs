@@ -46,19 +46,26 @@ pub fn separate(bodies: &[Body], dt: f32) -> (Vec<[f32; 2]>, Vec<bool>) {
     let mut moves = vec![[0.0f32; 2]; bodies.len()];
     let mut touched = vec![false; bodies.len()];
     let most = SPEED * dt;
+    const DIAMETER: f32 = 2.0 * RADIUS;
+    const DIAMETER_SQ: f32 = DIAMETER * DIAMETER;
     for i in 0..bodies.len() {
+        let a = &bodies[i];
         for j in i + 1..bodies.len() {
-            let (a, b) = (&bodies[i], &bodies[j]);
+            let b = &bodies[j];
             // Different floors of one space are not in each other's way.
             if a.space != b.space || (a.feet[2] - b.feet[2]).abs() > 100.0 {
                 continue;
             }
             let d = [a.feet[0] - b.feet[0], a.feet[1] - b.feet[1]];
-            let dist = d[0].hypot(d[1]);
-            let overlap = 2.0 * RADIUS - dist;
-            if overlap <= 0.0 {
+            if d[0].abs() >= DIAMETER || d[1].abs() >= DIAMETER {
                 continue;
             }
+            let dist_sq = d[0] * d[0] + d[1] * d[1];
+            if dist_sq >= DIAMETER_SQ {
+                continue;
+            }
+            let dist = dist_sq.sqrt();
+            let overlap = DIAMETER - dist;
             touched[i] = true;
             touched[j] = true;
             let (share_a, share_b) = match (a.movable, b.movable) {
@@ -126,8 +133,12 @@ impl Ai {
     /// Move apart the actors that stand or walk inside each other (see the module).
     /// `fixed`: actors whose position another system decides this frame (the character
     /// controller's, those on or getting off furniture); they are kept clear of but not
-    /// moved. Returns how many actors were moved.
-    pub fn keep_apart(&mut self, game: &Game, nav: &NavGraph, dt: f32, fixed: &HashSet<u32>) -> usize {
+    /// moved. Actors with ACBS Not Pushable are kept clear of but not moved either
+    /// [documented: GECK wiki, Animation Tab]. A moved actor's new place is the game's too
+    /// (`Game::set_actor_place`): one standing still is not walked, so nothing else would
+    /// tell GetPos, trigger volumes or a save where it was pushed to (#7377). Returns how
+    /// many actors were moved.
+    pub fn keep_apart(&mut self, game: &mut Game, nav: &NavGraph, dt: f32, fixed: &HashSet<u32>) -> usize {
         if !self.cfg.keep_apart || dt <= 0.0 {
             return 0;
         }
@@ -135,7 +146,7 @@ impl Ai {
             .agents
             .iter()
             .filter(|(id, a)| a.using.is_none() && game.present(**id) && !game.extra.get(*id).is_some_and(|e| e.dead))
-            .map(|(id, a)| Body { id: id.0, space: a.walker.space, feet: a.walker.feet, movable: !a.rooted && !fixed.contains(&id.0) })
+            .map(|(id, a)| Body { id: id.0, space: a.walker.space, feet: a.walker.feet, movable: !a.rooted && !fixed.contains(&id.0) && !game.in_player_conversation(*id) && !game.not_pushable(*id) })
             .collect();
         probe::separated(bodies.len());
         let (moves, touched) = separate(&bodies, dt);
@@ -162,6 +173,9 @@ impl Ai {
             if let Some(tri) = nav.locate(b.space, to, 64.0) {
                 a.walker.feet = [to[0], to[1], nav.height_on(tri, to[0], to[1])];
                 a.walker.tri = tri;
+                let place = fnv_nav::Place { space: b.space, pos: a.walker.feet };
+                let cell = crate::goal::cell_of_place(game.world.placed, &place);
+                let _ = game.set_actor_place(FormId(b.id), cell, a.walker.feet, a.walker.heading);
                 moved += 1;
             }
         }

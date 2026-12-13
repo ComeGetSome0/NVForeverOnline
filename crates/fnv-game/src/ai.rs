@@ -49,6 +49,21 @@ pub enum AiPhase {
     There,
     /// In the area of a Sandbox package: what it does there.
     Sandbox(SandboxPhase),
+    /// A Flee Not Combat package has a threat within its distance: the actor runs from it,
+    /// or stands at the package's location facing it. The original runs a flee package of
+    /// its own then, read as IsFleeing 1, GetCurrentAIPackage 10 FLEE and
+    /// GetCurrentAIProcedure 16 FLEE (`functions::ai_state`) [observed: issue #7392's
+    /// capture, 2026-12-11, VMS49StaceyREF on VMS49ChaseePackage (0x0014EB37) fleeing
+    /// VMS49MaxREF: runtime package 0xFF00130B, 10 / 16 / IsFleeing 1 on 160 of 160
+    /// samples; docs/spec-notes/packages.md §4].
+    Fleeing,
+    /// A spectator of a fight nearby (Observe Combat) runs from it, or watches it from
+    /// where it ran to, out of a combat state: GetCurrentAIProcedure reads 9
+    /// OBSERVE_COMBAT (`functions::ai_state`) [observed: onlookers in procedure
+    /// OBSERVE_COMBAT read IsInCombat 0, `hv_knights` and `geckos`, 606 samples,
+    /// docs/spec-notes/npc-behaviour-compare.md; documented: GECK wiki
+    /// GetCurrentAIProcedure, 9 OBSERVE_COMBAT]. Issue #7376.
+    ObservingCombat,
 }
 
 /// What a sandboxing actor does ([`AiPhase::Sandbox`]).
@@ -189,6 +204,13 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Whether `package`'s own conditions pass for `actor`, regardless of its schedule.
+    pub fn package_conditions_pass(&mut self, actor: FormId, package: FormId) -> bool {
+        let Some(def) = self.package_def(&package) else { return false };
+        let target = self.package_target(actor, def);
+        self.conditions_pass(&def.conditions, Some(actor), target, &format!("PACK {package}"))
+    }
+
     /// The package an actor runs when it evaluates its packages.
     ///
     /// - A script package (AddScriptPackage) overrides the list until its goal is met;
@@ -239,7 +261,13 @@ impl<'a> Game<'a> {
         let valid = list.iter().copied().find(|&p| self.check_package(actor, p) == PackageCheck::Valid);
         let kept = match valid {
             Some(_) => None,
-            None => self.extra.get(&actor).and_then(|e| e.current_package).filter(|c| list.contains(c)).filter(|&c| self.check_package(actor, c) != PackageCheck::ConditionsFail),
+            // Keep the current list package when no other applies and its conditions
+            // pass. Check them directly because a schedule or target problem can
+            // short-circuit check_package before it reaches the conditions (#3041).
+            None => self.extra.get(&actor).and_then(|e| e.current_package).filter(|c| list.contains(c)).filter(|&c| {
+                self.check_package(actor, c) != PackageCheck::ConditionsFail
+                    && self.package_conditions_pass(actor, c)
+            }),
         };
         self.choosing_package.pop();
         valid.or(kept)
@@ -247,7 +275,7 @@ impl<'a> Game<'a> {
 
     /// Whether the AI runs packages itself (their begin, end and change scripts and the
     /// periodic choice) rather than leaving them to the runner's inputs.
-    pub(crate) fn runs_packages(&self) -> bool {
+    pub fn runs_packages(&self) -> bool {
         self.cfg.package_interval.is_some()
     }
 
@@ -265,10 +293,20 @@ impl<'a> Game<'a> {
         let e = self.extra.entry(actor).or_default();
         let old = e.current_package;
         if old == package {
+            if e.package_invalidated && package.is_some_and(|p| self.package_conditions_pass(actor, p)) {
+                if let Some(e) = self.extra.get_mut(&actor).filter(|e| e.current_package == package && e.package_invalidated) {
+                    e.package_invalidated = false;
+                    e.package_goal_met = false;
+                    e.package_relocated = false;
+                    e.ai_reset = true;
+                }
+            }
             return;
         }
         e.current_package = package;
+        e.package_invalidated = false;
         e.package_goal_met = false;
+        e.package_relocated = false;
         if let Some(p) = package.filter(|p| self.package_def(p).is_some_and(|d| d.has(flags::ONCE_PER_DAY))) {
             let now = self.world.calendar().map(|c| c.days_passed).unwrap_or(0.0);
             self.extra.entry(actor).or_default().package_chosen_at.insert(p, now);
@@ -385,16 +423,22 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Finish an invalidated errand and let a later evaluation restart it if selected again.
+    pub fn finish_invalidated_package(&mut self, actor: FormId, package: FormId) {
+        let Some(e) = self.extra.get_mut(&actor).filter(|e| e.current_package == Some(package)) else { return };
+        e.package_invalidated = true;
+        self.package_goal_met(actor);
+    }
+
     /// Whether `package`'s type has a done state (`PackageType::has_done_state`); a
     /// package with no record counts as having one.
     pub fn package_has_done_state(&self, package: FormId) -> bool {
         self.package_def(&package).is_none_or(|d| d.ty.has_done_state())
     }
 
-    /// For the layer that carries packages out: whether ResetAI asked for `actor`'s
-    /// package to be taken up afresh since it last asked (`RefExtra::ai_reset`), even when
-    /// the same package is current; the request is cleared. Repeated ResetAI calls before
-    /// that are one request [design].
+    /// For the layer that carries packages out: whether ResetAI or reevaluation of an
+    /// invalidated errand asked for `actor`'s package to be taken up afresh
+    /// (`RefExtra::ai_reset`). The request is cleared when read [design].
     pub fn take_ai_reset(&mut self, actor: FormId) -> bool {
         self.extra.get_mut(&actor).is_some_and(|e| std::mem::take(&mut e.ai_reset))
     }
@@ -555,6 +599,13 @@ impl<'a> Game<'a> {
         }
         if reference != FormId::PLAYER_REF {
             self.teleported.insert(reference);
+            // A script relocating an actor running a Must Complete / Must Reach Location
+            // package lets the next choice drop it if it is no longer valid (issue #3041:
+            // VERStalkersSouth01 moves the night stalkers to their holding interior and
+            // clears StalkersOn without calling EvaluatePackage) [design].
+            if let Some(e) = self.extra.get_mut(&reference).filter(|e| e.current_package.is_some()) {
+                e.package_relocated = true;
+            }
             // A drawn object is redrawn at its destination, as after SetPos.
             if !is_actor_base(self.world.forms, functions::base_of(self, reference).unwrap_or(FormId(0))) {
                 self.turned.insert(reference);
@@ -589,7 +640,7 @@ impl<'a> Game<'a> {
     pub fn package_held(&self, actor: FormId) -> Option<&'static str> {
         let e = self.extra.get(&actor)?;
         let def = self.package_def(&e.current_package?)?;
-        if def.has(flags::MUST_COMPLETE | flags::MUST_REACH_LOCATION) && !e.package_goal_met {
+        if def.has(flags::MUST_COMPLETE | flags::MUST_REACH_LOCATION) && !e.package_goal_met && !e.package_relocated {
             return Some(if def.has(flags::MUST_COMPLETE) { "must complete" } else { "must reach location" });
         }
         let cell = self.cell_of(actor);

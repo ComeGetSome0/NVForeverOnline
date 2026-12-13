@@ -1057,6 +1057,23 @@ impl PhysWorld {
         n
     }
 
+    /// Wake reference `form_id`'s dynamic bodies, added asleep ([`PreparedRef::asleep`]):
+    /// they fall, or settle, from where they are. For a reference a script enables
+    /// (nvf-play `PhysState::sync_ref`, #5331). Returns how many bodies were woken.
+    pub fn wake_ref(&mut self, form_id: u32) -> usize {
+        let bodies = self.refs.get(&form_id).cloned().unwrap_or_default();
+        let mut woken = 0;
+        for b in bodies {
+            if let Some(body) = self.w.bodies.get_mut(b).filter(|x| x.is_dynamic()) {
+                body.wake_up(true);
+                // A query before the next step must not lose the wake-up (`update_queries`).
+                self.struck.push(b);
+                woken += 1;
+            }
+        }
+        woken
+    }
+
     /// Strike a reference's dynamic body at `at` with `impulse` (mass × game units per
     /// second), as a shot that hits loose clutter does (combat) [design]: the body nearest
     /// to `at` gains `impulse ÷ mass` of speed, at most `max_dv`, and is turned as a blow
@@ -1126,6 +1143,13 @@ impl PhysWorld {
     /// wall ~97 units off the camera target's origin, Classic Inspiration's photo
     /// targets [observed]). `None` without colliders.
     pub fn ref_collision_middle(&self, form_id: u32) -> Option<[f32; 3]> {
+        let (lo, hi) = self.ref_collision_box(form_id)?;
+        Some([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0])
+    }
+
+    /// The bounding box (least and greatest corner) of a reference's colliders, game
+    /// units. `None` without colliders.
+    pub fn ref_collision_box(&self, form_id: u32) -> Option<([f32; 3], [f32; 3])> {
         let k = self.k;
         let colliders = self.refs.get(&form_id)?.iter().filter_map(|&b| self.w.bodies.get(b)).flat_map(|b| b.colliders().iter().copied());
         let (lo, hi) = colliders.filter_map(|c| self.w.colliders.get(c).map(|c| c.compute_aabb())).fold((None::<[f32; 3]>, None::<[f32; 3]>), |(lo, hi), a| {
@@ -1133,7 +1157,7 @@ impl PhysWorld {
             (Some(lo.map_or(m, |l| [l[0].min(m[0]), l[1].min(m[1]), l[2].min(m[2])])), Some(hi.map_or(x, |h| [h[0].max(x[0]), h[1].max(x[1]), h[2].max(x[2])])))
         });
         let (lo, hi) = (lo?, hi?);
-        Some([(lo[0] + hi[0]) / 2.0 / k, (lo[1] + hi[1]) / 2.0 / k, (lo[2] + hi[2]) / 2.0 / k])
+        Some((lo.map(|v| v / k), hi.map(|v| v / k)))
     }
 
     /// The Havok material code of a reference's first collider that has one (a convex
@@ -1155,8 +1179,14 @@ impl PhysWorld {
     /// Lift every body of a reference by `dz` game units, as a placement (a teleport: each
     /// body wakes, and the next query sees it there). How many bodies moved.
     pub fn lift_ref(&mut self, form_id: u32, dz: f32) -> usize {
+        self.shift_ref(form_id, [0.0, 0.0, dz])
+    }
+
+    /// Move every body of a reference by `by` game units, as [`PhysWorld::lift_ref`] does
+    /// upwards. How many bodies moved.
+    pub fn shift_ref(&mut self, form_id: u32, by: [f32; 3]) -> usize {
         let Some(bodies) = self.refs.get(&form_id).cloned() else { return 0 };
-        let by = Vector::Z * dz * self.k;
+        let by = vec3(by) * self.k;
         let mut moved = 0;
         for b in bodies {
             let Some(body) = self.w.bodies.get_mut(b) else { continue };

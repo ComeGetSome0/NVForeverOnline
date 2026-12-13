@@ -218,6 +218,34 @@ impl Game<'_> {
         k.fall_actors.get(&actor).copied().or(k.fall_global).unwrap_or(1.0)
     }
 
+    /// Whether SetNoWeaponSearch switched off `actor`'s search for items in combat: it
+    /// fetches no weapon or ammunition (`fnv_ai::rearm`) and uses no stimpak
+    /// (`npc_stimpaks`) [documented: SetNoWeaponSearch, as #7379 reads the page;
+    /// docs/spec-notes/ext-itr.md §2].
+    pub fn no_weapon_search(&self, actor: FormId) -> bool {
+        self.other.itr.kept.no_weapon_search.contains(&actor)
+    }
+
+    /// Whether SetPreventWeaponSwitch stopped the combat AI's own weapon choices for
+    /// `actor`: no swap by combat style, by distance or into an empty hand, no body-weapon
+    /// switch; EquipItem still works [documented: SetPreventWeaponSwitch, as #7379 reads
+    /// the page; docs/spec-notes/ext-itr.md §2].
+    pub fn prevent_weapon_switch(&self, actor: FormId) -> bool {
+        self.other.itr.kept.prevent_weapon_switch.contains(&actor)
+    }
+
+    /// Whether any ITR handlers are listening for a landing.
+    pub fn has_itr_actor_landed_handlers(&self) -> bool {
+        self.handled("itr:onactorlanded")
+    }
+
+    /// Notify scripts when an actor returns to the ground.
+    pub fn itr_actor_landed(&mut self, actor: FormId, air_time: f32) {
+        if self.has_itr_actor_landed_handlers() {
+            self.dispatch_event("ITR:OnActorLanded", vec![XVal::Ref(actor.0), XVal::Num(f64::from(air_time))], Some(actor));
+        }
+    }
+
     /// Crouching as ITR rules it: `Some(true/false)` ForceCrouch's word, `Some(false)`
     /// DisableCrouching, `None` the game's own rule ([`Game::sneaks`]).
     pub(crate) fn itr_crouch(&self, actor: FormId) -> Option<bool> {
@@ -382,8 +410,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             one
         }
         // [documented: SetNoWeaponSearch; GetNoWeaponSearch; SetPreventWeaponSwitch;
-        // GetPreventWeaponSwitch]: kept across loads, read by the combat AI when it has
-        // those choices (ext-itr.md §2, follow-up).
+        // GetPreventWeaponSwitch]: kept across loads, read by the combat AI
+        // (`Game::no_weapon_search`, `Game::prevent_weapon_switch`; ext-itr.md §2).
         "setnoweaponsearch" | "setpreventweaponswitch" => {
             let Some(a) = actor else { return Some(Ok(zero)) };
             let k = &mut g.other.itr.kept;

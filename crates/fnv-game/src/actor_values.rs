@@ -392,6 +392,46 @@ impl<'a> Game<'a> {
                 .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, acbs::NO_COMBAT_IN_WATER, |d| d.no_combat_in_water))
     }
 
+    /// Whether `r` is a creature flagged "Flies" (an Animation tab flag [documented: GECK
+    /// wiki Animation Tab]), from the definition giving it its movement flags
+    /// (`movement_source`, as [`Game::keeps_out_of_water`]): a leveled list's pick, a
+    /// template's with "Use Model/Animation" [hypothesis: the tab goes with the model]
+    /// (#7069).
+    pub fn flies(&self, r: FormId) -> bool {
+        !self.is_any_player(r) && self.movement_source(r).is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, acbs::FLIES, |d| d.flies))
+    }
+
+    /// Whether `r` is a creature flagged "Immobile", "prevents movement" [documented: GECK
+    /// wiki Animation Tab], from the definition supplying its base data, a leveled list's
+    /// pick included, as [`Game::is_fixture`] reads it [hypothesis: the flag goes with
+    /// "Use Base Data"; `can_knock_down` reads the actor's own record and GetIsImmobile
+    /// the spawned base, and those are left as they are] (#7069).
+    pub fn is_immobile(&self, r: FormId) -> bool {
+        !self.is_any_player(r)
+            && self.base_data_source(r).is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, acbs::IMMOBILE, |d| d.immobile))
+    }
+
+    /// `r`'s Energy level (AIDT Energy, 0 to 100) as its AI reads it now: the value
+    /// GetActorValue Energy gives (SetActorValue's base, else the AI data of the
+    /// definition supplying it, following "Use AI Data" templates, a spawned or leveled
+    /// actor's base included; plus ModActorValue, ForceActorValue and damage) [documented:
+    /// GECK wiki Sandbox Package, the Energy level decides how often a sandboxer changes
+    /// what it does; design: read live, as GetAV reads it, #7378]. `None` when neither the
+    /// AI data nor a script gives one, so the caller keeps its own default.
+    pub fn energy_level(&self, r: FormId) -> Option<f64> {
+        // Online fork: read here without `&mut` (the parent's read-only reader of actor
+        // values is not in this tree): SetActorValue's base, else the AI data, plus the
+        // ModActorValue and ForceActorValue modifiers; damage is left out [design].
+        let e = self.extra.get(&r);
+        let base = e.and_then(|e| e.actor_values.get(&ENERGY).copied()).or_else(|| self.def_following(r, |d| d.template_ai).and_then(|d| d.energy).map(f64::from));
+        let mods = e.map(|e| e.av_permanent.get(&ENERGY).copied().unwrap_or(0.0) + e.av_temporary.get(&ENERGY).copied().unwrap_or(0.0));
+        match (base, mods) {
+            (Some(b), m) => Some(b + m.unwrap_or(0.0)),
+            (None, Some(m)) if m != 0.0 => Some(m),
+            _ => None,
+        }
+    }
+
     /// The current value of an actor value as the formulas read it: within its range, 0
     /// when it cannot be read.
     fn formula_input(&mut self, r: FormId, code: u16) -> f64 {

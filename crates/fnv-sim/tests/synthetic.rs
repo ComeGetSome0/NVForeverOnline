@@ -2083,6 +2083,8 @@ fn drops_land_ahead_of_and_above_the_holder() {
     let pos = w.peek(r).unwrap().pos;
     assert!((pos[0] - (10.0 + DROP_AHEAD)).abs() < 1e-3 && (pos[1] - 20.0).abs() < 1e-3, "{pos:?}");
     assert_eq!(pos[2], 30.0 + DROP_ABOVE);
+    // Where it was dropped from: the holder at the item's height (#6804).
+    assert_eq!(w.peek(r).unwrap().dropped_from, Some([10.0, 20.0, 30.0 + DROP_ABOVE]));
 }
 
 #[test]
@@ -2307,6 +2309,83 @@ fn an_npc_given_an_item_equips_its_best_weapon_and_armour() {
     assert_eq!(changed.len(), 2);
     // Nothing more to change: a second review does nothing.
     assert!(w.review_equipment(g).is_empty());
+}
+
+#[test]
+fn an_npc_whose_armour_is_taken_puts_on_the_next_best_it_carries() {
+    // #6092: the player takes a companion's armour in his trade screen; once it closes he
+    // reviews his inventory as AddItem makes him (fnv_game review_after_trade) and wears
+    // what is left, not nothing. The guard wears the helmet (Head|Hair) over the hat (Hair).
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let g = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    assert!(w.inventory_mut(g).unwrap().is_equipped(id(HELMET)));
+    assert!(!w.inventory_mut(g).unwrap().is_equipped(id(HAT)));
+    assert_eq!(w.transfer(g, FormId::PLAYER_REF, id(HELMET), 1).unwrap(), 1);
+    let changed = w.review_equipment(g);
+    assert_eq!(changed, vec![(id(HAT), vec![])]);
+    assert!(w.inventory_mut(g).unwrap().is_equipped(id(HAT)));
+    // Given the helmet back, he wears it again, the hat coming off under it.
+    w.transfer(FormId::PLAYER_REF, g, id(HELMET), 1).unwrap();
+    let changed = w.review_equipment(g);
+    assert_eq!(changed, vec![(id(HELMET), vec![id(HAT)])]);
+    let inv = w.inventory_mut(g).unwrap();
+    assert!(inv.is_equipped(id(HELMET)) && !inv.is_equipped(id(HAT)) && inv.is_equipped(id(SUIT)));
+}
+
+#[test]
+fn an_npc_reviewing_its_inventory_passes_over_a_broken_weapon() {
+    // #7054: the review takes the best sound weapon, not a broken one that ranks higher
+    // (the long gun, held in the hands, before the throwing spears), which `World::equip`
+    // refuses, leaving the hands empty.
+    use fnv_sim::inventory::Extra;
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let g = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    w.unequip(g, id(LONG_GUN)).unwrap();
+    assert_eq!(w.remove_item(g, id(LONG_GUN), 1).unwrap(), 1);
+    w.add_item_extra(g, id(LONG_GUN), 1, Extra { condition: Some(0.0), ..Extra::default() }).unwrap();
+    w.add_item(g, id(CAPS), 5).unwrap();
+    assert_eq!(w.review_equipment(g), vec![(id(THROWN_SPEAR), vec![])]);
+    let inv = w.inventory_mut(g).unwrap();
+    assert!(inv.is_equipped(id(THROWN_SPEAR)) && !inv.is_equipped(id(LONG_GUN)));
+    // One that broke in the hands is put away for a sound one.
+    let g2 = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    assert!(w.inventory_mut(g2).unwrap().map_equipped(id(LONG_GUN), |e| Extra { condition: Some(0.0), ..e }));
+    assert_eq!(w.review_equipment(g2), vec![(id(THROWN_SPEAR), vec![id(LONG_GUN)])]);
+}
+
+#[test]
+fn an_npc_is_not_outfitted_with_a_broken_weapon() {
+    // #7054: the outfitting sets its choice equipped without `World::equip`'s broken
+    // check, so the choice itself skips a 0%-condition weapon, as it skips broken armour.
+    use fnv_sim::inventory::Extra;
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let g = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    w.unequip(g, id(LONG_GUN)).unwrap();
+    assert_eq!(w.remove_item(g, id(LONG_GUN), 1).unwrap(), 1);
+    w.add_item_extra(g, id(LONG_GUN), 1, Extra { condition: Some(0.0), ..Extra::default() }).unwrap();
+    w.get(g).unwrap().outfitted = false;
+    let before = w.equipment(g).unwrap();
+    assert!(before.contains(&id(THROWN_SPEAR)) && !before.contains(&id(LONG_GUN)), "{before:?}");
+    assert!(w.outfit(g).unwrap());
+    let inv = w.inventory_mut(g).unwrap();
+    assert!(inv.is_equipped(id(THROWN_SPEAR)) && !inv.is_equipped(id(LONG_GUN)));
+    // With only the broken weapon left to draw, none is taken up.
+    w.unequip(g, id(THROWN_SPEAR)).unwrap();
+    assert_eq!(w.remove_item(g, id(THROWN_SPEAR), 3).unwrap(), 3);
+    w.get(g).unwrap().outfitted = false;
+    assert!(!w.equipment(g).unwrap().contains(&id(LONG_GUN)));
+    assert!(w.outfit(g).unwrap());
+    assert!(!w.inventory_mut(g).unwrap().is_equipped(id(LONG_GUN)));
+    // A sound unit beside the broken one makes it a choice again, the sound unit drawn.
+    w.add_item(g, id(LONG_GUN), 1).unwrap();
+    w.get(g).unwrap().outfitted = false;
+    assert!(w.outfit(g).unwrap());
+    let inv = w.inventory_mut(g).unwrap();
+    assert!(inv.is_equipped(id(LONG_GUN)));
+    assert_eq!(inv.condition_in_use(id(LONG_GUN)), Some(1.0));
 }
 
 #[test]

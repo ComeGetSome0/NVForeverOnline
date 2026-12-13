@@ -131,7 +131,8 @@ impl Game<'_> {
     /// `free`: nothing the engine plays on it stands in the way (an idle a script or a
     /// scene asked for, a reload, a blow under way).
     pub fn stimpak_wanted(&mut self, actor: FormId, free: bool) -> Option<(FormId, FormId)> {
-        if !self.heals_itself(actor) {
+        // SetNoWeaponSearch: it uses no aid in combat (`Game::no_weapon_search`).
+        if !self.heals_itself(actor) || self.no_weapon_search(actor) {
             return None;
         }
         let now = self.time;

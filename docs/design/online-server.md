@@ -8780,3 +8780,59 @@ case typed, and nothing typed here had a capital (the posted keys carry no Shift
 capitals in a name over a head were not looked at. The console's `restart` ends the
 server for whatever started it to start it again: run from a shell, as here, it stays
 down (as before this batch).
+
+### 26.125 The parent's AI fixes for the server: `fnv-ai` taken whole (2026-12-13, online/upstream-ai-0)
+
+The parent repository's package E (upstream-pick list, research 2026-12-13): its NPC AI
+fixes since the base ae5028f5a, taken by bringing `crates/fnv-ai` over whole from the
+parent's main e5c91fd40 and merging it three ways with this fork's own changes, then
+carrying over only the parts of `fnv-game`, `fnv-sim`, `fnv-nav` and `engine/` those AI
+files ask for. No protocol or schema change.
+
+**In** (parent PR numbers): #7316 a fighter that cannot reach its target hides, moves on
+when hit and attacks once reachable (out of reach, `OutOfReach`, `REACH_TRIES`); #7182
+follow and escort gaps; #7197 actor teardown leaks (`lets_go_of_furniture`); #7749 a goal
+no drop or door reaches is settled before the safe-drop retry (`no_drop_or_door_reaches`,
+`DropDoorLinks` cache); #4175 an unreachable alert is given up (`abandon_unreachable_alert`,
+`clear_stale_space_alarms`); #4899; #5708; #7178; #7526; #6365's AI part; #4849; #6992
+dropped items pulled back from walls; #5422 actors that fall; #7175 a cornered actor's
+flee loop (`Flight::cornered`, `cornered_anew`); #4196 package conditions; #5473 ambush
+detection and forced combat (`spring_ambush`); #5472 Find packages re-greet; #7192;
+#7327 navmesh obstacles of enable parents (`ever_cuts`); #7704 ITR SetNoWeaponSearch and
+SetPreventWeaponSwitch (the gun's turn rule left out, `set_takes_turns` is not in the
+parent either); #7699 a sandboxer's live Energy; #7708 Not Pushable actors; #7713 Minimal
+Use doors left out while another way leads there (`through_minimal_use`, the failure
+cache's fingerprint counts it); #7701 GetCurrentAIProcedure 9 for a spectator; #5679 the
+sandbox GMST defaults; #7296 Dialogue packages never walk the player (the player lead and
+`dialogue_lead_walks` are gone; the actor waits, `AwaitsTrigger`); #7715 an ambush is not
+sprung on a friend or ally; #7712 super mutant creatures swap weapons by combat style; and
+the fnv-sim side of #4912 (`presence_epoch`, `nav_presence_changes_since`, the
+`touched_refs` / `sorted_refs` / dirty-cell bookkeeping that `fnv-ai` reads to skip work).
+
+**Kept from this fork** where the two differ: the seat a player sends an actor to
+(`seat_override`, `SEAT_LINGER`), the online server's calm frames and far-actor counters
+in `Ai`, `is_any_player` for "a player" (never `PLAYER_REF` where any player is meant: the
+parent's new `PLAYER_REF` uses in `fnv-ai`, `actor_values` and `awareness` were turned to
+`is_any_player`), the nav probe timing, residents' log levels, and the spectators' rule for
+a foe the world does not know of (where it last measured from).
+
+**Answered here for the parent's co-op and code mods** (`fnv-game/src/ai_asks.rs`, the
+fork has neither): `in_player_conversation` false, `barter_quote` unchanged, `time_held` =
+`in_menu`, `talks_with_player`, `RefExtra::fallen`, `is_frenzied`. `energy_level` reads
+SetAV's base (else the AI data) plus ModAV/ForceAV, without damage.
+
+**Not in**: #7188 package lifecycle (hold for talk, restart of a finished package), #7392
+the flee-package's script reads (10/16), #7076's game side, #7623 hearing events, #7199
+script looks, #7601 re-rooting; their parent tests were dropped with them (errands: Find
+passes over the player, the flee reads line; hour_jump: kept timed package; package_choice:
+the three reentrancy tests; talk/carry: the co-op speaker tests; npc_combat and residents:
+tests of parent-only functions).
+
+**Checked** (cloud, no build of the game, no live run): `cargo clippy` of the root
+workspace (nvf-launcher left out: its `firewall` warning is on p1-server too) and of
+`engine/` with `-D warnings`; unit tests of fnv-ai, fnv-nav, fnv-sim and fnv-game: all
+pass but `player_ref_guard`, which fails on p1-server 9e914b25d too (online/* counts);
+its list gained `fnv-ai/src/social/sleeping_sandbox_tests.rs 3`. **The batch's live
+check**: NPCs in Goodsprings walking, sitting, sandboxing and fighting a player and each
+other; an NPC that cannot reach a player on a roof hides instead of standing; Minimal Use
+doors; frame time of the server with netbots against p1-server.
