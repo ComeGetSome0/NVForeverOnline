@@ -138,6 +138,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("snapshot-minutes", "--snapshot-minutes", Kind::Value),
     ("corpse-minutes", "--corpse-minutes", Kind::Value),
     ("respawn-seconds", "--respawn-seconds", Kind::Value),
+    ("offline-body-seconds", "--offline-body-seconds", Kind::Value),
+    ("combat-timeout-seconds", "--combat-timeout-seconds", Kind::Value),
     ("predict", "--predict", Kind::Switch),
     ("tick-hz", "--tick-hz", Kind::Value),
     ("admins", "--admins", Kind::List),

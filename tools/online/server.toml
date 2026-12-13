@@ -160,6 +160,13 @@ corpse-minutes = 10
 # nearest spawn point: a reference a plugin places whose Editor ID starts with NVFRespawn
 # (an XMarkerHeading, say NVFRespawnGoodsprings), or a line of spawn-points.
 respawn-seconds = 120
+# How long a player's body stays in the world after its game went (closed, or its
+# connection lost), seconds: it stands where it was, can be killed and its bag looted.
+# 0: it goes at once. 180 when left out.
+offline-body-seconds = 180
+# A fight's timeout, seconds: a body that fought (an NPC hunted it, or it struck or was
+# struck by a player) stays at least this long after its last fight. 60 when left out.
+combat-timeout-seconds = 60
 
 [scripts]
 # The server's Lua scripts (online-server.md 26.63): a folder of packages, a folder each

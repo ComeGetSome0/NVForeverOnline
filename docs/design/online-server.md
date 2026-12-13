@@ -9151,3 +9151,54 @@ crosshair, turning by 15 degrees; Enter builds where the preview stood and a sec
 player sees it; Delete on it takes it away; outside one's house Enter gets the server's
 "only inside a house you own"; the preview goes when the mode closes or a door is taken;
 no preview's collision (walk through it); a bed's and a footlocker's height on the floor.
+
+### 26.132 A player's body stays in the world after its game goes (2026-12-13, online/offline-body-0)
+
+The owner's pick from the FOnline ideas list (item 1; the idea only, no code or text of
+FOnline's was read for it here). Before, closing the game was the way out of a fight: a
+goodbye took the player out of the world that frame with everything it carried, a pulled
+cable after the link's two minutes. No protocol change, no schema change.
+
+- **The rule** [design] (`server::offline_body`): a player in the world (its session
+  playing) whose character lives keeps its body, the stand-in, where it stood, for
+  `offline-body-seconds` (180) from the moment its game was last heard, and not while its
+  fight's timeout runs: `combat-timeout-seconds` (60) from the last frame an NPC in combat
+  had it on its target or alarm list (`Awareness::hunted`) or it struck or was struck by
+  another player (`hits::Hits::fought_lately`). Both in `server.toml` under `[upkeep]`
+  (`--offline-body-seconds`, `--combat-timeout-seconds`); `offline-body-seconds = 0` is
+  the old behaviour. A safe zone changes nothing: three minutes there too.
+- **How** [design]: the session is not closed, it is *lost*, as a dropout always was. The
+  link (`nvf_net::net::Session::set_bodies`) is told each body's slot, generation and
+  quiet limit when that changes (`Duration::MAX` while a fight holds it). A goodbye from a
+  listed player does not drop it: the peer is marked left, its address is put aside (kept
+  for the log-in's same-address rule, `peer_addr`), nothing more is queued for it, no
+  Hello with its token is taken for it, and the others are not told it left. The link
+  drops it when its limit is over; one that left and is listed no more (it died) goes at
+  once. A quiet listed player whose reliable lanes run over has its stream started again
+  rather than being sent away (that would have taken the body out early).
+- **Vulnerable and looted by the ordinary rules**: nothing new. The stand-in is hit as
+  before (its health is the server's, §26.73); when it dies, `life` puts its bag down with
+  what it carried, and a dead player's body is not held (its link's own two minutes).
+- **Coming back** is the log-in as it was (`accounts`): from the address the game left
+  from, the lost session is ended at once, the character is kept as the stand-in has it
+  (hurt, if it was hurt meanwhile) and the new game stands where the body stood; from
+  another address the log-in waits until the body is out.
+- **Log**: `offline body: player N (session G) (<name>) is away: its body stays for 180
+  s[, and until 60 s after its fight]`, `...'s body is out of its fight`, `...'s body is
+  out of the world`.
+
+Checked here: clippy -D warnings (nvf-net, nvforever); the link's unit test
+(`a_goodbye_leaves_the_body_until_its_time`) and the rule's
+(`a_body_stays_its_time_and_through_its_fight`). **For the batch's live check**: a client
+closed out of a fight is still standing for the others and gone after three minutes with
+`sessions: ... closed: lost for too long`; closed while an NPC fights it, it is killed, its
+bag is there and can be looted; closed in a fight and logged in again from the same
+machine, it stands where it was with the health the body had; two players, one shot by the
+other and closed: held until a minute after the last hit; a client that only lost its link
+and came back within the time plays on.
+
+Not done [design]: the leaving player is not told its body stays (the pause menu's exit
+could say so); the body stands as the player's last state drew it, not lying or asleep; a
+body at a house's or an interior's door blocks nobody (stand-ins never did). `hunted` also
+counts an NPC that has the player on its list while it fights someone else: the body is
+then held until that fight ends.

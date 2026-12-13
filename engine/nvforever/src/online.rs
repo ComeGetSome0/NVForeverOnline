@@ -172,7 +172,7 @@ pub use server::admin::note_load_order;
 use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
-pub use server::{admin, building, events, factions, housing, loot, respawn, scripting, snapshot, vendors};
+pub use server::{admin, building, events, factions, housing, loot, offline_body, respawn, scripting, snapshot, vendors};
 pub(crate) use server::bank;
 pub(crate) use server::lang;
 use server::{areas, authority, checks, far_combat, gate, hits, holdings, needs, ownership, passages, sessions};
@@ -2916,6 +2916,22 @@ fn stand_ins(
                 chars.cloaked = cloaked.clone();
             }
             link.set_cloaked(cloaked);
+            // Whose body stays in the world when its game goes, and for how long
+            // (`offline_body`, §26.132): told to the link when it changes.
+            let at = time.elapsed_secs();
+            let seen: Vec<server::offline_body::Seen> = online_state
+                .peers
+                .slots()
+                .filter_map(|(id, p)| {
+                    let (a, e) = (p.actor?, sessions.get(sessions.session(id)?)?);
+                    let dead = rt.game.is_dead(a) || chars.life.holds_dead(e.id);
+                    let fighting = !dead && (rt.game.awareness.hunted(a) || vet.hits.fought_lately(a, at));
+                    Some(server::offline_body::Seen { session: e.id, phase: Some(e.phase), away: e.lost.is_some(), dead, fighting })
+                })
+                .collect();
+            if let Some(bodies) = vet.bodies.round(server::offline_body::settings(), &seen, at, |s| chars.characters.name_of(s)) {
+                link.set_bodies(bodies);
+            }
         }
         // The host's world's presence, made again when it changed (or now and then: a
         // load makes a new world).

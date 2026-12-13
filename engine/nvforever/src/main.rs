@@ -825,6 +825,15 @@ struct Args {
     /// spawn point, seconds (online-server.md §26.103).
     #[arg(long, requires = "server", default_value_t = 120)]
     respawn_seconds: u16,
+    /// Online server: how long a player's body stays in the world after its game went
+    /// (closed, or its connection lost), seconds; 0: it goes at once, as before
+    /// (online-server.md §26.132).
+    #[arg(long, requires = "server", default_value_t = 180)]
+    offline_body_seconds: u16,
+    /// Online server: a fight's timeout, seconds: a body that fought stays at least this
+    /// long after its last fight (online-server.md §26.132).
+    #[arg(long, requires = "server", default_value_t = 60)]
+    combat_timeout_seconds: u16,
     /// Online server (online-server.md §11, D4): game seconds a real second, for everyone
     /// (the TimeScale global; the original's default is 30). Real time by default.
     #[arg(long, requires = "server", default_value_t = 1.0, value_parser = positive_scale)]
@@ -1891,6 +1900,7 @@ fn main() -> AppExit {
         std::env::set_var(online::UNLOCK_ENV, &args.unlock);
         eprintln!("server: locks open for anyone: {}", args.unlock);
         online::snapshot::set_minutes(args.snapshot_minutes.max(1.0));
+        online::offline_body::set_settings(online::offline_body::Settings { seconds: args.offline_body_seconds, combat_seconds: args.combat_timeout_seconds });
         if let Err(e) = online::life::set_settings(args.spawn_points.as_deref(), args.first_join.as_deref(), args.start_kit.as_deref(), args.corpse_minutes, args.respawn_seconds) {
             error!("online server: {e}");
             std::process::exit(2);

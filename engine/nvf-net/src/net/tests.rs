@@ -1644,3 +1644,39 @@ fn a_stream_seen_stopped_twice_in_a_minute_sends_its_player_away() {
     assert!(!heard[0].contains(&Event::Left(PlayerId::from(fast_id))));
     assert!(!heard[0].contains(&Event::Stalled { id: fast_id }));
 }
+
+/// A player whose body stays ([`Session::set_bodies`], online-server.md §26.132) is not
+/// dropped by its goodbye: it is lost, the other player is not told it left, and it is
+/// dropped when its time is over; one not listed goes with its goodbye.
+#[test]
+fn a_goodbye_leaves_the_body_until_its_time() {
+    let (mut host, mut g, addr) = host_and(2);
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    let seen = run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| {
+        seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_)))
+    });
+    let ida = a.id().unwrap();
+    let (sa, sb) = (joined(&seen[0], ida), joined(&seen[0], b.id().unwrap()));
+    host.set_bodies(HashMap::from([(ida, (sa.generation, Duration::MAX))]));
+    a.bye();
+    drop(a);
+    let seen = run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[0].contains(&Event::Lost(PlayerId::from(ida))));
+    assert!(!seen[0].contains(&Event::Left(PlayerId::from(ida))) && !seen[1].contains(&Event::Left(PlayerId::from(ida))), "{seen:?}");
+    assert_eq!(host.peer_addr(ida).map(|a| a.ip()), Some(addr.ip()), "the address it left from is kept");
+    // One not listed goes with its goodbye.
+    b.bye();
+    drop(b);
+    let seen = run(&mut [&mut host], &mut clock, step, |seen| seen[0].contains(&Event::Left(PlayerId::from(sb.slot()))));
+    assert!(!seen[0].contains(&Event::Left(PlayerId::from(ida))));
+    // Long past the link's grace, its fight not over: still here.
+    clock += GRACE * 3;
+    host.tick(clock);
+    assert!(!host.take_events().contains(&Event::Left(PlayerId::from(ida))));
+    assert!(host.is_session(sa));
+    // Its fight is over, and its three minutes were up long ago.
+    host.set_bodies(HashMap::from([(ida, (sa.generation, Duration::from_secs(180)))]));
+    run(&mut [&mut host], &mut clock, step, |seen| seen[0].contains(&Event::Left(PlayerId::from(ida))));
+}
