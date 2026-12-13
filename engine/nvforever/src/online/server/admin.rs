@@ -211,6 +211,8 @@ const HELP: &str = "commands:
   house info|evict|log <name>       a house's owner and guests; take it from its owner; its log
   house give <name> <player>        give a house for sale to a player in the world
   house paid <name> <days>          set its paid time to that many days from now (a check)
+  factions                          the players' own factions: members and leader
+  faction info|disband <name>       a faction's figures and members; end it
   vendors                           the merchants' rules: goods, caps, prices, the next restock
   restock <rule>|all                restock those merchants now
   net                               each player's queues (state, operations, bulk): items, KB, oldest wait; the limits
@@ -718,6 +720,13 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         }
         "house" if args.len() >= 2 => crate::online::housing::ask(rest)?,
         "house" => reply(crate::online::housing::USAGE),
+        "factions" if args.is_empty() => {
+            for l in crate::online::factions::shown_list() {
+                reply(l);
+            }
+        }
+        "faction" if args.len() >= 2 => crate::online::factions::ask(rest)?,
+        "faction" => reply(crate::online::factions::USAGE),
         "vendors" if args.is_empty() => {
             for l in crate::online::vendors::shown() {
                 reply(l);

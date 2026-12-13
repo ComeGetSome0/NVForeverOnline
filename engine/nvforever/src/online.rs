@@ -143,6 +143,7 @@ mod trade;
 pub mod chat;
 mod gm;
 pub(crate) mod party;
+mod faction_tags;
 mod houses;
 pub mod life;
 pub mod zones;
@@ -171,7 +172,7 @@ pub use server::admin::note_load_order;
 use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
-pub use server::{admin, events, housing, loot, respawn, scripting, snapshot, vendors};
+pub use server::{admin, events, factions, housing, loot, respawn, scripting, snapshot, vendors};
 pub(crate) use server::bank;
 pub(crate) use server::lang;
 use server::{areas, authority, checks, far_combat, gate, hits, holdings, needs, ownership, passages, sessions};
@@ -3839,6 +3840,7 @@ fn progress(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::onli
                         }
                         if *killer {
                             server::scripting::kill(Some(s), *target, *target_base);
+                            server::factions::killed(s);
                         }
                     }
                 }

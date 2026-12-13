@@ -274,6 +274,9 @@ struct Shown {
     bar: BarPx,
     /// What the player just wrote in the chat, over its name (a name tag).
     said: Option<Said>,
+    /// The player's faction, over its name and under what it wrote (a name tag; the
+    /// server's word, `crate::online::factions`, online-server.md §26.122).
+    faction: Option<String>,
 }
 
 /// A chat bubble as drawn ([`bubble`]).
@@ -839,7 +842,7 @@ type PlayAndPipBoy<'w> = (Res<'w, State<PlayState>>, Option<Res<'w, crate::pipbo
 
 /// The name tags' switches: on, the hidden ones, and the drinking contest's screen and
 /// win shot, which hide them.
-type TagParams<'w> = (Res<'w, NameTags>, Res<'w, ServerTagRange>, Res<'w, HiddenTags>, Option<Res<'w, crate::drink_contest::DrinkScreen>>, Option<Res<'w, crate::drink_world::DrinkWorld>>, ChatSaid<'w>);
+type TagParams<'w> = (Res<'w, NameTags>, Res<'w, ServerTagRange>, Res<'w, HiddenTags>, Option<Res<'w, crate::drink_contest::DrinkScreen>>, Option<Res<'w, crate::drink_world::DrinkWorld>>, ChatSaid<'w>, Option<Res<'w, crate::online::factions::Factions>>);
 
 /// What the chat bubbles read: the chat's lines and the clock they are timed by, and this
 /// player's own view and body (its own bubble, in third person).
@@ -848,7 +851,7 @@ type ChatSaid<'w> = (Option<Res<'w, crate::chat::ChatBox>>, Res<'w, Time<Real>>,
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
-    (tags, range, hidden, drink, stage, (chat, real, control, body)): TagParams,
+    (tags, range, hidden, drink, stage, (chat, real, control, body), factions): TagParams,
     (pings, bars, bodies): MarkSources,
     mates: Res<SocialMates>,
     heads: Res<crate::emotes::MateHeads>,
@@ -910,7 +913,9 @@ fn draw(
                 let bar = if health.is_some() { BarPx::at(ppu * fade.1) } else { BarPx::default() };
                 // What it just wrote in the chat, over its name.
                 let said = chat.and_then(|c| c.said_by(&m.name)).and_then(|line| bubble(now, line));
-                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health, bar, said }, s, Some(OverHead { reference: m.reference, mate: true, top })));
+                // Its faction over its name (§26.122).
+                let faction = factions.as_deref().and_then(|f| f.tag(m.id));
+                want.push((Shown { kind: MarkKind::NameTag, label: m.name.clone(), distance: None, focus: focus(s), fade, health, bar, said, faction }, s, Some(OverHead { reference: m.reference, mate: true, top })));
             }
             // This player's own line, as the server sent it back, over its own body while
             // its view is third person (no name: only the bubble).
@@ -922,7 +927,7 @@ fn draw(
                     if (0.0..=1.0).contains(&s.x) && (0.0..=1.0).contains(&s.y) {
                         // Over a head, so not moved off the HUD's pieces (§26.116); no
                         // puppet has reference 0, so `place` keeps it over this point.
-                        want.push((Shown { kind: MarkKind::NameTag, label: String::new(), distance: None, focus: true, fade: (1.0, 1.0), health: None, bar: BarPx::default(), said: Some(said) }, s, Some(OverHead { reference: 0, mate: true, top })));
+                        want.push((Shown { kind: MarkKind::NameTag, label: String::new(), distance: None, focus: true, fade: (1.0, 1.0), health: None, bar: BarPx::default(), said: Some(said), faction: None }, s, Some(OverHead { reference: 0, mate: true, top })));
                     }
                 }
             }
@@ -935,7 +940,7 @@ fn draw(
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
                 }
-                want.push((Shown { kind: MarkKind::Health, label: bar.label.clone(), distance: None, focus: focus(s), fade, health: Some(bar.health), bar: BarPx::at(ppu * fade.1), said: None }, s, Some(OverHead { reference: bar.reference, mate: false, top })));
+                want.push((Shown { kind: MarkKind::Health, label: bar.label.clone(), distance: None, focus: focus(s), fade, health: Some(bar.health), bar: BarPx::at(ppu * fade.1), said: None, faction: None }, s, Some(OverHead { reference: bar.reference, mate: false, top })));
             }
         }
         for p in pings.0.iter().filter(|p| p.msg.here(loc)) {
@@ -944,7 +949,7 @@ fn draw(
             let Some((s, _)) = on_screen(cam, ct, size, at) else { continue };
             let s = Vec2::new(s.x.clamp(EDGE.x, 1.0 - EDGE.x), s.y.clamp(EDGE.y, 1.0 - EDGE.y));
             let feet = (space::to_bevy(at).distance(eye) / UNITS_PER_FOOT).round() as i64;
-            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0), health: None, bar: BarPx::default(), said: None }, s, None));
+            want.push((Shown { kind: MarkKind::Ping, label: p.label.clone(), distance: Some(format!("{feet} ft")), focus: focus(s), fade: (1.0, 1.0), health: None, bar: BarPx::default(), said: None, faction: None }, s, None));
         }
     }
     let bc = crate::interface::bc_supported(formats.as_deref());
@@ -1044,7 +1049,7 @@ fn draw(
                     }
                 }
             }
-            for text in shown.distance.iter().chain(std::iter::once(&shown.label)).filter(|t| !t.trim().is_empty()) {
+            for text in shown.distance.iter().chain(std::iter::once(&shown.label)).chain(shown.faction.iter()).filter(|t| !t.trim().is_empty()) {
                 let Some(line) = kit.face.font.lines(text.trim(), None).into_iter().next() else { continue };
                 top -= line_h;
                 // With a bar, dark edges: read against a bright sky.
@@ -1214,7 +1219,7 @@ fn mark_box(kit: &Kit, shown: &Shown, sf: f32) -> Rect {
             half = 7.0 * std::f32::consts::SQRT_2;
         }
     }
-    for text in shown.distance.iter().chain(std::iter::once(&shown.label)).filter(|t| !t.trim().is_empty()) {
+    for text in shown.distance.iter().chain(std::iter::once(&shown.label)).chain(shown.faction.iter()).filter(|t| !t.trim().is_empty()) {
         let Some(line) = kit.face.font.lines(text.trim(), None).into_iter().next() else { continue };
         top -= line_h;
         half = half.max(line.width / 2.0);

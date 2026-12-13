@@ -450,6 +450,7 @@ pub(in crate::online) fn lives_server(
         st.bodies.push((body, name(id), now));
         info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; it comes back in {} s at {}", name(id), carried.len(), set.respawn_seconds, points.first().map_or("where it fell (no spawn points)", String::as_str));
         super::scripting::emit(nvf_lua::Event::Death { who: super::scripting::who(online_state, &sessions, id), killer: None });
+        super::factions::died(id);
         if let Some(store) = chars.characters.store() {
             store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, body {body}, {} stacks", pos[0], pos[1], pos[2], carried.len()));
         }

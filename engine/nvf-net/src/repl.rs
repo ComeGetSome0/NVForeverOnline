@@ -49,6 +49,8 @@ pub mod kind {
     pub const PARTY: u8 = 16;
     /// Both ways: the players' houses ([`House`], §26.104, §26.119).
     pub const HOUSE: u8 = 17;
+    /// Both ways: the players' own factions ([`Faction`], §26.122).
+    pub const FACTION: u8 = 18;
 }
 
 /// The lane an item goes on (`crate::rel`, online-server.md §26.52): the operations that
@@ -61,7 +63,7 @@ pub fn lane_of(item: &[u8], from_host: bool) -> crate::rel::Lane {
     use crate::rel::Lane;
     match item {
         [kind::ACCOUNT, 6 | 8, ..] if from_host => Lane::Bulk,
-        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT | kind::TERM | kind::WINDOW | kind::PARTY | kind::HOUSE, ..] => Lane::Ops,
+        [kind::CHAT | kind::NOTICE | kind::GM | kind::TRADE | kind::WAGER | kind::STASH | kind::ACCOUNT | kind::TERM | kind::WINDOW | kind::PARTY | kind::HOUSE | kind::FACTION, ..] => Lane::Ops,
         _ => Lane::State,
     }
 }
@@ -1683,6 +1685,57 @@ pub fn unpack_house(item: &[u8]) -> Option<House> {
     r.0.is_empty().then_some(m)
 }
 
+/// The players' own factions on an online server (online-server.md §26.122; the owner,
+/// 2026-12-13): the server owns them and shows their window itself ([`Window`]); a
+/// player's game only asks for that window and is told which faction each player it may
+/// see is of, for the line over its name tag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Faction {
+    /// Client to server: show this player the factions' window (its faction's, or the one
+    /// a faction is founded in).
+    Open,
+    /// Server to client: `player` is of the faction `name`; empty: of none. Sent for each
+    /// player in the world (the reader itself too) and whenever it changes.
+    Tag { player: crate::net::PlayerId, name: String },
+}
+
+/// The longest name of a faction (bytes).
+pub const FACTION_NAME_MAX: usize = 24;
+
+pub fn pack_faction(m: &Faction) -> Vec<u8> {
+    let mut b = vec![kind::FACTION];
+    match m {
+        Faction::Open => b.push(0),
+        Faction::Tag { player, name } => {
+            b.push(1);
+            b.extend_from_slice(&player.to_le_bytes());
+            let n = cut(name, FACTION_NAME_MAX);
+            b.push(n.len() as u8);
+            b.extend_from_slice(n.as_bytes());
+        }
+    }
+    b
+}
+
+pub fn unpack_faction(item: &[u8]) -> Option<Faction> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::FACTION {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let m = match r.u8()? {
+        0 => Faction::Open,
+        1 => {
+            let player = r.u32()?;
+            let n = r.u8()? as usize;
+            (n <= FACTION_NAME_MAX).then_some(())?;
+            Faction::Tag { player, name: String::from_utf8_lossy(r.take(n)?).into_owned() }
+        }
+        _ => return None,
+    };
+    r.0.is_empty().then_some(m)
+}
+
 /// [`Effect::Rules`]'s `unlocked`: doors' locks open for anyone; containers' too.
 pub const UNLOCK_DOORS: u8 = 1;
 pub const UNLOCK_CONTAINERS: u8 = 2;
@@ -2392,6 +2445,20 @@ mod tests {
         }
         assert_eq!(unpack_house(&pack_party(&Party::Leave)), None);
         assert_eq!(lane_of(&pack_house(&House::Doors { doors: vec![1] }), true), crate::rel::Lane::Ops);
+    }
+
+    /// A faction's messages go there and back; one cut short, or of another kind, is none.
+    #[test]
+    fn faction_messages_round_trip() {
+        for m in [Faction::Open, Faction::Tag { player: 70_002, name: "Desert Rangers".into() }, Faction::Tag { player: 70_002, name: String::new() }] {
+            let b = pack_faction(&m);
+            assert_eq!(unpack_faction(&b), Some(m));
+            assert_eq!(unpack_faction(&b[..b.len() - 1]), None);
+        }
+        assert_eq!(unpack_faction(&pack_party(&Party::Leave)), None);
+        let long = pack_faction(&Faction::Tag { player: 1, name: "x".repeat(60) });
+        assert_eq!(unpack_faction(&long), Some(Faction::Tag { player: 1, name: "x".repeat(FACTION_NAME_MAX) }));
+        assert_eq!(lane_of(&pack_faction(&Faction::Open), false), crate::rel::Lane::Ops);
     }
 
     /// A party's messages go there and back; one cut short, or of another kind, is none.

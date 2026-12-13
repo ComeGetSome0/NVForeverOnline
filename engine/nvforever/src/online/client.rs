@@ -45,6 +45,9 @@ pub(super) fn add(app: &mut App) {
         // The houses as the server tells them, for the panel at a house's door, and what
         // this player buys there (`houses`, §26.119).
         .add_systems(Update, super::houses::houses_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
+        // Each player's faction as the server tells it, for the line over its name tag, and
+        // the key's ask for the factions' window (`faction_tags`, §26.122).
+        .add_systems(Update, super::faction_tags::factions_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         .add_systems(Update, super::script_windows::windows_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         // The server's own terminals: its list, its pages and what this player chooses
         // (`terminals`, §26.59).

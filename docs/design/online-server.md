@@ -8447,3 +8447,95 @@ two presses, the caps taken and the panel turned to "Your house" within a second
 caps; the confirmation gone after five seconds and when the crosshair leaves the door;
 no notice at the top on coming near a door; the door of one's own house still opened by
 Activate; with a controller, the button's name in the line.
+
+### 26.122 The players' own factions: founded for caps, run in a window, named over the heads (2026-12-13, online/factions-0)
+
+The owner, 2026-12-13: factions are needed, with a window to run one; a faction is founded
+only for N caps; the window shows the faction's figures and runs it; the faction's name
+stands over its players. Guilds of players, then: nothing of the data files' own factions
+(FACT records, a player's standing with them) is touched. Branch `online/factions-0` (from
+`online/p1-server` 52db5e304; protocol 196, schema 15). [design] throughout; clippy and
+the unit tests only, no build and no live check (batch testing): what a batch must look at
+is listed at the end. This is the first stage; what is left for later is listed too.
+
+**A faction** (`server::factions`, its rules in `Book`, apart from the frame) has a name, a
+leader, officers and members. A character is of one faction at most. Founding one takes
+`price` caps from the founder as one operation (`ops`, kind `faction-found`); joining costs
+nothing. Its name is 3 to 24 characters of Latin letters, digits, spaces, `-`, `'` and
+`.`, one faction's whatever its case: the interface's font draws no Cyrillic yet, and a
+name over a head must be read by everyone. The ranks:
+
+- **Leader**: everything an officer does; makes a member an officer and back; removes
+  officers; hands the faction over to another of it (and is an officer of it then);
+  disbands it (the caps are not given back). The leader does not leave: it hands the
+  faction over first, or disbands it.
+- **Officer**: invites players; removes members.
+- **Member**: leaves.
+
+An invitation goes to a player of no faction who is in the world, waits five minutes for
+its answer and is void when the faction is full or gone.
+
+**Kept** in the database (`nvf_store`, schema 15): `faction` (number, name, when founded,
+its members' kills and deaths), `faction_member` (the character's public id, its faction,
+rank, since when, and its name as last seen, so a member away is listed by name) and
+`faction_log` (founded, joined, left, removed, a rank, a new leader, disbanded: who and
+when). Read at the server's start, held in memory, each change written at once; the kills
+and deaths once a second when they changed.
+
+**The window** is the server's own, drawn by the player's game as a script's is
+(`repl::Window`, nvf-play `script_window`, §26.63): no new screen in the client, and the
+server alone decides what a press does. F6 in the game (`repl::Faction::Open`) or the
+chat's `/faction` opens it. Its ids start with `faction`, which a script's window may not
+use (`scripting` refuses it); `factions_server` takes those presses before the scripts
+take theirs.
+
+- One of no faction reads what founding costs and what it carries, the factions there are
+  (name, members, leader), types a name and presses Found; the server asks once more
+  ("Found the faction X for N caps?") before the caps go. With an invitation it also has
+  Join and Decline.
+- One of a faction reads its figures: its leader, its members of how many at most and how
+  many are in the world now, when it was founded, the NPCs and creatures its members
+  killed and how often they died while of it, and its own rank; then its members as a list
+  (name, rank, "here" for one in the world), the leader first. The buttons are its rank's:
+  Invite (a list of the players of no faction in the world, to pick one), Promote, Demote,
+  Remove, Hand over, Disband, Leave, Close. Remove, Hand over, Leave and Disband ask once
+  more. After a press the window is shown again with what happened at its top.
+
+The chat also takes `/faction accept`, `/faction decline` and `/faction invite <player>`.
+Those a change concerns are told in a notice (invited, removed, a new rank; the members in
+the world: one joined, left, a new leader, disbanded). The operator has `factions`,
+`faction info <name>` and `faction disband <name>`.
+
+**Over the heads.** Once a second the server tells each player the faction of every player
+in the world that it was not told yet (`repl::Faction::Tag`: the player's public id and the
+name, empty for none; one gone from the world is taken back). The player's game
+(`nvf_play::online::factions`) keeps them, and `world_marks` writes `<Name>` as a line over
+that player's name, under what it wrote in the chat, in the name's colour and with its
+fade: seen where the name tag is seen (in sight, in range, not sneaking or cloaked). A
+player does not see its own.
+
+**Settings**: server.toml's `[faction]`: `enabled` (on), `price` (5000 caps),
+`max-members` (30, at most 64: the window's list).
+
+Chosen here, for the owner to confirm: the three ranks and what each may do; no refund on
+disbanding; an invitation needs the player in the world; five minutes to answer; the name's
+rules; the tag as `<Name>` over the name; F6; the default price and size.
+
+Not done yet: a treasury (caps of the faction), a faction's own chat channel, no harm
+between its members, a faction's house or base, kills of other players in the figures (the
+server does not yet know who killed a player), ranks with names of the faction's own, the
+figures in the server's window, Lua's events. The words are English only.
+
+Verified: clippy -D warnings (nvforever, nvf-play, nvf-net, nvf-store); the unit tests of
+`repl` (the faction's messages there and back), of `nvf_store` (a faction kept with its
+members and its log), of the rules (founding, invitations, ranks, removing, handing over,
+disbanding, what is read back, the windows' buttons for each rank) and of the settings.
+
+A batch must look at: F6 and `/faction` open the window; founding with too few caps, with
+a taken name, with a Cyrillic name; founding with enough (the caps gone once, the window
+turned to the faction's); an invitation taken by a second player (notice, Join in its
+window, the member's line, "here"); Promote, Demote, Remove, Hand over, Leave, Disband and
+their questions; the name over the other player's head (above its name, under a chat
+bubble, gone when it is removed), nothing over one of no faction; the server restarted:
+the faction, its members and their ranks are back; a script's window (the daily reward)
+still works; `factions` and `faction disband` in the server's console.

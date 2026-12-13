@@ -234,6 +234,9 @@ pub struct Kept {
     /// The server: the properties the database kept (`server::housing`, §26.104), read
     /// with it and taken by the houses' first round.
     pub(in crate::online) housing_rows: Option<super::server::housing::Rows>,
+    /// The server: the players' factions the database kept (`server::factions`, §26.122),
+    /// read as it is opened and taken by the factions' first frame.
+    pub(in crate::online) faction_rows: Option<super::server::factions::Rows>,
     /// The server: players who left, their characters as last kept and as their stand-ins
     /// had them then.
     leaving: Vec<(Last, Option<fnv_game::online::character::OnlineCharacter>)>,
@@ -825,6 +828,14 @@ fn open_store(k: &mut Kept) {
                     k.housing_rows = Some(rows);
                 }
                 Err(e) => error!("characters: the properties could not be read: {e} (every house is for sale this run)"),
+            }
+            // The players' own factions and their members (§26.122).
+            match super::server::factions::Rows::read(&s) {
+                Ok(rows) => {
+                    info!("characters: {} factions read", rows.len());
+                    k.faction_rows = Some(rows);
+                }
+                Err(e) => error!("characters: the factions could not be read: {e} (none this run)"),
             }
             k.store = Some(nvf_store::StoreThread::spawn(s));
         }
