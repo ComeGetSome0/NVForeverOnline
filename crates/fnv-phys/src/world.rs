@@ -499,8 +499,12 @@ pub struct PhysWorld {
     pub(crate) grip: Option<crate::grab::Grip>,
     /// New actors' hit volumes get colliders of no body (`crate::actors`; on by default).
     pub(crate) standalone_hit_volumes: bool,
-    /// Standalone hit-volume colliders written since the last refresh or step: (collider,
-    /// actor body, pose on the body), placed by `flush_hit_volumes`.
+    /// Hit-volume colliders inserted or removed since the last full broad-phase
+    /// registration (`detect`/`step`), requiring a full pass before fast `set_aabb`
+    /// updates may run [design].
+    pub(crate) hitvol_colliders_changed: bool,
+    /// Hit-volume colliders written since the last refresh or step: (collider, actor body,
+    /// pose on the body), placed by `flush_hit_volumes` / `flush_hit_volumes_fast`.
     pub(crate) hitvol_pending: Vec<(ColliderHandle, RigidBodyHandle, Pose)>,
     /// [`Stats::solver_us`], milliseconds.
     pub(crate) solver_ms: [f64; 6],
@@ -574,6 +578,7 @@ impl PhysWorld {
             water: Default::default(),
             grip: None,
             standalone_hit_volumes: true,
+            hitvol_colliders_changed: false,
             hitvol_pending: Vec::new(),
             solver_ms: [0.0; 6],
             before: Default::default(),
@@ -1057,6 +1062,23 @@ impl PhysWorld {
         n
     }
 
+    /// Wake reference `form_id`'s dynamic bodies, added asleep ([`PreparedRef::asleep`]):
+    /// they fall, or settle, from where they are. For a reference a script enables
+    /// (nvf-play `PhysState::sync_ref`, #5331). Returns how many bodies were woken.
+    pub fn wake_ref(&mut self, form_id: u32) -> usize {
+        let bodies = self.refs.get(&form_id).cloned().unwrap_or_default();
+        let mut woken = 0;
+        for b in bodies {
+            if let Some(body) = self.w.bodies.get_mut(b).filter(|x| x.is_dynamic()) {
+                body.wake_up(true);
+                // A query before the next step must not lose the wake-up (`update_queries`).
+                self.struck.push(b);
+                woken += 1;
+            }
+        }
+        woken
+    }
+
     /// Strike a reference's dynamic body at `at` with `impulse` (mass × game units per
     /// second), as a shot that hits loose clutter does (combat) [design]: the body nearest
     /// to `at` gains `impulse ÷ mass` of speed, at most `max_dv`, and is turned as a blow
@@ -1126,6 +1148,13 @@ impl PhysWorld {
     /// wall ~97 units off the camera target's origin, Classic Inspiration's photo
     /// targets [observed]). `None` without colliders.
     pub fn ref_collision_middle(&self, form_id: u32) -> Option<[f32; 3]> {
+        let (lo, hi) = self.ref_collision_box(form_id)?;
+        Some([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0])
+    }
+
+    /// The bounding box (least and greatest corner) of a reference's colliders, game
+    /// units. `None` without colliders.
+    pub fn ref_collision_box(&self, form_id: u32) -> Option<([f32; 3], [f32; 3])> {
         let k = self.k;
         let colliders = self.refs.get(&form_id)?.iter().filter_map(|&b| self.w.bodies.get(b)).flat_map(|b| b.colliders().iter().copied());
         let (lo, hi) = colliders.filter_map(|c| self.w.colliders.get(c).map(|c| c.compute_aabb())).fold((None::<[f32; 3]>, None::<[f32; 3]>), |(lo, hi), a| {
@@ -1133,7 +1162,7 @@ impl PhysWorld {
             (Some(lo.map_or(m, |l| [l[0].min(m[0]), l[1].min(m[1]), l[2].min(m[2])])), Some(hi.map_or(x, |h| [h[0].max(x[0]), h[1].max(x[1]), h[2].max(x[2])])))
         });
         let (lo, hi) = (lo?, hi?);
-        Some([(lo[0] + hi[0]) / 2.0 / k, (lo[1] + hi[1]) / 2.0 / k, (lo[2] + hi[2]) / 2.0 / k])
+        Some((lo.map(|v| v / k), hi.map(|v| v / k)))
     }
 
     /// The Havok material code of a reference's first collider that has one (a convex
@@ -1155,8 +1184,14 @@ impl PhysWorld {
     /// Lift every body of a reference by `dz` game units, as a placement (a teleport: each
     /// body wakes, and the next query sees it there). How many bodies moved.
     pub fn lift_ref(&mut self, form_id: u32, dz: f32) -> usize {
+        self.shift_ref(form_id, [0.0, 0.0, dz])
+    }
+
+    /// Move every body of a reference by `by` game units, as [`PhysWorld::lift_ref`] does
+    /// upwards. How many bodies moved.
+    pub fn shift_ref(&mut self, form_id: u32, by: [f32; 3]) -> usize {
         let Some(bodies) = self.refs.get(&form_id).cloned() else { return 0 };
-        let by = Vector::Z * dz * self.k;
+        let by = vec3(by) * self.k;
         let mut moved = 0;
         for b in bodies {
             let Some(body) = self.w.bodies.get_mut(b) else { continue };
@@ -1261,6 +1296,7 @@ impl PhysWorld {
         }
         self.dirty_by = 0;
         self.dirty = false;
+        self.hitvol_colliders_changed = false;
         self.new_bodies.clear();
         self.struck.clear();
         self.steps += 1;
@@ -1299,9 +1335,24 @@ impl PhysWorld {
     /// [`PhysWorld::update_queries`], counted for `by` in [`RefreshStats`] (the same work
     /// whoever asks).
     pub fn update_queries_for(&mut self, by: QueryConsumer) {
+        const HITVOL: u8 = 1 << DirtyBy::HitVolume as u8;
         if self.dirty {
             // Only when there is work: this is called before every query.
             let _span = tracing::info_span!("phys::query_refresh").entered();
+            // Hit-volume-only dirty marks (`NO_CONTACTS` capsules, standalone or attached)
+            // can update their BVH leaves directly via `BroadPhaseBvh::set_aabb` without
+            // running a full zero-dt narrow-phase and island repair pass [design].
+            if self.dirty_by == HITVOL
+                && self.new_bodies.is_empty()
+                && self.pending_sleep.is_empty()
+                && self.struck.is_empty()
+                && self.flush_hit_volumes_fast()
+            {
+                self.count_refresh(by);
+                self.dirty = false;
+                self.dirty_by = 0;
+                return;
+            }
             self.count_refresh(by);
             // Standalone hit volumes written since the last refresh (`crate::actors`).
             self.flush_hit_volumes();
@@ -1374,6 +1425,8 @@ impl PhysWorld {
             let repaired = self.repair_islands();
             self.refresh_stats.repair_islands += repaired as u64;
             self.dirty = false;
+            self.dirty_by = 0;
+            self.hitvol_colliders_changed = false;
             if !self.w.quarantine().is_empty() {
                 self.handle_quarantine();
             }
@@ -1528,6 +1581,7 @@ impl PhysWorld {
             water: self.water.clone(),
             grip: self.grip.clone(),
             standalone_hit_volumes: self.standalone_hit_volumes,
+            hitvol_colliders_changed: self.hitvol_colliders_changed,
             hitvol_pending: self.hitvol_pending.clone(),
             solver_ms: self.solver_ms,
             before: self.before.clone(),

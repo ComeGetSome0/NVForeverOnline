@@ -13,14 +13,14 @@
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{self, Calendar};
-use crate::form::FormId;
+use crate::form::{FormId, FormMap};
 use crate::forms::{BaseData, FormStore, ItemKind, LeveledEntry, SPECIAL};
 use crate::inventory::{unequipped, Extra, Inventory, Pick};
 use crate::leveled::{self, LeveledError};
-use crate::refs::{PlacedRef, RefTable};
+use crate::refs::{EnableParent, PlacedHot, PlacedRef, RefTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SimConfig {
@@ -239,6 +239,13 @@ pub struct RefState {
     /// given collision as a dropped item (#2186).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub shot: bool,
+    /// A dropped item still at the place the drop put it: the point it was dropped from,
+    /// its holder's position at the item's height. The engine checks the way from there to
+    /// the item before it gives the item collision, so an item put [`DROP_AHEAD`] in front
+    /// of a holder facing a wall is not left in or behind the wall (#6804); it is cleared
+    /// once the item moves. Saved with the reference.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dropped_from: Option<[f32; 3]>,
 }
 
 impl RefState {
@@ -551,6 +558,72 @@ pub struct TemporarySceneBase {
     pub model_override: Option<String>,
 }
 
+/// Lazy incremental cell -> materialised-refs index so `GetFirstRef`/`GetRefs` cell
+/// walks avoid scanning every materialised reference in `World::refs` [design].
+#[derive(Default)]
+struct ChangedCellIndex {
+    built: bool,
+    by_cell: FormMap<Vec<FormId>>,
+    ref_cell: FormMap<Option<FormId>>,
+    dirty: Vec<FormId>,
+}
+
+impl ChangedCellIndex {
+    #[inline]
+    fn mark_dirty(&mut self, id: FormId) {
+        if self.built {
+            self.dirty.push(id);
+        }
+    }
+
+    fn sync(&mut self, refs: &FormMap<RefState>) {
+        if !self.built {
+            self.by_cell.clear();
+            self.ref_cell.clear();
+            self.dirty.clear();
+            for (&id, s) in refs {
+                self.ref_cell.insert(id, s.cell);
+                if let Some(c) = s.cell {
+                    self.by_cell.entry(c).or_default().push(id);
+                }
+            }
+            self.built = true;
+            return;
+        }
+        if self.dirty.is_empty() {
+            return;
+        }
+        for id in self.dirty.drain(..) {
+            let new_cell = refs.get(&id).and_then(|s| s.cell);
+            let old_cell = self.ref_cell.get(&id).copied().flatten();
+            if old_cell == new_cell {
+                if new_cell.is_none() && !refs.contains_key(&id) {
+                    self.ref_cell.remove(&id);
+                }
+                continue;
+            }
+            if let Some(old) = old_cell {
+                if let Some(bucket) = self.by_cell.get_mut(&old) {
+                    if let Some(pos) = bucket.iter().position(|&x| x == id) {
+                        bucket.swap_remove(pos);
+                    }
+                    if bucket.is_empty() {
+                        self.by_cell.remove(&old);
+                    }
+                }
+            }
+            if let Some(new) = new_cell {
+                self.by_cell.entry(new).or_default().push(id);
+                self.ref_cell.insert(id, Some(new));
+            } else if refs.contains_key(&id) {
+                self.ref_cell.insert(id, None);
+            } else {
+                self.ref_cell.remove(&id);
+            }
+        }
+    }
+}
+
 pub struct World<'a> {
     pub forms: &'a FormStore,
     pub placed: &'a RefTable,
@@ -558,7 +631,13 @@ pub struct World<'a> {
     /// The player's level as item rolls read it ([`World::set_player_level`]); `None`:
     /// [`SimConfig::player_level`]. Not saved: the game sets it on a load and on each tick.
     roll_level: Option<u16>,
-    refs: BTreeMap<FormId, RefState>,
+    /// O(1) runtime reference table keyed by `FastFormIdHasher`; deterministic FormID-ordered
+    /// iteration (`changed`, `created`, `snapshot`, `restock_merchants`) walks `sorted_refs`
+    /// [design].
+    refs: FormMap<RefState>,
+    sorted_refs: std::collections::BTreeSet<FormId>,
+    /// Lazy incremental cell -> materialised-refs index synced on demand [design].
+    cell_index: std::sync::Mutex<ChangedCellIndex>,
     temporary_scene_bases: BTreeMap<FormId, TemporarySceneBase>,
     /// Globals set at run time (scripts, the clock); others keep their authored value.
     globals: BTreeMap<FormId, f32>,
@@ -655,7 +734,18 @@ pub struct World<'a> {
     /// `enabled` or `deleted`. Not saved; every
     /// world starts from a number no other world of this process used, as
     /// `lock_serial`.
+    /// Monotonic serial bumped on any change to a reference's `enabled` or `deleted` flag.
     presence_serial: u64,
+    /// Unique per-`World` epoch initialized alongside `presence_serial` so incremental
+    /// presence consumers detect a replaced `World` [design].
+    presence_epoch: u64,
+    /// Serial of the latest bulk or enable-parent-topology presence change; any incremental
+    /// consumer whose cursor is older than this falls back to a full scan [design].
+    presence_full_serial: u64,
+    /// Bounded monotonic log of `(presence_serial, id)` for placed references and
+    /// script-assigned dynamic enable parents. Other runtime references cannot change
+    /// an authored door or obstacle's presence [design].
+    presence_log: Vec<(u64, FormId)>,
     /// Session-only `SetContainerRespawns` overrides: container base → whether it respawns,
     /// over its `CONT` record's `Respawns` flag (`World::container_respawns`,
     /// `World::set_container_respawns`). Kept for the session, not saved ([`WorldSession`])
@@ -668,11 +758,30 @@ pub struct World<'a> {
     /// its XESP (`None`: removed) [documented: SetEnableParent]. Not saved [hypothesis: the
     /// page does not say the change is savebaked].
     enable_parent_edits: BTreeMap<FormId, Option<crate::refs::EnableParent>>,
+    /// Runtime references currently named by script-assigned enable-parent links.
+    dynamic_enable_parents: BTreeSet<FormId>,
     /// References DisableAlt or EnableAlt set: their own enable flag counts, whatever their
     /// enable parent says [documented: DisableAlt, EnableAlt, "Ignores Disable's limitation
     /// of being unable to disable references that have an Enable Parent"; hypothesis: until
     /// SetEnableParent changes their parent]. Not saved.
     own_enable: std::collections::BTreeSet<FormId>,
+    /// Monotonic identity for this `World` instance, used by caches that track incremental
+    /// reference mutations against `World::refs`.
+    instance_id: u64,
+    /// References inserted into, removed from, or mutably borrowed via `World::refs` since
+    /// the last [`World::take_touched_refs`].
+    touched_refs: std::collections::BTreeSet<FormId>,
+    /// Unique per-world epoch for dynamic-reference caches (`dropped::sync_drawn`,
+    /// `mines::tick`), starting from `next_world_serial()` [design].
+    created_epoch: u64,
+    /// Monotonic counter bumped only for non-actor dynamic references (dropped items,
+    /// markers, thrown mines, etc.) so walking spawned NPCs do not invalidate
+    /// `dropped::sync_drawn` or `mines::tick` [design].
+    non_actor_created_gen: u64,
+    /// Candidate non-actor dynamic references (`>= FormId::FIRST_DYNAMIC`, not NPC_/CREA/LVLN/LVLC)
+    /// currently present in `self.refs`, so `dropped::sync_drawn` iterates O(non-actor drops)
+    /// instead of scanning thousands of dynamic actors [design].
+    non_actor_created: std::collections::BTreeSet<FormId>,
     next_dynamic: u32,
     rng: ChaCha8Rng,
     /// Online replication (docs/design/online-replication.md §6.1): the references whose
@@ -690,7 +799,9 @@ impl<'a> World<'a> {
             placed,
             cfg,
             roll_level: None,
-            refs: BTreeMap::new(),
+            refs: FormMap::default(),
+            sorted_refs: std::collections::BTreeSet::new(),
+            cell_index: std::sync::Mutex::new(ChangedCellIndex::default()),
             temporary_scene_bases: BTreeMap::new(),
             globals: BTreeMap::new(),
             fine_clock: clock::FineClock::default(),
@@ -724,14 +835,34 @@ impl<'a> World<'a> {
             lock_serial: serial,
             instance_id: serial,
             presence_serial: serial,
+            presence_epoch: serial,
+            presence_full_serial: serial,
+            presence_log: Vec::new(),
             container_respawns: BTreeMap::new(),
             zone_session: ZoneSession::default(),
             enable_parent_edits: BTreeMap::new(),
+            dynamic_enable_parents: BTreeSet::new(),
             own_enable: std::collections::BTreeSet::new(),
+            instance_id: serial,
+            touched_refs: std::collections::BTreeSet::new(),
+            created_epoch: serial,
+            non_actor_created_gen: 1,
+            non_actor_created: std::collections::BTreeSet::new(),
             next_dynamic: FormId::FIRST_DYNAMIC.0,
             rng: ChaCha8Rng::seed_from_u64(cfg.seed),
             touched: None,
         }
+    }
+
+    /// Unique monotonic ID of this `World` instance.
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    /// Drain references inserted into, removed from, or mutably borrowed in `World::refs`
+    /// since the last call.
+    pub fn take_touched_refs(&mut self) -> std::collections::BTreeSet<FormId> {
+        std::mem::take(&mut self.touched_refs)
     }
 
     /// Keep (or stop keeping) the references whose state is reached for writing, for a
@@ -798,6 +929,43 @@ impl<'a> World<'a> {
 
     pub fn config(&self) -> SimConfig {
         self.cfg
+    }
+
+    /// Unique per-world epoch for dynamic-reference caches [design].
+    pub fn created_epoch(&self) -> u64 {
+        self.created_epoch
+    }
+
+    /// Monotonic revision bumped whenever a non-actor dynamic reference is created or
+    /// mutated [design].
+    pub fn non_actor_created_gen(&self) -> u64 {
+        self.non_actor_created_gen
+    }
+
+    /// Dynamic references (`>= FormId::FIRST_DYNAMIC`) whose base is not an actor or
+    /// actor leveled list, for `dropped::sync_drawn` [design].
+    pub fn non_actor_created(&self) -> impl Iterator<Item = (FormId, &RefState)> {
+        self.non_actor_created.iter().filter_map(|&id| self.refs.get(&id).map(|s| (id, s)))
+    }
+
+    #[inline]
+    fn is_actor_sig(&self, base: FormId) -> bool {
+        self.forms.sig(base).is_some_and(|s| matches!(&s, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"))
+    }
+
+    #[inline]
+    fn note_dynamic_touch(&mut self, id: FormId, base: Option<FormId>) {
+        if id >= FormId::FIRST_DYNAMIC {
+            let is_actor = base.is_some_and(|b| self.is_actor_sig(b));
+            if !is_actor {
+                self.non_actor_created_gen = self.non_actor_created_gen.wrapping_add(1);
+                if self.refs.contains_key(&id) || base.is_some() {
+                    self.non_actor_created.insert(id);
+                } else {
+                    self.non_actor_created.remove(&id);
+                }
+            }
+        }
     }
 
     /// Hardcore mode turned on or off while the game runs (`fnv_game::Game::set_hardcore`,
@@ -886,13 +1054,25 @@ impl<'a> World<'a> {
     }
 
     /// State of a reference that has already been materialised.
+    #[inline]
     pub fn peek(&self, id: FormId) -> Option<&RefState> {
         self.refs.get(&id)
     }
 
     /// Materialised references in FormID order.
-    pub fn changed(&self) -> impl Iterator<Item = (FormId, &RefState)> {
-        self.refs.iter().map(|(&k, v)| (k, v))
+    pub fn changed(&self) -> impl ExactSizeIterator<Item = (FormId, &RefState)> {
+        self.sorted_refs.iter().map(|&k| (k, &self.refs[&k]))
+    }
+
+    /// Materialised references currently residing in `cell`, appended to `out` (unsorted;
+    /// callers sort/dedup alongside placed refs). Uses an O(1) incremental cell index
+    /// instead of scanning all materialised refs [design].
+    pub fn changed_in_cell(&self, cell: FormId, out: &mut Vec<FormId>) {
+        let mut idx = self.cell_index.lock().unwrap_or_else(|e| e.into_inner());
+        idx.sync(&self.refs);
+        if let Some(bucket) = idx.by_cell.get(&cell) {
+            out.extend_from_slice(bucket);
+        }
     }
 
     /// [design, #2538] The applicable lock (`World::lock_source`), from runtime state
@@ -930,6 +1110,11 @@ impl<'a> World<'a> {
         if let Some(t) = self.touched.as_mut() {
             t.insert(id);
         }
+        if id >= FormId::FIRST_DYNAMIC {
+            if let Some(base) = self.refs.get(&id).map(|r| r.base) {
+                self.note_dynamic_touch(id, Some(base));
+            }
+        }
         if !self.refs.contains_key(&id) {
             if self.deleted_created.contains_key(&id) {
                 return Err(SimError::Deleted(id));
@@ -942,10 +1127,13 @@ impl<'a> World<'a> {
             // moves it.
             let as_placed = self.placed.get(id).is_some_and(|p| s.enabled() == !p.initially_disabled() && !s.deleted());
             self.refs.insert(id, s);
+            self.sorted_refs.insert(id);
             if !as_placed {
-                self.presence_serial += 1;
+                self.note_presence(Some(id));
             }
         }
+        self.touched_refs.insert(id);
+        self.cell_index.get_mut().unwrap_or_else(|e| e.into_inner()).mark_dirty(id);
         Ok(self.refs.get_mut(&id).expect("inserted above"))
     }
 
@@ -1021,6 +1209,7 @@ impl<'a> World<'a> {
             player_drop: false,
             made_at: None,
             shot: false,
+            dropped_from: None,
             outfitted: false,
         })
     }
@@ -1138,9 +1327,18 @@ impl<'a> World<'a> {
             }
         }
         // A weapon held in the hands before one thrown or laid, then the highest damage.
+        // A 0%-condition broken weapon is skipped as broken armour is (#7054): outfitting
+        // sets it equipped without `World::equip`'s broken check, and a review would pick
+        // it, have `equip` refuse it and try nothing else [design: the owner's rule,
+        // 2026-10-11, at `World::equip`: NPCs never equip a broken weapon]. The unit in use
+        // is judged (the one held, else the one `set_equipped` takes, sound units first),
+        // so a stack with a sound unit stays a choice and one with no condition is whole.
         let mut weapon: Option<((bool, f32), FormId)> = None;
         for &i in &carried {
             let Some(it) = self.forms.item(i).filter(|it| it.kind == ItemKind::Weapon && it.drawable && !it.not_for_npcs) else { continue };
+            if inv.condition_in_use(i).is_none_or(|c| c <= 0.0) {
+                continue;
+            }
             let key = (!it.thrown, it.weapon_damage.unwrap_or(0.0));
             if weapon.is_none_or(|(best, _)| (key.0 && !best.0) || (key.0 == best.0 && key.1 > best.1)) {
                 weapon = Some((key, i));
@@ -1169,7 +1367,8 @@ impl<'a> World<'a> {
     /// cause them to review their inventory and equip the best armor and weapon they
     /// have" [documented: GECK wiki AddItem notes]. Best is the outfitting's own choice
     /// ([`World::equip_default`]); each chosen item not yet equipped is equipped, taking
-    /// off what shares its slot (a weapon replaces the weapon held). A broken weapon or a
+    /// off what shares its slot (a weapon replaces the weapon held). A broken weapon is
+    /// never the choice, so a sound one replaces one that broke in the hands (#7054); a
     /// locked slot keeps what is there. Before the actor's first outfitting nothing happens
     /// (that outfitting chooses from everything it then carries). Returns each item put
     /// on with what came off for it (the caller runs OnEquip and OnUnequip).
@@ -1292,10 +1491,12 @@ impl<'a> World<'a> {
             return Ok(());
         };
         let due: Vec<(FormId, FormId)> = self
-            .refs
+            .sorted_refs
             .iter()
-            .filter(|&(&id, s)| !s.deleted() && self.restocks(id, s.base))
-            .map(|(&id, s)| (id, s.base))
+            .filter_map(|&id| {
+                let s = &self.refs[&id];
+                (!s.deleted() && self.restocks(id, s.base)).then_some((id, s.base))
+            })
             .collect();
         for (id, base) in due {
             let inv = self.roll_inventory(base, self.item_level(id))?;
@@ -1736,8 +1937,11 @@ impl<'a> World<'a> {
             };
             let id = FormId(self.next_dynamic);
             self.next_dynamic += 1;
-            self.presence_serial += 1;
+            self.note_presence(Some(id));
             self.touch(id);
+            self.touched_refs.insert(id);
+            self.sorted_refs.insert(id);
+            self.cell_index.get_mut().unwrap_or_else(|e| e.into_inner()).mark_dirty(id);
             self.refs.insert(
                 id,
                 RefState {
@@ -1761,8 +1965,10 @@ impl<'a> World<'a> {
                     player_drop: from == FormId::PLAYER_REF,
                     made_at: None,
                     shot: false,
+                    dropped_from: Some([holder.pos[0], holder.pos[1], pos[2]]),
                 },
             );
+            self.note_dynamic_touch(id, Some(item));
             out.push(id);
         }
         Ok(out)
@@ -2093,53 +2299,134 @@ impl<'a> World<'a> {
     /// [hypothesis: GECK wiki "Enable Parent"; to be captured] Does not materialise
     /// anything, so it never consumes randomness.
     pub fn is_enabled(&self, id: FormId) -> Result<bool, SimError> {
-        let own = |w: &World, id: FormId| -> Option<bool> {
-            match w.refs.get(&id) {
-                Some(s) => Some(s.enabled()),
-                None => w.placed.get(id).map(|p| !p.initially_disabled()),
-            }
+        self.enabled_inner(id, false)
+    }
+
+    /// Whether the reference exists, has not been deleted, and is effectively enabled.
+    pub fn present(&self, id: FormId) -> bool {
+        self.present_or(id, false)
+    }
+
+    /// Use the caller's presence policy for reference kinds absent from the simulation.
+    pub fn present_or(&self, id: FormId, untracked: bool) -> bool {
+        self.enabled_inner(id, true).unwrap_or(untracked)
+    }
+
+    fn enabled_inner(&self, id: FormId, require_present: bool) -> Result<bool, SimError> {
+        let state = self.refs.get(&id);
+        if require_present && state.is_some_and(RefState::deleted) {
+            return Ok(false);
+        }
+        let own_override = !self.own_enable.is_empty() && self.own_enable.contains(&id);
+        let edit = self.enable_parent_edits.get(&id);
+        let placed = if state.is_none() || (!own_override && edit.is_none()) {
+            self.placed.hot(id).map(|(_, row)| row)
+        } else {
+            None
         };
-        let start = own(self, id).ok_or(SimError::UnknownRef(id))?;
+        let start = state
+            .map(RefState::enabled)
+            .or_else(|| placed.map(|p| p.flags & PlacedHot::DISABLED == 0))
+            .ok_or(SimError::UnknownRef(id))?;
+        let Some(mut parent) = Self::effective_parent(placed, own_override, edit) else {
+            return Ok(start);
+        };
         let mut invert = false;
-        let mut cur = id;
-        let mut seen = vec![id];
+        let mut seen_inline = [FormId(0); 8];
+        seen_inline[0] = id;
+        let mut seen_len = 1;
+        let mut seen_overflow = Vec::new();
         loop {
-            let parent = if self.own_enable.contains(&cur) { None } else { self.enable_parent(cur) };
-            let Some(ep) = parent else {
-                return Ok(own(self, cur).unwrap_or(start) ^ invert);
-            };
-            if seen.contains(&ep.reference) || own(self, ep.reference).is_none() {
+            let (cur, slot, opposite) = parent;
+            if seen_inline[..seen_len].contains(&cur) || seen_overflow.contains(&cur) {
                 return Ok(start);
             }
-            invert ^= ep.opposite;
-            seen.push(ep.reference);
-            cur = ep.reference;
+            if seen_len < seen_inline.len() {
+                seen_inline[seen_len] = cur;
+                seen_len += 1;
+            } else {
+                seen_overflow.push(cur);
+            }
+
+            let state = self.refs.get(&cur);
+            let own_override = !self.own_enable.is_empty() && self.own_enable.contains(&cur);
+            let edit = self.enable_parent_edits.get(&cur);
+            let placed = if state.is_none() || (!own_override && edit.is_none()) {
+                if slot != PlacedHot::NO_SLOT {
+                    Some(self.placed.hot_at(slot))
+                } else {
+                    self.placed.hot(cur).map(|(_, row)| row)
+                }
+            } else {
+                None
+            };
+            let Some(enabled) = state
+                .map(RefState::enabled)
+                .or_else(|| placed.map(|p| p.flags & PlacedHot::DISABLED == 0))
+            else {
+                return Ok(start);
+            };
+            invert ^= opposite;
+            match Self::effective_parent(placed, own_override, edit) {
+                Some(next) => parent = next,
+                None => return Ok(enabled ^ invert),
+            }
+        }
+    }
+
+    fn effective_parent(
+        placed: Option<PlacedHot>,
+        own_override: bool,
+        edit: Option<&Option<EnableParent>>,
+    ) -> Option<(FormId, u32, bool)> {
+        if own_override {
+            None
+        } else if let Some(edit) = edit {
+            edit.map(|p| (p.reference, PlacedHot::NO_SLOT, p.opposite))
+        } else {
+            let row = placed.filter(|row| row.flags & PlacedHot::HAS_PARENT != 0)?;
+            Some((row.parent_id, row.parent_slot, row.flags & PlacedHot::OPPOSITE != 0))
         }
     }
 
     /// A reference's enable parent: SetEnableParent's for the session, else its XESP.
+    #[inline]
     pub fn enable_parent(&self, id: FormId) -> Option<crate::refs::EnableParent> {
-        match self.enable_parent_edits.get(&id) {
-            Some(e) => *e,
-            None => self.placed.get(id).and_then(|p| p.enable_parent),
+        if !self.enable_parent_edits.is_empty() {
+            if let Some(e) = self.enable_parent_edits.get(&id) {
+                return *e;
+            }
         }
+        let (_, row) = self.placed.hot(id)?;
+        (row.flags & PlacedHot::HAS_PARENT != 0).then_some(EnableParent {
+            reference: row.parent_id,
+            opposite: row.flags & PlacedHot::OPPOSITE != 0,
+            pop_in: row.flags & PlacedHot::POP_IN != 0,
+        })
     }
 
     /// SetEnableParent: `parent` (none: no parent) in place of the record's, not
     /// opposite, for the session; the reference follows it again even after DisableAlt
     /// or EnableAlt [hypothesis].
     pub fn set_enable_parent(&mut self, id: FormId, parent: Option<FormId>) {
-        let pop_in = self.enable_parent(id).is_some_and(|e| e.pop_in);
+        let previous = self.enable_parent(id);
+        let pop_in = previous.is_some_and(|e| e.pop_in);
         self.enable_parent_edits.insert(id, parent.map(|reference| crate::refs::EnableParent { reference, opposite: false, pop_in }));
+        if previous.is_some_and(|e| e.reference.is_dynamic()) || parent.is_some_and(FormId::is_dynamic) {
+            self.dynamic_enable_parents = self.enable_parent_edits.values()
+                .filter_map(|edit| edit.map(|e| e.reference))
+                .filter(|r| r.is_dynamic())
+                .collect();
+        }
         self.own_enable.remove(&id);
-        self.presence_serial += 1;
+        self.note_presence(None);
     }
 
     /// DisableAlt / EnableAlt: from now on the reference's own flag counts, not its enable
     /// parent's state (`own_enable`).
     pub fn keep_own_enable(&mut self, id: FormId) {
         if self.own_enable.insert(id) {
-            self.presence_serial += 1;
+            self.note_presence(Some(id));
         }
     }
 
@@ -2364,7 +2651,12 @@ impl<'a> World<'a> {
             t.insert(id);
         }
         self.refs.remove(&id);
-        self.presence_serial += 1;
+        self.touched_refs.insert(id);
+        self.sorted_refs.remove(&id);
+        self.cell_index.get_mut().unwrap_or_else(|e| e.into_inner()).mark_dirty(id);
+        self.non_actor_created.remove(&id);
+        self.note_presence(Some(id));
+        self.note_dynamic_touch(id, None);
         self.lock_serial += 1;
         // Made anew: its level is fixed again when the cell is entered.
         self.ref_levels.remove(&id);
@@ -2425,7 +2717,7 @@ impl<'a> World<'a> {
         let s = self.get(id)?;
         if s.enabled != enabled {
             s.enabled = enabled;
-            self.presence_serial += 1;
+            self.note_presence(Some(id));
         }
         Ok(())
     }
@@ -2439,7 +2731,7 @@ impl<'a> World<'a> {
         let s = self.get(id)?;
         if s.deleted != deleted {
             s.deleted = deleted;
-            self.presence_serial += 1;
+            self.note_presence(Some(id));
         }
         Ok(())
     }
@@ -2513,6 +2805,48 @@ impl<'a> World<'a> {
         self.presence_serial
     }
 
+    /// Unique per-`World` epoch for incremental presence consumers [design].
+    pub fn presence_epoch(&self) -> u64 {
+        self.presence_epoch
+    }
+
+    /// Latest presence serial that requires a full rescan (world creation, `set_enable_parent`,
+    /// or incremental log overflow) [design].
+    pub fn presence_full_serial(&self) -> u64 {
+        self.presence_full_serial
+    }
+
+    /// Navigation presence changes strictly after `since_serial`: placed references
+    /// and runtime references named by script-assigned enable-parent links. Returns
+    /// `None` if a new world, topology edit or log overflow requires a full rescan [design].
+    pub fn nav_presence_changes_since(&self, since_serial: u64) -> Option<&[(u64, FormId)]> {
+        if since_serial < self.presence_full_serial || since_serial > self.presence_serial {
+            return None;
+        }
+        let idx = self.presence_log.partition_point(|&(s, _)| s <= since_serial);
+        Some(&self.presence_log[idx..])
+    }
+
+    fn note_presence(&mut self, id: Option<FormId>) {
+        self.presence_serial += 1;
+        match id {
+            Some(r) if !r.is_dynamic() || self.dynamic_enable_parents.contains(&r) => {
+                const MAX_LOG: usize = 2048;
+                if self.presence_log.len() >= MAX_LOG {
+                    self.presence_log.clear();
+                    self.presence_full_serial = self.presence_serial;
+                } else {
+                    self.presence_log.push((self.presence_serial, r));
+                }
+            }
+            Some(_) => {}
+            None => {
+                self.presence_log.clear();
+                self.presence_full_serial = self.presence_serial;
+            }
+        }
+    }
+
     /// The access state of a door or container lock, as the in-game `GetLocked` reports
     /// it: 0 not locked, 1 locked. [documented: GECK wiki `GetLocked`, which also lists 2
     /// "locked out" for an impossible level or a broken lock; observed in game,
@@ -2573,8 +2907,11 @@ impl<'a> World<'a> {
         let mut inventory = self.roll_inventory(base, self.roll_level())?;
         // A created actor appears where the player is: it is outfitted at once.
         let outfitted = self.equip_default(base, &mut inventory);
-        self.presence_serial += 1;
+        self.note_presence(Some(id));
         self.touch(id);
+        self.touched_refs.insert(id);
+        self.sorted_refs.insert(id);
+        self.cell_index.get_mut().unwrap_or_else(|e| e.into_inner()).mark_dirty(id);
         self.refs.insert(
             id,
             RefState {
@@ -2598,8 +2935,10 @@ impl<'a> World<'a> {
                 player_drop: false,
                 made_at: Some((cell, pos)),
                 shot: false,
+                dropped_from: None,
             },
         );
+        self.note_dynamic_touch(id, Some(base));
         Ok(id)
     }
 
@@ -2739,7 +3078,13 @@ impl<'a> World<'a> {
     /// References created at run time (drops), in FormID order, taken ones included
     /// (`RefState::deleted`).
     pub fn created(&self) -> impl Iterator<Item = (FormId, &RefState)> {
-        self.refs.range(FormId::FIRST_DYNAMIC..).map(|(&k, v)| (k, v))
+        self.sorted_refs.range(FormId::FIRST_DYNAMIC..).map(|&k| (k, &self.refs[&k]))
+    }
+
+    /// Highest dynamic reference FormID currently in `self.refs`, in O(log N) via
+    /// `BTreeSet::range(..).next_back()` instead of scanning all dynamic refs [design].
+    pub fn last_created(&self) -> Option<FormId> {
+        self.sorted_refs.range(FormId::FIRST_DYNAMIC..).next_back().copied()
     }
 
     /// The created references `holder` dropped as it died ([`RefState::dropped_by`]) that
@@ -2752,11 +3097,14 @@ impl<'a> World<'a> {
     /// is still present (not taken, enabled). Scenarios name it `created:<item>`
     /// because the FormID the game gives a dropped item is not known in advance.
     pub fn newest_created(&self, base: FormId) -> Option<FormId> {
-        self.refs
+        self.sorted_refs
             .range(FormId::FIRST_DYNAMIC..)
             .rev()
-            .find(|(_, s)| s.base == base && !s.deleted() && s.enabled())
-            .map(|(&id, _)| id)
+            .copied()
+            .find(|&id| {
+                let s = &self.refs[&id];
+                s.base == base && !s.deleted() && s.enabled()
+            })
     }
 
     /// `actor` activates `target` itself (the player's own activation): an item
@@ -2986,7 +3334,13 @@ impl<'a> World<'a> {
         let mut w = World::new(forms, placed, s.config);
         w.rng.set_word_pos(pos);
         w.next_dynamic = s.next_dynamic;
-        w.refs = s.refs.clone();
+        w.refs = s.refs.iter().map(|(&k, v)| (k, v.clone())).collect();
+        w.sorted_refs = s.refs.keys().copied().collect();
+        for (&id, r) in s.refs.range(FormId::FIRST_DYNAMIC..) {
+            if !w.is_actor_sig(r.base) {
+                w.non_actor_created.insert(id);
+            }
+        }
         w.globals = s.globals.clone();
         if let Ok(stored) = w.calendar() {
             w.fine_clock = clock::FineClock::restored(s.clock_hour.as_deref(), s.clock_days_passed.as_deref(), &stored);
@@ -3022,10 +3376,18 @@ impl<'a> World<'a> {
     fn made_at_from_saved_place(&mut self) {
         let forms = self.forms;
         let actor = |base: FormId| matches!(forms.sig(base).as_ref(), Some(b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"));
-        for (_, s) in self.refs.range_mut(FormId::FIRST_DYNAMIC..) {
-            if s.made_at.is_none() && !s.deleted && actor(s.base) {
+        for (&id, s) in &mut self.refs {
+            if id >= FormId::FIRST_DYNAMIC && s.made_at.is_none() && !s.deleted && actor(s.base) {
                 s.made_at = Some((s.cell, s.pos));
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "non_actor_created_tests.rs"]
+mod non_actor_created_tests;
+
+#[cfg(test)]
+#[path = "placed_hot_tests.rs"]
+mod placed_hot_tests;

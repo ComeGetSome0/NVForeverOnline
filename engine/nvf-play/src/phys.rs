@@ -119,6 +119,10 @@ pub struct PhysState {
     pub ref_cell: HashMap<u32, PhysCell>,
     /// References created at run time (dropped items) that have collision now.
     pub created: BTreeMap<u32, CreatedBody>,
+    /// Monotonic revision bumped whenever `ref_cell` or `created` changes membership so
+    /// caches keyed on loaded physics refs (e.g. `crate::mines`) never alias equal-length
+    /// cell swaps [design].
+    ref_cell_or_created_rev: u64,
     /// Placed references with one dynamic collision object, in the world now.
     pub placed_dynamic: BTreeMap<u32, PlacedDynamic>,
     /// Placed references whose pose [`PhysState::settle_placed`] wrote to the simulation
@@ -308,6 +312,7 @@ impl Default for PhysState {
             cells: BTreeMap::new(),
             ref_cell: HashMap::new(),
             created: BTreeMap::new(),
+            ref_cell_or_created_rev: 0,
             placed_dynamic: BTreeMap::new(),
             moved_now: Vec::new(),
             follow_only: BTreeSet::new(),
@@ -628,6 +633,11 @@ pub struct CreatedBody {
 /// lifted onto it ([`PhysState::lift_onto_support`]), game units [design: twice the
 /// terrain's shell].
 pub const LIFT_ONTO_SUPPORT_MOST: f32 = 7.0;
+
+/// How far a dropped item's box is kept from a wall between it and where it was dropped
+/// from ([`PhysState::pull_back_from_wall`]), game units [design, #6804: past a mesh's
+/// contact shell].
+pub const DROP_WALL_CLEARANCE: f32 = 2.0;
 
 /// Seconds after its collision was added at which a moving dynamic created reference's
 /// pose is logged, so a log shows where it went.
@@ -1380,6 +1390,7 @@ impl PhysState {
                 continue;
             }
             self.ref_cell.insert(e.form_id, cell);
+            self.bump_ref_cell_or_created();
             let shapes = e.shapes;
             with_collision += self.apply(ctx, e.placement, |_| shapes.expect("prepared with its placement")) as usize;
         }
@@ -1395,6 +1406,7 @@ impl PhysState {
             .collect();
         for r in created {
             self.ref_cell.insert(r, cell);
+            self.bump_ref_cell_or_created();
             with_collision += self.add_created(ctx, r) as usize;
             ids.push(r);
         }
@@ -1556,6 +1568,7 @@ impl PhysState {
                     if self.ref_cell.get(&r) == Some(&cell) {
                         if let Some(other) = self.cells.iter().find(|(_, o)| o.refs.contains(&r)).map(|(k, _)| *k) {
                             self.ref_cell.insert(r, other);
+                            self.bump_ref_cell_or_created();
                         }
                     }
                     continue;
@@ -1563,7 +1576,9 @@ impl PhysState {
                 self.held.remove(&r);
             }
             self.world.remove_ref(r);
-            self.created.remove(&r);
+            if self.created.remove(&r).is_some() {
+                self.bump_ref_cell_or_created();
+            }
             self.placed_dynamic.remove(&r);
             self.doors.remove(&r);
             self.animated.remove(&r);
@@ -1573,6 +1588,7 @@ impl PhysState {
             self.repose_pending.remove(&r);
             if self.ref_cell.get(&r) == Some(&cell) {
                 self.ref_cell.remove(&r);
+                self.bump_ref_cell_or_created();
             }
         }
         debug!("physics cell {cell:?} unloaded");
@@ -1604,7 +1620,15 @@ impl PhysState {
                 debug!("collision of {form_id:08X} built at scale {}", ctx.sim.ref_scale(form_id));
             }
         } else if self.ref_cell.contains_key(&form_id) && !self.has_collision(form_id) && self.add_ref(ctx, form_id) {
-            debug!("collision of {form_id:08X} restored");
+            // A cell's clutter is added asleep, staying where it was placed; a reference
+            // enabled while the game runs starts awake and falls or settles from there
+            // [hypothesis from the data, #5331: Calvert Mansion's four planks
+            // (DLC04WoodPlank02MSTT, dynamic bodies of mass 10) are placed in mid-air
+            // under the ceiling's hole with the falling-rocks effect and are enabled, by
+            // their enable parent, in the frame the collision marker over the hole is
+            // taken away: asleep they hung there and held up the tribal who drops in].
+            let woken = self.world.wake_ref(form_id);
+            debug!("collision of {form_id:08X} restored{}", if woken > 0 { format!(": {woken} dynamic bodies awake") } else { String::new() });
         }
     }
 
@@ -1705,7 +1729,9 @@ impl PhysState {
         let off = self.world.set_ref_keyframed_solid(id, true) > 0;
         self.world.remove_ref(id);
         let built = if FormId(id).is_dynamic() {
-            self.created.remove(&id);
+            if self.created.remove(&id).is_some() {
+                self.bump_ref_cell_or_created();
+            }
             self.add_created(ctx, id)
         } else {
             self.placed_dynamic.remove(&id);
@@ -1780,7 +1806,9 @@ impl PhysState {
                 if self.world.remove_ref(id) {
                     debug!("collision of {id:08X} removed");
                 }
-                self.created.remove(&id);
+                if self.created.remove(&id).is_some() {
+                    self.bump_ref_cell_or_created();
+                }
                 self.move_created(id, None);
             }
             Some(c) => {
@@ -1790,6 +1818,16 @@ impl PhysState {
                 }
             }
         }
+    }
+
+    /// Monotonic revision bumped whenever `ref_cell` or `created` changes membership [design].
+    pub fn ref_cell_or_created_rev(&self) -> u64 {
+        self.ref_cell_or_created_rev
+    }
+
+    #[inline]
+    fn bump_ref_cell_or_created(&mut self) {
+        self.ref_cell_or_created_rev = self.ref_cell_or_created_rev.wrapping_add(1);
     }
 
     /// Track a created reference in loaded physics cell `to` (or in none).
@@ -1806,6 +1844,7 @@ impl PhysState {
             c.1.refs.push(id);
             self.ref_cell.insert(id, c.0);
         }
+        self.bump_ref_cell_or_created();
     }
 
     /// Add a created reference's collision: its base form's model at the simulation's
@@ -1888,11 +1927,58 @@ impl PhysState {
             joined.map_or_else(String::new, |(n, _)| format!(": the model's {n} dynamic bodies joined into one"))
         );
         if dynamic {
+            if let Some(from) = s.dropped_from {
+                self.pull_back_from_wall(id, from);
+            }
             self.lift_onto_support(id);
             self.lift_out_of_terrain(id);
         }
         let added_at = self.world.stepped_secs();
         self.created.insert(id, CreatedBody { local, dynamic, start: s.pos, added_at, settled: false, marks: 0, rested_at: None, sank: false });
+        self.bump_ref_cell_or_created();
+        true
+    }
+
+    /// A dropped item still where the drop put it ([`fnv_sim::world::RefState::dropped_from`]) is
+    /// pulled back towards the point it was dropped from when something fixed stands
+    /// between them or within its own reach beyond its middle, until its box clears that
+    /// by [`DROP_WALL_CLEARANCE`] (at most back to that point). A drop goes
+    /// `fnv_sim::world::DROP_AHEAD` in front of its holder with no look at what is there,
+    /// so a holder facing a wall put the item into the wall or behind it, and an interior
+    /// has nothing under the far side of its walls: the item fell out of the world, was
+    /// put back there and fell again [observed: smoke interior-drop-against-wall,
+    /// BisonSteve01, before this; players' logs, #6804]. The ray runs level at the
+    /// item's middle height, ignoring actors, loose bodies and the layers a character
+    /// passes through. Whether it moved.
+    pub(crate) fn pull_back_from_wall(&mut self, id: u32, from: [f32; 3]) -> bool {
+        let Some((lo, hi)) = self.world.ref_collision_box(id) else { return false };
+        let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+        let (dx, dy) = (mid[0] - from[0], mid[1] - from[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 0.01 {
+            return false;
+        }
+        let dir = [dx / len, dy / len, 0.0];
+        // How far the box reaches past its middle along the way.
+        let reach = ((hi[0] - lo[0]) * dir[0].abs() + (hi[1] - lo[1]) * dir[1].abs()) / 2.0;
+        let filter = Filter { exclude: vec![fnv_phys::Key::Ref(id)], no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+        let Some(hit) = self.ray([from[0], from[1], mid[2]], dir, len + reach + DROP_WALL_CLEARANCE, filter) else { return false };
+        let to = (hit.distance - hit.shell - DROP_WALL_CLEARANCE - reach).clamp(0.0, len);
+        let back = len - to;
+        if back < 0.01 {
+            return false;
+        }
+        self.world.shift_ref(id, [-dir[0] * back, -dir[1] * back, 0.0]);
+        info!(
+            "collision of dropped 0x{id:08X} pulled back {back:.1} units towards where it was dropped from ({:.1}, {:.1}): {} stands {:.1} units along the way, at ({:.1}, {:.1}, {:.1})",
+            from[0],
+            from[1],
+            trace::owner_name(Some(hit.owner)),
+            hit.distance,
+            hit.point[0],
+            hit.point[1],
+            hit.point[2]
+        );
         true
     }
 
@@ -1960,6 +2046,8 @@ impl PhysState {
             if dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4 {
                 s.pos = pos;
                 s.rot = ref_angles(&rot);
+                // Moved from where the drop put it: its way from the holder was checked.
+                s.dropped_from = None;
                 // Outdoors the reference is in the grid cell containing it (as an actor
                 // is after a teleport into a worldspace [observed, simulation.md §5]).
                 let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
@@ -1989,6 +2077,9 @@ impl PhysState {
         self.note_created_sinking(woke, awake);
         for id in lost {
             let start = self.created.remove(&id).map(|c| c.start);
+            if start.is_some() {
+                self.bump_ref_cell_or_created();
+            }
             self.world.remove_ref(id);
             if let (Ok(s), Some(start)) = (sim.get(FormId(id)), start) {
                 s.pos = start;
@@ -2140,6 +2231,22 @@ impl PhysState {
         b.jump = false;
         b.lift = Default::default();
         b.sink = drawn_sink(&b.ch, self.drawn_ground(&b.ch));
+        self.npcs.insert(id, b);
+        true
+    }
+
+    /// Give actor `id` a character at `feet` itself, in the air: nothing is looked for
+    /// under it, and the physics steps drop it (an actor whose floor has gone,
+    /// nvforever `residents`: `Core::fall`). False when it has one already or the
+    /// collision around `feet` is not loaded.
+    pub fn add_npc_in_air(&mut self, id: u32, feet: [f32; 3]) -> bool {
+        if self.npcs.contains_key(&id) || !self.ready_at(feet) {
+            return false;
+        }
+        let params = npc_params(self.actor_heights.get(&id).copied());
+        let mut ch = self.world.add_character(id, params, feet);
+        ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
+        let b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), rest: 0 };
         self.npcs.insert(id, b);
         true
     }

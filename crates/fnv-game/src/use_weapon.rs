@@ -265,6 +265,14 @@ impl Game<'_> {
         }
     }
 
+    /// The actor is no longer where its weapon use wants it (put elsewhere, it walks to
+    /// its stand again, #7057): it holds its shots until it is there.
+    pub fn weapon_use_out_of_place(&mut self, actor: FormId) {
+        if let Some(w) = self.weapon_uses.get_mut(&actor) {
+            w.in_place = false;
+        }
+    }
+
     /// The fight took `actor`'s weapon use over this frame ([`WeaponUse::taken`]).
     pub fn weapon_use_taken(&mut self, actor: FormId) {
         if let Some(w) = self.weapon_uses.get_mut(&actor) {

@@ -8852,3 +8852,94 @@ by day and night, an interior, a fire with Fuller fire on and off; a fast travel
 travel trim line when the GPU is tight); frame time and VRAM against 9e914b25d. On the
 server: `--server` starts headless (no GPU, the presentation line), 10 netbots, a client
 joins and plays.
+
+### 26.126 The parent's AI fixes for the server: `fnv-ai` taken whole (2026-12-13, online/upstream-ai-0)
+
+The parent repository's package E (upstream-pick list, research 2026-12-13): its NPC AI
+fixes since the base ae5028f5a, taken by bringing `crates/fnv-ai` over whole from the
+parent's main e5c91fd40 and merging it three ways with this fork's own changes, then
+carrying over only the parts of `fnv-game`, `fnv-sim`, `fnv-nav` and `engine/` those AI
+files ask for. No protocol or schema change.
+
+**In** (parent PR numbers): #7316 a fighter that cannot reach its target hides, moves on
+when hit and attacks once reachable (out of reach, `OutOfReach`, `REACH_TRIES`); #7182
+follow and escort gaps; #7197 actor teardown leaks (`lets_go_of_furniture`); #7749 a goal
+no drop or door reaches is settled before the safe-drop retry (`no_drop_or_door_reaches`,
+`DropDoorLinks` cache); #4175 an unreachable alert is given up (`abandon_unreachable_alert`,
+`clear_stale_space_alarms`); #4899; #5708; #7178; #7526; #6365's AI part; #4849; #6992
+dropped items pulled back from walls; #5422 actors that fall; #7175 a cornered actor's
+flee loop (`Flight::cornered`, `cornered_anew`); #4196 package conditions; #5473 ambush
+detection and forced combat (`spring_ambush`); #5472 Find packages re-greet; #7192;
+#7327 navmesh obstacles of enable parents (`ever_cuts`); #7704 ITR SetNoWeaponSearch and
+SetPreventWeaponSwitch (the gun's turn rule left out, `set_takes_turns` is not in the
+parent either); #7699 a sandboxer's live Energy; #7708 Not Pushable actors; #7713 Minimal
+Use doors left out while another way leads there (`through_minimal_use`, the failure
+cache's fingerprint counts it); #7701 GetCurrentAIProcedure 9 for a spectator; #5679 the
+sandbox GMST defaults; #7296 Dialogue packages never walk the player (the player lead and
+`dialogue_lead_walks` are gone; the actor waits, `AwaitsTrigger`); #7715 an ambush is not
+sprung on a friend or ally; #7712 super mutant creatures swap weapons by combat style; and
+the fnv-sim side of #4912 (`presence_epoch`, `nav_presence_changes_since`, the
+`touched_refs` / `sorted_refs` / dirty-cell bookkeeping that `fnv-ai` reads to skip work).
+
+**Kept from this fork** where the two differ: the seat a player sends an actor to
+(`seat_override`, `SEAT_LINGER`), the online server's calm frames and far-actor counters
+in `Ai`, `is_any_player` for "a player" (never `PLAYER_REF` where any player is meant: the
+parent's new `PLAYER_REF` uses in `fnv-ai`, `actor_values` and `awareness` were turned to
+`is_any_player`), the nav probe timing, residents' log levels, and the spectators' rule for
+a foe the world does not know of (where it last measured from).
+
+**Answered here for the parent's co-op and code mods** (`fnv-game/src/ai_asks.rs`, the
+fork has neither): `in_player_conversation` false, `barter_quote` unchanged, `time_held` =
+`in_menu`, `talks_with_player`, `RefExtra::fallen`, `is_frenzied`. `energy_level` reads
+SetAV's base (else the AI data) plus ModAV/ForceAV, without damage.
+
+**Not in**: #7188 package lifecycle (hold for talk, restart of a finished package), #7392
+the flee-package's script reads (10/16), #7076's game side, #7623 hearing events, #7199
+script looks, #7601 re-rooting; their parent tests were dropped with them (errands: Find
+passes over the player, the flee reads line; hour_jump: kept timed package; package_choice:
+the three reentrancy tests; talk/carry: the co-op speaker tests; npc_combat and residents:
+tests of parent-only functions).
+
+**Checked** (cloud, no build of the game, no live run): `cargo clippy` of the root
+workspace (nvf-launcher left out: its `firewall` warning is on p1-server too) and of
+`engine/` with `-D warnings`; unit tests of fnv-ai, fnv-nav, fnv-sim and fnv-game: all
+pass but `player_ref_guard`, which fails on p1-server 9e914b25d too (online/* counts);
+its list gained `fnv-ai/src/social/sleeping_sandbox_tests.rs 3`. **The batch's live
+check**: NPCs in Goodsprings walking, sitting, sandboxing and fighting a player and each
+other; an NPC that cannot reach a player on a roof hides instead of standing; Minimal Use
+doors; frame time of the server with netbots against p1-server.
+
+### 26.127 The parent's server speed-ups for the simulation (2026-12-13, online/upstream-perf-0)
+
+On top of online/upstream-ai-0 (§26.126; they share #4912). No protocol or schema change.
+The number is the next free one on this branch; a batch renumbers.
+
+In, ported one pull request at a time with `git apply --3way`, oldest first:
+
+- #4912: refs touched since the last look are kept per world (`touched_refs`, `instance_id`,
+  non-actor creations by generation), so per-frame passes in phys, perks, data, script and
+  NVSE/JIP functions look only at what changed; phys keeps a fast hit-volume path.
+- #4665: actor ability effects synced only for actors whose effects changed; the fork's
+  `sync_loaded_actor_effects_tick` kept.
+- #5924: placed refs looked up through a hot index (`placed_hot_tests`).
+- #5411: actors bucketed by cell (`ActorCellBuckets`) for cell-wide questions.
+- #5283, part: the residents' AI log lines are formatted only when that log level is on;
+  the "holds fire" line moved to debug. Also its faction rule: when an actor has both an
+  Ally (2) and a Friend (3) reaction toward another, Ally wins [observed by the parent:
+  2026-11-25, FNV 1.4.0.525, w6d8_26_multifaction_precedence_and_disguise_override]; the
+  fork's test said the opposite as a [hypothesis] and now follows the observation. Both
+  still never attack each other.
+
+Not in: #4751 (NVSE dispatch rewrite, heavy conflicts with the fork's functions), #7745
+(zones, needs #7365/#2866 first), physics #4962 #4753 #5968 #5919 (the parent vendored a
+patched rapier3d, ~100k lines; the fork has no vendor copy), #7175 (already in §26.126),
+#5271/#5286 (measure first), the rest of #5283 (nif/crash/data parts collide with fork files).
+
+Checked in the cloud: root clippy (workspace without nvf-launcher, whose `firewall`
+warning is already on p1-server) and engine clippy clean; fnv-ai, fnv-nav, fnv-sim,
+fnv-game, fnv-phys, fnv-script tests pass except `player_ref_guard` (red on p1-server too).
+
+Batch live check: netbots before/after on p1-server vs this branch (NVF-STATUS frame time
+with 10 and 30 bots in Goodsprings and the Strip), NPC fights and deaths, items dropped and
+picked up, doors, stimpak use, a faction-ally pair not fighting; server log free of new
+warnings.
