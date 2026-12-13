@@ -50,7 +50,7 @@ pub struct Section {
 }
 
 /// The tabs, in the order the page lists them [design: #1953; the overhaul].
-pub const TAB_ORDER: [&str; 8] = ["Gameplay", "Display", "Audio", "Controls", "Graphics", NVF_FEATURES_TAB, TWEAKS_TAB, "Debug"];
+pub const TAB_ORDER: [&str; 9] = ["Gameplay", "Display", "Audio", "Controls", "Graphics", NVF_FEATURES_TAB, TWEAKS_TAB, "Debug", "Code Mods"];
 /// The tab whose own rows (the game's `crate::bindings`) the table names by [`CONTROL_PREFIX`].
 pub const CONTROLS_TAB: &str = "Controls";
 /// The tab #1892's tweaks register under.
@@ -69,20 +69,93 @@ pub const fn group_section(subgroup: &'static str, heading: &'static str, keys: 
     Section { placement: Placement { tab: TWEAKS_TAB, subgroup: Some(subgroup), heading: Some(heading) }, keys }
 }
 
+pub const MOBILE_TAB: &str = "Mobile";
+pub const MOBILE_TAB_ORDER: [&str; 10] = ["Gameplay", "Display", "Audio", "Controls", MOBILE_TAB, "Graphics", NVF_FEATURES_TAB, TWEAKS_TAB, "Debug", "Code Mods"];
+
+/// Additional controller rows registered by the port.
+pub const ANDROID_CONTROLLER_KEYS: [&str; 4] = [
+    "controller-ads-v1", "controller-dead-zone-v1",
+    "controller-toggle-aim-v1", "controller-hold-sneak-v1",
+];
+
+// Android adds only its own rows; the shared Main table stays authoritative.
+// A matching category appends these keys after its shared rows.
+pub const ANDROID_SECTIONS: &[Section] = &[
+    section("Gameplay", Some("Camera"), &["touch-pipboy-size-v1", "touch-pipboy-tab-swipes"]),
+    section("Gameplay", Some("Dialogue"), &["touch-dialogue", "dialogue-choice-text-size", "dialogue-subtitle-text-size", "dialogue-touch-choice", "dialogue-speaker-side", "dialogue-device-side-v1", "dialogue-theme-v1", "dialogue-background-opacity-v1", "dialogue-background-tint-v1", "dialogue-frame-opacity-v1", "dialogue-hints-v1"]),
+    section("Display", Some("Interface"), &["hud-scale-v2", "hud-health-size-v1", "hud-action-points-size-v1", "hud-compass-size-v1", "settings-menu-scale-v1", "barter-menu-size-v1", "repair-menu-size-v1", "workbench-menu-size-v1"]),
+    section("Gameplay", Some("Inventory menus"), &["touch-barter-v1", "touch-maintenance-v1", "touch-terminal-v1", "touch-companion-v1"]),
+    section("Controls", Some("Touch"), &["touch-layout-editor-v1", "touch-practice-v1", "touch-hotbar", "touch-hotbar-slots", "touch-hotbar-size", "touch-hotbar-tray", "touch-tray-editor-v1", "touch-bottom-swipe-target-v1", "touch-pipboy-swipe-v1", "touch-pipboy-distance-v1", "touch-pipboy-dismiss-left", "touch-pipboy-dismiss-right", "touch-pipboy-dismiss-side-v2", "touch-pipboy-dismiss-travel-v1", "touch-pipboy-close-button", "touch-pipboy-button-graphics", "touch-pipboy-model-wheel", "touch-direct-pipboy-v1", "touch-world-activation-v1", "touch-icon-family", "adaptive-touch-actions", "lockpick-touch", "lockpick-touch-size", "lockpick-touch-hints", "touch-gyro-v1", "touch-gyro-sensitivity-v1", "touch-gyro-ads-v1", "touch-gyro-toggle-v1", "touch-gyro-ads-only-v1", "touch-gyro-recenter-v1", "touch-gyro-invert-x-v1", "touch-gyro-invert-y-v1", "touch-analog-movement-v1", "touch-fire-drag-look-v1", "touch-auto-move-lock-v1", "touch-vats-double-tap-v1", "touch-vats-targeting-v1"]),
+    section(CONTROLS_TAB, Some("Controller"), &ANDROID_CONTROLLER_KEYS),
+    section("Display", Some("Mobile performance"), &["mobile-performance", "mobile-fps", "mobile-resolution", "mobile-thermal-auto", "mobile-thermal-status"]),
+];
+
+/// Android claims only its named presentation overrides. Main's original controller
+/// rows keep their Input/Aim Assist categories, while all hardware routes stay Controls.
+pub const MOBILE_SECTIONS: &[Section] = &[
+    section(MOBILE_TAB, Some("Touch layout and guide"), &[
+        "touch-layout-editor-v1", "touch-practice-v1", "touch-icon-family", "adaptive-touch-actions",
+    ]),
+    section(MOBILE_TAB, Some("Movement and gestures"), &[
+        "touch-analog-movement-v1", "touch-fire-drag-look-v1",
+        "touch-auto-move-lock-v1", "touch-vats-double-tap-v1", "touch-vats-targeting-v1", "touch-world-activation-v1",
+    ]),
+    section(MOBILE_TAB, Some("Gyroscope"), &[
+        "touch-gyro-v1", "touch-gyro-recenter-v1", "touch-gyro-toggle-v1",
+        "touch-gyro-ads-only-v1", "touch-gyro-invert-x-v1", "touch-gyro-invert-y-v1",
+        "touch-gyro-sensitivity-v1", "touch-gyro-ads-v1",
+    ]),
+    section(MOBILE_TAB, Some("Inventory and quick access"), &[
+        "touch-hotbar", "touch-hotbar-slots", "touch-hotbar-tray", "touch-tray-editor-v1", "touch-hotbar-size",
+        "touch-pipboy-swipe-v1", "touch-bottom-swipe-target-v1", "touch-pipboy-distance-v1", "touch-pipboy-size-v1", "touch-pipboy-tab-swipes", "touch-direct-pipboy-v1",
+        "touch-pipboy-dismiss-left", "touch-pipboy-dismiss-right", "touch-pipboy-dismiss-side-v2", "touch-pipboy-dismiss-travel-v1", "touch-pipboy-close-button",
+        "touch-pipboy-button-graphics", "touch-pipboy-model-wheel",
+        "touch-barter-v1", "touch-maintenance-v1", "touch-terminal-v1", "touch-companion-v1",
+    ]),
+    section(MOBILE_TAB, Some("Dialogue"), &[
+        "touch-dialogue", "dialogue-theme-v1", "dialogue-touch-choice", "dialogue-speaker-side",
+        "dialogue-device-side-v1", "dialogue-background-tint-v1", "dialogue-hints-v1", "dialogue-choice-text-size",
+        "dialogue-subtitle-text-size", "dialogue-background-opacity-v1", "dialogue-frame-opacity-v1",
+    ]),
+    section(MOBILE_TAB, Some("Lockpicking"), &["lockpick-touch", "lockpick-touch-hints", "lockpick-touch-size"]),
+    section(MOBILE_TAB, Some("Interface size"), &[
+        "menu-scale", "settings-menu-scale-v1", "ui-scale", "hud-scale-v2", "hud-health-size-v1", "hud-action-points-size-v1", "hud-compass-size-v1",
+        "barter-menu-size-v1", "repair-menu-size-v1", "workbench-menu-size-v1",
+    ]),
+    section(MOBILE_TAB, Some("Mobile performance"), &[
+        "mobile-performance", "mobile-fps", "mobile-resolution", "mobile-thermal-auto", "mobile-thermal-status",
+    ]),
+];
+
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 16] = [
+pub const NVF_FEATURES_KEYS: [&str; 28] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
     "weapon-handling",
     "advanced-recoil",
     "sprint",
+    "poker-tables",
+    "PipBoyGlance",
     "weapon-inertia",
     "animation-smoothing",
     "camera-motion",
+    // Third-person body motion, in Visual Only after Camera Motion [owner 2026-12-07, #6536].
+    "third-person-motion",
+    "third-person-head-look",
+    "third-person-diagonal",
+    "third-person-lean",
+    "third-person-lag",
+    "third-person-turn-sway",
+    "third-person-head-bob",
+    "third-person-interior-drop",
     "grass-fire",
+    // Lighting cold campfires (#4884) [owner 2026-11-28, #4885].
+    "light-campfires",
+    // Seamless doors (#5771) [owner 2026-12-04; confirmed on its tab, owner 2026-12-06, #6118].
+    "seamless-doors",
     // The Quick Loot menu and its columns [design, #2933].
     "quick-loot",
     "quick-loot-scale",
@@ -101,17 +174,26 @@ pub const NVF_FEATURES_KEYS: [&str; 16] = [
 pub const SECTIONS: &[Section] = &[
     // #2688's sound cover with the game's own rules (a bigger gameplay change: NVF Features is the
     // owner's call, recommended to them, not moved there).
-    section("Gameplay", Some("Game"), &["difficulty", "hardcore", "reload-slows", "UsePipBoy", "sound-cover"]),
+    section("Gameplay", Some("Game"), &["difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "sound-cover", "npc-weapon-mods", "sneak-bounding-box", "child-world-door-handoff"]),
     // "V.A.T.S." as the data spells it (MESG `HelpVATS`).
     section("Gameplay", Some("V.A.T.S."), &["vats-style", "vats-slowdown", "kill-camera"]),
-    section("Gameplay", Some("Camera"), &["detached-camera", "true-iron-sights", "first-person-body", "weapon-lower", "gore-shake", "field-of-view", "viewmodel-field-of-view"]),
-    section("Gameplay", Some("Dialogue"), &["dialogue-zoom", "dialogue-look", "dialogue-recentre", "menu-pause", "dialogue-goodbye-hint", "lip-sync"]),
+    // The detached camera's 360-degree movement rows right after its switch: the list, the
+    // switches, then the sliders [owner 2026-12-07, #6536].
+    // The holstered camera spot after the detached camera, its two sliders right after it;
+    // then the aiming camera spot, its three sliders right after it [owner 2026-12-07 and
+    // 2026-12-08, #6536].
+    // The vanity camera on a key after the holstered camera spot, its three sliders right
+    // after it [owner 2026-12-07, #6536].
+    section("Gameplay", Some("Camera"), &["detached-camera", "detached-camera-sneak", "detached-camera-weapon-out", "detached-camera-idles", "detached-camera-lean", "detached-camera-turn", "detached-camera-face-turn", "holstered-camera", "holstered-camera-x", "holstered-camera-z", "aim-shoulder-camera", "aim-shoulder-camera-x", "aim-shoulder-camera-z", "aim-shoulder-camera-distance", "vanity-camera-key", "vanity-camera-swing-x", "vanity-camera-swing-y", "vanity-camera-distance", "true-iron-sights", "aim-down-sights", "first-person-body", "weapon-lower", "gore-shake", "field-of-view", "viewmodel-field-of-view"]),
+    section("Gameplay", Some("Dialogue"), &["dialogue-zoom", "dialogue-free-camera", "dialogue-look", "dialogue-recentre", "menu-pause", "dialogue-goodbye-hint", "lip-sync"]),
     section("Gameplay", Some("Saving"), &["autosave-travel", "autosave-fast-travel", "autosave-wait", "autosave-sleep", "autosave-scripts"]),
+    section("Gameplay", Some("Combat"), &["localized-dt-dr"]),
+    section("Gameplay", Some("Menus"), &["quantity-select-short-keys"]),
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
-    section("Display", Some("Screen"), &["monitor", "resolution", "borderless"]),
-    section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
-    section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
-    section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction"]),
+    section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless"]),
+    section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate", "adaptive-quality"]),
+    section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen", "pipboy-native-res"]),
+    section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction", "deferred-present"]),
     section("Display", Some("Interface"), &["language", "menu-font", "sneak-gauges", "dynamic-crosshair", "crosshair-style", "ui-scale", "menu-scale"]),
     section("Display", Some("Colours"), &["hud-colour", "hud-red", "hud-green", "hud-blue", "pipboy-colour", "pipboy-red", "pipboy-green", "pipboy-blue"]),
     section(
@@ -128,12 +210,15 @@ pub const SECTIONS: &[Section] = &[
             "fps-counter-ram",
             "fps-counter-loaded",
             "fps-counter-upscaling",
+            "fps-counter-version",
             "fps-counter-low",
         ],
     ),
     section("Audio", Some("Volume"), &["volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio"]),
-    section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb"]),
-    section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble"]),
+    section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb", "sound-occlusion"]),
+    // Hold time, Double-tap window and Combo window: the controller's binding kinds
+    // (controller.md §2a).
+    section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble", "controls:hold-time", "controls:double-tap", "controls:combo-window"]),
     section("Controls", Some("Look"), &["controls:invert", "controls:sensitivity", "controls:vertical", "controls:aim-sensitivity"]),
     section("Controls", Some("Aim Assist"), &["aim-assist", "aim-slowdown", "aim-lock"]),
     section(
@@ -159,25 +244,31 @@ pub const SECTIONS: &[Section] = &[
     section(
         "Controls",
         Some("Combat"),
-        &["controls:bind:Use", "controls:bind:Block", "controls:bind:Ready Item", "controls:bind:Vats", "controls:bind:Ammo Swap", "controls:bind:Lower Weapon"],
+        &["controls:bind:Use", "controls:bind:Block", "controls:bind:Ready Item", "controls:padbind:Holster Weapon", "controls:bind:Vats", "controls:bind:Ammo Swap", "controls:bind:Lower Weapon"],
     ),
     section(
         "Controls",
         Some("Actions"),
         &[
             "controls:bind:Activate",
+            "controls:padbind:Activate Grab",
             "controls:bind:Grab",
             "controls:bind:Menu Mode",
+            "controls:padbind:Toggle Light",
             "controls:bind:Rest",
             "controls:bind:Toggle POV",
+            "controls:padbind:Orbit Camera",
+            // NVForever's own, greyed while its Gameplay › Camera switch is off (#6536).
+            "controls:bind:Vanity Camera",
             "controls:bind:QuickSave",
             "controls:bind:QuickLoad",
+            "controls:bind:Photo Mode",
         ],
     ),
     section(
         "Controls",
         Some("Hotkeys"),
-        &["controls:bind:Hotkey1", "controls:bind:Hotkey3", "controls:bind:Hotkey4", "controls:bind:Hotkey5", "controls:bind:Hotkey6", "controls:bind:Hotkey7", "controls:bind:Hotkey8"],
+        &["controls:bind:Hotkey1", "controls:bind:Hotkey3", "controls:bind:Hotkey4", "controls:bind:Hotkey5", "controls:bind:Hotkey6", "controls:bind:Hotkey7", "controls:bind:Hotkey8", "controls:padbind:Weapon Wheel"],
     ),
     // The tweaks' own keys (#1892, `crate::bindings::TWEAK_CONTROLS` on), none bound until the
     // player binds one, and the console's and the screenshot's (bound): their own category
@@ -187,12 +278,12 @@ pub const SECTIONS: &[Section] = &[
         "Controls",
         Some("Additional Features"),
         &[
-            // NVForever's own keys, bound by default, in the bindings table's order (merge
-            // of v0.8.0: the glance, bash, ping, emote and photo mode keys).
+            // NVForever's own glance key, unbound until the player binds it, in the
+            // bindings table's order.
             "controls:bind:Pip-Boy Glance",
-            "controls:bind:Weapon Bash",
-            "controls:bind:Ping",
-            "controls:bind:Emote",
+            // Its tab keys (Q and E, read only while the glance is up).
+            "controls:bind:Glance Previous Page",
+            "controls:bind:Glance Next Page",
             "controls:bind:Holster Weapon",
             "controls:bind:Toggle Light",
             "controls:bind:Toggle Crosshair",
@@ -270,16 +361,19 @@ pub const SECTIONS: &[Section] = &[
     // Shadow resolution sizes the flashlight's maps too, so it needs no Sun shadows (no NEEDS
     // line) (#2843).
     section("Graphics", Some("Shadows"), &["sun-shadows", "shadow-filter", "shadow-resolution", "shadow-distance", "fine-shadows", "cloud-shadows", "terrain-shadows", "light-shadows"]),
-    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "light-shafts", "heat-haze", "desert-haze", "aerial-perspective", "night-sky-detail", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
+    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
     section("Graphics", Some("Water"), &["water-reflections", "water-mirror", "water-effects"]),
-    section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "anisotropic", "authored-materials", "authored-reflections", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "mesh-terrain-blend", "smooth-terrain", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
-    section("Graphics", Some("World and Animation"), &["head-tracking", "foot-ik", "sky-clock"]),
+    section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "texture-size", "anisotropic", "authored-materials", "authored-reflections", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
+    // NPC diagonal movement beside the other actors' animation rows (#6536).
+    section("Graphics", Some("World and Animation"), &["head-tracking", "foot-ik", "npc-diagonal-movement", "sky-clock"]),
     // The owner's own layout of the movement work (tech/movement-inertia, 2026-11-15).
     section(NVF_FEATURES_TAB, Some("Advanced Movement"), &["advanced-movement", "movement-weight"]),
     // Sprint after Advanced Recoil (#3000).
-    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint"]),
-    section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion"]),
-    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire"]),
+    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance"]),
+    // Third-person body motion after Camera Motion: its main switch, the list, the switch,
+    // then the sliders [owner 2026-12-07, #6536].
+    section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop"]),
+    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires", "seamless-doors"]),
     // The Quick Loot menu (docs/design/quick-loot.md) [design, #2933].
     section(NVF_FEATURES_TAB, Some("Quick Loot"), &["quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]),
     // The Tweaks tab (#1892), placed ahead of it: Stewie's Tweaks' groups, each in its
@@ -289,9 +383,12 @@ pub const SECTIONS: &[Section] = &[
         "Gameplay",
         "Character and Experience",
         &[
+            "tweak-perks-per-level",
             "tweak-free-wild-wasteland",
             "tweak-frenzy-kill-xp",
+            "tweak-merge-race-hairs-and-eyes",
             "tweak-no-skill-tags",
+            "tweak-share-playable-hairs-and-eyes",
             "tweak-custom-skill-points",
             "tweak-skill-point-base",
             "tweak-skill-points-per-int",
@@ -306,7 +403,6 @@ pub const SECTIONS: &[Section] = &[
             "tweak-password-xp-share",
             "tweak-kill-xp-per-level",
             "tweak-max-level",
-            "tweak-perks-per-level",
             "tweak-special-points",
         ],
     ),
@@ -319,6 +415,8 @@ pub const SECTIONS: &[Section] = &[
             "tweak-jump-swims-up",
             "tweak-speed-scales-jump",
             "tweak-jump-ap-cost",
+            "tweak-jump-ap-danger-only",
+            "tweak-jump-without-enough-ap",
             "tweak-run-ap-cost",
             "tweak-sneak-run-ap-cost",
             "tweak-sneak-run-ap-endurance",
@@ -339,6 +437,8 @@ pub const SECTIONS: &[Section] = &[
             "tweak-aiming-draws-weapon",
             "tweak-full-reload-swaps",
             "tweak-hold-breath",
+            "tweak-breath-activate",
+            "tweak-breath-sights",
             "tweak-breath-ap",
             "tweak-breath-sway",
             "tweak-jam-reload-pace",
@@ -504,6 +604,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-repair-at-workbench",
             "tweak-modding-needs-skill",
             "tweak-barter-repair-discount",
+            "tweak-crafted-item-health-pct",
             "tweak-repair-xp",
             "tweak-free-item-price",
         ],
@@ -535,6 +636,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-hold-containers",
             "tweak-hold-furniture",
             "tweak-hold-water",
+            "tweak-no-lock-encounter-zone-levels",
             "tweak-disable-fast-travel",
             "tweak-no-travel-crippled-leg",
             "tweak-quick-use",
@@ -605,6 +707,7 @@ pub const SECTIONS: &[Section] = &[
         &[
             "tweak-dpad-cycles-hotkeys",
             "tweak-double-tap-ammo",
+            "tweak-hotkey-two",
             "tweak-hi-res-npc-weapons",
             "tweak-holster-real-time",
             "tweak-hotkey-toggles-in-hand",
@@ -643,7 +746,7 @@ pub const SECTIONS: &[Section] = &[
         "Minigames and Machines",
         &["tweak-faster-hacking", "tweak-no-tutorials", "tweak-pick-locks-with-key", "tweak-vigor-review-first", "tweak-show-current-skill", "tweak-slots-hold-to-spin"],
     ),
-    group_section("Quality of Life", "Travel and Loading", &["tweak-unsafe-fast-travel", "tweak-midair-fast-travel", "tweak-pause-on-load", "tweak-plain-going-out"]),
+    group_section("Quality of Life", "Travel and Loading", &["tweak-unsafe-fast-travel", "tweak-midair-fast-travel", "tweak-faster-sleep-wait", "tweak-pause-on-load", "tweak-plain-going-out"]),
     group_section(
         "Quality of Life",
         "Messages and Sounds",
@@ -677,6 +780,24 @@ pub const SECTIONS: &[Section] = &[
             "tweak-min-splatter",
         ],
     ),
+    // The flashlight's own rows (nvforever `flashlight.rs`), not one of #1892's: the switch,
+    // the lists, then the sliders [design: not in the original].
+    group_section(
+        "Quality of Life",
+        "Flashlight",
+        &[
+            "flashlight-shadows",
+            "flashlight-type",
+            "flashlight-colour",
+            "flashlight-red",
+            "flashlight-green",
+            "flashlight-blue",
+            "flashlight-range",
+            "flashlight-brightness",
+            "flashlight-beam-width",
+            "flashlight-beam-softness",
+        ],
+    ),
     // Tweaks > HUD.
     group_section(
         "HUD",
@@ -704,6 +825,7 @@ pub const SECTIONS: &[Section] = &[
         "HUD",
         "Compass and Place Names",
         &[
+            "tweak-companion-pip",
             "tweak-compass-fade-left",
             "tweak-compass-pips-danger",
             "tweak-hide-unmapped-places",
@@ -716,13 +838,12 @@ pub const SECTIONS: &[Section] = &[
             "tweak-neutral-foes-compass",
             "tweak-nearest-unfound",
             "tweak-hud-marker-name",
-            "tweak-marker-name-hide-unfound",
             "tweak-marker-name-units",
+            "tweak-marker-name-hide-unfound",
             "tweak-marker-name-angle",
             "tweak-compass-quest-height",
             "tweak-hud-region-names",
             "tweak-compass-marker-height",
-            "tweak-companion-pip",
             "tweak-quest-marker-reach",
             "tweak-recent-dead-secs",
         ],
@@ -763,7 +884,7 @@ pub const SECTIONS: &[Section] = &[
         "Prompts and Subtitles",
         &["tweak-hide-unknown-names", "tweak-mark-unvisited-doors", "tweak-terminal-password-prompt", "tweak-subtitle-names", "tweak-water-shows-h2o", "tweak-subtitle-distance"],
     ),
-    group_section("HUD", "Other", &["tweak-female-facial-hair", "tweak-no-hotkey-wheel", "tweak-date-style"]),
+    group_section("HUD", "Other", &["tweak-date-style", "tweak-female-facial-hair", "tweak-no-hotkey-wheel"]),
     // Tweaks > Menus.
     group_section(
         "Menus",
@@ -782,6 +903,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-show-poison-effects",
             "tweak-book-effects",
             "tweak-usable-ammo-first",
+            "menu-list-virtualization",
         ],
     ),
     group_section(
@@ -838,6 +960,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-hide-equipped-barter",
             "tweak-hide-equipped-containers",
             "tweak-sync-categories",
+            "tweak-sync-categories-keep-empty",
             "tweak-quantity-shows-price",
             "tweak-quantity-shows-weight",
             "tweak-quantity-companion-cap",
@@ -889,7 +1012,7 @@ pub const SECTIONS: &[Section] = &[
     group_section(
         "Menus",
         "Keys and Mouse",
-        &["tweak-key-repeat-accel", "tweak-key-repeat-delay", "tweak-key-repeat-mult", "tweak-key-repeat-delay-alt", "tweak-key-repeat-mult-alt", "tweak-horizontal-look"],
+        &["tweak-key-repeat-accel", "tweak-key-repeat-delay", "tweak-key-repeat-mult", "tweak-key-repeat-delay-alt", "tweak-key-repeat-mult-alt", "tweak-wasd-as-arrow-keys", "tweak-horizontal-look"],
     ),
     // Tweaks > Hotkeys.
     group_section("Hotkeys", "Hide HUD Key", &["tweak-hide-hud-ammo", "tweak-hide-hud-needs", "tweak-hide-hud-compass", "tweak-hide-hud-on-load", "tweak-hide-hud-sneak"]),
@@ -1006,7 +1129,23 @@ pub const SECTIONS: &[Section] = &[
             "tweak-region-borders-message-only",
         ],
     ),
-    section("Debug", None, &["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "scope-3d"]),
+    section("Debug", None, &["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe"]),
+    section("Code Mods", Some("Asset budget"), &[
+        "codemod-asset-budget",
+        "codemod-gltf-max-texture-dim",
+        "codemod-gltf-max-file-mb",
+        "codemod-gltf-max-texture-mb",
+        "codemod-gltf-max-textures",
+        "codemod-gltf-max-nodes",
+        "codemod-gltf-max-vertices",
+        "codemod-gltf-max-keyframes",
+    ]),
+    section("Code Mods", Some("Shader budget"), &[
+        "codemod-shader-max-loops",
+        "codemod-shader-max-textures",
+        "codemod-shader-max-statements",
+        "codemod-shader-max-expressions",
+    ]),
 ];
 
 /// Rows that cannot apply while another row is off: (the row, the row it needs, why), the
@@ -1015,7 +1154,12 @@ pub const SECTIONS: &[Section] = &[
 /// "rows that can't apply: grey them out"]. `crate::settings::Settings::disabled_status`
 /// reads it; a row of a missing module is passed over.
 pub const NEEDS: &[(&str, &str, &str)] = &[
+    // Sharp Pip-Boy screen (#6619) acts on the view an upscaler draws below the window's
+    // size. The macOS render scale also counts there, but follows the resolution, not a row.
+    ("pipboy-native-res", "upscaler", "Needs an upscaler."),
+    ("subsurface-scattering", "physical-pbr", "Needs Physical Lighting."),
     ("dialogue-recentre", "dialogue-look", "Needs Turn to Each Other."),
+    ("dialogue-free-camera", "dialogue-zoom", "Needs Close In on the Speaker."),
     ("volume-music", "music", "Needs Play Music."),
     ("volume-voice", "voice", "Needs Dialogue Voice."),
     ("crosshair-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),
@@ -1031,14 +1175,29 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("fine-shadows", "sun-shadows", "Needs Sun Shadows."),
     ("eye-adaptation", "glow", "Needs Light Glow (HDR)."),
     ("neon-glow", "glow", "Needs Light Glow (HDR)."),
+    ("volumetric-light-strength", "volumetric-light", "Needs Volumetric Light."),
     ("grass-distance", "grass", "Needs Grass."),
     // #3322: the terrain parallax draws the authored height maps.
     ("terrain-parallax", "authored-materials", "Needs Authored Materials."),
+    // #7342: the depth of the terrain parallax applies only where the parallax draws, so it
+    // greys as that row does (the game's page also by its own rule, nvforever settings.rs
+    // `parallax_depth_status`).
+    ("terrain-parallax-depth", "authored-materials", "Needs Authored Materials."),
+    ("terrain-parallax-depth", "terrain-parallax", "Needs Terrain Parallax."),
+    // #7403: the contrast of the terrain parallax likewise (nvforever settings.rs uses
+    // `parallax_depth_status` for it too).
+    ("terrain-parallax-contrast", "authored-materials", "Needs Authored Materials."),
+    ("terrain-parallax-contrast", "terrain-parallax", "Needs Terrain Parallax."),
     // #3014: the distant objects stand where the distant LOD's blocks leave gaps.
     ("distant-objects", "distant-lod", "Needs Distant terrain and objects."),
     ("tree-distance", "distant-lod", "Needs Distant terrain and objects."),
     // #2981: the reflections act only on authored materials, so the row greys while they are off.
     ("authored-reflections", "authored-materials", "Needs Authored materials."),
+    // #3009: the ray-traced rows act only with the bounce light (the lamp shadows trace the room
+    // its live updates keep).
+    ("rt-bounce-light-outdoors", "rt-bounce-light", "Needs Ray-traced bounce light."),
+    ("rt-bounce-look", "rt-bounce-light", "Needs Ray-traced bounce light."),
+    ("rt-lamp-shadows", "rt-bounce-light", "Needs Ray-traced bounce light."),
     ("fps-counter-fps", "fps-counter", "Needs the Frame Rate Counter."),
     ("fps-counter-graph", "fps-counter", "Needs the Frame Rate Counter."),
     ("fps-counter-split", "fps-counter", "Needs the Frame Rate Counter."),
@@ -1051,14 +1210,75 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("fps-counter-low", "fps-counter", "Needs the Frame Rate Counter."),
     ("fps-counter-low", "fps-counter-fps", "Needs Counter: Frame Rate."),
     ("tweak-hack-keep-matching-chars", "tweak-hack-mark-guesses-as-duds", "Needs Hacking: Mark Guesses as Duds."),
+    ("tweak-breath-activate", "tweak-hold-breath", "Needs Hold Breath Through a Scope."),
+    ("tweak-breath-sights", "tweak-hold-breath", "Needs Hold Breath Through a Scope."),
+    ("tweak-sync-categories-keep-empty", "tweak-sync-categories", "Needs Matching Categories."),
     ("tweak-revive-on-cell-change", "tweak-revive-companions", "Needs Revive Unconscious Companions."),
+    // The three Hardcore rules are read only with their master switch on
+    // (`teammates_unprotected` and the like); off, the Hardcore setting decides (#6328).
+    ("tweak-hardcore-ammo-weight", "tweak-hardcore-tweaks", "Needs Hardcore Rules One by One."),
+    ("tweak-hardcore-essential-companions", "tweak-hardcore-tweaks", "Needs Hardcore Rules One by One."),
+    ("tweak-hardcore-sleep-heals", "tweak-hardcore-tweaks", "Needs Hardcore Rules One by One."),
     ("tweak-no-self-explosion-non-hostiles", "tweak-no-self-explosion-damage", "Needs Own Blasts Spare the Player."),
     ("tweak-grabbing-is-theft-min-value", "tweak-grabbing-is-theft", "Needs Grabbing Is Stealing."),
+    ("tweak-marker-name-units", "tweak-hud-marker-name", "Needs Place Name on the HUD."),
+    ("dialogue-choice-text-size", "touch-dialogue", "Needs Touch dialogue."),
+    ("dialogue-subtitle-text-size", "touch-dialogue", "Needs Touch dialogue."),
+    ("dialogue-touch-choice", "touch-dialogue", "Needs Touch dialogue."),
+    ("dialogue-theme-v1", "touch-dialogue", "Needs Touch dialogue."),
+    ("dialogue-speaker-side", "touch-dialogue", "Needs Touch dialogue."),
+    ("dialogue-device-side-v1", "touch-dialogue", "Needs Touch dialogue."),
+    ("dialogue-background-opacity-v1", "touch-dialogue", "Needs Touch dialogue."),
+    ("dialogue-background-tint-v1", "touch-dialogue", "Needs Touch dialogue."),
+    ("dialogue-frame-opacity-v1", "touch-dialogue", "Needs Touch dialogue."),
+    ("dialogue-hints-v1", "touch-dialogue", "Needs Touch dialogue."),
+    ("touch-gyro-toggle-v1", "touch-gyro-v1", "Needs Gyroscope."),
+    ("touch-gyro-ads-only-v1", "touch-gyro-v1", "Needs Gyroscope."),
+    ("touch-gyro-recenter-v1", "touch-gyro-v1", "Needs Gyroscope."),
+    ("touch-gyro-invert-x-v1", "touch-gyro-v1", "Needs Gyroscope."),
+    ("touch-gyro-invert-y-v1", "touch-gyro-v1", "Needs Gyroscope."),
+    ("touch-gyro-sensitivity-v1", "touch-gyro-v1", "Needs Gyroscope."),
+    ("touch-gyro-ads-v1", "touch-gyro-v1", "Needs Gyroscope."),
+    ("touch-hotbar-slots", "touch-hotbar", "Needs Touch hotbar."),
+    ("touch-hotbar-size", "touch-hotbar", "Needs Touch hotbar."),
+    ("touch-hotbar-tray", "touch-hotbar", "Needs Touch hotbar."),
+    ("touch-pipboy-distance-v1", "touch-pipboy-swipe-v1", "Needs Bottom swipe handle."),
+    ("touch-direct-pipboy-v1", "touch-pipboy-swipe-v1", "Needs Bottom swipe handle."),
+    ("touch-pipboy-dismiss-travel-v1", "touch-pipboy-dismiss-side-v2", "Needs Pip-Boy downward dismissal."),
+    ("lockpick-touch-hints", "lockpick-touch", "Needs Touch lockpicking."),
+    ("lockpick-touch-size", "lockpick-touch", "Needs Touch lockpicking."),
+    // Third-person body motion's parts apply only with its main switch on [owner 2026-12-07, #6536].
+    ("third-person-head-look", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-diagonal", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-lean", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-lag", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-turn-sway", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-head-bob", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-interior-drop", "third-person-motion", "Needs Third-person body motion."),
+    // The vanity camera on a key's rows apply only with its switch on [owner 2026-12-07, #6536].
+    ("vanity-camera-swing-x", "vanity-camera-key", "Needs Vanity camera on a key."),
+    ("vanity-camera-swing-y", "vanity-camera-key", "Needs Vanity camera on a key."),
+    ("vanity-camera-distance", "vanity-camera-key", "Needs Vanity camera on a key."),
+    // The holstered camera spot's place applies only with its switch on [owner 2026-12-07, #6536].
+    ("holstered-camera-x", "holstered-camera", "Needs Holstered camera spot."),
+    ("holstered-camera-z", "holstered-camera", "Needs Holstered camera spot."),
+    // The aiming camera spot's place applies only with its switch on [owner 2026-12-08, #6536].
+    ("aim-shoulder-camera-x", "aim-shoulder-camera", "Needs Closer camera while aiming."),
+    ("aim-shoulder-camera-z", "aim-shoulder-camera", "Needs Closer camera while aiming."),
+    ("aim-shoulder-camera-distance", "aim-shoulder-camera", "Needs Closer camera while aiming."),
+    // The detached camera's 360-degree movement rows apply only with it on [owner 2026-12-07, #6536].
+    ("detached-camera-sneak", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-weapon-out", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-idles", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-lean", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-turn", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-face-turn", "detached-camera", "Needs Detached third-person camera."),
 ];
 
 /// The Controls tab's rows that are shown only while the input device is a controller
 /// (`crate::bindings::InputDevice`) [design: #1953].
-pub const CONTROLLER_KEYS: [&str; 4] = ["button-style", "aim-assist", "aim-slowdown", "aim-lock"];
+pub const CONTROLLER_KEYS: [&str; 8] = ["button-style", "aim-assist", "aim-slowdown", "aim-lock",
+    ANDROID_CONTROLLER_KEYS[0], ANDROID_CONTROLLER_KEYS[1], ANDROID_CONTROLLER_KEYS[2], ANDROID_CONTROLLER_KEYS[3]];
 
 /// Whether row `key` is shown only with a controller ([`CONTROLLER_KEYS`]).
 pub fn controller_only(key: &str) -> bool {
@@ -1068,6 +1288,80 @@ pub fn controller_only(key: &str) -> bool {
 /// The Controls tab's Input Device row, as a rule names it ([`Rule::parent`]): kept as
 /// `[Controls] Input Device`, not in `[Settings]`.
 pub const DEVICE_ROW: &str = "controls:device";
+
+/// The Settings View row (#7674): whether the settings page has its Simple and Advanced
+/// views and which it opens in. The launcher shows every row whatever it says (owner
+/// 2026-12-12); only the game's page reads it.
+pub const SETTINGS_VIEW_KEY: &str = "settings-view";
+
+/// The Settings View row's choices, the default first: the switch shown, opening in Simple;
+/// the switch shown, opening in Advanced; no switch, every row (the page before #7674).
+pub const SETTINGS_VIEW_CHOICES: [&str; 3] = ["Simple and Advanced", "Advanced first", "Off"];
+
+/// The rows the settings page's Simple view lists (#7674) [design proposal: the rows most
+/// players change, picked by the session on the owner's word, 2026-12-12]. A tab with none
+/// (Tweaks, Debug, Code Mods) is left off the rail in Simple. Search and the Changed list
+/// always reach every row. A colour's channels are here with their colour: they show only
+/// while it is Custom, as in Advanced. [`check_simple`] holds every key to the table.
+pub const SIMPLE: &[&str] = &[
+    // Gameplay.
+    "difficulty",
+    "difficulty-player-damage",
+    "difficulty-npc-damage",
+    "difficulty-kill-xp",
+    "hardcore", "kill-camera", "true-iron-sights", "first-person-body", "field-of-view",
+    "dialogue-zoom", "autosave-travel", "autosave-fast-travel", "send-reports",
+    // Display.
+    "monitor", "resolution", "borderless", "display-sync", "frame-cap", "upscaler", "upscaler-quality",
+    "frame-generation", "language", "ui-scale", "menu-scale", "dynamic-crosshair",
+    "crosshair-style", "hud-colour", "hud-red", "hud-green", "hud-blue", "pipboy-colour", "pipboy-red",
+    "pipboy-green", "pipboy-blue", "fps-counter",
+    // Audio.
+    "volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio", "music",
+    // Controls: the device, the look, aim assist and every binding of the game's own controls.
+    "controls:device", "controls:invert", "controls:sensitivity", "controls:aim-sensitivity", "controls:rumble",
+    "aim-assist",
+    "controls:bind:Forward", "controls:bind:Back", "controls:bind:Slide Left", "controls:bind:Slide Right",
+    "controls:bind:Jump", "controls:bind:Crouch/Sneak", "controls:bind:Run", "controls:bind:Always Run",
+    "controls:bind:Auto Move", "controls:bind:Sprint",
+    "controls:bind:Use", "controls:bind:Block", "controls:bind:Ready Item", "controls:padbind:Holster Weapon",
+    "controls:bind:Vats", "controls:bind:Ammo Swap", "controls:bind:Lower Weapon",
+    "controls:bind:Activate", "controls:padbind:Activate Grab", "controls:bind:Grab", "controls:bind:Menu Mode",
+    "controls:padbind:Toggle Light", "controls:bind:Rest", "controls:bind:Toggle POV", "controls:padbind:Orbit Camera",
+    "controls:bind:Vanity Camera", "controls:bind:QuickSave", "controls:bind:QuickLoad", "controls:bind:Photo Mode",
+    "controls:bind:Hotkey1", "controls:bind:Hotkey3", "controls:bind:Hotkey4", "controls:bind:Hotkey5",
+    "controls:bind:Hotkey6", "controls:bind:Hotkey7", "controls:bind:Hotkey8", "controls:padbind:Weapon Wheel",
+    // Graphics: the preset and the rows with the most effect on the picture and the frame
+    // time (#5521's open headings, shorter).
+    "quality", "sun-shadows", "shadow-resolution", "shadow-distance", "ambient-occlusion", "light-shafts",
+    "bloom", "water-reflections", "distant-lod", "grass", "anisotropic", "object-distance", "actor-distance",
+    "grass-distance",
+    // NVF Features: each feature's own switch.
+    "advanced-movement", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "PipBoyGlance",
+    "weapon-inertia", "camera-motion", "third-person-motion", "grass-fire", "light-campfires", "seamless-doors",
+    "quick-loot",
+];
+
+/// Whether row `key` (a registered row's key, or a Controls row's table name with its
+/// [`CONTROL_PREFIX`]) is in the Simple view ([`SIMPLE`]).
+pub fn simple(key: &str) -> bool {
+    SIMPLE.contains(&key)
+}
+
+/// [`SIMPLE`]'s faults: a key named twice or one the table does not place.
+pub fn check_simple(sections: &[Section]) -> Result<(), String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for k in SIMPLE {
+        if seen.contains(k) {
+            return Err(format!("{k}: named twice in SIMPLE"));
+        }
+        if !sections.iter().any(|s| s.keys.contains(k)) {
+            return Err(format!("{k}: in SIMPLE but not placed in SECTIONS"));
+        }
+        seen.push(k);
+    }
+    Ok(())
+}
 
 /// The input device [`CONTROLLER_KEYS`] need, by the name `[Controls] Input Device` keeps.
 pub const CONTROLLER_DEVICE: &str = "Controller";
@@ -1079,21 +1373,69 @@ pub const CONTROLLER_DEVICE: &str = "Controller";
 /// (`nvf_play::settings::Settings::hidden`) and the launcher both go by this table: a row
 /// hidden by another row's choice is written here, not in code, so the two stay one.
 pub const SHOWN_WITH: &[(&str, &str, &[&str])] = &[
-    ("upscaler-quality", "upscaler", &["FSR 3.1", "DLSS"]),
+    ("upscaler-quality", "upscaler", &["FSR 3.1", "DLSS", "SGSR 2", "Bilinear", "MetalFX"]),
     ("dlss-model", "upscaler", &["DLSS"]),
     ("fsr-library", "upscaler", &["FSR 3.1"]),
-    ("anti-aliasing", "upscaler", &["Off"]),
+    // Bilinear (#2414) only stretches the picture: FXAA and SMAA stay under it.
+    ("anti-aliasing", "upscaler", &["Off", "Bilinear"]),
     ("frame-generation-frames", "frame-generation", &["DLSS"]),
 ];
+
+/// The Colour list's choices the Red, Green and Blue sliders do not apply under Pip-Boy:
+/// every name but Pip-Boy (`flashlight-colour`).
+const FLASHLIGHT_COLOUR_NAMES: &[&str] = &["Warm white", "Cool white", "Amber", "Red", "Green", "Blue", "Custom"];
 
 /// Rows greyed unless a list row has one of the named choices: (the row, the list row, the
 /// choices by name, why) [design: the menu overhaul], as [`NEEDS`] for a row that needs a
 /// choice rather than a row switched on. The game's page
 /// (`nvf_play::settings::Settings::disabled_status`) and the launcher both go by it.
-pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[("vats-slowdown", "vats-style", &["Classic"], "Classic V.A.T.S. only.")];
+pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
+    ("codemod-gltf-max-texture-dim", "codemod-asset-budget", &["Custom"], "Choose Custom to edit this limit."),
+    ("codemod-gltf-max-file-mb", "codemod-asset-budget", &["Custom"], "Choose Custom to edit this limit."),
+    ("codemod-gltf-max-texture-mb", "codemod-asset-budget", &["Custom"], "Choose Custom to edit this limit."),
+    ("codemod-gltf-max-textures", "codemod-asset-budget", &["Custom"], "Choose Custom to edit this limit."),
+    ("codemod-gltf-max-nodes", "codemod-asset-budget", &["Custom"], "Choose Custom to edit this limit."),
+    ("codemod-gltf-max-vertices", "codemod-asset-budget", &["Custom"], "Choose Custom to edit this limit."),
+    ("codemod-gltf-max-keyframes", "codemod-asset-budget", &["Custom"], "Choose Custom to edit this limit."),
+    ("vats-slowdown", "vats-style", &["Classic"], "Classic V.A.T.S. only."),
+    // A point light has no cone (Bevy's `PointLight`).
+    ("flashlight-beam-width", "flashlight-type", &["Spot"], "Spot flashlight only."),
+    // The light takes the Pip-Boy's colour, not the sliders'.
+    ("flashlight-red", "flashlight-colour", FLASHLIGHT_COLOUR_NAMES, "Not while Colour is Pip-Boy."),
+    ("flashlight-green", "flashlight-colour", FLASHLIGHT_COLOUR_NAMES, "Not while Colour is Pip-Boy."),
+    ("flashlight-blue", "flashlight-colour", FLASHLIGHT_COLOUR_NAMES, "Not while Colour is Pip-Boy."),
+    ("flashlight-beam-softness", "flashlight-type", &["Spot"], "Spot flashlight only."),
+    // The Custom difficulty's own three, greyed under the five levels [design: #3570
+    // review, maintainer decision 2026-11-24: greyed, not hidden].
+    ("difficulty-player-damage", "difficulty", &["Custom"], "Custom difficulty only."),
+    ("difficulty-npc-damage", "difficulty", &["Custom"], "Custom difficulty only."),
+    ("difficulty-kill-xp", "difficulty", &["Custom"], "Custom difficulty only."),
+    // #3009: the lamp shadows do not act under Physical lighting yet (its light loop has no
+    // hook of theirs), nor the bounce light outdoors (the physical hook keeps the sky's own light
+    // where the exterior window is bound, so the window is not made there). The look acts in
+    // both: under Physical lighting it sets the bounce's gain.
+    ("rt-bounce-light-outdoors", "physical-pbr", &["Off"], "Not with Physical lighting yet."),
+    ("rt-lamp-shadows", "physical-pbr", &["Off"], "Not with Physical lighting yet."),
+    ("dialogue-speaker-side", "dialogue-theme-v1", &["Field Notes", "Retro Console", "Wrist Terminal"], "Available with Field Notes, Retro Console and Wrist Terminal."),
+    ("dialogue-device-side-v1", "dialogue-theme-v1", &["Retro Console", "Wrist Terminal"], "Available with Retro Console and Wrist Terminal."),
+    ("dialogue-background-opacity-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
+    ("dialogue-background-tint-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
+    ("dialogue-frame-opacity-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
+    ("dialogue-hints-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
+    // (#7343: the terrain parallax rows are no longer greyed under Terrain anti-tiling; the
+    // march runs over its taps, engine terrain.wesl `parallax_shift_taps`. #5135 greyed them
+    // while no march ran there.)
+    // The presenter cannot run with frame generation (its presenter owns the stand-ins) or
+    // latency reduction (whose markers describe the render thread's own present);
+    // deferred_present.rs keeps both off whatever the row says. "Off" here is the parent's
+    // state that keeps the row usable: the row greys with either mode on.
+    ("deferred-present", "frame-generation", &["Off"], "Not with frame generation."),
+    ("deferred-present", "latency-reduction", &["Off"], "Not with Latency reduction."),
+];
 
 /// What a row needs of another row to apply: `parent` on (a switch on, a list past its first
-/// choice) when `choices` is empty, else `parent` on one of `choices` (by name). `why` is
+/// choice) when `choices` is empty, else `parent` on one of `choices` (by name; a switch's
+/// choices are "On" and "Off"). `why` is
 /// what the page says while it does not hold (English; the game shows it translated).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -1109,6 +1451,18 @@ pub fn shown_with(key: &str) -> Option<Rule> {
         return Some(Rule { parent: DEVICE_ROW, choices: &[CONTROLLER_DEVICE], why: "" });
     }
     SHOWN_WITH.iter().find(|(k, _, _)| *k == key).map(|(_, parent, choices)| Rule { parent, choices, why: "" })
+}
+
+/// A switch's value as the INI may hold it: `1`/`0`, also true/false, on/off, yes/no, any case,
+/// spaces around it ignored; `None` for anything else. The game (`nvf_play::settings::parse_switch`)
+/// and the launcher (its rules on a switch, [`NEEDS_CHOICE`]) read a switch by it, so a row
+/// written by hand as `true` or `on` is the same switch on both sides.
+pub fn parse_switch(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
 }
 
 /// The rules that grey row `key` while one does not hold, in the page's order ([`NEEDS`],
@@ -1129,8 +1483,17 @@ pub fn layout_stamp() -> String {
     stamp_of(SECTIONS)
 }
 
+/// The Android layout has its own identity, including its Mobile placements.
+pub fn mobile_layout_stamp() -> String {
+    stamp(&MOBILE_TAB_ORDER, MOBILE_SECTIONS.iter().chain(SECTIONS).chain(ANDROID_SECTIONS))
+}
+
 /// [`layout_stamp`] with `sections` for [`SECTIONS`].
 pub(crate) fn stamp_of(sections: &[Section]) -> String {
+    stamp(&TAB_ORDER, sections.iter())
+}
+
+fn stamp<'a>(tabs: &[&str], sections: impl Iterator<Item = &'a Section>) -> String {
     // FNV-1a, 64 bits: fixed by its definition, unlike std's hasher, so every build and
     // platform agrees; the separators keep `["ab"]` and `["a", "b"]` apart.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1140,7 +1503,7 @@ pub(crate) fn stamp_of(sections: &[Section]) -> String {
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
     };
-    for t in TAB_ORDER {
+    for t in tabs {
         put(t, 0x1f);
     }
     for s in sections {
@@ -1203,4 +1566,26 @@ pub fn check(sections: &[Section]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_simple_view_names_placed_rows_once() {
+        super::check_simple(super::SECTIONS).unwrap();
+        assert!(!super::SIMPLE.iter().any(|k| k.starts_with("tweak-")), "the Tweaks tab stays out of Simple");
+    }
+
+    #[test]
+    fn a_switch_reads_as_the_ini_may_hold_it() {
+        for v in ["1", "true", "On", " YES "] {
+            assert_eq!(super::parse_switch(v), Some(true), "{v:?}");
+        }
+        for v in ["0", "False", " off", "no"] {
+            assert_eq!(super::parse_switch(v), Some(false), "{v:?}");
+        }
+        for v in ["", "2", "Quality", "onn"] {
+            assert_eq!(super::parse_switch(v), None, "{v:?}");
+        }
+    }
 }

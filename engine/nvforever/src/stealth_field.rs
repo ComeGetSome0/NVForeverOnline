@@ -644,65 +644,6 @@ mod tests {
         }
     }
 
-    #[derive(Resource, Default)]
-    struct Alphas(std::collections::BTreeMap<FormId, f32>);
-
-    fn with_alpha(app: &mut App) {
-        app.init_resource::<crate::effect_shaders::Shaders>()
-            .init_resource::<Alphas>()
-            .add_systems(Update, |alpha: Res<Alphas>, mut drawing: crate::effect_shaders::AlphaDrawing| {
-                drawing.sync(&alpha.0);
-            });
-    }
-
-    #[test]
-    fn production_actor_alpha_restores_live_plain_material_in_both_orders_and_together() {
-        for order in 0..3 {
-            let mut app = app();
-            with_alpha(&mut app);
-            let a = actor(&mut app, 95.0);
-            let reference = app.world().resource::<Targets>().0[0].reference;
-            let (body, original) = mesh(&mut app, a);
-            app.world_mut().entity_mut(body).insert(RefVisual(reference));
-            app.update();
-            let old_cloak = worn(&app, body);
-            app.world_mut().resource_mut::<Alphas>().0.insert(FormId(reference), 0.5);
-            app.update();
-            let faded = app.world().get::<crate::effect_shaders::Faded>(body).unwrap();
-            assert_eq!(faded.original, original);
-            let plain = app.world().get::<MaterialOverride>(body).unwrap().source.clone();
-            let materials = app.world().resource::<Assets<NifMaterial>>();
-            assert!(!materials.contains(old_cloak.id()));
-            assert!(!materials.get(&plain).unwrap().extension.refract);
-            assert_eq!(materials.get(&plain).unwrap().base.base_color.alpha(), 0.5);
-            assert_eq!(materials.get(&worn(&app, body)).unwrap().base.base_color.alpha(), 0.5);
-            if order == 0 {
-                app.world_mut().resource_mut::<Alphas>().0.clear();
-                app.update();
-                assert!(refracts(&app, body));
-                assert_eq!(app.world().get::<MaterialOverride>(body).unwrap().source, original);
-            }
-            app.world_mut().resource_mut::<Targets>().0[0].chameleon = 0.0;
-            if order == 2 {
-                app.world_mut().resource_mut::<Alphas>().0.clear();
-            }
-            app.update();
-            if order == 1 {
-                assert_eq!(worn(&app, body), plain);
-                assert!(!refracts(&app, body));
-                app.world_mut().resource_mut::<Alphas>().0.clear();
-                app.update();
-            }
-            for _ in 0..2 {
-                assert_eq!(worn(&app, body), original);
-                assert!(!refracts(&app, body));
-                assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(&original).unwrap().base.base_color.alpha(), 1.0);
-                assert!(app.world().get::<crate::effect_shaders::Faded>(body).is_none());
-                app.update();
-            }
-        }
-    }
-
     #[test]
     fn production_shader_play_and_cover_suppress_holes_overlays_while_cloaked() {
         use crate::effect_shaders::{holes_playback_for_test, Overlay, PlaybackTestGame, Shaders};

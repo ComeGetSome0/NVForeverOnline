@@ -149,8 +149,11 @@ const DX10_ALPHA_MODE_OPAQUE: u32 = 3;
 /// the code is an `_SRGB` one, the DXGI name) [documented: MS "DXGI_FORMAT
 /// enumeration", the numbers of `dxgiformat.h`]. R8G8B8A8 is stored R, G, B, A (the
 /// A8B8G8R8 layout of dds.md §2.1) and B8G8R8A8 is stored B, G, R, A (A8R8G8B8)
-/// [documented: MS "Programming Guide for DDS", the table of common formats].
-const DXGI_FORMATS: [(u32, Format, bool, &str); 16] = [
+/// [documented: MS "Programming Guide for DDS", the table of common formats]. The 16-bit
+/// B5G6R5, B5G5R5A1 and B4G4R4A4 and the 32-bit B8G8R8X8 are the legacy R5G6B5, A1R5G5B5,
+/// A4R4G4B4 and X8R8G8B8 [documented: MS "Legacy Formats: Map Direct3D 9 Formats to
+/// Direct3D 10"], read as those (dds.md §6.2).
+const DXGI_FORMATS: [(u32, Format, bool, &str); 21] = [
     (28, Format::A8B8G8R8, false, "R8G8B8A8_UNORM"),
     (29, Format::A8B8G8R8, true, "R8G8B8A8_UNORM_SRGB"),
     (71, Format::Dxt1, false, "BC1_UNORM"),
@@ -163,10 +166,15 @@ const DXGI_FORMATS: [(u32, Format, bool, &str); 16] = [
     (81, Format::Bc4S, false, "BC4_SNORM"),
     (83, Format::Bc5U, false, "BC5_UNORM"),
     (84, Format::Bc5S, false, "BC5_SNORM"),
+    (85, Format::R5G6B5, false, "B5G6R5_UNORM"),
+    (86, Format::A1R5G5B5, false, "B5G5R5A1_UNORM"),
     (87, Format::A8R8G8B8, false, "B8G8R8A8_UNORM"),
+    (88, Format::X8R8G8B8, false, "B8G8R8X8_UNORM"),
     (91, Format::A8R8G8B8, true, "B8G8R8A8_UNORM_SRGB"),
+    (93, Format::X8R8G8B8, true, "B8G8R8X8_UNORM_SRGB"),
     (98, Format::Bc7, false, "BC7_UNORM"),
     (99, Format::Bc7, true, "BC7_UNORM_SRGB"),
+    (115, Format::A4R4G4B4, false, "B4G4R4A4_UNORM"),
 ];
 
 fn dxgi(code: u32) -> Option<&'static (u32, Format, bool, &'static str)> {
@@ -217,12 +225,14 @@ impl PixelFormat {
 
     /// The format named in dds.md §2, or a description of an unknown one.
     pub fn format(&self) -> Result<Format, String> {
-        // The rows of dds.md §2 match on the whole flags value, except that a FourCC
-        // format may carry other flags beside it (Alpha Pixels on a DXT1), which the FourCC
-        // overrides [observed: NV Interiors' dcintlenfant*.dds, flags 0x5 DXT1, drawn by
-        // the original; documented: DDS_PIXELFORMAT, DDPF_FOURCC "texture contains
-        // compressed RGB data; dwFourCC contains valid data"].
-        if self.flags & PF_FOURCC != 0 {
+        // The rows of dds.md §2 match on the whole flags value, except that a FourCC file
+        // may also carry the alpha-pixels bit: the FourCC names the format and the bit adds
+        // nothing [observed: Honest Hearts' `textures\nvdlc02\landscape\trees\nvdlc02treebark.dds`
+        // and Nuclear Sunset's `loading_desktop06.dds`, flags 0x5 with `DXT5`/`DXT1`, which
+        // the original draws; they were refused and drew white, log
+        // nvforever-20261125-185028-13396.log; hypothesis: the original reads the FourCC
+        // whenever its flag is set].
+        if self.flags == PF_FOURCC || self.flags == PF_FOURCC | PF_ALPHA_PIXELS {
             return match &self.fourcc {
                 b"DXT1" => Ok(Format::Dxt1),
                 b"DXT3" => Ok(Format::Dxt3),
@@ -456,6 +466,37 @@ impl DdsHeader {
         }
     }
 
+    /// Whether [`Dds::parse`] takes a file with this header and `payload_len` bytes after
+    /// the headers ([`Self::data_offset`]), and its format if so: every check of the parse
+    /// but the slicing, so a caller that holds only the head of a file and its length (the
+    /// pack survey, `fnvtool pbr survey`) judges it as the parse would.
+    pub fn check_layout(&self, payload_len: u64) -> Result<Format, DdsError> {
+        let format = self.format().map_err(DdsError::Unsupported)?;
+        if let Some(why) = self.dx10_refusal() {
+            return Err(DdsError::Unsupported(why));
+        }
+        // A legacy volume (the capability bit, no DX10 header) of more than one slice is
+        // refused like a DX10 one: its layout is not sized here, so its slices would be cut
+        // as the levels of a 2D chain, the top level right and the rest another slice's bytes
+        // (dds.md §3, #5132). One slice has the 2D layout and is read as before. The depth
+        // field alone does not make a volume: some writers fill it on a flat 2D file.
+        if self.dx10.is_none() && self.is_volume() && self.depth > 1 {
+            return Err(DdsError::Unsupported(format!("legacy volume texture of {} slices (only 2D textures are read)", self.depth)));
+        }
+        // A side of 0 laid out as 1 wide while the header kept 0; one past the cap gave
+        // callers that size the image from the header a 2-billion-wide texture [#1995].
+        if !(1..=MAX_SIDE).contains(&self.width) || !(1..=MAX_SIDE).contains(&self.height) {
+            return Err(DdsError::BadSize { width: self.width, height: self.height });
+        }
+        let expected = self.expected_size(format);
+        // More data than the layout needs is taken: the levels the header counts are
+        // read and the rest is left alone (dds.md §3, #2164). Less is a cut-off file.
+        if payload_len < expected as u64 || self.levels() > 32 {
+            return Err(DdsError::SizeMismatch { expected, actual: usize::try_from(payload_len).unwrap_or(usize::MAX) });
+        }
+        Ok(format)
+    }
+
     /// Payload bytes the layout needs (all array elements, faces, levels and, for a DX10
     /// volume, slices), saturating on absurd headers. Meaningful when
     /// [`Self::layout_sized`].
@@ -482,22 +523,8 @@ pub struct Dds<'a> {
 impl<'a> Dds<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Dds<'a>, DdsError> {
         let header = DdsHeader::parse(data)?;
-        let format = header.format().map_err(DdsError::Unsupported)?;
-        if let Some(why) = header.dx10_refusal() {
-            return Err(DdsError::Unsupported(why));
-        }
-        // A side of 0 laid out as 1 wide while the header kept 0; one past the cap gave
-        // callers that size the image from the header a 2-billion-wide texture [#1995].
-        if !(1..=MAX_SIDE).contains(&header.width) || !(1..=MAX_SIDE).contains(&header.height) {
-            return Err(DdsError::BadSize { width: header.width, height: header.height });
-        }
         let payload = &data[header.data_offset()..];
-        let expected = header.expected_size(format);
-        // More data than the layout needs is taken: the levels the header counts are
-        // read and the rest is left alone (dds.md §3, #2164). Less is a cut-off file.
-        if payload.len() < expected || header.levels() > 32 {
-            return Err(DdsError::SizeMismatch { expected, actual: payload.len() });
-        }
+        let format = header.check_layout(payload.len() as u64)?;
         let mut levels = Vec::new();
         let mut off = 0;
         for _ in 0..header.faces() {
@@ -587,6 +614,227 @@ fn append_rgba8(format: Format, src: &[u8], out: &mut Vec<u8>) -> bool {
         _ => return false,
     }
     true
+}
+
+/// The role a flat texture is loaded in, as far as [`loader_refusal`] asks (the engine's
+/// `nvf_assets::texture::TextureUsage` without its cache-only roles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Usage {
+    /// A colour (sRGB): a diffuse, a glow map.
+    Color,
+    /// Linear data: a height map, a mask.
+    Linear,
+    /// A game normal map (three channels; BC5 expanded).
+    Normal,
+    /// An authored set's two-channel `_n`.
+    NormalTwoChannel,
+}
+
+/// Why the engine's flat-texture loader refuses a file by its shape, before any role: a cube
+/// map (which only the cube loader takes), a side of 0 or above [`MAX_SIDE`], no levels or
+/// more of the `mips` loaded than a chain down to 1x1 has. The engine's `colour_shape_ok`
+/// (nvf-assets `texture.rs`) is this rule; `fnvtool pbr survey` asks it too.
+pub fn flat_shape_refusal(header: &DdsHeader, mips: u32) -> Option<String> {
+    if header.is_cubemap() {
+        return Some("cube map (not used by the viewer)".into());
+    }
+    let (w, h) = (header.width, header.height);
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        return Some(format!("size {w}x{h} out of range (1 to {MAX_SIDE})"));
+    }
+    let most = 32 - w.max(h).leading_zeros();
+    if mips == 0 || mips > most {
+        return Some(format!("{mips} mip levels for a {w}x{h} texture (at most {most})"));
+    }
+    None
+}
+
+/// Why the engine's flat-texture loader refuses a file of `format` with this header in
+/// `usage`, by the format alone (after [`flat_shape_refusal`]): BC7 is not decoded on the CPU,
+/// so it needs sides in multiples of 4 and a GPU that samples BC formats (`bc_supported`);
+/// BC4 has one channel and loads only as linear data; BC5 has no sRGB colour layout. Every
+/// other format loads in every role (DXT1/3/5 decoded on the CPU where the GPU cannot take
+/// them). The engine's `dds_image_unguarded` (nvf-assets `texture.rs`) asks this; `fnvtool pbr
+/// survey` too.
+pub fn loader_refusal(header: &DdsHeader, format: Format, usage: Usage, bc_supported: bool) -> Option<String> {
+    let (w, h) = (header.width, header.height);
+    match format {
+        Format::Bc7 if !(w % 4 == 0 && h % 4 == 0) => Some(format!("BC7 needs sides that are multiples of 4 ({w}x{h}); it is not decoded on the CPU")),
+        Format::Bc7 if !bc_supported => Some("GPU lacks BC texture support (BC7 is not decoded on the CPU)".into()),
+        Format::Bc4U | Format::Bc4S if usage != Usage::Linear => {
+            Some(format!("BC4 has one channel and no {} layout; request linear data", if usage == Usage::Color { "sRGB color" } else { "normal-map" }))
+        }
+        Format::Bc5U | Format::Bc5S if usage == Usage::Color => Some("BC5 has no sRGB color layout; request linear data or a normal map".into()),
+        _ => None,
+    }
+}
+
+/// The 16 alphas of one DXT1, DXT3 or DXT5 block (`b`: the block's 8 or 16 bytes), in
+/// texel order (row by row) [documented: Microsoft, "Block Compression (Direct3D 10)",
+/// BC1 to BC3]. DXT1: 0 where colour 0 is not above colour 1 and the index is 3 (the
+/// transparent black), else 255; DXT3: the 4-bit alpha times 17; DXT5 (and any other
+/// format): the interpolated 8-bit alpha. Shared by the engine's alpha readers
+/// (nvf-assets `texture.rs`) and the landscape height rule (fnv-pbr `ground`).
+pub fn block_alpha(format: Format, b: &[u8]) -> [u8; 16] {
+    match format {
+        // Colour 0 not above colour 1: the fourth index is transparent black.
+        Format::Dxt1 => {
+            let (c0, c1) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
+            let bits = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+            std::array::from_fn(|i| if c0 <= c1 && (bits >> (2 * i)) & 3 == 3 { 0 } else { 255 })
+        }
+        Format::Dxt3 => std::array::from_fn(|i| ((b[i / 2] >> (4 * (i % 2))) & 15) * 17),
+        _ => {
+            let (a0, a1) = (b[0] as u32, b[1] as u32);
+            let pal: [u32; 8] = if a0 > a1 {
+                std::array::from_fn(|k| match k { 0 => a0, 1 => a1, k => ((8 - k as u32) * a0 + (k as u32 - 1) * a1) / 7 })
+            } else {
+                std::array::from_fn(|k| match k { 0 => a0, 1 => a1, 6 => 0, 7 => 255, k => ((6 - k as u32) * a0 + (k as u32 - 1) * a1) / 5 })
+            };
+            let bits = b[2..8].iter().rev().fold(0u64, |acc, &x| (acc << 8) | u64::from(x));
+            std::array::from_fn(|i| pal[((bits >> (3 * i)) & 7) as usize] as u8)
+        }
+    }
+}
+
+/// The 8-byte PNG signature (`\x89PNG\r\n\x1a\n`) [documented: W3C PNG Specification §5.2].
+pub const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+/// Maximum decoded RGBA8 buffer size for PNG-encoded `.dds` fallback (256 MiB, covering
+/// up to 8192×8192 RGBA8) so malformed headers never trigger huge allocations [design].
+const MAX_PNG_RGBA_BYTES: usize = 256 * 1024 * 1024;
+
+/// Normalize texture bytes for [`Dds::parse`], transparently decoding PNG-encoded files
+/// saved with a `.dds` extension (community mods are suspected to rely on Direct3D 9 /
+/// D3DX9 `D3DXCreateTextureFromFileInMemory` magic-byte sniffing [hypothesis]; transparently
+/// decoding PNG payloads into an uncompressed DDS buffer here is a compatibility choice
+/// [design]).
+///
+/// - Bytes starting with `b"DDS "` are returned borrowed with zero allocation or copy.
+/// - Bytes starting with [`PNG_MAGIC`] are decoded to RGBA8 (preserving alpha across
+///   RGBA, RGB, grayscale, grayscale-alpha, indexed/palette+tRNS, and 16-bit PNGs) and
+///   wrapped in a standard 128-byte uncompressed [`Format::A8B8G8R8`] DDS buffer.
+/// - Any other non-DDS bytes still return [`DdsError::BadMagic`] (or
+///   [`DdsError::Truncated`] when shorter than 4 bytes).
+pub fn normalize_dds(data: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, DdsError> {
+    if data.len() >= 4 && &data[..4] == b"DDS " {
+        return Ok(std::borrow::Cow::Borrowed(data));
+    }
+    if data.starts_with(PNG_MAGIC) {
+        return decode_png_to_dds(data).map(std::borrow::Cow::Owned);
+    }
+    if data.len() >= 4 {
+        Err(DdsError::BadMagic(data[..4].try_into().unwrap()))
+    } else {
+        Err(DdsError::Truncated(data.len()))
+    }
+}
+
+fn encode_rgba8_dds_header(width: u32, height: u32) -> [u8; HEADER_LEN] {
+    let mut header = [0u8; HEADER_LEN];
+    header[0..4].copy_from_slice(b"DDS ");
+    let put = |buf: &mut [u8], off: usize, v: u32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    put(&mut header, 4, 124); // dwSize
+    put(&mut header, 8, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000); // CAPS | HEIGHT | WIDTH | PITCH | PIXELFORMAT
+    put(&mut header, 12, height);
+    put(&mut header, 16, width);
+    put(&mut header, 20, width.saturating_mul(4));
+    put(&mut header, 28, 1); // dwMipMapCount
+    put(&mut header, 76, 32); // ddspf.dwSize
+    put(&mut header, 80, PF_RGB | PF_ALPHA_PIXELS);
+    put(&mut header, 88, 32); // dwRGBBitCount
+    put(&mut header, 92, 0x0000_00FF); // R
+    put(&mut header, 96, 0x0000_FF00); // G
+    put(&mut header, 100, 0x00FF_0000); // B
+    put(&mut header, 104, 0xFF00_0000); // A (Format::A8B8G8R8 = RGBA8 byte order)
+    put(&mut header, 108, 0x1000); // DDSCAPS_TEXTURE
+    header
+}
+
+fn decode_png_to_dds(data: &[u8]) -> Result<Vec<u8>, DdsError> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    decoder.set_limits(png::Limits { bytes: MAX_PNG_RGBA_BYTES });
+
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| DdsError::Unsupported(format!("invalid PNG-encoded DDS: {e}")))?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
+        return Err(DdsError::BadSize { width, height });
+    }
+    let rgba_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .filter(|&n| n <= MAX_PNG_RGBA_BYTES)
+        .ok_or(DdsError::BadSize { width, height })?;
+
+    let Some(buf_size) = reader.output_buffer_size().filter(|&n| n <= MAX_PNG_RGBA_BYTES) else {
+        return Err(DdsError::BadSize { width, height });
+    };
+    let mut raw = vec![0u8; buf_size];
+    let info = reader
+        .next_frame(&mut raw)
+        .map_err(|e| DdsError::Unsupported(format!("invalid PNG-encoded DDS: {e}")))?;
+    let frame = &raw[..info.buffer_size()];
+
+    let mut out = Vec::with_capacity(HEADER_LEN + rgba_len);
+    out.extend_from_slice(&encode_rgba8_dds_header(width, height));
+    match info.color_type {
+        png::ColorType::Rgba => out.extend_from_slice(frame),
+        png::ColorType::Rgb => {
+            for px in frame.as_chunks::<3>().0 {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        png::ColorType::Grayscale => {
+            for &l in frame {
+                out.extend_from_slice(&[l, l, l, 255]);
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            for px in frame.as_chunks::<2>().0 {
+                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+        }
+        png::ColorType::Indexed => {
+            return Err(DdsError::Unsupported("unsupported indexed PNG-encoded DDS".into()));
+        }
+    }
+    if out.len() != HEADER_LEN + rgba_len {
+        return Err(DdsError::SizeMismatch { expected: rgba_len, actual: out.len().saturating_sub(HEADER_LEN) });
+    }
+    Ok(out)
+}
+
+/// Whether every texel of a DDS file's top level is opaque (alpha 255), all of them
+/// looked at: a layout without alpha is, a DX10 header stating opaque alpha is, and one
+/// with alpha is when no texel has less. `None` for a file that does not parse and for
+/// BC7 without that statement (no CPU decoder). Nothing is sampled: one clear texel in a
+/// large texture is a hole someone drew. (Moved here from nvf-assets `texture.rs`, which
+/// re-exports it, so the pack survey reads alpha as the engine does.)
+pub fn alpha_all_opaque(bytes: &[u8]) -> Option<bool> {
+    let bytes = normalize_dds(bytes).ok()?;
+    let dds = Dds::parse(&bytes).ok()?;
+    if dds.alpha_opaque() {
+        return Some(true);
+    }
+    let top = *dds.levels.first()?.first()?;
+    let (w, h) = (dds.header.width as usize, dds.header.height as usize);
+    match dds.format {
+        Format::Dxt1 | Format::Dxt3 | Format::Dxt5 => {
+            let size = dds.format.block_bytes()?;
+            let blocks = (w.div_ceil(4) * h.div_ceil(4)).min(top.len() / size);
+            Some(top.chunks_exact(size).take(blocks).all(|b| block_alpha(dds.format, b).iter().all(|&a| a == 255)))
+        }
+        Format::A8R8G8B8 | Format::A4R4G4B4 | Format::A8B8G8R8 | Format::A1R5G5B5 | Format::A8L8 => {
+            let rgba = to_rgba8(dds.format, top)?;
+            Some(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255))
+        }
+        Format::R8G8B8 | Format::X8R8G8B8 | Format::X8B8G8R8 | Format::R5G6B5 | Format::X1R5G5B5 | Format::L8
+        | Format::Bc5U | Format::Bc5S | Format::Bc4U | Format::Bc4S => Some(true),
+        Format::Bc7 => None,
+    }
 }
 
 /// Convert one level of an uncompressed format to RGBA8. `None` for block formats.
@@ -897,6 +1145,52 @@ mod tests {
         assert_eq!(Dds::parse(&short).unwrap_err(), DdsError::SizeMismatch { expected: 40, actual: 39 });
     }
 
+    /// The loader's rules by shape and by format and role (`flat_shape_refusal`,
+    /// `loader_refusal`), and `check_layout` judging a header and a length as the parse does.
+    #[test]
+    fn loader_rules_by_shape_format_and_role() {
+        let dxt1 = build(8, 4, 4, PF_FOURCC, b"DXT1", 0, [0; 4], 0, 40);
+        let h = DdsHeader::parse(&dxt1).unwrap();
+        assert_eq!(h.check_layout(40), Ok(Format::Dxt1));
+        assert!(matches!(h.check_layout(39), Err(DdsError::SizeMismatch { .. })));
+        assert_eq!(flat_shape_refusal(&h, 4), None);
+        assert!(flat_shape_refusal(&h, 5).is_some_and(|w| w.contains("mip levels")), "more levels than an 8x4 chain");
+        assert!(flat_shape_refusal(&h, 0).is_some());
+        let cube = build(4, 4, 1, PF_FOURCC, b"DXT1", 0, [0; 4], 0xFE00, 48);
+        assert!(flat_shape_refusal(&DdsHeader::parse(&cube).unwrap(), 1).is_some_and(|w| w.contains("cube")));
+        for usage in [Usage::Color, Usage::Linear, Usage::Normal, Usage::NormalTwoChannel] {
+            assert_eq!(loader_refusal(&h, Format::Dxt1, usage, false), None, "{usage:?}");
+            assert_eq!(loader_refusal(&h, Format::Bc4U, usage, true).is_none(), usage == Usage::Linear, "BC4 {usage:?}");
+            assert_eq!(loader_refusal(&h, Format::Bc5S, usage, true).is_none(), usage != Usage::Color, "BC5 {usage:?}");
+            assert!(loader_refusal(&h, Format::Bc7, usage, false).is_some(), "BC7 without BC support");
+        }
+        let odd = DdsHeader::parse(&build(6, 6, 1, PF_FOURCC, b"DXT1", 0, [0; 4], 0, 32)).unwrap();
+        assert!(loader_refusal(&odd, Format::Bc7, Usage::Color, true).is_some_and(|w| w.contains("multiples of 4")));
+        assert_eq!(loader_refusal(&odd, Format::Dxt1, Usage::Color, true), None, "DXT is decoded on the CPU off the grid");
+    }
+
+    /// A legacy volume (`DDSCAPS2_VOLUME`, no DX10 header) of two or more slices is refused,
+    /// with the data of its slices behind it; one of a single slice (depth 1 or 0) has the 2D
+    /// layout and is read; the same file without the bit is read as a flat texture, and a
+    /// depth field alone does not make a volume (#5132).
+    #[test]
+    fn legacy_volumes_are_refused() {
+        let volume = |depth: u32| {
+            let mut d = build(4, 4, 1, PF_FOURCC, b"DXT1", 0, [0; 4], CAPS2_VOLUME, depth.max(1) as usize * 8);
+            d[24..28].copy_from_slice(&depth.to_le_bytes());
+            d
+        };
+        for depth in [2, 4] {
+            assert!(matches!(Dds::parse(&volume(depth)), Err(DdsError::Unsupported(w)) if w.contains("volume")), "depth {depth}");
+        }
+        for depth in [0, 1] {
+            assert_eq!(Dds::parse(&volume(depth)).unwrap().levels[0].len(), 1, "one slice: depth {depth}");
+        }
+        let mut flat = volume(4);
+        flat[112..116].copy_from_slice(&0u32.to_le_bytes());
+        assert!(Dds::parse(&flat).is_ok(), "a depth field without the volume bit is a 2D file");
+    }
+
     /// Bytes after the last level the header counts are left alone: a mod's DXT1 with
     /// one block more in the file than its counted levels need loads those levels [#2164].
     #[test]
@@ -906,6 +1200,14 @@ mod tests {
         assert_eq!(t.levels[0].iter().map(|l| l.len()).collect::<Vec<_>>(), [16, 8, 8]);
         let argb = build(2, 1, 1, PF_RGB | PF_ALPHA_PIXELS, &[0; 4], 32, [0xFF0000, 0xFF00, 0xFF, 0xFF000000], 0, 11);
         assert_eq!(Dds::parse(&argb).unwrap().levels[0][0].len(), 8);
+    }
+
+    #[test]
+    fn a_fourcc_with_the_alpha_pixels_bit_reads_as_its_fourcc() {
+        for (cc, f) in [(b"DXT5", Format::Dxt5), (b"DXT1", Format::Dxt1)] {
+            let d = build(4, 4, 1, PF_FOURCC | PF_ALPHA_PIXELS, cc, 0, [0; 4], 0, if f == Format::Dxt1 { 8 } else { 16 });
+            assert_eq!(Dds::parse(&d).unwrap().header.pixel_format.format(), Ok(f));
+        }
     }
 
     #[test]
@@ -933,19 +1235,31 @@ mod tests {
         assert!(matches!(Dds::parse(&odd), Err(DdsError::Unsupported(_))));
     }
 
-    /// The mods' textures the original draws: red-first 32-bit pixels, a DXT1 that also
-    /// says Alpha Pixels, and bytes past the last level; too few bytes still fail.
+    /// 24-bit R8G8B8 rows are packed tight, `(width * 24 + 7) / 8` bytes, never padded to 4
+    /// [documented: MS "Programming Guide for DDS", DDS File Layout, the pitch of "other
+    /// formats"]: a 5x3 file of three levels (5x3, 2x1, 1x1) holds 45 + 6 + 3 bytes, and each
+    /// level is cut where its tight rows end. A file one byte short is cut off.
     #[test]
-    fn mod_texture_quirks() {
-        let abgr = build(1, 1, 1, PF_RGB | PF_ALPHA_PIXELS, &[0; 4], 32, [0xFF, 0xFF00, 0xFF0000, 0xFF000000], 0, 4);
-        assert_eq!(Dds::parse(&abgr).unwrap().format, Format::A8B8G8R8);
-        assert_eq!(to_rgba8(Format::A8B8G8R8, &[1, 2, 3, 4]).unwrap(), [1, 2, 3, 4]);
-        let dxt1a = build(4, 4, 1, PF_FOURCC | PF_ALPHA_PIXELS, b"DXT1", 0, [0; 4], 0, 8);
-        assert_eq!(Dds::parse(&dxt1a).unwrap().format, Format::Dxt1);
-        let long = build(4, 4, 1, PF_FOURCC, b"DXT1", 0, [0; 4], 0, 8 + 45);
-        assert_eq!(Dds::parse(&long).unwrap().levels[0][0].len(), 8);
-        let short = build(4, 4, 1, PF_FOURCC, b"DXT1", 0, [0; 4], 0, 7);
-        assert!(matches!(Dds::parse(&short), Err(DdsError::SizeMismatch { expected: 8, actual: 7 })));
+    fn r8g8b8_rows_are_tight_on_every_level_whatever_the_width() {
+        let masks = [0xFF0000, 0xFF00, 0xFF, 0];
+        let d = build(5, 3, 3, PF_RGB, &[0; 4], 24, masks, 0, 54);
+        let t = Dds::parse(&d).unwrap();
+        assert_eq!(t.format, Format::R8G8B8);
+        assert_eq!(t.levels[0].iter().map(|l| l.len()).collect::<Vec<_>>(), [45, 6, 3]);
+        assert_eq!(t.header.expected_size(Format::R8G8B8), 54);
+        assert_eq!(Dds::parse(&d[..d.len() - 1]).unwrap_err(), DdsError::SizeMismatch { expected: 54, actual: 53 });
+        // An odd width over two rows and two levels (3x2, 1x1): rows of 9 bytes, the second
+        // starting at byte 9, not at a padded 12; every texel read in order, stored B, G, R.
+        let mut d = build(3, 2, 2, PF_RGB, &[0; 4], 24, masks, 0, 0);
+        d.extend(1..=21u8);
+        let t = Dds::parse(&d).unwrap();
+        assert_eq!(t.levels[0].iter().map(|l| l.len()).collect::<Vec<_>>(), [18, 3]);
+        assert_eq!(
+            to_rgba8(t.format, t.levels[0][0]).unwrap(),
+            [3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255, 15, 14, 13, 255, 18, 17, 16, 255]
+        );
+        assert_eq!(to_rgba8(t.format, t.levels[0][1]).unwrap(), [21, 20, 19, 255]);
+        assert_eq!(alpha_all_opaque(&d), Some(true), "no alpha: opaque");
     }
 
     #[test]
@@ -1158,8 +1472,11 @@ mod dx10_tests {
             (77, Format::Dxt5, Some(false)), (78, Format::Dxt5, Some(true)),
             (80, Format::Bc4U, Some(false)), (81, Format::Bc4S, Some(false)),
             (83, Format::Bc5U, Some(false)), (84, Format::Bc5S, Some(false)),
-            (87, Format::A8R8G8B8, Some(false)), (91, Format::A8R8G8B8, Some(true)),
+            (85, Format::R5G6B5, Some(false)), (86, Format::A1R5G5B5, Some(false)),
+            (87, Format::A8R8G8B8, Some(false)), (88, Format::X8R8G8B8, Some(false)),
+            (91, Format::A8R8G8B8, Some(true)), (93, Format::X8R8G8B8, Some(true)),
             (98, Format::Bc7, Some(false)), (99, Format::Bc7, Some(true)),
+            (115, Format::A4R4G4B4, Some(false)),
         ];
         assert_eq!(expected.len(), DXGI_FORMATS.len());
         for (code, format, srgb) in expected {
@@ -1183,6 +1500,29 @@ mod dx10_tests {
         let bgra_bytes = dx10(ext(87), 1, 1, 1, 0, 4);
         let bgra = Dds::parse(&bgra_bytes).unwrap();
         assert_eq!(to_rgba8(bgra.format, &[1, 2, 3, 4]).unwrap(), [3, 2, 1, 4]);
+        // B8G8R8X8 and its sRGB twin are stored B, G, R and an unused byte (opaque); the 16-bit
+        // B-first codes keep blue in the low bits and convert as the legacy masks they equal.
+        // The channels of a vector are distinct and non-zero (B5G5R5A1 also with its alpha bit
+        // clear), so two channels or two codes swapped fail. Widening: 5 bits (c << 3) | (c >> 2), 6 bits
+        // (c << 2) | (c >> 4), 4 bits c * 17.
+        let le = |v: u16| v.to_le_bytes().to_vec();
+        for (code, texel, rgba) in [
+            (88u32, vec![0x30u8, 0x60, 0x90, 0x7F], [0x90u8, 0x60, 0x30, 255]),
+            (93, vec![0x30, 0x60, 0x90, 0x7F], [0x90, 0x60, 0x30, 255]),
+            // r 8, g 48, b 28: 0x4000 | 0x0600 | 0x1C -> 66, 195, 231.
+            (85, le(0x461C), [66, 195, 231, 255]),
+            // r 6, g 17, b 27: 0x1800 | 0x0220 | 0x1B -> 49, 140, 222; the top bit is alpha.
+            (86, le(0x9A3B), [49, 140, 222, 255]),
+            (86, le(0x1A3B), [49, 140, 222, 0]),
+            // a 3, r 12, g 5, b 9: 0x3C59 -> 204, 85, 153, 51.
+            (115, le(0x3C59), [204, 85, 153, 51]),
+        ] {
+            let d = dx10(ext(code), 1, 1, 1, 0, texel.len());
+            let t = Dds::parse(&d).unwrap_or_else(|e| panic!("dxgi {code}: {e}"));
+            assert_eq!(to_rgba8(t.format, &texel).unwrap(), rgba, "dxgi {code}");
+        }
+        // Every pixel of a B8G8R8X8 is opaque, whatever its fourth byte.
+        assert_eq!(alpha_all_opaque(&dx10(ext(88), 1, 1, 1, 0, 4)), Some(true));
         // A legacy file has no hint and its data at 128.
         let mut legacy = vec![0u8; HEADER_LEN];
         legacy[..4].copy_from_slice(b"DDS ");
@@ -1441,6 +1781,96 @@ mod dx10_tests {
             assert!(decode_blocks(f, 4, 4, &two).is_none());
             assert!(decode_bc5(f, 4, 4, &two).is_none());
         }
+    }
+
+    #[test]
+    fn normalize_dds_decodes_png_variants_and_preserves_dds_and_errors() {
+        let make_png = |w: u32, h: u32, color: png::ColorType, depth: png::BitDepth, palette: Option<&[u8]>, trns: Option<&[u8]>, data: &[u8]| -> Vec<u8> {
+            let mut buf = Vec::new();
+            let mut enc = png::Encoder::new(&mut buf, w, h);
+            enc.set_color(color);
+            enc.set_depth(depth);
+            if let Some(p) = palette {
+                enc.set_palette(p.to_vec());
+            }
+            if let Some(t) = trns {
+                enc.set_trns(t.to_vec());
+            }
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(data).unwrap();
+            drop(writer);
+            buf
+        };
+
+        // 1. RGBA8 PNG preserves exact pixels and alpha.
+        let rgba_png = make_png(2, 1, png::ColorType::Rgba, png::BitDepth::Eight, None, None, &[10, 20, 30, 40, 200, 150, 100, 255]);
+        let norm = normalize_dds(&rgba_png).unwrap();
+        assert!(matches!(norm, std::borrow::Cow::Owned(_)));
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!((dds.header.width, dds.header.height, dds.header.levels(), dds.format), (2, 1, 1, Format::A8B8G8R8));
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![10, 20, 30, 40, 200, 150, 100, 255]);
+        assert_eq!(alpha_all_opaque(&rgba_png), Some(false));
+
+        // 2. RGB8 PNG expands to opaque RGBA8.
+        let rgb_png = make_png(2, 1, png::ColorType::Rgb, png::BitDepth::Eight, None, None, &[1, 2, 3, 4, 5, 6]);
+        let norm = normalize_dds(&rgb_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![1, 2, 3, 255, 4, 5, 6, 255]);
+        assert_eq!(alpha_all_opaque(&rgb_png), Some(true));
+
+        // 3. Indexed/palette PNG with tRNS transparency expands to RGBA8 cleanly.
+        let pal_png = make_png(
+            2,
+            1,
+            png::ColorType::Indexed,
+            png::BitDepth::Eight,
+            Some(&[255, 0, 0, 0, 255, 0]),
+            Some(&[128, 255]),
+            &[0, 1],
+        );
+        let norm = normalize_dds(&pal_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![255, 0, 0, 128, 0, 255, 0, 255]);
+
+        // 4. Grayscale + GrayscaleAlpha + 16-bit RGBA PNGs expand cleanly.
+        let gray_png = make_png(1, 1, png::ColorType::Grayscale, png::BitDepth::Eight, None, None, &[77]);
+        let norm = normalize_dds(&gray_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![77, 77, 77, 255]);
+
+        let ga_png = make_png(1, 1, png::ColorType::GrayscaleAlpha, png::BitDepth::Eight, None, None, &[88, 99]);
+        let norm = normalize_dds(&ga_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![88, 88, 88, 99]);
+
+        let rgba16_png = make_png(
+            1,
+            1,
+            png::ColorType::Rgba,
+            png::BitDepth::Sixteen,
+            None,
+            None,
+            &[0x12, 0x00, 0x34, 0x00, 0x56, 0x00, 0x78, 0x00],
+        );
+        let norm = normalize_dds(&rgba16_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![0x12, 0x34, 0x56, 0x78]);
+
+        // 5. Valid DDS bytes take the zero-copy borrowed fast path untouched.
+        let valid_dds = dx10(ext(28), 2, 2, 1, 0, 16);
+        let borrowed = normalize_dds(&valid_dds).unwrap();
+        assert!(matches!(borrowed, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(&*borrowed, &valid_dds[..]);
+
+        // 6. Truncated/corrupt PNG is rejected cleanly without panicking.
+        assert!(matches!(normalize_dds(&rgba_png[..12]), Err(DdsError::Unsupported(_))));
+        assert!(matches!(normalize_dds(PNG_MAGIC), Err(DdsError::Unsupported(_))));
+
+        // 7. Non-DDS, non-PNG bytes still return BadMagic ("not a DDS file (magic ...)").
+        let err = normalize_dds(b"not an image").unwrap_err();
+        assert_eq!(err, DdsError::BadMagic(*b"not "));
+        assert_eq!(err.to_string(), "not a DDS file (magic [6e, 6f, 74, 20])");
+        assert_eq!(normalize_dds(b"hi").unwrap_err(), DdsError::Truncated(2));
     }
 
     proptest::proptest! {

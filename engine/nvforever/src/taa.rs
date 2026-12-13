@@ -137,13 +137,19 @@ fn clip_from_world(gt: &GlobalTransform, proj: &Projection) -> DMat4 {
 }
 
 /// Per frame: the next jitter step, the reprojection from this frame to the last, and
-/// whether the history starts over (first frame, camera cut, window resized).
+/// whether the history starts over (first frame, camera cut, window resized, a seamless door
+/// crossing: `nvf_play::seamless::SwapCount`, each place keeping coordinates of its own
+/// [design, #5771]).
 #[allow(clippy::type_complexity)]
 fn follow_camera(
     mut cams: Query<(&GlobalTransform, &Projection, &Camera, Mut<TemporalAa>, Option<&mut TemporalJitter>), With<FlyCam>>,
+    swaps: Option<Res<nvf_play::seamless::SwapCount>>,
     mut last: Local<Option<(DMat4, DVec3, UVec2)>>,
     mut step: Local<u32>,
+    mut swaps_seen: Local<u32>,
 ) {
+    let swaps = swaps.map_or(0, |s| s.0);
+    let crossed = std::mem::replace(&mut *swaps_seen, swaps) != swaps;
     let Ok((gt, proj, camera, mut taa, jitter)) = cams.single_mut() else {
         *last = None;
         return;
@@ -157,7 +163,7 @@ fn follow_camera(
     let pos = gt.translation().as_dvec3();
     let size = camera.physical_viewport_size().unwrap_or(UVec2::ONE);
     let (reproject, reset) = match *last {
-        Some((prev, prev_pos, prev_size)) if !taa.is_added() && prev_size == size && prev_pos.distance(pos) < CUT_DISTANCE => ((prev * now.inverse()).as_mat4(), 0.0),
+        Some((prev, prev_pos, prev_size)) if !crossed && !taa.is_added() && prev_size == size && prev_pos.distance(pos) < CUT_DISTANCE => ((prev * now.inverse()).as_mat4(), 0.0),
         _ => (Mat4::IDENTITY, 1.0),
     };
     *last = Some((now, pos, size));
@@ -567,4 +573,118 @@ mod tests {
         assert!(history.prepare(false, bigger).0, "resized");
     }
 
+    #[test]
+    fn rejected_extent_preserves_the_destination_and_history_until_the_next_draw() {
+        use bevy::camera::{CameraMainTextureUsages, ClearColorConfig};
+        use bevy::ecs::schedule::ScheduleLabel;
+        use bevy::render::camera::ExtractedCamera;
+        use bevy::render::renderer::{CurrentView, PendingCommandBuffers};
+        use bevy::render::texture::DepthStencilAttachment;
+        use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTargetAttachments, prepare_view_targets};
+        use bevy::shader::Shader;
+
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(device);
+        let queue = RenderQueue::new(queue);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Shader>()
+            .init_resource::<FullscreenShader>()
+            .init_resource::<ClearColor>()
+            .init_resource::<ViewTargetAttachments>()
+            .init_resource::<Histories>()
+            .init_resource::<PendingCommandBuffers>()
+            .init_resource::<TextureCache>()
+            .insert_resource(device.clone())
+            .insert_resource(queue.clone())
+            .insert_resource(PipelineCache::new(device.clone(), true))
+            .add_systems(Startup, init_pipelines);
+        app.update();
+        let world = app.world_mut();
+        // Supply the actual embedded shaders directly to the cache so this test
+        // can compile the real pipeline without waiting for asynchronous asset IO.
+        let base = &world.resource::<TaaPipelines>().base;
+        let vertex = base.vertex.shader.id();
+        let fragment = base.fragment.as_ref().unwrap().shader.id();
+        let mut cache = world.resource_mut::<PipelineCache>();
+        cache.set_shader(vertex, Shader::from_wesl(
+            include_str!("../../vendor/bevy_core_pipeline/src/fullscreen_vertex_shader.wesl"),
+            "embedded://bevy_core_pipeline/fullscreen_vertex_shader.wesl",
+        ));
+        cache.set_shader(fragment, Shader::from_wesl(include_str!("taa.wesl"), "embedded://nvforever/taa.wesl"));
+
+        let size = Extent3d { width: 32, height: 32, depth_or_array_layers: 1 };
+        let depth = world.resource_mut::<TextureCache>().get(&device, TextureDescriptor {
+            format: TextureFormat::Depth32Float,
+            ..history_descriptor("test prepass depth", size)
+        });
+        let entity = world.spawn((
+            ExtractedCamera {
+                target: None, physical_viewport_size: Some(UVec2::splat(32)), physical_target_size: Some(UVec2::splat(32)),
+                viewport: None, schedule: Core3d.intern(), order: 0, output_mode: default(), msaa_writeback: default(),
+                clear_color: ClearColorConfig::None, sorted_camera_index_for_target: 0, exposure: 1.0, hdr: true,
+            },
+            ExtractedView {
+                retained_view_entity: RetainedViewEntity::new(Entity::PLACEHOLDER.into(), None, 0),
+                clip_from_view: Mat4::IDENTITY, world_from_view: default(), clip_from_world: None,
+                target_format: HISTORY_FORMAT, viewport: UVec4::new(0, 0, 32, 32),
+                color_grading: default(), invert_culling: false,
+            },
+            CameraMainTextureUsages::default(),
+            Msaa::Off,
+            TemporalAa { reproject: Mat4::IDENTITY, params: Vec4::new(5.0, CAMERA_LOCKED, 0.0, 0.0) },
+            ViewPrepassTextures {
+                depth: Some(DepthStencilAttachment::new(depth, None, Some(0.0), None)),
+                normal: None, motion_vectors: None, deferred: None, deferred_lighting_pass_id: None, size,
+            },
+        )).id();
+        world.insert_resource(CurrentView(entity));
+        world.run_system_once(prepare_view_targets).unwrap();
+        world.run_system_once(prepare).unwrap();
+        let pipeline = world.get::<TaaView>(entity).unwrap().pipeline;
+        let mut cache = world.resource_mut::<PipelineCache>();
+        cache.process_queue();
+        assert!(cache.get_render_pipeline(pipeline).is_some(), "{:?}", cache.get_render_pipeline_state(pipeline));
+
+        // Record and submit through the production system and its command buffer queue.
+        let mut pass = IntoSystem::into_system(taa_pass);
+        pass.initialize(world);
+        let mut render = |world: &mut World| {
+            pass.run_without_applying_deferred((), world).unwrap();
+            pass.queue_deferred((&mut *world).into());
+            let mut pending = world.resource_mut::<PendingCommandBuffers>();
+            let recorded = pending.len();
+            if recorded > 0 {
+                queue.submit(pending.finish());
+            }
+            recorded
+        };
+        let history = |world: &World| {
+            let h = &world.resource::<Histories>().0[&entity];
+            (h.a_holds_last, h.written_size)
+        };
+        assert_eq!(render(world), 1);
+        assert_eq!(history(world), (true, Some(size)));
+
+        world.resource_mut::<TextureCache>().update();
+        world.run_system_once(prepare).unwrap();
+        assert_eq!(world.get::<TaaView>(entity).unwrap().uniform.get().params.z, 0.0);
+        let previous_destination = world.get::<ViewTarget>(entity).unwrap().main_texture_view().id();
+        let next_destination = world.get::<ViewTarget>(entity).unwrap().main_texture_other_view().id();
+        let wrong_size = Extent3d { width: 48, ..size };
+        let wrong = world.resource_mut::<TextureCache>().get(&device, history_descriptor("mismatched history", wrong_size));
+        world.get_mut::<TaaView>(entity).unwrap().write = wrong;
+        assert_eq!(render(world), 0, "the mismatched pass records no draw");
+        assert_eq!(world.get::<ViewTarget>(entity).unwrap().main_texture_view().id(), previous_destination);
+        assert_eq!(history(world), (true, None), "rejection preserves the history index and leaves no valid write");
+
+        world.resource_mut::<TextureCache>().update();
+        world.run_system_once(prepare).unwrap();
+        let prepared = world.get::<TaaView>(entity).unwrap();
+        assert_eq!(prepared.write.texture.size(), size);
+        assert_eq!(prepared.uniform.get().params.z, 1.0, "the next draw gives the current frame full weight");
+        assert_eq!(render(world), 1);
+        assert_eq!(world.get::<ViewTarget>(entity).unwrap().main_texture_view().id(), next_destination);
+        assert_eq!(history(world), (false, Some(size)));
+    }
 }

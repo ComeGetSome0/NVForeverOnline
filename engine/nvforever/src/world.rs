@@ -228,6 +228,20 @@ pub fn load_radius(base: i32, edid: Option<&str>) -> i32 {
 #[derive(Component)]
 pub struct WorldRoot;
 
+
+/// The root of a seamless door's far side drawn ahead (the parent repository's Seamless
+/// doors, not ported: an online game stages no far side, so none is ever spawned). The
+/// ported render code leaves out what hangs under it ([`in_staged_place`]).
+#[derive(Component)]
+pub struct StagedRoot;
+
+/// What tells the staged place's entities from the current place's (the parent's).
+pub(crate) type StagedHold<'w, 's> = (Query<'w, 's, Entity, (With<StagedRoot>, With<Children>)>, Query<'w, 's, &'static ChildOf>);
+
+/// Whether `e` hangs under the staged root: never here (no [`StagedRoot`]).
+pub(crate) fn in_staged_place((root, parents): &StagedHold, e: Entity) -> bool {
+    root.single().is_ok_and(|s| crate::particles::under(e, parents, s))
+}
 #[derive(Component)]
 pub struct CellEntity;
 
@@ -1504,6 +1518,7 @@ pub fn travel(
     mut lod: ResMut<crate::lod::LodState>,
     args: Res<crate::Args>,
     script: Option<Res<nvf_play::script::ScriptState>>,
+    (budget, mut trim): (Option<Res<crate::memory_budget::MemoryBudget>>, Option<ResMut<nvf_assets::release::TravelTrim>>),
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
     streamer.travels += 1;
@@ -1514,6 +1529,10 @@ pub fn travel(
         commands.entity(sp.entity).despawn();
     }
     despawn_all_dying(&mut commands, &mut streamer.dying);
+    // [design, #5439] With the GPU budget tight, the release sweep (`Last`, this frame:
+    // the despawns above are applied at the end of `Update`) drops what the place left
+    // alone used, behind the loading screen.
+    crate::memory_budget::ask_travel_trim(budget.as_deref(), trim.as_deref_mut());
     // The destination appears at once, as after a loading screen.
     streamer.fades.clear();
     streamer.settled = false;
@@ -2481,7 +2500,7 @@ pub(crate) fn spawn_emitters(commands: &mut Commands, parent: Entity, r: u32, mo
 }
 
 /// Whether a base record type is an item a reference can pick up.
-fn is_item(sig: &[u8; 4]) -> bool {
+pub(crate) fn is_item(sig: &[u8; 4]) -> bool {
     matches!(sig, b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"BOOK" | b"KEYM" | b"NOTE" | b"IMOD" | b"CHIP" | b"CMNY" | b"CCRD")
 }
 
@@ -3055,6 +3074,7 @@ pub(crate) mod tests {
             external_emittance: false,
             look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
+            block: 0,
         };
         let glow = shape(Some(1), Affine3A::from_translation(glow_at) * own);
         let stick = shape(Some(0), Affine3A::IDENTITY);

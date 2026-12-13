@@ -8780,3 +8780,75 @@ case typed, and nothing typed here had a capital (the posted keys carry no Shift
 capitals in a name over a head were not looked at. The console's `restart` ends the
 server for whatever started it to start it again: run from a shell, as here, it stays
 down (as before this batch).
+
+### 26.127 The parent's whole client picture: Physical lighting, bounce light, clouds, HDR and their rows (2026-12-13, online/upstream-render-full-0)
+
+The owner, 2026-12-13: the parent's graphics settings, PBR and the rest are the client's
+own, so take them. Branch `online/upstream-render-full-0` from p1-server 9e914b25d (batch
+10); no protocol or schema change. The parent is LootJunkieAzza/nvforever at 1f9b22404.
+Unlike §26.121 this is not PR by PR: the parent's render files are taken whole, which
+also brings the 21 PRs §26.121 could not take (#6032 #7246 #6616 #5240 #5194 #4529 #4906
+#4913 #4782 #4910 #6311 #5635 #6900 #7476 #7490 #7501 #5298 #5392 #5969 #5970 #5966).
+Clippy with `-D warnings` and `--all-targets` of the whole engine workspace and the root
+workspace (nvf-launcher's `firewall` field warns on Linux only, as on p1-server), the unit
+tests of nvf-settings-layout and fnv-vfs. **No build and no live check yet: the batch's
+client run is the first time these shaders compile.**
+
+How it was merged. Our root is a snapshot of the co-op folder, so for each of the 556
+render files the parent changed since that snapshot, a three-way merge with the snapshot
+as base: the parent's version plus what our own commits changed since. Taken: every crate
+under engine/vendor (bevy_pbr, bevy_render, bevy_core_pipeline newly vendored,
+bevy_post_process, bevy_light, bevy_shader, bevy_transform, naga, wgpu-hal, wgpu-ffx,
+gpu-allocator, gilrs; not winit, Android only), nvf-assets, the new nvf-rtgi and
+nvf-rtgi-live, crates/nvf-build, fnv-pbr, fnv-dds, the NIF/BSA/VFS readers, and in
+nvforever the sky, image space, water, lights, particles, shadows, terrain, grass, trees,
+reflections, TAA/FSR/DLSS/upscaler, memory budget, draw distance, graphics and settings
+files, plus the new modules (physical_*, medium*, volumetric_clouds*, cloud_archetypes,
+atmo_luts, rtgi_*, rt_shadows, ssgi, sss, surface_buffer, hdr, tone_presets, lut,
+solid_cores, gpu_occlusion, quality_governor, deferred_present, scene_cube, place_layers
+and others).
+
+Kept ours where the online game needs it: the anti-cheat lock of fnv-vfs (§26.24, now
+also on the parent's loose-layer walk; `Vfs::add_loose_dir` again for the exe's own
+assets), the headless server's texture stand-in (`nvf_assets::texture::HEADLESS`),
+fnv-world and fnv-install (the parent's few new readers added by hand), actor.rs and
+anim_blend/anim_play (SMP hair, `parts_over`, `part_rest`), the World/Streamer fields of
+online play, `own_player` on decals and the weather, our draw_distance and window_mode.
+The fork's fuller fire (embers, smoke, volumetric flame; off by default) is put back into
+the parent's particles and Graphics (row `fuller-fire`).
+
+`--server` stays headless: every new render plugin (HDR, atmosphere tables, cloud
+archetypes, physical aerial, volumetric clouds, air medium and light, solid cores,
+physical IBL, tone presets and LUTs, SSS, surface buffer, bounce light volume, GPU
+occlusion, place layers) and the bounce light's systems, RT lamp shadows and deferred
+present are added through `presentation::drawn`, so a server adds none of them.
+
+Replaced by the parent's: the snapshot's texture side cap and GPU-out-of-memory recovery
+(the parent bounds texture bytes, trims caches on travel when the GPU budget is tight,
+wired into our `world::travel`, and has the Texture size row; on running out of GPU
+memory it stops as the parent does); the snapshot's emissive hue and blend/z-buffer
+tweaks in nif_spawn.
+
+Not ported, with stand-ins (resources never inserted, so readers see none): seamless
+doors (`nvf_play::seamless`, `world::StagedRoot`), the preset editor (needs egui tools),
+code mods' weather and camera overlays (`codemod_weather`, `camera_overlay` keep only the
+types and layers), Android and mobile performance (`mobile_performance`), the benchmark
+(`benchmark`), split screen, co-op peer flashlights, `--preview-weather`. Bullet rings on
+water are drawn by the parent's water but nothing makes them online yet
+(`ShotVisuals::water_entries`, combat runs on the server). The Toggle Visual Preset key
+is in the controls, unbound. The parent's settings layout came with rules for rows we do
+not have (co-op, voice chat, the drawn crosshair's rows): those rules are left out.
+
+Known gaps: the volumetric clouds do not hold the loading screen; `SaveShotSystems` is
+empty (save thumbnails under HDR may look different); Physical lighting is greyed while
+the mount has no material pack (the parent's rule).
+
+For the batch's live check, on a client (E: data, `--data` given): a start to the world
+with no shader or pipeline error in the log; the Graphics tab's new rows (Physical
+lighting, Subsurface scattering, Reflections on authored materials, Bounce light, RT lamp
+shadows, SSGI, Volumetric clouds, Volumetric light, HDR output, Tonemapping preset, Texture
+size, Occlusion culling, Adaptive quality) each switched and the next start; Goodsprings
+by day and night, an interior, a fire with Fuller fire on and off; a fast travel (the
+travel trim line when the GPU is tight); frame time and VRAM against 9e914b25d. On the
+server: `--server` starts headless (no GPU, the presentation line), 10 netbots, a client
+joins and plays.

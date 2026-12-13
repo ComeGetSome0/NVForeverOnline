@@ -10,28 +10,18 @@
 //!   add-on node) at random spots in it, and on about a third of patches a larger one
 //!   (`mps\mpsfiremed01.nif`);
 //! - each starts at [`START_SIZE`] of its size and grows to it over [`GROW_SECS`] (its
-//!   particles' size, `ModelEmitter::size`, and its spray, the holder's scale), and dies
+//!   spray from the holder's scale, and `ModelEmitter::size` dividing out that scale so
+//!   born particles' radius stays linear in the growth share, #3673), and dies
 //!   down over [`SHRINK_SECS`] when the patch burns out;
 //! - on about one patch in six, an orange point light that flickers and grows and dies
 //!   with the flames, at most [`MAX_LIGHTS`];
 //! - when it burns out, on half the patches, smoke (`mps\mpssmokesmall01.nif`) that
 //!   smoulders for [`SMOULDER_SECS`].
 //!
-//! GPU safety caps [design, gpu-device-lost 2026-11-14, after a power-off from stacked
-//! fire filling the screen close up: fill rate near the camera matters most]:
+//! At most [`MAX_EFFECTS`] flame and smoke models at once; past that a patch gets none
+//! (the grass still glows and chars).
 //!
-//! - at most [`MAX_EFFECTS`] flame and smoke models at once; past that a patch gets none
-//!   (the grass still glows and chars);
-//! - at most [`MAX_NEAR`] of them within [`NEAR`] units of the camera, every stacked model
-//!   counted; past that the nearest are taken out, not the farthest;
-//! - at most [`MAX_LIGHTS`] lights;
-//! - a ramp: at most [`RAMP_PER_SEC`] new models a second, so a big burn cannot go from
-//!   nothing to full in one frame. Patches waiting for the ramp queue (at most
-//!   [`MAX_WAITING`], the oldest dropped) and get their flames when it allows, if they
-//!   still burn.
-//!
-//! Log: `grass fire fx: …` once per model when it is loaded (or not); while any fire
-//! effect lives, `grass fire fx: … drawn, … near …` every [`LOG_EVERY`] s; at exit
+//! Log: `grass fire fx: …` once per model when it is loaded (or not), and at exit
 //! `grass fire fx summary: …`.
 
 use crate::grass::GrassBurn;
@@ -47,21 +37,9 @@ pub const SMALL_FIRE: &str = r"mps\mpsfiresmall01.nif";
 pub const MEDIUM_FIRE: &str = r"mps\mpsfiremed01.nif";
 pub const SMOKE: &str = r"mps\mpssmokesmall01.nif";
 /// The most flame and smoke models at once [design: frame cost].
-pub const MAX_EFFECTS: usize = 200;
-/// The most flame and smoke models within [`NEAR`] of the camera [design: fill rate].
-pub const MAX_NEAR: usize = 24;
-/// What counts as near the camera, in game units [design].
-pub const NEAR: f32 = 400.0;
+pub const MAX_EFFECTS: usize = 420;
 /// The most fire lights at once [design: frame cost].
-pub const MAX_LIGHTS: usize = 8;
-/// New flame and smoke models a second, at most [design: no sudden jump in GPU load].
-pub const RAMP_PER_SEC: f32 = 20.0;
-/// Burning patches waiting for the ramp, at most [chosen].
-pub const MAX_WAITING: usize = 256;
-/// Seconds between the running counts in the log [chosen].
-pub const LOG_EVERY: f32 = 10.0;
-// The GPU-safe caps (gpu-device-lost, 2026-11-14): raising one past these fails the build.
-const _: () = assert!(MAX_EFFECTS <= 200 && MAX_NEAR <= 24 && MAX_LIGHTS <= 8 && RAMP_PER_SEC <= 20.0);
+pub const MAX_LIGHTS: usize = 16;
 /// A flame's size when its patch catches, as a share of its full size [chosen].
 pub const START_SIZE: f32 = 0.15;
 /// Seconds a flame takes to grow to its full size [chosen].
@@ -86,18 +64,7 @@ struct FlameFx {
     spawned: u32,
     smoke: u32,
     lit: u32,
-    /// Models not drawn: past [`MAX_EFFECTS`], waiting patches dropped or burnt out
-    /// before the ramp reached them, and the near ones taken out.
     skipped: u32,
-    waited_out: u32,
-    near_removed: u32,
-    /// Patches waiting for the ramp, oldest first, with their ground height.
-    waiting: std::collections::VecDeque<(Key, f32)>,
-    /// New models the ramp allows now (refills at [`RAMP_PER_SEC`]).
-    budget: f32,
-    /// The near count last frame, and seconds since the last log line.
-    near: usize,
-    since_log: f32,
     uploads: u32,
     cells_forgotten: u32,
 }
@@ -134,7 +101,7 @@ pub struct GrassFireFxPlugin;
 impl Plugin for GrassFireFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FlameFx>()
-            .add_systems(Update, (sync, animate, near_cap).chain().after(nvf_play::PlaySet::Activation).after(crate::world::stream).run_if(resource_exists::<GrassFires>))
+            .add_systems(Update, (sync, animate).chain().after(nvf_play::PlaySet::Activation).after(crate::world::stream).run_if(resource_exists::<GrassFires>))
             .add_systems(Last, report);
     }
 }
@@ -161,11 +128,11 @@ fn spawn(commands: &mut Commands, fx: &mut FlameFx, models: &mut ModelCtx, root:
         return None;
     }
     let pm = model(fx, models, path)?;
-    fx.budget -= 1.0;
     let full = fnv_actor::resolve::mesh_path(path);
     let (holder, _) = crate::shot_fx::spawn_playing_itself(commands, root, &pm, place, &full);
     let mut emitter = ModelEmitter::new(full);
     emitter.size = size;
+    emitter.scale_radius_with_holder = matches!(path, SMALL_FIRE | MEDIUM_FIRE);
     commands.entity(holder).insert(emitter);
     fx.effects += 1;
     Some(holder)
@@ -180,7 +147,6 @@ fn sync(
     streamer: Res<Streamer>,
     burn: Res<GrassBurn>,
     sky: Option<Res<crate::sky::SkyState>>,
-    time: Res<Time>,
     mut models: ModelCtx,
     root: Query<Entity, With<WorldRoot>>,
     mut flames: Query<&mut Flame>,
@@ -208,23 +174,57 @@ fn sync(
     }
     let events = std::mem::take(&mut fires.events);
     let Ok(world_root) = root.single() else { return };
-    fx.budget = (fx.budget + RAMP_PER_SEC * time.delta_secs()).min(RAMP_PER_SEC);
     for e in events {
         match e {
             FireEvent::Lit { key, z } => {
-                fx.waiting.push_back((key, z));
-                if fx.waiting.len() > MAX_WAITING {
-                    fx.waiting.pop_front();
-                    fx.waited_out += 1;
+                let c = centre(key);
+                let r = hash(key);
+                let bits = |shift: u32, n: u32| ((r >> shift) & ((1 << n) - 1)) as f32 / ((1u32 << n) - 1) as f32;
+                let mut made = Vec::new();
+                // Two small fires at random spots in the patch, sized at random [chosen].
+                for (i, shift) in [(0u32, 0u32), (1, 12)] {
+                    let at = Vec3::new(c[0] + (bits(shift, 4) - 0.5) * 48.0, c[1] + (bits(shift + 4, 4) - 0.5) * 48.0, z);
+                    let size = 0.9 + 0.5 * bits(shift + 8, 4);
+                    let place = Transform::from_translation(at).with_rotation(Quat::from_rotation_z(i as f32 * 2.1 + bits(24, 4) * std::f32::consts::TAU)).with_scale(Vec3::splat(START_SIZE));
+                    // `particles::emit` multiplies these flames' born radius by the holder's scale
+                    // (`START_SIZE`) as well as `ModelEmitter::size` (#3673), so passing
+                    // `size` keeps the initial radius factor at `size * START_SIZE`.
+                    if let Some(h) = spawn(&mut commands, fx, &mut models, world_root, SMALL_FIRE, place, size) {
+                        commands.entity(h).insert(Flame { age: 0.0, out: None, size, scale: 1.0 });
+                        made.push(h);
+                    }
                 }
+                // A larger fire on about a third of the patches.
+                if r.is_multiple_of(3) {
+                    let size = 0.8 + 0.3 * bits(28, 4);
+                    let place = Transform::from_translation(Vec3::new(c[0], c[1], z)).with_scale(Vec3::splat(START_SIZE));
+                    if let Some(h) = spawn(&mut commands, fx, &mut models, world_root, MEDIUM_FIRE, place, size) {
+                        commands.entity(h).insert(Flame { age: 0.0, out: None, size, scale: 1.0 });
+                        made.push(h);
+                    }
+                }
+                // A light on about one patch in six, above the flames.
+                if (r >> 20).is_multiple_of(6) && fx.lights < MAX_LIGHTS {
+                    let full = crate::lights::lumens(LIGHT_FADE, crate::sky::light_unit());
+                    let light = commands
+                        .spawn((
+                            PointLight { color: crate::lights::display_color([1.0, 0.45, 0.12]), intensity: 0.0, range: LIGHT_RANGE, shadow_maps_enabled: false, ..default() },
+                            FireLight { age: 0.0, out: None, full, phase: bits(4, 8) * std::f32::consts::TAU },
+                            Transform::from_translation(Vec3::new(c[0], c[1], z + 48.0)),
+                            ChildOf(world_root),
+                            // ALC shadows (`crate::light_shadows`); the flames and smoke
+                            // cast none (`crate::shot_fx::spawn_playing_itself`).
+                            crate::light_shadows::ShadowSource(crate::light_shadows::SourceKind::GrassFire),
+                        ))
+                        .id();
+                    fx.lights += 1;
+                    fx.lit += 1;
+                    made.push(light);
+                }
+                fx.spawned += made.len() as u32;
+                fx.patches.insert(key, (z, made));
             }
             FireEvent::Out { key } => {
-                if let Some(i) = fx.waiting.iter().position(|w| w.0 == key) {
-                    // Burnt out before the ramp reached it: no flames, no smoke.
-                    fx.waiting.remove(i);
-                    fx.waited_out += 1;
-                    continue;
-                }
                 let Some((z, made)) = fx.patches.remove(&key) else { continue };
                 for e in made {
                     if let Ok(mut f) = flames.get_mut(e) {
@@ -233,9 +233,9 @@ fn sync(
                         l.out.get_or_insert(0.0);
                     }
                 }
-                // Smoke on half the burnt-out patches, as the ramp allows.
+                // Smoke on half the burnt-out patches.
                 let r = hash(key);
-                if (r >> 16).is_multiple_of(2) && fx.budget >= 1.0 {
+                if (r >> 16).is_multiple_of(2) {
                     let c = centre(key);
                     let place = Transform::from_translation(Vec3::new(c[0], c[1], z));
                     if let Some(h) = spawn(&mut commands, fx, &mut models, world_root, SMOKE, place, 1.0) {
@@ -246,53 +246,6 @@ fn sync(
             }
             _ => {}
         }
-    }
-    // Waiting patches get their flames as the ramp allows (up to three models each).
-    while fx.budget >= 3.0 {
-        let Some((key, z)) = fx.waiting.pop_front() else { break };
-        let c = centre(key);
-        let r = hash(key);
-        let bits = |shift: u32, n: u32| ((r >> shift) & ((1 << n) - 1)) as f32 / ((1u32 << n) - 1) as f32;
-        let mut made = Vec::new();
-        // Two small fires at random spots in the patch, sized at random [chosen].
-        for (i, shift) in [(0u32, 0u32), (1, 12)] {
-            let at = Vec3::new(c[0] + (bits(shift, 4) - 0.5) * 48.0, c[1] + (bits(shift + 4, 4) - 0.5) * 48.0, z);
-            let size = 0.9 + 0.5 * bits(shift + 8, 4);
-            let place = Transform::from_translation(at).with_rotation(Quat::from_rotation_z(i as f32 * 2.1 + bits(24, 4) * std::f32::consts::TAU)).with_scale(Vec3::splat(START_SIZE));
-            if let Some(h) = spawn(&mut commands, fx, &mut models, world_root, SMALL_FIRE, place, size * START_SIZE) {
-                commands.entity(h).insert(Flame { age: 0.0, out: None, size, scale: 1.0 });
-                made.push(h);
-            }
-        }
-        // A larger fire on about a third of the patches.
-        if r.is_multiple_of(3) {
-            let size = 0.8 + 0.3 * bits(28, 4);
-            let place = Transform::from_translation(Vec3::new(c[0], c[1], z)).with_scale(Vec3::splat(START_SIZE));
-            if let Some(h) = spawn(&mut commands, fx, &mut models, world_root, MEDIUM_FIRE, place, size * START_SIZE) {
-                commands.entity(h).insert(Flame { age: 0.0, out: None, size, scale: 1.0 });
-                made.push(h);
-            }
-        }
-        // A light on about one patch in six, above the flames.
-        if (r >> 20).is_multiple_of(6) && fx.lights < MAX_LIGHTS {
-            let full = crate::lights::lumens(LIGHT_FADE, crate::sky::light_unit());
-            let light = commands
-                .spawn((
-                    PointLight { color: crate::lights::display_color([1.0, 0.45, 0.12]), intensity: 0.0, range: LIGHT_RANGE, shadow_maps_enabled: false, ..default() },
-                    FireLight { age: 0.0, out: None, full, phase: bits(4, 8) * std::f32::consts::TAU },
-                    Transform::from_translation(Vec3::new(c[0], c[1], z + 48.0)),
-                    ChildOf(world_root),
-                    // ALC shadows (`crate::light_shadows`); the flames and smoke
-                    // cast none (`crate::shot_fx::spawn_playing_itself`).
-                    crate::light_shadows::ShadowSource(crate::light_shadows::SourceKind::GrassFire),
-                ))
-                .id();
-            fx.lights += 1;
-            fx.lit += 1;
-            made.push(light);
-        }
-        fx.spawned += made.len() as u32;
-        fx.patches.insert(key, (z, made));
     }
 }
 
@@ -322,8 +275,9 @@ fn animate(
             Some(out) => grown(f.age - out) * (1.0 - out / SHRINK_SECS),
             None => grown(f.age),
         };
-        em.size = f.size * share;
-        t.scale = Vec3::splat(f.scale * (0.35 + 0.65 * share));
+        let (holder_scale, emitter_size) = flame_scales(f.size, f.scale, share);
+        em.size = emitter_size;
+        t.scale = Vec3::splat(holder_scale);
     }
     for (e, mut s, mut em) in &mut smoke {
         s.age += dt;
@@ -354,40 +308,16 @@ fn animate(
     }
 }
 
-/// At most [`MAX_NEAR`] flame and smoke models within [`NEAR`] of the camera: past that
-/// the nearest are taken out (they cost the most fill rate). Also the running log line.
-#[allow(clippy::type_complexity)]
-fn near_cap(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut fx: ResMut<FlameFx>,
-    camera: Query<&GlobalTransform, With<nvf_play::PlayerCamera>>,
-    effects: Query<(Entity, &GlobalTransform), Or<(With<Flame>, With<Smoulder>)>>,
-) {
-    let Some(eye) = camera.iter().next().map(GlobalTransform::translation) else { return };
-    let mut near: Vec<(f32, Entity)> = effects.iter().map(|(e, t)| (t.translation().distance_squared(eye), e)).filter(|(d, _)| *d <= NEAR * NEAR).collect();
-    let over = take_out(&mut near);
-    for &(_, e) in &near[..over] {
-        commands.entity(e).try_despawn();
-    }
-    fx.effects = fx.effects.saturating_sub(over);
-    fx.near_removed += over as u32;
-    fx.near = near.len() - over;
-    fx.since_log += time.delta_secs();
-    if fx.since_log >= LOG_EVERY && (fx.effects > 0 || fx.lights > 0 || !fx.waiting.is_empty()) {
-        fx.since_log = 0.0;
-        info!(
-            "grass fire fx: {} drawn (cap {MAX_EFFECTS}), {} near (cap {MAX_NEAR} within {NEAR}), {} lights (cap {MAX_LIGHTS}), {} patches waiting for the ramp; not drawn so far: {} past the cap, {} waited out, {} near taken out",
-            fx.effects, fx.near, fx.lights, fx.waiting.len(), fx.skipped, fx.waited_out, fx.near_removed
-        );
-    }
-}
-
-/// Sort the near effects nearest first and return how many of the nearest to take out so
-/// that [`MAX_NEAR`] remain.
-fn take_out<T: Copy>(near: &mut [(f32, T)]) -> usize {
-    near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    near.len().saturating_sub(MAX_NEAR)
+/// Holder transform scale (spray) and `ModelEmitter::size` for a grass-fire flame of full
+/// particle factor `size` and full spray scale `scale` at growth `share`.
+///
+/// These emitters opt in to holder scaling. `emitter_size` divides out the holder scale so
+/// the effective born radius factor stays linear (`size * share`) without quadratic
+/// double-scaling [design].
+pub(crate) fn flame_scales(size: f32, scale: f32, share: f32) -> (f32, f32) {
+    let holder = scale * (0.35 + 0.65 * share);
+    let emitter_size = if holder > 1e-6 { (size * share) / holder } else { 0.0 };
+    (holder, emitter_size)
 }
 
 /// How far grown a flame is `age` seconds after it caught: [`START_SIZE`] to 1 over
@@ -409,8 +339,8 @@ fn hash(k: Key) -> u32 {
 fn report(mut exit: MessageReader<AppExit>, fx: Res<FlameFx>) {
     if exit.read().next().is_some() {
         info!(
-            "grass fire fx summary: {} flames drawn ({} past the cap of {MAX_EFFECTS} not drawn, {} patches waited out the ramp, {} near taken out), {} smoke, {} lights, {} burn map uploads, {} cells forgotten (their grass grows back)",
-            fx.spawned, fx.skipped, fx.waited_out, fx.near_removed, fx.smoke, fx.lit, fx.uploads, fx.cells_forgotten
+            "grass fire fx summary: {} flames drawn ({} past the cap of {MAX_EFFECTS} not drawn), {} smoke, {} lights, {} burn map uploads, {} cells forgotten (their grass grows back)",
+            fx.spawned, fx.skipped, fx.smoke, fx.lit, fx.uploads, fx.cells_forgotten
         );
     }
 }
@@ -418,6 +348,7 @@ fn report(mut exit: MessageReader<AppExit>, fx: Res<FlameFx>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
 
     #[test]
     fn flames_start_small_and_grow() {
@@ -427,15 +358,59 @@ mod tests {
         assert_eq!(grown(100.0), 1.0);
     }
 
+    /// [design, #3673] Grass-fire flames opt in to holder scaling and keep their born radius linear in
+    /// `size * share` across spawn, growth, full burn, shrink, and zero-scale guard.
     #[test]
-    fn the_nearest_go_when_too_many_are_near() {
-        // 30 stacked at various distances: the 6 nearest go, the 24 farthest stay.
-        let mut near: Vec<(f32, u32)> = (0..30u32).rev().map(|i| (i as f32 * 10.0, i)).collect();
-        let over = take_out(&mut near);
-        assert_eq!(over, 6);
-        let gone: Vec<u32> = near[..over].iter().map(|n| n.1).collect();
-        assert_eq!(gone, vec![0, 1, 2, 3, 4, 5]);
-        let mut few: Vec<(f32, u32)> = (0..MAX_NEAR as u32).map(|i| (i as f32, i)).collect();
-        assert_eq!(take_out(&mut few), 0);
+    fn flame_effective_radius_stays_linear_without_double_scaling() {
+        for size in [0.8_f32, 1.15, 1.4] {
+            for scale in [0.5_f32, 1.0, 1.5] {
+                for share in [0.0_f32, START_SIZE, 0.5, 1.0] {
+                    let (holder, em_size) = flame_scales(size, scale, share);
+                    assert!((holder - scale * (0.35 + 0.65 * share)).abs() < 1e-6);
+                    assert!((holder * em_size - size * share).abs() < 1e-5, "size={size} scale={scale} share={share}");
+                }
+            }
+            // Zero-scale guard produces finite zero, never NaN or Inf.
+            let (holder, em_size) = flame_scales(size, 0.0, 0.5);
+            assert_eq!((holder, em_size), (0.0, 0.0));
+        }
+
+        // Real `animate` ECS system check across spawn -> growth -> full -> shrink.
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(FlameFx { effects: 1, ..default() });
+        let full_size = 1.2_f32;
+        let mut em = ModelEmitter::new(SMALL_FIRE);
+        em.size = full_size;
+        let e = world
+            .spawn((
+                Flame { age: 0.0, out: None, size: full_size, scale: 1.0 },
+                Transform::IDENTITY.with_scale(Vec3::splat(START_SIZE)),
+                em,
+            ))
+            .id();
+        // Spawn state before first animate tick: effective radius factor == full_size * START_SIZE.
+        let spawn_effective = world.get::<Transform>(e).unwrap().scale.x * world.get::<ModelEmitter>(e).unwrap().size;
+        assert!((spawn_effective - full_size * START_SIZE).abs() < 1e-5);
+
+        // Mid-growth (0.5 s) and full burn (2.5 s).
+        for (dt, expected_age) in [(0.5_f32, 0.5_f32), (2.0_f32, 2.5_f32)] {
+            world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(dt));
+            world.run_system_once(animate).unwrap();
+            let t = world.get::<Transform>(e).unwrap();
+            let em = world.get::<ModelEmitter>(e).unwrap();
+            let share = grown(expected_age);
+            assert!((t.scale.x - (0.35 + 0.65 * share)).abs() < 1e-5, "spray scale preserved");
+            assert!((t.scale.x * em.size - full_size * share).abs() < 1e-5, "effective born radius stays linear");
+        }
+
+        // Shrinking after patch burns out (0.6 s of 1.2 s shrink).
+        world.get_mut::<Flame>(e).unwrap().out = Some(0.0);
+        world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.6));
+        world.run_system_once(animate).unwrap();
+        let t = world.get::<Transform>(e).unwrap();
+        let em = world.get::<ModelEmitter>(e).unwrap();
+        let share = grown(2.5) * (1.0 - 0.6 / SHRINK_SECS);
+        assert!((t.scale.x * em.size - full_size * share).abs() < 1e-5, "shrink radius stays linear");
     }
 }

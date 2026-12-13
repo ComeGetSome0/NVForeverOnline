@@ -274,6 +274,9 @@ pub enum Phase {
 /// The Pip-Boy's state.
 #[derive(Resource, Debug, Default)]
 pub struct PipBoy {
+    /// The parent repository's live Pip-Boy (its screen drawn while the game runs) is not
+    /// ported: always false here; its render code reads it.
+    pub live: bool,
     pub phase: Phase,
     /// Seconds into the clip: from 0 coming up to [`HOLD_SECONDS`], held there while up,
     /// on to [`CLIP_SECONDS`] going down.

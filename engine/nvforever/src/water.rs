@@ -71,11 +71,12 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, BufferUsages, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
+use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
 use fnv_world::land::{load_land, LandParts, SIDE};
 use fnv_world::sky::{srgb_to_linear, ColorType, Water};
 use fnv_world::CELL_SIZE;
 use nvf_assets::model::ModelCtx;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Height of the noise texture's full range in game units: the record's "noise normals
 /// scale" [hypothesis] times this factor [tuned by eye against in-game screenshots].
@@ -92,7 +93,8 @@ impl Plugin for WaterPlugin {
             .init_resource::<WaterCache>()
             .init_resource::<DistantWater>()
             .init_resource::<WaterRemaps>()
-            .add_plugins(crate::underwater::UnderwaterFogPlugin);
+            .add_plugins(crate::underwater::UnderwaterFogPlugin)
+            .add_systems(PostUpdate, update_shot_rings.run_if(resource_exists::<nvf_play::combat::ShotVisuals>));
         add_update_systems(app);
     }
 }
@@ -134,6 +136,20 @@ pub struct WaterParams {
     pub seen_plane: Vec4,
     /// Direction toward the outdoor sun (Bevy axes) and daylight strength.
     pub water_sun: Vec4,
+    shot_rings: [ShotRingUniform; MAX_SHOT_RINGS],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+struct ShotRingUniform {
+    /// Game x/y, surface height, and wrapped shader start time plus one. Empty slots are zero.
+    point_time: Vec4,
+    /// Unit projectile direction projected onto the surface, or the axis of a blast's fallout.
+    travel: Vec2,
+    receiver: u32,
+    /// 0 for a bullet, 1 for a heavy projectile crossing, 2 for a blast.
+    kind: u32,
+    /// Horizontal spread and vertical strength of a blast, relative to the authored column.
+    blast_scale: Vec2,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -209,6 +225,118 @@ pub struct WaterCache {
     seen: Option<Handle<ShaderBuffer>>,
 }
 
+// Keep the newest crossings under automatic fire. The shader stops at the first empty slot.
+const MAX_SHOT_RINGS: usize = 8;
+const SHOT_RING_LIFETIME: f64 = 1.2;
+const BLAST_RING_LIFETIME: f64 = 3.4;
+const BLAST_RING: u32 = 2;
+
+/// Horizontal spread and strength of the surface wave [design].
+/// A deeper blast spreads and weakens as it reaches the surface. An airburst
+/// loses coupling as its height above the water grows.
+fn blast_surface_scale(blast: nvf_play::combat::SurfaceBlast) -> Vec2 {
+    // A conventional frag's 900-unit EXPL radius and a missile's 1000 both
+    // stay in the scaling range (docs/spec-notes/explosion-effects.md).
+    let size = (blast.radius.max(0.0) / 600.0).sqrt().clamp(0.55, 1.8);
+    let depth = (blast.depth / blast.reach.max(1.0)).clamp(-1.0, 1.0);
+    let width = size * (1.0 + 0.15 * depth.max(0.0));
+    let height = size * (1.0 - 0.56 * depth.max(0.0) - 0.75 * (-depth).max(0.0));
+    Vec2::new(width, height)
+}
+
+#[derive(Default)]
+struct ShotRings {
+    // Ordered by birth; the first value is its expiry on the unwrapped clock.
+    live: VecDeque<(f64, ShotRingUniform)>,
+    space: Option<(u32, Option<u32>)>,
+}
+
+impl ShotRings {
+    fn push(&mut self, entry: nvf_play::combat::ShotWaterEntry, now: f64, shader_time: f32) {
+        use nvf_play::combat::WaterImpact;
+        let (kind, lifetime, travel, blast_scale) = match entry.kind {
+            WaterImpact::Blast(blast) => {
+                let axis = Vec2::from_angle((entry.point[0] * 0.013 + entry.point[1] * 0.027 + shader_time).rem_euclid(std::f32::consts::TAU));
+                (BLAST_RING, BLAST_RING_LIFETIME, axis, blast_surface_scale(blast))
+            }
+            WaterImpact::HeavyEntry => (1, SHOT_RING_LIFETIME, Vec3::from_array(entry.direction).truncate(), Vec2::ZERO),
+            WaterImpact::Bullet => (0, SHOT_RING_LIFETIME, Vec3::from_array(entry.direction).truncate(), Vec2::ZERO),
+        };
+        if self.live.len() == MAX_SHOT_RINGS {
+            // A burst of pistol fire must not cut off a grenade's receding wave.
+            if let Some(index) = self.live.iter().position(|(_, ring)| ring.kind != BLAST_RING) {
+                self.live.remove(index);
+            } else if kind == BLAST_RING {
+                self.live.pop_front();
+            } else {
+                return;
+            }
+        }
+        self.live.push_back((now + lifetime, ShotRingUniform {
+            point_time: Vec3::from_array(entry.point).extend(shader_time + 1.0),
+            travel,
+            receiver: entry.receiver,
+            kind,
+            blast_scale,
+        }));
+    }
+
+    fn expire(&mut self, now: f64) {
+        self.live.retain(|(expires, _)| *expires > now);
+    }
+}
+
+/// Combat places each crossing at the waterline when the shot reaches it. The material
+/// only needs its start time: expanding the ring costs no per-frame asset changes.
+#[allow(clippy::too_many_arguments)]
+fn update_shot_rings(
+    time: Res<Time>,
+    graphics: Res<crate::graphics::Graphics>,
+    world: Res<WorldData>,
+    streamer: Res<Streamer>,
+    mut shots: ResMut<nvf_play::combat::ShotVisuals>,
+    mut rings: Local<ShotRings>,
+    cache: Res<WaterCache>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
+) {
+    if rings.live.is_empty() && shots.water_entries.is_empty() {
+        return;
+    }
+    let space = (world.world, streamer.interior);
+    if !graphics.water_effects || rings.space != Some(space) {
+        rings.live.clear();
+        rings.space = Some(space);
+    }
+    let now = time.elapsed_secs_f64();
+    rings.expire(now);
+    if !shots.water_entries.is_empty() {
+        for entry in shots.water_entries.drain(..) {
+            if graphics.water_effects {
+                rings.push(entry, now, time.elapsed_secs_wrapped());
+                let point = entry.point;
+                let name = match entry.kind {
+                    nvf_play::combat::WaterImpact::Bullet => "shot ring",
+                    nvf_play::combat::WaterImpact::HeavyEntry => "heavy entry ring",
+                    nvf_play::combat::WaterImpact::Blast(_) => "blast wave",
+                };
+                debug!("water: {name} at ({:.0}, {:.0}, {:.0})", point[0], point[1], point[2]);
+            }
+        }
+    }
+    let mut packed = [ShotRingUniform::default(); MAX_SHOT_RINGS];
+    for (slot, (_, entry)) in packed.iter_mut().zip(&rings.live) {
+        *slot = *entry;
+    }
+    // This also seeds materials streamed in while a ring is still travelling.
+    for h in cache.materials.values() {
+        if materials.get(h).is_some_and(|m| m.params.shot_rings != packed) {
+            if let Some(mut m) = materials.get_mut(h) {
+                m.params.shot_rings = packed;
+            }
+        }
+    }
+}
+
 impl WaterCache {
     /// Water materials made (the stress census).
     pub fn len(&self) -> usize {
@@ -240,6 +368,27 @@ impl WaterCache {
     /// The water-pixel counter, once a water material exists.
     pub fn seen_counter(&self) -> Option<&Handle<ShaderBuffer>> {
         self.seen.as_ref()
+    }
+
+    /// Mark every water material changed, so that the renderer prepares its bind group
+    /// again. Needed after an image a material samples was made anew (the reflection
+    /// image at a new window size): the bind groups are not bindless and keep the old
+    /// texture until the material itself changes (the ripples.rs module notes saw the
+    /// same with the ripple image).
+    pub fn rebind(&self, materials: &mut Assets<WaterMaterial>) {
+        for h in self.materials.values() {
+            if let Some(m) = materials.get_mut(h) {
+                // `get_mut` alone queues no change; taking the asset does.
+                m.into_inner();
+            }
+        }
+    }
+
+    /// A cache holding `material` alone, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn holding(material: Handle<WaterMaterial>) -> Self {
+        let key = (0, true, false, FlowDirection::STILL);
+        Self { materials: HashMap::from([(key, material)]), ..Default::default() }
     }
 
     /// Tell every water material where the ripple grid lies.
@@ -304,8 +453,9 @@ impl WaterCtx<'_> {
 /// Lake Mead comparison is made, world.md §6].
 pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool, exterior_position: Option<Vec3>, models: &mut ModelCtx, water: &mut WaterCtx) -> Option<Handle<WaterMaterial>> {
     let wid = water.remaps.as_ref().map_or(wid, |r| r.resolve(wid));
+    // A worldspace missing from the index (not expected) flows as one without a name.
     let direction = exterior_position.map_or(FlowDirection::STILL, |pos| {
-        surface_flow(world.index.worldspaces[&world.world].edid.as_deref(), pos.truncate(), pos.z)
+        surface_flow(world.index.worldspaces.get(&world.world).and_then(|ws| ws.edid.as_deref()), pos.truncate(), pos.z)
     });
     let key = (wid, reflects, placed, direction);
     if let Some(m) = water.cache.materials.get(&key) {
@@ -350,7 +500,9 @@ pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool,
 /// lake ends at the loaded cells and its LOD bed shows.
 #[derive(Resource, Default)]
 pub struct DistantWater {
-    /// Per cell: its visible water surface (height, water type), or `None`.
+    /// Per cell: its visible water surface (height, water type), or `None`, as a loaded
+    /// cell draws it ([`DistantWater::near_surface`], No LOD Water included);
+    /// [`DistantWater::surface`] is the distant-water rule on top of it.
     surfaces: HashMap<(i32, i32), Option<(f32, u32)>>,
     /// Per cell with a visible surface: the part of it where the water stands above the
     /// land, `[x0, y0, x1, y1]` in game units ([`DistantWater::wet_area`]).
@@ -361,11 +513,27 @@ pub struct DistantWater {
     candidates: Option<(u32, BTreeSet<(i32, i32)>)>,
     /// The candidates under the chosen terrain chunks, loaded or not.
     want: Vec<(i32, i32)>,
+    /// Fast membership mirror of `want` for validating async surface read completions.
+    want_set: HashSet<(i32, i32)>,
     /// Worldspace, LOD choice ([`LodState::choice`]) and whether distant water is on, that
     /// `want` was found for.
     want_for: Option<WantKey>,
     /// `want_for` the planes were placed for.
     built_for: Option<WantKey>,
+    /// Cells of `want` skipped by the read budget ([`SURFACE_READS_PER_FRAME`]), in `want`'s
+    /// order: popped in O(reads_a_frame) while neither the choice nor the loaded cells change
+    /// (#3879, #5248).
+    unread: VecDeque<(i32, i32)>,
+    /// Background `load_land` batches queued on `AsyncComputeTaskPool` (#5248).
+    pending_reads: Vec<Task<SurfaceReadBatch>>,
+    /// Cells currently being read by a task in `pending_reads`.
+    in_flight: HashSet<(i32, i32)>,
+    /// Cells whose async `load_land` finished and still need a distant-plane pass.
+    ready: Vec<(i32, i32)>,
+    /// When true, bypass `AsyncComputeTaskPool` and perform budgeted synchronous reads
+    /// (for deterministic unit tests regardless of process-global task pool state).
+    #[cfg_attr(not(test), allow(dead_code))]
+    sync_reads_only: bool,
     /// The loaded cells the planes were placed for, sorted ([`loaded_changed`]), and a
     /// buffer for this frame's.
     loaded_seen: Vec<(i32, i32)>,
@@ -373,19 +541,33 @@ pub struct DistantWater {
 }
 
 type WantKey = (u32, u64, bool);
+type SurfaceReadBatch = (u32, Vec<((i32, i32), Option<(f32, u32, [f32; 4])>)>);
 
 impl DistantWater {
-    /// The visible water surface of cell `g` (height, water type), computed on first use.
-    /// Whether [`DistantWater::surface`] of cell `g` is already known (no landscape read).
+    /// Whether [`DistantWater::near_surface`] of cell `g` is already known (no landscape
+    /// read).
     pub fn surface_known(&self, g: (i32, i32)) -> bool {
         self.surfaces.contains_key(&g)
     }
 
+    /// The visible water surface of cell `g` (height, water type) as distant water draws
+    /// it, computed on first use: [`DistantWater::near_surface`], none for a cell or
+    /// worldspace flagged No LOD Water ([`lod_water`]).
     pub fn surface(&mut self, world: &WorldData, g: (i32, i32)) -> Option<(f32, u32)> {
-        if let Some(s) = self.surfaces.get(&g) {
-            return *s;
-        }
-        let v = visible_surface(world, g);
+        let ws = world.index.worldspaces.get(&world.world)?;
+        lod_water(world.grid_cell(g)?, ws)?;
+        self.near_surface(world, g)
+    }
+
+    /// The visible water surface of cell `g` (height, water type) as a loaded cell draws
+    /// it, computed on first use: [`near_water_surface`] where some of the cell's
+    /// landscape lies under it (planes buried under the land do not count), No LOD Water
+    /// cells and worldspaces included, which have no distant water but draw their near
+    /// plane all the same [design, review 2026-11-30: rain and wading ripples, reflections
+    /// there]. In the masters that is seven Zion Canyon cells, whose 5000 default stands
+    /// over a dip of their land; no cell of a world flagged No LOD Water has its water
+    /// above its land [observed, 2026-11-30: a read of the masters' CELL and LAND records].
+    fn record_surface(&mut self, g: (i32, i32), v: Option<(f32, u32, [f32; 4])>) -> Option<(f32, u32)> {
         if let Some((_, _, wet)) = v {
             self.wet.insert(g, wet);
         }
@@ -394,12 +576,21 @@ impl DistantWater {
         s
     }
 
+    pub fn near_surface(&mut self, world: &WorldData, g: (i32, i32)) -> Option<(f32, u32)> {
+        if let Some(s) = self.surfaces.get(&g) {
+            return *s;
+        }
+        let v = visible_surface(world, g);
+        self.record_surface(g, v)
+    }
+
     /// The part of cell `g` where its visible water stands above the land, `[x0, y0, x1,
     /// y1]` in game units: the box round the landscape's vertices under the surface,
     /// widened by one vertex step (the shore lies between a vertex under it and one
-    /// above), or the whole cell without a landscape. `None` without a visible surface.
+    /// above), or the whole cell without a landscape. `None` without a visible surface
+    /// ([`DistantWater::near_surface`], so No LOD Water cells have one).
     pub fn wet_area(&mut self, world: &WorldData, g: (i32, i32)) -> Option<[f32; 4]> {
-        self.surface(world, g)?;
+        self.near_surface(world, g)?;
         self.wet.get(&g).copied()
     }
 
@@ -410,13 +601,19 @@ impl DistantWater {
 
     /// Forget every surface and remove every plane (the worldspace changed).
     pub fn clear(&mut self, commands: &mut Commands) {
+        // `try_despawn`: a plane is a child of the `WorldRoot`, which may be gone first.
         for (_, e) in self.planes.drain() {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
         self.surfaces.clear();
         self.wet.clear();
         self.candidates = None;
         self.want.clear();
+        self.want_set.clear();
+        self.unread.clear();
+        self.pending_reads.clear();
+        self.in_flight.clear();
+        self.ready.clear();
         self.want_for = None;
         self.built_for = None;
         self.loaded_seen.clear();
@@ -440,9 +637,22 @@ impl DistantWater {
 /// default over a dip), and five worldspaces (Big MT, the Higgs Village and Lucky 38
 /// worlds among them) on the whole world [observed].
 fn lod_water(c: &fnv_world::Cell, ws: &fnv_world::Worldspace) -> Option<(f32, u32)> {
-    if !c.has_water() || c.no_lod_water() || ws.data_flags & 0x10 != 0 {
+    if c.no_lod_water() || ws.data_flags & 0x10 != 0 {
         return None;
     }
+    near_water_surface(c, ws)
+}
+
+/// Cell `c`'s own water plane in worldspace `ws` (height, water type), as a loaded cell
+/// draws it (`world::spawn_water`) and the physics swims in it: the "has water" flag,
+/// the cell's surface ([`fnv_world::Cell::water_surface`], XCLW else the worldspace's
+/// default), its XCWT else the worldspace's NAM2. Unlike [`lod_water`] it keeps the cells
+/// and worldspaces flagged No LOD Water, whose near planes are drawn all the same (Zion
+/// Canyon's cells). No landscape is read ([`DistantWater::near_surface`] adds that): for
+/// the camera's own cell, where whatever stands below the land is hidden by it [design].
+/// The water type is
+/// before `WaterRemaps` ([`WaterRemaps::resolve`]).
+pub fn near_water_surface(c: &fnv_world::Cell, ws: &fnv_world::Worldspace) -> Option<(f32, u32)> {
     Some((c.water_surface(ws.default_water_height)?, c.water_type.or(ws.water)?))
 }
 
@@ -483,14 +693,27 @@ pub fn loaded_changed(seen: &mut Vec<(i32, i32)>, now: &mut Vec<(i32, i32)>, loa
     true
 }
 
+/// Cell `g`'s [`near_water_surface`] where some of its landscape lies under it, with its
+/// wet part ([`DistantWater::wet_area`]).
 fn visible_surface(world: &WorldData, g: (i32, i32)) -> Option<(f32, u32, [f32; 4])> {
     let c = world.grid_cell(g)?;
-    let ws = &world.index.worldspaces[&world.world];
-    let (height, wid) = lod_water(c, ws)?;
+    let ws = world.index.worldspaces.get(&world.world)?;
+    let (height, wid) = near_water_surface(c, ws)?;
+    visible_surface_for(world.lo, world.schema, g, height, wid, c.land)
+}
+
+fn visible_surface_for(
+    lo: &fnv_esm::LoadOrder<'_>,
+    schema: &fnv_esm::Schema,
+    g: (i32, i32),
+    height: f32,
+    wid: u32,
+    land: Option<u32>,
+) -> Option<(f32, u32, [f32; 4])> {
     let (x0, y0) = (g.0 as f32 * CELL_SIZE, g.1 as f32 * CELL_SIZE);
     let mut wet = [x0, y0, x0 + CELL_SIZE, y0 + CELL_SIZE];
-    if let Some(land) = c.land {
-        let heights = load_land(world.lo, world.schema, land, LandParts::HEIGHTS)?.heights?;
+    if let Some(land) = land {
+        let heights = load_land(lo, schema, land, LandParts::HEIGHTS)?.heights?;
         // A smoothed landscape (#2149) can dip up to its bound below the stored vertices, so a
         // vertex that close above the water may have wet ground beside it [design, #2149].
         let slack = nvf_play::smooth_terrain::spec().bound();
@@ -519,8 +742,67 @@ fn wet_vertices(heights: &[f32], surface: f32) -> Option<[usize; 4]> {
     b.map(|[c0, r0, c1, r1]| [c0.saturating_sub(1), r0.saturating_sub(1), (c1 + 1).min(SIDE - 1), (r1 + 1).min(SIDE - 1)])
 }
 
+/// What [`walk_with_reads`]' visit did with a cell.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Walked {
+    /// Handled without a surface read.
+    Done,
+    /// Handled with one read of the budget.
+    Read,
+    /// It needs a read and none was left: kept for a later frame.
+    Later,
+}
+
+/// Visits `cells` in order, `visit(cell, may_read)` told whether a surface read is still
+/// within the frame's `reads`; returns the cells it put off ([`Walked::Later`]), in order,
+/// for the frames after to visit instead of the whole list (#3879).
+#[cfg(test)]
+pub fn walk_with_reads(cells: &[(i32, i32)], reads: usize, mut visit: impl FnMut((i32, i32), bool) -> Walked) -> Vec<(i32, i32)> {
+    let mut used = 0;
+    let mut later = Vec::new();
+    for &c in cells {
+        match visit(c, used < reads) {
+            Walked::Done => {}
+            Walked::Read => used += 1,
+            Walked::Later => later.push(c),
+        }
+    }
+    later
+}
+
 /// The distant water's landscape reads in one frame ([`distant_water`]).
 const SURFACE_READS_PER_FRAME: usize = 12;
+/// Maximum concurrent background `load_land` batches queued on `AsyncComputeTaskPool`
+/// (kept small so cell streaming and terrain LOD workers are not starved).
+const MAX_PENDING_READ_BATCHES: usize = 2;
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_distant_plane(
+    commands: &mut Commands,
+    root: Entity,
+    world: &WorldData,
+    dw: &mut DistantWater,
+    models: &mut ModelCtx,
+    water: &mut WaterCtx,
+    c: (i32, i32),
+) {
+    let Some((height, wid)) = dw.surface(world, c) else { return };
+    let Some(mat) = water_material(world, wid, true, false, Some(cell_water_center(c, height)), models, water) else { return };
+    let mesh = water.plane(&mut models.meshes);
+    let s = CELL_SIZE;
+    let e = commands
+        .spawn((
+            Name::new(format!("Distant water {},{}", c.0, c.1)),
+            Mesh3d(mesh),
+            MeshMaterial3d(mat),
+            Transform::from_xyz(c.0 as f32 * s + s / 2.0, c.1 as f32 * s + s / 2.0, height),
+            RenderLayers::layer(WATER_LAYER),
+        ))
+        .id();
+    commands.entity(root).add_child(e);
+    dw.planes.insert(c, e);
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn distant_water(
@@ -539,16 +821,14 @@ pub fn distant_water(
     let want_key = (world.world, lod.choice(), on);
     let dwm = &mut *dw;
     let loaded = loaded_changed(&mut dwm.loaded_seen, &mut dwm.loaded_now, streamer.loaded.keys().copied());
-    if dw.built_for == Some(want_key) && !loaded {
-        return;
-    }
-    dw.built_for = Some(want_key);
-    let _spending = pace.spending();
-    // Above 60 fps a frame gets the same share of itself (stream_pace.rs).
-    let reads_a_frame = pace.count(SURFACE_READS_PER_FRAME);
-    // The cells with water under the terrain chunks chosen now (none while the LOD is off
-    // or nothing is chosen), redone only when the choice changes.
-    if dw.want_for != Some(want_key) {
+    // Update the wanted cells before harvesting background reads so `want_set` reflects
+    // the current LOD choice.
+    let choice_changed = dw.want_for != Some(want_key);
+    if choice_changed {
+        if dw.want_for.is_some_and(|(w, _, _)| w != world.world) {
+            dw.pending_reads.clear();
+            dw.in_flight.clear();
+        }
         dw.want_for = Some(want_key);
         // No chosen chunk (both reaches 0): no water index is built either.
         dw.want = if on && !lod.chosen_chunks().is_empty() { cells_under(lod.chosen_chunks(), dw.candidates(&world)) } else { Vec::new() };
@@ -556,51 +836,137 @@ pub fn distant_water(
         let gone: Vec<(i32, i32)> = dw.planes.keys().filter(|c| !want.contains(c)).copied().collect();
         for c in gone {
             if let Some(e) = dw.planes.remove(&c) {
-                commands.entity(e).despawn();
+                commands.entity(e).try_despawn();
             }
+        }
+        dw.want_set = want;
+        dw.ready.clear();
+    }
+    // Harvest any finished background `load_land` batches (#5248).
+    let mut i = 0;
+    while i < dw.pending_reads.len() {
+        if let Some((task_world, results)) = check_ready(&mut dw.pending_reads[i]) {
+            drop(dw.pending_reads.swap_remove(i));
+            if task_world == world.world {
+                for (c, v) in results {
+                    dw.in_flight.remove(&c);
+                    dw.record_surface(c, v);
+                    if dw.want_set.contains(&c) {
+                        dw.ready.push(c);
+                    }
+                }
+            }
+        } else {
+            i += 1;
         }
     }
-    // Loaded cells have their own water: their planes go, and come back when they unload.
-    let want = std::mem::take(&mut dw.want);
-    let mut reads = 0;
-    for &c in &want {
-        if streamer.loaded.contains_key(&c) {
-            if let Some(e) = dw.planes.remove(&c) {
-                commands.entity(e).despawn();
-            }
-            continue;
-        }
-        if dw.planes.contains_key(&c) {
-            continue;
-        }
-        // [design] #2956 follow-up (#3070): a cell's surface not known yet reads and
-        // inflates its landscape record; a new chunk choice can uncover many at once (5-11 ms
-        // of one frame [observed 2026-11-19, `profile hitch`]). At most
-        // `SURFACE_READS_PER_FRAME` are read a frame, the rest the frames after.
-        if !dw.surface_known(c) {
-            if reads >= reads_a_frame {
-                dw.built_for = None;
+    // A full pass when the choice or the loaded cells changed; otherwise only the cells
+    // whose background reads just finished or the next read-budget slice of `unread` (#3879, #5248).
+    let full = dw.built_for != Some(want_key) || loaded;
+    let async_pool = (!dw.sync_reads_only).then(AsyncComputeTaskPool::try_get).flatten();
+    let can_spawn_batch = dw.pending_reads.len() < MAX_PENDING_READ_BATCHES;
+    if !full && dw.ready.is_empty() && (dw.unread.is_empty() || (async_pool.is_some() && !can_spawn_batch)) {
+        return;
+    }
+    dw.built_for = Some(want_key);
+    let _spending = pace.spending();
+    // Above 60 fps a frame gets the same share of itself (stream_pace.rs).
+    let reads_a_frame = pace.count(SURFACE_READS_PER_FRAME);
+    let ws = world.index.worldspaces.get(&world.world);
+    let mut batch: Vec<((i32, i32), u32, f32, u32)> = Vec::new();
+    let mut sync_reads: usize = 0;
+
+    if full {
+        dw.ready.clear();
+        dw.unread.clear();
+        let want = std::mem::take(&mut dw.want);
+        for &c in &want {
+            if streamer.loaded.contains_key(&c) {
+                if let Some(e) = dw.planes.remove(&c) {
+                    commands.entity(e).try_despawn();
+                }
                 continue;
             }
-            reads += 1;
+            if dw.planes.contains_key(&c) {
+                continue;
+            }
+            if dw.surface_known(c) {
+                spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
+                continue;
+            }
+            if async_pool.is_some() {
+                if dw.in_flight.contains(&c) {
+                    continue;
+                }
+                if !can_spawn_batch || batch.len() >= reads_a_frame {
+                    dw.unread.push_back(c);
+                    continue;
+                }
+                if let Some((land, height, wid)) = ws
+                    .and_then(|ws| world.grid_cell(c).and_then(|cell| cell.land.zip(lod_water(cell, ws)).map(|(l, (h, w))| (l, h, w))))
+                {
+                    dw.in_flight.insert(c);
+                    batch.push((c, land, height, wid));
+                    continue;
+                }
+            } else {
+                if sync_reads >= reads_a_frame {
+                    dw.unread.push_back(c);
+                    continue;
+                }
+                sync_reads += 1;
+            }
+            spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
         }
-        let Some((height, wid)) = dw.surface(&world, c) else { continue };
-        let Some(mat) = water_material(&world, wid, true, false, Some(cell_water_center(c, height)), &mut models, &mut water) else { continue };
-        let mesh = water.plane(&mut models.meshes);
-        let s = CELL_SIZE;
-        let e = commands
-            .spawn((
-                Name::new(format!("Distant water {},{}", c.0, c.1)),
-                Mesh3d(mesh),
-                MeshMaterial3d(mat),
-                Transform::from_xyz(c.0 as f32 * s + s / 2.0, c.1 as f32 * s + s / 2.0, height),
-                RenderLayers::layer(WATER_LAYER),
-            ))
-            .id();
-        commands.entity(root).add_child(e);
-        dw.planes.insert(c, e);
+        dw.want = want;
+    } else {
+        // Spawn planes for any cells whose background `load_land` just completed.
+        let ready = std::mem::take(&mut dw.ready);
+        for c in ready {
+            if streamer.loaded.contains_key(&c) || dw.planes.contains_key(&c) {
+                continue;
+            }
+            spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
+        }
+        // Pop only enough unread cells to fill this frame's read budget — O(reads_a_frame)
+        // instead of rescanning the entire unread queue every frame.
+        while if async_pool.is_some() { can_spawn_batch && batch.len() < reads_a_frame } else { sync_reads < reads_a_frame } {
+            let Some(c) = dw.unread.pop_front() else { break };
+            if streamer.loaded.contains_key(&c) || dw.planes.contains_key(&c) {
+                continue;
+            }
+            if dw.surface_known(c) {
+                spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
+                continue;
+            }
+            if async_pool.is_some() {
+                if dw.in_flight.contains(&c) {
+                    continue;
+                }
+                if let Some((land, height, wid)) = ws
+                    .and_then(|ws| world.grid_cell(c).and_then(|cell| cell.land.zip(lod_water(cell, ws)).map(|(l, (h, w))| (l, h, w))))
+                {
+                    dw.in_flight.insert(c);
+                    batch.push((c, land, height, wid));
+                    continue;
+                }
+            } else {
+                sync_reads += 1;
+            }
+            spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
+        }
     }
-    dw.want = want;
+
+    if let (Some(pool), false) = (async_pool, batch.is_empty()) {
+        let (lo, schema, task_world) = (world.lo, world.schema, world.world);
+        dw.pending_reads.push(pool.spawn(async move {
+            let results = batch
+                .into_iter()
+                .map(|(c, land, height, wid)| (c, visible_surface_for(lo, schema, c, height, wid, Some(land))))
+                .collect();
+            (task_world, results)
+        }));
+    }
 }
 
 fn linear(c: [u8; 3]) -> Vec3 {
@@ -633,6 +999,7 @@ pub fn water_params(w: &Water) -> WaterParams {
         edge: w.edge_falloff().map_or(Vec4::ZERO, |(a, b)| Vec4::new(a, b, 1.0, 0.0)),
         seen_plane: Vec4::ZERO,
         water_sun: Vec4::ZERO,
+        shot_rings: [ShotRingUniform::default(); MAX_SHOT_RINGS],
     }
 }
 
@@ -668,7 +1035,14 @@ pub fn cell_water_center((x, y): (i32, i32), height: f32) -> Vec3 {
 
 /// The sky uses a directional light for the moon too. Only the sun can concentrate
 /// daylight on a submerged receiver, and dark weather supplies less direct light.
+#[cfg(test)]
 pub fn caustic_sun(sky: &SkyState) -> Vec4 {
+    caustic_sun_scaled(sky, 1.0)
+}
+
+/// [`caustic_sun`] scaled by a visual preset's resolved `[lighting] sun` multiplier
+/// (bit-identical at `1.0`) [design, #7524].
+pub fn caustic_sun_scaled(sky: &SkyState, sun_scale: f32) -> Vec4 {
     if sky.interior.is_some() {
         return Vec4::ZERO;
     }
@@ -676,7 +1050,13 @@ pub fn caustic_sun(sky: &SkyState) -> Vec4 {
     if sun.y <= 0.0 {
         return Vec4::ZERO;
     }
-    let light = Vec3::from_array(sky.color(ColorType::Sunlight)).max_element().clamp(0.0, 1.0);
+    let base = Vec3::from_array(sky.color(ColorType::Sunlight)).max_element().clamp(0.0, 1.0);
+    let light = if sun_scale == 1.0 || !sun_scale.is_finite() {
+        base
+    } else {
+        let (lo, hi) = crate::tone_presets::LIGHTING_SCALE_RANGE;
+        base * sun_scale.clamp(lo, hi)
+    };
     sun.extend(light)
 }
 
@@ -685,24 +1065,55 @@ pub fn caustic_sun(sky: &SkyState) -> Vec4 {
 /// each write prepares every water material anew.
 const SUN_STEP: f32 = 2.0e-3;
 
-/// Keep the reflected sky in step with the sky dome (weather colours at the current hour;
-/// the fog colour indoors).
-pub fn update_water_sky(sky: Res<SkyState>, graphics: Option<Res<crate::graphics::Graphics>>, cache: Res<WaterCache>, mut materials: ResMut<Assets<WaterMaterial>>) {
+/// Keep the reflected sky in step with the sky dome (weather colours at the current hour,
+/// graded by the active visual preset's `sky` and `sky_saturation` outdoors; the fog colour
+/// indoors) [design, #7524].
+pub fn update_water_sky(
+    sky: Res<SkyState>,
+    graphics: Option<Res<crate::graphics::Graphics>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
+    cache: Res<WaterCache>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
+    mut last_preset_sun: Local<Option<f32>>,
+) {
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let (preset_sun, preset_sky, preset_sat) = match presets.as_deref() {
+        Some(t) if sky.interior.is_none() => {
+            let v = t.effective_values(in_studio);
+            let sun_elev = sky.sun_elevation();
+            let l = v.lighting.resolve(false, sun_elev);
+            (l.sun, l.sky, v.atmosphere.resolve(false, sun_elev).sky_saturation)
+        }
+        _ => (1.0, 1.0, 1.0),
+    };
+    let preset_sun_changed = *last_preset_sun != Some(preset_sun);
+    if preset_sun_changed {
+        *last_preset_sun = Some(preset_sun);
+    }
     let (upper, horizon) = match sky.interior {
         Some(l) => {
             let f = linear(l.fog_color);
             (f, f)
         }
-        // Blended across a weather fade, like the dome.
-        None => (Vec3::from_array(sky.color(ColorType::SkyUpper)), Vec3::from_array(sky.color(ColorType::Horizon))),
+        // Blended across a weather fade and graded by the active visual preset, like the dome.
+        None => (
+            Vec3::from_array(crate::sky::apply_sky_color_preset(sky.color(ColorType::SkyUpper), preset_sky, preset_sat)),
+            Vec3::from_array(crate::sky::apply_sky_color_preset(sky.color(ColorType::Horizon), preset_sky, preset_sat)),
+        ),
     };
     let (upper, horizon) = (upper.extend(1.0), horizon.extend(1.0));
     let effects = graphics.is_some_and(|g| g.water_effects);
-    let sun = if effects { caustic_sun(&sky) } else { Vec4::ZERO };
+    let sun = if effects { caustic_sun_scaled(&sky, preset_sun) } else { Vec4::ZERO };
     for h in cache.materials.values() {
         let stale = materials.get(h).is_some_and(|m| {
             let layers = if effects { m.current_layers } else { m.wind_layers };
-            m.params.sky_upper != upper || m.params.sky_horizon != horizon || !m.params.water_sun.abs_diff_eq(sun, SUN_STEP) || (m.params.water_sun == Vec4::ZERO) != (sun == Vec4::ZERO)
+            let sun_stale = if preset_sun_changed {
+                m.params.water_sun != sun
+            } else {
+                !m.params.water_sun.abs_diff_eq(sun, SUN_STEP) || (m.params.water_sun.w == 0.0) != (sun.w == 0.0)
+            };
+            m.params.sky_upper != upper || m.params.sky_horizon != horizon || sun_stale
                 || m.params.layers != layers || m.params.under_fog.w != f32::from(effects)
         });
         if stale {
@@ -720,6 +1131,77 @@ pub fn update_water_sky(sky: Res<SkyState>, graphics: Option<Res<crate::graphics
 #[cfg(test)]
 mod wet_tests {
     use super::*;
+
+    #[test]
+    fn caustic_sun_scaled_is_exact_at_one_and_scales_otherwise() {
+        let mut sky = crate::sky::authored_session_sky();
+        sky.climate.sunrise = (5.0, 7.0);
+        sky.climate.sunset = (18.0, 20.0);
+        sky.weather.colors = vec![vec![[220, 200, 180]; 4]; 10];
+        sky.hour = 12.0;
+        let base = caustic_sun(&sky);
+        assert!(base.w > 0.0, "midday exterior sun should light caustics");
+        assert_eq!(caustic_sun_scaled(&sky, 1.0), base);
+        assert_eq!(caustic_sun_scaled(&sky, f32::NAN), base);
+        let half = caustic_sun_scaled(&sky, 0.5);
+        assert_eq!(half.truncate(), base.truncate());
+        assert!((half.w - base.w * 0.5).abs() < 1e-6);
+        let clamped = caustic_sun_scaled(&sky, 9.0);
+        assert!((clamped.w - base.w * 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shot_rings_keep_the_latest_entries_and_expire_across_the_shader_clock_wrap() {
+        let mut rings = ShotRings::default();
+        for i in 0..=MAX_SHOT_RINGS {
+            let now = 3599.0 + i as f64 * 0.1;
+            let entry = nvf_play::combat::ShotWaterEntry { point: [i as f32, 1.0, 2600.0], direction: [0.6, 0.0, -0.8], receiver: 0xff01_0000 + i as u32, kind: nvf_play::combat::WaterImpact::Bullet };
+            rings.push(entry, now, now as f32);
+        }
+        assert_eq!(rings.live.len(), MAX_SHOT_RINGS);
+        let first = rings.live.front().unwrap().1;
+        assert_eq!(first.point_time.xyz(), Vec3::new(1.0, 1.0, 2600.0));
+        assert_eq!(first.receiver, 0xff01_0001);
+        assert_eq!(first.travel, Vec2::new(0.6, 0.0));
+        rings.expire(3600.41);
+        assert_eq!(rings.live.front().unwrap().1.point_time.x, 3.0);
+        rings.expire(3601.1);
+        assert!(rings.live.is_empty());
+    }
+
+    #[test]
+    fn submerged_blast_is_wider_and_lower_and_airburst_loses_lift() {
+        use nvf_play::combat::SurfaceBlast;
+        let surface = SurfaceBlast { radius: 600.0, depth: 0.0, reach: 250.0 };
+        let on = blast_surface_scale(surface);
+        let below = blast_surface_scale(SurfaceBlast { depth: 180.0, ..surface });
+        let above = blast_surface_scale(SurfaceBlast { depth: -180.0, ..surface });
+        assert_eq!(on, Vec2::ONE);
+        assert!(below.x > on.x && below.y < on.y);
+        assert!(above.x == on.x && above.y < below.y);
+        assert!(blast_surface_scale(SurfaceBlast { radius: 800.0, ..surface }).x > on.x);
+    }
+
+    #[test]
+    fn blast_wave_survives_following_gunfire_and_uses_its_own_lifetime() {
+        use nvf_play::combat::{ShotWaterEntry, SurfaceBlast, WaterImpact};
+        let mut rings = ShotRings::default();
+        let blast = SurfaceBlast { radius: 200.0, depth: 80.0, reach: 250.0 };
+        let entry = ShotWaterEntry { point: [12.0, 34.0, 90.0], direction: [0.0; 3], receiver: 44, kind: WaterImpact::Blast(blast) };
+        rings.push(entry, 0.0, 0.0);
+        for _ in 0..MAX_SHOT_RINGS {
+            rings.push(ShotWaterEntry { kind: WaterImpact::HeavyEntry, ..entry }, 0.1, 0.1);
+        }
+        assert_eq!(rings.live.len(), MAX_SHOT_RINGS);
+        rings.expire(1.4);
+        assert_eq!(rings.live.len(), 1);
+        let wave = rings.live[0].1;
+        assert_eq!(wave.kind, BLAST_RING);
+        assert_eq!(wave.receiver, 44);
+        assert_eq!(wave.blast_scale, blast_surface_scale(blast));
+        rings.expire(BLAST_RING_LIFETIME);
+        assert!(rings.live.is_empty());
+    }
 
     #[test]
     fn baked_current_keeps_each_layer_downstream_against_strong_wind() {
@@ -784,6 +1266,44 @@ mod distant_tests {
         assert!(loaded_changed(&mut seen, &mut now, [(0, 0), (1, 0), (-1, 1)].into_iter()), "one swapped, same count");
         assert!(loaded_changed(&mut seen, &mut now, [(-49, 3), (-49, 7)].into_iter()));
         assert!(loaded_changed(&mut seen, &mut now, [(-47, 3), (-47, 7)].into_iter()), "two swapped for two");
+    }
+
+    /// #3879: with 12 reads a frame, 40 cells not read yet take four frames, and each frame
+    /// after the first visits only the cells put off, not the whole list again; cells
+    /// handled without a read (known, loaded, with a plane) never use the budget.
+    #[test]
+    fn a_frame_after_the_budget_visits_only_the_cells_put_off() {
+        let cells: Vec<(i32, i32)> = (0..50).map(|i| (i, 0)).collect();
+        // Every fifth cell's surface is known already; the rest need a read.
+        let mut known: std::collections::HashSet<(i32, i32)> = cells.iter().copied().filter(|c| c.0 % 5 == 0).collect();
+        let mut visits = Vec::new();
+        let mut walk = |list: &[(i32, i32)], known: &mut std::collections::HashSet<(i32, i32)>| {
+            let mut visited = 0;
+            let later = walk_with_reads(list, 12, |c, may_read| {
+                visited += 1;
+                if known.contains(&c) {
+                    return Walked::Done;
+                }
+                if !may_read {
+                    return Walked::Later;
+                }
+                known.insert(c);
+                Walked::Read
+            });
+            visits.push(visited);
+            later
+        };
+        let mut left = walk(&cells, &mut known);
+        assert_eq!(left.len(), 40 - 12, "the known 10 and 12 read; the rest put off");
+        assert_eq!(left, cells.iter().copied().filter(|c| c.0 % 5 != 0).skip(12).collect::<Vec<_>>(), "in the list's order");
+        let mut frames = 1;
+        while !left.is_empty() {
+            left = walk(&left.clone(), &mut known);
+            frames += 1;
+        }
+        assert_eq!(frames, 4, "40 reads at 12 a frame");
+        assert_eq!(visits, vec![50, 28, 16, 4], "each later frame visits only what was put off");
+        assert_eq!(known.len(), 50);
     }
 
     /// A chunk's cells are `x..x + l` by `y..y + l`: the range per column takes no
@@ -853,6 +1373,33 @@ mod distant_tests {
         assert_eq!(water_candidates(&bare, &cells).into_iter().collect::<Vec<_>>(), vec![(0, 0)]);
         let no_lod_water = fnv_world::Worldspace { data_flags: 0x10, ..ws };
         assert!(water_candidates(&no_lod_water, &cells).is_empty());
+    }
+
+    /// A near cell's water is the plane `world::spawn_water` draws: No LOD Water on the
+    /// cell or the worldspace takes away its distant plane ([`lod_water`]), not its own.
+    #[test]
+    fn near_water_keeps_no_lod_water_cells() {
+        let ws = fnv_world::Worldspace { default_water_height: Some(-50.0), water: Some(0x18), ..Default::default() };
+        // XCLW and XCWT of its own.
+        assert_eq!(near_water_surface(&cell(1, (0, 0), 2, Some(100.0), Some(0x20)), &ws), Some((100.0, 0x20)));
+        // The 3.4e38 sentinel and no XCWT: the worldspace's default height and water.
+        assert_eq!(near_water_surface(&cell(2, (0, 0), 2, Some(3.4e38), None), &ws), Some((-50.0, 0x18)));
+        // No "has water" flag: no water, whatever XCLW says.
+        assert_eq!(near_water_surface(&cell(3, (0, 0), 0, Some(100.0), Some(0x20)), &ws), None);
+        // No LOD Water on the cell (Zion Canyon's): its own plane all the same, no distant one.
+        let zion = cell(4, (0, 0), 2 | 8, Some(100.0), None);
+        assert_eq!(near_water_surface(&zion, &ws), Some((100.0, 0x18)));
+        assert_eq!(lod_water(&zion, &ws), None);
+        // No LOD Water on the worldspace (Big MT's): the same.
+        let big_mt = fnv_world::Worldspace { data_flags: 0x10, ..ws.clone() };
+        let plain = cell(5, (0, 0), 2, Some(100.0), Some(0x20));
+        assert_eq!(near_water_surface(&plain, &big_mt), Some((100.0, 0x20)));
+        assert_eq!(lod_water(&plain, &big_mt), None);
+        assert_eq!(lod_water(&plain, &ws), Some((100.0, 0x20)));
+        // Neither a height nor a water type to fall back on.
+        let bare = fnv_world::Worldspace { default_water_height: None, water: None, ..ws };
+        assert_eq!(near_water_surface(&cell(6, (0, 0), 2, None, Some(0x20)), &bare), None);
+        assert_eq!(near_water_surface(&cell(7, (0, 0), 2, Some(100.0), None), &bare), None);
     }
 }
 

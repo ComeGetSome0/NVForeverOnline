@@ -15,12 +15,25 @@ pub mod production_display_shader;
 #[path = "../../../nvforever/src/ssao_lighting/hook.rs"]
 pub mod production_ambient_occlusion_hook;
 
+#[path = "../../../nvforever/src/sss/hook.rs"]
+pub mod production_sss_hook;
+
 #[path = "../../../nvforever/src/lights/reflection_gate.rs"]
 pub mod production_reflection_gate;
+
+#[path = "../../../nvforever/src/rtgi_volume/hook.rs"]
+pub mod production_rtgi_hook;
+
+#[path = "../../../nvforever/src/rt_shadows/hook.rs"]
+pub mod production_rt_shadows_hook;
+#[path = "../../../nvforever/src/physical_aerial_hook.rs"]
+pub mod production_physical_aerial_hook;
 
 pub struct Compiled {
     pub module: naga::Module,
     pub info: naga::valid::ModuleInfo,
+    /// The WGSL that WESL composed (what Naga parsed).
+    pub wgsl: String,
 }
 
 pub struct Compiler {
@@ -31,29 +44,94 @@ pub struct Compiler {
     /// as lights.rs makes it in the game after the display-value patch.
     ambient_occlusion_hook: bool,
     /// `pbr_functions` also takes the reflection gate (nvforever lights/reflection_gate.rs)
-    /// after the ambient occlusion's hook, as lights.rs makes it in the game.
+    /// after the ambient occlusion's hook, as lights.rs makes it in the game; with the
+    /// physical patches, the reflection pairing in its place.
     reflection_gate: bool,
+    /// `pbr_functions` also takes the RT lamp shadows' hook (nvforever rt_shadows/hook.rs) after
+    /// the ambient occlusion's and before the gate, as lights.rs makes it in a run with their
+    /// aid's hard arm.
+    rt_shadows_hook: bool,
+    /// `pbr_lighting` and `pbr_functions` take the physical PBR patches (the Physical lighting row).
+    physical_pbr: bool,
+    /// Install subsurface scattering before the physical bounce hook, as in lights.rs.
+    sss: bool,
 }
 
 impl Compiler {
     /// `remove_invariance` restores the unannotated producer in memory. This runs
     /// through WESL and Naga too; it is not a source-text assertion.
     pub fn new(remove_invariance: &[&str]) -> Self {
-        Self::build(remove_invariance, false, false)
+        Self::build(remove_invariance, false, false, false, false)
     }
 
     /// The production sources with the ambient occlusion's hook in `pbr_functions` as well,
     /// and nvf_assets' shaders (the NIF material) registered.
     pub fn with_ambient_occlusion_hook() -> Self {
-        Self::build(&[], true, false)
+        Self::build(&[], true, false, false, false)
     }
 
     /// As [`Self::with_ambient_occlusion_hook`], with the reflection gate after the hook.
     pub fn with_reflection_gate() -> Self {
-        Self::build(&[], true, true)
+        Self::build(&[], true, true, false, false)
     }
 
-    fn build(remove_invariance: &[&str], ambient_occlusion_hook: bool, reflection_gate: bool) -> Self {
+    /// The production sources with the physical PBR patches (`Fd_OrenNayar`, full
+    /// Cook-Torrance Fresnel, linear diffuse/ambient), the ambient occlusion's hook for them
+    /// (#3828's split part 2) and the bounce light's physical hook after them, as nvforever
+    /// lights.rs makes it in every Physical lighting run (its lines act only under
+    /// `NVF_RTGI_VOLUME`).
+    pub fn with_physical_pbr() -> Self {
+        Self::build(&[], true, false, true, false)
+    }
+
+    /// The physical PBR patches with the bounce light's physical hook and the reflection pairing
+    /// after them (Physical lighting in a run whose world camera gets the reflection cube,
+    /// nvforever lights.rs `pairing`; #5367).
+    pub fn with_physical_pbr_and_pairing() -> Self {
+        Self::build(&[], true, true, true, false)
+    }
+
+    /// [`Self::with_physical_pbr`]: the physical hook is in every Physical lighting run.
+    pub fn with_physical_pbr_and_rtgi() -> Self {
+        Self::with_physical_pbr()
+    }
+
+    /// [`Self::with_physical_pbr_and_pairing`]: the physical hook is in every Physical lighting
+    /// run with the pairing too (no gate goes into the physical loop, #5367).
+    pub fn with_physical_pbr_pairing_and_rtgi() -> Self {
+        Self::with_physical_pbr_and_pairing()
+    }
+
+    /// As [`Self::with_reflection_gate`], with the RT lamp shadows' hook before the gate (not
+    /// under Physical lighting, where lights.rs installs neither the display-value RTGI hook nor the RT hook).
+    pub fn with_rt_shadows_hook() -> Self {
+        Self::build_with(&[], true, true, false, true, false)
+    }
+
+    /// The production sources with the subsurface scattering hook (nvforever sss.rs), on
+    /// the display-value or the physical light loop.
+    pub fn with_sss(physical_pbr: bool) -> Self {
+        Self::build(&[], true, false, physical_pbr, true)
+    }
+
+    fn build(
+        remove_invariance: &[&str],
+        ambient_occlusion_hook: bool,
+        reflection_gate: bool,
+        physical_pbr: bool,
+        sss: bool,
+    ) -> Self {
+        Self::build_with(remove_invariance, ambient_occlusion_hook, reflection_gate, physical_pbr, false, sss)
+    }
+
+    fn build_with(
+        remove_invariance: &[&str],
+        ambient_occlusion_hook: bool,
+        reflection_gate: bool,
+        physical_pbr: bool,
+        rt_shadows_hook: bool,
+        sss: bool,
+    ) -> Self {
         let mut compiler = Self {
             cache: ShaderCache::new((), |_, source, _| {
                 let ShaderCacheSource::Wgsl(wgsl) = source else {
@@ -61,18 +139,26 @@ impl Compiler {
                 };
                 let module = naga::front::wgsl::parse_str(&wgsl)
                     .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
-                let info = naga::valid::Validator::new(
-                    naga::valid::ValidationFlags::all(),
-                    naga::valid::Capabilities::default(),
-                )
-                .validate(&module)
-                .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
-                Ok(Compiled { module, info })
+                // A shader that enables ray queries (nvforever's RT effects) is validated as on
+                // a device that has them as well: the defaults (cube arrays among them, which
+                // the NIF point shadows use) with RAY_QUERY added; every other with the defaults.
+                let capabilities = if wgsl.contains("enable wgpu_ray_query") {
+                    naga::valid::Capabilities::default() | naga::valid::Capabilities::RAY_QUERY
+                } else {
+                    naga::valid::Capabilities::default()
+                };
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
+                    .validate(&module)
+                    .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
+                Ok(Compiled { module, info, wgsl: wgsl.to_string() })
             }),
             shaders: HashMap::new(),
             assets: Assets::default(),
             ambient_occlusion_hook,
             reflection_gate,
+            rt_shadows_hook,
+            physical_pbr,
+            sss,
         };
         let engine = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut packages = vec![
@@ -80,12 +166,19 @@ impl Compiler {
             ("bevy_render", "vendor/bevy_render/src"),
             ("nvforever", "nvforever/src"),
         ];
-        if ambient_occlusion_hook {
+        if ambient_occlusion_hook || physical_pbr {
             packages.push(("nvf_assets", "nvf-assets/src"));
         }
+        let all_assets = packages.iter().any(|(package, _)| *package == "nvf_assets");
         for (package, directory) in packages {
             let root = engine.join(directory);
             compiler.register_directory(package, &root, &root, remove_invariance);
+        }
+        // The shared tonemapper input, which nvforever's sky and clouds import whatever else
+        // of nvf_assets a test leaves out.
+        if !all_assets {
+            let path = engine.join("nvf-assets/src/tone_input.wesl");
+            compiler.register("nvf_assets/tone_input.wesl", fs::read_to_string(path).expect("tone_input.wesl"));
         }
         compiler
     }
@@ -117,17 +210,50 @@ impl Compiler {
                     .replace('\\', "/");
                 let name = format!("{package}/{relative}");
                 let mut source = fs::read_to_string(&path).expect("production WESL source");
+                if self.physical_pbr && name == "bevy_pbr/render/pbr_lighting.wesl" {
+                    source = production_display_shader::lighting_patched(&source, true)
+                        .expect("production physical lighting patch anchors match the selected shader");
+                }
                 if name == "bevy_pbr/render/pbr_functions.wesl" {
-                    // LightsPlugin prepares this actual module before grass uses it.
-                    source = production_display_shader::display_patched(
-                        &production_display_shader::unix_lines(&source),
-                    )
-                    .expect("production display-lighting patch anchors match the selected shader");
-                    if self.ambient_occlusion_hook {
-                        source = production_ambient_occlusion_hook::hook_patched(&source)
-                            .expect("the ambient occlusion hook's anchors match the selected shader");
+                    if self.physical_pbr {
+                        source = production_display_shader::physical_patched(
+                            &production_display_shader::unix_lines(&source),
+                        )
+                        .expect("production physical PBR patch anchors match the selected shader");
+                        if self.ambient_occlusion_hook {
+                            source = production_ambient_occlusion_hook::physical_hook_patched(&source)
+                                .expect("the physical ambient occlusion hook's anchors match the selected shader");
+                        }
+                        source = production_physical_aerial_hook::aerial_lut_patched_standalone(&source)
+                            .expect("the physical aerial LUT hook's anchors match the selected shader");
+                    } else {
+                        // LightsPlugin prepares this actual module before grass uses it.
+                        source = production_display_shader::display_patched(
+                            &production_display_shader::unix_lines(&source),
+                        )
+                        .expect("production display-lighting patch anchors match the selected shader");
+                        if self.ambient_occlusion_hook {
+                            source = production_ambient_occlusion_hook::hook_patched(&source)
+                                .expect("the ambient occlusion hook's anchors match the selected shader");
+                        }
                     }
-                    if self.reflection_gate {
+                    if self.sss {
+                        source = production_sss_hook::hook_patched(&source, self.physical_pbr)
+                            .expect("the subsurface scattering hook's anchors match the selected shader");
+                    }
+                    if self.physical_pbr {
+                        source = production_rtgi_hook::physical_hook_patched(&source)
+                            .expect("the physical RTGI volume hook's anchors match the selected shader");
+                    } else if self.rt_shadows_hook {
+                        source = production_rtgi_hook::hook_patched(&source)
+                            .expect("the RTGI volume hook precedes RT shadows in the game");
+                        source = production_rt_shadows_hook::hook_patched(&source)
+                            .expect("the RT lamp shadows hook's anchors match the selected shader");
+                    }
+                    if self.reflection_gate && self.physical_pbr {
+                        source = production_reflection_gate::physical_pair_patched(&source)
+                            .expect("the reflection pairing's anchor matches the selected shader");
+                    } else if self.reflection_gate {
                         source = production_reflection_gate::gate_patched(&source)
                             .expect("the reflection gate's anchors match the selected shader");
                     }
@@ -198,7 +324,7 @@ impl Compiler {
             ShaderDefVal::UInt("MAX_RECT_LIGHTS".into(), 1),
         ]);
         self.cache
-            .get(0, self.shaders[name], &definitions)
+            .get(0, *self.shaders.get(name).unwrap_or_else(|| panic!("{name}: no such shader registered")), &definitions)
             .unwrap_or_else(|error| panic!("{name}, {extra:?}: {error}"))
     }
 }

@@ -96,6 +96,12 @@ pub struct GroupRig {
 }
 
 impl GroupRig {
+    /// The sequence whose pose is shown (the group playing), for the bounce light's
+    /// watch of emissive blends (rtgi_collect).
+    pub(crate) fn selected_clip(&self) -> Option<usize> {
+        self.current.map(|(_, i)| i)
+    }
+
     pub fn new(form_id: u32, model: Arc<PreparedModel>, source: &str, nodes: HashMap<String, Entity>) -> GroupRig {
         GroupRig {
             form_id,

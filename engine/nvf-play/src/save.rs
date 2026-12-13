@@ -367,6 +367,18 @@ impl SaveWrites {
 
 pub struct SavePlugin;
 
+/// Updates that can take a save snapshot (the parent repository's set, which its render
+/// code orders against).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SaveSnapshotSystems;
+
+/// Render-world `Core3d` set the parent repository captures its save thumbnail in, before
+/// its HDR expansion (nvforever `hdr.rs` orders `.after(SaveShotSystems)`). This game takes
+/// its thumbnail in the main world (`take_shot`), so nothing is in the set; it is kept so the
+/// ordering compiles.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SaveShotSystems;
+
 impl Plugin for SavePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SaveConfig>()
@@ -384,7 +396,7 @@ impl Plugin for SavePlugin {
             .add_message::<LoadRequest>()
             .add_message::<LoadRefused>()
             .add_systems(Update, (requests, autosaves).in_set(PlaySet::Ui))
-            .add_systems(Update, (death_recovery::update, write_saves, take_shot, finish_writes, apply_engine, mark_joined).chain().after(PlaySet::Sync))
+            .add_systems(Update, (death_recovery::update, write_saves.in_set(SaveSnapshotSystems), take_shot, finish_writes, apply_engine, mark_joined).chain().after(PlaySet::Sync))
             .add_systems(Last, flush_on_exit);
         if let Some(p) = app.world_mut().remove_resource::<PendingLoad>() {
             let PendingLoad { path, body, order } = p;

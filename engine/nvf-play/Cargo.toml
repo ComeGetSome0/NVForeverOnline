@@ -51,6 +51,8 @@ png = "0.18"
 jiff = "1"
 
 [features]
+# nvforever's `dev-aids`: the developer aids kept out of release builds.
+dev-aids = []
 # [design, #2403] Synthetic private-screen fixtures for cross-crate reports tests only.
 report-test-support = []
 default = ["intro-video", "online-test-aids"]

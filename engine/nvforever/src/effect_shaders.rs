@@ -23,7 +23,12 @@
 //!   eats away as the record's value moves (`nvf_assets::nif_material`, "Holes"), the
 //!   band next to the holes in the holes' edge colour; an opaque mesh's copy is drawn
 //!   alpha-tested so the depth passes cut the same holes. When the play ends the mesh
-//!   gets its own material back.
+//!   gets its own material back. The copy is marked
+//!   (`nvf_assets::nif_material::HoledCopy`), so a swap, a script's material edit or a
+//!   projected screen meanwhile changes the material beneath it, which the play then
+//!   copies again; under a fade or an actor's alpha the copy is the fade's original
+//!   (`nvf_play::fade::queue_retarget`) and the see-through copy's holes move with it
+//!   (#5134).
 //! - **Add-on models** (§8): a shader naming a DEBR puts one of its models (by the
 //!   models' percentages) on up to [`ADDON_PLACES`] bones of the reference's skinned
 //!   meshes, spread over them (an unskinned reference: one, at its first mesh), each
@@ -72,7 +77,7 @@ impl Plugin for EffectShadersPlugin {
             .init_resource::<crate::effect_particles::EffectParticles>()
             .add_systems(Update, (play.after(nvf_play::player::BodySet).after(actor_alpha), cover.after(play), sync_player_effects.after(cover), actor_alpha.after(crate::texture_swap::apply).after(nvf_play::PlaySet::Sync), crate::effect_particles::draw.after(sync_player_effects), addons_leaving.after(play)))
             .add_systems(PostUpdate, crate::effect_particles::build.in_set(crate::particles::ParticleDrawSet))
-            .add_systems(Last, (report, crate::effect_particles::report, release_faded));
+            .add_systems(Last, (report, crate::effect_particles::report));
         crate::particles::configure_draw_set(app);
     }
 }
@@ -99,6 +104,22 @@ pub(crate) fn holes_playback_for_test(app: &mut App, on: u32, game: fnv_game::Ga
         .add_systems(Update, (play, cover).chain());
     app.world_mut().resource_mut::<Shaders>().active.insert(source, active);
     source
+}
+
+/// #5134: a holes play (255 to 0 over 10 s) on one opaque mesh of reference `on`, through
+/// the production play and coverage systems over a synthetic game (no records); the mesh,
+/// its own material and the play's source.
+#[cfg(test)]
+pub(crate) fn holes_fixture(on: u32) -> (App, crate::outfits::tests::TestFiles, Entity, Handle<NifMaterial>, Source) {
+    let (mut app, files) = crate::outfits::tests::asset_fixture();
+    app.insert_resource(crate::outfits::tests::empty_world_data());
+    let own = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(nif_material(StandardMaterial::default()));
+    let mesh = app.world_mut().spawn((RefVisual(on), Mesh3d(Handle::default()), MeshMaterial3d(own.clone()), nvf_assets::actor::ShapeName("testshape".into()))).id();
+    let forms = Box::leak(Box::default());
+    let refs = Box::leak(Box::default());
+    let game = crate::outfits::tests::game(fnv_sim::World::new(forms, refs, Default::default()));
+    let source = holes_playback_for_test(&mut app, on, game);
+    (app, files, mesh, own, source)
 }
 
 #[cfg(test)]
@@ -292,69 +313,10 @@ fn player_addon(commands: &mut Commands, holder: Entity, part: crate::player_bod
     });
 }
 
-/// On a mesh drawn see-through for its actor's alpha: its own material and the alpha.
-/// Another system that changes the mesh's material meanwhile (`crate::texture_swap`)
-/// changes `original`, which comes back when the alpha does.
-#[derive(Component)]
-pub(crate) struct Faded {
-    pub(crate) original: Handle<NifMaterial>,
-    alpha: f32,
-    /// The material the copy was made from (`original` when nothing changed it since).
-    made_from: AssetId<NifMaterial>,
-}
-
-impl Faded {
-    /// Make `material` the one the fade gives back when the actor's alpha is released (a
-    /// texture swap's copy, texture_swap.rs), so the release cannot bring back the material
-    /// worn before the swap (#2981: its authored set, mark, metallic or gloss); the faded copy
-    /// is made again from it at the next sync (`made_from` no longer matches). Whether it
-    /// changed.
-    pub(crate) fn retarget(&mut self, material: &Handle<NifMaterial>) -> bool {
-        if self.original.id() == material.id() {
-            return false;
-        }
-        self.original = material.clone();
-        true
-    }
-}
-
-/// The mesh's own material under the see-through copies it may wear (#2981): the material
-/// both SetActorAlpha's [`Faded`] and a fade's `nvf_play::fade::Fading` give back in the end,
-/// never one of their blended copies. Whichever of the two started second copied what the
-/// mesh wore then, so its stored original may be the other's copy:
-/// - actor alpha first: the fade's original is the alpha's copy; `Faded::original` is the
-///   mesh's own;
-/// - fade first: the alpha's original is the fade's copy, and the fade's original is the
-///   mesh's own; once that fade has ended it removed its copy, and the alpha's original
-///   names a material that is gone (`live` says which exist).
-///
-/// A texture swap (`crate::texture_swap`) matches and copies this material, so it does not
-/// bake a fade's alpha into a material that stays [design]. How the two see-through copies
-/// hand the mesh back when both run is not changed here, and two sequences still give the
-/// swap a wrong source (neither system keeps the mesh's own handle apart from its copies):
-/// the alpha outliving a fade with no second fade running (a removed copy: no swap), and
-/// the alpha released while a fade that started second still runs (the fade's original is
-/// the alpha's copy).
-pub(crate) fn persistent_material(drawn: &Handle<NifMaterial>, drawing: Option<&nvf_assets::nif_material::MaterialOverride>, faded: Option<&Faded>, fading: Option<&nvf_play::fade::Fading>, live: impl Fn(AssetId<NifMaterial>) -> bool) -> Handle<NifMaterial> {
-    match (faded, fading) {
-        // The alpha copied this fade's copy, or the copy of an earlier fade that removed it
-        // at its end while the alpha stayed on: the fade under way holds the mesh's own.
-        (Some(a), Some(f)) if a.original.id() == f.copy().id() || !live(a.original.id()) => f.original().clone(),
-        // The alpha's stored original, also when no fade runs and a fade that ended removed
-        // it: the swap then finds nothing to copy and is not made, as before #2981. What the
-        // mesh wears then may be the alpha's cached copy, which must not become the source.
-        (Some(a), _) => a.original.clone(),
-        (None, Some(f)) => f.original().clone(),
-        (None, None) => nvf_assets::nif_material::plain_material(drawn, drawing).clone(),
-    }
-}
-
 #[derive(Resource, Default)]
 pub(crate) struct Shaders {
     records: HashMap<u32, Option<Box<EffectShader>>>,
     pub(crate) active: HashMap<Source, Active>,
-    /// Blended copies of materials for actor alpha: (original, alpha in 1/256) → copy.
-    faded: HashMap<(AssetId<NifMaterial>, u16), Handle<NifMaterial>>,
     leaving: Vec<Leaving>,
     /// The script-played shaders on each reference as last logged (#3017).
     script_sets: HashMap<u32, Vec<String>>,
@@ -475,7 +437,7 @@ fn play(
         Query<(&Mesh3d, Option<&SkinnedMesh>, &MeshMaterial3d<NifMaterial>), (Without<Overlay>, Without<RefVisual>)>,
     ),
     (combat, mut fades, mut transforms, perk_marks): (Option<Res<nvf_play::combat::Combat>>, Query<&mut RigMaterials>, Query<&mut Transform>, Option<Res<nvf_play::perk_marks::PerkMarks>>),
-    see_through: Query<&Faded>,
+    (see_through, holed_marks): (Query<&nvf_play::fade::Fading>, Query<&nvf_assets::nif_material::HoledCopy>),
     #[cfg(test)] mut test_game: Option<ResMut<PlaybackTestGame>>,
 ) {
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
@@ -519,11 +481,7 @@ fn play(
         }
         // The meshes get their own materials back, unless something else changed them since.
         for (e, (original, copy)) in a.holed {
-            let current = drawn.get(e).ok().and_then(|d| nvf_assets::nif_surface_blend::source_material(d.4, d.5))
-                .or_else(|| body_meshes.get(e).ok().map(|d| &d.2 .0));
-            if current.is_some_and(|m| nvf_assets::nif_material::plain_material(m, drawings.get(e).ok()) == &copy) {
-                commands.entity(e).try_insert(MeshMaterial3d(original));
-            }
+            give_back(&mut commands, e, original, copy.clone());
             models.materials.remove(&copy);
         }
         if let Some(addons) = a.shader.addons.filter(|x| x.linger() > 0.0 && !a.addons.is_empty()) {
@@ -637,9 +595,7 @@ fn play(
     }
     // [design: player_body::show_rigs] The third-person body has no RefVisual. Its
     // overlays copy its layers; attached add-on models are not the body's own meshes.
-    if let Some((list, root)) = by_ref.get_mut(&FormId::PLAYER_REF.0).and_then(|list| {
-        body.as_deref().and_then(|b| b.roots().first().copied()).map(|root| (list, root))
-    }) {
+    if let Some((list, root)) = by_ref.get_mut(&FormId::PLAYER_REF.0).zip(body.as_deref().and_then(|b| b.roots().first().copied())) {
         let addon_parts: HashSet<Entity> = st.active.values().flat_map(|a| a.addons.iter().map(|x| x.0)).chain(st.leaving.iter().flat_map(|l| l.models.iter().map(|x| x.0))).flat_map(|h| std::iter::once(h).chain(children.iter_descendants(h))).collect();
         for e in children.iter_descendants(root) {
             if addon_parts.contains(&e) {
@@ -654,19 +610,41 @@ fn play(
     for a in st.active.values_mut() {
         let meshes = by_ref.get(&a.on).map(Vec::as_slice).unwrap_or(&[]);
         a.covered.retain(|e, _| meshes.iter().any(|(m, ..)| m == e));
-        a.holed.retain(|e, _| meshes.iter().any(|(m, ..)| m == e));
+        // A mesh no longer covered (despawned, or no longer the reference's) gets its
+        // material back as at the play's end (#5134).
+        let left: Vec<Entity> = a.holed.keys().filter(|e| !meshes.iter().any(|(m, ..)| m == *e)).copied().collect();
+        for e in left {
+            if let Some((original, copy)) = a.holed.remove(&e) {
+                give_back(&mut commands, e, original, copy.clone());
+                models.materials.remove(&copy);
+            }
+        }
         let t = now - a.since;
         // Holes: each mesh drawn with a copy of its material that the holes eat away.
         let holes = if let (Some(h), Some(tex)) = (a.shader.holes.as_ref(), a.holes_texture.as_ref()) {
             let value = h.value(t);
             let first = a.holed.is_empty();
             for &(e, _, _, mat) in meshes {
-                let current = nvf_assets::nif_material::plain_material(mat, drawings.get(e).ok());
-                if a.holed.get(&e).is_some_and(|(_, copy)| copy == current) {
-                    continue;
-                }
-                // New, or something else gave it another material since: copy that one.
-                let Some(own) = models.materials.get(current).cloned() else { continue };
+                // The mesh's own material: beneath a cloak, or the original a fade's
+                // see-through copy is made from (#5134).
+                let fading = see_through.get(e).ok();
+                let current = match fading {
+                    Some(f) => f.original(),
+                    None => nvf_assets::nif_material::plain_material(mat, drawings.get(e).ok()),
+                };
+                let mark = holed_marks.get(e).ok();
+                let source = match a.holed.get(&e) {
+                    // Its holed copy is on: unless a swap, a script's edit or a projection put
+                    // a new material beneath it (the mark's source), nothing to do (#5134).
+                    Some((held, copy)) if copy == current => match mark.filter(|m| &m.copy == copy && &m.source != held) {
+                        Some(m) => &m.source,
+                        None => continue,
+                    },
+                    // New, or something else gave it another material since (a swap, an edit
+                    // or a projection without the mark, a fade's start): copy that one.
+                    _ => current,
+                };
+                let Some(own) = models.materials.get(source).cloned() else { continue };
                 let mut m = own;
                 set_holes(&mut m, h, tex.clone(), value);
                 if matches!(m.base.alpha_mode, AlphaMode::Opaque) {
@@ -676,9 +654,21 @@ fn play(
                 // #2981: a holed copy is alpha-tested, so an authored height map comes off.
                 nvf_assets::authored::recheck_height(&mut m);
                 let copy = models.materials.add(m);
-                commands.entity(e).try_insert(MeshMaterial3d(copy.clone()));
-                if let Some((_, old)) = a.holed.insert(e, (current.clone(), copy)) {
-                    models.materials.remove(&old);
+                // Under a fade the holed copy becomes the fade's original, its see-through
+                // copy made again from it; otherwise it is worn (#5134).
+                if fading.is_some() {
+                    nvf_play::fade::queue_retarget(&mut commands, e, copy.clone());
+                } else {
+                    commands.entity(e).try_insert(MeshMaterial3d(copy.clone()));
+                }
+                commands.entity(e).try_insert(nvf_assets::nif_material::HoledCopy { source: source.clone(), copy: copy.clone() });
+                if let Some((_, old)) = a.holed.insert(e, (source.clone(), copy)) {
+                    // Remade from the mark's source under a fade, the old copy is still the
+                    // fade's original until the retarget above applies: it goes with its
+                    // last handle then.
+                    if fading.is_none_or(|f| f.original() != &old) {
+                        models.materials.remove(&old);
+                    }
                 }
                 *holed_count += 1;
             }
@@ -701,8 +691,19 @@ fn play(
             }
             for (e, (_, copy)) in &a.holed {
                 animate_material(&mut models.materials, copy, Some(value), None, None);
-                // [design, #2557] Publish the updated plain source for cloak derivation.
-                commands.entity(*e).try_insert(MeshMaterial3d(copy.clone()));
+                match see_through.get(*e) {
+                    // The fade owns what is worn: its see-through copy, when made from the
+                    // holed copy, opens with it (#5134).
+                    Ok(f) => {
+                        if f.original() == copy {
+                            animate_material(&mut models.materials, f.copy(), Some(value), None, None);
+                        }
+                    }
+                    // [design, #2557] Publish the updated plain source for cloak derivation.
+                    Err(_) => {
+                        commands.entity(*e).try_insert(MeshMaterial3d(copy.clone()));
+                    }
+                }
             }
             Some(value)
         } else {
@@ -774,7 +775,7 @@ fn play(
         // the see-through copy its meshes wear this frame (`actor_alpha` runs first), so a
         // play started on an actor already unseen starts unseen. A mesh no copy is made for
         // (the player's third-person body, which `AlphaDrawing` does not reach) keeps 1.
-        a.faded_by = meshes.iter().find_map(|(e, ..)| see_through.get(*e).ok().map(|f| f.alpha)).unwrap_or(1.0);
+        a.faded_by = meshes.iter().find_map(|(e, ..)| see_through.get(*e).ok().map(nvf_play::fade::Fading::factor)).unwrap_or(1.0);
         let drawn_alpha = a.faded_by;
         // The cut copies (made only for shaders without holes) follow their originals.
         let fills = a.fill.iter().chain(a.cut.values().filter_map(|c| c[0].as_ref()));
@@ -817,7 +818,7 @@ pub(crate) fn cover(
     body_meshes: Query<(&Mesh3d, Option<&SkinnedMesh>, &MeshMaterial3d<NifMaterial>), (Without<Overlay>, Without<RefVisual>)>,
     layers: Query<&RenderLayers>,
     drawings: Query<&nvf_assets::nif_material::MaterialOverride>,
-    see_through: Query<&Faded>,
+    see_through: Query<&nvf_play::fade::Fading>,
 ) {
     let st = &mut *st;
     type Drawn<'a> = (Entity, &'a Mesh3d, Option<&'a SkinnedMesh>, &'a Handle<NifMaterial>);
@@ -828,9 +829,7 @@ pub(crate) fn cover(
             list.push((e, mesh, skin, mat));
         }
     }
-    if let Some((list, root)) = by_ref.get_mut(&FormId::PLAYER_REF.0).and_then(|list| {
-        body.as_deref().and_then(|b| b.roots().first().copied()).map(|root| (list, root))
-    }) {
+    if let Some((list, root)) = by_ref.get_mut(&FormId::PLAYER_REF.0).zip(body.as_deref().and_then(|b| b.roots().first().copied())) {
         let addon_parts: HashSet<Entity> = st.active.values().flat_map(|a| a.addons.iter().map(|x| x.0))
             .chain(st.leaving.iter().flat_map(|l| l.models.iter().map(|x| x.0)))
             .flat_map(|h| std::iter::once(h).chain(children.iter_descendants(h))).collect();
@@ -863,7 +862,7 @@ pub(crate) fn cover(
             // overlays fade with the alpha instead (`play`).
             let own = match (a.holed.get(&e), see_through.get(e).ok()) {
                 (Some((original, _)), _) => original,
-                (None, Some(f)) => &f.original,
+                (None, Some(f)) => f.original(),
                 (None, None) => plain,
             };
             let state = (own.id(), cloaked);
@@ -1035,6 +1034,35 @@ fn set_holes(m: &mut NifMaterial, h: &Holes, texture: Handle<Image>, value: f32)
     m.extension.holes_texture = Some(texture);
 }
 
+/// At a play's end, or when a mesh leaves it: the mesh gets back the material its holed copy
+/// `copy` was made from (the mark's source when a swap, an edit or a projection changed it
+/// since, else `original`) where it still wears the copy (beneath a cloak), or, under a fade,
+/// where the copy is the fade's original (then through the fade); the mark comes off when it
+/// still names `copy` (another play may have marked its own since). Decided when the command
+/// runs, so with the mesh as it is then [design, #5134].
+fn give_back(commands: &mut Commands, e: Entity, original: Handle<NifMaterial>, copy: Handle<NifMaterial>) {
+    use nvf_assets::nif_material::{plain_material, HoledCopy, MaterialOverride};
+    commands.queue(move |world: &mut World| {
+        let Ok(entity) = world.get_entity(e) else { return };
+        let mark = entity.get::<HoledCopy>().filter(|m| m.copy == copy).map(|m| m.source.clone());
+        let original = mark.clone().unwrap_or(original);
+        let faded = entity.get::<nvf_play::fade::Fading>().map(|f| f.original() == &copy);
+        let worn = nvf_assets::nif_surface_blend::source_material(entity.get::<MeshMaterial3d<NifMaterial>>(), entity.get::<nvf_assets::nif_surface_blend::BlendShape>())
+            .is_some_and(|m| plain_material(m, entity.get::<MaterialOverride>()) == &copy);
+        if mark.is_some() {
+            world.entity_mut(e).remove::<HoledCopy>();
+        }
+        match faded {
+            Some(true) => nvf_play::fade::apply_retarget(world, e, original),
+            Some(false) => {}
+            None if worn => {
+                world.entity_mut(e).insert(MeshMaterial3d(original));
+            }
+            None => {}
+        }
+    });
+}
+
 /// Up to `n` of `items`, spread evenly over them.
 fn spread<T: Copy>(items: &[T], n: usize) -> Vec<T> {
     if items.len() <= n {
@@ -1091,87 +1119,42 @@ fn actor_alpha(script: Option<Res<ScriptState>>, mut drawing: AlphaDrawing) {
     }
 }
 
-/// [design, #2557] Production actor-alpha application, also used by synthetic ECS tests.
+/// [design, #2557, #3105] Production actor-alpha application, also used by synthetic ECS
+/// tests. Delegates the single see-through copy per mesh to `nvf_play::fade::Fading` so
+/// `SetActorAlpha` and presence fades compose multiplicatively and always restore the
+/// mesh's own persistent material when the last effect ends.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct AlphaDrawing<'w, 's> {
     commands: Commands<'w, 's>,
     st: ResMut<'w, Shaders>,
-    materials: ResMut<'w, Assets<NifMaterial>>,
     #[allow(clippy::type_complexity)]
-    drawn: Query<'w, 's, (Entity, &'static RefVisual, Option<&'static MeshMaterial3d<NifMaterial>>, Option<&'static crate::mesh_terrain_blend::BlendShape>, Option<&'static Faded>, Option<&'static nvf_assets::nif_material::MaterialOverride>, Option<&'static nvf_play::fade::Fading>), Without<Overlay>>,
+    drawn: Query<'w, 's, (Entity, &'static RefVisual, Option<&'static MeshMaterial3d<NifMaterial>>, Option<&'static crate::mesh_terrain_blend::BlendShape>, Option<&'static nvf_play::fade::Fading>), Without<Overlay>>,
     /// The meshes of `drawn` still wearing a see-through copy.
     #[allow(clippy::type_complexity)]
-    still_faded: Query<'w, 's, (), (With<Faded>, With<RefVisual>, Without<Overlay>)>,
+    still_faded: Query<'w, 's, &'static nvf_play::fade::Fading, (With<RefVisual>, Without<Overlay>)>,
 }
 
 impl AlphaDrawing<'_, '_> {
     pub(crate) fn sync(&mut self, alpha: &std::collections::BTreeMap<FormId, f32>) -> HashMap<u32, (f32, u32)> {
-        let Self { commands, st, materials, drawn, still_faded } = self;
+        let Self { commands, st, drawn, still_faded } = self;
         let mut changed: HashMap<u32, (f32, u32)> = HashMap::new();
-        // No actor see-through and no mesh left to give its material back: the walk over
-        // every drawn mesh would change nothing. A mesh still `Faded` keeps the walk going
-        // until it has its material back (the frame after its actor's alpha went).
-        if alpha.is_empty() && still_faded.is_empty() {
+        // No actor see-through and no mesh still carrying an actor-alpha factor: the walk
+        // over every drawn mesh would change nothing.
+        if alpha.is_empty() && still_faded.iter().all(|f| f.actor_alpha().is_none()) {
             return changed;
         }
         let st = &mut **st;
-        for (e, rv, mat, blend, faded, drawing, fading) in &*drawn {
-            let Some(mat) = nvf_assets::nif_surface_blend::source_material(mat, blend) else { continue };
-            let want = alpha.get(&FormId(rv.0)).copied();
-            // #3017: the copy was made while a fade (`nvf_play::fade`) drew the mesh, from
-            // the fade's copy, which the fade removed at its end, putting the mesh's own
-            // material back on: that one is the original from now on. Without this the
-            // release gave the mesh the removed copy, and the effect shaders' coverage
-            // stayed judged on it. The fade removes its copy at once and gives the material
-            // back by a command: until that is applied the fade's record names it (this
-            // system runs after the fade's, `nvf_play::PlaySet::Sync`, with the commands
-            // applied between, but does not count on it).
-            let removed = faded.is_some_and(|f| !materials.contains(f.original.id()));
-            let worn = || nvf_assets::nif_material::plain_material(mat, drawing).clone();
-            // Only for a removed original: a new copy made while a fade runs copies the
-            // fade's copy the mesh wears, as before.
-            let handed_back = || fading.map_or_else(worn, |f| f.original().clone());
-            match (want, faded) {
-                (None, None) => {}
-                (None, Some(f)) => {
-                    let back = if removed { handed_back() } else { f.original.clone() };
-                    commands.entity(e).insert(MeshMaterial3d(back)).remove::<Faded>();
-                    changed.entry(rv.0).or_insert((1.0, 0)).1 += 1;
-                }
-                (Some(a), Some(f)) if f.alpha == a && f.made_from == f.original.id() && !removed => {}
-                (Some(a), f) => {
-                    let original = match f {
-                        Some(f) if !removed => f.original.clone(),
-                        Some(_) => handed_back(),
-                        None => worn(),
-                    };
-                    let key = (original.id(), (a * 256.0).round() as u16);
-                    let copy = match st.faded.get(&key) {
-                        Some(h) => h.clone(),
-                        None => {
-                            let Some(mut m) = materials.get(&original).cloned() else { continue };
-                            // A cut-out keeps its cut while it blends.
-                            if let AlphaMode::Mask(cut) = m.base.alpha_mode {
-                                m.extension.alpha_cut = cut * a;
-                            }
-                            // A see-through actor's hair hides nothing behind it.
-                            m.extension.depth_write = false;
-                            if matches!(m.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)) {
-                                m.base.alpha_mode = AlphaMode::Blend;
-                            }
-                            // #2981: a blended copy draws no authored height map.
-                            nvf_assets::authored::recheck_height(&mut m);
-                            let c = m.base.base_color.alpha();
-                            m.base.base_color.set_alpha(c * a);
-                            let h = materials.add(m);
-                            st.faded.insert(key, h.clone());
-                            h
-                        }
-                    };
-                    commands.entity(e).insert((MeshMaterial3d(copy), Faded { made_from: original.id(), original, alpha: a }));
-                    changed.entry(rv.0).or_insert((a, 0)).1 += 1;
-                }
+        for (e, rv, mat, blend, fading) in &*drawn {
+            if nvf_assets::nif_surface_blend::source_material(mat, blend).is_none() {
+                continue;
             }
+            let want = alpha.get(&FormId(rv.0)).copied();
+            let had = fading.and_then(nvf_play::fade::Fading::actor_alpha);
+            if want == had {
+                continue;
+            }
+            nvf_play::fade::queue_actor_alpha(commands, e, want);
+            changed.entry(rv.0).or_insert((want.unwrap_or(1.0), 0)).1 += 1;
         }
         st.alpha_calls += changed.len() as u32;
         changed
@@ -1179,24 +1162,10 @@ impl AlphaDrawing<'_, '_> {
 }
 
 impl Shaders {
-    /// The see-through copies held, for the stress census.
-    pub(crate) fn share(&self, materials: &Assets<NifMaterial>) -> nvf_assets::release::CacheShare {
-        let mut s = nvf_assets::release::CacheShare::default();
-        for h in self.faded.values() {
-            s.material(materials, h, 1);
-        }
-        s
-    }
-}
-
-/// Every [`SWEEP_SECS`](nvf_assets::release::SWEEP_SECS), drop the see-through copies no
-/// mesh wears any more (the actor's alpha came back to 1, it unloaded, or its part was let
-/// go of), so their textures go with their models (issue #904).
-fn release_faded(time: Res<Time<Real>>, mut st: ResMut<Shaders>, mut since: Local<f32>) {
-    *since += time.delta_secs();
-    if *since >= nvf_assets::release::SWEEP_SECS {
-        *since = 0.0;
-        nvf_assets::release::retain_held(&mut st.faded, 1);
+    /// See-through copies are owned per mesh by `nvf_play::fade::Fading` and removed on
+    /// release (#3105); no retained cache remains here.
+    pub(crate) fn share(&self, _materials: &Assets<NifMaterial>) -> nvf_assets::release::CacheShare {
+        nvf_assets::release::CacheShare::default()
     }
 }
 
@@ -1212,17 +1181,24 @@ fn report(mut exit: MessageReader<AppExit>, st: Res<Shaders>) {
 
 #[cfg(test)]
 mod tests {
-    /// #2981: a swap retargets the alpha fade's stored original, so its release gives back the
-    /// swapped material, and the next sync makes the faded copy again from it.
+    /// #2981 / #3105: a swap retargets the unified fade owner's stored original, rebuilding
+    /// its see-through copy in place and giving back the swapped material on release.
     #[test]
     fn a_swap_retargets_the_alpha_fades_original() {
-        let mut materials = bevy::prelude::Assets::<nvf_assets::NifMaterial>::default();
-        let (old, new) = (materials.add(nvf_assets::nif_material(Default::default())), materials.add(nvf_assets::nif_material(Default::default())));
-        let mut f = super::Faded { made_from: old.id(), original: old.clone(), alpha: 0.5 };
-        assert!(f.retarget(&new));
-        assert_eq!(f.original, new);
-        assert_ne!(f.made_from, f.original.id(), "the faded copy is made again from the swapped material");
-        assert!(!f.retarget(&new));
+        let mut world = World::new();
+        world.init_resource::<Assets<NifMaterial>>();
+        let (old, new) = {
+            let mut materials = world.resource_mut::<Assets<NifMaterial>>();
+            (materials.add(nvf_assets::nif_material(Default::default())), materials.add(nvf_assets::nif_material(Default::default())))
+        };
+        let e = world.spawn(MeshMaterial3d(old.clone())).id();
+        nvf_play::fade::apply_factor(&mut world, e, nvf_play::fade::FadeChannel::ActorAlpha, Some(0.5));
+        assert_eq!(world.get::<nvf_play::fade::Fading>(e).unwrap().original(), &old);
+        nvf_play::fade::apply_retarget(&mut world, e, new.clone());
+        assert_eq!(world.get::<nvf_play::fade::Fading>(e).unwrap().original(), &new);
+        nvf_play::fade::apply_factor(&mut world, e, nvf_play::fade::FadeChannel::ActorAlpha, None);
+        assert!(world.get::<nvf_play::fade::Fading>(e).is_none());
+        assert_eq!(world.get::<MeshMaterial3d<NifMaterial>>(e).unwrap().0, new);
     }
     use super::*;
     use crate::sky::{BODY_LAYER, SHADOW_LAYER};
@@ -1316,19 +1292,19 @@ mod tests {
             app.update();
             assert_eq!(app.world().resource::<Writes>().0, 0);
             assert_eq!(worn(&app), original);
-            assert!(app.world().get::<Faded>(mesh).is_none());
+            assert!(app.world().get::<nvf_play::fade::Fading>(mesh).is_none());
         }
         app.world_mut().resource_mut::<Alphas>().0.insert(FormId(reference), 0.5);
         app.update();
         assert_eq!(app.world().resource::<Writes>().0, 1);
         assert_ne!(worn(&app), original);
-        assert!(app.world().get::<Faded>(mesh).is_some());
+        assert!(app.world().get::<nvf_play::fade::Fading>(mesh).is_some());
         // The alpha goes: the next frame gives the material back, then nothing more.
         app.world_mut().resource_mut::<Alphas>().0.clear();
         app.update();
         assert_eq!(app.world().resource::<Writes>().0, 1);
         assert_eq!(worn(&app), original);
-        assert!(app.world().get::<Faded>(mesh).is_none());
+        assert!(app.world().get::<nvf_play::fade::Fading>(mesh).is_none());
         for _ in 0..2 {
             app.update();
             assert_eq!(app.world().resource::<Writes>().0, 0);
@@ -1541,14 +1517,14 @@ mod tests {
         for alpha in [0.0, 0.7, 0.0, 0.7] {
             app.world_mut().resource_mut::<Alphas>().0.insert(FormId(reference), alpha);
             app.update();
-            assert!(app.world().get::<Faded>(mesh).is_some(), "the mesh is drawn see-through at {alpha}");
+            assert!(app.world().get::<nvf_play::fade::Fading>(mesh).is_some(), "the mesh is drawn see-through at {alpha}");
             assert_eq!(app.world().resource::<Shaders>().active[&source].covered[&mesh], overlays, "alpha {alpha}");
             assert!(app.world().get_entity(overlays[0]).is_ok());
         }
         app.world_mut().resource_mut::<Alphas>().0.clear();
         app.update();
         app.update();
-        assert!(app.world().get::<Faded>(mesh).is_none());
+        assert!(app.world().get::<nvf_play::fade::Fading>(mesh).is_none());
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(mesh).unwrap().0, original);
         assert_eq!(app.world().resource::<Shaders>().active[&source].covered[&mesh], overlays);
         // A blended mesh of its own (hair) still gets none.
@@ -1642,7 +1618,7 @@ mod tests {
         let mesh = app.world_mut().spawn((RefVisual(on), Mesh3d(Handle::default()), MeshMaterial3d(own))).id();
         app.world_mut().resource_mut::<PlaybackTestGame>().0.script_looks.alpha.insert(FormId(on), 0.0);
         app.update();
-        assert!(app.world().get::<Faded>(mesh).is_some());
+        assert!(app.world().get::<nvf_play::fade::Fading>(mesh).is_some());
         script_play(&mut app, on, shader, 1);
         app.update();
         let shaders = app.world().resource::<Shaders>();
@@ -1753,10 +1729,10 @@ mod tests {
         }
     }
 
-    /// #3017: the actor alpha's copy made while a fade drew the mesh comes from the fade's
-    /// copy, which the fade removes at its end, putting the mesh's own material back. From
-    /// then on the own material is the original: the next alpha's copy is made from it, the
-    /// release gives it back, and the membrane's coverage follows it.
+    /// #3017 / #3105: an actor alpha started while a presence fade draws the mesh shares the
+    /// single `Fading` owner whose original is always the mesh's own opaque material, so
+    /// membrane coverage stays on throughout the fade, after the fade ends, and after alpha
+    /// release, and the release always restores `own`.
     #[test]
     fn an_alpha_copy_made_during_a_fade_takes_the_material_the_fade_gives_back() {
         let mut app = App::new();
@@ -1767,26 +1743,230 @@ mod tests {
                 drawing.sync(&alpha.0);
             }, cover).chain());
         let own = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(nif_material(StandardMaterial::default()));
-        // The fade's see-through copy (no texture: covered whole once it is the original).
-        let fade_copy = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(nif_material(StandardMaterial { alpha_mode: AlphaMode::Blend, ..default() }));
         let fill = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(nif_material(StandardMaterial::default()));
         let reference = 0xFF00_0009;
-        let mesh = app.world_mut().spawn((RefVisual(reference), Mesh3d(Handle::default()), MeshMaterial3d(fade_copy.clone()))).id();
+        let mesh = app.world_mut().spawn((RefVisual(reference), Mesh3d(Handle::default()), MeshMaterial3d(own.clone()))).id();
         app.world_mut().resource_mut::<Shaders>().active.insert(Source::Script(1), Active::membrane_for_test(reference, fill));
+        // Presence fade starts first.
+        nvf_play::fade::apply_factor(app.world_mut(), mesh, nvf_play::fade::FadeChannel::Presence, Some(0.5));
         app.world_mut().resource_mut::<Alphas>().0.insert(FormId(reference), 0.0);
         app.update();
-        assert_eq!(app.world().get::<Faded>(mesh).unwrap().original, fade_copy);
-        assert!(app.world().resource::<Shaders>().active[&Source::Script(1)].covered[&mesh].is_empty(), "blended while it fades");
-        // The fade ends: its copy goes and the mesh gets its own material back.
-        app.world_mut().resource_mut::<Assets<NifMaterial>>().remove(&fade_copy);
-        app.world_mut().entity_mut(mesh).insert(MeshMaterial3d(own.clone()));
+        assert_eq!(app.world().get::<nvf_play::fade::Fading>(mesh).unwrap().original(), &own);
+        assert_eq!(app.world().resource::<Shaders>().active[&Source::Script(1)].covered[&mesh].len(), 1, "covered as its own material even while fading");
+        // Presence fade ends while actor alpha remains active.
+        nvf_play::fade::apply_factor(app.world_mut(), mesh, nvf_play::fade::FadeChannel::Presence, None);
         app.update();
-        assert_eq!(app.world().get::<Faded>(mesh).unwrap().original, own, "the own material is the original now");
-        assert_ne!(app.world().get::<MeshMaterial3d<NifMaterial>>(mesh).unwrap().0, own, "drawn see-through again");
+        assert_eq!(app.world().get::<nvf_play::fade::Fading>(mesh).unwrap().original(), &own, "the own material stays the original");
+        assert_ne!(app.world().get::<MeshMaterial3d<NifMaterial>>(mesh).unwrap().0, own, "still drawn see-through for actor alpha");
         assert_eq!(app.world().resource::<Shaders>().active[&Source::Script(1)].covered[&mesh].len(), 1, "covered as its own material");
         app.world_mut().resource_mut::<Alphas>().0.clear();
         app.update();
+        assert!(app.world().get::<nvf_play::fade::Fading>(mesh).is_none());
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(mesh).unwrap().0, own, "the release gives back a material that exists");
         assert_eq!(app.world().resource::<Shaders>().active[&Source::Script(1)].covered[&mesh].len(), 1);
+    }
+
+    /// #5134 helpers: the material a mesh wears, whether it exists, time passing, the play's
+    /// end, and the holes value the record gives at `t`.
+    fn worn_by(app: &App, e: Entity) -> Handle<NifMaterial> {
+        app.world().get::<MeshMaterial3d<NifMaterial>>(e).unwrap().0.clone()
+    }
+
+    fn mat(app: &App, h: &Handle<NifMaterial>) -> NifMaterial {
+        app.world().resource::<Assets<NifMaterial>>().get(h).unwrap_or_else(|| panic!("{h:?} exists")).clone()
+    }
+
+    fn pass(app: &mut App, seconds: f32) {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(seconds));
+        app.update();
+    }
+
+    fn end_holes(app: &mut App) {
+        app.world_mut().resource_mut::<PlaybackTestGame>().0.script_looks.shaders.clear();
+        app.update();
+    }
+
+    fn holes_at(app: &App, source: Source, t: f32) -> f32 {
+        app.world().resource::<Shaders>().active[&source].shader.holes.as_ref().unwrap().value(t)
+    }
+
+    fn holed_mark(app: &App, e: Entity) -> Option<(Handle<NifMaterial>, Handle<NifMaterial>)> {
+        app.world().get::<nvf_assets::nif_material::HoledCopy>(e).map(|h| (h.source.clone(), h.copy.clone()))
+    }
+
+    /// #5134 (a): a `SwapTexture` while holes play goes to the mesh's own material beneath the
+    /// holed copy; the play copies the swapped material, the old holed copy goes, a second
+    /// swap still applies, and the end of the play gives back the last swapped material,
+    /// unholed, with the own material's alpha mode, edges and height map (the holed copies
+    /// draw none).
+    #[test]
+    fn a_swap_during_holes_is_copied_by_the_play_and_given_back_at_its_end() {
+        #[derive(Resource, Default)]
+        struct Swaps(fnv_game::functions::misc::TextureSwaps);
+        let on = 0xFF00_0010;
+        let (mut app, _files, mesh, own, _) = holes_fixture(on);
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
+        app.insert_resource(nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) })
+            .init_resource::<crate::texture_swap::Swapped>()
+            .init_resource::<Swaps>()
+            .add_systems(
+                Update,
+                (|swaps: Res<Swaps>, sim: Res<nvf_play::sim::SimState>, world: Res<WorldData>, mut drawing: crate::texture_swap::Swapping| drawing.sync(&swaps.0, &sim, &world)).before(play),
+            );
+        // [documented: engine/nvf-assets/src/texture.rs tests::dds] Synthetic one-block
+        // DDS files offered to the normal texture loader, no game files.
+        let textures = ["textures\\synthetic-holes-swap-a.dds", "textures\\synthetic-holes-swap-b.dds"];
+        for t in textures {
+            let mut dds = vec![0u8; 136];
+            dds[..4].copy_from_slice(b"DDS ");
+            for (at, value) in [(4, 124u32), (8, 0x1007), (12, 4), (16, 4), (28, 1), (76, 32), (80, 4), (108, 0x1000)] {
+                dds[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            dds[84..88].copy_from_slice(b"DXT1");
+            app.world_mut().resource_mut::<nvf_assets::TextureCache>().offer(t.into(), dds, 0.0);
+        }
+        let swap = |app: &mut App, texture: &str| {
+            let mut swaps = app.world_mut().resource_mut::<Swaps>();
+            swaps.0.by_ref.insert(FormId(on), vec![("testshape".into(), texture.into())]);
+            swaps.0.generation += 1;
+        };
+        let height = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+        nvf_assets::authored::Parallax::game(height.clone()).put(&mut app.world_mut().resource_mut::<Assets<NifMaterial>>().get_mut(&own).unwrap().base);
+        app.update();
+        let first_holed = worn_by(&app, mesh);
+        assert_ne!(first_holed, own);
+        assert_eq!(holed_mark(&app, mesh), Some((own.clone(), first_holed.clone())));
+        assert!(mat(&app, &first_holed).base.depth_map.is_none(), "a holed copy draws no height map");
+        let own_m = mat(&app, &own);
+
+        swap(&mut app, textures[0]);
+        pass(&mut app, 1.0);
+        let (swapped, holed) = holed_mark(&app, mesh).expect("still holed");
+        assert_ne!(swapped, own, "the swap made a copy of the own material");
+        assert_eq!(worn_by(&app, mesh), holed, "the play wears a holed copy of the swapped material");
+        assert!(!app.world().resource::<Assets<NifMaterial>>().contains(first_holed.id()), "the old holed copy is gone");
+        let swapped_m = mat(&app, &swapped);
+        assert!(swapped_m.base.base_color_texture.is_some() && swapped_m.extension.holes_texture.is_none());
+        let holed_m = mat(&app, &holed);
+        assert_eq!(holed_m.base.base_color_texture, swapped_m.base.base_color_texture);
+        assert!(holed_m.extension.holes_texture.is_some());
+        assert!(holed_m.base.depth_map.is_none());
+
+        // A second swap still applies: its copy is made from the own material.
+        swap(&mut app, textures[1]);
+        pass(&mut app, 1.0);
+        let (second, holed2) = holed_mark(&app, mesh).expect("still holed");
+        assert_ne!(second, swapped);
+        assert_eq!(worn_by(&app, mesh), holed2);
+        let second_m = mat(&app, &second);
+        assert!(second_m.base.base_color_texture.is_some());
+        assert_ne!(second_m.base.base_color_texture, swapped_m.base.base_color_texture, "the second texture");
+
+        end_holes(&mut app);
+        assert_eq!(worn_by(&app, mesh), second);
+        let m = mat(&app, &second);
+        assert!(m.extension.holes_texture.is_none());
+        assert_eq!((m.base.alpha_mode, m.extension.hard_edges), (own_m.base.alpha_mode, own_m.extension.hard_edges));
+        assert_eq!(m.base.depth_map.as_ref().map(Handle::id), Some(height.id()), "the height map is back");
+        assert_eq!(m.base.depth_map, own_m.base.depth_map);
+        assert!(holed_mark(&app, mesh).is_none());
+        assert!(!app.world().resource::<Assets<NifMaterial>>().contains(holed2.id()));
+    }
+
+    /// #5134 (b): `SetActorAlpha` started while holes play draws the fade's see-through copy
+    /// of the holed copy (never the holed copy itself), whose holes open with the play; in
+    /// either end order every worn material exists, and the own material comes back.
+    #[test]
+    fn an_actor_alpha_inside_a_holes_play_ends_in_either_order() {
+        use nvf_play::fade::{apply_factor, FadeChannel, Fading};
+        for play_ends_first in [false, true] {
+            let (mut app, _files, mesh, own, source) = holes_fixture(0xFF00_0011);
+            app.update();
+            let holed = worn_by(&app, mesh);
+            apply_factor(app.world_mut(), mesh, FadeChannel::ActorAlpha, Some(0.5));
+            let see_through = app.world().get::<Fading>(mesh).unwrap().copy().clone();
+            assert_eq!(app.world().get::<Fading>(mesh).unwrap().original(), &holed);
+            pass(&mut app, 1.0);
+            assert_eq!(worn_by(&app, mesh), see_through, "play_ends_first {play_ends_first}: the fade owns what is worn");
+            let m = mat(&app, &see_through);
+            assert_eq!(m.extension.holes.x, holes_at(&app, source, 1.0), "the see-through copy's holes open with the play");
+            assert!((m.base.base_color.alpha() - 0.5).abs() < 1e-6);
+            if play_ends_first {
+                end_holes(&mut app);
+                let worn = worn_by(&app, mesh);
+                assert!(mat(&app, &worn).extension.holes_texture.is_none(), "made again from the own material");
+                assert_eq!(app.world().get::<Fading>(mesh).unwrap().original(), &own);
+                apply_factor(app.world_mut(), mesh, FadeChannel::ActorAlpha, None);
+            } else {
+                apply_factor(app.world_mut(), mesh, FadeChannel::ActorAlpha, None);
+                assert_eq!(worn_by(&app, mesh), holed);
+                pass(&mut app, 1.0);
+                assert_eq!(worn_by(&app, mesh), holed);
+                mat(&app, &holed);
+                end_holes(&mut app);
+            }
+            app.update();
+            assert_eq!(worn_by(&app, mesh), own, "play_ends_first {play_ends_first}");
+            assert!(mat(&app, &own).extension.holes_texture.is_none());
+            assert!(app.world().get::<Fading>(mesh).is_none() && holed_mark(&app, mesh).is_none());
+        }
+    }
+
+    /// #5134 (c): holes started under `SetActorAlpha` are made from the fade's original (the
+    /// own material) and become the fade's original; the worn handle stays the fade's copy,
+    /// its holes follow the record and its alpha the factor; in either end order the own
+    /// material comes back.
+    #[test]
+    fn a_holes_play_inside_an_actor_alpha_ends_in_either_order() {
+        use nvf_play::fade::{apply_factor, FadeChannel, Fading};
+        for play_ends_first in [false, true] {
+            let (mut app, _files, mesh, own, source) = holes_fixture(0xFF00_0012);
+            apply_factor(app.world_mut(), mesh, FadeChannel::ActorAlpha, Some(0.5));
+            let see_through = app.world().get::<Fading>(mesh).unwrap().copy().clone();
+            app.update();
+            let holed = app.world().get::<Fading>(mesh).unwrap().original().clone();
+            assert_ne!(holed, own, "the holed copy is the fade's original");
+            assert_eq!(holed_mark(&app, mesh), Some((own.clone(), holed.clone())));
+            for t in [1.0, 2.0] {
+                pass(&mut app, 1.0);
+                let worn = worn_by(&app, mesh);
+                assert_eq!(worn, see_through, "at {t} s: never the holed copy");
+                let m = mat(&app, &worn);
+                assert!(m.extension.holes_texture.is_some());
+                assert_eq!(m.extension.holes.x, holes_at(&app, source, t));
+                assert!((m.base.base_color.alpha() - 0.5).abs() < 1e-6);
+            }
+            if play_ends_first {
+                end_holes(&mut app);
+                assert_eq!(app.world().get::<Fading>(mesh).unwrap().original(), &own);
+                mat(&app, &worn_by(&app, mesh));
+                apply_factor(app.world_mut(), mesh, FadeChannel::ActorAlpha, None);
+            } else {
+                apply_factor(app.world_mut(), mesh, FadeChannel::ActorAlpha, None);
+                assert_eq!(worn_by(&app, mesh), holed);
+                pass(&mut app, 1.0);
+                mat(&app, &worn_by(&app, mesh));
+                end_holes(&mut app);
+            }
+            app.update();
+            assert_eq!(worn_by(&app, mesh), own, "play_ends_first {play_ends_first}");
+            assert!(app.world().get::<Fading>(mesh).is_none() && holed_mark(&app, mesh).is_none());
+        }
+    }
+
+    /// #5134: a mesh that leaves a holes play while alive (no longer drawn for the reference)
+    /// gets its own material back and loses the mark; the holed copy goes.
+    #[test]
+    fn a_mesh_leaving_a_holes_play_gets_its_material_back() {
+        let (mut app, _files, mesh, own, _) = holes_fixture(0xFF00_0014);
+        app.update();
+        let holed = worn_by(&app, mesh);
+        assert_ne!(holed, own);
+        app.world_mut().entity_mut(mesh).remove::<RefVisual>();
+        app.update();
+        assert_eq!(worn_by(&app, mesh), own);
+        assert!(holed_mark(&app, mesh).is_none());
+        assert!(!app.world().resource::<Assets<NifMaterial>>().contains(holed.id()));
     }
 }

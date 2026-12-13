@@ -1151,7 +1151,7 @@ pub fn describe(id: u32, d: &PlayData, sim: &SimState, rt: Option<&mut Runtime>)
 }
 
 /// Where `coc <cell>` goes: the cell's COC spot (interiors and exterior cells alike).
-fn coc(sim: &SimState, name: &str) -> Result<(Travel, String), String> {
+pub fn coc(sim: &SimState, name: &str) -> Result<(Travel, String), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("coc <cell>".into());

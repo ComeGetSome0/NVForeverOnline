@@ -21,17 +21,20 @@
 //! [design] Census (round 6): every spawned STAT or SCOL shape carries a [`BlendCensus`]
 //! with the reasons its reference and shape cannot blend, recorded before any filtering
 //! (world.rs::spawn_model); the conversion adds the material and ownership reasons in each
-//! full pass ([`pass_needed`]) and reports counts on the ready line and bounded `census-shape` lines. The census
+//! full pass ([`pass_needed`]) and reports counts on the ready line and bounded DEBUG
+//! `census-shape` lines. The census
 //! is separate from [`BlendShape`]: only shapes without reference or shape reasons get a
 //! `BlendShape`, so tracking a shape never makes it convertible.
 
 use crate::terrain_surface::{SurfaceCache, update_cache};
 use bevy::light::NotShadowCaster;
+use bevy::log::tracing;
 use bevy::pbr::MaterialGate;
 use bevy::prelude::*;
 use nvf_assets::nif_material::{Falloff, MaterialOverride, NifMaterial, SeeThroughNoShadow};
 use nvf_assets::nif_surface_blend::{ContactShape, ContactWidths, NifBlendMaterial, NifSurfaceBlend, Shading, DEFAULT_RESOLUTION, RESOLUTIONS};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -428,18 +431,104 @@ pub struct BlendCensus {
     pub reasons: u32,
 }
 
-/// What an enabled clone was made from, compared in each full pass so that a producer editing
-/// the source under the same handle (blended cut-outs flipping Blend and Mask, NIF block
-/// edits) rebuilds the clone without inserting a new ordinary material component.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct SourceStamp { alpha_mode: AlphaMode, alpha_cut: u32, alpha: u32, depth_bias: u32, decal: bool, roughness: u32, blended_cutout: Option<u32> }
+/// What an enabled clone was made from, compared in each full pass so that any producer
+/// editing the source under the same handle (alpha/cut-out flips, external emittance, RGB,
+/// textures, UV transform, or copied extension fields) rebuilds the clone without needing a
+/// new ordinary material component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SourceStamp(u64);
 impl SourceStamp {
     fn of(m: &NifMaterial) -> Self {
-        Self {
-            alpha_mode: m.base.alpha_mode, alpha_cut: m.extension.alpha_cut.to_bits(), alpha: m.base.base_color.alpha().to_bits(),
-            depth_bias: m.base.depth_bias.to_bits(), decal: m.extension.decal, roughness: m.base.perceptual_roughness.to_bits(),
-            blended_cutout: m.extension.blended_cutout.map(f32::to_bits),
+        let mut h = DefaultHasher::new();
+        let norm_f32 = |v: f32| if v == 0.0 { 0u32 } else if v.is_nan() { f32::NAN.to_bits() } else { v.to_bits() };
+        let hash_f32 = |h: &mut DefaultHasher, v: f32| norm_f32(v).hash(h);
+        let hash_vec2 = |h: &mut DefaultHasher, v: Vec2| { hash_f32(h, v.x); hash_f32(h, v.y); };
+        let hash_vec4 = |h: &mut DefaultHasher, v: Vec4| {
+            hash_f32(h, v.x); hash_f32(h, v.y); hash_f32(h, v.z); hash_f32(h, v.w);
+        };
+        let hash_rgba = |h: &mut DefaultHasher, c: LinearRgba| {
+            hash_f32(h, c.red); hash_f32(h, c.green); hash_f32(h, c.blue); hash_f32(h, c.alpha);
+        };
+        let hash_tex = |h: &mut DefaultHasher, t: &Option<Handle<Image>>| t.as_ref().map(Handle::id).hash(h);
+
+        let b = &m.base;
+        hash_rgba(&mut h, LinearRgba::from(b.base_color));
+        hash_rgba(&mut h, b.emissive);
+        hash_f32(&mut h, b.emissive_exposure_weight);
+        hash_f32(&mut h, b.perceptual_roughness);
+        hash_f32(&mut h, b.metallic);
+        hash_f32(&mut h, b.reflectance);
+        hash_rgba(&mut h, LinearRgba::from(b.specular_tint));
+        hash_f32(&mut h, b.diffuse_transmission);
+        hash_f32(&mut h, b.specular_transmission);
+        hash_f32(&mut h, b.thickness);
+        hash_f32(&mut h, b.ior);
+        hash_f32(&mut h, b.attenuation_distance);
+        hash_rgba(&mut h, LinearRgba::from(b.attenuation_color));
+        hash_f32(&mut h, b.clearcoat);
+        hash_f32(&mut h, b.clearcoat_perceptual_roughness);
+        hash_f32(&mut h, b.anisotropy_strength);
+        hash_f32(&mut h, b.anisotropy_rotation);
+        b.double_sided.hash(&mut h);
+        b.cull_mode.hash(&mut h);
+        b.unlit.hash(&mut h);
+        b.fog_enabled.hash(&mut h);
+        b.flip_normal_map_y.hash(&mut h);
+        match b.alpha_mode {
+            AlphaMode::Opaque => 0u8.hash(&mut h),
+            AlphaMode::Mask(c) => { 1u8.hash(&mut h); hash_f32(&mut h, c); }
+            AlphaMode::Blend => 2u8.hash(&mut h),
+            AlphaMode::Premultiplied => 3u8.hash(&mut h),
+            AlphaMode::AlphaToCoverage => 4u8.hash(&mut h),
+            AlphaMode::Add => 5u8.hash(&mut h),
+            AlphaMode::Multiply => 6u8.hash(&mut h),
         }
+        hash_f32(&mut h, b.depth_bias);
+        hash_f32(&mut h, b.parallax_depth_scale);
+        hash_f32(&mut h, b.max_parallax_layer_count);
+        match b.parallax_mapping_method {
+            bevy::pbr::ParallaxMappingMethod::Occlusion => 0u8.hash(&mut h),
+            bevy::pbr::ParallaxMappingMethod::Relief { max_steps } => { 1u8.hash(&mut h); max_steps.hash(&mut h); }
+        }
+        hash_vec2(&mut h, b.uv_transform.matrix2.x_axis);
+        hash_vec2(&mut h, b.uv_transform.matrix2.y_axis);
+        hash_vec2(&mut h, b.uv_transform.translation);
+        hash_tex(&mut h, &b.base_color_texture);
+        hash_tex(&mut h, &b.emissive_texture);
+        hash_tex(&mut h, &b.metallic_roughness_texture);
+        hash_tex(&mut h, &b.normal_map_texture);
+        hash_tex(&mut h, &b.occlusion_texture);
+        hash_tex(&mut h, &b.specular_texture);
+        hash_tex(&mut h, &b.specular_tint_texture);
+        hash_tex(&mut h, &b.depth_map);
+
+        let e = &m.extension;
+        hash_vec4(&mut h, e.falloff);
+        hash_f32(&mut h, e.alpha_cut);
+        hash_f32(&mut h, e.add_whole);
+        hash_f32(&mut h, e.refraction);
+        hash_f32(&mut h, e.fire_period);
+        hash_vec4(&mut h, e.emissive_rule);
+        e.refract.hash(&mut h);
+        e.decal.hash(&mut h);
+        e.hard_edges.hash(&mut h);
+        e.shade_light.hash(&mut h);
+        e.depth_write.hash(&mut h);
+        e.first_person.hash(&mut h);
+        e.add_linear.hash(&mut h);
+        e.pipboy_screen.hash(&mut h);
+        hash_vec4(&mut h, e.pipboy_a);
+        hash_vec4(&mut h, e.pipboy_b);
+        hash_f32(&mut h, e.terrain_repeat);
+        e.anti_tiling.hash(&mut h);
+        hash_f32(&mut h, e.metal_gain);
+        e.blended_cutout.map(norm_f32).hash(&mut h);
+        hash_vec4(&mut h, e.holes);
+        hash_vec4(&mut h, e.holes_edge);
+        hash_vec4(&mut h, e.soft);
+        e.skin.hash(&mut h);
+        e.foliage.hash(&mut h);
+        Self(h.finish())
     }
 }
 
@@ -503,6 +592,11 @@ const REFRESH_FRAMES: u32 = 60;
 /// thousand around Primm) then switches over some frames instead of in one 50-120 ms
 /// frame [observed 2026-11-19, stress tour Goodsprings-Primm, `profile hitch` lines].
 const CLONE_WORK_PER_FRAME: usize = 64;
+/// [design] At most this many entity material-component swaps (`remove::<NifMaterial>` +
+/// `insert::<NifBlendMaterial>`) per frame, so a ready publication with thousands of
+/// eligible shapes amortizes ECS archetype table moves across frames instead of stalling
+/// the main thread in one frame.
+const SWAP_WORK_PER_FRAME: usize = 128;
 /// [design] At most this many `census-shape` lines per run; each line is a distinct base
 /// form, shape index and reason mask (the first reference seen of it).
 const SHAPE_LINES: usize = 2048;
@@ -514,6 +608,11 @@ struct Variants {
     publications: HashMap<AssetId<NifBlendMaterial>, crate::terrain_surface::PublishedSurface>,
     ordinary_seen: HashMap<Entity, u32>,
     materials: HashMap<AssetId<NifMaterial>, (Handle<NifBlendMaterial>, SourceStamp)>,
+    /// Monotonic revision bumped when `materials` or `publications` keys change or when
+    /// `follow_coverage` / `restrict_clone` edits an existing clone in place, so
+    /// `extract_readiness` and `acknowledge_materials` re-check readiness while changed
+    /// clones are prepared or bound again [design].
+    id_rev: u64,
     reported: Option<u64>,
     reported_census: Option<Census>,
     frames_since_report: u32,
@@ -608,9 +707,9 @@ const PASS_REASONS: [&str; 6] = ["first", "config", "publication", "pending", "s
 /// on a convertible shape or (another handle) on a census-only one, a temporary marker
 /// added, then each removal kind (the ordinary and marker removals on a shape still
 /// tracked). Several can fire in one frame.
-const SHAPE_SIGNALS: [&str; 11] = [
+const SHAPE_SIGNALS: [&str; 10] = [
     "blend-shape", "census", "ordinary-convertible", "ordinary-census-only", "marker-added",
-    "removed-blend-shape", "removed-census", "removed-ordinary", "removed-fading", "removed-faded", "removed-override",
+    "removed-blend-shape", "removed-census", "removed-ordinary", "removed-fading", "removed-override",
 ];
 /// At most this many `verify shape-trigger` lines per signal per run of the blend (only
 /// the five signals with a shape to name log one: at most 10 lines).
@@ -647,23 +746,42 @@ impl Verify {
 
 /// [design] Asset IDs alone cross this acknowledgement boundary; main-world handles
 /// in candidates and BlendShape keep both image generations alive until the switch.
+/// Stored behind an `Arc<HashSet<_>>` so `full_pass` locks once per pass to clone the `Arc`
+/// and checks each shape lock-free while `acknowledge_materials` swaps in a new set.
 #[derive(Resource, Clone, Default)]
 pub(crate) struct BlendReadiness {
-    ready: Arc<std::sync::Mutex<HashSet<AssetId<NifBlendMaterial>>>>,
+    ready: Arc<std::sync::Mutex<Arc<HashSet<AssetId<NifBlendMaterial>>>>>,
     settled: Arc<std::sync::atomic::AtomicU64>,
     /// Test aid only (the crossing driver, terrain_surface.rs `Crossing`): the step whose
     /// new materials are held unacknowledged, 0 for none ([`acknowledgeable`]).
     hold: Arc<std::sync::atomic::AtomicU64>,
 }
 impl BlendReadiness {
-    pub(crate) fn usable(&self, id: AssetId<NifBlendMaterial>) -> bool { self.ready.lock().unwrap().contains(&id) }
+    fn lock_ready(&self) -> std::sync::MutexGuard<'_, Arc<HashSet<AssetId<NifBlendMaterial>>>> {
+        self.ready.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub(crate) fn snapshot(&self) -> Arc<HashSet<AssetId<NifBlendMaterial>>> {
+        Arc::clone(&self.lock_ready())
+    }
+    pub(crate) fn usable(&self, id: AssetId<NifBlendMaterial>) -> bool { self.lock_ready().contains(&id) }
     pub(crate) fn settled(&self, revision: u64) -> bool { self.settled.load(Ordering::Acquire) == revision }
     /// Test aid only: hold the materials first seen from now until the next call (0: hold
     /// nothing). See [`acknowledgeable`].
     pub(crate) fn hold(&self, step: u64) { self.hold.store(step, Ordering::Release); }
+    #[cfg(test)]
+    fn mark_ready(&self, id: AssetId<NifBlendMaterial>) {
+        let mut guard = self.lock_ready();
+        Arc::make_mut(&mut *guard).insert(id);
+    }
 }
 #[derive(Resource, Default)]
-struct ReadinessInput { ids: HashSet<AssetId<NifBlendMaterial>>, ages: HashMap<AssetId<NifBlendMaterial>, u32>, steps: HashMap<AssetId<NifBlendMaterial>, u64>, delay: u32 }
+struct ReadinessInput {
+    ids: HashSet<AssetId<NifBlendMaterial>>,
+    ages: HashMap<AssetId<NifBlendMaterial>, u32>,
+    steps: HashMap<AssetId<NifBlendMaterial>, u64>,
+    delay: u32,
+    ids_rev: u64,
+}
 
 /// [design] Round 10a review (P3): whether a prepared, bound material may be acknowledged:
 /// older than the readiness delay aid's frames and not held by the crossing aid. The
@@ -689,21 +807,55 @@ fn install_readiness(app: &mut App, gate: MaterialGate) {
             .add_systems(Render, acknowledge_materials.run_if(move || gate.is_open()).in_set(RenderSystems::Cleanup));
     }
 }
-fn extract_readiness(mut input: ResMut<ReadinessInput>, variants: bevy::render::Extract<Res<Variants>>) {
-    input.ids = variants.materials.values().map(|(h, _)| h.id()).chain(variants.publications.keys().copied()).collect();
+fn sync_readiness_input(
+    input: &mut ReadinessInput,
+    variants: &Variants,
+    any_modified: bool,
+    last_rev: &mut Option<u64>,
+) {
+    let rev_changed = *last_rev != Some(variants.id_rev);
+    if !rev_changed && !any_modified {
+        return;
+    }
+    if rev_changed {
+        *last_rev = Some(variants.id_rev);
+        input.ids.clear();
+        input.ids.extend(variants.materials.values().map(|(h, _)| h.id()).chain(variants.publications.keys().copied()));
+    }
+    input.ids_rev = input.ids_rev.wrapping_add(1);
+}
+
+fn extract_readiness(
+    mut input: ResMut<ReadinessInput>,
+    variants: bevy::render::Extract<Res<Variants>>,
+    blend_events: bevy::render::Extract<Option<Res<Messages<AssetEvent<NifBlendMaterial>>>>>,
+    mut cursor: Local<bevy::ecs::message::MessageCursor<AssetEvent<NifBlendMaterial>>>,
+    mut last_rev: Local<Option<u64>>,
+) {
+    let any_modified = blend_events.as_ref().is_some_and(|events| {
+        cursor.read(events).any(|e| matches!(e, AssetEvent::Modified { .. }))
+    });
+    sync_readiness_input(&mut input, &variants, any_modified, &mut last_rev);
 }
 fn acknowledge_materials(
     mut input: ResMut<ReadinessInput>, shared: Res<BlendReadiness>,
     materials: Res<bevy::render::erased_render_asset::ErasedRenderAssets<bevy::pbr::PreparedMaterial>>,
     allocators: Res<bevy::render::material_bind_groups::MaterialBindGroupAllocators>,
+    mut settled_state: Local<Option<(u64, u64)>>,
 ) {
+    let hold = shared.hold.load(Ordering::Acquire);
+    // Steady-state fast path: once every current material ID is acknowledged (ready.len() == ids.len())
+    // and neither the ID set nor the hold step changed, avoid cloning/rebuilding the ready set [design].
+    if *settled_state == Some((input.ids_rev, hold)) {
+        return;
+    }
     let ids = input.ids.clone();
     input.ages.retain(|id, _| ids.contains(id));
     input.steps.retain(|id, _| ids.contains(id));
-    let hold = shared.hold.load(Ordering::Acquire);
-    // Built outside the lock and swapped in: the main world's conversion asks `usable`
-    // once per shape while this runs beside it (pipelined rendering).
+    // Built outside the lock and swapped in: the main world's conversion takes one Arc
+    // snapshot per pass while this runs beside it (pipelined rendering).
     let mut ready = HashSet::with_capacity(ids.len());
+    let all_count = ids.len();
     for id in ids {
         let age = input.ages.entry(id).or_default();
         *age = age.saturating_add(1);
@@ -714,7 +866,9 @@ fn acknowledge_materials(
         let bound = allocators.get(&std::any::TypeId::of::<NifBlendMaterial>()).and_then(|a| a.get(material.binding.group)).is_some_and(|b| b.bind_group().is_some());
         if bound { ready.insert(id); }
     }
-    *shared.ready.lock().unwrap() = ready;
+    let all_ready = ready.len() == all_count;
+    *shared.lock_ready() = Arc::new(ready);
+    *settled_state = all_ready.then_some((input.ids_rev, hold));
 }
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -786,7 +940,8 @@ fn follow_setting(
     // the first cell, at PostStartup; this runs in Update).
     let layout = nvf_assets::nif_surface_blend::HeightLayout::new(nvf_play::smooth_terrain::spec().subdiv());
     cache.start(c.resolution, device.map(|d| d.limits().max_texture_dimension_2d), detail.layers(), layout);
-    *variants = Variants { readiness: variants.readiness.take(), ..default() };
+    let next_rev = variants.id_rev.wrapping_add(1);
+    *variants = Variants { readiness: variants.readiness.take(), id_rev: next_rev, ..default() };
     state.active = Some(c);
     state.shapes_pending = true;
     state.draining = None;
@@ -826,7 +981,8 @@ fn stop(mut commands: Commands, mut state: ResMut<BlendState>, mut cache: ResMut
         let passes = variants.passes;
         info!("{}", variants.verify.line(passes));
     }
-    *variants = Variants { readiness: variants.readiness.take(), ..default() };
+    let next_rev = variants.id_rev.wrapping_add(1);
+    *variants = Variants { readiness: variants.readiness.take(), id_rev: next_rev, ..default() };
     *state = BlendState { draining: Some(0), ..default() };
     info!("mesh terrain blend: stop restored-shapes={restored} tracked-shapes={} released-cells={released} kept-producer-materials={kept}", shapes.iter().count());
 }
@@ -885,8 +1041,8 @@ fn enabled_material(source: &NifMaterial, c: BlendConfig, surface: &crate::terra
     }
 }
 
-/// Temporary material owners (fades, actor alpha, overrides), whose copies never blend.
-type Temporary = (Has<nvf_play::fade::Fading>, Has<crate::effect_shaders::Faded>, Has<MaterialOverride>);
+/// Temporary material owners (fades/actor alpha under `Fading`, overrides), whose copies never blend.
+type Temporary = (Has<nvf_play::fade::Fading>, Has<MaterialOverride>);
 /// The see-through shadow markers (nif_material.rs `see_through_casts_no_shadow`).
 type ShadowMarks = (Has<NotShadowCaster>, Has<SeeThroughNoShadow>);
 /// Every shape the blend tracks: convertible ones ([`BlendShape`]) and census-only ones.
@@ -903,7 +1059,7 @@ type Tracked<'w, 's> = Query<'w, 's, (Entity, Option<&'static mut BlendShape>, O
 /// (see [`pass_needed`]).
 type ShapeChanges<'w, 's> = Query<'w, 's, (), (Or<(With<BlendShape>, With<BlendCensus>)>, Or<(
     Changed<BlendShape>, Changed<BlendCensus>, (Changed<MeshMaterial3d<NifMaterial>>, With<BlendShape>),
-    Added<nvf_play::fade::Fading>, Added<crate::effect_shaders::Faded>, Added<MaterialOverride>,
+    Added<nvf_play::fade::Fading>, Added<MaterialOverride>,
 )>)>;
 
 /// [design] Census-only shapes (no `BlendShape`) whose ordinary material component was put
@@ -917,7 +1073,7 @@ type CensusDrawn<'w, 's> = Query<'w, 's, (Entity, &'static MeshMaterial3d<NifMat
 /// The verify aid only: each tracked shape's signals ([`count_shape_signals`]).
 type Signals<'w, 's> = Query<'w, 's, (
     Entity, Option<Ref<'static, BlendShape>>, Option<Ref<'static, BlendCensus>>, Option<Ref<'static, MeshMaterial3d<NifMaterial>>>,
-    Option<Ref<'static, nvf_play::fade::Fading>>, Option<Ref<'static, crate::effect_shaders::Faded>>, Option<Ref<'static, MaterialOverride>>,
+    Option<Ref<'static, nvf_play::fade::Fading>>, Option<Ref<'static, MaterialOverride>>,
 ), Or<(With<BlendShape>, With<BlendCensus>)>>;
 
 /// The conversion's shape queries; one at a time.
@@ -931,7 +1087,6 @@ struct Removals<'w, 's> {
     census: RemovedComponents<'w, 's, BlendCensus>,
     ordinary: RemovedComponents<'w, 's, MeshMaterial3d<NifMaterial>>,
     fading: RemovedComponents<'w, 's, nvf_play::fade::Fading>,
-    faded: RemovedComponents<'w, 's, crate::effect_shaders::Faded>,
     overridden: RemovedComponents<'w, 's, MaterialOverride>,
 }
 
@@ -966,16 +1121,15 @@ fn shape_mask(recorded: u32, temporary: bool, source: Option<&NifMaterial>) -> u
 /// [design] Whether any tracked shape's inputs changed since the conversion last ran
 /// ([`ShapeChanges`], [`CensusDrawn`], [`Removals`]), and which removal kinds fired (for
 /// the verify aid's counts). Every removal reader is drained each run.
-fn shapes_changed(shapes: &mut ShapeQueries, removals: &mut Removals, variants: &Variants) -> (bool, [bool; 6]) {
-    let mut removed = [!removals.shape.is_empty(), !removals.census.is_empty(), false, false, false, false];
+fn shapes_changed(shapes: &mut ShapeQueries, removals: &mut Removals, variants: &Variants) -> (bool, [bool; 5]) {
+    let mut removed = [!removals.shape.is_empty(), !removals.census.is_empty(), false, false, false];
     removals.shape.clear();
     removals.census.clear();
     {
         let tracked = shapes.p0();
         removed[2] = removals.ordinary.read().fold(false, |hit, e| hit | tracked.contains(e));
         removed[3] = removals.fading.read().fold(false, |hit, e| hit | tracked.contains(e));
-        removed[4] = removals.faded.read().fold(false, |hit, e| hit | tracked.contains(e));
-        removed[5] = removals.overridden.read().fold(false, |hit, e| hit | tracked.contains(e));
+        removed[4] = removals.overridden.read().fold(false, |hit, e| hit | tracked.contains(e));
     }
     let changed = removed.contains(&true) || !shapes.p1().is_empty()
         || shapes.p2().iter().any(|(e, drawn)| variants.census_drawn.get(&e) != Some(&drawn.0.id()));
@@ -985,17 +1139,17 @@ fn shapes_changed(shapes: &mut ShapeQueries, removals: &mut Removals, variants: 
 /// The verify aid only, in a frame whose pass ran for `shapes`: which shape signals fired
 /// ([`SHAPE_SIGNALS`]), counted once each, and up to [`TRIGGER_LINES`] lines per signal naming a
 /// shape that fired one (its model, shape index and recorded reasons).
-fn count_shape_signals(shapes: &mut ShapeQueries, variants: &mut Variants, removed: [bool; 6]) {
+fn count_shape_signals(shapes: &mut ShapeQueries, variants: &mut Variants, removed: [bool; 5]) {
     let mut fired = [false; SHAPE_SIGNALS.len()];
     fired[5..].copy_from_slice(&removed);
-    for (e, shape, census, ordinary, fading, faded, overridden) in shapes.p3().iter() {
+    for (e, shape, census, ordinary, fading, overridden) in shapes.p3().iter() {
         let ordinary_changed = ordinary.as_ref().is_some_and(|o| o.is_changed());
         let hits = [
             shape.as_ref().is_some_and(|s| s.is_changed()),
             census.as_ref().is_some_and(|c| c.is_changed()),
             ordinary_changed && shape.is_some(),
             ordinary_changed && shape.is_none() && ordinary.as_ref().is_some_and(|o| variants.census_drawn.get(&e) != Some(&o.0.id())),
-            fading.is_some_and(|m| m.is_added()) || faded.is_some_and(|m| m.is_added()) || overridden.is_some_and(|m| m.is_added()),
+            fading.is_some_and(|m| m.is_added()) || overridden.is_some_and(|m| m.is_added()),
         ];
         for (i, hit) in hits.iter().enumerate() {
             if !hit { continue; }
@@ -1056,6 +1210,12 @@ fn follow_coverage(cache: &SurfaceCache, variants: &mut Variants, blends: &mut A
         }
         if done { *applied = Some(coverage); }
     }
+    if changed > 0 {
+        // In-place `get_mut` edits trigger re-prepare/re-bind on the renderer; bump
+        // `id_rev` so `extract_readiness` and `acknowledge_materials` invalidate
+        // `settled_state` and re-check readiness for the updated clones [design].
+        variants.id_rev = variants.id_rev.wrapping_add(1);
+    }
     changed
 }
 
@@ -1084,6 +1244,7 @@ fn apply_configured_variants(p: &mut Conversion, c: BlendConfig) {
     let published = cache.published.as_ref().map(publication_key);
     let revision = published.map_or(0, |k| k.0);
     let clone_work = pace.as_deref().map_or(CLONE_WORK_PER_FRAME, |p| p.count(CLONE_WORK_PER_FRAME));
+    let swap_budget = pace.as_deref().map_or(SWAP_WORK_PER_FRAME, |p| p.count(SWAP_WORK_PER_FRAME));
     let _spending = pace.as_deref().map(|p| p.spending());
     let restricted = follow_coverage(cache, variants, blends, clone_work);
     let create_budget = clone_work.saturating_sub(restricted);
@@ -1092,7 +1253,10 @@ fn apply_configured_variants(p: &mut Conversion, c: BlendConfig) {
     if variants.verify.on && restricted < clone_work {
         // The verify aid: the per-clone check of every recorded publication, as before.
         let restricted: usize = variants.publications.iter().map(|(id, publication)| restrict_clone(cache, blends, *id, publication)).sum();
-        if restricted > 0 { variants.verify.diverged(&format!("coverage-clones={restricted}")); }
+        if restricted > 0 {
+            variants.id_rev = variants.id_rev.wrapping_add(1);
+            variants.verify.diverged(&format!("coverage-clones={restricted}"));
+        }
     }
     let (changed, removed) = shapes_changed(shapes, removals, variants);
     let needed = pass_needed(variants, c, published, changed, materials);
@@ -1105,7 +1269,7 @@ fn apply_configured_variants(p: &mut Conversion, c: BlendConfig) {
     let skipped = needed.is_none();
     let settled_before = variants.readiness.as_ref().map(|r| r.settled.load(Ordering::Acquire));
     let lines_before = variants.shape_lines;
-    let outcome = full_pass(commands, cache, variants, materials, blends, &mut shapes.p0(), c, revision, create_budget);
+    let outcome = full_pass(commands, cache, variants, materials, blends, &mut shapes.p0(), c, revision, create_budget, swap_budget);
     variants.passes += u64::from(!skipped);
     if let Some(readiness) = variants.readiness.as_ref().filter(|_| !outcome.pending) { readiness.settled.store(revision, Ordering::Release); }
     if skipped {
@@ -1178,12 +1342,17 @@ fn full_pass(
     c: BlendConfig,
     revision: u64,
     create_budget: usize,
+    swap_budget: usize,
 ) -> Outcome {
     let mut o = Outcome::default();
+    let mut swapped = 0usize;
     if variants.generation != revision {
         variants.generation = revision;
         o.evicted += variants.materials.len();
-        variants.materials.clear();
+        if !variants.materials.is_empty() {
+            variants.materials.clear();
+            variants.id_rev = variants.id_rev.wrapping_add(1);
+        }
     }
     variants.watched.clear();
     variants.census_drawn.clear();
@@ -1194,14 +1363,18 @@ fn full_pass(
         if shape.is_none() { continue; }
         if let Some(drawn) = drawn {
             ordinary_live.insert(entity);
-            if variants.ordinary_seen.insert(entity, drawn.last_changed().get()) != Some(drawn.last_changed().get()) {
-                o.evicted += usize::from(variants.materials.remove(&drawn.0.id()).is_some());
+            if variants.ordinary_seen.insert(entity, drawn.last_changed().get()) != Some(drawn.last_changed().get())
+                && variants.materials.remove(&drawn.0.id()).is_some()
+            {
+                o.evicted += 1;
+                variants.id_rev = variants.id_rev.wrapping_add(1);
             }
         }
     }
     variants.ordinary_seen.retain(|e, _| ordinary_live.contains(e));
-    for (entity, shape, tracked, drawn, (fading, faded, overridden), (no_shadow, see_through_mark)) in shapes.iter_mut() {
-        let temporary = fading || faded || overridden;
+    let ready = variants.readiness.as_ref().map(BlendReadiness::snapshot);
+    for (entity, shape, tracked, drawn, (fading, overridden), (no_shadow, see_through_mark)) in shapes.iter_mut() {
+        let temporary = fading || overridden;
         let recorded = tracked.map_or(0, |t| t.reasons);
         let Some(mut shape) = shape else {
             // Census only: never converted.
@@ -1257,6 +1430,7 @@ fn full_pass(
                 // A new clone of this publication: its coverage is checked next frame.
                 variants.surfaces.entry(publication_key(surface)).or_insert_with(|| (surface.clone(), None)).1 = None;
                 variants.materials.insert(id, (handle.clone(), stamp));
+                variants.id_rev = variants.id_rev.wrapping_add(1);
                 o.created += 1;
                 Some(handle)
             }
@@ -1264,7 +1438,7 @@ fn full_pass(
         // Keep the old enabled handle until the render world acknowledges a prepared,
         // bound replacement (or until the replacement is made, past the budget). Source/
         // temporary owners still take precedence above.
-        let handle = handle.filter(|h| variants.readiness.as_ref().is_none_or(|r| r.usable(h.id())));
+        let handle = handle.filter(|h| ready.as_ref().is_none_or(|r| r.contains(&h.id())));
         let Some(handle) = handle else {
             o.pending = true;
             // A non-temporary producer may have republished an ordinary source. Its
@@ -1277,6 +1451,17 @@ fn full_pass(
             continue;
         };
         if shape.enabled.as_ref() != Some(&handle) || drawn.is_some() {
+            if swapped >= swap_budget {
+                o.pending = true;
+                // Keep a republished ordinary material from competing beside an already
+                // attached blend material while waiting for a swap slot on a later frame.
+                if shape.enabled.is_some() && drawn.is_some() {
+                    commands.entity(entity).remove::<MeshMaterial3d<NifMaterial>>();
+                    o.commands += 1;
+                }
+                continue;
+            }
+            swapped += 1;
             commands.entity(entity).remove::<MeshMaterial3d<NifMaterial>>().insert(MeshMaterial3d(handle.clone()));
             o.commands += 1;
             // [design] The shared bookkeeping runs on ordinary material changes only; a
@@ -1295,27 +1480,37 @@ fn full_pass(
     let sources: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _)| s.map(|s| s.original.id())).collect();
     let before = variants.materials.len();
     variants.materials.retain(|id, _| sources.contains(id));
-    o.evicted += before - variants.materials.len();
+    let evicted = before - variants.materials.len();
+    if evicted > 0 {
+        variants.id_rev = variants.id_rev.wrapping_add(1);
+    }
+    o.evicted += evicted;
     let live: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _)| s.and_then(|s| s.enabled.as_ref().map(Handle::id))).chain(variants.materials.values().map(|(h, _)| h.id())).collect();
     let before = variants.publications.len();
     variants.publications.retain(|id, _| live.contains(id));
-    o.dropped += before - variants.publications.len();
+    let dropped = before - variants.publications.len();
+    if dropped > 0 {
+        variants.id_rev = variants.id_rev.wrapping_add(1);
+    }
+    o.dropped += dropped;
     let kept: HashSet<PublicationKey> = variants.publications.values().map(publication_key).collect();
     variants.surfaces.retain(|key, _| kept.contains(key));
     o
 }
 
-/// One bounded `census-shape` line per distinct base form, shape index and reason mask;
-/// shapes whose source material is not loaded yet are left for later.
+/// [design] One bounded DEBUG `census-shape` line per distinct base form, shape index
+/// and reason mask. Shapes whose source material is not loaded yet are left for later.
 fn log_shape(variants: &mut Variants, t: &BlendCensus, mask: u32) {
-    if mask & reason::MISSING_SOURCE != 0 || variants.shape_lines > SHAPE_LINES { return; }
+    if !tracing::enabled!(tracing::Level::DEBUG) || mask & reason::MISSING_SOURCE != 0 || variants.shape_lines > SHAPE_LINES {
+        return;
+    }
     if !variants.logged.insert((t.base, t.shape, mask)) { return; }
     variants.shape_lines += 1;
     if variants.shape_lines > SHAPE_LINES {
-        info!("mesh terrain blend: census-shape lines stopped at {SHAPE_LINES}; the ready line still counts every shape");
+        tracing::debug!("mesh terrain blend: census-shape lines stopped at {SHAPE_LINES}; the ready line still counts every shape");
         return;
     }
-    info!("{}", shape_line(t, mask));
+    tracing::debug!("{}", shape_line(t, mask));
 }
 
 /// `census-shape ref=0x... base=0x... model=... shape=N status=eligible|excluded
@@ -1336,6 +1531,10 @@ fn ready_line(surface: &crate::terrain_surface::PublishedSurface, generation: u6
     let detail = if surface.detail.is_empty() { " detail=colour".to_string() } else { format!(" detail=layers detail-quadrants={}", surface.detail.len()) };
     format!("mesh terrain blend: ready eligible-shapes={} resident-cells={} generation={generation} variant={} shape={} resolution={} shading={}{}{}{detail}", census.eligible, surface.cells, c.variant.name(), c.shape.name(), surface.resolution, c.shading.name(), weight_fields(c), census.fields())
 }
+
+#[cfg(test)]
+#[path = "mesh_terrain_blend_readiness_tests.rs"]
+mod readiness_skip_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1638,15 +1837,26 @@ mod tests {
         let scol = BlendCensus { base_type: BaseType::Scol, model: "scol/synthetic_road.nif".into(), ..t.clone() };
         assert!(shape_line(&scol, 0).ends_with(" model=scol/synthetic_road.nif shape=2 status=eligible first-reason=none reasons=none base-type=SCOL"));
         // Bounded: one line per base, shape and mask; pending shapes wait; a hard cap.
+        use bevy::log::tracing_subscriber::fmt;
+        let subscriber = |level: tracing::Level| {
+            fmt().with_max_level(level).with_writer(std::io::sink).finish()
+        };
         let mut variants = Variants::default();
-        log_shape(&mut variants, &t, 0);
-        log_shape(&mut variants, &BlendCensus { reference: 7, ..t.clone() }, 0);
-        log_shape(&mut variants, &t, reason::MISSING_SOURCE);
-        assert_eq!(variants.shape_lines, 1);
-        log_shape(&mut variants, &t, reason::TEMPORARY);
-        assert_eq!(variants.shape_lines, 2);
-        for shape in 0..SHAPE_LINES + 10 { log_shape(&mut variants, &BlendCensus { shape: shape + 10, ..t.clone() }, 0); }
-        assert_eq!(variants.shape_lines, SHAPE_LINES + 1, "stops after the cap and its one notice");
+        tracing::subscriber::with_default(subscriber(tracing::Level::INFO), || {
+            log_shape(&mut variants, &t, 0);
+            assert_eq!(variants.shape_lines, 0);
+            assert!(variants.logged.is_empty());
+        });
+        tracing::subscriber::with_default(subscriber(tracing::Level::DEBUG), || {
+            log_shape(&mut variants, &t, 0);
+            log_shape(&mut variants, &BlendCensus { reference: 7, ..t.clone() }, 0);
+            log_shape(&mut variants, &t, reason::MISSING_SOURCE);
+            assert_eq!(variants.shape_lines, 1);
+            log_shape(&mut variants, &t, reason::TEMPORARY);
+            assert_eq!(variants.shape_lines, 2);
+            for shape in 0..SHAPE_LINES + 10 { log_shape(&mut variants, &BlendCensus { shape: shape + 10, ..t.clone() }, 0); }
+            assert_eq!(variants.shape_lines, SHAPE_LINES + 1, "stops after the cap and its one notice");
+        });
         // Every name is distinct and the precedence is the bit order.
         let names: HashSet<&str> = reason::NAMES.iter().map(|(_, n)| *n).collect();
         assert_eq!(names.len(), reason::NAMES.len());
@@ -2003,7 +2213,7 @@ mod tests {
         let old = app.world().get::<BlendShape>(entity).unwrap().enabled.clone().unwrap();
         let old_colour = app.world().resource::<Assets<NifBlendMaterial>>().get(&old).unwrap().extension.mesh_terrain_colour.clone().unwrap();
         let ready = BlendReadiness::default();
-        ready.ready.lock().unwrap().insert(old.id());
+        ready.mark_ready(old.id());
         app.world_mut().resource_mut::<Variants>().readiness = Some(ready.clone());
         publish(&mut app);
         app.world_mut().resource_mut::<SurfaceCache>().published.as_mut().unwrap().revision = 8;
@@ -2020,7 +2230,7 @@ mod tests {
             assert!(!ready.settled(8));
         }
         let next = replacement.unwrap();
-        ready.ready.lock().unwrap().insert(next.id());
+        ready.mark_ready(next.id());
         app.update();
         assert_eq!(app.world().get::<BlendShape>(entity).unwrap().enabled.as_ref(), Some(&next));
         assert_eq!(app.world().resource::<Variants>().publications.len(), 1);
@@ -2048,7 +2258,7 @@ mod tests {
         assert_eq!(app.world().resource::<Assets<NifBlendMaterial>>().get(&clone).unwrap().extension.palette, published.palette);
         // From here the render world acknowledges only what the test says.
         let ready = BlendReadiness::default();
-        ready.ready.lock().unwrap().insert(clone.id());
+        ready.mark_ready(clone.id());
         app.world_mut().resource_mut::<Variants>().readiness = Some(ready.clone());
         app.insert_resource(ready.clone());
         app.update();
@@ -2081,7 +2291,7 @@ mod tests {
         // The candidate prepared: the front settles and the replacement starts, then
         // publishes, without the cell whose image is gone.
         let candidate = app.world().resource::<Variants>().materials.values().next().unwrap().0.clone();
-        ready.ready.lock().unwrap().insert(candidate.id());
+        ready.mark_ready(candidate.id());
         app.update();
         assert_eq!(app.world().get::<BlendShape>(entity).unwrap().enabled.as_ref(), Some(&candidate));
         assert!(ready.settled(front.revision));
@@ -2108,10 +2318,10 @@ mod tests {
         let emission = LinearRgba::rgb(0.7, 0.2, 0.1);
         let stamp = SourceStamp::of(app.world().resource::<Assets<NifMaterial>>().get(&source).unwrap());
         app.world_mut().resource_mut::<Assets<NifMaterial>>().get_mut(&source).unwrap().base.emissive = emission;
-        assert_eq!(SourceStamp::of(app.world().resource::<Assets<NifMaterial>>().get(&source).unwrap()), stamp, "the component tick must catch this edit");
+        assert_ne!(SourceStamp::of(app.world().resource::<Assets<NifMaterial>>().get(&source).unwrap()), stamp, "SourceStamp tracks in-place emissive edits");
         // The mirror republishes its owned source under the same handle.
         app.world_mut().entity_mut(entity).insert(MeshMaterial3d(source.clone()));
-        ready.ready.lock().unwrap().insert(stale.id());
+        ready.mark_ready(stale.id());
         app.update();
         let next = app.world().resource::<Variants>().materials[&source.id()].0.clone();
         assert_ne!(next, stale);
@@ -2123,7 +2333,7 @@ mod tests {
             app.update();
             assert_eq!(app.world().resource::<Variants>().materials[&source.id()].0, next);
         }
-        ready.ready.lock().unwrap().insert(next.id());
+        ready.mark_ready(next.id());
         app.update();
         assert_eq!(app.world().get::<MeshMaterial3d<NifBlendMaterial>>(entity).unwrap().0, next);
         assert!(app.world().get::<MeshMaterial3d<NifMaterial>>(entity).is_none());
@@ -2149,7 +2359,7 @@ mod tests {
             app.update();
             assert_eq!(app.world().resource::<Variants>().materials[&new_source.id()].0, next);
         }
-        ready.ready.lock().unwrap().insert(next.id());
+        ready.mark_ready(next.id());
         app.update();
         assert_eq!(app.world().get::<MeshMaterial3d<NifBlendMaterial>>(entity).unwrap().0, next);
     }
@@ -2172,7 +2382,7 @@ mod tests {
         assert!(app.world().resource::<Variants>().materials.is_empty());
         assert!(app.world().resource::<Variants>().publications.is_empty());
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(entity).unwrap().0, source);
-        ready.ready.lock().unwrap().insert(stale.id());
+        ready.mark_ready(stale.id());
         set_row(&mut app, true); app.update();
         publish(&mut app);
         // The normal census backfill would add BlendShape again in the live plugin.
@@ -2497,7 +2707,7 @@ mod tests {
         app.update();
         let old = app.world().get::<BlendShape>(entity).unwrap().enabled.clone().unwrap();
         let ready = BlendReadiness::default();
-        ready.ready.lock().unwrap().insert(old.id());
+        ready.mark_ready(old.id());
         app.world_mut().resource_mut::<Variants>().readiness = Some(ready.clone());
         go_quiet(&mut app);
         assert!(ready.settled(7), "quiet frames store settled as before");
@@ -2508,7 +2718,7 @@ mod tests {
             assert!(!ready.settled(8));
         }
         let next = app.world().resource::<Variants>().materials.values().next().unwrap().0.clone();
-        ready.ready.lock().unwrap().insert(next.id());
+        ready.mark_ready(next.id());
         runs(&mut app, "the replacement usable");
         assert_eq!(app.world().get::<BlendShape>(entity).unwrap().enabled.as_ref(), Some(&next));
         assert!(ready.settled(8));
@@ -2622,9 +2832,9 @@ mod tests {
         assert_eq!(reason_count(&reported(&app), reason::UNLIT), 1, "the census follows the new handle's reasons");
     }
 
-    /// A convertible shape's owned source edited in place in a field the stamp does not
-    /// hold (emissive) and republished under the same handle still runs the pass, which
-    /// evicts the clone and rebuilds it (the `ordinary_seen` eviction); the edit alone does not.
+    /// A convertible shape's owned source edited without triggering asset change detection
+    /// and republished under the same handle still runs the pass, which evicts the clone and
+    /// rebuilds it (the `ordinary_seen` eviction); the untracked edit alone does not.
     #[test]
     fn a_convertible_shapes_same_handle_republish_still_runs_the_pass_and_evicts() {
         let mut app = conversion_app();
@@ -2635,8 +2845,10 @@ mod tests {
         go_quiet(&mut app);
         let before = app.world().get::<MeshMaterial3d<NifBlendMaterial>>(e).unwrap().0.clone();
         let emission = LinearRgba::rgb(0.6, 0.3, 0.1);
-        app.world_mut().resource_mut::<Assets<NifMaterial>>().get_mut(&source).unwrap().base.emissive = emission;
-        assert_quiet(&mut app, 1, "an edit the stamp does not hold, not yet republished");
+        // Bypass asset change detection so the material store stays quiet until the
+        // component itself is republished under the same handle (`ordinary_seen` eviction).
+        app.world_mut().resource_mut::<Assets<NifMaterial>>().bypass_change_detection().get_mut_untracked(&source).unwrap().base.emissive = emission;
+        assert_quiet(&mut app, 1, "an untracked edit, not yet republished");
         app.world_mut().entity_mut(e).insert(MeshMaterial3d(source.clone()));
         runs(&mut app, "the same handle republished on a convertible shape");
         let after = app.world().get::<MeshMaterial3d<NifBlendMaterial>>(e).unwrap().0.clone();
@@ -2731,5 +2943,115 @@ mod tests {
         let verify = &app.world().resource::<Variants>().verify;
         assert_eq!((verify.skipped, verify.diverged), (6, 1), "the unseen edit is a divergence");
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(e).unwrap().0, source, "and the verify pass acts on it");
+    }
+
+    #[test]
+    fn swaps_above_per_frame_budget_stay_pending_and_finish_on_next_frame() {
+        let mut app = conversion_app();
+        publish(&mut app);
+        let source = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial::default());
+        let total = SWAP_WORK_PER_FRAME + 20;
+        let entities: Vec<Entity> = (0..total)
+            .map(|i| app.world_mut().spawn((tracked(i, 0), BlendShape::new(source.clone()), MeshMaterial3d(source.clone()))).id())
+            .collect();
+        app.update();
+        let after_first = entities.iter().filter(|&&e| blends_on(&app, e)).count();
+        assert_eq!(after_first, SWAP_WORK_PER_FRAME, "first frame swaps exactly SWAP_WORK_PER_FRAME shapes");
+        assert!(app.world().resource::<Variants>().last.as_ref().unwrap().pending, "remaining swaps keep the pass pending");
+        app.update();
+        let after_second = entities.iter().filter(|&&e| blends_on(&app, e)).count();
+        assert_eq!(after_second, total, "second frame finishes the remaining swaps");
+        assert!(!app.world().resource::<Variants>().last.as_ref().unwrap().pending, "pass settles once every shape is swapped");
+    }
+
+    #[test]
+    fn swap_budget_still_removes_competing_ordinary_material_on_republished_shape() {
+        let mut app = conversion_app();
+        publish(&mut app);
+        let source = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial::default());
+        let total = SWAP_WORK_PER_FRAME + 12;
+        let entities: Vec<Entity> = (0..total)
+            .map(|i| app.world_mut().spawn((tracked(i, 0), BlendShape::new(source.clone()), MeshMaterial3d(source.clone()))).id())
+            .collect();
+        // Convert every shape over two frames so all carry an enabled blend handle.
+        app.update();
+        app.update();
+        let old_blend = app.world().get::<MeshMaterial3d<NifBlendMaterial>>(entities[0]).unwrap().0.clone();
+        assert!(entities.iter().all(|&e| app.world().get::<MeshMaterial3d<NifBlendMaterial>>(e).is_some_and(|m| m.0 == old_blend)));
+        // Republish a replacement ordinary material onto every shape in one frame so at least
+        // 12 shapes exceed swap_budget while already holding old_blend.
+        let replacement = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial {
+            base: StandardMaterial { base_color: Color::srgb(0.4, 0.5, 0.6), ..default() },
+            extension: default(),
+        });
+        for &e in &entities {
+            app.world_mut().entity_mut(e).insert(MeshMaterial3d(replacement.clone()));
+        }
+        app.update();
+        let still_old = entities.iter().filter(|&&e| app.world().get::<MeshMaterial3d<NifBlendMaterial>>(e).is_some_and(|m| m.0 == old_blend)).count();
+        assert_eq!(still_old, 12, "excess shapes wait for the next frame's swap_budget");
+        assert!(app.world().resource::<Variants>().last.as_ref().unwrap().pending, "excess shapes keep the pass pending");
+        for &e in &entities {
+            assert!(
+                app.world().get::<MeshMaterial3d<NifMaterial>>(e).is_none(),
+                "no shape may keep a competing ordinary material beside its blend material"
+            );
+            assert!(app.world().get::<MeshMaterial3d<NifBlendMaterial>>(e).is_some());
+            assert_eq!(app.world().get::<BlendShape>(e).unwrap().original, replacement);
+        }
+        app.update();
+        assert!(!app.world().resource::<Variants>().last.as_ref().unwrap().pending, "pass settles once excess swaps finish");
+        assert!(entities.iter().all(|&e| {
+            app.world().get::<MeshMaterial3d<NifMaterial>>(e).is_none()
+                && app.world().get::<MeshMaterial3d<NifBlendMaterial>>(e).is_some_and(|m| m.0 != old_blend)
+        }));
+    }
+
+    #[test]
+    fn in_place_rgb_and_emissive_edits_refresh_blend_clones() {
+        let mut app = conversion_app();
+        publish(&mut app);
+        let source = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial::default());
+        let entity = app.world_mut().spawn((tracked(0, 0), BlendShape::new(source.clone()), MeshMaterial3d(source.clone()))).id();
+        app.update();
+        go_quiet(&mut app);
+        let before = app.world().get::<MeshMaterial3d<NifBlendMaterial>>(entity).unwrap().0.clone();
+
+        // In-place RGB base_color mutation without touching MeshMaterial3d.
+        let tint = Color::LinearRgba(LinearRgba::rgb(0.25, 0.5, 0.75));
+        app.world_mut().resource_mut::<Assets<NifMaterial>>().get_mut(&source).unwrap().base.base_color = tint;
+        runs(&mut app, "in-place RGB base_color edit");
+        let mid = app.world().get::<MeshMaterial3d<NifBlendMaterial>>(entity).unwrap().0.clone();
+        assert_ne!(mid, before, "RGB edit rebuilds the blend clone");
+        assert_eq!(app.world().resource::<Assets<NifBlendMaterial>>().get(&mid).unwrap().base.base_color, tint);
+        go_quiet(&mut app);
+
+        // In-place emissive mutation without touching MeshMaterial3d (as emittance.rs does).
+        let glow = LinearRgba::rgb(0.8, 0.4, 0.1);
+        app.world_mut().resource_mut::<Assets<NifMaterial>>().get_mut(&source).unwrap().base.emissive = glow;
+        runs(&mut app, "in-place emissive edit");
+        let after = app.world().get::<MeshMaterial3d<NifBlendMaterial>>(entity).unwrap().0.clone();
+        assert_ne!(after, mid, "emissive edit rebuilds the blend clone");
+        assert_eq!(app.world().resource::<Assets<NifBlendMaterial>>().get(&after).unwrap().base.emissive, glow);
+    }
+
+    #[test]
+    fn blend_readiness_recovers_after_poison_and_snapshots_ready_ids() {
+        let readiness = BlendReadiness::default();
+        let id = Handle::<NifBlendMaterial>::default().id();
+        readiness.mark_ready(id);
+        let poisoned = readiness.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.ready.lock().unwrap();
+            panic!("intentional poison");
+        }).join();
+        assert!(readiness.ready.is_poisoned());
+        assert!(readiness.usable(id));
+        let snap = readiness.snapshot();
+        assert!(snap.contains(&id));
+        let other = Assets::<NifBlendMaterial>::default().reserve_handle().id();
+        readiness.mark_ready(other);
+        assert!(!snap.contains(&other), "earlier snapshot stays isolated from later writes");
+        assert!(readiness.snapshot().contains(&other));
     }
 }

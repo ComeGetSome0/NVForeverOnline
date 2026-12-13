@@ -107,6 +107,9 @@ pub enum Control {
     /// Held, the emote wheel; tapped, end the emote playing (the fork's,
     /// `crate::emotes`).
     Emote,
+    /// Toggle the active visual preset on/off (A/B comparison against Default;
+    /// `nvforever::tone_presets`), unbound until the player binds it [design].
+    ToggleVisualPreset,
     /// Open or close photo mode (NVForever's own; not in the game's INI, `crate::photo_mode`).
     PhotoMode,
     /// Run faster for AP while held (NVForever's own; acts only with NVF Features ›
@@ -236,7 +239,7 @@ pub enum Control {
 /// owner request 2026-11-09]; Sprint unbound,
 /// with no controller button either, until the player binds it [design, #3000: the
 /// maintainer's decision on #3002].
-pub const GAME_CONTROLS: [(Control, &str, u32); 86] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 87] = [
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
     (Control::SlideLeft, "Slide Left", 0x001EFF17),
@@ -273,6 +276,7 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 86] = [
     (Control::Sprint, "Sprint", 0xFFFFFFFF),
     (Control::HolsterWeapon, "Holster Weapon", 0xFFFFFFFF),
     (Control::ToggleLight, "Toggle Light", 0xFFFFFFFF),
+    (Control::ToggleVisualPreset, "Toggle Visual Preset", 0xFFFFFFFF),
     (Control::ToggleCrosshair, "Toggle Crosshair", 0xFFFFFFFF),
     (Control::ToggleSneakLabel, "Toggle Sneak Label", 0xFFFFFFFF),
     (Control::ToggleMenus, "Toggle Menus", 0xFFFFFFFF),
@@ -944,6 +948,7 @@ pub fn label(c: Control) -> &'static str {
         Bash => "Weapon Bash",
         Ping => "Ping",
         Emote => "Emote",
+        ToggleVisualPreset => "Toggle Visual Preset",
         PhotoMode => "Photo Mode",
         Sprint => "Sprint",
         HolsterWeapon => "Holster Weapon",

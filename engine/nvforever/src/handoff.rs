@@ -340,7 +340,6 @@ fn ready_file() -> PathBuf {
 /// A save not yet on disk (its thumbnail, its writer thread) is waited for.
 #[allow(clippy::too_many_arguments)]
 pub fn leave(
-    mut commands: Commands,
     (mut asked, mut to_menu, mut refused, mut joins): (MessageReader<LoadRequest>, MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<nvf_play::save::LoadRefused>, MessageReader<nvf_play::lobby::JoinRun>),
     (writes, script): (Res<SaveWrites>, Option<Res<nvf_play::script::ScriptState>>),
     mut handoff: ResMut<Handoff>,
@@ -424,7 +423,6 @@ pub fn leave(
                     info!("load: handing over to a new run with {what}");
                     // What this run's caches hold goes at once: the new run's world
                     // waits for this process to end (`OldRun`), but its start overlaps.
-                    commands.insert_resource(crate::memory_budget::flush_now());
                     let settings = winit.clone();
                     *winit = WinitSettings { focused_mode: UpdateMode::reactive_low_power(WAIT_TICK), unfocused_mode: UpdateMode::reactive_low_power(WAIT_TICK) };
                     *h = Leaving::Waiting(Successor { child, file, started: Instant::now(), settings, handed_over: false });

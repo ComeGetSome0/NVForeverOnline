@@ -448,6 +448,35 @@ pub struct ShotVisual {
 #[derive(Resource, Default)]
 pub struct ShotVisuals {
     pub flying: Vec<ShotVisual>,
+    /// Projectile crossings and blast disturbances at the water surface this frame
+    /// (nvforever `water` draws the rings). Nothing fills it online yet: the server runs
+    /// combat, and the upstream code that places the crossings is not ported (§26.127).
+    pub water_entries: Vec<ShotWaterEntry>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ShotWaterEntry {
+    pub point: V3,
+    pub direction: V3,
+    /// The placed water reference, or zero for the continuous cell water.
+    pub receiver: u32,
+    pub kind: WaterImpact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WaterImpact {
+    Bullet,
+    HeavyEntry,
+    Blast(SurfaceBlast),
+}
+
+/// The source explosion's resolved EXPL radius, signed depth (positive below the
+/// surface), and the splash reach used when the surface qualified. All are game units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceBlast {
+    pub radius: f32,
+    pub depth: f32,
+    pub reach: f32,
 }
 
 /// A shot threw out a shell casing: the weapon, where the casing starts and its

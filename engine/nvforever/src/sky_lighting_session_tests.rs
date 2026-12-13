@@ -27,11 +27,12 @@ pub(super) fn sky() -> SkyState {
         clock_running: false, days_passed: 0.0, keep_once: false, prev: None, fade: 1.0,
         choices: Vec::new(), image_space: None, world_image_space_id: None, weather_fog_overrides: HashMap::new(), weather_visual_overrides: WeatherVisualOverrides::default(), adapters: HashMap::new(), changed: true,
         script: None, pinned: false, regions: Vec::new(), source: None, placed: false, region_cell: None,
-        clock_seen: false, sun_hour: None, rolled_for: None, pick: 0, rolls: 0,
+        clock_seen: false, sun_hour: None, day_clock: None, smooth_fade: false, fade_given: 0.0, clock_ahead: 0.0, rolled_for: None, pick: 0, rolls: 0,
         rng: DEFAULT_WEATHER_SEED, hour_index: None, live_globals: HashMap::new(),
         resume: None, flash: [0.0; 3], script_wind: None,
         moon_textures: Default::default(), lightning_request: false,
-        moonlight: None, cloud_upgrade: None,
+        moonlight: None, cloud_upgrade: None, display_lights: DisplayLights::default(),
+        codemod_override: None, preview_clock: None,
     }
 }
 
@@ -97,7 +98,10 @@ fn compiled_template_edits_reach_the_projection_at_cell_application_boundaries()
     assert_eq!(far(&a, main), 1000.0, "the cell's own clip wins when inheritance is cleared");
     set(&mut g, "SetCellFlag OwnedLightCell 15 1\nSetCellLightingTemplate OwnedLightCell 0");
     apply(&mut a, &w, Some(&g), CELL);
-    assert_eq!(far(&a, main), 1000.0, "explicitly removing the template does not resurrect the original");
+    assert_eq!(far(&a, main), OUTDOOR_FAR, "explicit null 0 is a no-op and keeps the active template");
+    set(&mut g, "SetCellLightingTemplate OwnedLightCell");
+    apply(&mut a, &w, Some(&g), CELL);
+    assert_eq!(far(&a, main), 1000.0, "omitting the template arg clears it and does not resurrect the original");
     assert_eq!(far(&a, other), 12345.0);
 }
 

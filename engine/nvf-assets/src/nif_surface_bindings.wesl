@@ -37,17 +37,14 @@ struct NifSurface {
     // refraction); 0: it does not move.
     fire_period: f32,
     // x 1 skips the image-space emissive scale; y holds each channel on the soft path
-    // (0: no hold); z 1: vertex colours are display values; w 1 marks an authored material
-    // (authored.rs AUTHORED_MARK) [hypothesis, nif.md §6 "Unlit shapes that are pictures,
+    // (0: no hold); z, w unused [hypothesis, nif.md §6 "Unlit shapes that are pictures,
     // and cut-out signs"]. Same fields in the same order as NifSurfaceUniform.
     emissive_rule: vec4<f32>,
     // Holes: x the value (alpha units, negative: no holes), y the edge band's width.
     holes: vec4<f32>,
     // The edge band's colour (linear).
     holes_edge: vec4<f32>,
-    // Soft intersections: x the fade distance (game units), 0 for none; y 1: ground
-    // scorched by the burn map (scorch_texel, nif_material.wesl "Scorch"); z 1: a lit
-    // shape's glow map alone gives its light (nif_spawn.rs `glow_emits_alone`); w unused.
+    // Soft intersections: x the fade distance (game units), 0 for none.
     soft: vec4<f32>,
     // PIPBOY_SCREEN (nif_material.rs NifSurface::pipboy_a): x the roll up (share of the
     // canvas's height), y the wash (gain 1 - y on display values), z display value added,
@@ -59,7 +56,9 @@ struct NifSurface {
     // Landscape anti-tiling (nif_material.rs NifSurface::terrain_repeat): x world units per
     // texture repeat of a landscape material, 0 on every other shape; y an authored set's
     // metal gain (NifSurface::metal_gain, #2981; 0 on every other material), read by
-    // nif_material.wesl's lift only; z, w unused.
+    // nif_material.wesl's lift only; z outfit material class (NifSurface::outfit_kind: 0
+    // none, 1 leather, 2 cloth, 3 metal); w body skin flag (NifSurface::skin_body: 1 body,
+    // 0 head/other).
     terrain: vec4<f32>,
     // Environment map (nif_material.rs NifSurface::env): x the scale (0: none), y the mask
     // (0 none, 1 the mask's red, 2 the mask's alpha: the game's normal map bound as the
@@ -79,9 +78,8 @@ struct NifSurface {
     @if(NIF_SURFACE_BLEND) mesh_terrain_widths: vec4<f32>,
 }
 
-// The extension's index table (indices 50-57 of NifSurface's bindless attribute; 54-56
-// are the window environment map's cube, sampler and mask, and 57 the grass fires' burn
-// map (NifSurface::scorch_map), the ordinary type's only). The
+// The extension's index table (indices 50-56 of NifSurface's bindless attribute; 54-56
+// are the window environment map's cube, sampler and mask, the ordinary type's only). The
 // enabled blend type (nif_surface_blend.rs module notes) has the same table, with its
 // landscape colour atlas at 51, that atlas's sampler at 52 and its height atlas at 53,
 // and after them round 10a's landscape palette (indices 54-453: 384 textures, then 16
@@ -95,7 +93,6 @@ struct NifSurface {
     @if(!NIF_SURFACE_BLEND) env_cube: u32,     // 54
     @if(!NIF_SURFACE_BLEND) env_sampler: u32,  // 55
     @if(!NIF_SURFACE_BLEND) env_mask: u32,     // 56
-    @if(!NIF_SURFACE_BLEND) scorch_map: u32,   // 57
     @if(NIF_SURFACE_BLEND) palette: array<u32, 400>, // 54-453
 }
 @if(BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> nif_indices: array<NifSurfaceIndices>;
@@ -107,7 +104,6 @@ struct NifSurface {
 @if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(54) var env_cube: texture_cube<f32>;
 @if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(55) var env_sampler: sampler;
 @if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(56) var env_mask: texture_2d<f32>;
-@if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(57) var scorch_map: texture_2d<f32>;
 @if(!BINDLESS && NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(51) var mesh_terrain_colour: texture_2d<f32>;
 @if(!BINDLESS && NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(52) var mesh_terrain_sampler: sampler;
 @if(!BINDLESS && NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(53) var mesh_terrain_height: texture_2d<f32>;
@@ -365,8 +361,8 @@ struct NifSurface {
 // [design] Round 10a: the near landscape's surface inputs at the fragment's game xy,
 // composed as its draw composes them (terrain.wesl; terrain.rs `quadrant_mesh`, `folded_mesh`):
 // the base diffuse x interpolated linear vertex colour x base material colour, then each
-// overlay in drawing order mixed in by saturate(opacity) x its diffuse alpha (ordered
-// opacities, not normalized weights), its colour the texel x vertex colour x the base
+// overlay in drawing order mixed in by saturate(opacity) (its diffuse's alpha has no part,
+// #3789; ordered opacities, not normalized weights), its colour the texel x vertex colour x the base
 // material colour for folded overlays (terrain.wesl) and x white for the separately drawn
 // overflow ones (terrain.rs `layer_material`: a layer drawn has a texture, so white). The
 // normal (full shading only) starts as the base's mapped normal (or the plain interpolated
@@ -460,14 +456,13 @@ struct NifSurface {
                     continue;
                 }
                 raw[k + 1u] = detail_sample_taps(instance_index, terrain_detail_word(instance_index, q + 15u + k), diffuse_sampler, taps, fp);
-                let s = saturate(o * raw[k + 1u].a);
-                w[k + 1u] = s * remaining;
-                remaining *= 1.0 - s;
+                w[k + 1u] = o * remaining;
+                remaining *= 1.0 - o;
             }
             w[0] = remaining;
         } else {
             // [design] #2661 review: an overlay at opacity exactly 0 is not read. Its paint
-            // stays 0, as 0 x its alpha was, so terrain_ordered_shares gives it the share 0
+            // stays 0, so terrain_ordered_shares gives it the share 0
             // and leaves every other share as it was; a height is taken only where the share
             // is not 0, terrain_height_weights keeps a zero share zero, and colour and
             // normal read a raw texel only where its weight is not 0, so the unread texel is
@@ -479,7 +474,7 @@ struct NifSurface {
                     continue;
                 }
                 raw[k + 1u] = detail_sample(instance_index, terrain_detail_word(instance_index, q + 15u + k), diffuse_sampler, uv, ddx, ddy);
-                paint[k] = o * raw[k + 1u].a;
+                paint[k] = o;
             }
             w = terrain_ordered_shares(paint, n);
         }
@@ -547,7 +542,7 @@ struct NifSurface {
     }
     // The overlays not composed above, in drawing order: every overlay without either switch
     // on the base draw, else the overflow ones. #2661 review: the opacity is known before the
-    // diffuse read and the share after it; an overlay whose opacity or share is exactly 0 is
+    // diffuse read and is the share; an overlay whose opacity is exactly 0 is
     // skipped (no diffuse read, no normal-map read): mixing by 0 leaves colour and normal
     // exactly as they were.
     for (var k = select(0u, folded, weighted); k < total; k++) {
@@ -563,10 +558,7 @@ struct NifSurface {
         } else {
             texel = detail_sample(instance_index, pair, diffuse_sampler, uv, ddx, ddy);
         }
-        let share = o * texel.a;
-        if share == 0.0 {
-            continue;
-        }
+        let share = o;
         colour = mix(colour, texel.rgb * a.tint * select(vec3(1.0), base_rgb, k < folded), share);
         if full {
             var layer_n = plain;
@@ -767,7 +759,7 @@ struct NifSurface {
     triangle: i32,
 }
 @if(MESH_TERRAIN_BLEND) fn terrain_square(local: vec2<f32>, grid: i32) -> TerrainSquare {
-    let square = min(vec2<i32>(floor(local)), vec2(grid - 1));
+    let square = clamp(vec2<i32>(floor(local)), vec2(0), vec2(grid - 1));
     let f = local - vec2<f32>(square);
     return TerrainSquare(square, f, select(0, 1, f.y > f.x));
 }
@@ -854,7 +846,7 @@ struct NifSurface {
     let slot = cell - vec2<i32>(s.mesh_terrain_origin.xy);
     if any(slot < vec2(0)) || any(slot >= vec2(3)) { return r; }
     let local = game.xy / SPACING - vec2<f32>(cell) * f32(GRID);
-    let square = min(vec2<i32>(floor(local)), vec2(GRID - 1));
+    let square = clamp(vec2<i32>(floor(local)), vec2(0), vec2(GRID - 1));
     let f = local - vec2<f32>(square);
     let triangle = select(0, 1, f.y > f.x);
     // [design] #2149/#2661: the ground's own square, SUB per LAND square and side: the drawn
@@ -1058,16 +1050,6 @@ fn facegen_texel(instance_index: u32, p: vec2<i32>) -> vec3<f32> {
     @if(BINDLESS) return textureLoad(bindless_textures_2d[nif_indices[material_slot(instance_index)].facegen_offset], p, 0).rgb;
     @if(!BINDLESS && !NIF_SURFACE_BLEND) return textureLoad(facegen_offset, p, 0).rgb;
     @if(!BINDLESS && NIF_SURFACE_BLEND) return vec3(0.0);
-}
-
-// One texel of the grass fires' burn map (NifSurface::scorch_map), its 512 x 512 patches
-// wrapping.
-fn scorch_texel(instance_index: u32, p: vec2<i32>) -> f32 {
-    let t = ((p % 512) + 512) % 512;
-    // The blend type (nif_surface_blend.rs) has no burn map: its 54-453 are the palette's.
-    @if(NIF_SURFACE_BLEND) return 0.0;
-    @if(BINDLESS && !NIF_SURFACE_BLEND) return textureLoad(bindless_textures_2d[nif_indices[material_slot(instance_index)].scorch_map], t, 0).r;
-    @if(!BINDLESS && !NIF_SURFACE_BLEND) return textureLoad(scorch_map, t, 0).r;
 }
 
 // The base colour texture sampled at `uv` with the view's mip bias `bias`.

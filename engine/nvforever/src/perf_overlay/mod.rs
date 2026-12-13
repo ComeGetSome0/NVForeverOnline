@@ -16,10 +16,14 @@
 //!
 //! The settings page's Frame rate counter switch and `--fps` show it (off by default);
 //! the rows are its own
-//! switches. [design, #2249] Missing CPU/GPU readings say `Not available`; other rows
+//! switches. Every benchmark scene process shows it with the FPS row and the graph alone,
+//! whatever those say (`benchmark::install`, `--benchmark-overlay off` to leave it out)
+//! [design: #5086]. [design, #2249] Missing CPU/GPU readings say `Not available`; other rows
 //! with nothing to read are left out. Nothing is read while the overlay is hidden: the
 //! frame times are kept only while the FPS or the graph row is on, the split's spans
-//! taken only while its row is on, the counts read only at a reading of their row. The
+//! taken only while its row is on, the [`usage`] sampler thread started only once a CPU,
+//! GPU or RAM row shows (and idle while none does) [design: #5086], the counts read only at
+//! a reading of their row. The
 //! upscaling row is read every frame while it is on (a lock and a few resources), so it
 //! follows a switch or a fallback within a frame or two; the log says each new text
 //! (`fps counter: upscaling …`).
@@ -54,7 +58,7 @@ mod graph;
 #[cfg(target_os = "linux")]
 mod nvml;
 mod readings;
-mod split;
+pub(crate) mod split;
 mod usage;
 
 use std::sync::atomic::Ordering;
@@ -91,7 +95,8 @@ struct Overlay {
     /// Real seconds since the readings were last taken ([`Overlay::step`]).
     since: f32,
     readings: Readings,
-    /// The sampler, started the first time the overlay shows.
+    /// The sampler, started the first time the overlay shows a row that reads it
+    /// ([`wants_usage`]).
     usage: Option<Arc<usage::Shared>>,
     logged: bool,
     usage_logged: bool,
@@ -143,6 +148,8 @@ impl Plugin for PerfOverlayPlugin {
         // In Update: the panel is drawn at the UI scale, fixed once the INI is read
         // (`nvf_play::interface::fix_ui_scale`, PostStartup).
         app.insert_resource(FpsCounter { show: self.0, ..default() }).init_resource::<Overlay>().add_systems(Update, (switch, split::note_gpu_frame, sample, draw).chain());
+        // The build the version row and the text overlay name, once in the log (#5092).
+        app.add_systems(Startup, || info!("build: {}", nvf_build::tag()));
         // The GPU timestamps are a plugin, added now or not at all: from the INI as the
         // settings will apply it (`split::timestamps_at_start`).
         split::build(app, split::timestamps_at_start(self.0, self.1.as_ref()));
@@ -155,12 +162,12 @@ impl Plugin for PerfOverlayPlugin {
 
 /// A change of the switches: a new showing starts from the waiting text, not the last
 /// showing's reading; a hidden overlay stops the sampler, a hidden split row its spans.
-fn switch(counter: Res<FpsCounter>, mut overlay: ResMut<Overlay>, clock: Res<split::SplitClock>, mut was: Local<Option<bool>>, mut split_was: Local<bool>) {
+fn switch(counter: Res<FpsCounter>, mut overlay: ResMut<Overlay>, clock: Res<split::SplitClock>, benchmark: Option<Res<crate::benchmark::Runtime>>, mut was: Local<Option<bool>>, mut split_was: Local<bool>) {
     if !counter.is_changed() {
         return;
     }
     let split_on = counter.show && counter.rows.split;
-    clock.0.set_on(split_on);
+    clock.0.set_on(split_on || benchmark.is_some());
     // A new showing of the split row starts empty, not from the last showing's figures,
     // even when the overlay itself stayed shown [design].
     if split_on && !*split_was {
@@ -212,7 +219,7 @@ impl UpscaleInputs<'_, '_> {
     /// None without the graphics settings (a run that draws nothing).
     fn read(&self) -> Option<readings::Upscale> {
         let graphics = self.graphics.as_ref()?;
-        let effective = crate::upscaler::effective_temporal(graphics.fsr(), self.fsr.as_ref().is_some_and(|s| s.0), self.status.as_deref());
+        let effective = crate::upscaler::effective_temporal(graphics.upscaler, self.fsr.as_ref().is_some_and(|s| s.0), self.status.as_deref());
         Some(readings::Upscale {
             effective,
             model: graphics.dlss_model,
@@ -265,11 +272,22 @@ fn sample(
         return;
     }
     let rows = counter.rows;
-    let u = overlay.usage.get_or_insert_with(usage::start).clone();
-    u.show();
-    // The CPU row reads the machine's counter and the game's processor time, the RAM row
-    // the game's working set: each asked for on its own.
-    u.set_want(rows.cpu, rows.gpu, rows.cpu, rows.ram);
+    // The sampler thread only while a row reads it, started the first time one does; with
+    // none on (a benchmark's rows), no thread and no system counters opened [design: #5086].
+    let u = if wants_usage(&rows) {
+        let u = overlay.usage.get_or_insert_with(usage::start).clone();
+        u.show();
+        // The CPU row reads the machine's counter and the game's processor time, the RAM row
+        // the game's working set: each asked for on its own.
+        u.set_want(rows.cpu, rows.gpu, rows.cpu, rows.ram);
+        Some(u)
+    } else {
+        // A sampler started for rows since turned off stops collecting.
+        if let Some(u) = &overlay.usage {
+            u.hide();
+        }
+        None
+    };
     let due = overlay.step(&rows, time.delta_secs());
     overlay.frames.note_generated(generated);
     // The upscaling row every frame, outside the half-second window.
@@ -278,8 +296,8 @@ fn sample(
         return;
     }
     let frame = overlay.frames.take();
-    let got = u.read();
-    let split = rows.split.then(|| timing.read()).flatten();
+    let got = u.map_or_else(usage::Usage::default, |u| u.read());
+    let split = (rows.split && !timing.for_benchmark()).then(|| timing.read()).flatten();
     let loaded = rows.loaded.then(|| counts.read());
     let vram_mb = budget.as_ref().and_then(|b| b.vram_use_mb);
     let ram_share = budget.as_ref().and_then(|b| b.ram_share);
@@ -339,6 +357,12 @@ fn sample(
     }
 }
 
+/// Whether a row switched on reads the sampler thread ([`usage`]): the CPU, GPU and RAM
+/// rows. The VRAM row reads `memory_budget.rs`, the others the frames or the schedules.
+fn wants_usage(rows: &Rows) -> bool {
+    rows.cpu || rows.gpu || rows.ram
+}
+
 /// The readings (half a second each) the split's first line waits for a GPU time that is
 /// to come [design].
 const SPLIT_GPU_WAIT: u32 = 10;
@@ -358,19 +382,24 @@ fn log_every() -> Option<f64> {
 }
 
 /// The rows on one line as the panel shows them: each label (with the mark of a row that
-/// warns) and its value, `; ` between rows, the graph row (no text) left out:
+/// warns) and its value, `; ` between rows, the graph row (no text) and the version row
+/// (the same all run; the log's start says the build) left out:
 /// `FPS 156  (78 rendered)  12.8 ms  1% low 14.0; CPU 34%  game 1.6 cores; GPU 71%`.
 fn rows_log(rows: &[readings::Row]) -> String {
     rows.iter()
-        .filter(|r| !r.graph)
+        .filter(|r| !r.graph && r.label != readings::VERSION_LABEL)
         .map(|r| format!("{}{} {}", r.label, if r.warn { draw::MARK } else { "" }, r.value.trim_start()))
         .collect::<Vec<_>>()
         .join("; ")
 }
 
-/// `main 5.5 ms, render 6.3 ms (wait 4.0 ms), GPU 2.4 ms`, each part only when read.
+/// `main 8.0 ms (extract 6.0 ms), render 6.3 ms (wait 4.0 ms), GPU 2.4 ms`, each part
+/// only when read.
 fn split_log(s: &readings::Split) -> String {
     let mut out = format!("main {:.1} ms", s.main_ms);
+    if s.extract_ms > 0.0 {
+        out += &format!(" (extract {:.1} ms)", s.extract_ms);
+    }
     if let Some(r) = s.render_ms {
         out += &format!(", render {r:.1} ms");
         if let Some(w) = s.wait_ms {
@@ -498,9 +527,22 @@ mod tests {
     }
 
     #[test]
+    fn only_the_cpu_gpu_and_ram_rows_start_the_sampler() {
+        assert!(wants_usage(&Rows::default()), "the play mode's default rows read it");
+        let none = Rows { cpu: false, gpu: false, ram: false, ..Rows::default() };
+        assert!(!wants_usage(&none), "frame rate and VRAM alone: no sampler");
+        assert!(!wants_usage(&Rows { graph: true, split: true, loaded: true, upscale: true, ..none }));
+        for one in [Rows { cpu: true, ..none }, Rows { gpu: true, ..none }, Rows { ram: true, ..none }] {
+            assert!(wants_usage(&one), "{one:?}");
+        }
+    }
+
+    #[test]
     fn the_split_log_says_each_part_read() {
-        let s = readings::Split { main_ms: 5.54, render_ms: Some(6.32), wait_ms: Some(4.04), gpu_ms: Some(2.38) };
+        let s = readings::Split { main_ms: 5.54, extract_ms: 0.0, render_ms: Some(6.32), wait_ms: Some(4.04), gpu_ms: Some(2.38) };
         assert_eq!(split_log(&s), "main 5.5 ms, render 6.3 ms (wait 4.0 ms), GPU 2.4 ms");
+        let with_extract = readings::Split { main_ms: 8.0, extract_ms: 6.04, ..s };
+        assert_eq!(split_log(&with_extract), "main 8.0 ms (extract 6.0 ms), render 6.3 ms (wait 4.0 ms), GPU 2.4 ms");
         assert_eq!(split_log(&readings::Split { gpu_ms: None, ..s }), "main 5.5 ms, render 6.3 ms (wait 4.0 ms)");
         assert_eq!(split_log(&readings::Split { render_ms: None, wait_ms: None, ..s }), "main 5.5 ms, GPU 2.4 ms");
     }
@@ -516,8 +558,10 @@ mod tests {
             vram_warn: true,
             ..Readings::default()
         };
-        // The graph row has no text; the RAM row nothing to read.
+        // The graph row has no text; the RAM row nothing to read; the version row (on by
+        // default, #5092) is the same all run and left out.
         let on = Rows { graph: true, ..Rows::default() };
+        assert!(on.version);
         assert_eq!(rows_log(&readings::rows(&r, &on)), "FPS 156  (78 rendered)  12.8 ms  1% low 14.0; CPU 34%  game 1.6 cores; GPU 71%; VRAM! 10.9 / 11.4 GB");
         let plain = Readings { frame: r.frame.map(|f| readings::FrameReading { shown_fps: None, ..f }), ..Readings::default() };
         assert_eq!(rows_log(&readings::rows(&plain, &on)), "FPS 78  12.8 ms  1% low 14.0; CPU Not available; GPU Not available");
