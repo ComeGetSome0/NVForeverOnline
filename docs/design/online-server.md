@@ -8780,3 +8780,64 @@ case typed, and nothing typed here had a capital (the posted keys carry no Shift
 capitals in a name over a head were not looked at. The console's `restart` ends the
 server for whatever started it to start it again: run from a shell, as here, it stays
 down (as before this batch).
+
+### 26.125 Building in one's own house, stage B0: the server's side and `/build` (2026-12-13, online/house-build-0)
+
+The owner, 2026-12-12: building in one's own property (furniture, containers), and
+2026-12-13: go, with no answer yet to the open choices, so the defaults below are this
+session's [design] and are listed for the owner. Branch `online/house-build-0` (from
+`online/p1-server` 9e914b25d; no protocol change, no schema change). Clippy and the unit
+tests only, no build and no live check (batch testing): what a batch must look at is at
+the end. Stages: B0 this, B1 a placing mode with a preview in the player's game, B2 a
+catalogue window, B3 furniture that works and hiding a house's own clutter, B4 the batch.
+
+**The catalogue** (`server::building`; server.toml's `building`, `--building <file>`, the
+template `tools/online/building.toml`): one `[name]` table a thing, its `base` (an Editor
+ID or a FormID; a static, furniture, a container, a light, an activator or a movable
+static, nothing else), its `price` in caps and the `name` shown. `[building]` holds the
+rules: `max-objects` 60 a house, `max-containers` 6 of them, `turn-step` 15 degrees,
+`remove-refund` 50 percent. The template names 14 things of FalloutNV.esm (Editor IDs read
+from the owner's plugin: empty containers, beds, a couch, chairs, tables, a rug) at prices
+this session chose.
+
+**Who and where**: only the house's owner (and an admin), standing in the house's cell
+(`housing::home`: each owned house's cell, its owner, its doors inside). Houses are
+interior cells, so nothing is built outside.
+
+**A built thing** is a reference the world makes at run time (`World::place`), as a
+bank's terminal is (§26.59): the players' games draw it and give it collision (nvf-play
+`dropped`), `placed` (§26.46) keeps its row, so it stands after a restart or a fall. Which
+references are built is a set in the server (`building::BUILT`) and the database's meta
+`built`, written at each change and read before `placed` brings the world to its rows; a
+number moved by that restore is renamed in it. A container built is emptied of what its
+base holds (else a container bought and taken away again and again would be a source of
+loot), and is one of the house's containers from then on: the house's rule of who takes
+applies, and at a sale or an eviction its things go to the lost and found with the
+others'; then everything built is taken away, nothing given back for it. A built
+container whose move to the lost and found was refused stays until it is empty.
+
+**Where it stands**: 120 units in front of the player, on the height of its feet, facing
+the player, its heading brought to the turn step; not within 100 units of a door inside
+the house (the way out stays free) nor within 50 of another player. No check against the
+walls or other things yet: the player sees where it came to stand and moves it (B1's
+preview is the answer to that).
+
+**The chat's `/build`**: nothing or `list` (names and prices), `info` (how much is
+built), `<name> [degrees]`, `remove` (the built thing nearest within 250 units: taken
+away, half its price back; a container must be empty), `turn [degrees]`, `move` (the
+nearest brought in front of the player). A turn or a move makes the thing anew under a
+new number, so a container must be empty for those too. The price is taken as one
+operation (`ops`) before the thing is made; the audit log names each build and removal.
+Texts: `build.*` of the server's language files (English and Russian).
+
+**Left for later**: the preview and free placing with a snap to the floor (B1); the
+catalogue's window (B2); beds one sleeps in checked, lights, hiding the house's own
+clutter (B3); the server's nav graph does not know the built things (NPCs do not come into
+a house, so nothing walks into them); a co-owner or guest who builds.
+
+**A batch must look at**: `/build bed` in an owned house (the thing seen by a second
+player, walked into, there after a restart); a built footlocker starts empty, keeps what
+is put in it through a restart, and a guest cannot take from it; `/build remove` gives
+half back and refuses a full container; the limits; `/house sell` takes the built things
+away and sends a built container's things to the lost and found; outside one's house
+`/build bed` is refused.

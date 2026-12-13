@@ -64,7 +64,7 @@ fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]
 
 /// The server, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
-pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, mut chats: ResMut<Chats>, mut parties: ResMut<super::party::Parties>, mut housing: ResMut<super::housing::Housing>, mut factions: ResMut<super::factions::Factions>, sessions: Res<crate::online::Sessions>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
+pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, mut chats: ResMut<Chats>, mut parties: ResMut<super::party::Parties>, mut housing: ResMut<super::housing::Housing>, mut building: ResMut<super::server::building::Building>, mut factions: ResMut<super::factions::Factions>, sessions: Res<crate::online::Sessions>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
     let heard = std::mem::take(&mut chats.inbox);
     let Some(link) = online_state.link.as_ref() else { return };
     let now = time.elapsed_secs();
@@ -114,6 +114,14 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
                 let rest = it.next().unwrap_or("").trim().to_string();
                 info!("chat: {}: /house {rest}", p.name);
                 housing.lines.push((session, rest));
+                continue;
+            }
+            // `/build ...`: any player's, the building in its house (`server::building`, §26.125).
+            let mut it = words.splitn(2, char::is_whitespace);
+            if it.next().is_some_and(|w| w.eq_ignore_ascii_case("build")) {
+                let rest = it.next().unwrap_or("").trim().to_string();
+                info!("chat: {}: /build {rest}", p.name);
+                building.lines.push((session, rest));
                 continue;
             }
             // `/faction ...`: any player's, the factions' (`server::factions`, §26.123).

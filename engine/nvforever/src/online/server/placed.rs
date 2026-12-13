@@ -7,7 +7,8 @@
 //! - **Which**: a reference the world made at run time (a number at or above 0xFF000000)
 //!   whose base is a container: a player's body (`life`), a box an admin placed (`spawn`),
 //!   one a script placed; or a terminal (a bank's an admin placed, `bank place`, §26.59:
-//!   a row with no contents). Loose items (`loose`) and actors are not these.
+//!   a row with no contents); or a thing a player built in its house (`building`,
+//!   §26.125). Loose items (`loose`) and actors are not these.
 //! - **Made and gone** ([`sweep`], each frame the world's presence or its next number
 //!   changed): a new one is kept as a row of `placed` with its contents' rows, in one
 //!   transaction (`nvf_store::Store::set_placed`); one deleted takes its row and its
@@ -201,14 +202,16 @@ pub(in crate::online) struct Live<'w, 'a> {
     pub world: &'w mut fnv_sim::World<'a>,
 }
 
-/// Whether `base` is a container's (or a terminal's, module notes).
-fn container(world: &fnv_sim::World<'_>, base: FormId) -> bool {
-    matches!(world.forms.sig(base).as_ref(), Some(b"CONT" | b"TERM"))
+/// Whether run-time reference `r` of base `base` is kept: a container (or a terminal,
+/// module notes), or a thing a player built in its house (`building`, §26.125: a row
+/// with no contents unless it is a container).
+fn container(world: &fnv_sim::World<'_>, r: FormId, base: FormId) -> bool {
+    matches!(world.forms.sig(base).as_ref(), Some(b"CONT" | b"TERM")) || super::building::is_built(r.0)
 }
 
 /// Run-time reference `r` as a placed container's row, if it is one standing.
 pub(in crate::online) fn row_of(world: &fnv_sim::World<'_>, r: FormId) -> Option<PlacedRow> {
-    let s = world.peek(r).filter(|s| r.is_dynamic() && !s.deleted() && container(world, s.base))?;
+    let s = world.peek(r).filter(|s| r.is_dynamic() && !s.deleted() && container(world, r, s.base))?;
     Some(PlacedRow { reference: r.0, form: s.base.0, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot })
 }
 
@@ -216,7 +219,7 @@ impl PlacedWorld for Live<'_, '_> {
     fn standing(&self) -> Vec<(PlacedRow, Vec<ItemRow>)> {
         self.world
             .created()
-            .filter(|(_, s)| !s.deleted() && container(self.world, s.base))
+            .filter(|(id, s)| !s.deleted() && container(self.world, *id, s.base))
             .map(|(id, s)| {
                 let row = PlacedRow { reference: id.0, form: s.base.0, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot };
                 (row, s.inventory.as_ref().map(crate::online::stash::rows_of).unwrap_or_default())

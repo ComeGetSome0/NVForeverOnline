@@ -158,6 +158,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("unique-hours", "--respawn-unique-hours", Kind::Value),
     ("events", "--events", Kind::File),
     ("housing", "--housing", Kind::File),
+    ("building", "--building", Kind::File),
     ("loot", "--loot", Kind::File),
     ("vendors", "--vendors", Kind::File),
     ("scripts", "--scripts", Kind::File),

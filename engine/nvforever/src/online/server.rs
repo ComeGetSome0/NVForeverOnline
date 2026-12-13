@@ -20,6 +20,7 @@ pub(super) mod needs;
 pub(super) mod ops;
 pub(super) mod holdings;
 pub mod factions;
+pub mod building;
 pub mod housing;
 pub(super) mod ownership;
 pub(super) mod passages;
@@ -44,6 +45,7 @@ pub(super) fn add(app: &mut App) {
         .init_resource::<events::Events>()
         .init_resource::<vendors::Vendors>()
         .init_resource::<housing::Housing>()
+        .init_resource::<building::Building>()
         .init_resource::<factions::Factions>()
         // Receive: its players' messages sorted into each system's queue, after the link's
         // events (`replication::receive`).
@@ -81,6 +83,9 @@ pub(super) fn add(app: &mut App) {
                 // after the chat's `/house` and the parties (a party's members come in
                 // with the owner).
                 housing::housing_server.after(chat::chat_server).after(super::party::party_server),
+                // What an owner builds in its house (`building`, §26.125), after the chat's
+                // `/build` and the houses' round (whose house is whose).
+                building::building_server.after(chat::chat_server).after(housing::housing_server),
                 // The players' own factions (`factions`, §26.123), after the chat's `/faction`.
                 factions::factions_server.after(chat::chat_server),
                 // The server's own terminals: the bank's pages (`terminals`, §26.59).
