@@ -8836,3 +8836,38 @@ its list gained `fnv-ai/src/social/sleeping_sandbox_tests.rs 3`. **The batch's l
 check**: NPCs in Goodsprings walking, sitting, sandboxing and fighting a player and each
 other; an NPC that cannot reach a player on a roof hides instead of standing; Minimal Use
 doors; frame time of the server with netbots against p1-server.
+
+### 26.126 The parent's server speed-ups for the simulation (2026-12-13, online/upstream-perf-0)
+
+On top of online/upstream-ai-0 (§26.125; they share #4912). No protocol or schema change.
+The number is the next free one on this branch; a batch renumbers.
+
+In, ported one pull request at a time with `git apply --3way`, oldest first:
+
+- #4912: refs touched since the last look are kept per world (`touched_refs`, `instance_id`,
+  non-actor creations by generation), so per-frame passes in phys, perks, data, script and
+  NVSE/JIP functions look only at what changed; phys keeps a fast hit-volume path.
+- #4665: actor ability effects synced only for actors whose effects changed; the fork's
+  `sync_loaded_actor_effects_tick` kept.
+- #5924: placed refs looked up through a hot index (`placed_hot_tests`).
+- #5411: actors bucketed by cell (`ActorCellBuckets`) for cell-wide questions.
+- #5283, part: the residents' AI log lines are formatted only when that log level is on;
+  the "holds fire" line moved to debug. Also its faction rule: when an actor has both an
+  Ally (2) and a Friend (3) reaction toward another, Ally wins [observed by the parent:
+  2026-11-25, FNV 1.4.0.525, w6d8_26_multifaction_precedence_and_disguise_override]; the
+  fork's test said the opposite as a [hypothesis] and now follows the observation. Both
+  still never attack each other.
+
+Not in: #4751 (NVSE dispatch rewrite, heavy conflicts with the fork's functions), #7745
+(zones, needs #7365/#2866 first), physics #4962 #4753 #5968 #5919 (the parent vendored a
+patched rapier3d, ~100k lines; the fork has no vendor copy), #7175 (already in §26.125),
+#5271/#5286 (measure first), the rest of #5283 (nif/crash/data parts collide with fork files).
+
+Checked in the cloud: root clippy (workspace without nvf-launcher, whose `firewall`
+warning is already on p1-server) and engine clippy clean; fnv-ai, fnv-nav, fnv-sim,
+fnv-game, fnv-phys, fnv-script tests pass except `player_ref_guard` (red on p1-server too).
+
+Batch live check: netbots before/after on p1-server vs this branch (NVF-STATUS frame time
+with 10 and 30 bots in Goodsprings and the Strip), NPC fights and deaths, items dropped and
+picked up, doors, stimpak use, a faction-ally pair not fighting; server log free of new
+warnings.

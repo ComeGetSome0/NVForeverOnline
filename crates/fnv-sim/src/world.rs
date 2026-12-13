@@ -20,7 +20,7 @@ use crate::form::{FormId, FormMap};
 use crate::forms::{BaseData, FormStore, ItemKind, LeveledEntry, SPECIAL};
 use crate::inventory::{unequipped, Extra, Inventory, Pick};
 use crate::leveled::{self, LeveledError};
-use crate::refs::{PlacedRef, RefTable};
+use crate::refs::{EnableParent, PlacedHot, PlacedRef, RefTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SimConfig {
@@ -850,6 +850,17 @@ impl<'a> World<'a> {
         }
     }
 
+    /// Unique monotonic ID of this `World` instance.
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    /// Drain references inserted into, removed from, or mutably borrowed in `World::refs`
+    /// since the last call.
+    pub fn take_touched_refs(&mut self) -> std::collections::BTreeSet<FormId> {
+        std::mem::take(&mut self.touched_refs)
+    }
+
     /// Keep (or stop keeping) the references whose state is reached for writing, for a
     /// online host's change log ([`World::take_touched`]). Off in solo.
     pub fn set_tracking(&mut self, on: bool) {
@@ -869,17 +880,6 @@ impl<'a> World<'a> {
     /// away a whole state here, so nothing that changes one is missed.
     pub fn take_touched(&mut self) -> std::collections::BTreeSet<FormId> {
         self.touched.as_mut().map(std::mem::take).unwrap_or_default()
-    }
-
-    /// Unique monotonic ID of this `World` instance.
-    pub fn instance_id(&self) -> u64 {
-        self.instance_id
-    }
-
-    /// Drain references inserted into, removed from, or mutably borrowed in `World::refs`
-    /// since the last call.
-    pub fn take_touched_refs(&mut self) -> std::collections::BTreeSet<FormId> {
-        std::mem::take(&mut self.touched_refs)
     }
 
     fn touch(&mut self, id: FormId) {
@@ -2295,49 +2295,93 @@ impl<'a> World<'a> {
     /// [hypothesis: GECK wiki "Enable Parent"; to be captured] Does not materialise
     /// anything, so it never consumes randomness.
     pub fn is_enabled(&self, id: FormId) -> Result<bool, SimError> {
-        let own = |w: &World, id: FormId| -> Option<bool> {
-            match w.refs.get(&id) {
-                Some(s) => Some(s.enabled()),
-                None => w.placed.get(id).map(|p| !p.initially_disabled()),
-            }
-        };
-        let start = own(self, id).ok_or(SimError::UnknownRef(id))?;
-        let first_parent = if !self.own_enable.is_empty() && self.own_enable.contains(&id) {
-            None
+        self.enabled_inner(id, false)
+    }
+
+    /// Whether the reference exists, has not been deleted, and is effectively enabled.
+    pub fn present(&self, id: FormId) -> bool {
+        self.present_or(id, false)
+    }
+
+    /// Use the caller's presence policy for reference kinds absent from the simulation.
+    pub fn present_or(&self, id: FormId, untracked: bool) -> bool {
+        self.enabled_inner(id, true).unwrap_or(untracked)
+    }
+
+    fn enabled_inner(&self, id: FormId, require_present: bool) -> Result<bool, SimError> {
+        let state = self.refs.get(&id);
+        if require_present && state.is_some_and(RefState::deleted) {
+            return Ok(false);
+        }
+        let own_override = !self.own_enable.is_empty() && self.own_enable.contains(&id);
+        let edit = self.enable_parent_edits.get(&id);
+        let placed = if state.is_none() || (!own_override && edit.is_none()) {
+            self.placed.hot(id).map(|(_, row)| row)
         } else {
-            self.enable_parent(id)
+            None
         };
-        let Some(mut ep) = first_parent else {
+        let start = state
+            .map(RefState::enabled)
+            .or_else(|| placed.map(|p| p.flags & PlacedHot::DISABLED == 0))
+            .ok_or(SimError::UnknownRef(id))?;
+        let Some(mut parent) = Self::effective_parent(placed, own_override, edit) else {
             return Ok(start);
         };
         let mut invert = false;
         let mut seen_inline = [FormId(0); 8];
         seen_inline[0] = id;
-        let mut seen_len = 1usize;
-        let mut seen_overflow: Vec<FormId> = Vec::new();
+        let mut seen_len = 1;
+        let mut seen_overflow = Vec::new();
         loop {
-            let already_seen = seen_inline[..seen_len].contains(&ep.reference)
-                || (!seen_overflow.is_empty() && seen_overflow.contains(&ep.reference));
-            if already_seen || own(self, ep.reference).is_none() {
+            let (cur, slot, opposite) = parent;
+            if seen_inline[..seen_len].contains(&cur) || seen_overflow.contains(&cur) {
                 return Ok(start);
             }
-            invert ^= ep.opposite;
             if seen_len < seen_inline.len() {
-                seen_inline[seen_len] = ep.reference;
+                seen_inline[seen_len] = cur;
                 seen_len += 1;
             } else {
-                seen_overflow.push(ep.reference);
+                seen_overflow.push(cur);
             }
-            let cur = ep.reference;
-            let parent = if !self.own_enable.is_empty() && self.own_enable.contains(&cur) {
-                None
+
+            let state = self.refs.get(&cur);
+            let own_override = !self.own_enable.is_empty() && self.own_enable.contains(&cur);
+            let edit = self.enable_parent_edits.get(&cur);
+            let placed = if state.is_none() || (!own_override && edit.is_none()) {
+                if slot != PlacedHot::NO_SLOT {
+                    Some(self.placed.hot_at(slot))
+                } else {
+                    self.placed.hot(cur).map(|(_, row)| row)
+                }
             } else {
-                self.enable_parent(cur)
+                None
             };
-            match parent {
-                Some(next) => ep = next,
-                None => return Ok(own(self, cur).unwrap_or(start) ^ invert),
+            let Some(enabled) = state
+                .map(RefState::enabled)
+                .or_else(|| placed.map(|p| p.flags & PlacedHot::DISABLED == 0))
+            else {
+                return Ok(start);
+            };
+            invert ^= opposite;
+            match Self::effective_parent(placed, own_override, edit) {
+                Some(next) => parent = next,
+                None => return Ok(enabled ^ invert),
             }
+        }
+    }
+
+    fn effective_parent(
+        placed: Option<PlacedHot>,
+        own_override: bool,
+        edit: Option<&Option<EnableParent>>,
+    ) -> Option<(FormId, u32, bool)> {
+        if own_override {
+            None
+        } else if let Some(edit) = edit {
+            edit.map(|p| (p.reference, PlacedHot::NO_SLOT, p.opposite))
+        } else {
+            let row = placed.filter(|row| row.flags & PlacedHot::HAS_PARENT != 0)?;
+            Some((row.parent_id, row.parent_slot, row.flags & PlacedHot::OPPOSITE != 0))
         }
     }
 
@@ -2349,7 +2393,12 @@ impl<'a> World<'a> {
                 return *e;
             }
         }
-        self.placed.get(id).and_then(|p| p.enable_parent)
+        let (_, row) = self.placed.hot(id)?;
+        (row.flags & PlacedHot::HAS_PARENT != 0).then_some(EnableParent {
+            reference: row.parent_id,
+            opposite: row.flags & PlacedHot::OPPOSITE != 0,
+            pop_in: row.flags & PlacedHot::POP_IN != 0,
+        })
     }
 
     /// SetEnableParent: `parent` (none: no parent) in place of the record's, not
@@ -3329,3 +3378,7 @@ impl<'a> World<'a> {
 #[cfg(test)]
 #[path = "non_actor_created_tests.rs"]
 mod non_actor_created_tests;
+
+#[cfg(test)]
+#[path = "placed_hot_tests.rs"]
+mod placed_hot_tests;
