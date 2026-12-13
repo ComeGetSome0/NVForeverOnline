@@ -554,6 +554,9 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             // An object blended into the landscape, not a landscape layer: bevy_pbr's rule
             // decides its ambient occlusion.
             terrain_layer: false,
+            // Hair is never blended into the landscape.
+            // An actor's head is never blended into the landscape.
+            shadow_both_sides: false,
         }, s.mesh_terrain_layout)
     }
 }

@@ -1379,7 +1379,10 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     material.extension.add_whole = if adds_whole(props) { 1.0 } else { 0.0 };
     material.extension.add_linear = adds_light(props, alpha_mode);
     if let Some((e, cube, mask, mode)) = env {
-        (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, aids);
+        // Light by the final alpha mode: only a blended window shape (glass) keeps #2462's
+        // unscaled term (`EnvAids::light_for`, #6255).
+        let blended = matches!(alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied);
+        (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, blended, aids);
         material.extension.env_cube = Some(cube);
         material.extension.env_mask = mask;
     }
@@ -2828,7 +2831,7 @@ mod tests {
         let (m, _) = shape_material_inner(&props, &mut tri.clone(), &mut AllTextures, Tangents::Generate, &d);
         assert!(m.extension.env_cube.is_some() && m.extension.env_mask.is_some(), "cube and mask bound");
         assert_eq!((m.extension.env.x, m.extension.env.y), (1.5, 1.0), "the scale and the slot-5 mask");
-        assert_eq!((m.extension.env_how.z, m.extension.env_how.w), (0.0, 1.0), "a reflecting shape, not a window");
+        assert_eq!((m.extension.env_how.z, m.extension.env_how.w), (0.0, 2.0), "a reflecting shape, not a window: the vertex normal");
         let window = env_model_props((1 << 7) | (1 << 21));
         let (w, _) = shape_material_inner(&window, &mut tri.clone(), &mut AllTextures, Tangents::Generate, &d);
         assert_eq!(w.extension.env_how.z, 1.0, "both flags: a window shape");
@@ -3333,15 +3336,16 @@ mod bc5_material_tests {
         assert_eq!(material.base.reflectance, UNMASKED_SPECULAR);
         let base = material.base.base_color_texture.as_ref().unwrap();
         assert_eq!(images.get(base).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnormSrgb);
-        // The same ordinary DXT5 retains its mask, native bytes and normal convention.
-        let old = Props { textures: vec!["old.dds".into(), "old.dds".into()], specular: true, ..Default::default() };
+        // An ordinary DXT5 with a painted mask retains it, its native bytes and its normal
+        // convention (old.dds's all-255 alpha is no mask: `texture::FULL_MASK_MEAN`).
+        let old = Props { textures: vec!["old.dds".into(), "painted.dds".into()], specular: true, ..Default::default() };
         let (old_material, missing) = shape_material(&old, &mut triangle(), &mut cache, &owned.data, &mut images, None);
         assert!(missing.is_none());
         let old_normal = old_material.base.normal_map_texture.as_ref().unwrap();
         assert_eq!(old_material.base.specular_texture.as_ref(), Some(old_normal));
         assert_eq!(old_material.base.reflectance, 2.0);
         assert_eq!(images.get(old_normal).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
-        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some([255; 16].as_slice()));
+        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some(crate::texture::bc5_tests::PAINTED.as_slice()));
         // Tangent/UV admission remains in force even though decoding succeeded.
         let mut no_uv = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD);
         no_uv.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);

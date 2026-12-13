@@ -8496,3 +8496,51 @@ For the batch's live check: the server and a client start and exit cleanly (#499
 no crash line at exit); NPCs still find their way and fight in Goodsprings, and one put
 where it cannot reach the player stops searching every frame (the NVF-STATUS frame time
 with such an NPC); a World Map zoom; scripts of the load order still compile.
+
+### 26.121 The parent's picture fixes and a first part of its render speed-ups (2026-12-13, online/upstream-render-0)
+
+The owner, 2026-12-13, chose the render and picture group of what the parent repository
+offers (§26.120's list). Branch `online/upstream-render-0`, on top of
+`online/upstream-fixes-0`; no protocol or schema change. Each is the parent's pull
+request, merged three-way; clippy and the unit tests of nvf-assets, fnv-vfs and fnv-bsa
+only. **No build and no live check: the shaders (.wesl) these change are compiled only
+when the game draws, so the batch's client run is their first check.**
+
+The picture, merged as they are: #4408 environment maps looked up at the vertex normal
+(white streaks on the Goodsprings camper), #5350 cloud layers sorted by their bias (cloud
+flicker), #5509 and #5538 TAA's history sized from what the pass writes, #7196 opaque
+window shapes' environment map scaled by the scene light, #7521 FSR: particles mark the
+reactive mask (fires no longer smear).
+
+The picture, by hand: #3869 the parts inside a head cast no shadow; #5427 heads drawn
+from both sides in the shadow maps (only `shadow_both_sides`; the parent's skin, foliage,
+eye and hair key bits beside it are its Physical lighting and are not taken); #7168 every
+NIF shape from both sides in the sun's maps; #5418 a placed model's particle systems
+sorted by their emitter (dust flicker); #5891 coplanar shapes of one model drawn in
+order (no flicker); #5658, #6962, #7157 blood on the world in its record's colour, kept
+off bodies lying in it, the insects' no lighter than the human (the parent's decal-limit
+row and its decals behind water, which stood in the same hunks, are not taken); #6389
+severed-limb caps drawn as meat (a normal map's all-white alpha is no mask).
+
+Speed, as they are: #4904 the parent's patches to bevy_pbr, bevy_shader, bevy_transform
+(now vendored) and bevy_render, #5926 samplers shared by descriptor, #5927 one mesh bind
+group layout on storage-buffer devices, #5940 Vulkan staging memory, #5239 DDS sizes
+read from a bounded prefix of the file.
+
+Changed to fit our tree: #7521's MetalFX early return is out (no MetalFX here); #5538's
+test of a rejected extent is out (it needs the parent's vendored bevy_core_pipeline);
+#6389's test checks the block upload only (our tree has no CPU decode for a GPU without
+BC textures); our decal tests are kept as they were.
+
+Not taken, each standing on parent work after our base: #6032 and #7246 (actor glow
+masks, blended_discard), #6616 with #5240 (the shadow pools' shrink, whose fault #6616
+mends), #5194 (GTAO), #4529 and #4906 (solid_cores; #4906 also rewrites `main`'s plugin
+set where our headless server is), #4913, #4782, #4910, #6311, #5635, #6900, #7476,
+#7490, #7501 (many hunks in nif_mirror, the shadows, the texture cache), #5298, #5392,
+#5969, #5970, #5966 (SSGI and other passes we do not have).
+
+For the batch's live check, on a client: a start to the world with no shader error in
+the log; faces and heads in sunlight and under a lamp (no holes in their shadows); blood
+on a wall after a shot (red, not soot) and none drawn over the body; a fire under FSR;
+TAA on and a window resize; the Goodsprings camper; a dismembered limb's cap; frame time
+against the last build in Goodsprings.

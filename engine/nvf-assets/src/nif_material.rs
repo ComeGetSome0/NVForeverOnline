@@ -203,6 +203,31 @@ fn depth_prepass_fragment(descriptor: &mut RenderPipelineDescriptor, shader: Han
     descriptor.fragment = Some(FragmentState { shader, shader_defs, targets, ..default() });
 }
 
+/// Draw both sides of a shape in the shadow maps only: in every shadow map with
+/// `every_map` ([`NifSurface::shadow_both_sides`]), else in the orthographic ones (the
+/// sun's cascades, and the arms' shade light's) alone.
+/// A shadow view's key says its projection (bevy_pbr light.rs
+/// `check_views_lights_need_specialization`: the sun's orthographic, lamps' perspective); a
+/// camera's prepass key says none (prepass/mod.rs `check_prepass_views_need_specialization`),
+/// and its depth has to hold the same faces as the main pass, so it keeps its culling.
+///
+/// Every NIF shape is drawn from both sides in the sun's maps (#7153) [design]: a building
+/// shell modelled only from the street, with no back or roof for the sun to meet, was culled
+/// whole when the sun stood behind it, and only its few faces toward the sun cast: Freeside's
+/// stores (`architecture\urban\georgetown\*.nif`, e.g. reference 0x00113508) at 17:40 threw
+/// two bars across the street where their bodies should shade it [observed, 2026-12-10, the
+/// player report's spot; docs/design/graphics-enhanced.md §3.2]. A closed shape casts as before: its
+/// faces toward the sun lie nearer it than those away. Lamps keep their culling (their
+/// maps are many and redrawn often; light shadows have their own cost rules).
+fn shadow_both_sides(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, every_map: bool) {
+    let shadow = descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"))
+        && mesh_key.intersects(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS);
+    let sun = mesh_key & MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS == MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC;
+    if shadow && (every_map || sun) {
+        descriptor.primitive.cull_mode = None;
+    }
+}
+
 /// The pipeline of a first-person shape (module notes, "First-person depth"): in the main
 /// pass and the view's depth-only prepass of a perspective view, the fragment shader gets
 /// `FIRST_PERSON_DEPTH` and writes its depth squeezed; the prepass gets the NIF prepass
@@ -549,6 +574,10 @@ pub struct NifSurface {
     /// arrays hold filterable textures, and the offsets are Rgba16Float, which is.
     #[texture(53)]
     pub facegen_offset: Option<Handle<Image>>,
+    /// Drawn from both sides in every shadow map, lamps' included, whatever its culling
+    /// elsewhere (every shape is in the sun's, [`shadow_both_sides`]): an actor's head, whose mesh is open at the eyes and the mouth
+    /// and whose parts behind those openings cast no shadow (#5423). CPU only.
+    pub shadow_both_sides: bool,
     /// World units per texture repeat of a landscape material (module notes, "Landscape
     /// anti-tiling"; set by nvforever `terrain.rs` only); 0 on every other shape.
     pub terrain_repeat: f32,
@@ -583,8 +612,8 @@ pub struct NifSurface {
     /// How the environment map is read (`env_map::env_uniforms`): x the cube orientation
     /// (`env_map::Axes`, 0 #2669's lookup), y 1 when the reflection is scaled by the light
     /// the fragment receives (a debug switch's stand-in), 2 by the scene light, z 1 for a
-    /// window shape (the Window_Environment_Mapping flag), w 1 on every shape with an
-    /// environment map (a premultiplied one is premultiplied by it even where the
+    /// window shape (the Window_Environment_Mapping flag), w 1 on a shape with an
+    /// environment map read at the shading normal, 2 at the vertex normal (`env_map::EnvNormal`; a premultiplied one is premultiplied by it even where the
     /// reflection has faded out). All zero without an environment map.
     pub env_how: Vec4,
     /// The environment cube (texture-set slot 4), loaded as a cube map
@@ -707,6 +736,7 @@ impl Default for NifSurface {
             holes_texture: None,
             facegen_offset: None,
             scorch_map: None,
+            shadow_both_sides: false,
             terrain_repeat: 0.0,
             anti_tiling: false,
             metal_gain: 0.0,
@@ -739,6 +769,8 @@ pub struct NifSurfaceKey {
     /// the surface the depth prepass holds and take the ambient occlusion
     /// ([`ambient_occlusion_opt_in`]).
     pub terrain_layer: bool,
+    /// Not culled in the shadow maps ([`NifSurface::shadow_both_sides`]).
+    pub shadow_both_sides: bool,
 }
 
 impl From<&NifSurface> for NifSurfaceKey {
@@ -755,6 +787,7 @@ impl From<&NifSurface> for NifSurfaceKey {
             pipboy_screen: surface.pipboy_screen,
             anti_tiling: surface.anti_tiling && crate::terrain_sampling::repeat_valid(surface.terrain_repeat),
             terrain_layer: crate::terrain_sampling::repeat_valid(surface.terrain_repeat),
+            shadow_both_sides: surface.shadow_both_sides,
         }
     }
 }
@@ -775,6 +808,7 @@ impl MaterialExtension for NifSurface {
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         nif_prepass(descriptor, key.mesh_key);
+        shadow_both_sides(descriptor, key.mesh_key, key.bind_group_data.shadow_both_sides);
         if key.bind_group_data.first_person {
             first_person_depth(descriptor, key.mesh_key);
         }
@@ -1451,6 +1485,35 @@ mod tests {
     const EQUAL_DEPTH: (Option<bool>, Option<CompareFunction>) = (Some(false), Some(CompareFunction::Equal));
 
     #[test]
+    fn both_sides_are_drawn_in_the_shadow_maps_only() {
+        use bevy::render::render_resource::Face;
+        let culled_with = |mut d: RenderPipelineDescriptor, key, every_map| {
+            d.primitive.cull_mode = Some(Face::Back);
+            shadow_both_sides(&mut d, key, every_map);
+            d.primitive.cull_mode == Some(Face::Back)
+        };
+        let culled = |d, key| culled_with(d, key, true);
+        let prepass = MeshPipelineKey::DEPTH_PREPASS;
+        let sun = prepass | MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC | MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO;
+        let lamp = prepass | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE;
+        assert!(!culled(prepass_pipeline(1), lamp), "a lamp's map");
+        assert!(!culled(prepass_pipeline(1), sun), "the sun's map");
+        assert!(culled(prepass_pipeline(1), prepass), "the camera's depth prepass");
+        assert!(culled(prepass_pipeline(1), prepass | MeshPipelineKey::MOTION_VECTOR_PREPASS), "with motion vectors");
+        assert!(culled(main_pipeline(1, None), lamp), "the main pass");
+        // Every other shape (#7153): both sides in the sun's maps only; a lamp's map, the
+        // camera's prepass and the main pass (also an orthographic camera's) keep culling.
+        assert!(!culled_with(prepass_pipeline(1), sun, false), "the sun's map, any shape");
+        assert!(culled_with(prepass_pipeline(1), lamp, false), "a lamp's map keeps its culling");
+        assert!(culled_with(prepass_pipeline(1), prepass, false), "the camera's depth prepass keeps its culling");
+        assert!(culled_with(main_pipeline(1, None), prepass | MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC, false), "an orthographic camera's main pass keeps its culling");
+        let mut surface = NifSurface::default();
+        assert!(!NifSurfaceKey::from(&surface).shadow_both_sides);
+        surface.shadow_both_sides = true;
+        assert!(NifSurfaceKey::from(&surface).shadow_both_sides);
+    }
+
+    #[test]
     fn depth_equal_only_in_the_main_pass_of_a_view_with_a_prepass() {
         // An opaque shape in a view with a depth prepass.
         let mut d = main_pipeline(4, None);
@@ -1678,7 +1741,7 @@ mod tests {
         // Only the switches in `NifSurfaceKey` select the pipeline; the falloff and the
         // alpha cut are uniforms.
         let mut surface = NifSurface::default();
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shadow_both_sides: false, decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
         assert_eq!(surface.alpha_cut, 0.0);
         assert_eq!(surface.emissive_rule, Vec4::ZERO);
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, Vec4::ZERO);
@@ -1688,19 +1751,19 @@ mod tests {
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, surface.emissive_rule);
         assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey::from(&NifSurface::default()));
         surface.decal = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shadow_both_sides: false, decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
         surface.hard_edges = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shadow_both_sides: false, decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
         surface.shade_light = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shadow_both_sides: false, decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
         // The refraction strength is a uniform; whether the shape refracts is the pipeline's.
         surface.refraction = 0.1;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shadow_both_sides: false, decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
         surface.refract = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shadow_both_sides: false, decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
         // A FaceGen offset selects the tinting shader.
         surface.facegen_offset = Some(Handle::default());
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shadow_both_sides: false, decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false });
     }
 
     #[test]
