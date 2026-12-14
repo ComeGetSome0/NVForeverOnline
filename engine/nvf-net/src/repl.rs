@@ -1587,6 +1587,9 @@ pub enum House {
     Place { item: u16, pos: [f32; 3], yaw: f32 },
     /// Client to server: this player takes the built thing `reference` away.
     Remove { reference: u32 },
+    /// Server to client: the houses' interior cells this player builds in (§26.135), told
+    /// when they change: its placing mode draws the preview green there, red elsewhere.
+    Mine { cells: Vec<u32> },
 }
 
 /// A house as one player reads it at its door (the panel under the crosshair, nvf-play
@@ -1619,12 +1622,16 @@ pub struct BuildItem {
     pub base: u32,
     pub price: u32,
     pub name: String,
+    /// Where the placing mode lists it, its levels parted by " > " (§26.135).
+    pub category: String,
 }
 
 /// The most things one [`House::Catalog`] carries (an item stays under
 /// `crate::rel::ITEM_MAX`), and the longest name of one (bytes).
 pub const BUILD_ITEMS_MAX: usize = 16;
 pub const BUILD_NAME_MAX: usize = 40;
+/// The most cells one [`House::Mine`] names.
+pub const BUILD_CELLS_MAX: usize = 32;
 
 /// [`HouseCard::role`]: nobody to this house; its owner; one its owner lets in (a guest,
 /// or a member of its party).
@@ -1680,6 +1687,7 @@ pub fn pack_house(m: &House) -> Vec<u8> {
                 b.extend_from_slice(&i.base.to_le_bytes());
                 b.extend_from_slice(&i.price.to_le_bytes());
                 put_str16(&mut b, &i.name, BUILD_NAME_MAX);
+                put_str16(&mut b, &i.category, BUILD_NAME_MAX);
             }
         }
         House::Place { item, pos, yaw } => {
@@ -1692,6 +1700,14 @@ pub fn pack_house(m: &House) -> Vec<u8> {
         House::Remove { reference } => {
             b.push(5);
             b.extend_from_slice(&reference.to_le_bytes());
+        }
+        House::Mine { cells } => {
+            b.push(6);
+            let cells = &cells[..cells.len().min(BUILD_CELLS_MAX)];
+            b.push(cells.len() as u8);
+            for c in cells {
+                b.extend_from_slice(&c.to_le_bytes());
+            }
         }
     }
     b
@@ -1736,7 +1752,8 @@ pub fn unpack_house(item: &[u8]) -> Option<House> {
             let mut items = Vec::with_capacity(n);
             for _ in 0..n {
                 let (base, price) = (r.u32()?, r.u32()?);
-                items.push(BuildItem { base, price, name: get_str16(&mut r, BUILD_NAME_MAX)? });
+                let name = get_str16(&mut r, BUILD_NAME_MAX)?;
+                items.push(BuildItem { base, price, name, category: get_str16(&mut r, BUILD_NAME_MAX)? });
             }
             House::Catalog { first, total, step, items }
         }
@@ -1747,6 +1764,15 @@ pub fn unpack_house(item: &[u8]) -> Option<House> {
             House::Place { item, pos, yaw }
         }
         5 => House::Remove { reference: r.u32()? },
+        6 => {
+            let n = r.u8()? as usize;
+            (n <= BUILD_CELLS_MAX).then_some(())?;
+            let mut cells = Vec::with_capacity(n);
+            for _ in 0..n {
+                cells.push(r.u32()?);
+            }
+            House::Mine { cells }
+        }
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2505,7 +2531,7 @@ mod tests {
     #[test]
     fn house_messages_round_trip() {
         let card = HouseCard { id: 2, doors: vec![0x0012_5BB1], title: "Abandoned Shack".into(), price: 5000, upkeep: 250, days: 7, owner: "Боб".into(), role: HOUSE_OWNER, left: -3 };
-        for m in [House::Doors { doors: vec![0x0010_5E7A, 0xFF00_0001] }, House::Doors { doors: Vec::new() }, House::Card(card.clone()), House::Card(HouseCard { owner: String::new(), role: HOUSE_STRANGER, left: 0, ..card }), House::Buy { id: 2 }, House::Catalog { first: 16, total: 18, step: 15, items: vec![BuildItem { base: 0x0009_874E, price: 300, name: "Footlocker".into() }, BuildItem { base: 0x0001_5838, price: 500, name: "Bed".into() }] }, House::Place { item: 3, pos: [10.5, -200.0, 64.25], yaw: 1.5 }, House::Remove { reference: 0xFF00_0123 }] {
+        for m in [House::Doors { doors: vec![0x0010_5E7A, 0xFF00_0001] }, House::Doors { doors: Vec::new() }, House::Card(card.clone()), House::Card(HouseCard { owner: String::new(), role: HOUSE_STRANGER, left: 0, ..card }), House::Buy { id: 2 }, House::Catalog { first: 16, total: 18, step: 15, items: vec![BuildItem { base: 0x0009_874E, price: 300, name: "Footlocker".into(), category: "Storage".into() }, BuildItem { base: 0x0001_5838, price: 500, name: "Bed".into(), category: "Furniture > Beds".into() }] }, House::Place { item: 3, pos: [10.5, -200.0, 64.25], yaw: 1.5 }, House::Remove { reference: 0xFF00_0123 }, House::Mine { cells: vec![0x0012_5BB2, 0x0015_5951] }, House::Mine { cells: Vec::new() }] {
             let b = pack_house(&m);
             assert_eq!(unpack_house(&b), Some(m));
             assert_eq!(unpack_house(&b[..b.len() - 1]), None);

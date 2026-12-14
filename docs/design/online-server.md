@@ -9329,3 +9329,53 @@ every two (`nvf_net::net::Session::show_bodies`), and numbers what it passes on 
 **Not checked**: hover and the wheel with a hand's mouse; a treasury taken from by an
 officer, disbanding one with caps in it; HDR on an HDR screen; Physical lighting with a
 pack; a body killed and its bag looted; more than 9 bots.
+
+### 26.135 The placing mode's look: an outline, green or red, and a bar of cards (2026-12-14, online/build-ui-0)
+
+The owner, 2026-12-14, after batch 11's check of §26.131: "an outline while building,
+and a handsome interface, for example as in Fallout 4". Branch `online/build-ui-0` (from
+`online/p1-server` 660dd5075; **protocol 199**, no schema change). Clippy and the unit
+tests only, never run: what a batch must look at is at the end. The reference picture
+was a workshop's bar; its manner only is taken (a path of categories, a row of cards
+with the chosen one in the middle, an outline on the thing), in this game's own words,
+the HUD's colour and our own shapes. [design] throughout.
+
+**The protocol** (199; `repl::House`, kind 17): `BuildItem` carries its `category` (its
+levels parted by " > ", 40 bytes); `Mine { cells }`, server to client, the houses'
+interior cells this player builds in (its own; every owned one for an admin), told when
+they change (`housing::homes_of`).
+
+**The catalogue's file** takes `category = 'Furniture > Beds'` (empty: `Other`); the
+template sorts its 14 things into Storage, Furniture > Beds, Furniture > Seats,
+Furniture > Tables and Decor.
+
+**The outline** (nvf-play `online::build::outline`): the box round the preview's model
+(its model's bounds, turned with it) and its footprint on the surface it stands on, with
+a short line the way it faces, drawn as lines over everything (a gizmo group of its own,
+depth bias -1). Green where the thing may stand, red where this game expects the server
+to refuse it: not a house this player builds in (`Mine`), within 100 units of a door
+that leads out, or in something (its box, drawn in 3 units each side and lifted 3 off
+the surface, overlaps any collider but the ground and this player: a wall, a built
+thing, a placed one, another player's capsule). The server judges again on Enter, as
+before; a red Enter is still sent (the log says it was expected to be refused).
+
+**The bar** (bottom of the view, 62 percent of its width): a dark band with lit edges;
+over it the category as a path ("BUILD > FURNITURE > BEDS") and "n of m" at its right;
+in it up to five cards of the category, the chosen one in the middle, larger, filled and
+framed bright with a tick under it, the others smaller and dim, each with the thing's
+name (cut to fit) and its price; under it the keys. The old panel at the top (which ran
+out of its frame and lay over the corner notices, §26.134) is gone. Over the preview in
+the world: the thing's name and price, and why it may not stand there, in the outline's
+colour. Keys: Left and Right choose within the category, Page Up and Page Down change the
+category, Up and Down turn, Enter builds, Delete takes away, F8 closes.
+
+**Not done**: the cards carry words, no picture of the thing (a picture needs a camera
+drawing each model into an image: a later step once the look is seen); the preview's own
+surfaces are not tinted, the outline is the box; the box is the model's bounds, so a
+thing whose bounds are much larger than it (a lamp's light) shows a large box; the check
+is this game's, the server does not check overlaps (it has no player's physics for it).
+
+**A batch must look at**: the bar's place and size at 1280x720 and a wide view; the
+cards, the path, the keys line fitting; green on a free floor, red against a wall, at the
+door, outside one's house; the label over the thing following it; Page Up/Down and the
+categories of the template; an admin sees green in any owned house.
