@@ -25,6 +25,9 @@
 //!   chat (`/xp 500`, `/perk @Bob Toughness`; `@<player>` first names another player,
 //!   else it is the admin's own): `online::chat` hands them here ([`from_chat`]), they
 //!   run as the operator's and the answer goes to that admin's chat.
+//! - **Teleport** (`tp <player> <where>`; in the chat `/tp`, `/goto`, `/bring`; §26.139):
+//!   the place is worked out by `server::teleport`, the player's game told
+//!   (`Life::SpawnAt` with no kit) and its arrival taken by the authority.
 //! - **Test aid** `NVF_SERVER_TEST_COMMANDS="<seconds>:<command>;..."`: commands run as if
 //!   typed, each that many seconds after the server started taking them (the smoke
 //!   scenarios with netbots, `tools/smoke/scenarios.toml` `online-*`).
@@ -107,6 +110,10 @@ pub struct Admin {
     /// A `restart` asked: when, and the world's snapshots taken before it (it quits once
     /// one more is taken).
     restart: Option<(f32, u32)>,
+    /// The game data `tp` reads places' names from (the server's `WorldData`).
+    data: Option<super::teleport::Data>,
+    /// Players `tp` sent somewhere this frame: their arrival there is right (§26.139).
+    trips: Vec<(nvf_net::sessions::SessionId, nvf_net::net::Place, [f32; 3])>,
 }
 
 impl Drop for Admin {
@@ -142,7 +149,7 @@ thread_local! {
 
 /// The commands an admin in the game may type in the chat (module notes), and their
 /// arguments' least count without a player named.
-const CHAT_COMMANDS: &[(&str, usize)] = &[("xp", 1), ("level", 1), ("perk", 1), ("unperk", 1), ("perks", 0), ("give", 1)];
+const CHAT_COMMANDS: &[(&str, usize)] = &[("xp", 1), ("level", 1), ("perk", 1), ("unperk", 1), ("perks", 0), ("give", 1), ("tp", 1), ("goto", 1), ("bring", 1)];
 
 /// Admins' chat commands not yet run: (session, its player's number, the line).
 static FROM_CHAT: Mutex<Vec<(nvf_net::sessions::SessionId, u8, String)>> = Mutex::new(Vec::new());
@@ -156,11 +163,20 @@ pub(in crate::online) fn from_chat(session: nvf_net::sessions::SessionId, slot: 
 }
 
 /// An admin's chat line as the console's: `@<player>` first names the player, else it
-/// is the admin's own (`slot`). `Err`: what to tell it.
+/// is the admin's own (`slot`). `Err`: what to tell it. The teleports (§26.139): `/tp
+/// @<player>` alone goes to that player, `/goto <player>` the same, `/bring <player>`
+/// brings it to the admin.
 fn chat_line(words: &str, slot: u8) -> Result<String, String> {
     let mut it = words.split_whitespace();
     let word = it.next().unwrap_or_default().to_ascii_lowercase();
     let rest: Vec<&str> = it.collect();
+    match (word.as_str(), rest.as_slice()) {
+        ("tp", [w]) if w.starts_with('@') && w.len() > 1 => return Ok(format!("tp {slot} {w}")),
+        ("goto", [w]) => return Ok(format!("tp {slot} @{}", w.trim_start_matches('@'))),
+        ("bring", [w]) => return Ok(format!("tp {} @{slot}", w.trim_start_matches('@'))),
+        ("goto" | "bring", _) => return Err(format!("/{word} <player>")),
+        _ => {}
+    }
     let (who, rest) = match rest.split_first() {
         Some((w, more)) if w.starts_with('@') && w.len() > 1 => (w[1..].to_string(), more),
         _ => (slot.to_string(), rest.as_slice()),
@@ -173,7 +189,7 @@ fn chat_line(words: &str, slot: u8) -> Result<String, String> {
 }
 
 /// What an admin's chat commands are (module notes).
-pub(in crate::online) const CHAT_HELP: &str = "Commands: /god [on|off], /xp [@player] <amount>, /level [@player] <level>, /perk [@player] <perk>, /unperk [@player] <perk>, /perks [@player], /give [@player] <item> [count]";
+pub(in crate::online) const CHAT_HELP: &str = "Commands: /god [on|off], /xp [@player] <amount>, /level [@player] <level>, /perk [@player] <perk>, /unperk [@player] <perk>, /perks [@player], /give [@player] <item> [count], /tp [@player] <place|x y z>, /tp @<player>, /goto <player>, /bring <player>";
 
 /// The server's load order and a line for each plugin moved or left out, for `plugins`.
 static LOAD_ORDER: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
@@ -198,6 +214,7 @@ const HELP: &str = "commands:
   perk <player> <perk>              one rank more of a perk or trait (Editor ID, FormID or its name)
   unperk <player> <perk>            take a perk away (every rank)
   perks <player>                    a player's level, XP and perks as the server holds them
+  tp <player> <where>               teleport a player: @<player> (beside it), x y z (in its own place), a cell (Editor ID, FormID or name), a reference (Editor ID or FormID) or a map marker's name
   spawn <form> [count] [at <player>]  an NPC, a creature or an item beside a player (the first one without `at`)
   run [on <player>] <script line>   a console line on the server's game (`player` is the player)
   time                              the game's date and hour
@@ -255,7 +272,7 @@ const HELP: &str = "commands:
   stop                              end the server";
 
 /// The player `who` names: its number, or the start of its name (one only).
-fn player_named(online_state: &OnlineState, who: &str) -> Result<u8, String> {
+pub(super) fn player_named(online_state: &OnlineState, who: &str) -> Result<u8, String> {
     if let Ok(id) = who.parse::<u8>() {
         return online_state.peers.slot(id).is_some().then_some(id).ok_or_else(|| format!("no player {id}"));
     }
@@ -318,12 +335,14 @@ pub(in crate::online) fn admin(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut exit: MessageWriter<AppExit>,
     (streamer, phys, world, loc, player): Running,
+    mut vet: ResMut<crate::online::ServerChecks>,
 ) {
     let chars = &mut *chars;
     // Added by the server only (`online::server`).
     let start = start_place(sim.as_deref(), loc.as_deref(), player.as_deref());
     let active = Active { streamer: streamer.as_deref(), phys: phys.as_deref(), world: world.as_ref().map(|w| w.world), start };
     let admin = &mut *admin;
+    admin.data = world.as_ref().map(|w| (w.lo, w.schema, w.index));
     if !admin.started {
         admin.started = true;
         let (tx, rx) = channel();
@@ -406,6 +425,10 @@ pub(in crate::online) fn admin(
             Ok(None) => {}
             Err(e) => reply(format!("error: {e}")),
         }
+    }
+    // The players `tp` sent: their arrival is the server's own (§26.139).
+    for (session, place, feet) in admin.trips.drain(..) {
+        vet.authority.expect(session, place, feet, now);
     }
     // A restart quits once the world is kept (module notes).
     if let Some((asked, before)) = admin.restart {
@@ -637,6 +660,25 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
                 })
                 .collect();
             reply(format!("{name}: level {}, {xp} XP; {} perk(s): {}", level.map_or("?".into(), |l| l.to_string()), list.len(), if list.is_empty() { "none".into() } else { list.join(", ") }));
+        }
+        "tp" if args.len() >= 2 => {
+            let id = player_named(online_state, args[0])?;
+            let name = online_state.peers[&PlayerId::from(id)].name.clone();
+            let session = sessions.session(id).ok_or_else(|| format!("{name} is leaving"))?;
+            // A dead player's game would come back to life there: the respawn's work.
+            if chars.life.holds_dead(session) {
+                return Err(format!("{name} is dead: it comes back by its respawn"));
+            }
+            let sim = sim.ok_or("the world is not loaded yet")?;
+            let to = rest[args[0].len()..].trim();
+            let trip = super::teleport::destination(online_state, sim, admin.data, id, to)?;
+            let link = link()?;
+            link.send_to(session, nvf_net::repl::pack_life(&nvf_net::repl::Life::SpawnAt { world: trip.world, interior: trip.interior, pos: trip.feet, yaw: trip.yaw, kit: Vec::new() }));
+            link.send_to(session, nvf_net::repl::pack_notice("An admin moved you"));
+            admin.trips.push((session, trip.place(), trip.feet));
+            let by = CAPTURE.with(|c| c.borrow().as_ref().map(|(w, _)| format!("admin {w}"))).unwrap_or_else(|| "the server's operator".into());
+            info!("admin: {name} teleported to {} ({:.0}, {:.0}, {:.0}) by {by}", trip.what, trip.feet[0], trip.feet[1], trip.feet[2]);
+            reply(format!("{name} goes to {}", trip.what));
         }
         "spawn" if !args.is_empty() => {
             let (form, more) = (args[0], &args[1..]);
@@ -1478,7 +1520,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

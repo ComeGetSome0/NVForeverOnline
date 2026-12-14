@@ -33,6 +33,7 @@ pub mod roles;
 pub mod scripting;
 pub(super) mod sessions;
 pub mod snapshot;
+pub(super) mod teleport;
 pub mod vendors;
 pub(super) mod world;
 

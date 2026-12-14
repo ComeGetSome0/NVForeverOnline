@@ -64,6 +64,8 @@ pub mod marker;
 mod model;
 pub(crate) mod outline;
 pub(crate) mod read;
+/// The placed map markers with a name (an online server's admin `tp` finds one by it).
+pub use read::{markers as map_markers, Marker as MapMarker};
 pub mod travel;
 pub mod view;
 
