@@ -38,6 +38,15 @@
 //!   vault container nearest the banker, within reach of the banker). Checked as a
 //!   terminal is, and the banker stands there alive and not in combat.
 //!
+//! - **A faction's treasury and vault** (§26.135; the owner, 2026-12-14: "the faction's
+//!   treasury only through the bank, and a faction's vault"): the main page of one of a
+//!   player faction (`server::factions`) has Faction treasury, a banker's also Faction
+//!   vault. The treasury's page reads the faction, its sum, the last ins and outs, and
+//!   moves caps between the player and it ([`Move::FactionIn`], [`Move::FactionOut`]:
+//!   `Factions::bank_move`, no fee); taking out is for the ranks `[faction]
+//!   treasury-withdraw` names. The vault opens as the player's own does, the faction's
+//!   account in its place (`stash::Stashes::faction_vaults`).
+//!
 //! Log: `terminals: ...`, the transfers' `bank: ...`.
 
 use super::lang;
@@ -69,6 +78,10 @@ enum Move {
     Withdraw,
     /// To this account.
     Transfer(u32),
+    /// Into the player's faction's treasury (§26.135).
+    FactionIn,
+    /// Out of it.
+    FactionOut,
 }
 
 /// Which of the bank's pages a screen shows.
@@ -84,6 +97,40 @@ enum At {
     Recipients,
     /// A transfer of this many caps to this account, shown before it is made.
     Confirm(u32, i64),
+    /// The player's faction's treasury (§26.135).
+    Faction,
+}
+
+/// A row of the main page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MainRow {
+    Deposit,
+    Withdraw,
+    Transfer,
+    Statement,
+    /// A banker's: the player's vault.
+    Vault,
+    /// One of a faction's: its treasury (§26.135).
+    Treasury,
+    /// A banker's, for one of a faction: its vault.
+    FactionVault,
+    Exit,
+}
+
+/// The main page's rows: a banker's has the vault, one of a faction's the faction's.
+fn main_rows(banker: bool, faction: bool) -> Vec<MainRow> {
+    let mut rows = vec![MainRow::Deposit, MainRow::Withdraw, MainRow::Transfer, MainRow::Statement];
+    if banker {
+        rows.push(MainRow::Vault);
+    }
+    if faction {
+        rows.push(MainRow::Treasury);
+        if banker {
+            rows.push(MainRow::FactionVault);
+        }
+    }
+    rows.push(MainRow::Exit);
+    rows
 }
 
 /// A banker (module notes): its bank, the bank's name shown, where it came from.
@@ -232,6 +279,8 @@ struct Seen {
     choices: Vec<String>,
     /// What the account may still send today (`None`: no limit).
     left_today: Option<i64>,
+    /// The player's faction (§26.135), if it is of one.
+    faction: Option<super::factions::Mine>,
 }
 
 impl Seen {
@@ -244,6 +293,8 @@ impl Seen {
                 let most = self.rules.max_transfer(self.balance, self.to.as_ref().map_or(0, |t| t.1));
                 self.left_today.map_or(most, |l| most.min(l.max(0)))
             }
+            Move::FactionIn => self.held.max(0),
+            Move::FactionOut => self.faction.as_ref().filter(|f| f.may_take).map_or(0, |f| f.treasury.max(0)),
         }
     }
 }
@@ -272,20 +323,38 @@ fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, statement: &[nvf
     let or = |key: &str| if result.is_empty() { t(key, &[]) } else { result.to_string() };
     let (rows, note, amount, result) = match at {
         At::Main => (
-            vec![
-                (t("bank.menu-deposit", &[]), open && s.held > 0),
-                (t("bank.menu-withdraw", &[]), open && s.balance > 0),
-                (t("bank.menu-transfer", &[]), open && s.balance > 0),
-                (t("bank.menu-statement", &[]), true),
-            ]
-            .into_iter()
-            .chain(s.greeting.as_ref().map(|_| (t("bank.menu-vault", &[]), true)))
-            .chain([(t("bank.menu-exit", &[]), true)])
-            .collect(),
+            main_rows(s.greeting.is_some(), s.faction.is_some())
+                .into_iter()
+                .map(|r| match r {
+                    MainRow::Deposit => (t("bank.menu-deposit", &[]), open && s.held > 0),
+                    MainRow::Withdraw => (t("bank.menu-withdraw", &[]), open && s.balance > 0),
+                    MainRow::Transfer => (t("bank.menu-transfer", &[]), open && s.balance > 0),
+                    MainRow::Statement => (t("bank.menu-statement", &[]), true),
+                    MainRow::Vault => (t("bank.menu-vault", &[]), true),
+                    MainRow::Treasury => (t("bank.menu-faction", &[]), true),
+                    MainRow::FactionVault => (t("bank.menu-faction-vault", &[]), true),
+                    MainRow::Exit => (t("bank.menu-exit", &[]), true),
+                })
+                .collect(),
             Vec::new(),
             None,
             result.to_string(),
         ),
+        At::Faction => {
+            let f = s.faction.as_ref();
+            let may = f.is_some_and(|f| f.may_take);
+            if let Some(f) = f {
+                body.push(t("bank.faction-of", &[("name", &f.name), ("rank", &super::factions::rank_name(f.rank))]));
+                body.push(t("bank.faction-treasury", &[("caps", &f.treasury)]));
+                if !may {
+                    body.push(t("bank.faction-no-take", &[]));
+                }
+            }
+            let mut note: Vec<String> = f.map(|f| f.ledger.iter().take(STATEMENT).cloned().collect()).unwrap_or_default();
+            note.insert(0, t(if note.is_empty() { "bank.faction-ledger-none" } else { "bank.faction-ledger-head" }, &[]));
+            let rows = vec![(t("bank.faction-put", &[]), f.is_some() && s.held > 0), (t("bank.faction-take", &[]), may && f.is_some_and(|f| f.treasury > 0)), back];
+            (rows, note, None, or(if f.is_some() { "bank.faction-ask" } else { "bank.faction-none" }))
+        }
         At::Pick(m) => {
             let ask = match m {
                 Move::Deposit => {
@@ -301,6 +370,17 @@ fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, statement: &[nvf
                     body.extend(fee(s.rules.transfer_fee, "bank.transfer-fee"));
                     body.extend(s.left_today.map(|left| t("bank.left-today", &[("left", &left.max(0))])));
                     "bank.ask-transfer"
+                }
+                Move::FactionIn | Move::FactionOut => {
+                    if let Some(f) = &s.faction {
+                        body.push(t("bank.faction-of", &[("name", &f.name), ("rank", &super::factions::rank_name(f.rank))]));
+                        body.push(t("bank.faction-treasury", &[("caps", &f.treasury)]));
+                    }
+                    if m == Move::FactionIn {
+                        "bank.ask-faction-in"
+                    } else {
+                        "bank.ask-faction-out"
+                    }
                 }
             };
             let mut rows = amounts(s.max(m));
@@ -325,6 +405,8 @@ fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, statement: &[nvf
                     body.push(t("bank.transfer-to", &[("name", &to_name)]));
                     "bank.amount-transfer"
                 }
+                Move::FactionIn => "bank.amount-faction-in",
+                Move::FactionOut => "bank.amount-faction-out",
             };
             let prompt = t(key, &[("max", &max)]);
             (Vec::new(), Vec::new(), Some((1, max, 0)), if result.is_empty() { prompt } else { format!("{result} {prompt}") })
@@ -447,8 +529,10 @@ pub(in crate::online) fn terminals_server(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     mut progress: Option<ResMut<nvf_play::online::progress::OnlineProgress>>,
+    mut factions: ResMut<super::factions::Factions>,
 ) {
     let online_state = &mut *online_state;
+    let factions = &mut *factions;
     let chars = &mut *chars;
     let persist = &mut *persist;
     let heard = std::mem::take(&mut online_state.repl.term_in);
@@ -660,6 +744,8 @@ pub(in crate::online) fn terminals_server(
         };
         // The players on the server, for the recipients' page: account and name.
         let online: Vec<(u32, String)> = sessions.iter().filter(|e| e.closing.is_none() && e.id != id).filter_map(|e| chars.characters.public_of(e.id).map(|a| (a, chars.characters.banks.name_of(a)))).collect();
+        // The player's faction as this command found it (§26.135).
+        let mine = factions.mine(account);
         // What the page shows, read now.
         let seen = |chars: &mut crate::online::ServerCharacters, world: &mut fnv_sim::World<'_>, at: At, screen: &mut Screen| -> Seen {
             let banks = &mut chars.characters.banks;
@@ -685,7 +771,7 @@ pub(in crate::online) fn terminals_server(
             let held = live.inventory(Holder::Player(id)).map_or(0, |i| i64::from(i.free_count(FormId(CAPS))));
             let greeting = banker.as_ref().map(|b| greeting(l, &b.bank, &b.shown, &name));
             let bank = banker.as_ref().map_or_else(|| settings.name.clone(), |b| b.shown.clone());
-            Seen { name, bank, balance, held, frozen, rules: settings.rules, to, choices, left_today, greeting }
+            Seen { name, bank, balance, held, frozen, rules: settings.rules, to, choices, left_today, greeting, faction: mine.clone() }
         };
         let statement = |chars: &crate::online::ServerCharacters| chars.characters.banks.recent(account, STATEMENT);
         let n = t.page_number();
@@ -739,6 +825,7 @@ pub(in crate::online) fn terminals_server(
                 screen.at = match at {
                     At::Amount(m) => At::Pick(m),
                     At::Pick(Move::Transfer(_)) => At::Recipients,
+                    At::Pick(Move::FactionIn | Move::FactionOut) => At::Faction,
                     At::Confirm(to, _) => At::Pick(Move::Transfer(to)),
                     _ => At::Main,
                 };
@@ -747,17 +834,29 @@ pub(in crate::online) fn terminals_server(
             }
             (Asked::Row(row), At::Main) => {
                 screen.result.clear();
-                match row {
-                    0 => screen.at = At::Pick(Move::Deposit),
-                    1 => screen.at = At::Pick(Move::Withdraw),
-                    2 => screen.at = At::Recipients,
-                    3 => screen.at = At::Statement,
-                    // A banker's vault: its bank's vault container near the banker opens.
-                    4 if banker.is_some() => {
+                match main_rows(banker.is_some(), mine.is_some()).get(usize::from(row)).copied().unwrap_or(MainRow::Exit) {
+                    MainRow::Deposit => screen.at = At::Pick(Move::Deposit),
+                    MainRow::Withdraw => screen.at = At::Pick(Move::Withdraw),
+                    MainRow::Transfer => screen.at = At::Recipients,
+                    MainRow::Statement => screen.at = At::Statement,
+                    MainRow::Treasury => screen.at = At::Faction,
+                    // A banker's vault, the player's own or its faction's: its bank's vault
+                    // container near the banker opens.
+                    row @ (MainRow::Vault | MainRow::FactionVault) if banker.is_some() => {
                         let b = banker.as_ref().expect("a banker");
+                        let faction = if row == MainRow::FactionVault { mine.as_ref() } else { None };
                         match vault_near(&sim.world, rt, &chars.characters.banks, reference, &b.bank) {
                             Some(c) => {
-                                info!("terminals: {who} opens its vault at {} through the banker {reference:08X}: container {c:08X}", b.bank);
+                                match faction {
+                                    Some(f) => {
+                                        info!("terminals: {who} opens the vault of the faction {} at {} through the banker {reference:08X}: container {c:08X}", f.name, b.bank);
+                                        online_state.stash.faction_vaults.insert((id, c), f.id);
+                                    }
+                                    None => {
+                                        info!("terminals: {who} opens its vault at {} through the banker {reference:08X}: container {c:08X}", b.bank);
+                                        online_state.stash.faction_vaults.remove(&(id, c));
+                                    }
+                                }
                                 online_state.stash.by_banker.insert((id, c), reference);
                                 t.open.remove(&(id, reference));
                                 send(closing(reference));
@@ -775,6 +874,16 @@ pub(in crate::online) fn terminals_server(
                         send(closing(reference));
                         continue;
                     }
+                }
+                None
+            }
+            (Asked::Row(row), At::Faction) => {
+                screen.result.clear();
+                match row {
+                    0 => screen.at = At::Pick(Move::FactionIn),
+                    1 if mine.as_ref().is_some_and(|f| f.may_take) => screen.at = At::Pick(Move::FactionOut),
+                    1 => screen.result = lang::text(l, "bank.faction-no-take", &[]),
+                    _ => screen.at = At::Main,
                 }
                 None
             }
@@ -801,6 +910,7 @@ pub(in crate::online) fn terminals_server(
                 } else {
                     screen.at = match m {
                         Move::Transfer(_) => At::Recipients,
+                        Move::FactionIn | Move::FactionOut => At::Faction,
                         _ => At::Main,
                     };
                     screen.result.clear();
@@ -846,19 +956,38 @@ pub(in crate::online) fn terminals_server(
             refuse(screen, &lang::text(l, "bank.combat", &[]), chars, &mut sim.world);
             continue;
         }
+        // The faction's treasury (§26.135): the factions' own move, its page again.
+        if matches!(m, Move::FactionIn | Move::FactionOut) {
+            let put = m == Move::FactionIn;
+            let caps = u32::try_from(amount).unwrap_or(0);
+            let said = factions.bank_move(chars, persist, &mut sim.world, actors.clone(), id, &who, caps, put);
+            info!("terminals: {who} {} {amount} caps {} its faction's treasury at {reference:08X}: {}", if put { "puts" } else { "takes" }, if put { "into" } else { "out of" }, match &said {
+                Ok(_) => "done".to_string(),
+                Err(why) => format!("refused: {why}"),
+            });
+            screen.at = if said.is_ok() { At::Faction } else { screen.at };
+            screen.page = n;
+            screen.result = match said {
+                Ok(t) | Err(t) => t,
+            };
+            let mut s = seen(chars, &mut sim.world, screen.at, screen);
+            s.faction = factions.mine(account);
+            send(page(screen.at, n, reference, &s, &screen.result, &statement(chars), l));
+            continue;
+        }
         let base = held_now;
         let result = |d: &Done| -> String {
             let key = match m {
                 Move::Deposit => "bank.deposited",
                 Move::Withdraw if d.quote.fee > 0 => "bank.withdrew-fee",
                 Move::Withdraw => "bank.withdrew",
-                Move::Transfer(_) => "bank.sent",
+                Move::Transfer(_) | Move::FactionIn | Move::FactionOut => "bank.sent",
             };
             let to = base.to.as_ref().map_or_else(String::new, |t| t.0.clone());
             lang::text(l, key, &[("credit", &d.quote.credit), ("amount", &d.quote.amount), ("fee", &d.quote.fee), ("balance", &d.balance), ("name", &to)])
         };
         let reply = |d: &Done| {
-            let s = Seen { balance: d.balance, held: d.held, name: base.name.clone(), bank: base.bank.clone(), frozen: base.frozen, rules: base.rules, to: None, choices: Vec::new(), left_today: None, greeting: base.greeting.clone() };
+            let s = Seen { balance: d.balance, held: d.held, name: base.name.clone(), bank: base.bank.clone(), frozen: base.frozen, rules: base.rules, to: None, choices: Vec::new(), left_today: None, greeting: base.greeting.clone(), faction: base.faction.clone() };
             Some(repl::pack_term(&Term::Page(page(At::Main, n, reference, &s, &result(d), &[], l))))
         };
         let outcome = match m {
@@ -877,12 +1006,12 @@ pub(in crate::online) fn terminals_server(
         let what = match m {
             Move::Deposit => "deposit",
             Move::Withdraw => "withdrawal",
-            Move::Transfer(_) => "transfer",
+            Move::Transfer(_) | Move::FactionIn | Move::FactionOut => "transfer",
         };
         match outcome {
             Ok(done) => {
                 chars.characters.recount(id, CAPS);
-                info!("terminals: {who} {} {} at {reference:08X}: balance {}, caps on the character {}", match m { Move::Deposit => "deposits", Move::Withdraw => "withdraws", Move::Transfer(_) => "transfers" }, done.quote.amount, done.balance, done.held);
+                info!("terminals: {who} {} {} at {reference:08X}: balance {}, caps on the character {}", match m { Move::Deposit => "deposits", Move::Withdraw => "withdraws", Move::Transfer(_) | Move::FactionIn | Move::FactionOut => "transfers" }, done.quote.amount, done.balance, done.held);
                 screen.at = At::Main;
                 screen.page = n;
                 screen.result.clear();
@@ -1090,7 +1219,7 @@ mod tests {
     /// terminal's has neither.
     #[test]
     fn a_bankers_page_greets_and_offers_the_vault() {
-        let seen = |greeting: Option<&str>| Seen { name: "Benny".into(), bank: "Goodsprings Bank".into(), balance: 10, held: 5, frozen: false, rules: Rules::default(), to: None, choices: Vec::new(), left_today: None, greeting: greeting.map(str::to_string) };
+        let seen = |greeting: Option<&str>| Seen { name: "Benny".into(), bank: "Goodsprings Bank".into(), balance: 10, held: 5, frozen: false, rules: Rules::default(), to: None, choices: Vec::new(), left_today: None, greeting: greeting.map(str::to_string), faction: None };
         let p = page(At::Main, 3, 7, &seen(Some("Welcome, Benny.")), "", &[], "en");
         assert_eq!(p.body.first().map(String::as_str), Some("Welcome, Benny."));
         assert_eq!(p.header, vec!["Goodsprings Bank".to_string()]);
@@ -1099,6 +1228,23 @@ mod tests {
         let p = page(At::Main, 3, 7, &seen(None), "", &[], "en");
         assert_eq!(p.rows.len(), 5);
         assert!(!p.body.iter().any(|l| l.contains("Welcome")));
+        // One of a faction (§26.135): the treasury's row, and a banker's the faction's vault.
+        let mine = super::super::factions::Mine { id: 1, name: "Khans".into(), rank: super::super::factions::MEMBER, treasury: 300, may_take: false, ledger: vec!["today - Ann put in 300 caps".into()] };
+        let of = |greeting: Option<&str>| Seen { faction: Some(mine.clone()), ..seen(greeting) };
+        let p = page(At::Main, 3, 7, &of(Some("Welcome, Benny.")), "", &[], "en");
+        let labels: Vec<&str> = p.rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(labels[4..], [lang::text("en", "bank.menu-vault", &[]), lang::text("en", "bank.menu-faction", &[]), lang::text("en", "bank.menu-faction-vault", &[]), lang::text("en", "bank.menu-exit", &[])]);
+        let p = page(At::Main, 3, 7, &of(None), "", &[], "en");
+        assert_eq!((p.rows.len(), p.rows[4].0.clone()), (6, lang::text("en", "bank.menu-faction", &[])));
+        assert_eq!(main_rows(false, true), [MainRow::Deposit, MainRow::Withdraw, MainRow::Transfer, MainRow::Statement, MainRow::Treasury, MainRow::Exit]);
+        // Its page: the sum, the ins and outs; a member puts in and takes nothing out.
+        let p = page(At::Faction, 4, 7, &of(None), "", &[], "en");
+        assert!(p.body.iter().any(|l| l.contains("Khans")) && p.body.iter().any(|l| l.contains("300")));
+        assert_eq!(p.note.last().map(String::as_str), Some("today - Ann put in 300 caps"));
+        assert_eq!(p.rows.iter().map(|r| r.1).collect::<Vec<_>>(), [true, false, true]);
+        let officer = Seen { faction: Some(super::super::factions::Mine { may_take: true, ..mine.clone() }), ..seen(None) };
+        assert_eq!((officer.max(Move::FactionOut), officer.max(Move::FactionIn), of(None).max(Move::FactionOut)), (300, 5, 0));
+        assert_eq!(page(At::Faction, 4, 7, &officer, "", &[], "en").rows.iter().map(|r| r.1).collect::<Vec<_>>(), [true, true, true]);
         let g = greeting("ru", "NVFBankVaultBank", "Банк Гудспрингса", "Бенни");
         assert!(g.contains("Банк Гудспрингса") && g.contains("Бенни"), "{g}");
     }
