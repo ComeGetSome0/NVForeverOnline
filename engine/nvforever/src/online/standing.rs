@@ -99,6 +99,16 @@ pub fn standing_client(online_state: Res<OnlineState>, mut pres: ResMut<crate::o
         nvf_play::online::quick_use::set_rules(quick);
     }
     let now = pres.standing.filter(|_| online_state.server_heard());
+    // On a server godmode is its word alone: this game's own setting (kept on in its file,
+    // or turned on in its settings page) would leave its Action Points unspent and its
+    // hits untaken here while the server counts them (seen live, §26.142).
+    if now.is_some_and(|s| !s.1) && nvf_play::combat::god_mode() {
+        nvf_play::combat::set_god_mode(false);
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            rt.game.toggles.god_mode = false;
+        }
+        info!("standing: this game's own godmode is off: the server's word");
+    }
     if now == *applied {
         return;
     }

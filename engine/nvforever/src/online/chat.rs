@@ -89,13 +89,19 @@ pub(in crate::online) fn help(link: &nvf_net::net::Link, to: nvf_net::sessions::
     }
 }
 
+/// The most letters of a help line: the chat does not wrap, and a longer one runs off the
+/// right of a 16:9 screen (seen live, §26.142).
+const HELP_CHARS: usize = 90;
+
 /// `text` as chat lines: one for each of its lines, and one more each time a line would
-/// pass [`repl::CHAT_MAX`] bytes, cut after the last comma (else space) that fits.
+/// pass [`HELP_CHARS`] letters (or [`repl::CHAT_MAX`] bytes), cut after the last comma
+/// (else space) that fits.
 fn help_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for mut rest in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        while rest.len() > repl::CHAT_MAX {
-            let mut end = repl::CHAT_MAX;
+        // Two bytes a letter at most in the server's languages: within CHAT_MAX's 200.
+        while let Some((end, _)) = rest.char_indices().nth(HELP_CHARS) {
+            let mut end = end.min(repl::CHAT_MAX);
             while !rest.is_char_boundary(end) {
                 end -= 1;
             }

@@ -552,7 +552,7 @@ pub(in crate::online) fn building_server(
                     let scripted = sim.world.forms.get(base).is_some_and(|f| f.script.is_some());
                     let sig = sim.world.forms.sig(base).unwrap_or(*b"NONE");
                     let model = nvf_play::script::with_world(rt, sim, |rt| fnv_game::nif_blocks::model_of(&rt.game, base));
-                    let what = nvf_play::menu::model::display_name(sim.world.forms, base);
+                    let what = nvf_play::online::build::thing_name(sim.world.forms, base, model.as_deref());
                     if !nvf_play::online::build::hideable(sig, model.as_deref(), scripted, fixed) {
                         say(s, "cannot-hide", &[("item", &what)]);
                         continue;

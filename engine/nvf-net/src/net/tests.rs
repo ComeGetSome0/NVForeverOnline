@@ -28,8 +28,13 @@ fn an_inventory_sum_is_its_counts() {
 #[test]
 fn intents_out_of_range_are_dropped() {
     let mut b = Vec::new();
-    put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::MODS + 1, 1, 1)] });
+    put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::QUICK + 1, 1, 1)] });
     assert!(get_progress(&mut Reader(&b)).is_none());
+    // The last kind reads: a message is dropped whole, its uses with it.
+    let mut b = Vec::new();
+    let quick = Progress::Intents { serial: 1, list: vec![(intent::QUICK, 1, 1), (intent::USE, 1, 1)] };
+    put_progress(&mut b, &quick);
+    assert_eq!(get_progress(&mut Reader(&b)), Some(quick));
     let mut b = Vec::new();
     put_progress(&mut b, &Progress::Intents { serial: 1, list: vec![(intent::USE, 1, 1); INTENTS_MAX + 5] });
     assert!(matches!(get_progress(&mut Reader(&b)), Some(Progress::Intents { list, .. }) if list.len() == INTENTS_MAX));

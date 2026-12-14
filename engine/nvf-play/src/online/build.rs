@@ -108,6 +108,33 @@ pub fn hideable(sig: [u8; 4], model: Option<&str>, scripted: bool, fixed: bool) 
     }
 }
 
+/// A thing's name for the player: its own, else words out of its model's file name (most
+/// clutter has no name; `Clutter\\Office\\OfficeDesk01.nif` reads "Office Desk") [design].
+pub fn thing_name(forms: &fnv_sim::FormStore, base: FormId, model: Option<&str>) -> String {
+    let named = forms.get(base).and_then(|b| b.name.clone()).filter(|n| !n.trim().is_empty());
+    named.or_else(|| model.map(model_words).filter(|w| !w.is_empty())).unwrap_or_else(|| crate::menu::model::display_name(forms, base))
+}
+
+/// A model's file name as words: no folders, no digits, parted where a capital starts.
+fn model_words(model: &str) -> String {
+    let file = model.rsplit(['\\', '/']).next().unwrap_or(model);
+    let stem: Vec<char> = file.rsplit_once('.').map_or(file, |f| f.0).chars().collect();
+    let mut out = String::new();
+    for (i, &c) in stem.iter().enumerate() {
+        if !c.is_alphabetic() {
+            out.push(' ');
+            continue;
+        }
+        let after_lower = i > 0 && stem[i - 1].is_lowercase();
+        let starts_word = i > 0 && stem[i - 1].is_uppercase() && stem.get(i + 1).is_some_and(|n| n.is_lowercase());
+        if c.is_uppercase() && (after_lower || starts_word) {
+            out.push(' ');
+        }
+        if out.is_empty() { out.extend(c.to_uppercase()) } else { out.push(c) }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What Delete does to a thing picked in the selecting mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
@@ -343,7 +370,7 @@ pub fn probe_box(lo: [f32; 3], hi: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
 }
 
 /// The mode's keys (module notes).
-fn input(mut build: ResMut<Build>, keys: Res<ButtonInput<KeyCode>>, mut typed: MessageReader<KeyboardInput>, state: Res<State<crate::PlayState>>, capture: Option<Res<crate::bindings::KeyboardCapture>>) {
+fn input(mut build: ResMut<Build>, keys: Res<ButtonInput<KeyCode>>, mut typed: MessageReader<KeyboardInput>, state: Res<State<crate::PlayState>>, capture: Option<Res<crate::bindings::KeyboardCapture>>, menu_key: Option<ResMut<crate::flashlight::MenuKeyHold>>) {
     let events: Vec<KeyboardInput> = typed.read().cloned().collect();
     let b = &mut *build;
     if b.items.is_empty() || *state.get() != crate::PlayState::Playing {
@@ -363,6 +390,10 @@ fn input(mut build: ResMut<Build>, keys: Res<ButtonInput<KeyCode>>, mut typed: M
         return;
     }
     if keys.just_pressed(SELECT_KEY) {
+        // Tab is the Pip-Boy's key too: not this press (seen live, §26.142).
+        if let Some(mut m) = menu_key {
+            m.consume();
+        }
         b.select = !b.select;
         info!("build mode: {}", if b.select { "selecting" } else { "placing" });
         return;
@@ -539,7 +570,7 @@ fn pick(b: &Build, player: &Player, phys: &mut PhysState, control: Option<&crate
             Pick::Stays
         }
     };
-    let name = b.items.iter().find(|i| r.is_dynamic() && i.base == base.0).map_or_else(|| crate::menu::model::display_name(sim.world.forms, base), |i| i.name.clone());
+    let name = b.items.iter().find(|i| r.is_dynamic() && i.base == base.0).map_or_else(|| thing_name(sim.world.forms, base, object.as_ref().and_then(|o| o.model.as_deref())), |i| i.name.clone());
     Some(Picked { r: r.0, name, pick, pos, rot, scale, bounds: object.and_then(|o| o.bounds) })
 }
 
@@ -1008,6 +1039,14 @@ mod tests {
         assert!(!hideable(*b"ACTI", Some("Clutter\\Radio.nif"), false, false));
         assert!(!hideable(*b"FURN", Some("Furniture\\Bed.nif"), true, false), "scripted");
         assert!(!hideable(*b"CONT", None, false, true), "fixed");
+    }
+
+    /// A thing with no name is called by its model's file.
+    #[test]
+    fn a_model_file_reads_as_words() {
+        assert_eq!(model_words("Clutter\\Office\\OfficeDesk01.nif"), "Office Desk");
+        assert_eq!(model_words("architecture/shack/NVShackWall_02.NIF"), "NV Shack Wall");
+        assert_eq!(model_words("clutter\\bucket01.nif"), "Bucket");
     }
 
     /// A reference's box follows its scale; with no turn, the corners are the box's own.

@@ -509,7 +509,7 @@ pub(super) fn get_progress(r: &mut Reader) -> Option<Progress> {
                 return None;
             }
             let list = (0..n).map(|_| Some((r.u8()?, r.u32()?, r.u32()? as i32))).collect::<Option<Vec<_>>>()?;
-            if list.iter().any(|&(k, _, _)| k > intent::MODS) {
+            if list.iter().any(|&(k, _, _)| k > intent::QUICK) {
                 return None;
             }
             Progress::Intents { serial, list }
