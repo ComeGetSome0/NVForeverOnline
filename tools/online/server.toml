@@ -254,7 +254,8 @@ enabled = true
 price = 5000
 # The most members in one faction (2 to 64).
 max-members = 30
-# Who takes caps out of a faction's treasury (section 26.129; any member puts caps in):
+# Who takes caps out of a faction's treasury and items out of its vault, both at a bank
+# (sections 26.129, 26.135; any member puts in):
 # 'leader', 'officer' (the officers and the leader) or 'member' (anyone of it).
 treasury-withdraw = 'officer'
 

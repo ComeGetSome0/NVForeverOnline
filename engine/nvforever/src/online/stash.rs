@@ -121,6 +121,10 @@ pub struct Stashes {
     /// The server: the vaults a banker opened for a player (§26.105), each with its
     /// banker: its takes and puts are within reach when the banker is.
     pub(in crate::online) by_banker: BTreeMap<(SessionId, u32), u32>,
+    /// The server: the vaults a banker opened for a player as its faction's (§26.135),
+    /// each with the faction: the player sees and moves the faction's vault there, not its
+    /// own, until it closes it.
+    pub(in crate::online) faction_vaults: BTreeMap<(SessionId, u32), u32>,
     /// The client: the server's contents of the containers it told of (a glance or a
     /// view), their glances' pages, those to put in this game's world, whether
     /// `nvf_play::menu::OnlineTrade::held` is behind, and when the world was last held
@@ -217,6 +221,18 @@ pub(in crate::online) fn vault_of(world: &fnv_sim::World<'_>, rt: &nvf_play::scr
     rt.game.data.edid_of.get(&base).filter(|e| is(e)).cloned()
 }
 
+/// The vault account player `session` (its own `own`) uses at vault container `c`: its
+/// faction's when a banker opened that one for it (§26.135), else its own. Refused when it
+/// is of that faction no more, or, taking out (`take`), when its rank does not take out.
+fn faction_vault(st: &Stashes, factions: &super::factions::Factions, session: SessionId, c: u32, own: u32, take: bool) -> Result<u32, String> {
+    let Some(&f) = st.faction_vaults.get(&(session, c)) else { return Ok(own) };
+    match factions.mine(own) {
+        Some(m) if m.id == f && (m.may_take || !take) => Ok(super::server::factions::vault_account(f)),
+        Some(m) if m.id == f => Err(format!("a {} of {} does not take out of its vault", super::server::factions::rank_name(m.rank), m.name)),
+        _ => Err("not of that faction now".to_string()),
+    }
+}
+
 /// A container's database owner name.
 pub(super) fn owner(c: u32) -> String {
     format!("{c:#010X}")
@@ -244,6 +260,7 @@ pub fn share_containers_server(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut scripts: Option<NonSendMut<super::scripting::Scripts>>,
+    factions: Res<super::factions::Factions>,
 ) {
     let srepl = &mut *srepl;
     let chars = &mut *chars;
@@ -436,13 +453,22 @@ pub fn share_containers_server(
                 let Some(session) = sessions.if_live(id) else { continue };
                 // A bank's vault (§26.83): the player's own, once its character is here.
                 if let Some(bank) = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| vault_of(&sim.world, rt, &chars.characters.banks, container)) {
-                    let Some(account) = chars.characters.public_of(session) else {
+                    let Some(own) = chars.characters.public_of(session) else {
                         warn!("stash: {} opened the vault {bank} before its character came: not shown", name(id));
                         continue;
                     };
+                    // Its faction's, when a banker opened that one (§26.135) and it is of it still.
+                    let account = match faction_vault(st, &factions, session, container, own, false) {
+                        Ok(a) => a,
+                        Err(why) => {
+                            warn!("stash: {} opened its faction's vault at {bank}: {why}: not shown", name(id));
+                            st.faction_vaults.remove(&(session, container));
+                            continue;
+                        }
+                    };
                     let b = chars.characters.banks.bank_no(&bank);
                     let held = chars.characters.banks.vault(account, b).map_or(0, |i| i.len());
-                    info!("stash: {} opens its vault at {bank} ({container:#010X}): {held} stacks", name(id));
+                    info!("stash: {} opens {} vault at {bank} ({container:#010X}): {held} stacks", name(id), if account == own { "its" } else { "its faction's" });
                     st.vaults.insert(container, b);
                 }
                 st.watchers.entry(container).or_default().insert(session);
@@ -451,6 +477,10 @@ pub fn share_containers_server(
             Stash::Close { container } => {
                 if let (Some(w), Some(session)) = (st.watchers.get_mut(&container), sessions.if_live(id)) {
                     w.remove(&session);
+                }
+                // A faction's vault is the faction's only while it is open (§26.135).
+                if let Some(session) = sessions.if_live(id) {
+                    st.faction_vaults.remove(&(session, container));
                 }
             }
             Stash::Take { serial, container, item, count } | Stash::Put { serial, container, item, count } if count > 0 => {
@@ -512,9 +542,22 @@ pub fn share_containers_server(
                 let mut there = Holder::Container(c);
                 let mut reach = reach.map(|_| ());
                 if let Some(bank) = &vault {
-                    match sessions.if_live(id).and_then(|s| chars.characters.public_of(s)) {
-                        None => reach = Err("no character for the player here".into()),
-                        Some(account) => {
+                    let account = match sessions.if_live(id).and_then(|s| Some((s, chars.characters.public_of(s)?))) {
+                        None => Err("no character for the player here".to_string()),
+                        // Its faction's (§26.135): any member puts in, the ranks of
+                        // `treasury-withdraw` take out.
+                        Some((session, own)) => faction_vault(st, &factions, session, container, own, !put),
+                    };
+                    let at_faction = sessions.if_live(id).is_some_and(|s| st.faction_vaults.contains_key(&(s, container)));
+                    if let (Err(why), true, false) = (&account, at_faction, put) {
+                        let l = online_state.langs.get(&id).map_or(super::server::lang::ENGLISH, String::as_str);
+                        let who = super::server::factions::withdrawers(super::server::factions::settings().withdraw_rank);
+                        link.send_to(id, repl::pack_notice(&super::server::lang::text(l, "bank.faction-vault-no-take", &[("who", &who)])));
+                        info!("stash: {} at its faction's vault: {why}", name(id));
+                    }
+                    match account {
+                        Err(why) => reach = Err(why),
+                        Ok(account) => {
                             let b = chars.characters.banks.bank_no(bank);
                             st.vaults.insert(container, b);
                             there = Holder::Vault(account, b);
@@ -698,8 +741,8 @@ pub fn share_containers_server(
     // would take back, and the answer always comes before the view.
     let unsaved = persist.ops.unsaved_containers();
     let unsaved_vaults = persist.ops.unsaved_vaults();
-    // A vault's view is the player's own (§26.83).
-    let vault_for = |c: u32, s: SessionId| st.vaults.get(&c).and_then(|b| chars.characters.public_of(s).map(|a| (a, *b)));
+    // A vault's view is the player's own (§26.83), or its faction's (§26.135).
+    let vault_for = |c: u32, s: SessionId| st.vaults.get(&c).and_then(|b| chars.characters.public_of(s).map(|own| (st.faction_vaults.get(&(s, c)).map_or(own, |f| super::server::factions::vault_account(*f)), *b)));
     views_for.retain(|&(c, id)| {
         let wait = unsaved.contains(&c) || vault_for(c, id).is_some_and(|v| unsaved_vaults.contains(&v));
         if wait {
@@ -1100,6 +1143,7 @@ impl Stashes {
         self.owed.retain(|(_, id)| *id != s);
         self.glanced.remove(&s);
         self.by_banker.retain(|(o, _), _| *o != s);
+        self.faction_vaults.retain(|(o, _), _| *o != s);
     }
 }
 

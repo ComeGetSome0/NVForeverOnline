@@ -33,11 +33,21 @@
 //! which rank and up takes them out (the officers and the leader by default), into what
 //! it carries. Each is one operation on the member's caps (`ops`) and the treasury's new
 //! figure written at once (`nvf_store`, schema 16: `faction_treasury`; who and how much
-//! in `faction_log`). The window's Treasury opens its own page: the sum, the caps the
-//! member carries, the last [`LEDGER`] ins and outs, an amount to type, Put in and Take
-//! out. The members in the world are told of each. A faction disbanded by its leader
-//! hands its treasury to that leader; by the operator, to the leader when it is in the
-//! world (else the caps are gone, and the log says how many).
+//! in `faction_log`). **It is reached only at a bank** (the owner, 2026-12-14: "the
+//! faction's treasury only through the bank"): a bank terminal's or a banker's page
+//! Faction treasury (`online::terminals`, [`Factions::bank_move`]); the factions' window
+//! only reads its sum. The members in the world are told of each move. A faction
+//! disbanded by its leader hands its treasury to that leader; by the operator, to the
+//! leader when it is in the world (else the caps are gone, and the log says how many).
+//!
+//! **The faction's vault** (§26.135; the owner, 2026-12-14): items a faction keeps at a
+//! bank, as a player's own vault is kept (each bank its own, the bank's limits), opened
+//! by a banker's Faction vault. It is the bank's [`Holder::Vault`](super::ops::Holder)
+//! of the account [`vault_account`] (the faction's number with the top bit set: no
+//! character has one so high). Any member puts in; the ranks that take caps out of the
+//! treasury take items out (`stash`, [`Factions::mine`]). A faction whose vault holds
+//! anything is not disbanded by its leader until it is emptied; the operator's disband
+//! leaves its items kept, and says so.
 //!
 //! **The faction's chat** (§26.129): a line on the chat's third channel
 //! (`repl::chat_channel::FACTION`: Tab in the chat box of one of a faction, or `/f
@@ -47,8 +57,8 @@
 //! Members hurt each other as any two players do [the owner, 2026-12-13: harm between a
 //! faction's members stays on, always; there is no setting for it].
 //!
-//! The chat's `/faction`: nothing (the window), `accept`, `decline`, `invite <player>`,
-//! `deposit <caps>`, `withdraw <caps>`; `/f <words>` says them to the faction.
+//! The chat's `/faction`: nothing (the window), `accept`, `decline`, `invite <player>`;
+//! `/f <words>` says them to the faction.
 //! The operator's: `factions`, `faction info <name>`, `faction disband <name>`.
 //!
 //! The words are this game's own, in English: the interface's font draws no Cyrillic yet,
@@ -78,10 +88,9 @@ pub const WINDOW: &str = "faction";
 const W_MAIN: &str = "faction";
 const W_INVITE: &str = "faction-invite";
 const W_CONFIRM: &str = "faction-confirm";
-const W_TREASURY: &str = "faction-treasury";
 /// The most caps a treasury holds [design].
 const TREASURY_MAX: i64 = 1_000_000_000;
-/// The treasury's last ins and outs held, and shown on its page.
+/// The treasury's last ins and outs held, and shown on the bank's page of it.
 const LEDGER: usize = 20;
 
 /// Real seconds an invitation waits for its answer.
@@ -128,7 +137,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("enabled", "the players found factions of their own: on or off (on by default)"),
     ("price", "caps a faction is founded for (0 to 10000000; 5000 by default)"),
     ("max-members", "the most members in one faction (2 to 64; 30 by default)"),
-    ("treasury-withdraw", "who takes caps out of a faction's treasury: leader, officer (the officers and the leader; the default) or member (anyone of it)"),
+    ("treasury-withdraw", "who takes caps out of a faction's treasury and items out of its vault, at a bank: leader, officer (the officers and the leader; the default) or member (anyone of it)"),
 ];
 
 /// `[faction]`'s keys as settings: an unknown key or a bad value is an error naming it. A
@@ -181,18 +190,12 @@ pub fn rank_name(rank: u8) -> &'static str {
 }
 
 /// Who takes caps out of a treasury when the least rank for it is `rank`, in words.
-fn withdrawers(rank: u8) -> &'static str {
+pub(in crate::online) fn withdrawers(rank: u8) -> &'static str {
     match rank {
         LEADER => "the leader",
         OFFICER => "the leader and the officers",
         _ => "any member",
     }
-}
-
-/// The caps typed: a whole number, 1 to what one operation moves.
-fn amount(typed: &str) -> Option<u32> {
-    let digits: String = typed.trim().chars().filter(|c| !matches!(c, ' ' | ',' | '_')).collect();
-    digits.parse().ok().filter(|n: &u32| *n >= 1 && i32::try_from(*n).is_ok())
 }
 
 /// A faction's name as kept: its spaces single, [`NAME_MIN`] to
@@ -685,6 +688,34 @@ impl Rows {
     }
 }
 
+/// The account of faction `id`'s vault at a bank (module notes): its number with the top
+/// bit set, which no character's public id reaches.
+pub(in crate::online) const fn vault_account(id: u32) -> u32 {
+    VAULT_ACCOUNT | id
+}
+
+/// The top bit of a faction's vault's account ([`vault_account`]).
+pub(in crate::online) const VAULT_ACCOUNT: u32 = 0x8000_0000;
+
+/// The banks at which faction `id`'s vault holds anything, by their names.
+fn vault_banks(banks: &super::bank::Banks, id: u32) -> Vec<String> {
+    banks.vaults_of(vault_account(id)).into_iter().map(|(b, _)| b).collect()
+}
+
+/// What a bank shows of a character's faction (module notes; `online::terminals`,
+/// `stash`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::online) struct Mine {
+    pub id: u32,
+    pub name: String,
+    pub rank: u8,
+    pub treasury: i64,
+    /// Its rank takes caps out of the treasury and items out of the vault.
+    pub may_take: bool,
+    /// The treasury's last ins and outs, newest first, as lines at `wall`.
+    pub ledger: Vec<String>,
+}
+
 /// The factions' state (each frame on a server).
 #[derive(Resource, Default)]
 pub struct Factions {
@@ -694,11 +725,84 @@ pub struct Factions {
     pub(in crate::online) lines: Vec<(SessionId, String)>,
     /// What players said on the faction's channel (`chat`), by sender.
     pub(in crate::online) said: Vec<(SessionId, String)>,
+    /// Words for a faction's members in the world but one (a public id), told by the next
+    /// frame: (faction, but, words).
+    tells: Vec<(u32, u32, String)>,
     views: BTreeMap<SessionId, View>,
     /// The faction of each player each player was told (by public id).
     told: BTreeMap<SessionId, BTreeMap<u32, String>>,
     /// The factions whose figures changed since they were last written.
     dirty: BTreeSet<u32>,
+}
+
+impl Factions {
+    /// `character`'s faction as a bank shows it (module notes), if it is of one.
+    pub(in crate::online) fn mine(&self, character: u32) -> Option<Mine> {
+        let (g, rank) = self.book.as_ref()?.of(character)?;
+        let wall = now_secs();
+        Some(Mine { id: g.id, name: g.name.clone(), rank, treasury: g.treasury, may_take: rank >= settings().withdraw_rank, ledger: g.ledger.iter().map(|e| e.line(wall)).collect() })
+    }
+
+    /// Player `s` (`who`) at a bank puts `caps` it carries into its faction's treasury
+    /// (`put`), or takes them out of it (module notes): each one operation on its caps
+    /// (`ops`), the treasury's figure and its log line written at once. Its words for the
+    /// player, or why not.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::online) fn bank_move(&mut self, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, world: &mut fnv_sim::World<'_>, actors: BTreeMap<SessionId, Option<fnv_sim::FormId>>, s: SessionId, who: &str, caps: u32, put: bool) -> Result<String, String> {
+        let set = settings();
+        if !set.enabled {
+            return Err("Factions are off on this server.".into());
+        }
+        let book = self.book.as_mut().ok_or("The factions are not read yet.")?;
+        let public = chars.characters.public_of(s).ok_or("No character here.")?;
+        let n = i32::try_from(caps).ok().filter(|n| *n > 0).ok_or("Not an amount.")?;
+        let wall = now_secs();
+        let store = |chars: &crate::online::ServerCharacters, ops: Vec<FactionOp>| {
+            if let Some(st) = chars.characters.store() {
+                for op in ops {
+                    st.faction(op);
+                }
+            }
+        };
+        if put {
+            book.may_deposit(public, caps)?;
+            if !matches!(super::ops::take_player(&mut persist.ops, &mut chars.characters, actors.clone(), world, s, "faction-deposit", &[(CAPS, n)]), Outcome::Done(_)) {
+                return Err(format!("You carry fewer than {caps} caps."));
+            }
+            chars.characters.recount(s, CAPS);
+            match book.deposit(public, caps, wall) {
+                Ok(done) => {
+                    store(chars, done.store);
+                    let total = book.group(done.faction).map_or(0, |g| g.treasury);
+                    info!("factions: {}: {who} put {caps} caps into the treasury at a bank ({total} in it now)", done.name);
+                    self.tells.push((done.faction, public, format!("{}: {who} put {caps} caps into the treasury", done.name)));
+                    Ok(format!("You put {caps} caps into the treasury of {}. It holds {total}.", done.name))
+                }
+                Err(why) => {
+                    let back = matches!(super::ops::give_player(&mut persist.ops, &mut chars.characters, actors, world, (s, false), "faction-deposit-back", &[(CAPS, n)]), Outcome::Done(_));
+                    chars.characters.recount(s, CAPS);
+                    warn!("factions: {who}'s {caps} caps were taken and not put into a treasury ({why}): given back: {back}");
+                    Err(why)
+                }
+            }
+        } else {
+            let done = book.withdraw(public, caps, set.withdraw_rank, wall)?;
+            if !matches!(super::ops::give_player(&mut persist.ops, &mut chars.characters, actors, world, (s, false), "faction-withdraw", &[(CAPS, n)]), Outcome::Done(_)) {
+                book.put_back(done.faction, caps);
+                warn!("factions: {}: {caps} caps could not be given to {who}: they stay in the treasury", done.name);
+                return Err("The caps could not be given to you: they stay in the treasury.".into());
+            }
+            chars.characters.recount(s, CAPS);
+            store(chars, done.store);
+            if let Some(st) = chars.characters.store() {
+                st.audit("faction-withdraw", who, &format!("{caps} caps of {}", done.name));
+            }
+            let total = book.group(done.faction).map_or(0, |g| g.treasury);
+            info!("factions: {}: {who} took {caps} caps out of the treasury at a bank ({total} in it now)", done.name);
+            self.tells.push((done.faction, public, format!("{}: {who} took {caps} caps out of the treasury", done.name)));
+            Ok(format!("You took {caps} caps out of the treasury of {}. It holds {total}.", done.name))
+        }
+    }
 }
 
 /// The operator's `faction ...` lines, taken by the next frame.
@@ -792,7 +896,7 @@ fn window_inside(g: &Group, rank: u8, set: &Settings, here: &BTreeSet<u32>, wall
     text += &format!("Members: {} of {} ({present} in the world now)\n", g.members.len(), set.max_members);
     text += &format!("Founded: {}\n", ago(wall, g.founded));
     text += &format!("Kills: {}    Deaths: {}\n", g.kills, g.deaths);
-    text += &format!("Treasury: {} caps\n", g.treasury);
+    text += &format!("Treasury: {} caps (kept at a bank)\n", g.treasury);
     text += &format!("Your rank: {}\n", rank_name(rank));
     if rank >= OFFICER {
         text += "\nPick a member, then press a button.";
@@ -800,7 +904,7 @@ fn window_inside(g: &Group, rank: u8, set: &Settings, here: &BTreeSet<u32>, wall
     let shown = &g.members[..g.members.len().min(repl::WINDOW_LINES_MAX)];
     let list = shown.iter().map(|m| format!("{} - {}{}", m.name, rank_name(m.rank), if here.contains(&m.character) { " - here" } else { "" })).collect();
     let b = |id: &str, label: &str| (id.to_string(), label.to_string());
-    let mut buttons = vec![b("treasury", "Treasury")];
+    let mut buttons = Vec::new();
     if rank >= OFFICER {
         buttons.push(b("invite", "Invite"));
     }
@@ -817,29 +921,6 @@ fn window_inside(g: &Group, rank: u8, set: &Settings, here: &BTreeSet<u32>, wall
     }
     buttons.push(b("close", "Close"));
     (repl::WindowView { id: W_MAIN.into(), title: format!("Faction: {}", g.name), text, list, buttons, input: None }, shown.iter().map(|m| m.character).collect())
-}
-
-/// The treasury's page for a member of `rank` that carries `held` caps: the sum, the last
-/// ins and outs, the amount to type.
-fn window_treasury(g: &Group, rank: u8, set: &Settings, held: i64, wall: i64, status: &str) -> repl::WindowView {
-    let mut text = String::new();
-    if !status.is_empty() {
-        text += &format!("{status}\n\n");
-    }
-    let may = rank >= set.withdraw_rank;
-    text += &format!("Treasury: {} caps\n", g.treasury);
-    text += &format!("You carry: {held} caps\n\n");
-    text += &format!("Type an amount below, then press Put in{}.\n", if may { " or Take out" } else { "" });
-    if !may {
-        text += &format!("Caps are taken out by {}.\n", withdrawers(set.withdraw_rank));
-    }
-    text += if g.ledger.is_empty() { "\nNo caps were put in yet." } else { "\nThe last ins and outs:" };
-    let mut buttons = vec![("deposit".to_string(), "Put in".to_string())];
-    if may {
-        buttons.push(("withdraw".into(), "Take out".into()));
-    }
-    buttons.push(("back".into(), "Back".into()));
-    repl::WindowView { id: W_TREASURY.into(), title: format!("Treasury: {}", g.name), text, list: g.ledger.iter().map(|e| e.line(wall)).collect(), buttons, input: Some("Caps".into()) }
 }
 
 /// The window that asks once more.
@@ -913,6 +994,11 @@ impl Frame<'_> {
         }
     }
 
+    /// The banks at which faction `id`'s vault holds anything, by their names.
+    fn vault_banks(&self, id: u32) -> Vec<String> {
+        vault_banks(&self.chars.characters.banks, id)
+    }
+
     /// The caps player `s` carries.
     fn held(&self, s: SessionId) -> i64 {
         self.sim.as_deref().and_then(|sim| crate::online::characters::held(self.online_state, self.chars, &sim.world, s, CAPS)).map_or(0, i64::from)
@@ -944,64 +1030,6 @@ impl Frame<'_> {
             self.chars.characters.recount(s, CAPS);
         }
         done
-    }
-
-    /// The treasury's page for `p`, with `status` at its top (the factions' own window
-    /// when it is of none).
-    fn show_treasury(&self, book: &Book, views: &mut BTreeMap<SessionId, View>, p: &Seen, status: &str) {
-        let Some((g, rank)) = book.of(p.public) else { return self.show_main(book, views, p, status) };
-        views.insert(p.s, View::default());
-        let view = window_treasury(g, rank, self.set, self.held(p.s), self.wall, status);
-        self.link.send_to(p.s, repl::pack_window(&repl::Window::Show(view)));
-    }
-
-    /// `p` puts the caps `typed` into its faction's treasury (`put`), or takes them out:
-    /// its words for `p`.
-    fn treasury(&mut self, book: &mut Book, p: &Seen, typed: &str, put: bool) -> String {
-        let Some(caps) = amount(typed) else { return "Type the caps as a whole number, 1 or more.".into() };
-        if put {
-            if let Err(why) = book.may_deposit(p.public, caps) {
-                return why;
-            }
-            if !self.take_caps(p.s, caps, "faction-deposit") {
-                return format!("You carry {} caps, not {caps}.", self.held(p.s));
-            }
-            match book.deposit(p.public, caps, self.wall) {
-                Ok(done) => {
-                    self.store(done.store);
-                    if let Some(g) = book.group(done.faction) {
-                        info!("factions: {}: {} put {caps} caps into the treasury ({} in it now)", g.name, p.name, g.treasury);
-                        self.tell(g, p.public, &format!("{}: {} put {caps} caps into the treasury", g.name, p.name));
-                    }
-                    format!("You put {caps} caps into the treasury.")
-                }
-                Err(why) => {
-                    let back = self.give_caps(p.s, i64::from(caps), "faction-deposit-back");
-                    warn!("factions: {}'s {caps} caps were taken and not put into a treasury ({why}): given back: {back}", p.name);
-                    why
-                }
-            }
-        } else {
-            match book.withdraw(p.public, caps, self.set.withdraw_rank, self.wall) {
-                Ok(done) if self.give_caps(p.s, i64::from(caps), "faction-withdraw") => {
-                    self.store(done.store);
-                    if let Some(s) = self.chars.characters.store() {
-                        s.audit("faction-withdraw", &p.name, &format!("{caps} caps of {}", done.name));
-                    }
-                    if let Some(g) = book.group(done.faction) {
-                        info!("factions: {}: {} took {caps} caps out of the treasury ({} in it now)", g.name, p.name, g.treasury);
-                        self.tell(g, p.public, &format!("{}: {} took {caps} caps out of the treasury", g.name, p.name));
-                    }
-                    format!("You took {caps} caps out of the treasury.")
-                }
-                Ok(done) => {
-                    book.put_back(done.faction, caps);
-                    warn!("factions: {}: {caps} caps could not be given to {}: they stay in the treasury", done.name, p.name);
-                    "The caps could not be given to you: they stay in the treasury.".into()
-                }
-                Err(why) => why,
-            }
-        }
     }
 
     /// What `p` said on the faction's channel, to its faction's members in the world.
@@ -1097,12 +1125,6 @@ impl Frame<'_> {
             (W_MAIN, "join") => self.answer(book, p, true),
             (W_MAIN, "decline") => self.answer(book, p, false),
             (W_MAIN, "invite") => return self.show_invite(book, views, p, ""),
-            (W_MAIN, "treasury") => return self.show_treasury(book, views, p, ""),
-            (W_TREASURY, "deposit" | "withdraw") => {
-                let said = self.treasury(book, p, input.as_deref().unwrap_or(""), button == "deposit");
-                return self.show_treasury(book, views, p, &said);
-            }
-            (W_TREASURY, _) => String::new(),
             (W_MAIN, "promote" | "demote") => match picked.ok_or_else(|| "Pick a member first.".to_string()).and_then(|t| book.set_rank(p.public, t, button == "promote")) {
                 Ok((done, m)) => {
                     info!("factions: {}: {} makes {} {}", done.name, p.name, m.name, rank_name(m.rank));
@@ -1136,6 +1158,7 @@ impl Frame<'_> {
                 None => String::new(),
             },
             (W_MAIN, "disband") => match book.of(p.public) {
+                Some((g, LEADER)) if !self.vault_banks(g.id).is_empty() => format!("Empty the faction's vault first (at {}).", self.vault_banks(g.id).join(", ")),
                 Some((g, LEADER)) => {
                     let q = format!("Disband the faction {}?\n\nIts {} members are of no faction then, and the caps it was founded for are not given back.{}", g.name, g.members.len(), if g.treasury > 0 { format!(" The {} caps of its treasury come to you.", g.treasury) } else { String::new() });
                     return self.show_confirm(views, p, Pending::Disband, &q);
@@ -1164,9 +1187,12 @@ impl Frame<'_> {
                     Err(why) => why,
                 },
                 Some(Pending::Disband) => {
-                    // Its treasury comes to the leader that disbands it.
-                    let caps = book.of(p.public).map_or(0, |(g, _)| g.treasury);
-                    match book.disband(p.public) {
+                    // Its treasury comes to the leader that disbands it; its vault is
+                    // emptied first.
+                    let (caps, id) = book.of(p.public).map_or((0, 0), |(g, _)| (g.treasury, g.id));
+                    let held = self.vault_banks(id);
+                    let out = if held.is_empty() { book.disband(p.public) } else { Err(format!("Empty the faction's vault first (at {}).", held.join(", "))) };
+                    match out {
                         Ok((done, members)) => {
                             let given = self.give_caps(p.s, caps, "faction-disband");
                             info!("factions: {} disbanded {} ({} members; the treasury's {caps} caps given to it: {given})", p.name, done.name, members.len());
@@ -1294,7 +1320,7 @@ pub(in crate::online) fn factions_server(
         info!("factions: {} kept, {} members in all, {} caps in their treasuries; {}", book.groups().count(), book.groups().map(|g| g.members.len()).sum::<usize>(), book.groups().map(|g| g.treasury).sum::<i64>(), shown(&set));
         f.book = Some(book);
     }
-    let Factions { book, last, views, told, dirty, .. } = f;
+    let Factions { book, last, views, told, dirty, tells, .. } = f;
     let Some(book) = book.as_mut() else { return };
     // The players in the world.
     let players: Vec<Seen> = sessions
@@ -1344,6 +1370,11 @@ pub(in crate::online) fn factions_server(
                             frame.notice(s, &format!("The faction {} is disbanded by the server", done.name));
                         }
                     }
+                    let kept = vault_banks(&frame.chars.characters.banks, id);
+                    if !kept.is_empty() {
+                        warn!("factions: {}'s vault still holds items at {}: kept under account {}", done.name, kept.join(", "), vault_account(id));
+                        super::admin::reply(format!("its vault still holds items at {}: they stay kept (account {})", kept.join(", "), vault_account(id)));
+                    }
                     super::admin::reply(format!("{} is disbanded ({} members)", done.name, members.len()));
                 }
             }
@@ -1369,10 +1400,7 @@ pub(in crate::online) fn factions_server(
                 let said = frame.answer(book, p, false);
                 frame.notice(s, &said);
             }
-            "deposit" | "withdraw" => {
-                let said = frame.treasury(book, p, rest, verb.eq_ignore_ascii_case("deposit"));
-                frame.notice(s, &said);
-            }
+            "deposit" | "withdraw" | "treasury" | "vault" => frame.notice(s, "The faction's treasury and vault are kept at a bank: a bank terminal or a banker"),
             "invite" => {
                 let said = match named(rest, &players) {
                     Some(to) if to.public != p.public => frame.invite(book, p, to),
@@ -1391,6 +1419,11 @@ pub(in crate::online) fn factions_server(
     for (s, text) in said {
         if let Some(p) = seen(s) {
             frame.say(book, p, &text);
+        }
+    }
+    for (id, but, text) in std::mem::take(tells) {
+        if let Some(g) = book.group(id) {
+            frame.tell(g, but, &text);
         }
     }
 
@@ -1568,11 +1601,11 @@ mod tests {
         let here: BTreeSet<u32> = [1, 3].into();
         let ids = |w: &repl::WindowView| w.buttons.iter().map(|b| b.0.clone()).collect::<Vec<_>>().join(" ");
         let (leader, rows) = window_inside(g, LEADER, &set, &here, 100 + 3 * DAY, "");
-        assert_eq!(ids(&leader), "treasury invite promote demote kick leader disband close");
+        assert_eq!(ids(&leader), "invite promote demote kick leader disband close");
         assert_eq!((rows, leader.list[0].as_str(), leader.list[1].as_str()), (vec![1, 2, 3], "Ann - Leader - here", "Bob - Member"));
         assert!(leader.text.contains("Members: 3 of 30 (2 in the world now)") && leader.text.contains("Founded: 3 days ago"));
-        assert_eq!(ids(&window_inside(g, OFFICER, &set, &here, 100, "").0), "treasury invite kick leave close");
-        assert_eq!(ids(&window_inside(g, MEMBER, &set, &here, 100, "").0), "treasury leave close");
+        assert_eq!(ids(&window_inside(g, OFFICER, &set, &here, 100, "").0), "invite kick leave close");
+        assert_eq!(ids(&window_inside(g, MEMBER, &set, &here, 100, "").0), "leave close");
         assert!(leader.text.contains("Treasury: 0 caps"));
         assert!(leader.buttons.len() <= repl::WINDOW_BUTTONS_MAX);
         let mut b = b;
@@ -1624,21 +1657,37 @@ mod tests {
         assert_eq!(Entry::of(&row("deposit", "500 caps, Ann Lee")), Some(Entry { at: 100, who: "Ann Lee".into(), caps: 500 }));
         assert_eq!(Entry::of(&row("withdraw", "20 caps, Bob")).map(|e| e.caps), Some(-20));
         assert_eq!((Entry::of(&row("rank", "5 caps, Bob")), Entry::of(&row("deposit", "many caps, Bob")), Entry::of(&row("deposit", "Bob"))), (None, None, None));
-        assert_eq!((amount(" 1 500 "), amount("2,000"), amount("0"), amount("-5"), amount("ten"), amount("4000000000")), (Some(1500), Some(2000), None, None, None, None));
         let mut b = founded();
         let set = Settings::default();
         let id = b.of(1).unwrap().0.id;
         b.kept_treasury(id, 480, [Entry { at: 100 + DAY, who: "Bob".into(), caps: -20 }, Entry { at: 100, who: "Ann".into(), caps: 500 }]);
         let g = b.of(1).unwrap().0;
-        let ids = |w: &repl::WindowView| w.buttons.iter().map(|b| b.0.clone()).collect::<Vec<_>>().join(" ");
-        let page = window_treasury(g, OFFICER, &set, 75, 100 + DAY, "Done.");
-        assert_eq!((ids(&page).as_str(), page.id.as_str(), page.input.is_some()), ("deposit withdraw back", W_TREASURY, true));
-        assert!(page.text.starts_with("Done.\n\nTreasury: 480 caps\nYou carry: 75 caps"));
-        assert_eq!(page.list, ["today - Bob took out 20 caps", "1 day ago - Ann put in 500 caps"]);
-        let member = window_treasury(g, MEMBER, &set, 0, 100, "");
-        assert_eq!(ids(&member), "deposit back");
-        assert!(member.text.contains("Caps are taken out by the leader and the officers."));
-        assert!(page.id.starts_with(WINDOW));
+        assert_eq!(g.ledger.iter().map(|e| e.line(100 + DAY)).collect::<Vec<_>>(), ["today - Bob took out 20 caps", "1 day ago - Ann put in 500 caps"]);
+        // The factions' window only reads the sum: the treasury is the bank's.
+        let (window, _) = window_inside(g, LEADER, &set, &BTreeSet::new(), 100, "");
+        assert!(window.text.contains("Treasury: 480 caps (kept at a bank)") && !window.buttons.iter().any(|b| b.0 == "treasury"));
+        // What a bank shows of a member's faction, by rank (`treasury-withdraw`: officer).
+        b.set_rank(1, 2, true).unwrap();
+        let f = Factions { book: Some(b), ..Default::default() };
+        let (leader, officer, member) = (f.mine(1).unwrap(), f.mine(2).unwrap(), f.mine(3).unwrap());
+        assert_eq!((leader.name.as_str(), leader.treasury, leader.ledger.len()), ("Desert Rangers", 480, 2));
+        assert_eq!((leader.may_take, officer.may_take, member.may_take), (true, true, false));
+        assert_eq!((officer.rank, member.id), (OFFICER, leader.id));
+        assert!(f.mine(9).is_none());
+    }
+
+    #[test]
+    fn a_factions_vault_is_an_account_no_character_has() {
+        assert_eq!(vault_account(1), 0x8000_0001);
+        assert_ne!(vault_account(7), 7);
+        assert_eq!(vault_account(5) & !VAULT_ACCOUNT, 5);
+        let mut banks = super::super::bank::Banks::default();
+        let b = banks.bank_no("NVFBankVaultNovac");
+        assert!(vault_banks(&banks, 5).is_empty());
+        banks.vault_mut(vault_account(5), b).add(fnv_sim::FormId(0x15038), 2);
+        banks.vault_mut(5, b).add(fnv_sim::FormId(0x15038), 1);
+        assert_eq!(vault_banks(&banks, 5).len(), 1, "the faction's, not character 5's");
+        assert!(vault_banks(&banks, 6).is_empty());
     }
 
     #[test]

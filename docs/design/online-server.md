@@ -9329,3 +9329,58 @@ every two (`nvf_net::net::Session::show_bodies`), and numbers what it passes on 
 **Not checked**: hover and the wheel with a hand's mouse; a treasury taken from by an
 officer, disbanding one with caps in it; HDR on an HDR screen; Physical lighting with a
 pack; a body killed and its bag looted; more than 9 bots.
+
+### 26.135 A faction's treasury only at a bank, and a faction's vault (2026-12-14, online/faction-bank-0)
+
+The owner, 2026-12-14: "the faction's treasury is reached only through the bank; a faction's
+vault is needed too". Branch `online/faction-bank-0` from `online/p1-server` 660dd5075
+(batch 11). **No protocol change** (198): the bank's pages and a vault's view are what the
+server sends already. **No schema change** (16). [design] throughout; clippy and the unit
+tests only, no build and no live check (batch testing).
+
+**The treasury moves to the bank.** The factions' window no longer has Treasury and its
+page (§26.129); it reads `Treasury: N caps (kept at a bank)`. The chat's `/faction deposit`
+and `/faction withdraw` answer that the treasury and the vault are at a bank. A bank
+terminal's or a banker's main page has a row **Faction treasury** for one of a faction
+(`terminals::main_rows`: Deposit, Withdraw, Transfer, Statement, [Vault], Faction
+treasury, [Faction vault], Exit; the rows are numbered by that list now, not fixed). Its
+page reads the faction, the member's rank, the sum and the last ins and outs, and has
+**Put caps in** (anyone of it) and **Take caps out** (the ranks of `[faction]
+treasury-withdraw`; for the others greyed, with a line saying so). Each leads to the
+bank's own amounts page (the presets, All, Other amount) and moves the caps as before:
+one operation on the player's caps, the figure and the log line written at once
+(`Factions::bank_move`, the logic of §26.129 moved out of the window), no fee. The
+members in the world are told of each. The usual bank checks hold: within reach of the
+terminal or the banker, not in combat, one command at a time.
+
+**A faction's vault.** A banker's main page has **Faction vault** under Faction treasury
+for one of a faction. It opens that bank's vault container near the banker as the
+player's own Vault does, and the player sees the faction's vault there, not its own,
+until it closes the menu (`stash::Stashes::faction_vaults`, by session and container).
+It is the bank's `Holder::Vault` of the account `factions::vault_account(id)`: the
+faction's number with the top bit set, which no character's public id reaches, so it is
+kept, loaded and committed as any vault is (`items`, owner kind `vault`,
+`<account>:<bank>`), with the bank's limits (`vault-stacks`, `vault-weight`, no caps, no
+quest items). Each bank has its own, as a player's does (the owner's rule of 2026-12-09
+for personal vaults, followed here). Anyone of the faction puts in; taking out is for
+the ranks of `treasury-withdraw` (a refused take gets a notice and the item back). A
+player put out of the faction while the vault is open can neither see nor move it from
+its next command on.
+
+**Disbanding.** The leader cannot disband a faction whose vault holds anything: the
+window says at which banks to empty it first. The operator's `faction disband` goes on
+and says that the items stay kept under the vault's account (the console and the log
+name it). The treasury still goes to the leader as before.
+
+**Defaults taken, the owner's to change**: one vault per faction per bank (not one shared
+by every bank); the personal vault's limits; the same ranks take items as take caps;
+none of it in the factions' window.
+
+**A batch must check**: as a member, an officer and the leader at a bank terminal and at
+a banker: the main page's rows (a terminal has Faction treasury and no Faction vault),
+Put caps in and Take caps out (and a member's greyed Take), the caps on the player and
+the sum after a rejoin; the faction's vault at a banker: put an item in as a member, take
+it as an officer, a member's take refused with the notice; the personal Vault at the same
+banker still the player's own after closing the faction's; the factions' window without
+Treasury; `/faction deposit 5` answered; disband refused while the vault holds an item;
+`treasury-withdraw = 'leader'`.
