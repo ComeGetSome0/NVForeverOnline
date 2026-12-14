@@ -223,6 +223,8 @@ pub struct Kept {
     recounts: Vec<(SessionId, u32)>,
     special_points: std::collections::BTreeMap<SessionId, u8>,
     used: std::collections::BTreeMap<(SessionId, u32), Instant>,
+    /// The server: quick slots' Action Points and the healing items' wait (§26.138).
+    quick: super::server::quick_use::QuickUses,
     to_check: Vec<SessionId>,
     pub(super) suspects: Vec<(String, Vec<String>)>,
     /// The client: its attributes as last seen (stage 3).
@@ -518,6 +520,7 @@ impl Kept {
         self.recounts.retain(|r| other(&r.0));
         self.special_points.remove(&slot);
         self.used.retain(|(id, _), _| other(id));
+        self.quick.forget(slot);
         self.to_check.retain(other);
         self.last.remove(&slot);
     }
@@ -1031,14 +1034,45 @@ fn server_holdings(
                             });
                         }
                         r
+                    } else if kind == intent::QUICK {
+                        // A quick slot's word for the use it goes with (§26.138).
+                        k.quick.credit(id, form, value, Instant::now());
+                        Ok(())
                     } else if kind == intent::USE && sig == Some(*b"ALCH") && current {
                         let a = actor.expect("current");
                         let has = sim.world.item_count(a, f).unwrap_or(0);
                         if has < value || value <= 0 {
                             Err(format!("{value} of {form:#010X} used, {has} held"))
                         } else {
+                            // The server's quick slots and healing items (§26.138): as many
+                            // as its count allows are taken, the rest refused.
+                            let rules = super::quick_use_rules();
+                            let healing = rules.heal_cooldown > 0.0 && nvf_play::online::quick_use::is_healing_for(rt, sim, a, f);
+                            let full_ap = nvf_play::script::with_world(rt, sim, |rt| {
+                                use fnv_game::actor_values::ACTION_POINTS;
+                                fnv_game::functions::actor_value_parts(&mut rt.game, a, ACTION_POINTS).map_or(0.0, |[base, modifier, _]| base + modifier + fnv_game::functions::actor_value_temporary(&rt.game, a, ACTION_POINTS))
+                            }) as f32;
+                            let rate = sim.world.setting_f32("fActionPointsRestoreRate").unwrap_or(0.06);
+                            let (n, why) = k.quick.judge(id, form, value, healing, full_ap, rate, rules, Instant::now());
                             // The world lent to the scripts once for every unit (stage 5).
-                            nvf_play::script::with_world(rt, sim, |rt| (0..value).try_for_each(|_| rt.game.consume(a, f).map(|_| ())))
+                            let r = nvf_play::script::with_world(rt, sim, |rt| (0..n).try_for_each(|_| rt.game.consume(a, f).map(|_| ())));
+                            match why {
+                                Some(refusal) => {
+                                    info!("quick use: {}'s {} of {form:#010X}: {n} taken, the rest refused: {refusal:?}", name(k, id), value);
+                                    k.quick.told.push((id, refusal));
+                                    // The server's count of it and its health, now (its game
+                                    // used it and healed).
+                                    let count = sim.world.item_count(a, f).unwrap_or(0);
+                                    let (now, _) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(a));
+                                    out.push(net::Progress::CharDelta { to: id.slot(), items: vec![(form, count)], health: Some(now as f32), xp: None });
+                                    if n == 0 {
+                                        Err(format!("{refusal:?}"))
+                                    } else {
+                                        r
+                                    }
+                                }
+                                None => r,
+                            }
                         }
                     } else if kind == intent::MODS {
                         // The weapon in hand's mods (§26.37): on the stand-in's unit, each
@@ -1606,6 +1640,10 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
             falls.iter().map(|(g, _)| *g).find(|&g| forms.sig(FormId(g)) == Some(*b"ALCH") && fnv_game::online::character::use_gives_item(data, FormId(g), FormId(f)))
         })
     });
+    // Aid items used from a quick slot (§26.138): told ahead of their uses.
+    for f in nvf_play::online::quick_use::take_quick() {
+        k.tracker.quick(f);
+    }
     out.extend(k.tracker.take(now, |f| matches!(forms.sig(FormId(f)).as_ref(), Some(b"ALCH" | b"BOOK" | b"INGR"))));
     out.extend(k.tracker.check(inv, now));
 }
@@ -1984,6 +2022,18 @@ pub fn keep_characters(
     }
     for what in out {
         link.send_progress(what);
+    }
+    // Quick slots and healing items refused by the server (§26.138): a line each, in the
+    // player's language.
+    for (s, refusal) in std::mem::take(&mut chars.characters.quick.told) {
+        use super::server::lang;
+        use super::server::quick_use::Refusal;
+        let l = online_state.langs.get(&s).map_or(lang::ENGLISH, String::as_str);
+        let text = match refusal {
+            Refusal::NoAp { cost, had } => lang::text(l, "quick.no-ap", &[("cost", &format!("{cost:.0}")), ("had", &format!("{:.0}", had.max(0.0).floor()))]),
+            Refusal::Cooldown { left } => lang::text(l, "quick.cooldown", &[("seconds", &format!("{:.0}", left.ceil()))]),
+        };
+        link.send_to(s, nvf_net::repl::pack_notice(&text));
     }
 }
 

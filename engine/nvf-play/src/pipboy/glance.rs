@@ -511,6 +511,16 @@ pub(super) fn keys(
             Ask::Tab(_) => continue,
         };
         let item = m.selected_row(Side::Player).map(|r| r.name.clone());
+        // On an online server a healing item waits for the last one (§26.138).
+        if matches!(cmd, Command::One) {
+            let row = m.selected_row(Side::Player).filter(|r| !r.equipped && r.folder.is_none()).map(|r| (r.item, r.name.clone()));
+            if let Some((name, left)) = row.and_then(|(i, name)| Some((name, crate::online::quick_use::healing_wait(script.as_deref_mut(), &mut sim, i)?))) {
+                let line = crate::online::quick_use::wait_line(&name, left);
+                info!("pipboy glance: {name} not used: {line} (the server's rules)");
+                g.status = Some(line);
+                continue;
+            }
+        }
         let done = m.apply(&mut sim.world, cmd);
         if matches!(cmd, Command::One | Command::Drop) {
             // A drop asks no "How many?" here: one at a time.

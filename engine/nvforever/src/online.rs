@@ -584,6 +584,26 @@ fn server_hardcore() -> bool {
     SERVER_RULES.get().is_some_and(|r| r.0)
 }
 
+/// An online server's `--quick-use-ap` and `--heal-cooldown-seconds` (online-server.md
+/// §26.138, `standing`, `characters`).
+static QUICK_USE: std::sync::OnceLock<nvf_play::online::quick_use::Rules> = std::sync::OnceLock::new();
+
+/// The Action Points an aid item from a quick slot costs by default (§26.138) [design:
+/// ours].
+pub const QUICK_USE_AP_DEFAULT: f32 = 15.0;
+/// The seconds healing items wait between uses by default (§26.138) [design: ours].
+pub const HEAL_COOLDOWN_DEFAULT: f32 = 10.0;
+
+/// Note what a quick slot's aid item costs and how long healing items wait (main, at start).
+pub fn set_quick_use_rules(ap: f32, heal_cooldown: f32) {
+    let _ = QUICK_USE.set(nvf_play::online::quick_use::Rules { ap, heal_cooldown });
+}
+
+/// The server's quick slot and healing rules (the defaults when not set).
+fn quick_use_rules() -> nvf_play::online::quick_use::Rules {
+    QUICK_USE.get().copied().unwrap_or(nvf_play::online::quick_use::Rules { ap: QUICK_USE_AP_DEFAULT, heal_cooldown: HEAL_COOLDOWN_DEFAULT })
+}
+
 /// An online server's `--nametag-range` (online-server.md §26.38, `standing`).
 static SERVER_TAG_RANGE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 

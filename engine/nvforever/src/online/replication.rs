@@ -1423,6 +1423,8 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 Effect::Standing { hardcore, god } => pres.standing = Some((hardcore, god)),
                                 // How far the other players' name tags are seen (`standing`, §26.38).
                                 Effect::TagRange { units } => pres.tag_range = Some(units),
+                                // An aid item's AP from a quick slot, the healing items' wait (`standing`, §26.138).
+                                Effect::QuickUse { ap, cooldown_ms } => pres.quick_use = Some((ap, cooldown_ms)),
                                 Effect::Rules { friendly_fire, unlocked } => {
                                     if (online_state.friendly_fire, online_state.unlocked) != (friendly_fire, unlocked) {
                                         info!("replication: the host's rules: friendly fire {}, locks open for anyone: {}", if friendly_fire { "on" } else { "off" }, super::unlocked_name(unlocked));

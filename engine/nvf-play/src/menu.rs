@@ -1373,6 +1373,14 @@ fn apply_input(
                     continue;
                 }
             }
+            // On an online server a healing item waits for the last one (§26.138).
+            if let Some((item, left)) = item.and_then(|item| Some((item, crate::online::quick_use::healing_wait(script.as_deref_mut(), &mut sim, item)?))) {
+                let line = crate::online::quick_use::wait_line(&crate::menu::model::display_name(sim.forms, item), left);
+                info!("menu: {cmd:?}: refused, {line} (the server's rules)");
+                m.status = Some(line);
+                sounds.write(crate::ui_sounds::UiSound { menu: crate::ui_sounds::UiMenu::of(m.mode), event: crate::ui_sounds::UiEvent::Refused });
+                continue;
+            }
         }
         let before = crate::ui_sounds::MenuBefore::of(m);
         let asking = m.quantity.is_some();

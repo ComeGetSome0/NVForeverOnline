@@ -218,7 +218,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// `Remove`).
 /// 199 (26.136, the placing mode's look): each thing's category in the catalogue, and the
 /// houses' cells a player builds in (`repl::House::Mine`).
-pub const VERSION: u16 = 199;
+/// 200 (26.138, quick slots and healing items): a use from a quick slot is told
+/// (`intent::QUICK`), and each player is told what one costs and the healing items' wait
+/// (`repl::Effect::QuickUse`).
+pub const VERSION: u16 = 200;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

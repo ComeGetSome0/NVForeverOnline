@@ -184,3 +184,7 @@ removed = "Taken away: {item}, {caps} caps back."
 turned = "Turned: {item}, heading {degrees}."
 moved = "Moved: {item}."
 too-far = "Build: too far from you."
+
+[quick]
+no-ap = "Not used: not enough Action Points ({cost} needed, {had} left)."
+cooldown = "Not used: wait {seconds} s more before the next healing item."

@@ -194,6 +194,9 @@ pub(crate) struct ClientPresentation {
     /// A player's: how far the other players' name tags are seen at most (game units), as
     /// the server last said (`standing`, §26.38).
     pub(in crate::online) tag_range: Option<u16>,
+    /// A player's: an aid item's AP from a quick slot and the healing items' wait (ms), as
+    /// the server last said (`standing`, §26.138).
+    pub(in crate::online) quick_use: Option<(u16, u32)>,
     /// A guest's: the lines the host's NPCs are saying, and when they came.
     pub(in crate::online) host_lines: Option<(f32, Vec<nvf_net::net::LineView>)>,
     pub(in crate::online) repl_hud: Option<String>,

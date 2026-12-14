@@ -1875,6 +1875,12 @@ pub enum Effect {
     /// that player's own setting. Sent in an item of its own (a game before it drops an
     /// item with a record it does not know, so only this) when the player's stream starts.
     TagRange { units: u16 },
+    /// An online server to one player (online-server.md §26.138): the Action Points an aid
+    /// item used from a quick slot costs (`ap`, 0: none), and how long after one healing
+    /// item (a Medicine one that restores health or a limb: a Stimpak, a Doctor's Bag) the
+    /// next can be used (`cooldown_ms`, 0: at once). Sent in an item of its own, as
+    /// [`Effect::TagRange`], when the player's stream starts.
+    QuickUse { ap: u16, cooldown_ms: u32 },
     /// A script played animation group `group` (the bytecode's code) on reference `on`
     /// with start flag `flag`. `settled`: what the host's scripts last asked of it before
     /// this guest's stream started, shown as a draw shows it, not played anew.
@@ -1943,6 +1949,11 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
             Effect::TagRange { units } => {
                 rec.push(13);
                 rec.extend_from_slice(&units.to_le_bytes());
+            }
+            Effect::QuickUse { ap, cooldown_ms } => {
+                rec.push(15);
+                rec.extend_from_slice(&ap.to_le_bytes());
+                rec.extend_from_slice(&cooldown_ms.to_le_bytes());
             }
             Effect::Anim { on, group, flag, settled } => {
                 rec.push(4);
@@ -2038,6 +2049,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             3 => Effect::Rules { friendly_fire: r.u8()? != 0, unlocked: r.u8()? },
             12 => Effect::Standing { hardcore: r.u8()? != 0, god: r.u8()? != 0 },
             13 => Effect::TagRange { units: r.u16()? },
+            15 => Effect::QuickUse { ap: r.u16()?, cooldown_ms: r.u32()? },
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
             // 6: a host's checkpoint, story online's (removed, protocol 144).
@@ -2803,6 +2815,8 @@ mod tests {
             Effect::Standing { hardcore: true, god: false },
             Effect::Standing { hardcore: false, god: true },
             Effect::TagRange { units: 1350 },
+            Effect::QuickUse { ap: 15, cooldown_ms: 10_000 },
+            Effect::QuickUse { ap: 0, cooldown_ms: 0 },
             Effect::Anim { on: 0x0008_D36C, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },

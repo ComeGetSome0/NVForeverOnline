@@ -18,6 +18,12 @@
 //!   above (`repl::Effect::TagRange`, an item of its own) and kept by its game whatever its
 //!   own setting (`nvf_play::world_marks::ServerTagRange`).
 //!
+//! - **Quick slots and healing items** (`quick-use-ap`, `heal-cooldown-seconds`, §26.138):
+//!   what an aid item used from a quick slot costs in Action Points and how long healing
+//!   items wait between uses, told each player in an item of its own
+//!   (`repl::Effect::QuickUse`) and kept by its game (`nvf_play::online::quick_use`); the
+//!   server checks the same itself (`characters`).
+//!
 //! Log: `standing: ...`.
 
 use super::{roles, OnlineState};
@@ -66,6 +72,11 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
         for item in repl::pack_effects(&[Effect::TagRange { units: super::server_tag_range() }], super::replication::ITEM) {
             link.send_reliable(Some(id), item);
         }
+        // So is this one (§26.138).
+        let q = super::quick_use_rules();
+        for item in repl::pack_effects(&[Effect::QuickUse { ap: q.ap.round().clamp(0.0, f32::from(u16::MAX)) as u16, cooldown_ms: (q.heal_cooldown * 1000.0).round().clamp(0.0, u32::MAX as f32) as u32 }], super::replication::ITEM) {
+            link.send_reliable(Some(id), item);
+        }
     }
 }
 
@@ -81,6 +92,11 @@ pub fn standing_client(online_state: Res<OnlineState>, mut pres: ResMut<crate::o
             None => info!("standing: off the server: the name tags' range is this game's setting again"),
         }
         t.0 = range;
+    }
+    // The server's quick slots and healing items (§26.138), off the server none.
+    let quick = pres.quick_use.filter(|_| online_state.server_heard()).map(|(ap, ms)| nvf_play::online::quick_use::Rules { ap: f32::from(ap), heal_cooldown: ms as f32 / 1000.0 });
+    if nvf_play::online::quick_use::rules() != quick {
+        nvf_play::online::quick_use::set_rules(quick);
     }
     let now = pres.standing.filter(|_| online_state.server_heard());
     if now == *applied {
