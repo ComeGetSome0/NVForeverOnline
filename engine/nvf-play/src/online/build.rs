@@ -25,7 +25,14 @@
 //!   it in the world, with why it may not stand there ([`label`]).
 //! - **Keys** [design]: Left and Right choose a thing, Page Up and Page Down a category,
 //!   Up and Down turn a step, Enter builds, Delete takes away the built thing the
-//!   crosshair is on, [`KEY`] closes.
+//!   crosshair is on, [`SELECT_KEY`] goes to the selecting mode and back, [`KEY`] closes.
+//! - **The selecting mode** (§26.140; the owner, 2026-12-14: a mode of its own to pick
+//!   what stands, to take it away more easily, and the house's own things taken away
+//!   too): no preview; the thing the crosshair is on is outlined ([`Picked`]): yellow a
+//!   thing built here (Delete takes it away, a part of its price back) or one of the
+//!   house's own the owner may take out of sight ([`hideable`]: Delete hides it, the
+//!   server keeps it hidden until the house has no owner), red one that stays (a wall, a
+//!   door, a quest's). The bar shows its name and what Delete does.
 //!
 //! The words are this game's own, in English (the HUD's font has no Cyrillic letters
 //! yet); the bar takes the HUD's colour, the outline its own green and red. Nothing of
@@ -66,9 +73,74 @@ pub const DOOR_CLEAR: f32 = 100.0;
 /// how far over the surface it stands on its box is tried: a chair's legs on a rug, a
 /// box against a wall, are not "in" them [design].
 const TOUCH: f32 = 3.0;
-/// The outline's colours [design]: the place is good, the place is refused.
+/// The outline's colours [design]: the place is good, the place is refused; a thing
+/// picked that Delete takes away.
 const GOOD: Color = Color::srgb(0.25, 1.0, 0.35);
 const BAD: Color = Color::srgb(1.0, 0.25, 0.2);
+const PICK: Color = Color::srgb(1.0, 0.85, 0.2);
+/// The key that goes to the selecting mode and back, while the mode is open [design].
+pub const SELECT_KEY: KeyCode = KeyCode::Tab;
+/// The kinds of a house's own things its owner may hide ([`hideable`]) [design: what is
+/// furniture or clutter; an activator may run a quest's script].
+pub const HIDE_KINDS: [&[u8; 4]; 5] = [b"STAT", b"FURN", b"CONT", b"MSTT", b"LIGH"];
+/// The folders (under meshes) of a static's model that make it clutter or furniture, not
+/// the house itself (a wall, a floor, a beam) [design: the plugins' own folders].
+pub const HIDE_DIRS: [&str; 2] = ["clutter\\", "furniture\\"];
+
+/// Whether one of a house's own things (the plugins placed it) may be hidden by the
+/// house's owner (module notes; the server asks the same, `building`): of [`HIDE_KINDS`],
+/// a static only with its model under [`HIDE_DIRS`], a light only with a model; never
+/// one whose base runs a script, nor a `fixed` one (a door that leads out, one another
+/// reference switches on and off, one of a cell's persistent references: quests and
+/// scripts name those). `model`: its base's MODL as the plugin writes it.
+pub fn hideable(sig: [u8; 4], model: Option<&str>, scripted: bool, fixed: bool) -> bool {
+    if fixed || scripted || !HIDE_KINDS.contains(&&sig) {
+        return false;
+    }
+    let dir = model.map(|m| {
+        let m = m.trim().to_ascii_lowercase().replace('/', "\\");
+        m.strip_prefix("meshes\\").map_or(m.clone(), str::to_string)
+    });
+    match &sig {
+        b"STAT" => dir.is_some_and(|d| HIDE_DIRS.iter().any(|p| d.starts_with(p))),
+        b"LIGH" => dir.is_some_and(|d| !d.is_empty()),
+        _ => true,
+    }
+}
+
+/// What Delete does to a thing picked in the selecting mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// Built here: taken away, a part of its price back.
+    Built,
+    /// One of the house's own: hidden.
+    Own,
+    /// It stays (a wall, a door, a quest's), or not in one's own house.
+    Stays,
+}
+
+impl Pick {
+    fn words(self) -> &'static str {
+        match self {
+            Pick::Built => "Built here: part of its price back",
+            Pick::Own => "The house's own: can be hidden",
+            Pick::Stays => "Stays where it is",
+        }
+    }
+}
+
+/// The thing the crosshair is on in the selecting mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picked {
+    pub r: u32,
+    pub name: String,
+    pub pick: Pick,
+    pub pos: [f32; 3],
+    pub rot: [f32; 3],
+    pub scale: f32,
+    /// Its base's box (OBND), model space.
+    pub bounds: Option<([f32; 3], [f32; 3])>,
+}
 
 /// A thing to build, as the server tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +200,9 @@ pub struct Build {
     bounds: Option<(u32, [f32; 3], [f32; 3])>,
     /// The run-time reference the crosshair is on.
     aimed: Option<u32>,
+    /// The selecting mode (module notes), and what it picked.
+    select: bool,
+    picked: Option<Picked>,
     /// What this player asks to build, for nvforever to send: the thing's number, where,
     /// its heading.
     pub place: Vec<(u16, [f32; 3], f32)>,
@@ -246,6 +321,16 @@ pub fn corners(pos: [f32; 3], yaw: f32, lo: [f32; 3], hi: [f32; 3]) -> [[f32; 3]
     std::array::from_fn(|i| placed_point(pos, yaw, [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]))
 }
 
+/// The eight corners of the box `lo`..`hi` of a model placed at `pos`, turned `rot`
+/// (a reference's three angles), scaled `scale`, game space.
+pub fn box_corners(pos: [f32; 3], rot: [f32; 3], scale: f32, lo: [f32; 3], hi: [f32; 3]) -> [[f32; 3]; 8] {
+    let r = ref_rotation(rot);
+    std::array::from_fn(|i| {
+        let l = [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }].map(|v| v * scale);
+        std::array::from_fn(|k| pos[k] + r[k * 3] * l[0] + r[k * 3 + 1] * l[1] + r[k * 3 + 2] * l[2])
+    })
+}
+
 /// The 12 edges of a box by corner index.
 const EDGES: [(usize, usize); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
 
@@ -270,10 +355,29 @@ fn input(mut build: ResMut<Build>, keys: Res<ButtonInput<KeyCode>>, mut typed: M
     }
     if keys.just_pressed(KEY) {
         b.open = !b.open;
+        b.select = false;
         info!("build mode: {}", if b.open { "open" } else { "closed" });
         return;
     }
     if !b.open {
+        return;
+    }
+    if keys.just_pressed(SELECT_KEY) {
+        b.select = !b.select;
+        info!("build mode: {}", if b.select { "selecting" } else { "placing" });
+        return;
+    }
+    if b.select {
+        if events.iter().any(|k| k.state.is_pressed() && k.logical_key == Key::Delete) {
+            match &b.picked {
+                Some(p) if p.pick != Pick::Stays => {
+                    info!("build mode: asks to {} {:08X} ({})", if p.pick == Pick::Built { "take away" } else { "hide" }, p.r, p.name);
+                    b.remove.push(p.r);
+                }
+                Some(p) => info!("build mode: {:08X} ({}) stays: not asked", p.r, p.name),
+                None => {}
+            }
+        }
         return;
     }
     for k in events.iter().filter(|k| k.state.is_pressed()) {
@@ -307,12 +411,23 @@ fn input(mut build: ResMut<Build>, keys: Res<ButtonInput<KeyCode>>, mut typed: M
 
 /// Where the crosshair's line meets the world: the preview's place, the run-time
 /// reference there, and whether the thing may stand there (module notes).
-fn aim(mut build: ResMut<Build>, player: Option<Res<Player>>, phys: Option<ResMut<PhysState>>, control: Option<Res<crate::control::PlayerControl>>, sim: Res<SimState>, here: Option<Res<Location>>) {
+#[allow(clippy::too_many_arguments)]
+fn aim(mut build: ResMut<Build>, player: Option<Res<Player>>, phys: Option<ResMut<PhysState>>, control: Option<Res<crate::control::PlayerControl>>, sim: Res<SimState>, here: Option<Res<Location>>, d: Option<Res<PlayWorld>>) {
     let b = &mut *build;
-    if !b.open {
+    if !b.open || b.select {
         b.spot = None;
         b.aimed = None;
         b.refused = None;
+    }
+    if !b.open || !b.select {
+        b.picked = None;
+    }
+    if !b.open {
+        return;
+    }
+    if b.select {
+        let (Some(player), Some(mut phys)) = (player, phys) else { return };
+        b.picked = pick(b, &player, &mut phys, control.as_deref(), &sim, here.as_deref().and_then(|l| l.interior), d.as_deref());
         return;
     }
     let (Some(player), Some(mut phys)) = (player, phys) else { return };
@@ -364,6 +479,68 @@ fn aim(mut build: ResMut<Build>, player: Option<Res<Player>>, phys: Option<ResMu
             (!owners.is_empty()).then_some(Refusal::Blocked)
         })
     };
+}
+
+/// A reference's base, cell, position, rotation and scale.
+type Stand = (FormId, Option<FormId>, [f32; 3], [f32; 3], f32);
+
+/// Where a reference stands, if it is there now: its base, cell, position, rotation and
+/// scale.
+fn standing_ref(sim: &SimState, r: FormId) -> Option<Stand> {
+    match sim.world.peek(r) {
+        Some(s) => crate::dropped::present(s).then(|| (s.base, s.cell, s.pos, s.rot, s.scale.or_else(|| sim.refs.get(r).and_then(|p| p.scale)).unwrap_or(1.0))),
+        None => sim.refs.get(r).filter(|p| !p.initially_disabled()).map(|p| (p.base, p.cell, p.pos, p.rot, p.scale.unwrap_or(1.0))),
+    }
+}
+
+/// The thing the crosshair is on in the selecting mode, in cell `cell` (module notes):
+/// what the line meets first, or, the line ending on the floor, the thing with no
+/// collision (a rug) lying nearest where it ends.
+fn pick(b: &Build, player: &Player, phys: &mut PhysState, control: Option<&crate::control::PlayerControl>, sim: &SimState, cell: Option<u32>, d: Option<&PlayWorld>) -> Option<Picked> {
+    let cell = FormId(cell?);
+    let crosshair = control.and_then(|c| c.crosshair);
+    let (eye, dir) = crate::control::Crosshair::ray(crosshair.as_ref(), player.eye(), player.look_dir());
+    let mut filter = Filter { no_actors: true, ..Default::default() };
+    filter.exclude_layers.insert(layers::TRIGGER);
+    let hit = phys.ray(eye, dir, REACH, filter)?;
+    let built = |base: FormId| b.items.iter().any(|i| i.base == base.0);
+    let r = match hit.owner {
+        Owner::Ref { form_id, .. } if standing_ref(sim, FormId(form_id)).is_some_and(|s| s.1 == Some(cell)) => FormId(form_id),
+        _ => {
+            let off = |p: [f32; 3]| (0..3).map(|k| (p[k] - hit.point[k]).powi(2)).sum::<f32>();
+            let made = sim.world.created().filter(|(_, s)| s.cell == Some(cell) && crate::dropped::present(s) && built(s.base)).map(|(id, _)| id);
+            let own = sim.refs.by_cell.get(&cell).into_iter().flatten().copied();
+            made.chain(own)
+                .filter(|r| !phys.has_collision(r.0))
+                .filter_map(|r| standing_ref(sim, r).filter(|s| s.1 == Some(cell) && sim.world.forms.sig(s.0).is_some_and(|g| HIDE_KINDS.contains(&&g))).map(|s| (r, off(s.2))))
+                .filter(|(_, o)| *o < FLAT_REACH * FLAT_REACH)
+                .min_by(|x, y| x.1.total_cmp(&y.1))?
+                .0
+        }
+    };
+    let (base, _, pos, rot, scale) = standing_ref(sim, r)?;
+    let object = d.and_then(|d| fnv_world::placed::base_object(d.0.lo, d.0.schema, base.0));
+    let pick = if !b.cells.contains(&cell.0) {
+        Pick::Stays
+    } else if r.is_dynamic() {
+        if built(base) {
+            Pick::Built
+        } else {
+            Pick::Stays
+        }
+    } else {
+        let placed = sim.refs.get(r);
+        let fixed = placed.is_none_or(|p| p.teleport.is_some() || p.enable_parent.is_some() || p.in_persistent_group);
+        let scripted = sim.world.forms.get(base).is_some_and(|f| f.script.is_some());
+        let sig = sim.world.forms.sig(base).unwrap_or(*b"NONE");
+        if hideable(sig, object.as_ref().and_then(|o| o.model.as_deref()), scripted, fixed) {
+            Pick::Own
+        } else {
+            Pick::Stays
+        }
+    };
+    let name = b.items.iter().find(|i| r.is_dynamic() && i.base == base.0).map_or_else(|| crate::menu::model::display_name(sim.world.forms, base), |i| i.name.clone());
+    Some(Picked { r: r.0, name, pick, pos, rot, scale, bounds: object.and_then(|o| o.bounds) })
 }
 
 /// Whether a door out of cell `cell` (one that leads somewhere) stands within
@@ -432,6 +609,16 @@ fn configure(mut store: ResMut<GizmoConfigStore>) {
 
 /// The box round the preview and its footprint on the floor, green or red (module notes).
 fn outline(build: Res<Build>, mut gizmos: Gizmos<BuildGizmos>) {
+    // The thing picked in the selecting mode: its box, its own turn and scale.
+    if let Some(p) = build.picked.as_ref().filter(|_| build.open && build.select) {
+        let Some((lo, hi)) = p.bounds else { return };
+        let colour = if p.pick == Pick::Stays { BAD } else { PICK };
+        let c = box_corners(p.pos, p.rot, p.scale, lo, hi);
+        for (a, b) in EDGES {
+            gizmos.line(space::to_bevy(c[a]), space::to_bevy(c[b]), colour);
+        }
+        return;
+    }
     let (Some((pos, yaw)), Some((base, lo, hi))) = (build.spot, build.bounds) else { return };
     if !build.open || build.item().map(|i| i.base) != Some(base) {
         return;
@@ -469,6 +656,8 @@ const BAR_MAX: f32 = 1000.0;
 /// A card's size, the chosen one's, and the room between cards.
 const CARD: Vec2 = Vec2::new(138.0, 70.0);
 const CHOSEN: Vec2 = Vec2::new(172.0, 88.0);
+/// The one card of the selecting mode: the thing picked and what Delete does.
+const PICKED: Vec2 = Vec2::new(380.0, 88.0);
 const CARD_GAP: f32 = 16.0;
 /// Cards either side of the chosen one.
 const SIDE: usize = 2;
@@ -502,6 +691,18 @@ pub struct Bar {
 impl Bar {
     /// The bar of the mode as it stands (module notes).
     fn of(b: &Build) -> Option<Bar> {
+        if b.select {
+            let card = match &b.picked {
+                Some(p) => (p.name.clone(), p.pick.words().to_string(), true),
+                None => ("Aim at a thing".to_string(), String::new(), true),
+            };
+            let del = match b.picked.as_ref().map(|p| p.pick) {
+                Some(Pick::Built) => "Del) Take away   ",
+                Some(Pick::Own) => "Del) Hide   ",
+                _ => "",
+            };
+            return Some(Bar { path: "BUILD  >  SELECT".into(), cards: vec![card], count: String::new(), keys: format!("{del}Tab) Build   F8) Exit") });
+        }
         let item = b.item()?;
         let (row, at) = b.row();
         let n = row.len();
@@ -510,7 +711,7 @@ impl Bar {
         let shown = n.min(2 * SIDE + 1);
         let start = if n <= shown { 0 } else { (at + n - SIDE) % n };
         let cards = (0..shown).map(|k| row[(start + k) % n]).map(|i| (b.items[i].name.clone(), format!("{} caps", b.items[i].price), i == b.chosen)).collect();
-        let keys = format!("Enter) Build   Del) Take away{}   Left/Right) Choose   PgUp/PgDn) Category   Up/Down) Turn   F8) Exit", if b.aimed.is_some() { "" } else { " (aim at it)" });
+        let keys = format!("Enter) Build   Del) Take away{}   Left/Right) Choose   PgUp/PgDn) Category   Up/Down) Turn   Tab) Select   F8) Exit", if b.aimed.is_some() { "" } else { " (aim at it)" });
         Some(Bar { path: format!("BUILD  >  {}", item.category.to_uppercase().replace(" > ", "  >  ")), cards, count: format!("{} of {}", at + 1, n), keys })
     }
 }
@@ -595,7 +796,7 @@ fn draw(
         // The cards, the row in the middle.
         let chosen_at = bar.cards.iter().position(|c| c.2).unwrap_or(0);
         for ((name, price, chosen), off) in bar.cards.iter().zip(card_middles(bar.cards.len(), chosen_at)) {
-            let size = if *chosen { CHOSEN } else { CARD };
+            let size = if build.select { PICKED } else if *chosen { CHOSEN } else { CARD };
             let cx = mid + off;
             let (x, y) = (cx - size.x / 2.0, top + (BAR_H - size.y) / 2.0);
             if *chosen {
@@ -609,7 +810,7 @@ fn draw(
             }
             let (f, colour) = if *chosen { (&kit.small, bright) } else { (&kit.tiny, dim) };
             text(r, f, &clip(f, name, size.x - 12.0), cx, y + size.y * 0.2, 0, colour);
-            text(r, &kit.tiny, price, cx, y + size.y * 0.6, 0, colour.with_alpha(0.85));
+            text(r, &kit.tiny, &clip(&kit.tiny, price, size.x - 12.0), cx, y + size.y * 0.6, 0, colour.with_alpha(0.85));
         }
         // The path over the band, the count at its right end, the keys under it.
         text(r, &kit.small, &bar.path, mid, top - 34.0, 0, bright);
@@ -790,6 +991,46 @@ mod tests {
         s.step_item(1);
         let bar = Bar::of(&s).unwrap();
         assert_eq!(bar.cards.iter().map(|c| (c.0.as_str(), c.2)).collect::<Vec<_>>(), [("a", false), ("b", true)]);
+    }
+
+    /// What of a house's own the owner may hide: clutter and furniture, not the house
+    /// itself, a door out, a quest's or a scripted thing.
+    #[test]
+    fn only_clutter_and_furniture_of_the_house_are_hidden() {
+        assert!(hideable(*b"STAT", Some("Clutter\\Office\\Desk01.nif"), false, false));
+        assert!(hideable(*b"STAT", Some("meshes/furniture/bed01.nif"), false, false));
+        assert!(!hideable(*b"STAT", Some("Architecture\\Goodsprings\\Wall01.nif"), false, false));
+        assert!(!hideable(*b"STAT", None, false, false));
+        assert!(hideable(*b"FURN", Some("Dungeons\\Chair.nif"), false, false));
+        assert!(hideable(*b"CONT", None, false, false));
+        assert!(!hideable(*b"LIGH", None, false, false), "a light with no model is not seen to be picked");
+        assert!(!hideable(*b"DOOR", Some("Clutter\\Door.nif"), false, false));
+        assert!(!hideable(*b"ACTI", Some("Clutter\\Radio.nif"), false, false));
+        assert!(!hideable(*b"FURN", Some("Furniture\\Bed.nif"), true, false), "scripted");
+        assert!(!hideable(*b"CONT", None, false, true), "fixed");
+    }
+
+    /// A reference's box follows its scale; with no turn, the corners are the box's own.
+    #[test]
+    fn a_picked_box_follows_its_scale() {
+        let c = box_corners([10.0, 0.0, 0.0], [0.0; 3], 2.0, [-1.0, -2.0, 0.0], [1.0, 2.0, 3.0]);
+        assert_eq!(c[0], [8.0, -4.0, 0.0]);
+        assert_eq!(c[7], [12.0, 4.0, 6.0]);
+        assert_eq!(box_corners([0.0; 3], [0.0; 3], 1.0, [0.0; 3], [1.0; 3])[7], corners([0.0; 3], 0.0, [0.0; 3], [1.0; 3])[7]);
+    }
+
+    /// The selecting mode's bar: one card, what Delete does in the keys.
+    #[test]
+    fn the_selecting_bar_says_what_delete_does() {
+        let mut b = Build::default();
+        b.told(0, 1, 15, vec![item("box", "Storage")]);
+        b.select = true;
+        let bar = Bar::of(&b).unwrap();
+        assert_eq!((bar.path.as_str(), bar.cards.len()), ("BUILD  >  SELECT", 1));
+        assert!(!bar.keys.contains("Del)"));
+        b.picked = Some(Picked { r: 1, name: "Desk".into(), pick: Pick::Own, pos: [0.0; 3], rot: [0.0; 3], scale: 1.0, bounds: None });
+        let bar = Bar::of(&b).unwrap();
+        assert!(bar.keys.starts_with("Del) Hide") && bar.cards[0].0 == "Desk");
     }
 
     /// A thing faces the player, on the step, and turns by whole steps.

@@ -669,6 +669,14 @@ impl Round<'_> {
                 }
                 info!("housing: {}: {gone} objects its owner built taken away", house.def.name);
             }
+            // And what the owner hid of the house's own is there again (§26.140).
+            let back = super::building::unhide(&mut self.sim.world, f.cell);
+            if back > 0 {
+                if let Some(s) = self.chars.characters.store() {
+                    s.set_meta(super::building::META_HIDDEN, super::building::hidden_meta());
+                }
+                info!("housing: {}: {back} of its own things its owner hid shown again", house.def.name);
+            }
         }
         if moved > 0 {
             let until = lost.get(&owned.owner).copied().unwrap_or(0).max(self.wall + self.set.lost_days * DAY);
