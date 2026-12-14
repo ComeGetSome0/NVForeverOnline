@@ -19,7 +19,7 @@
 //!   it may not ([`Refusal`]: not one's own house, at a door, in another thing or a
 //!   player). The server judges again on Enter; red is this game's guess of its answer.
 //! - **The bar** at the bottom ([`draw`]): the category as a path ("Build > Furniture >
-//!   Beds"), a row of cards, the chosen one in the middle, larger and framed, its
+//!   Beds"), a row of cards, the chosen one larger and framed, its
 //!   neighbours either side, and the keys under it. The thing's name and price stand over
 //!   it in the world, with why it may not stand there ([`label`]).
 //! - **Keys** [design]: Left and Right choose a thing, Page Up and Page Down a category,
@@ -230,6 +230,12 @@ fn placed_point(pos: [f32; 3], yaw: f32, l: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|k| pos[k] + r[k * 3] * l[0] + r[k * 3 + 1] * l[1] + r[k * 3 + 2] * l[2])
 }
 
+/// Where a model whose box starts at height `low` (model space) is placed to stand on
+/// `point`.
+pub fn standing(point: [f32; 3], low: f32) -> [f32; 3] {
+    [point[0], point[1], point[2] - low]
+}
+
 /// The eight corners (bit 0 x, bit 1 y, bit 2 z) of the box `lo`..`hi` of a model placed
 /// at `pos` turned `yaw`, game space.
 pub fn corners(pos: [f32; 3], yaw: f32, lo: [f32; 3], hi: [f32; 3]) -> [[f32; 3]; 8] {
@@ -308,7 +314,11 @@ fn aim(mut build: ResMut<Build>, player: Option<Res<Player>>, phys: Option<ResMu
     // Trigger volumes do not block the view (`crate::activate`).
     filter.exclude_layers.insert(layers::TRIGGER);
     let hit = phys.ray(eye, dir, REACH, filter);
-    b.spot = hit.map(|h| (h.point, heading_of(player.heading, b.turn, b.step)));
+    // Its box's bottom on the surface: many models' own origin is their middle (a bed, a
+    // couch), which would sink them by half their height.
+    let base = b.item().map(|i| i.base);
+    let low = b.bounds.filter(|bd| Some(bd.0) == base).map_or(0.0, |(_, lo, _)| lo[2]);
+    b.spot = hit.map(|h| (standing(h.point, low), heading_of(player.heading, b.turn, b.step)));
     b.aimed = hit.and_then(|h| match h.owner {
         Owner::Ref { form_id, .. } if FormId(form_id).is_dynamic() => Some(form_id),
         _ => None,
@@ -325,7 +335,6 @@ fn aim(mut build: ResMut<Build>, player: Option<Res<Player>>, phys: Option<ResMu
     } else {
         // In another thing: its box, drawn in a little, against every collider but the
         // ground's and this player's own (another player's capsule counts).
-        let base = b.item().map(|i| i.base);
         let probe = b.bounds.filter(|bd| Some(bd.0) == base).and_then(|(_, lo, hi)| probe_box(lo, hi));
         probe.and_then(|(half, mid)| {
             let centre = placed_point(pos, yaw, mid);
@@ -413,13 +422,14 @@ fn outline(build: Res<Build>, mut gizmos: Gizmos<BuildGizmos>) {
     for (a, b) in EDGES {
         gizmos.line(space::to_bevy(c[a]), space::to_bevy(c[b]), colour.with_alpha(0.55));
     }
-    // The footprint, on the surface it stands on, brighter: the four lower corners at the
-    // place's own height, and a short line from its middle the way the thing faces.
-    let floor: Vec<[f32; 3]> = [0, 1, 3, 2].iter().map(|&i| [c[i][0], c[i][1], pos[2] + 0.5]).collect();
+    // The footprint, on the surface it stands on, brighter: the four lower corners, and a
+    // short line from its middle the way the thing faces.
+    let ground = c[0][2] + 0.5;
+    let floor: Vec<[f32; 3]> = [0, 1, 3, 2].iter().map(|&i| [c[i][0], c[i][1], ground]).collect();
     for i in 0..4 {
         gizmos.line(space::to_bevy(floor[i]), space::to_bevy(floor[(i + 1) % 4]), colour);
     }
-    let mid = [(floor[0][0] + floor[2][0]) / 2.0, (floor[0][1] + floor[2][1]) / 2.0, pos[2] + 0.5];
+    let mid = [(floor[0][0] + floor[2][0]) / 2.0, (floor[0][1] + floor[2][1]) / 2.0, ground];
     let facing = [mid[0] + 16.0 * yaw.sin(), mid[1] + 16.0 * yaw.cos(), mid[2]];
     gizmos.line(space::to_bevy(mid), space::to_bevy(facing), colour);
 }
@@ -429,9 +439,14 @@ fn outline(build: Res<Build>, mut gizmos: Gizmos<BuildGizmos>) {
 /// The bar's top edge and height.
 const BAR_TOP: f32 = 790.0;
 const BAR_H: f32 = 104.0;
-/// The bar's width against the view's, and its least.
-const BAR_SHARE: f32 = 0.62;
-const BAR_MIN: f32 = 620.0;
+/// Its top edge in a view too narrow for it between the HUD's two corners: over them.
+const BAR_TOP_NARROW: f32 = 660.0;
+/// What the HUD's lower corners (health, action points) take of the view's width.
+const HUD_CORNERS: f32 = 800.0;
+/// The bar's width against the view's, its least (a full row of cards) and its most.
+const BAR_SHARE: f32 = 0.5;
+const BAR_MIN: f32 = 830.0;
+const BAR_MAX: f32 = 1000.0;
 /// A card's size, the chosen one's, and the room between cards.
 const CARD: Vec2 = Vec2::new(138.0, 70.0);
 const CHOSEN: Vec2 = Vec2::new(172.0, 88.0);
@@ -489,6 +504,27 @@ fn kit_of<'k>(kit: &'k mut Option<Kit>, data: Option<&GameData>, images: &mut As
     })
 }
 
+/// The bar's width and its top edge in a view `view` units wide: between the HUD's lower
+/// corners, or over them when they leave too little room.
+pub fn bar_place(view: f32) -> (f32, f32) {
+    let w = (view * BAR_SHARE).clamp(BAR_MIN, BAR_MAX).min(view - 40.0);
+    (w, if w > view - HUD_CORNERS { BAR_TOP_NARROW } else { BAR_TOP })
+}
+
+/// Each card's middle, from the row's own middle: `n` cards, the one at `chosen` wider.
+pub fn card_middles(n: usize, chosen: usize) -> Vec<f32> {
+    let width = |k: usize| if k == chosen { CHOSEN.x } else { CARD.x };
+    let whole: f32 = (0..n).map(width).sum::<f32>() + CARD_GAP * n.saturating_sub(1) as f32;
+    let mut x = -whole / 2.0;
+    (0..n)
+        .map(|k| {
+            let mid = x + width(k) / 2.0;
+            x += width(k) + CARD_GAP;
+            mid
+        })
+        .collect()
+}
+
 /// The bar (module notes): made again when what it shows changes.
 #[allow(clippy::too_many_arguments)]
 fn draw(
@@ -514,7 +550,7 @@ fn draw(
     let kit = kit_of(&mut kit, data.as_deref(), &mut images, formats.as_deref());
     let bright = amber(255.0);
     let dim = amber(150.0);
-    let w = (view * BAR_SHARE).max(BAR_MIN).min(view - 40.0);
+    let (w, top) = bar_place(view);
     let left = (view - w) / 2.0;
     let mid = view / 2.0;
     let text = crate::weapon_wheel::draw::text;
@@ -530,20 +566,19 @@ fn draw(
             rect(r, x + w - LINE, y, LINE, h, c);
         };
         // The band: dark, its top and bottom edges lit, short ends.
-        rect(r, left, BAR_TOP, w, BAR_H, Color::BLACK.with_alpha(0.55));
-        rect(r, left, BAR_TOP, w, LINE, bright);
-        rect(r, left, BAR_TOP + BAR_H - LINE, w, LINE, bright);
+        rect(r, left, top, w, BAR_H, Color::BLACK.with_alpha(0.75));
+        rect(r, left, top, w, LINE, bright);
+        rect(r, left, top + BAR_H - LINE, w, LINE, bright);
         for x in [left, left + w - LINE] {
-            rect(r, x, BAR_TOP, LINE, 14.0, bright);
-            rect(r, x, BAR_TOP + BAR_H - 14.0, LINE, 14.0, bright);
+            rect(r, x, top, LINE, 14.0, bright);
+            rect(r, x, top + BAR_H - 14.0, LINE, 14.0, bright);
         }
-        // The cards, the chosen one in the middle.
+        // The cards, the row in the middle.
         let chosen_at = bar.cards.iter().position(|c| c.2).unwrap_or(0);
-        for (k, (name, price, chosen)) in bar.cards.iter().enumerate() {
+        for ((name, price, chosen), off) in bar.cards.iter().zip(card_middles(bar.cards.len(), chosen_at)) {
             let size = if *chosen { CHOSEN } else { CARD };
-            let off = k as f32 - chosen_at as f32;
-            let cx = mid + off * (CARD.x + CARD_GAP) + off.signum() * (CHOSEN.x - CARD.x) / 2.0;
-            let (x, y) = (cx - size.x / 2.0, BAR_TOP + (BAR_H - size.y) / 2.0);
+            let cx = mid + off;
+            let (x, y) = (cx - size.x / 2.0, top + (BAR_H - size.y) / 2.0);
             if *chosen {
                 rect(r, x, y, size.x, size.y, bright.with_alpha(0.16));
                 frame(r, x, y, size.x, size.y, bright);
@@ -558,9 +593,9 @@ fn draw(
             text(r, &kit.tiny, price, cx, y + size.y * 0.6, 0, colour.with_alpha(0.85));
         }
         // The path over the band, the count at its right end, the keys under it.
-        text(r, &kit.small, &bar.path, mid, BAR_TOP - 34.0, 0, bright);
-        text(r, &kit.tiny, &bar.count, left + w - 12.0, BAR_TOP - 26.0, 1, dim);
-        text(r, &kit.tiny, &clip(&kit.tiny, &bar.keys, view - 40.0), mid, BAR_TOP + BAR_H + 12.0, 0, bright.with_alpha(0.9));
+        text(r, &kit.small, &bar.path, mid, top - 34.0, 0, bright);
+        text(r, &kit.tiny, &bar.count, left + w - 12.0, top - 26.0, 1, dim);
+        text(r, &kit.tiny, &clip(&kit.tiny, &bar.keys, view - 40.0), mid, top + BAR_H + 12.0, 0, bright.with_alpha(0.9));
     });
 }
 
@@ -691,6 +726,32 @@ mod tests {
         assert_eq!(b.item().unwrap().name, "box", "round");
         b.step_category(-1);
         assert_eq!(b.item().unwrap().name, "rug");
+    }
+
+    /// A model whose box starts below its origin is lifted onto the surface, one that
+    /// starts above it is let down.
+    #[test]
+    fn a_thing_stands_on_its_boxs_bottom() {
+        assert_eq!(standing([1.0, 2.0, 100.0], -30.0), [1.0, 2.0, 130.0]);
+        assert_eq!(standing([1.0, 2.0, 100.0], 9.0), [1.0, 2.0, 91.0]);
+    }
+
+    /// The cards keep their gaps, whichever is chosen, and fit the bar, which stays
+    /// clear of the HUD's corners or goes over them.
+    #[test]
+    fn the_cards_fit_the_bar() {
+        for chosen in 0..5 {
+            let mids = card_middles(5, chosen);
+            let half = |k: usize| if k == chosen { CHOSEN.x / 2.0 } else { CARD.x / 2.0 };
+            for k in 0..4 {
+                assert!((mids[k + 1] - half(k + 1) - mids[k] - half(k) - CARD_GAP).abs() < 0.01);
+            }
+            assert!((mids[4] + half(4) + mids[0] - half(0)).abs() < 0.01, "centred");
+            assert!(mids[4] + half(4) < BAR_MIN / 2.0);
+        }
+        let (w, top) = bar_place(960.0 * 16.0 / 9.0);
+        assert!(w <= 960.0 * 16.0 / 9.0 - HUD_CORNERS && top == BAR_TOP);
+        assert_eq!(bar_place(1280.0), (BAR_MIN, BAR_TOP_NARROW));
     }
 
     /// The bar: the path, the chosen card in the middle of up to five, the count.

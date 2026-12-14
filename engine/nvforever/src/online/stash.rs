@@ -582,6 +582,13 @@ pub fn share_containers_server(
                 if !why.is_empty() {
                     warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
                 }
+                // What it showed moved and did not: its open list is told as it is, else it
+                // keeps the refused item in it until it is opened again.
+                if done < count {
+                    if let Some(session) = sessions.if_live(id) {
+                        views_for.push((container, session));
+                    }
+                }
                 if done > 0 && vault.is_some() {
                     changed.insert(container);
                     st.moves += 1;
@@ -1031,8 +1038,8 @@ pub fn share_containers_client(
                 // The player is told why [design: NVForever's own words].
                 let line = match (put, gone) {
                     (false, true) => format!("{} was taken by another player first", sim.name(i).unwrap_or("It")),
-                    (false, false) => "Too far away to take that".to_string(),
-                    (true, _) => "Too far away to put that there".to_string(),
+                    (false, false) => "That cannot be taken".to_string(),
+                    (true, _) => "That cannot be put there".to_string(),
                 };
                 if let Some(c) = corner.as_deref_mut() {
                     c.push(line.into());

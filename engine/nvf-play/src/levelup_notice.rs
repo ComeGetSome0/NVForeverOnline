@@ -126,9 +126,12 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     roots: Query<Entity, With<NoticeRoot>>,
+    building: Option<Res<crate::online::build::Build>>,
     mut last: Local<Option<Option<String>>>,
 ) {
-    let key = (notice.on && notice.shown && notice.waiting > 0).then(|| notice.line());
+    // Not over the placing mode's bar (C still asks).
+    let building = building.is_some_and(|b| b.is_open());
+    let key = (!building && notice.on && notice.shown && notice.waiting > 0).then(|| notice.line());
     if last.as_ref() == Some(&key) {
         return;
     }

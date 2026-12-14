@@ -67,6 +67,8 @@ pub(in crate::online) const GAP: Duration = Duration::from_millis(120);
 
 /// Statement lines on its page.
 const STATEMENT: usize = 10;
+/// Ins and outs of a faction's treasury on its page, over the rows.
+const FACTION_LINES: usize = 5;
 
 /// Recipients a transfer's page lists at most [design: a terminal's screen of rows].
 const RECIPIENTS: usize = 10;
@@ -350,10 +352,13 @@ fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, statement: &[nvf
                     body.push(t("bank.faction-no-take", &[]));
                 }
             }
-            let mut note: Vec<String> = f.map(|f| f.ledger.iter().take(STATEMENT).cloned().collect()).unwrap_or_default();
-            note.insert(0, t(if note.is_empty() { "bank.faction-ledger-none" } else { "bank.faction-ledger-head" }, &[]));
+            // Over the rows, not as the page's note: a note stands in the rows' place.
+            if let Some(f) = f {
+                body.push(t(if f.ledger.is_empty() { "bank.faction-ledger-none" } else { "bank.faction-ledger-head" }, &[]));
+                body.extend(f.ledger.iter().take(FACTION_LINES).cloned());
+            }
             let rows = vec![(t("bank.faction-put", &[]), f.is_some() && s.held > 0), (t("bank.faction-take", &[]), may && f.is_some_and(|f| f.treasury > 0)), back];
-            (rows, note, None, or(if f.is_some() { "bank.faction-ask" } else { "bank.faction-none" }))
+            (rows, Vec::new(), None, or(if f.is_some() { "bank.faction-ask" } else { "bank.faction-none" }))
         }
         At::Pick(m) => {
             let ask = match m {
@@ -1240,7 +1245,8 @@ mod tests {
         // Its page: the sum, the ins and outs; a member puts in and takes nothing out.
         let p = page(At::Faction, 4, 7, &of(None), "", &[], "en");
         assert!(p.body.iter().any(|l| l.contains("Khans")) && p.body.iter().any(|l| l.contains("300")));
-        assert_eq!(p.note.last().map(String::as_str), Some("today - Ann put in 300 caps"));
+        assert_eq!(p.body.last().map(String::as_str), Some("today - Ann put in 300 caps"));
+        assert!(p.note.is_empty(), "a note would stand in the rows' place");
         assert_eq!(p.rows.iter().map(|r| r.1).collect::<Vec<_>>(), [true, false, true]);
         let officer = Seen { faction: Some(super::super::factions::Mine { may_take: true, ..mine.clone() }), ..seen(None) };
         assert_eq!((officer.max(Move::FactionOut), officer.max(Move::FactionIn), of(None).max(Move::FactionOut)), (300, 5, 0));
