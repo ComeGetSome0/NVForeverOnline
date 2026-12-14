@@ -642,7 +642,7 @@ fn draw(
         Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), Without<Root>>,
         Query<(&Bar, &mut Visibility, &mut Node, &mut ImageNode), (Without<Root>, Without<Cross>)>,
     ),
-    (texts, pipboy, glance, menu, modded, no_prompt, campfires, arm, arm_seat, (roots, mut rebuild)): (Query<Entity, With<Texts>>, Option<Res<crate::pipboy::PipBoy>>, Option<Res<crate::pipboy::glance::Glance>>, Option<Res<crate::menu::ActiveMenu>>, Option<Res<ScriptHidesReticle>>, Option<Res<ScriptHidesPrompt>>, Option<Res<crate::campfire::Campfires>>, Option<Res<crate::armwrestle::ArmScreen>>, Option<Res<crate::online::minigames::armwrestle::ArmSeat>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild)),
+    (texts, pipboy, glance, menu, modded, no_prompt, campfires, arm, arm_seat, (roots, mut rebuild, building)): (Query<Entity, With<Texts>>, Option<Res<crate::pipboy::PipBoy>>, Option<Res<crate::pipboy::glance::Glance>>, Option<Res<crate::menu::ActiveMenu>>, Option<Res<ScriptHidesReticle>>, Option<Res<ScriptHidesPrompt>>, Option<Res<crate::campfire::Campfires>>, Option<Res<crate::armwrestle::ArmScreen>>, Option<Res<crate::online::minigames::armwrestle::ArmSeat>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild, Option<Res<crate::online::build::Build>>)),
 ) {
     // Record only what this drawing pass shows, including early hidden returns
     // [design: #2528, test_aid/activation_sweep.rs].
@@ -821,7 +821,8 @@ fn draw(
         }
     }
     let barred = |t: &Targeted| bar.as_ref().and_then(|b| b.0.as_ref()).is_some_and(|b| under_bar(t, b.form_id));
-    let no_prompt = no_prompt.is_some_and(|p| p.0);
+    // Nor over the placing mode's bar of cards, which stands where the prompt does.
+    let no_prompt = no_prompt.is_some_and(|p| p.0) || building.is_some_and(|b| b.is_open());
     // Quick Loot's list stands for the prompt while it shows (`crate::quick_loot`); so
     // does a house's panel at a door the player does not pass (`crate::online::houses`).
     let want = target.0.as_ref().filter(|t| !locks.rollover && !no_prompt && t.prompted() && !barred(t) && !crate::quick_loot::holds_input() && !crate::online::houses::holds()).map(|t| Prompt::bound(t, &sim, bindings.as_deref()).with_second(t, &sim, campfires.as_deref(), bindings.as_deref()));

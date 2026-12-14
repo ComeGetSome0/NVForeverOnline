@@ -1283,7 +1283,15 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                             r.revived.push(c.reference);
                         }
                         if apply(sim, &mut r.slow, &c, residents.as_deref_mut(), commands) {
-                            if matches!(c.value, Value::Enabled { .. }) && !sim.is_actor(c.reference) {
+                            // A thing made while its cell is loaded here (built in a
+                            // house) gets its collision now, not at the next visit: it
+                            // was walked and aimed through until then (batch 12).
+                            let follows = match &c.value {
+                                Value::Enabled { .. } => !sim.is_actor(c.reference),
+                                Value::Exists { base, .. } => !fnv_game::ai::is_actor_base(sim.world.forms, FormId(*base)),
+                                _ => false,
+                            };
+                            if follows {
                                 r.refreshed.push(c.reference);
                             }
                             r.corrections += 1;

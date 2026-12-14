@@ -17,7 +17,8 @@
 //! - **The outline** ([`outline`]): the box round the preview's model and its footprint
 //!   on the floor, drawn over everything, green where the thing may stand and red where
 //!   it may not ([`Refusal`]: not one's own house, at a door, in another thing or a
-//!   player). The server judges again on Enter; red is this game's guess of its answer.
+//!   player). In another thing Enter asks for nothing (the server cannot see that);
+//!   for the others the server judges again and answers.
 //! - **The bar** at the bottom ([`draw`]): the category as a path ("Build > Furniture >
 //!   Beds"), a row of cards, the chosen one larger and framed, its
 //!   neighbours either side, and the keys under it. The thing's name and price stand over
@@ -56,6 +57,9 @@ pub const KEY: KeyCode = KeyCode::F8;
 /// How far along the crosshair's line a thing is placed (units) [design: across a room;
 /// the server's own limit is from the player's feet, `building::PLACE_REACH`].
 pub const REACH: f32 = 450.0;
+/// How far from the middle of a built thing with no collision (a rug) the crosshair's
+/// line may end and still be on it, for Delete (units) [design].
+const FLAT_REACH: f32 = 60.0;
 /// How near a door out nothing is built (units; the server's `building::DOOR_CLEAR`).
 pub const DOOR_CLEAR: f32 = 100.0;
 /// How much of its box a thing may share with what stands there (each side, units), and
@@ -281,7 +285,11 @@ fn input(mut build: ResMut<Build>, keys: Res<ButtonInput<KeyCode>>, mut typed: M
             Key::ArrowUp => b.turn += 1,
             Key::ArrowDown => b.turn -= 1,
             Key::Enter => {
-                if let (Some((pos, yaw)), Some(item)) = (b.spot, b.item()) {
+                // The server has no check of what stands there, so a thing in another
+                // thing is not asked for at all: the red outline says why.
+                if b.refused == Some(Refusal::Blocked) {
+                    info!("build mode: not asked for: {}", Refusal::Blocked.words());
+                } else if let (Some((pos, yaw)), Some(item)) = (b.spot, b.item()) {
                     info!("build mode: asks for {} at ({:.0}, {:.0}, {:.0}) heading {:.0}{}", item.name, pos[0], pos[1], pos[2], yaw.to_degrees(), b.refused.map_or(String::new(), |r| format!(" (this game expects a refusal: {})", r.words())));
                     b.place.push((b.chosen as u16, pos, yaw));
                 }
@@ -321,7 +329,18 @@ fn aim(mut build: ResMut<Build>, player: Option<Res<Player>>, phys: Option<ResMu
     b.spot = hit.map(|h| (standing(h.point, low), heading_of(player.heading, b.turn, b.step)));
     b.aimed = hit.and_then(|h| match h.owner {
         Owner::Ref { form_id, .. } if FormId(form_id).is_dynamic() => Some(form_id),
-        _ => None,
+        // A rug has no collision: the nearest such thing lying where the line ends.
+        _ => {
+            let cell = here.as_deref().and_then(|l| l.interior).map(FormId);
+            let off = |p: [f32; 3]| (0..3).map(|k| (p[k] - h.point[k]).powi(2)).sum::<f32>();
+            sim.world
+                .created()
+                .filter(|(_, s)| cell.is_some() && s.cell == cell && crate::dropped::present(s) && b.items.iter().any(|i| i.base == s.base.0))
+                .filter(|(_, s)| off(s.pos) < FLAT_REACH * FLAT_REACH)
+                .filter(|(id, _)| !phys.has_collision(id.0))
+                .min_by(|(_, x), (_, y)| off(x.pos).total_cmp(&off(y.pos)))
+                .map(|(id, _)| id.0)
+        }
     });
     let Some((pos, yaw)) = b.spot else {
         b.refused = None;
