@@ -9252,3 +9252,80 @@ and started again: "goes on as the database kept it", it shuts at its old time a
 Not done [design]: conditions on anything but other events (a quest's stage, the players
 online: a script opens the event then); a need of "not running"; the windows of an event
 without a door for players (a script's).
+
+### 26.134 Batch 11: built and checked live (2026-12-13/14)
+
+`online/batch-11` is `online/p1-server` 9e914b25d (batch 10, §26.124) with eight branches
+merged, in this order (the sections have new numbers): `online/upstream-render-full-0` 1fd360a97 (§26.125),
+`online/upstream-perf-0` 8f83c8d71 (§26.127) with
+`online/upstream-ai-0` 31e43c68b inside it (§26.126), `online/window-style-0` ebe235a4e
+(§26.128), `online/factions-1` 46aedf686 (§26.129), `online/house-build-0` af4e5ac19
+(§26.130, §26.131), `online/offline-body-0` 845f17fee (§26.132) and
+`online/event-manager-0` 0da5fecb3 (§26.133). `online/server-lean-0` is the one other
+branch not in `p1-server`: an older state of lean-1, left out. **Protocol 198**, schema 16.
+
+**The merges**: this file in every one (the sections renumbered, the code's notes with
+them); `nvf-net`'s protocol number (factions-1 and house-build-0 both took 197: factions
+197, house-build 198, the recorded packets' version byte with it); one list of modules in
+`online.rs`. Not seen by git: `World::instance_id` was in `fnv-sim` twice (both parent
+ports brought it), and `hdr.rs` lacked the `windows` crate (its branch was checked on
+Linux only). As §26.125 says, our own texture side cap and the recovery from a full GPU
+memory are gone: the parent's texture budget stands in their place.
+
+Clippy -D warnings for both workspaces, `--release` builds only, no engine test suite (the
+owner's standing choice); `nvf-net`'s own tests were run (109, the recorded packets among
+them). The live check ran copies of the owner's `server.toml` and database on another port
+(schema 15 to 16 on it) and two real clients at 1280x720 over the agent bridge. All below
+is [observed] on those runs (Ryzen 5 5600, RTX 4060).
+
+**Frame times.** The server, 9 net bots, 30 ticks, two runs of 2.5 minutes each: work per
+tick 9.52 and 9.71 ms before (`p1-server`'s code), 9.12 and 9.07 ms now (95 %: 10.6/11.4
+to 10.1/10.2); idle 5.5 to 5.7 ms. A client at the default settings in the same spot of
+Goodsprings: about 70-76 frames a second before, 98-103 now; GPU memory 1.5 GB in both.
+
+**Passed**:
+
+- The server: no window and no GPU, no panic, clean stops, `restart` with both clients
+  waiting for it and logged in again by themselves.
+- The graphics rows, each after a restart: SSGI, volumetric clouds and light, reflections,
+  occlusion culling, bloom (about 92 a second together); ray-traced bounce light and lamp
+  shadows, outdoors and in a room; HDR on an SDR screen; Texture size Half (1.3 GB);
+  Adaptive quality, TAA; the fuller fire beside the old one. Physical lighting is greyed
+  here (no material pack under `textures\pbr`); forced on by the command line it draws.
+- Window style and factions: the F6 window by mouse clicks and keys; founding for 100
+  caps; the treasury by the window and by `/faction`, with each refusal; the faction's
+  chat seen by its members, `<ravens>` over the head; all kept over two restarts.
+- Houses: buying, inviting, `/build`'s list, refused outside, the F8 mode (preview, turn,
+  Enter), seen by the other client, a guest's take refused and nothing taken away while a
+  container is full, contents kept over a restart, half the price back.
+- The events' manager: two runs then `finished`, `needs` followed, the state kept over
+  restarts, `events`, `event reset`; the bunker as before.
+- The bodies: held 60 s (the check's setting), longer after a fight, the log-in takes it up
+  where it stands; after the fix below the other client sees it 10 and 45 s after its
+  player closed the game, with its name and faction, and no more once its time is over. A
+  player that is dead when it leaves has no body, as designed.
+- NPCs: radscorpions, ghouls, coyotes and settlers fight, take cover and strike; a walk of
+  21,000 units over the navmesh.
+
+**Fixed in the batch**: a body that stays was drawn for the others for two seconds only.
+The server passed nothing on for a player that had gone, and a game takes one it does not
+hear for out of hearing. It now repeats the body's last state twice a second and its look
+every two (`nvf_net::net::Session::show_bodies`), and numbers what it passes on itself.
+
+**Found, left as it is**:
+
+- A game that died without a goodbye (a crash, a killed process) and is started again
+  while its session is held comes back as that session: the server does not answer its
+  log-in ("logged in already", `accounts`), so the join never finishes: a black picture,
+  no controls, until the body's time is over and the game is started once more. The code
+  is `p1-server`'s; the bodies make the time longer (180 s for 120 s). A game closed by
+  its window is not touched by it.
+- The F8 panel's first line runs out of its frame on the right, and the panel lies over
+  the corner notices.
+- With changed graphics rows the first start may show objects white for a while: the
+  loading screen gives up on the pipelines after 15 s.
+- `spawn <form> 2` answers with the same reference twice.
+
+**Not checked**: hover and the wheel with a hand's mouse; a treasury taken from by an
+officer, disbanding one with caps in it; HDR on an HDR screen; Physical lighting with a
+pack; a body killed and its bag looted; more than 9 bots.
