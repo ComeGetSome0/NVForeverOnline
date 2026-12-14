@@ -11,6 +11,9 @@
 //!   screen.
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
+//! - **Help** (the commands' list, a command's usage: `/party`, `/house`, `/build`,
+//!   `/pay`, `/f`) is said in the asker's chat by "Server" ([`help`], §26.138), not in a
+//!   notice.
 //! - **The faction's channel** (`chat_channel::FACTION`, or `/f <words>` on any channel;
 //!   §26.129) goes to the factions (`server::factions`), which send it to the sayer's
 //!   faction's members in the world.
@@ -73,6 +76,41 @@ fn hearers(channel: u8, me: (Place, [f32; 3]), players: &[(u8, Place, [f32; 3])]
         .collect()
 }
 
+/// Who says the server's help in a player's chat ([`help`]; the admins' chat commands
+/// answer as it too, `server::admin`).
+pub(in crate::online) const SERVER: &str = "Server";
+
+/// A command's help (its usage, the commands' list) to player `to` as lines of its chat
+/// from [`SERVER`], not a notice in the corner (the owner, 2026-12-14, §26.138). A chat
+/// line holds [`repl::CHAT_MAX`] bytes: a longer help goes as more lines ([`help_lines`]).
+pub(in crate::online) fn help(link: &nvf_net::net::Link, to: nvf_net::sessions::SessionId, text: &str) {
+    for line in help_lines(text) {
+        link.send_to(to, repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: SERVER.into(), text: line }));
+    }
+}
+
+/// `text` as chat lines: one for each of its lines, and one more each time a line would
+/// pass [`repl::CHAT_MAX`] bytes, cut after the last comma (else space) that fits.
+fn help_lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for mut rest in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        while rest.len() > repl::CHAT_MAX {
+            let mut end = repl::CHAT_MAX;
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            let head = &rest[..end];
+            let cut = head.rfind(", ").map(|i| i + 1).or_else(|| head.rfind(' ')).filter(|&i| i > 0).unwrap_or(end);
+            out.push(rest[..cut].trim_end().to_string());
+            rest = rest[cut..].trim_start();
+        }
+        if !rest.is_empty() {
+            out.push(rest.to_string());
+        }
+    }
+    out
+}
+
 /// The server, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
 pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, mut chats: ResMut<Chats>, mut parties: ResMut<super::party::Parties>, mut housing: ResMut<super::housing::Housing>, mut building: ResMut<super::server::building::Building>, mut factions: ResMut<super::factions::Factions>, sessions: Res<crate::online::Sessions>, mut scripts: Option<NonSendMut<super::scripting::Scripts>>) {
@@ -102,7 +140,7 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
             None => (channel, text),
         };
         if text.is_empty() {
-            link.send_to(session, repl::pack_notice("/f <words>: say them to your faction"));
+            help(link, session, "/f <words>: say them to your faction");
             continue;
         }
         if let Some(words) = text.strip_prefix('/') {
@@ -168,8 +206,16 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
                 info!("chat: {}: /{words}: run as the operator's (`admin`)", p.name);
                 continue;
             };
-            info!("chat: {}: /{words}: {answer}", p.name);
-            link.send_to(session, repl::pack_notice(&answer));
+            match answer {
+                Answer::Notice(t) => {
+                    info!("chat: {}: /{words}: {t}", p.name);
+                    link.send_to(session, repl::pack_notice(&t));
+                }
+                Answer::Help(t) => {
+                    info!("chat: {}: /{words}: {t} (in the chat)", p.name);
+                    help(link, session, &t);
+                }
+            }
             continue;
         }
         // The scripts' chat filter, then their `chat` event (§26.63).
@@ -217,15 +263,23 @@ pub fn chat_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>,
     online_state.terminals.asks.extend(banks.into_iter().map(|s| (s, None)));
 }
 
-/// An admin's command from the chat (module notes): the answer for its screen; `None`
-/// for one of the server's character tools (`xp`, `perk`...), which the server's commands
-/// run this frame and answer in its chat (`server::admin::from_chat`, §26.66).
-fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, slot: u8, words: &str) -> Option<String> {
-    let Some(account) = sessions.name(id) else { return Some("Not logged in".into()) };
+/// An answer to a chat command: a notice on the player's screen, or help, said in its
+/// chat ([`help`], §26.138).
+enum Answer {
+    Notice(String),
+    Help(String),
+}
+
+/// An admin's command from the chat (module notes): the answer for its screen (the
+/// commands' list in its chat); `None` for one of the server's character tools (`xp`,
+/// `perk`...), which the server's commands run this frame and answer in its chat
+/// (`server::admin::from_chat`, §26.66).
+fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, slot: u8, words: &str) -> Option<Answer> {
+    let Some(account) = sessions.name(id) else { return Some(Answer::Notice("Not logged in".into())) };
     if !super::roles::is_admin_name(account) {
         // The scripts' commands for every player (§26.63), if any.
         let open: Vec<String> = super::scripting::commands().into_iter().filter(|c| !c.1).map(|c| format!("/{}", c.0)).collect();
-        return Some(if open.is_empty() { "Only an admin can use commands".into() } else { format!("Commands: {}", open.join(", ")) });
+        return Some(if open.is_empty() { Answer::Notice("Only an admin can use commands".into()) } else { Answer::Help(format!("Commands: {}", open.join(", "))) });
     }
     if super::server::admin::from_chat(id, slot, words).is_some() {
         return None;
@@ -238,17 +292,17 @@ fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, slot
                 Some("off") => false,
                 _ => !super::roles::is_god_name(account),
             };
-            match super::roles::set_god(account, on) {
+            Answer::Notice(match super::roles::set_god(account, on) {
                 Ok(()) => format!("Godmode {}", if on { "on" } else { "off" }),
                 Err(e) => e,
-            }
+            })
         }
         _ => {
             let mut t = super::server::admin::CHAT_HELP.to_string();
             for (name, _, _) in super::scripting::commands() {
                 t.push_str(&format!(", /{name}"));
             }
-            t
+            Answer::Help(t)
         }
     })
 }
@@ -286,6 +340,20 @@ mod tests {
         assert_eq!(take_line("   ", None, 10.0), Err("empty"));
         assert_eq!(take_line("again", Some(9.8), 10.0), Err("too soon after the last"));
         assert_eq!(take_line("again", Some(9.5), 10.0), Ok("again".to_string()));
+    }
+
+    /// Help fits the chat: a line each, a long one cut after a comma within
+    /// [`repl::CHAT_MAX`] bytes, nothing lost.
+    #[test]
+    fn help_is_cut_into_chat_lines() {
+        assert_eq!(help_lines("Party: /party\n\n  /x  "), vec!["Party: /party", "/x"]);
+        let long = (0..40).map(|i| format!("/command{i}")).collect::<Vec<_>>().join(", ");
+        let lines = help_lines(&long);
+        assert!(lines.len() > 1 && lines.iter().all(|l| l.len() <= repl::CHAT_MAX && !l.is_empty()));
+        assert!(lines[..lines.len() - 1].iter().all(|l| l.ends_with(',')));
+        assert_eq!(lines.join(" "), long);
+        let ru = "Группа: ".repeat(40);
+        assert!(help_lines(&ru).iter().all(|l| l.len() <= repl::CHAT_MAX));
     }
 
     /// `/f` is the faction's channel; `/faction` and the rest are not.

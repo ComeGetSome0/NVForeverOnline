@@ -354,6 +354,11 @@ pub(in crate::online) fn building_server(
         let l = online_state.langs.get(&to).map_or(super::lang::ENGLISH, String::as_str);
         link.send_to(to, repl::pack_notice(&super::lang::text(l, &format!("build.{key}"), with)));
     };
+    // Help in the asker's chat, not a notice (§26.138): the usage and the list of things.
+    let help = |to: SessionId, key: &str, with: &[(&str, &dyn Display)]| {
+        let l = online_state.langs.get(&to).map_or(super::lang::ENGLISH, String::as_str);
+        crate::online::chat::help(link, to, &super::lang::text(l, &format!("build.{key}"), with));
+    };
     let Some((set, defs)) = FILE.get().filter(|f| !f.1.is_empty()) else {
         for (s, _) in std::mem::take(&mut building.lines) {
             say(s, "off", &[]);
@@ -434,10 +439,10 @@ pub(in crate::online) fn building_server(
             if items.is_empty() {
                 say(s, "off", &[]);
             }
-            // A notice holds 200 bytes: a few things a line.
+            // A chat line holds 200 bytes: a few things a line.
             for chunk in items.chunks(5) {
                 let list = chunk.iter().map(|i| format!("{} {}", i.name, i.price)).collect::<Vec<_>>().join(", ");
-                say(s, "list", &[("items", &list)]);
+                help(s, "list", &[("items", &list)]);
             }
             continue;
         }
@@ -485,7 +490,7 @@ pub(in crate::online) fn building_server(
             }
             "turn" | "move" => {
                 let Some(turn) = turn_of(1).unwrap_or(Some(if word == "turn" { set.turn_step } else { 0.0 })) else {
-                    say(s, "usage", &[]);
+                    help(s, "usage", &[]);
                     continue;
                 };
                 let Some(r) = nearest(&sim.world, cell, p.feet) else {
@@ -522,7 +527,7 @@ pub(in crate::online) fn building_server(
                 let (item, pos, yaw) = if word == "@place" {
                     let n: Vec<f32> = args[1..].iter().filter_map(|a| a.parse::<f32>().ok().filter(|v| v.is_finite())).collect();
                     let (Some(item), true) = (args.get(1).and_then(|i| i.parse::<usize>().ok()).and_then(|i| items.get(i)), n.len() == 5 && args.len() == 6) else {
-                        say(s, "usage", &[]);
+                        help(s, "usage", &[]);
                         continue;
                     };
                     let pos = [n[1], n[2], n[3]];
@@ -537,7 +542,7 @@ pub(in crate::online) fn building_server(
                         continue;
                     };
                     let Some(turn) = turn_of(1).unwrap_or(Some(0.0)) else {
-                        say(s, "usage", &[]);
+                        help(s, "usage", &[]);
                         continue;
                     };
                     let (pos, yaw) = spot(p.feet, p.yaw, turn, set.turn_step);

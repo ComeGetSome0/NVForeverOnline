@@ -639,7 +639,8 @@ pub(in crate::online) fn terminals_server(
         let amount = parts.pop().and_then(|a| a.parse::<i64>().ok());
         let name = parts.join(" ");
         let (Some(amount), false) = (amount, name.is_empty()) else {
-            tell(lang::text(&l, "bank.pay-usage", &[]));
+            // Its usage in the asker's chat, not a notice (§26.138).
+            super::chat::help(link, id, &lang::text(&l, "bank.pay-usage", &[]));
             continue;
         };
         if !chars.characters.banks.loaded {

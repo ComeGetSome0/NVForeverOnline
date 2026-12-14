@@ -417,6 +417,8 @@ pub fn party_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>
     let say = |to: SessionId, key: &str, with: &[(&str, &dyn Display)]| {
         link.send_to(to, repl::pack_notice(&lang::text(&lang_of(to), key, with)));
     };
+    // Its usage in the asker's chat, not a notice (§26.138).
+    let help = |to: SessionId, key: &str| super::chat::help(link, to, &lang::text(&lang_of(to), key, &[]));
     let mut notes: Vec<Note<SessionId>> = Vec::new();
     // A session ended: out of its party, its invitations void.
     for s in parties.book.known() {
@@ -475,7 +477,7 @@ pub fn party_server(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>
                 continue;
             }
             Ask::Usage => {
-                say(s, "party.usage", &[]);
+                help(s, "party.usage");
                 continue;
             }
         };

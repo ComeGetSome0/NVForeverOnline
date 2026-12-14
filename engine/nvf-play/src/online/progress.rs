@@ -87,18 +87,10 @@ impl Plugin for OnlineProgressPlugin {
     }
 }
 
-pub(crate) fn say(corner: &mut Option<ResMut<crate::corner_messages::CornerMessages>>, n: String) {
-    info!("online: {n}");
-    if let Some(c) = corner.as_mut() {
-        c.push(n.into());
-    }
-}
-
 /// What the other players sent.
 fn take_inbox(
     mut p: ResMut<OnlineProgress>,
     mut script: Option<ResMut<ScriptState>>,
-    mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
     mut sim: Option<ResMut<crate::sim::SimState>>,
     mut combat_text: Option<ResMut<crate::combat_text::CombatText>>,
 ) {
@@ -138,12 +130,9 @@ fn take_inbox(
                     None => Err("no simulation world".to_string()),
                 };
                 match taken {
-                    Ok(got) => {
-                        info!("online: the server's script: {c:?}");
-                        if got > 0.0 {
-                            say(&mut corner, format!("+{got} XP"));
-                        }
-                    }
+                    // No "+n XP" in the corner online (the owner, 2026-12-14, §26.138): the XP
+                    // meter shows it.
+                    Ok(got) => info!("online: the server's script: {c:?} (+{got} XP)"),
                     Err(e) => warn!("online: the server's script's change {c:?}: {e}"),
                 }
             }
@@ -169,12 +158,7 @@ fn take_inbox(
                 let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 let r = fnv_game::online_fns::OnlineReward { player: FormId::PLAYER_REF, quest: FormId(quest), xp: f64::from(xp), caps: caps as i32, item: (item != 0 && count > 0).then_some((FormId(item), count as i32)) };
                 match rt.game.take_online_reward(&r) {
-                    Ok(got) => {
-                        info!("online: the server's reward for {}: +{got} XP, {caps} caps{}", FormId(quest), if item != 0 { format!(", {count} x {}", FormId(item)) } else { String::new() });
-                        if got > 0.0 {
-                            say(&mut corner, format!("+{got} XP"));
-                        }
-                    }
+                    Ok(got) => info!("online: the server's reward for {}: +{got} XP, {caps} caps{}", FormId(quest), if item != 0 { format!(", {count} x {}", FormId(item)) } else { String::new() }),
                     Err(e) => warn!("online: the server's reward for {}: {e}", FormId(quest)),
                 }
             }
@@ -192,9 +176,6 @@ fn take_inbox(
                 };
                 let got = rt.game.take_online_kill_credit(&c);
                 info!("online: kill credit for {}: +{got} XP, karma {karma:+}{}", FormId(target), if killer { " (the kill)" } else { "" });
-                if got > 0.0 {
-                    say(&mut corner, format!("+{got} XP"));
-                }
             }
             Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled, player } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
                 // Its number over what it struck: the damage the host's game dealt

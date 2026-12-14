@@ -561,6 +561,12 @@ impl Round<'_> {
         self.link.send_to(to, repl::pack_notice(&super::lang::text(l, &format!("house.{key}"), with)));
     }
 
+    /// `/house`'s usage to player `to`, in its chat (§26.138), in its language.
+    fn help(&self, to: SessionId) {
+        let l = self.online_state.langs.get(&to).map_or(super::lang::ENGLISH, String::as_str);
+        crate::online::chat::help(self.link, to, &super::lang::text(l, "house.usage", &[]));
+    }
+
     fn store(&self, op: PropertyOp) {
         if let Some(s) = self.chars.characters.store() {
             s.property(op);
@@ -980,7 +986,7 @@ pub(in crate::online) fn housing_server(
                         Some(o) => round.say(s, "locked", &[("name", &title(hs)), ("owner", &round.name_of(o.owner, &players))]),
                     }
                 }
-                None => round.say(s, "usage", &[]),
+                None => round.help(s),
             },
             "list" => {
                 let free: Vec<String> = houses.iter().filter(|h| h.found.is_some() && h.owned.is_none()).map(|h| format!("{} ({})", title(h), h.def.price)).collect();
@@ -1105,7 +1111,7 @@ pub(in crate::online) fn housing_server(
                     round.say(s, "lost-none", &[]);
                 }
             }
-            _ => round.say(s, "usage", &[]),
+            _ => round.help(s),
         }
     }
 

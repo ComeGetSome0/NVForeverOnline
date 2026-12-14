@@ -9483,3 +9483,29 @@ collision, a second Enter on it not sent, Delete gives half the price back (nine
 and a rug); a refused put of caps into the faction's vault leaves the list right and says
 only why; nine netbots beside the two clients for a minute at 30 fps, 12 ms of work a
 tick; a clean stop, no panic. Test build and zip: ca3f3d45c.
+
+### 26.138 No "+n XP" in the corner, and help said in the chat (2026-12-14, online/xp-help-chat-0)
+
+The owner, 2026-12-14: the message about XP at the top left should go, and the commands'
+help should come in the chat.
+
+- **XP**: a player's game no longer puts "+n XP" in the corner messages (top left) for
+  the server's kill credit, an event's reward or a script's change
+  (`nvf_play::online::progress`). The XP meter (right, above the action points) still
+  shows every rise, and the level-up notice (§26.30) is untouched: it comes from the XP
+  meter, not from the corner. The client's log keeps its `online: ... +n XP` lines. Solo
+  play is unchanged (it never used this path).
+- **Help in the chat**: `online::chat::help` sends text as chat lines from "Server" to the
+  asker alone (the same way the admins' `/xp`, `/perk`... already answered, §26.66). A
+  chat line holds 200 bytes (`repl::CHAT_MAX`), so a longer help is cut after a comma (or
+  a space) into more lines; nothing is lost. What goes there now instead of a notice:
+  the commands' list (`/help` or any unknown `/word`: the admins' `CHAT_HELP` and the
+  scripts' commands; a player's scripts' commands), `party.usage`, `house.usage`,
+  `build.usage` and `/build`'s list of things (5 a line), `bank.pay-usage`, and `/f`
+  without words. Every other answer (done, refused, too far...) stays a notice.
+- No protocol or schema change (`Chat::Line` as it was); the lang files unchanged.
+
+**To check in a batch**: an XP gain online shows only the meter on the right, nothing top
+left, and LEVEL UP still comes; `/help` (admin and not), `/party x`, `/house x`, `/build`,
+`/build x`, `/pay`, `/f` answer in the chat as "Server" lines; a Russian client's help
+fits (no line cut mid-letter).
