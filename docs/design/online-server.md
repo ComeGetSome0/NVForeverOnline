@@ -9329,3 +9329,38 @@ every two (`nvf_net::net::Session::show_bodies`), and numbers what it passes on 
 **Not checked**: hover and the wheel with a hand's mouse; a treasury taken from by an
 officer, disbanding one with caps in it; HDR on an HDR screen; Physical lighting with a
 pack; a body killed and its bag looted; more than 9 bots.
+
+### 26.140 A player killed by its own hurt comes back (2026-12-14, online/self-kill-respawn-0)
+
+The owner, 2026-12-14: a player that kills itself with its own damage cannot respawn.
+
+**Why** [observed in the code]: a player's own hit on itself (its grenade's or mine's blast,
+its own shot's) is its game's alone (`nvf_play::combat::hit_actor` takes it on the player
+and relays nothing), as are a fire's or an effect's hurts; the server hears them only as
+`Progress::Hurt`, told each look of the client's holdings (`online::characters`,
+`client_holdings`). That look told hurts only while the player lived: the hurt that killed it
+was never told. Its game was dead (the death screen and its count), the server's stand-in
+still had health, so the server never said `Life::Body` and never brought it back
+(`online::life` starts a death only from the stand-in's health; `Life::Fell` is a hint).
+
+**Fixed**:
+
+- The client tells the hurt that killed once a death (`Kept::death_hurt_told`, cleared once
+  it is up again). A death the server's own hit explains (its fall excused) tells nothing,
+  as before; one of its own world tells `HURT_MAX` (500): the two healths may part by a few
+  points, and a hurt just short of the stand-in's would leave it standing. No more than any
+  hurt may claim already, so a client gets no new power: a death it chooses it could already
+  have by its own grenade. Log: `holdings: this player died of a hurt of its own world: the
+  server is told`; the server then logs its usual `life: ... died`.
+- The server takes no hurt on a dead stand-in: a hurt late from before a death would
+  otherwise hurt the player again once it is up (with `respawn-seconds` as short as 1).
+
+No protocol or schema change. Clippy only; waits for a batch.
+
+**Live check for the batch**: kill oneself with a frag grenade at one's feet (and a
+mine): the death screen counts down and the player comes back at the nearest spawn point,
+its things in its body; the same with `respawn-seconds = 1`; a death by an NPC and by
+another player as before (one `died` line, no `hurt by its world` after it); a fall to
+death as before. Not fixed here: a player in `/god` still dies in its own game of its own
+grenade (seen in batch 7) while the server's stand-in is kept whole, so it stays dead: its
+own task.
