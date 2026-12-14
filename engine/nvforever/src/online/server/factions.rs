@@ -776,7 +776,7 @@ impl Factions {
                     let total = book.group(done.faction).map_or(0, |g| g.treasury);
                     info!("factions: {}: {who} put {caps} caps into the treasury at a bank ({total} in it now)", done.name);
                     self.tells.push((done.faction, public, format!("{}: {who} put {caps} caps into the treasury", done.name)));
-                    Ok(format!("You put {caps} caps into the treasury of {}. It holds {total}.", done.name))
+                    Ok(format!("You put {caps} caps into the treasury."))
                 }
                 Err(why) => {
                     let back = matches!(super::ops::give_player(&mut persist.ops, &mut chars.characters, actors, world, (s, false), "faction-deposit-back", &[(CAPS, n)]), Outcome::Done(_));
@@ -800,7 +800,7 @@ impl Factions {
             let total = book.group(done.faction).map_or(0, |g| g.treasury);
             info!("factions: {}: {who} took {caps} caps out of the treasury at a bank ({total} in it now)", done.name);
             self.tells.push((done.faction, public, format!("{}: {who} took {caps} caps out of the treasury", done.name)));
-            Ok(format!("You took {caps} caps out of the treasury of {}. It holds {total}.", done.name))
+            Ok(format!("You took {caps} caps out of the treasury."))
         }
     }
 }

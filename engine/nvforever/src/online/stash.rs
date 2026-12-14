@@ -1033,6 +1033,11 @@ pub fn share_containers_client(
                 let n = if put { sim.world.add_item(p, i, count).map(|_| count).unwrap_or(0) } else { sim.world.remove_item(p, i, count).unwrap_or(0) };
                 if !put {
                     chars.characters.excuse(item, n);
+                } else if st.open == Some(container) {
+                    // Never there: its leaving the list is not another player's taking.
+                    if let Some(k) = st.known.get_mut(&item) {
+                        *k -= count;
+                    }
                 }
                 redraw = true;
                 // The player is told why [design: NVForever's own words].
