@@ -525,6 +525,10 @@ pub mod intent {
     /// The weapon in hand's mods (`value`: its mod flags, slot 1 = 1, 2 = 2, 3 = 4) changed:
     /// a mod put on (its item gone) or taken off (its item back) (online-server.md §26.37).
     pub const MODS: u8 = 5;
+    /// `value` of the item's uses that follow (or came with) this were made from a quick
+    /// slot (a hotkey or the weapon wheel), which costs Action Points on an online server
+    /// (online-server.md §26.141). Takes nothing itself; the [`USE`] it goes with does.
+    pub const QUICK: u8 = 6;
 }
 
 /// A [`intent::WEAR`]'s condition as a whole number: condition 0.0..=1.0 times this.

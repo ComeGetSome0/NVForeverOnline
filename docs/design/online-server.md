@@ -9549,3 +9549,63 @@ not move or turn a thing yet (still `/build turn`/`move`).
 of the house, a wall, the door; Delete on a built thing (caps back), on a chair of the
 house (gone for a second player too, stays gone after a restart), on a full container
 (refused), on a wall (nothing sent); `/build restore`; `/house sell` shows them again.
+
+### 26.141 Quick slots cost Action Points, healing items wait (2026-12-14, online/quick-slot-ap-0)
+
+The owner, 2026-12-14: "AP should be spent on the quick slot, and stimpaks should have a
+cooldown, so stimpaks cannot simply be clicked from the quick slot". Branch
+`online/quick-slot-ap-0` (from `online/batch-12` 69a1fa5e6, as batch 12 is not yet in
+`online/p1-server`; **protocol 200**, no schema change). Clippy and the unit tests only,
+never run: what a batch must look at is at the end. [design] throughout but where tagged.
+
+**The rules** (`server.toml` `[world]`, or the options): `quick-use-ap = 15`
+(`--quick-use-ap`, 0 to 1000, 0 free): the Action Points an aid item (an ALCH: a chem, a
+Stimpak, food, a drink) used from a quick slot (a number key, the weapon wheel, the mouse
+wheel's step) costs; with fewer it is not used. Weapons and apparel from a slot cost none.
+`heal-cooldown-seconds = 10` (`--heal-cooldown-seconds`, 0 to 600, 0 none): how long after
+one **healing item** the next can be used, from a slot or the Pip-Boy (its inventory, its
+glance, the CND page's hints). A healing item: its ingestible has the Medicine flag
+[documented: schemas/fnv/objects.json ALCH.ENIT.flags bit 2] and its effects restore
+health or a limb for that character (`fnv_game::Game::aid_preview`): Stimpak, Super
+Stimpak, Doctor's Bag, Healing Powder, Hydra; not RadAway, food or other chems. One wait
+for them all: another healing item does not skip it. The defaults are ours: 15 AP lets a
+character with full AP use some five aid items in a row.
+
+**The protocol** (200): `intent::QUICK` (6), client to server, `(QUICK, form, 1)` sent at
+once when an aid item is used from a quick slot, ahead of the use itself (which the
+items' watch tells a second later as ever, `intent::USE`). `repl::Effect::QuickUse { ap,
+cooldown_ms }` (record 15), server to each player in an item of its own with the
+Standing and TagRange (`standing`); a game before 200 drops it.
+
+**The player's game** (nvf-play `online::quick_use`): with the server's word, a slot's aid
+item asks first; too few AP (the player's AP actor value) or a healing item still waiting
+gives the refusal sound and a line in the corner ("Stimpak: wait 7 s more before the next
+healing item.", "...: not enough Action Points (15 needed, 9 left).", our words) and
+nothing is used. A use taken spends the AP in the game (they come back as any AP do)
+and is noted for the server. Any use of a healing item (`ItemUsed`) starts the wait; the
+Pip-Boy's inventory, its glance and the CND page refuse a healing item while it runs.
+Off a server none of this exists (a single-player game is unchanged).
+
+**The server** (`online::server::quick_use`, `characters::server_holdings`): judges every
+ALCH use again on its own count. A quick use (a QUICK word within 10 s) costs the AP from
+a count of what the player's quick uses spent, coming back at `fActionPointsRestoreRate`
+× the stand-in's full AP a second; a use it cannot pay (3 AP of slack) is refused. A
+healing item within the wait (1.5 s shorter on the server, for the uses' travel) is
+refused. Of a use of several, as many as allowed are taken. A refused use is not taken on
+the stand-in: the player's game is told the server's count of the item and its health at
+once (`CharDelta`), and a notice in its language (`quick.no-ap`, `quick.cooldown`,
+server/lang). Log: `quick use: ...`.
+
+**Limits**: the server counts only the quick uses' AP; VATS and sprinting spend AP in the
+player's game alone, so the server is more lenient than an honest game (a modded game
+that never sends QUICK pays no AP on the server, but cannot beat the healing wait, which
+needs no word from the game). Stand-in perks that change AP regeneration are not counted
+(the slack covers small ones).
+
+**A batch must look at**: Stimpak from a number key twice within 10 s (second refused,
+corner line, no item lost, health unchanged); the same from the Pip-Boy; Stimpak then
+Super Stimpak (refused); RadAway right after a Stimpak (used); a chem from a slot with
+AP under 15 (refused) and after sprinting the AP down; the AP bar falling 15 on a slot
+use; a netbot `use` of Stimpaks twice in a second (server refuses the second, log
+`quick use:`); a game that leaves and comes back (rules told again); `quick-use-ap = 0`
+and `heal-cooldown-seconds = 0` (no limits).

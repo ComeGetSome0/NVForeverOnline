@@ -147,6 +147,12 @@ pub fn set_health(g: &mut fnv_game::Game, r: FormId, value: f64) {
 }
 
 impl Tracker {
+    /// The player used `form` from a quick slot (§26.141): told at once, ahead of the use
+    /// itself (which waits [`HOLD`]), so the server counts that use's Action Points.
+    pub fn quick(&mut self, form: u32) {
+        self.out.push((intent::QUICK, form, 1));
+    }
+
     /// A move the server makes itself took `n` of `form` from the player (module notes).
     pub fn excuse(&mut self, form: u32, n: i32, now: f32) {
         if n > 0 {

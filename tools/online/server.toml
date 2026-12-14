@@ -92,6 +92,14 @@ vendors = ''
 hardcore = 'off'
 # The XP players earn is multiplied by this (0 to 100; 1: the game's own).
 xp-multiplier = 1
+# Online PvP balance (docs/design/online-server.md 26.141). quick-use-ap: the Action Points
+# an aid item (a chem, food, a drink) used from a quick slot (a number key, the weapon
+# wheel) costs; with fewer it is not used (0: free, as the original). heal-cooldown-seconds:
+# how long after one healing item (a Medicine one that restores health or a limb: Stimpak,
+# Super Stimpak, Doctor's Bag, Healing Powder, Hydra) the next can be used, from a quick
+# slot or the Pip-Boy; one wait for them all (0: none). The server checks both itself.
+quick-use-ap = 15
+heal-cooldown-seconds = 10
 # NPCs' and creatures' strength (docs/design/online-server.md 26.36), each 0.1 to 10, 1
 # the game's own. npc-health: every NPC's and creature's full health is times this (a
 # player's and a player's companion's are not); a hurt one keeps its share of health when

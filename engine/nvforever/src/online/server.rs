@@ -25,6 +25,7 @@ pub mod building;
 pub mod housing;
 pub(super) mod ownership;
 pub(super) mod passages;
+pub(super) mod quick_use;
 pub(super) mod placed;
 pub mod respawn;
 pub(super) mod revisions;

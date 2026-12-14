@@ -145,6 +145,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("admins", "--admins", Kind::List),
     ("hardcore", "--hardcore", Kind::Switch),
     ("xp-multiplier", "--xp-multiplier", Kind::Value),
+    ("quick-use-ap", "--quick-use-ap", Kind::Value),
+    ("heal-cooldown-seconds", "--heal-cooldown-seconds", Kind::Value),
     ("npc-health", "--npc-health", Kind::Value),
     ("npc-damage", "--npc-damage", Kind::Value),
     ("npc-hours", "--respawn-npc-hours", Kind::Value),

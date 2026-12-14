@@ -597,7 +597,7 @@ fn sound_of(slot: Option<Slot>, outcome: &Used) -> Option<UiEvent> {
 /// Use slot `n` (a tap, or the wheel let go on it); returns what happened. `put_away`:
 /// a waiting swap whose weapon in hand has just gone away (`SwapWait`).
 #[allow(clippy::too_many_arguments)]
-fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, script: Option<&mut crate::script::ScriptState>, put_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
+fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, mut script: Option<&mut crate::script::ScriptState>, put_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
     // `quiet`: the player's No Hotkey Sounds tweak [design: docs/design/tweaks.md].
     if n == AMMO_SWAP {
         control.ammo_swap = true;
@@ -610,7 +610,7 @@ fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerCont
         if let Some(s) = slot {
             let item = FormId(s.item);
             if hotkeys::carried(&mut sim.world, s).0 > 0 {
-                if let Some(rt) = script.and_then(|st| st.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
+                if let Some(rt) = script.as_deref_mut().and_then(|st| st.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
                     let worn = sim.world.inventory_mut(FormId::PLAYER_REF).is_ok_and(|i| i.is_equipped(item));
                     let allowed = crate::script::with_world(rt, sim, |rt| rt.game.pre_activate_inventory_item(FormId::PLAYER_REF, item, (n + 1) as i32, !worn));
                     if !allowed {
@@ -632,12 +632,25 @@ fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerCont
         info!("hotkeys: slot {}: putting the weapon in hand away for {name}", n + 1);
         return format!("putting the weapon in hand away for {name}");
     }
+    // On an online server an aid item from a quick slot costs Action Points, and a
+    // healing item waits for the last one (online-server.md §26.141).
+    if let Some(s) = slot.filter(|s| hotkeys::carried(&mut sim.world, *s).0 > 0) {
+        if let Some(why) = crate::online::quick_use::quick_refusal(script.as_deref_mut(), sim, FormId(s.item), &name) {
+            if !quiet {
+                sounds.write(UiSound { menu: UiMenu::Inventory, event: UiEvent::Refused });
+            }
+            info!("hotkeys: slot {}: refused, {why} (the server's rules)", n + 1);
+            crate::online::quick_use::say(why.clone());
+            return why;
+        }
+    }
     let outcome = hotkeys::use_slot(&mut sim.world, slot);
     if let Some(event) = sound_of(slot, &outcome).filter(|_| !quiet) {
         sounds.write(UiSound { menu: UiMenu::Inventory, event });
     }
     match &outcome {
         Used::UsedUp(item) => {
+            crate::online::quick_use::quick_used(script, sim, *item);
             used.write(ItemUsed { item: item.0, limb: None });
         }
         Used::Equipped if slot.is_some_and(|s| sim.forms.item(FormId(s.item)).is_some_and(|i| i.kind == fnv_sim::forms::ItemKind::Weapon)) => {

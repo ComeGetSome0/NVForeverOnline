@@ -14,6 +14,7 @@ pub mod houses;
 pub mod minigames;
 pub mod party;
 pub mod progress;
+pub mod quick_use;
 pub mod social;
 pub mod sync_screen;
 

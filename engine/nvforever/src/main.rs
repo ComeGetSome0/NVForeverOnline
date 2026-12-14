@@ -870,6 +870,15 @@ struct Args {
     /// default).
     #[arg(long, requires = "server", default_value_t = 1.0, value_parser = xp_multiplier)]
     xp_multiplier: f64,
+    /// Online server (§26.141): the Action Points an aid item used from a quick slot (a
+    /// hotkey, the weapon wheel) costs (0 to 1000; 0: none; 15 by default).
+    #[arg(long, requires = "server", default_value_t = online::QUICK_USE_AP_DEFAULT, value_parser = quick_use_ap)]
+    quick_use_ap: f32,
+    /// Online server (§26.141): the seconds after one healing item (a Stimpak, a Super
+    /// Stimpak, a Doctor's Bag...) before the next can be used (0 to 600; 0: none; 10 by
+    /// default).
+    #[arg(long, requires = "server", default_value_t = online::HEAL_COOLDOWN_DEFAULT, value_parser = heal_cooldown)]
+    heal_cooldown_seconds: f32,
     /// Online server (§26.36): every NPC's and creature's full health is times this (0.1
     /// to 10; 1 by default; the original's Very Hard is about 2).
     #[arg(long, requires = "server", default_value_t = 1.0, value_parser = npc_strength)]
@@ -1512,6 +1521,16 @@ fn respawn_hours(value: &str) -> Result<f64, String> {
     value.parse::<f64>().ok().filter(|h| (0.0..=24.0 * 365.0).contains(h)).ok_or_else(|| format!("{value:?}: game hours from 0 to 8760"))
 }
 
+/// `--quick-use-ap`: a number from 0 to 1000.
+fn quick_use_ap(value: &str) -> Result<f32, String> {
+    value.parse::<f32>().ok().filter(|m| (0.0..=1000.0).contains(m)).ok_or_else(|| format!("{value:?}: Action Points from 0 to 1000"))
+}
+
+/// `--heal-cooldown-seconds`: a number from 0 to 600.
+fn heal_cooldown(value: &str) -> Result<f32, String> {
+    value.parse::<f32>().ok().filter(|m| (0.0..=600.0).contains(m)).ok_or_else(|| format!("{value:?}: seconds from 0 to 600"))
+}
+
 /// `--xp-multiplier`: a number from 0 to 100.
 fn xp_multiplier(value: &str) -> Result<f64, String> {
     value.parse::<f64>().ok().filter(|m| (0.0..=100.0).contains(m)).ok_or_else(|| format!("{value:?}: a number from 0 to 100"))
@@ -1865,6 +1884,8 @@ fn main() -> AppExit {
         online::roles::set_admins(&args.admins);
         online::set_server_rules(args.hardcore, args.xp_multiplier);
         eprintln!("server: Hardcore mode {}, XP x{}", if args.hardcore { "on" } else { "off" }, args.xp_multiplier);
+        online::set_quick_use_rules(args.quick_use_ap, args.heal_cooldown_seconds);
+        eprintln!("server: an aid item from a quick slot costs {} AP; healing items wait {} s between uses", args.quick_use_ap, args.heal_cooldown_seconds);
         online::set_npc_strength(Some(args.npc_health), Some(args.npc_damage));
         eprintln!("server: NPCs' health x{}, NPCs' damage to players x{}", args.npc_health, args.npc_damage);
         let respawn = online::respawn::Settings {

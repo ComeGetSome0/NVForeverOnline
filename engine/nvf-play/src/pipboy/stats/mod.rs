@@ -1267,6 +1267,14 @@ pub fn use_hints(
                 continue;
             }
         }
+        // On an online server a healing item waits for the last one (§26.141).
+        if let Some(left) = crate::online::quick_use::healing_wait(script.as_deref_mut(), &mut sim, item) {
+            let line = crate::online::quick_use::wait_line(&name, left);
+            info!("pipboy stats: {name} not used: {line} (the server's rules)");
+            crate::online::quick_use::say(line);
+            sounds.write(UiSound { menu: UiMenu::Inventory, event: UiEvent::Refused });
+            continue;
+        }
         let why = if hint == model::RADAWAY {
             // [design] Like the inventory's aid action, carried RadAway can be used
             // regardless of health or limb condition; no item means a dim hint.
