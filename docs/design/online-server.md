@@ -9329,3 +9329,45 @@ every two (`nvf_net::net::Session::show_bodies`), and numbers what it passes on 
 **Not checked**: hover and the wheel with a hand's mouse; a treasury taken from by an
 officer, disbanding one with caps in it; HDR on an HDR screen; Physical lighting with a
 pack; a body killed and its bag looted; more than 9 bots.
+
+### 26.139 An admin's teleport: to a place, to a player, a player brought (2026-12-14, online/admin-tp-0)
+
+The owner asked for admin commands to teleport "to a location, to a player". No protocol
+change, no schema change: the trip is the `Life::SpawnAt` with no kit a script's
+`teleport` (§26.63) and a house's put-out already send. The number of this section is
+this branch's: a batch gives it the next free one.
+
+- **Console** (and the server window): `tp <player> <where>`.
+- **Chat**, admins only (`roles::is_admin`, as `/xp`; others get the usual refusal):
+  `/tp <where>` (the admin itself), `/tp @<player> <where>` (another player), `/tp
+  @<player>` and `/goto <player>` (the admin to that player), `/bring <player>` (that
+  player to the admin). The answer comes in the admin's chat as the other commands'; the
+  moved player sees the notice "An admin moved you". Both are in the chat's `/help` list
+  and the console's `help`.
+- **`<where>`** (`server::teleport`), tried in this order: `@<player>` (beside it, as a
+  fast travel to an online player lands); `x y z` (in the moved player's own place, its
+  interior or worldspace; the arrival rule settles the feet); a cell's Editor ID or
+  FormID (where the console's `coc` arrives: its marker, else a door's arrival into it);
+  a placed reference's Editor ID or FormID (`0x` or eight digits; a map marker: its
+  linked reference); a map marker's name as the World Map shows it; a cell's name (any
+  case; the start of one name when only one starts so, else the candidates are named).
+- **The server decides** [design]: it works the place out, tells the game, and its
+  authority takes the arrival there (`Authority::expect`), as for a respawn. Nothing falls
+  back to the server's start place: every place is a player's, a cell's, a reference's or
+  a marker's.
+- **Refused**: a dead player (a `SpawnAt` brings a dead game back: the respawn's work),
+  a player to itself, a player not in the world yet, a name that fits more than one.
+- **Log**: `admin: <name> teleported to <what> (x, y, z) by admin <account>` (or `by the
+  server's operator`).
+
+Not done [design]: a teleport into another player's house is not stopped (the house's own
+round may put a guest out again, §26.104); a worldspace's grid square (`cow`) is not taken,
+coordinates are in the player's own worldspace only.
+
+Checked here: clippy -D warnings (nvforever, nvf-play); the module's tests written, not
+run (the game's test binary is not linked in the cloud). **For the batch's live check**:
+an admin and a second client (or a netbot): `/tp GSProspectorSaloon` (cell Editor ID),
+`/tp goodsprings` (map marker), `/tp 0 0 0`-style coordinates where the admin stands,
+`/goto <other>`, `/bring <other>`, `/tp @<other> Primm`; at the console `tp <player>
+@<other>`; a non-admin's `/tp` refused; a dead player refused; the arrival not pulled back
+by the authority (no "pulled back" line in the server log).
