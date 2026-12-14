@@ -9412,7 +9412,8 @@ to refuse it: not a house this player builds in (`Mine`), within 100 units of a 
 that leads out, or in something (its box, drawn in 3 units each side and lifted 3 off
 the surface, overlaps any collider but the ground and this player: a wall, a built
 thing, a placed one, another player's capsule). The server judges again on Enter, as
-before; a red Enter is still sent (the log says it was expected to be refused).
+before; a red Enter is still sent, except in another thing, which the server cannot see
+(§26.137).
 
 **The bar** (bottom of the view, 62 percent of its width): a dark band with lit edges;
 over it the category as a path ("BUILD > FURNITURE > BEDS") and "n of m" at its right;
@@ -9434,3 +9435,51 @@ is this game's, the server does not check overlaps (it has no player's physics f
 cards, the path, the keys line fitting; green on a free floor, red against a wall, at the
 door, outside one's house; the label over the thing following it; Page Up/Down and the
 categories of the template; an admin sees green in any owned house.
+
+### 26.137 Batch 12: the faction's bank and the placing mode's look (2026-12-14, online/batch-12)
+
+`online/faction-bank-0` (§26.135) and `online/build-ui-0` (§26.136) merged on
+`online/p1-server` 660dd5075. Protocol 199, schema 16 (as before). One release build, a
+server with two windowed clients driven by the agent bridge.
+
+**Found by the live check and mended here:**
+
+- The Faction treasury page told its ledger as a note, which a client shows instead of
+  the rows: Put caps in, Take caps out and Back could not be reached. The ledger's last
+  five lines are in the page's text now, and the answers are shorter (the last line of
+  the terminal was cut).
+- A refused take or put left a phantom item in the open vault's menu. The container's
+  view is sent again to that player, with words of its own for each refusal.
+- A bed and a couch have their model's origin in the middle: they sank half their height
+  into the floor and were always red. The box's bottom stands on the surface now.
+- The bar of cards lay over the HP and AP meters, and the chosen card was off the middle.
+  It stands between them, its cards evenly spaced; the LEVEL UP notice and the "E) ..."
+  prompt stay away while the mode is open.
+- A reference the server makes while its cell is loaded (`Value::Exists`) got no
+  collision until the next visit, since §26.131: a thing just built was walked through,
+  the placing check did not see it and Delete aimed past it. It is told to the physics
+  (`RefChanged`) now.
+- The server cannot see overlaps, so Enter built a thing in another one though the
+  outline was red. This game does not ask for it any more.
+- Delete finds a thing that has no collision at all (a rug) within 60 units of where the
+  crosshair's line ends.
+
+**Passed**: the pages of a leader, an officer and a member at a terminal and a banker;
+caps put in and taken out; the faction's vault against the personal one; a member's take
+refused; disband refused while the vault holds an item; everything kept over a server
+restart; the outline's three reasons, turning, the categories, building, the refusal
+without caps.
+
+**Not checked**: `treasury-withdraw = 'leader'`, a member's greyed Take after the page's
+change, the bar in a very wide or narrow view.
+
+**Open**: `/build bed` as a chat command still places the model's origin on the floor
+(the server has no model's box), so use the mode for beds and couches; the LEVEL UP
+notice overlaps the "E) ..." prompt outside the mode (older); disband's refusal names the
+vault by its raw id.
+
+**Checked again on the last build** (ca3f3d45c): a desk built and at once aimed at by its
+collision, a second Enter on it not sent, Delete gives half the price back (nine things
+and a rug); a refused put of caps into the faction's vault leaves the list right and says
+only why; nine netbots beside the two clients for a minute at 30 fps, 12 ms of work a
+tick; a clean stop, no panic. Test build and zip: ca3f3d45c.
