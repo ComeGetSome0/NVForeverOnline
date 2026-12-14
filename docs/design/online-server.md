@@ -9651,3 +9651,43 @@ AP under 15 (refused) and after sprinting the AP down; the AP bar falling 15 on 
 use; a netbot `use` of Stimpaks twice in a second (server refuses the second, log
 `quick use:`); a game that leaves and comes back (rules told again); `quick-use-ap = 0`
 and `heal-cooldown-seconds = 0` (no limits).
+
+### 26.142 Batch 13: help in the chat, admin teleport, selecting mode, quick slots (2026-12-14, online/batch-13)
+
+`online/batch-12` 69a1fa5e6 plus `online/xp-help-chat-0` (26.138), `online/build-select-0`
+(26.140), `online/quick-slot-ap-0` (26.141) and `online/admin-tp-0` (26.139). **Protocol
+200**, schema 16 as before. Conflicts only in this file and `server/lang` (both sides kept).
+One release build of the merge, one after the fixes; live with a server and two game
+clients, the owner's load order. Clippy only, no cargo tests run. Test build and zip: 7fae284c5.
+
+**Found live and fixed** (7fae284c5):
+- The server dropped every intents message that held a QUICK word: the codec's limit of
+  kinds was still MODS. The player's AP fell but the server counted none, and uses in the
+  same message were lost.
+- Tab in the placing mode opened the Pip-Boy as well: the press is now taken.
+- A nameless thing showed as `0x...` in the selecting bar: it is called by its model's file.
+- A long help line ran off the screen: the chat's help breaks at 90 characters.
+- `god-mode=1` left in a player's own settings made quick slots free and hid damage taken:
+  on a server only the server's word counts.
+
+**Passed**: `/xp` and a kill show the meter alone, nothing in the top left; `/help` and wrong
+commands answered in the chat; `/tp` to a cell, a map marker, coordinates, a player, `/goto`,
+`/bring`, from the console too; refused for a dead player, oneself, an ambiguous name, a
+player who is no admin; AP falls 15 a quick use, refused under 15; the second Stimpak refused
+with the seconds left, RadAway after it used; the client's item counts stay the server's;
+selecting, Delete on a built thing (half its price back) and on the house's own (gone for both
+players, no collision), kept through a restart, `/build restore` brings it back for both.
+
+**Not checked live**: the server's own refusal of a modded game's second Stimpak (netbot has
+no quick use; unit tests only), the Pip-Boy's refusal, the two keys at 0.
+
+**Open**:
+- Things lying on a hidden thing stay in the air. The selecting box is the base's bounds,
+  larger than the model for beds and couches.
+- `/tp x y z` means the place the player is in: in an interior, that interior's coordinates.
+- After a teleport inside the same world one late move of the old place is refused (a log
+  line, no pull-back).
+- `/help` does not list the players' built-in commands (`/party`, `/pay`, `/build`, ...).
+- `/god`: the player's game spends no ammunition, the server does, and a few seconds after
+  the fight the server's count is taken.
+- A hard rejoin straight after a crash can still give a black screen (26.134).
