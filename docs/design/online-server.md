@@ -9483,3 +9483,43 @@ collision, a second Enter on it not sent, Delete gives half the price back (nine
 and a rug); a refused put of caps into the faction's vault leaves the list right and says
 only why; nine netbots beside the two clients for a minute at 30 fps, 12 ms of work a
 tick; a clean stop, no panic. Test build and zip: ca3f3d45c.
+
+### 26.138 The placing mode's selecting mode, and the house's own things taken out of sight (2026-12-14, online/build-select-0)
+
+The owner, 2026-12-14, after batch 12: "a mode of its own in the building mode to select
+the things already placed, so they are easier to take away; and the things that were in
+the building at first should be removable too". Branch `online/build-select-0` (from
+`online/batch-12` 69a1fa5e6; no protocol change, no schema change: a meta of its own).
+Clippy and unit tests only, never run. [design] throughout.
+
+**The selecting mode** (nvf-play `online::build`): Tab, while the placing mode (F8) is
+open, goes to it and back. No preview; what the crosshair's line meets first in the
+cell (or, the line ending on the floor, the thing with no collision lying nearest, a rug)
+is picked and outlined by its base's box (OBND), turned and scaled as it stands: yellow
+when Delete takes it, red when it stays. The bar holds one wide card: the thing's name
+and what Delete does ("Built here: part of its price back", "The house's own: can be
+hidden", "Stays where it is"); the keys line names Delete only when it does something.
+Delete sends `repl::House::Remove` as before, naming the picked reference.
+
+**The house's own things** (nvforever `server::building`): a `remove` naming a reference
+the plugins placed in the owner's house (within 600 units of the owner) hides it when
+`nvf_play::online::build::hideable` allows it (both sides ask the same function):
+furniture, a container (emptied first), a movable static, a light with a model, or a
+static whose model lies under `clutter\` or `furniture\`; never a wall or floor (other
+statics), a door, an activator, a base with a script, a reference with an enable parent,
+a teleport, or one of a cell's persistent references. Hidden = switched off
+(`World::set_enabled(false)`, replicated as every enable change is, so no game draws or
+collides with it), kept in the meta `build-hidden` and switched off again at every start
+whatever the snapshot holds. At most `max-hidden` (100) a house. Nothing paid or given
+back. `/build restore` shows the house's hidden things again; the house's having no
+owner any more (sold, lost) does the same, so the next owner gets the house as the
+plugins made it. `/build info` counts them.
+
+**Not done**: the box is the base's OBND, not the model's own; a thing hidden is not
+listed anywhere to bring back one by one (restore brings all); the selecting mode does
+not move or turn a thing yet (still `/build turn`/`move`).
+
+**A batch must look at**: Tab in and out; yellow/red outline on a built thing, a chair
+of the house, a wall, the door; Delete on a built thing (caps back), on a chair of the
+house (gone for a second player too, stays gone after a restart), on a full container
+(refused), on a wall (nothing sent); `/build restore`; `/house sell` shows them again.

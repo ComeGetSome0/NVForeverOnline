@@ -14,7 +14,7 @@
 # Only the house's owner builds, and only inside the house. In the placing mode (F8) a
 # thing stands where the player aims; with /build <name>, in front of the player.
 # The players' commands: /build (the list), /build info, /build <name> [degrees],
-# /build remove, /build turn [degrees], /build move.
+# /build remove, /build turn [degrees], /build move, /build restore.
 
 # The rules, for every house (these are the defaults).
 [building]
@@ -25,6 +25,9 @@ max-containers = 6
 turn-step = 15
 # Percent of the price given back for a thing taken away (/build remove).
 remove-refund = 50
+# Of the house's own things (placed by the plugins: furniture, clutter, containers), how
+# many its owner may hide (F8, then Tab to select, Delete); /build restore shows them.
+max-hidden = 100
 
 # Things of FalloutNV.esm to start with (Editor IDs read from the plugin, 2026-12-13).
 

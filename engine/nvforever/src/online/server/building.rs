@@ -38,11 +38,24 @@
 //! [`DOOR_CLEAR`] units of a door inside the house (the way out stays free) nor within
 //! [`PLAYER_CLEAR`] of another player.
 //!
+//! **The house's own things** (§26.138; the owner, 2026-12-14: the things that were in
+//! the building at first taken away too): a player's game names one of them (the
+//! selecting mode, nvf-play `online::build`), the owner standing within [`PLACE_REACH`];
+//! what `nvf_play::online::build::hideable` allows (furniture, a container emptied,
+//! clutter; not a wall, a door out, a quest's or a scripted thing) is switched off
+//! (`World::set_enabled`, so every game stops drawing it and its collision) and kept
+//! here ([`HIDDEN`]) and in the database's meta ([`META_HIDDEN`]); at a start it is
+//! switched off again whatever the world's snapshot holds. At most `max-hidden` a house
+//! (100). Nothing is paid or given back for it [design]. `/build restore` shows them all
+//! again; so does the house's having no owner any more (`housing`: the next owner gets
+//! the house as the plugins made it) [design].
+//!
 //! The chat's `/build`: nothing or `list` (the catalogue), `info` (how much is built),
 //! `<name> [degrees]` (build it, turned by so much), `remove` (the built thing nearest,
 //! within [`REACH`]: taken away, a part of its price back; a container must be empty),
 //! `turn [degrees]` and `move` (the nearest turned by so much, or brought in front of the
-//! player; a container must be empty: it is made anew under a new number).
+//! player; a container must be empty: it is made anew under a new number), `restore`
+//! (the house's own things hidden shown again).
 //!
 //! Log: `building: ...`.
 
@@ -74,6 +87,9 @@ pub const PLACE_REACH: f32 = 600.0;
 const CAPS: u32 = 0x0F;
 /// The database's meta that names the built references (hexadecimal, comma-separated).
 pub(in crate::online) const META_BUILT: &str = "built";
+/// The database's meta that names the houses' own references their owners hid (§26.138;
+/// hexadecimal, comma-separated).
+pub(in crate::online) const META_HIDDEN: &str = "build-hidden";
 
 /// `[building]` of the catalogue's file.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,11 +100,13 @@ pub struct Settings {
     pub turn_step: f32,
     /// Percent of the price given back for a thing taken away.
     pub remove_refund: i64,
+    /// Of the house's own things, how many its owner may hide (§26.138).
+    pub max_hidden: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { max_objects: 60, max_containers: 6, turn_step: 15.0, remove_refund: 50 }
+        Settings { max_objects: 60, max_containers: 6, turn_step: 15.0, remove_refund: 50, max_hidden: 100 }
     }
 }
 
@@ -127,13 +145,14 @@ pub fn parse(text: &str) -> Result<(Settings, Vec<Def>), String> {
                     "max-containers" => set.max_containers = whole(0, 100)? as usize,
                     "turn-step" => set.turn_step = whole(1, 90)? as f32,
                     "remove-refund" => set.remove_refund = whole(0, 100)?,
+                    "max-hidden" => set.max_hidden = whole(0, 1000)? as usize,
                     _ => return Err(format!("[building]: unknown key {key:?}")),
                 }
             }
             continue;
         }
-        if name.contains(char::is_whitespace) || ["list", "info", "remove", "turn", "move"].iter().any(|w| name.eq_ignore_ascii_case(w)) {
-            return Err(format!("[{name}]: a thing's name is one word, and none of /build's own (list, info, remove, turn, move)"));
+        if name.contains(char::is_whitespace) || ["list", "info", "remove", "turn", "move", "restore"].iter().any(|w| name.eq_ignore_ascii_case(w)) {
+            return Err(format!("[{name}]: a thing's name is one word, and none of /build's own (list, info, remove, turn, move, restore)"));
         }
         if defs.iter().any(|d| d.name.eq_ignore_ascii_case(name)) {
             return Err(format!("a thing to build needs a name of its own: [{name}]"));
@@ -183,6 +202,37 @@ pub(in crate::online) fn is_built(r: u32) -> bool {
     BUILT.read().unwrap_or_else(|e| e.into_inner()).contains(&r)
 }
 
+/// The houses' own references their owners hid (module notes).
+static HIDDEN: RwLock<BTreeSet<u32>> = RwLock::new(BTreeSet::new());
+
+fn hidden() -> BTreeSet<u32> {
+    HIDDEN.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// [`META_HIDDEN`]'s value now.
+pub(in crate::online) fn hidden_meta() -> String {
+    hidden().iter().map(|r| format!("{r:08X}")).collect::<Vec<_>>().join(",")
+}
+
+/// The hidden references of `cell` (the plugins placed them there).
+fn hidden_in(world: &fnv_sim::World<'_>, cell: FormId) -> Vec<FormId> {
+    hidden().into_iter().map(FormId).filter(|r| world.placed.get(*r).is_some_and(|p| p.cell == Some(cell))).collect()
+}
+
+/// Everything hidden in `cell` shown again (a house with no owner any more, `housing`; the
+/// house is as the plugins made it for the next owner [design]). How many. The caller
+/// keeps [`META_HIDDEN`].
+pub(in crate::online) fn unhide(world: &mut fnv_sim::World<'_>, cell: FormId) -> usize {
+    let mut back = 0;
+    for r in hidden_in(world, cell) {
+        if world.set_enabled(r, true).is_ok() {
+            back += 1;
+        }
+        HIDDEN.write().unwrap_or_else(|e| e.into_inner()).remove(&r.0);
+    }
+    back
+}
+
 /// [`META_BUILT`]'s value now.
 pub(in crate::online) fn meta() -> String {
     built().iter().map(|r| format!("{r:08X}")).collect::<Vec<_>>().join(",")
@@ -199,6 +249,7 @@ pub(in crate::online) fn load(s: &nvf_store::Store) -> Result<usize, nvf_store::
     let set = s.meta(META_BUILT)?.map(|v| parse_meta(&v)).unwrap_or_default();
     let n = set.len();
     *BUILT.write().unwrap_or_else(|e| e.into_inner()) = set;
+    *HIDDEN.write().unwrap_or_else(|e| e.into_inner()) = s.meta(META_HIDDEN)?.map(|v| parse_meta(&v)).unwrap_or_default();
     Ok(n)
 }
 
@@ -369,6 +420,7 @@ pub(in crate::online) fn building_server(
     let keep = |chars: &crate::online::ServerCharacters| {
         if let Some(s) = chars.characters.store() {
             s.set_meta(META_BUILT, meta());
+            s.set_meta(META_HIDDEN, hidden_meta());
         }
     };
     if building.items.is_none() {
@@ -381,7 +433,19 @@ pub(in crate::online) fn building_server(
             *BUILT.write().unwrap_or_else(|e| e.into_inner()) = there.clone();
             keep(chars);
         }
-        info!("building: {} of {} things to build found; {} built things stand; at most {} a house, {} of them containers", items.len(), defs.len(), there.len(), set.max_objects, set.max_containers);
+        // The houses' own things their owners hid stay hidden, whatever the world's
+        // snapshot kept (§26.138); a number the plugins place no longer is dropped.
+        let hid = hidden();
+        let known: BTreeSet<u32> = hid.iter().copied().filter(|r| sim.world.placed.get(FormId(*r)).is_some()).collect();
+        for r in &known {
+            let _ = sim.world.set_enabled(FormId(*r), false);
+        }
+        if known != hid {
+            info!("building: {} hidden references are no longer in the plugins: forgotten", hid.len() - known.len());
+            *HIDDEN.write().unwrap_or_else(|e| e.into_inner()) = known.clone();
+            keep(chars);
+        }
+        info!("building: {} of {} things to build found; {} built things stand, {} of the houses' own hidden; at most {} a house, {} of them containers", items.len(), defs.len(), there.len(), known.len(), set.max_objects, set.max_containers);
         building.items = Some(items);
     }
     // The catalogue to each player's game, once a session (§26.131).
@@ -452,10 +516,63 @@ pub(in crate::online) fn building_server(
         let others: Vec<[f32; 3]> = players.iter().filter(|o| o.s != s && o.cell == Some(cell)).map(|o| o.feet).collect();
         let turn_of = |i: usize| args.get(i).map(|t| t.trim_end_matches('°').parse::<f32>().ok().filter(|t| t.is_finite() && t.abs() <= 360.0));
         match word.as_str() {
-            "info" => say(s, "info", &[("name", &title), ("objects", &there.len()), ("max", &set.max_objects), ("containers", &boxes), ("max-containers", &set.max_containers)]),
+            "info" => say(s, "info", &[("name", &title), ("objects", &there.len()), ("max", &set.max_objects), ("containers", &boxes), ("max-containers", &set.max_containers), ("hidden", &hidden_in(&sim.world, cell).len())]),
+            "restore" => {
+                let back = unhide(&mut sim.world, cell);
+                if back == 0 {
+                    say(s, "none-hidden", &[]);
+                    continue;
+                }
+                keep(chars);
+                if let Some(st) = chars.characters.store() {
+                    st.audit("build restore", &p.name, &format!("{back} of the house's own shown again in {title}"));
+                }
+                info!("building: {} showed {back} of the house's own things again in {title}", p.name);
+                say(s, "restored", &[("count", &back)]);
+            }
             "remove" => {
                 // The one named (a player's game names what it aims at, §26.131), else the nearest.
-                let named = args.get(1).and_then(|h| u32::from_str_radix(h, 16).ok()).map(FormId).filter(|r| there.contains(r));
+                let asked = args.get(1).and_then(|h| u32::from_str_radix(h, 16).ok()).map(FormId);
+                // One of the house's own (the plugins placed it): hidden (§26.138).
+                if let Some(r) = asked.filter(|r| !r.is_dynamic() && !there.contains(r)) {
+                    let fit = sim.world.placed.get(r).filter(|pl| pl.cell == Some(cell)).map(|pl| (pl.base, pl.pos, pl.teleport.is_some() || pl.enable_parent.is_some() || pl.in_persistent_group));
+                    let Some((base, at, fixed)) = fit.filter(|_| sim.world.is_enabled(r).unwrap_or(false) && sim.world.peek(r).is_none_or(|st| !st.deleted())) else {
+                        say(s, "none-near", &[]);
+                        continue;
+                    };
+                    if dist(sim.world.peek(r).map_or(at, |st| st.pos), p.feet) > PLACE_REACH {
+                        say(s, "too-far", &[]);
+                        continue;
+                    }
+                    let scripted = sim.world.forms.get(base).is_some_and(|f| f.script.is_some());
+                    let sig = sim.world.forms.sig(base).unwrap_or(*b"NONE");
+                    let model = nvf_play::script::with_world(rt, sim, |rt| fnv_game::nif_blocks::model_of(&rt.game, base));
+                    let what = nvf_play::menu::model::display_name(sim.world.forms, base);
+                    if !nvf_play::online::build::hideable(sig, model.as_deref(), scripted, fixed) {
+                        say(s, "cannot-hide", &[("item", &what)]);
+                        continue;
+                    }
+                    if hidden_in(&sim.world, cell).len() >= set.max_hidden {
+                        say(s, "full-hidden", &[("max", &set.max_hidden)]);
+                        continue;
+                    }
+                    if !empty(&mut sim.world, r) {
+                        say(s, "not-empty", &[]);
+                        continue;
+                    }
+                    if sim.world.set_enabled(r, false).is_err() {
+                        continue;
+                    }
+                    HIDDEN.write().unwrap_or_else(|e| e.into_inner()).insert(r.0);
+                    keep(chars);
+                    if let Some(st) = chars.characters.store() {
+                        st.audit("build hide", &p.name, &format!("{:08X} ({what}) in {title}", r.0));
+                    }
+                    info!("building: {} hid {what} ({r}), the house's own, in {title}", p.name);
+                    say(s, "hidden", &[("item", &what)]);
+                    continue;
+                }
+                let named = asked.filter(|r| there.contains(r));
                 let Some(r) = named.or_else(|| nearest(&sim.world, cell, p.feet)) else {
                     say(s, "none-near", &[]);
                     continue;
