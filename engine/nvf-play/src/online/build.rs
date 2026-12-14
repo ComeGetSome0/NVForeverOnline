@@ -1,41 +1,53 @@
 //! Building in one's own house on an online server, the player's side (docs/design/
-//! online-server.md §26.131; the owner, 2026-12-12: furniture and containers built in
-//! one's own property): a placing mode with a preview.
+//! online-server.md §26.131 and §26.136; the owner, 2026-12-12: furniture and containers
+//! built in one's own property; 2026-12-14: an outline while building and a handsome
+//! interface, in the manner of a workshop): a placing mode with a preview.
 //!
 //! The server owns what is built and what there is to build (nvforever
-//! `online::server::building`); it tells this game the catalogue ([`Build::told`]), and
-//! nvforever's `online::houses` sends what this player asks ([`Build::place`],
-//! [`Build::remove`]). Here:
+//! `online::server::building`); it tells this game the catalogue ([`Build::told`]) and
+//! the houses' cells this player builds in ([`Build::mine`]), and nvforever's
+//! `online::houses` sends what this player asks ([`Build::place`], [`Build::remove`]).
+//! Here:
 //!
 //! - **The mode** opens and closes with [`KEY`] while playing on a server that has things
 //!   to build. Open, the thing chosen is drawn where the crosshair's line first meets the
-//!   world within [`REACH`] (the floor, a table's top, a shelf: a free place), facing the
-//!   player, its heading on the server's turn step: a preview only this player sees, with
-//!   no collision ([`preview`]).
-//! - **Keys** [design]: Left and Right choose the thing, Up and Down turn it one step,
-//!   Enter builds it there (the server takes its price, checks the place and answers in
-//!   words), Delete takes away the built thing the crosshair is on.
-//! - **A panel** at the top names the thing, its price and the keys ([`draw`]).
+//!   world within [`REACH`] (the floor, a table's top: a free place), facing the player,
+//!   its heading on the server's turn step: a preview only this player sees, with no
+//!   collision ([`preview`]).
+//! - **The outline** ([`outline`]): the box round the preview's model and its footprint
+//!   on the floor, drawn over everything, green where the thing may stand and red where
+//!   it may not ([`Refusal`]: not one's own house, at a door, in another thing or a
+//!   player). The server judges again on Enter; red is this game's guess of its answer.
+//! - **The bar** at the bottom ([`draw`]): the category as a path ("Build > Furniture >
+//!   Beds"), a row of cards, the chosen one in the middle, larger and framed, its
+//!   neighbours either side, and the keys under it. The thing's name and price stand over
+//!   it in the world, with why it may not stand there ([`label`]).
+//! - **Keys** [design]: Left and Right choose a thing, Page Up and Page Down a category,
+//!   Up and Down turn a step, Enter builds, Delete takes away the built thing the
+//!   crosshair is on, [`KEY`] closes.
 //!
-//! Whether this player may build here (its own house) is the server's to say: asked
-//! elsewhere, it answers in words and nothing is built.
-//!
-//! The words are this game's own, in English: the HUD's font has no Cyrillic letters yet.
+//! The words are this game's own, in English (the HUD's font has no Cyrillic letters
+//! yet); the bar takes the HUD's colour, the outline its own green and red. Nothing of
+//! another game's look is copied: the workshop's manner (a bar of cards, a path of
+//! categories, an outline) is the owner's reference only.
 //!
 //! Log lines: `build mode: …`.
 
 use crate::dropped::Placed;
-use crate::interface::{bc_supported, u};
+use crate::interface::{amber, at, face, plain_font, scaled_face, Face};
 use crate::phys::PhysState;
 use crate::player::Player;
-use crate::start_menu::{text, Faces};
-use crate::{Location, PlaySet, PlayWorld, RenderCell};
+use crate::sim::SimState;
+use crate::{space, Location, PlaySet, PlayWorld, PlayerCamera, RenderCell};
 use bevy::image::CompressedImageFormatSupport;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::math::Affine3A;
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use fnv_collide::{Iso, Shape};
 use fnv_phys::{layers, Filter, Owner};
 use fnv_sim::FormId;
+use fnv_world::transform::ref_rotation;
 use nvf_assets::model::ModelCtx;
 use nvf_assets::GameData;
 
@@ -44,9 +56,15 @@ pub const KEY: KeyCode = KeyCode::F8;
 /// How far along the crosshair's line a thing is placed (units) [design: across a room;
 /// the server's own limit is from the player's feet, `building::PLACE_REACH`].
 pub const REACH: f32 = 450.0;
-const WIDTH: f32 = 820.0;
-const LINE_H: f32 = 24.0;
-const PAD: f32 = 10.0;
+/// How near a door out nothing is built (units; the server's `building::DOOR_CLEAR`).
+pub const DOOR_CLEAR: f32 = 100.0;
+/// How much of its box a thing may share with what stands there (each side, units), and
+/// how far over the surface it stands on its box is tried: a chair's legs on a rug, a
+/// box against a wall, are not "in" them [design].
+const TOUCH: f32 = 3.0;
+/// The outline's colours [design]: the place is good, the place is refused.
+const GOOD: Color = Color::srgb(0.25, 1.0, 0.35);
+const BAD: Color = Color::srgb(1.0, 0.25, 0.2);
 
 /// A thing to build, as the server tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +72,29 @@ pub struct Item {
     pub base: u32,
     pub price: u32,
     pub name: String,
+    /// Its levels parted by " > " ("Furniture > Beds").
+    pub category: String,
+}
+
+/// Why the thing may not stand where the preview is (module notes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Not a house this player builds in.
+    NotHome,
+    /// Within [`DOOR_CLEAR`] of a door out.
+    Door,
+    /// In another thing, a wall, a player.
+    Blocked,
+}
+
+impl Refusal {
+    fn words(self) -> &'static str {
+        match self {
+            Refusal::NotHome => "Only inside your own house",
+            Refusal::Door => "Too near the door",
+            Refusal::Blocked => "Something is in the way",
+        }
+    }
 }
 
 /// The building mode (module notes).
@@ -63,14 +104,24 @@ pub struct Build {
     items: Vec<Item>,
     /// The parts of a catalogue still coming in, and how many things it has in all.
     coming: (Vec<Item>, usize),
+    /// Its categories, in the catalogue's order.
+    categories: Vec<String>,
+    /// The houses' cells this player builds in.
+    cells: Vec<u32>,
     /// Degrees every heading is brought to.
     step: f32,
     open: bool,
+    /// The thing chosen (an index into `items`).
     chosen: usize,
     /// Steps the thing is turned from facing the player.
     turn: i32,
     /// Where the preview stands now: position and heading (radians).
     spot: Option<([f32; 3], f32)>,
+    /// Why it may not stand there.
+    refused: Option<Refusal>,
+    /// The chosen thing's model box (its base, the box's least and greatest corners in
+    /// the model's own space), once its model is read.
+    bounds: Option<(u32, [f32; 3], [f32; 3])>,
     /// The run-time reference the crosshair is on.
     aimed: Option<u32>,
     /// What this player asks to build, for nvforever to send: the thing's number, where,
@@ -78,6 +129,17 @@ pub struct Build {
     pub place: Vec<(u16, [f32; 3], f32)>,
     /// The built things this player asks to take away, for nvforever to send.
     pub remove: Vec<u32>,
+}
+
+/// The categories of `items`, each once, in their order.
+pub fn categories(items: &[Item]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for i in items {
+        if !out.contains(&i.category) {
+            out.push(i.category.clone());
+        }
+    }
+    out
 }
 
 impl Build {
@@ -92,15 +154,22 @@ impl Build {
         self.coming.0.extend(items);
         if self.coming.0.len() >= total {
             self.items = std::mem::take(&mut self.coming.0);
+            self.categories = categories(&self.items);
             self.step = f32::from(step.max(1));
             self.chosen = self.chosen.min(self.items.len().saturating_sub(1));
-            info!("build mode: {} things to build, turn step {} degrees", self.items.len(), self.step);
+            info!("build mode: {} things to build in {} categories, turn step {} degrees", self.items.len(), self.categories.len(), self.step);
         }
+    }
+
+    /// The server's word on the houses' cells this player builds in.
+    pub fn mine(&mut self, cells: Vec<u32>) {
+        info!("build mode: this player builds in {} houses", cells.len());
+        self.cells = cells;
     }
 
     /// Off the server: nothing to build.
     pub fn clear(&mut self) {
-        if !self.items.is_empty() || self.open || !self.place.is_empty() || !self.remove.is_empty() {
+        if !self.items.is_empty() || self.open || !self.place.is_empty() || !self.remove.is_empty() || !self.cells.is_empty() {
             *self = Build::default();
         }
     }
@@ -112,6 +181,34 @@ impl Build {
     /// The thing chosen.
     fn item(&self) -> Option<&Item> {
         self.items.get(self.chosen)
+    }
+
+    /// The things of the chosen one's category (indices into `items`), and where the
+    /// chosen one is among them.
+    fn row(&self) -> (Vec<usize>, usize) {
+        let Some(cat) = self.item().map(|i| &i.category) else { return (Vec::new(), 0) };
+        let row: Vec<usize> = (0..self.items.len()).filter(|&i| &self.items[i].category == cat).collect();
+        let at = row.iter().position(|&i| i == self.chosen).unwrap_or(0);
+        (row, at)
+    }
+
+    /// The next (`by` 1) or the one before (-1) thing of the chosen one's category, round.
+    fn step_item(&mut self, by: i32) {
+        let (row, at) = self.row();
+        if !row.is_empty() {
+            self.chosen = row[(at as i32 + by).rem_euclid(row.len() as i32) as usize];
+        }
+    }
+
+    /// The first thing of the next (`by` 1) or the one before (-1) category, round.
+    fn step_category(&mut self, by: i32) {
+        let Some(cat) = self.item().map(|i| i.category.clone()) else { return };
+        let n = self.categories.len() as i32;
+        let at = self.categories.iter().position(|c| *c == cat).unwrap_or(0) as i32;
+        let next = &self.categories[(at + by).rem_euclid(n.max(1)) as usize];
+        if let Some(i) = self.items.iter().position(|i| &i.category == next) {
+            self.chosen = i;
+        }
     }
 }
 
@@ -125,6 +222,29 @@ pub fn snap(yaw: f32, step: f32) -> f32 {
 /// The heading of a thing facing a player who looks along `heading`, turned `turn` steps.
 pub fn heading_of(heading: f32, turn: i32, step: f32) -> f32 {
     snap(heading + std::f32::consts::PI + turn as f32 * step.to_radians(), step)
+}
+
+/// Model-space point `l` of a thing placed at `pos` turned `yaw`, in game space.
+fn placed_point(pos: [f32; 3], yaw: f32, l: [f32; 3]) -> [f32; 3] {
+    let r = ref_rotation([0.0, 0.0, yaw]);
+    std::array::from_fn(|k| pos[k] + r[k * 3] * l[0] + r[k * 3 + 1] * l[1] + r[k * 3 + 2] * l[2])
+}
+
+/// The eight corners (bit 0 x, bit 1 y, bit 2 z) of the box `lo`..`hi` of a model placed
+/// at `pos` turned `yaw`, game space.
+pub fn corners(pos: [f32; 3], yaw: f32, lo: [f32; 3], hi: [f32; 3]) -> [[f32; 3]; 8] {
+    std::array::from_fn(|i| placed_point(pos, yaw, [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]))
+}
+
+/// The 12 edges of a box by corner index.
+const EDGES: [(usize, usize); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
+
+/// The box `lo`..`hi` drawn in from each side by [`TOUCH`] and lifted off what it stands
+/// on: its half extents and its middle (model space). None for a box too thin to try.
+pub fn probe_box(lo: [f32; 3], hi: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+    let half: [f32; 3] = std::array::from_fn(|k| (hi[k] - lo[k]) / 2.0 - TOUCH);
+    let mid: [f32; 3] = std::array::from_fn(|k| (hi[k] + lo[k]) / 2.0 + if k == 2 { TOUCH } else { 0.0 });
+    half.iter().all(|h| *h > 0.5).then_some((half, mid))
 }
 
 /// The mode's keys (module notes).
@@ -146,16 +266,17 @@ fn input(mut build: ResMut<Build>, keys: Res<ButtonInput<KeyCode>>, mut typed: M
     if !b.open {
         return;
     }
-    let n = b.items.len();
     for k in events.iter().filter(|k| k.state.is_pressed()) {
         match &k.logical_key {
-            Key::ArrowLeft => b.chosen = (b.chosen + n - 1) % n,
-            Key::ArrowRight => b.chosen = (b.chosen + 1) % n,
+            Key::ArrowLeft => b.step_item(-1),
+            Key::ArrowRight => b.step_item(1),
+            Key::PageUp => b.step_category(-1),
+            Key::PageDown => b.step_category(1),
             Key::ArrowUp => b.turn += 1,
             Key::ArrowDown => b.turn -= 1,
             Key::Enter => {
                 if let (Some((pos, yaw)), Some(item)) = (b.spot, b.item()) {
-                    info!("build mode: asks for {} at ({:.0}, {:.0}, {:.0}) heading {:.0}", item.name, pos[0], pos[1], pos[2], yaw.to_degrees());
+                    info!("build mode: asks for {} at ({:.0}, {:.0}, {:.0}) heading {:.0}{}", item.name, pos[0], pos[1], pos[2], yaw.to_degrees(), b.refused.map_or(String::new(), |r| format!(" (this game expects a refusal: {})", r.words())));
                     b.place.push((b.chosen as u16, pos, yaw));
                 }
             }
@@ -170,13 +291,14 @@ fn input(mut build: ResMut<Build>, keys: Res<ButtonInput<KeyCode>>, mut typed: M
     }
 }
 
-/// Where the crosshair's line meets the world: the preview's place, and the run-time
-/// reference there (module notes).
-fn aim(mut build: ResMut<Build>, player: Option<Res<Player>>, phys: Option<ResMut<PhysState>>, control: Option<Res<crate::control::PlayerControl>>) {
+/// Where the crosshair's line meets the world: the preview's place, the run-time
+/// reference there, and whether the thing may stand there (module notes).
+fn aim(mut build: ResMut<Build>, player: Option<Res<Player>>, phys: Option<ResMut<PhysState>>, control: Option<Res<crate::control::PlayerControl>>, sim: Res<SimState>, here: Option<Res<Location>>) {
     let b = &mut *build;
     if !b.open {
         b.spot = None;
         b.aimed = None;
+        b.refused = None;
         return;
     }
     let (Some(player), Some(mut phys)) = (player, phys) else { return };
@@ -191,6 +313,35 @@ fn aim(mut build: ResMut<Build>, player: Option<Res<Player>>, phys: Option<ResMu
         Owner::Ref { form_id, .. } if FormId(form_id).is_dynamic() => Some(form_id),
         _ => None,
     });
+    let Some((pos, yaw)) = b.spot else {
+        b.refused = None;
+        return;
+    };
+    let cell = here.as_deref().and_then(|l| l.interior);
+    b.refused = if cell.is_none_or(|c| !b.cells.contains(&c)) {
+        Some(Refusal::NotHome)
+    } else if cell.is_some_and(|c| doors_near(&sim, FormId(c), pos)) {
+        Some(Refusal::Door)
+    } else {
+        // In another thing: its box, drawn in a little, against every collider but the
+        // ground's and this player's own (another player's capsule counts).
+        let base = b.item().map(|i| i.base);
+        let probe = b.bounds.filter(|bd| Some(bd.0) == base).and_then(|(_, lo, hi)| probe_box(lo, hi));
+        probe.and_then(|(half, mid)| {
+            let centre = placed_point(pos, yaw, mid);
+            let mut f = phys.player.as_ref().map_or_else(Filter::default, |c| Filter::excluding(c.key()));
+            f.no_terrain = true;
+            f.exclude_layers.insert(layers::TRIGGER);
+            let owners = phys.world.queries().overlap(&Shape::Box { half_extents: half }, &Iso { translation: centre, rotation: ref_rotation([0.0, 0.0, yaw]) }, &f).unwrap_or_default();
+            (!owners.is_empty()).then_some(Refusal::Blocked)
+        })
+    };
+}
+
+/// Whether a door out of cell `cell` (one that leads somewhere) stands within
+/// [`DOOR_CLEAR`] of `pos`.
+fn doors_near(sim: &SimState, cell: FormId, pos: [f32; 3]) -> bool {
+    sim.refs.by_cell.get(&cell).into_iter().flatten().filter_map(|r| sim.refs.get(*r)).filter(|p| p.teleport.is_some()).any(|p| (0..3).map(|k| (p.pos[k] - pos[k]).powi(2)).sum::<f32>() < DOOR_CLEAR * DOOR_CLEAR)
 }
 
 /// The preview's root: the thing it shows.
@@ -200,9 +351,10 @@ struct PreviewRoot(u32);
 type Cells<'w, 's> = Query<'w, 's, (Entity, &'static RenderCell, &'static Transform), Without<PreviewRoot>>;
 
 /// The thing chosen drawn at the preview's place: its model's shapes under the house's
-/// cell, with no collision and no reference (module notes).
+/// cell, with no collision and no reference (module notes). Its model's box is kept for
+/// the outline and the check.
 #[allow(clippy::too_many_arguments)]
-fn preview(mut commands: Commands, build: Res<Build>, d: Option<Res<PlayWorld>>, here: Option<Res<Location>>, cells: Cells, mut roots: Query<(Entity, &PreviewRoot, &mut Transform, &ChildOf)>, mut models: ModelCtx, mut failed: Local<Option<u32>>) {
+fn preview(mut commands: Commands, mut build: ResMut<Build>, d: Option<Res<PlayWorld>>, here: Option<Res<Location>>, cells: Cells, mut roots: Query<(Entity, &PreviewRoot, &mut Transform, &ChildOf)>, mut models: ModelCtx, mut failed: Local<Option<u32>>) {
     let want = build.open.then(|| build.item().map(|i| i.base).zip(build.spot)).flatten();
     let cell = here.as_deref().and_then(|l| l.interior).and_then(|c| cells.iter().find(|(_, rc, _)| **rc == RenderCell::Interior(c)).map(|(e, _, t)| (e, c, t.translation)));
     let (Some((base, (pos, yaw))), Some((cell_e, cell_id, origin)), Some(d)) = (want, cell, d) else {
@@ -235,59 +387,248 @@ fn preview(mut commands: Commands, build: Res<Build>, d: Option<Res<PlayWorld>>,
     for s in &model.shapes {
         commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(s.material.clone()), Transform::from_matrix(Mat4::from(s.transform)), ChildOf(root)));
     }
-    info!("build mode: preview of {base:08X} drawn, {} shapes", model.shapes.len());
+    build.bounds = model.bounds.map(|(lo, hi)| (base, lo.to_array(), hi.to_array()));
+    info!("build mode: preview of {base:08X} drawn, {} shapes, box {:?}", model.shapes.len(), build.bounds.map(|b| (b.1, b.2)));
 }
 
-#[derive(Resource)]
-struct BuildLook(Faces);
+/// The outline's lines: drawn over everything, a little wide.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct BuildGizmos;
 
-#[derive(Component)]
-struct PanelRoot;
+fn configure(mut store: ResMut<GizmoConfigStore>) {
+    let (config, _) = store.config_mut::<BuildGizmos>();
+    // Over what stands in front of it, as the preview's own place is the point.
+    config.depth_bias = -1.0;
+    config.line.width = 2.5;
+}
 
-/// What the panel says: the thing's line, and whether a place is found.
-type Drawn = (String, bool, bool);
-
-/// The panel (module notes).
-#[allow(clippy::too_many_arguments)]
-fn draw(mut commands: Commands, build: Res<Build>, look: Option<Res<BuildLook>>, data: Option<Res<GameData>>, mut images: ResMut<Assets<Image>>, formats: Option<Res<CompressedImageFormatSupport>>, roots: Query<Entity, With<PanelRoot>>, mut last: Local<Option<Option<Drawn>>>) {
-    let key = build.open.then(|| build.item().map(|i| (format!("< {} of {}: {}, {} caps >", build.chosen + 1, build.items.len(), i.name, i.price), build.spot.is_some(), build.aimed.is_some()))).flatten();
-    if last.as_ref() == Some(&key) {
+/// The box round the preview and its footprint on the floor, green or red (module notes).
+fn outline(build: Res<Build>, mut gizmos: Gizmos<BuildGizmos>) {
+    let (Some((pos, yaw)), Some((base, lo, hi))) = (build.spot, build.bounds) else { return };
+    if !build.open || build.item().map(|i| i.base) != Some(base) {
         return;
     }
-    *last = Some(key.clone());
+    let colour = if build.refused.is_some() { BAD } else { GOOD };
+    let c = corners(pos, yaw, lo, hi);
+    for (a, b) in EDGES {
+        gizmos.line(space::to_bevy(c[a]), space::to_bevy(c[b]), colour.with_alpha(0.55));
+    }
+    // The footprint, on the surface it stands on, brighter: the four lower corners at the
+    // place's own height, and a short line from its middle the way the thing faces.
+    let floor: Vec<[f32; 3]> = [0, 1, 3, 2].iter().map(|&i| [c[i][0], c[i][1], pos[2] + 0.5]).collect();
+    for i in 0..4 {
+        gizmos.line(space::to_bevy(floor[i]), space::to_bevy(floor[(i + 1) % 4]), colour);
+    }
+    let mid = [(floor[0][0] + floor[2][0]) / 2.0, (floor[0][1] + floor[2][1]) / 2.0, pos[2] + 0.5];
+    let facing = [mid[0] + 16.0 * yaw.sin(), mid[1] + 16.0 * yaw.cos(), mid[2]];
+    gizmos.line(space::to_bevy(mid), space::to_bevy(facing), colour);
+}
+
+// ---- the bar [design: ours; interface units, 960 to the view's height] -----------------
+
+/// The bar's top edge and height.
+const BAR_TOP: f32 = 790.0;
+const BAR_H: f32 = 104.0;
+/// The bar's width against the view's, and its least.
+const BAR_SHARE: f32 = 0.62;
+const BAR_MIN: f32 = 620.0;
+/// A card's size, the chosen one's, and the room between cards.
+const CARD: Vec2 = Vec2::new(138.0, 70.0);
+const CHOSEN: Vec2 = Vec2::new(172.0, 88.0);
+const CARD_GAP: f32 = 16.0;
+/// Cards either side of the chosen one.
+const SIDE: usize = 2;
+/// Line width of frames.
+const LINE: f32 = 2.0;
+const SMALL: f32 = 0.62;
+const TINY: f32 = 0.5;
+
+#[derive(Component)]
+struct BarRoot;
+
+/// The label over the preview in the world.
+#[derive(Component)]
+struct LabelRoot;
+
+struct Kit {
+    small: Face,
+    tiny: Face,
+}
+
+/// What the bar shows: the path, each card (its name, its price, whether chosen), the
+/// count in the category, the key line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bar {
+    pub path: String,
+    pub cards: Vec<(String, String, bool)>,
+    pub count: String,
+    pub keys: String,
+}
+
+impl Bar {
+    /// The bar of the mode as it stands (module notes).
+    fn of(b: &Build) -> Option<Bar> {
+        let item = b.item()?;
+        let (row, at) = b.row();
+        let n = row.len();
+        // The chosen one in the middle and up to SIDE either side, round when the
+        // category has more than the bar shows; all of a short one, in order.
+        let shown = n.min(2 * SIDE + 1);
+        let start = if n <= shown { 0 } else { (at + n - SIDE) % n };
+        let cards = (0..shown).map(|k| row[(start + k) % n]).map(|i| (b.items[i].name.clone(), format!("{} caps", b.items[i].price), i == b.chosen)).collect();
+        let keys = format!("Enter) Build   Del) Take away{}   Left/Right) Choose   PgUp/PgDn) Category   Up/Down) Turn   F8) Exit", if b.aimed.is_some() { "" } else { " (aim at it)" });
+        Some(Bar { path: format!("BUILD  >  {}", item.category.to_uppercase().replace(" > ", "  >  ")), cards, count: format!("{} of {}", at + 1, n), keys })
+    }
+}
+
+/// The kit of faces, made once.
+fn kit_of<'k>(kit: &'k mut Option<Kit>, data: Option<&GameData>, images: &mut Assets<Image>, formats: Option<&CompressedImageFormatSupport>) -> &'k Kit {
+    kit.get_or_insert_with(|| {
+        let large = face(crate::hud::FONT, plain_font(36.0, 15.0), data, images, crate::interface::bc_supported(formats));
+        Kit { small: scaled_face(&large, SMALL), tiny: scaled_face(&large, TINY) }
+    })
+}
+
+/// The bar (module notes): made again when what it shows changes.
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    mut commands: Commands,
+    build: Res<Build>,
+    roots: Query<Entity, With<BarRoot>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    (data, formats): (Option<Res<GameData>>, Option<Res<CompressedImageFormatSupport>>),
+    mut images: ResMut<Assets<Image>>,
+    mut last: Local<Option<(Bar, i32)>>,
+    mut kit: Local<Option<Kit>>,
+) {
+    let view = windows.single().map_or(1280.0, |w| 960.0 * w.width() / w.height().max(1.0));
+    let now = build.open.then(|| Bar::of(&build)).flatten().map(|b| (b, view.round() as i32));
+    if now == *last {
+        return;
+    }
+    *last = now.clone();
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let Some((line, placed, aimed)) = key else { return };
-    let Some(look) = look else {
-        let faces = Faces::load(data.as_deref(), &mut images, bc_supported(formats.as_deref()));
-        commands.insert_resource(BuildLook(faces));
-        *last = None;
-        return;
-    };
-    let f = &look.0;
-    let amber = Color::srgb(1.0, 0.75, 0.3);
-    let grey = Color::srgb(0.7, 0.7, 0.7);
-    let lines = [
-        ("Build: Left/Right choose, Up/Down turn, Enter build, Delete take away, F8 close".to_string(), amber),
-        (line, Color::WHITE),
-        (if placed { "Enter: build it here".to_string() } else { "Aim at a place nearer to build".to_string() }, if placed { Color::WHITE } else { grey }),
-        (if aimed { "Delete: take away what you aim at (a part of its price back)".to_string() } else { String::new() }, Color::WHITE),
-    ];
-    commands
-        .spawn((
-            PanelRoot,
-            Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(6.0), margin: UiRect::left(u(-WIDTH / 2.0)), width: u(WIDTH), height: u(lines.len() as f32 * LINE_H + PAD * 2.0), ..default() },
-            GlobalZIndex(75),
-            Pickable::IGNORE,
-            BackgroundColor(Color::BLACK.with_alpha(0.7)),
-            BorderColor::all(amber),
-        ))
-        .with_children(|p| {
-            for (i, (t, c)) in lines.iter().enumerate() {
-                p.spawn(Node { position_type: PositionType::Absolute, left: u(PAD), top: u(PAD + i as f32 * LINE_H), width: u(WIDTH - PAD * 2.0), height: u(LINE_H), ..default() }).with_children(|n| text(n, &f.small, t, 4.0, LINE_H * 0.8, *c));
+    let Some((bar, _)) = now else { return };
+    let kit = kit_of(&mut kit, data.as_deref(), &mut images, formats.as_deref());
+    let bright = amber(255.0);
+    let dim = amber(150.0);
+    let w = (view * BAR_SHARE).max(BAR_MIN).min(view - 40.0);
+    let left = (view - w) / 2.0;
+    let mid = view / 2.0;
+    let text = crate::weapon_wheel::draw::text;
+    let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+    commands.spawn((BarRoot, full, Pickable::IGNORE, GlobalZIndex(70))).with_children(|r| {
+        let rect = |r: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, h: f32, color: Color| {
+            r.spawn((at(x, y, w, h), BackgroundColor(color), Pickable::IGNORE));
+        };
+        let frame = |r: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, h: f32, c: Color| {
+            rect(r, x, y, w, LINE, c);
+            rect(r, x, y + h - LINE, w, LINE, c);
+            rect(r, x, y, LINE, h, c);
+            rect(r, x + w - LINE, y, LINE, h, c);
+        };
+        // The band: dark, its top and bottom edges lit, short ends.
+        rect(r, left, BAR_TOP, w, BAR_H, Color::BLACK.with_alpha(0.55));
+        rect(r, left, BAR_TOP, w, LINE, bright);
+        rect(r, left, BAR_TOP + BAR_H - LINE, w, LINE, bright);
+        for x in [left, left + w - LINE] {
+            rect(r, x, BAR_TOP, LINE, 14.0, bright);
+            rect(r, x, BAR_TOP + BAR_H - 14.0, LINE, 14.0, bright);
+        }
+        // The cards, the chosen one in the middle.
+        let chosen_at = bar.cards.iter().position(|c| c.2).unwrap_or(0);
+        for (k, (name, price, chosen)) in bar.cards.iter().enumerate() {
+            let size = if *chosen { CHOSEN } else { CARD };
+            let off = k as f32 - chosen_at as f32;
+            let cx = mid + off * (CARD.x + CARD_GAP) + off.signum() * (CHOSEN.x - CARD.x) / 2.0;
+            let (x, y) = (cx - size.x / 2.0, BAR_TOP + (BAR_H - size.y) / 2.0);
+            if *chosen {
+                rect(r, x, y, size.x, size.y, bright.with_alpha(0.16));
+                frame(r, x, y, size.x, size.y, bright);
+                // A tick under the chosen card.
+                rect(r, cx - 7.0, y + size.y + 3.0, 14.0, LINE + 1.0, bright);
+            } else {
+                rect(r, x, y, size.x, size.y, Color::BLACK.with_alpha(0.25));
+                frame(r, x, y, size.x, size.y, dim.with_alpha(0.7));
+            }
+            let (f, colour) = if *chosen { (&kit.small, bright) } else { (&kit.tiny, dim) };
+            text(r, f, &clip(f, name, size.x - 12.0), cx, y + size.y * 0.2, 0, colour);
+            text(r, &kit.tiny, price, cx, y + size.y * 0.6, 0, colour.with_alpha(0.85));
+        }
+        // The path over the band, the count at its right end, the keys under it.
+        text(r, &kit.small, &bar.path, mid, BAR_TOP - 34.0, 0, bright);
+        text(r, &kit.tiny, &bar.count, left + w - 12.0, BAR_TOP - 26.0, 1, dim);
+        text(r, &kit.tiny, &clip(&kit.tiny, &bar.keys, view - 40.0), mid, BAR_TOP + BAR_H + 12.0, 0, bright.with_alpha(0.9));
+    });
+}
+
+/// `s` cut, with a mark, to fit `width` in `face`.
+fn clip(face: &Face, s: &str, width: f32) -> String {
+    if crate::quick_loot::ink_width(face, s) <= width {
+        return s.to_string();
+    }
+    let mut out: String = s.to_string();
+    while !out.is_empty() && crate::quick_loot::ink_width(face, &format!("{out}..")) > width {
+        out.pop();
+    }
+    format!("{}..", out.trim_end())
+}
+
+/// The thing's name and price over the preview in the world, and why it may not stand
+/// there (module notes): placed each frame, its words made again when they change.
+#[allow(clippy::too_many_arguments)]
+fn label(
+    mut commands: Commands,
+    build: Res<Build>,
+    cameras: Query<(&Camera, &GlobalTransform), With<PlayerCamera>>,
+    mut roots: Query<(Entity, &mut Node, &mut Visibility), With<LabelRoot>>,
+    (data, formats): (Option<Res<GameData>>, Option<Res<CompressedImageFormatSupport>>),
+    mut images: ResMut<Assets<Image>>,
+    mut last: Local<Option<(String, Option<Refusal>)>>,
+    mut kit: Local<Option<Kit>>,
+) {
+    let words = build.open.then(|| build.item().map(|i| (format!("{}  ({} caps)", i.name.to_uppercase(), i.price), build.refused))).flatten().filter(|_| build.spot.is_some());
+    // Over the box's top, or a little over the place.
+    let top = build.spot.map(|(pos, yaw)| match build.bounds.filter(|b| build.item().map(|i| i.base) == Some(b.0)) {
+        Some((_, lo, hi)) => {
+            let c = corners(pos, yaw, lo, hi);
+            [(c[0][0] + c[7][0]) / 2.0, (c[0][1] + c[7][1]) / 2.0, c.iter().map(|p| p[2]).fold(f32::MIN, f32::max) + 12.0]
+        }
+        None => [pos[0], pos[1], pos[2] + 60.0],
+    });
+    let screen = top.zip(cameras.single().ok()).and_then(|(p, (cam, t))| cam.world_to_viewport(t, space::to_bevy(p)).ok());
+    if words != *last {
+        *last = words.clone();
+        for (e, ..) in &roots {
+            commands.entity(e).despawn();
+        }
+        let Some((name, refused)) = words else { return };
+        let f = &kit_of(&mut kit, data.as_deref(), &mut images, formats.as_deref()).small;
+        let colour = if refused.is_some() { BAD } else { GOOD };
+        let text = crate::weapon_wheel::draw::text;
+        commands.spawn((LabelRoot, Node { position_type: PositionType::Absolute, ..default() }, Visibility::Hidden, Pickable::IGNORE, GlobalZIndex(69))).with_children(|r| {
+            text(r, f, &name, 0.0, -44.0, 0, colour);
+            if let Some(why) = refused {
+                text(r, f, why.words(), 0.0, -22.0, 0, colour);
             }
         });
+        return;
+    }
+    for (_, mut node, mut vis) in &mut roots {
+        match screen {
+            Some(at) => {
+                node.left = Val::Px(at.x);
+                node.top = Val::Px(at.y);
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
+            }
+            None if *vis != Visibility::Hidden => *vis = Visibility::Hidden,
+            None => {}
+        }
+    }
 }
 
 pub struct OnlineBuildPlugin;
@@ -296,7 +637,7 @@ impl Plugin for OnlineBuildPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Build>().add_systems(Update, (input, aim).chain().in_set(PlaySet::Ui));
         if app.world().contains_resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>() {
-            app.add_systems(Update, (preview, draw).after(aim).in_set(PlaySet::Ui));
+            app.init_gizmo_group::<BuildGizmos>().add_systems(Startup, configure).add_systems(Update, (preview, outline, draw, label).chain().after(aim).in_set(PlaySet::Ui));
         }
     }
 }
@@ -305,27 +646,70 @@ impl Plugin for OnlineBuildPlugin {
 mod tests {
     use super::*;
 
-    fn item(n: &str) -> Item {
-        Item { base: 1, price: 10, name: n.into() }
+    fn item(n: &str, c: &str) -> Item {
+        Item { base: 1, price: 10, name: n.into(), category: c.into() }
     }
 
-    /// A catalogue comes in parts, in order; it is held once whole.
+    /// A catalogue comes in parts, in order; it is held once whole, with its categories.
     #[test]
     fn a_catalogue_is_held_once_whole() {
         let mut b = Build::default();
-        b.told(0, 3, 15, vec![item("a"), item("b")]);
+        b.told(0, 3, 15, vec![item("a", "Storage"), item("b", "Beds")]);
         assert!(b.items.is_empty());
         // A part out of its place is not taken.
-        b.told(5, 3, 15, vec![item("x")]);
+        b.told(5, 3, 15, vec![item("x", "Storage")]);
         assert!(b.items.is_empty());
-        b.told(2, 3, 15, vec![item("c")]);
+        b.told(2, 3, 15, vec![item("c", "Storage")]);
         assert_eq!(b.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(b.categories, ["Storage", "Beds"]);
         assert_eq!(b.step, 15.0);
         // A new one replaces it.
-        b.told(0, 1, 30, vec![item("z")]);
+        b.told(0, 1, 30, vec![item("z", "Other")]);
         assert_eq!((b.items.len(), b.step), (1, 30.0));
         b.clear();
         assert!(b.items.is_empty());
+    }
+
+    /// Left and Right go round the chosen one's category; Page Up and Down go to the
+    /// first thing of the category before or after, round.
+    #[test]
+    fn things_are_chosen_within_a_category_and_categories_in_turn() {
+        let mut b = Build::default();
+        b.told(0, 5, 15, vec![item("box", "Storage"), item("bed", "Beds"), item("locker", "Storage"), item("cot", "Beds"), item("rug", "Decor")]);
+        assert_eq!(b.item().unwrap().name, "box");
+        b.step_item(1);
+        assert_eq!(b.item().unwrap().name, "locker");
+        b.step_item(1);
+        assert_eq!(b.item().unwrap().name, "box", "round");
+        b.step_item(-1);
+        assert_eq!(b.item().unwrap().name, "locker");
+        b.step_category(1);
+        assert_eq!(b.item().unwrap().name, "bed");
+        b.step_category(1);
+        assert_eq!(b.item().unwrap().name, "rug");
+        b.step_category(1);
+        assert_eq!(b.item().unwrap().name, "box", "round");
+        b.step_category(-1);
+        assert_eq!(b.item().unwrap().name, "rug");
+    }
+
+    /// The bar: the path, the chosen card in the middle of up to five, the count.
+    #[test]
+    fn the_bar_shows_the_chosen_thing_in_the_middle() {
+        let mut b = Build::default();
+        let things: Vec<Item> = (0..7).map(|i| item(&format!("t{i}"), "Furniture > Seats")).collect();
+        b.told(0, 7, 15, things);
+        let bar = Bar::of(&b).unwrap();
+        assert_eq!(bar.path, "BUILD  >  FURNITURE  >  SEATS");
+        assert_eq!(bar.cards.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["t5", "t6", "t0", "t1", "t2"]);
+        assert!(bar.cards[2].2 && bar.cards.iter().filter(|c| c.2).count() == 1);
+        assert_eq!(bar.count, "1 of 7");
+        // A short category: all of it, in order.
+        let mut s = Build::default();
+        s.told(0, 2, 15, vec![item("a", "Decor"), item("b", "Decor")]);
+        s.step_item(1);
+        let bar = Bar::of(&s).unwrap();
+        assert_eq!(bar.cards.iter().map(|c| (c.0.as_str(), c.2)).collect::<Vec<_>>(), [("a", false), ("b", true)]);
     }
 
     /// A thing faces the player, on the step, and turns by whole steps.
@@ -335,5 +719,21 @@ mod tests {
         assert!((heading_of(50f32.to_radians(), 0, 15.0).to_degrees() - 225.0).abs() < 1e-2);
         assert!((heading_of(50f32.to_radians(), 2, 15.0).to_degrees() - 255.0).abs() < 1e-2);
         assert!((heading_of(0.0, -13, 15.0).to_degrees() - 345.0).abs() < 1e-2);
+    }
+
+    /// The box's corners follow the place; the probe is drawn in and lifted, and a box
+    /// too thin is not tried.
+    #[test]
+    fn the_box_follows_the_place_and_the_probe_is_drawn_in() {
+        let c = corners([100.0, 0.0, 10.0], 0.0, [-10.0, -20.0, 0.0], [10.0, 20.0, 30.0]);
+        assert_eq!(c[0], [90.0, -20.0, 10.0]);
+        assert_eq!(c[7], [110.0, 20.0, 40.0]);
+        // Turned half round, a point on +x goes to -x (whichever way the engine turns).
+        let t = corners([0.0; 3], std::f32::consts::PI, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+        assert!((t[1][0] + 10.0).abs() < 1e-3 && t[1][1].abs() < 1e-3);
+        let (half, mid) = probe_box([-10.0, -20.0, 0.0], [10.0, 20.0, 30.0]).unwrap();
+        assert_eq!(half, [7.0, 17.0, 12.0]);
+        assert_eq!(mid, [0.0, 0.0, 18.0]);
+        assert_eq!(probe_box([0.0; 3], [4.0, 40.0, 40.0]), None);
     }
 }

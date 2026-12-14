@@ -99,7 +99,13 @@ pub struct Def {
     pub base: String,
     pub title: Option<String>,
     pub price: i64,
+    /// Where it is listed in a player's placing mode, its levels parted by `>`
+    /// ("Furniture > Beds"; empty: [`OTHER`]).
+    pub category: Option<String>,
 }
+
+/// The category of a thing whose file names none.
+pub const OTHER: &str = "Other";
 
 /// The catalogue's file read (module notes; TOML: `crate::server_config::read_toml`); an
 /// error names its table and key.
@@ -132,13 +138,14 @@ pub fn parse(text: &str) -> Result<(Settings, Vec<Def>), String> {
         if defs.iter().any(|d| d.name.eq_ignore_ascii_case(name)) {
             return Err(format!("a thing to build needs a name of its own: [{name}]"));
         }
-        let mut d = Def { name: name.to_string(), base: String::new(), title: None, price: 0 };
+        let mut d = Def { name: name.to_string(), base: String::new(), title: None, price: 0, category: None };
         for (key, val) in &s.keys {
             let at = |e: String| format!("[{name}] {key}: {e}");
             let v = val.one(key).map_err(at)?.trim();
             match key.as_str() {
                 "base" => d.base = v.to_string(),
                 "name" => d.title = (!v.is_empty()).then(|| v.to_string()),
+                "category" => d.category = (!v.is_empty()).then(|| v.split('>').map(str::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" > ")).filter(|c| !c.is_empty()),
                 "price" => d.price = v.parse::<i64>().ok().filter(|n| (0..=i64::from(i32::MAX)).contains(n)).ok_or_else(|| at(format!("caps, a whole number of 0 or more, not {v:?}")))?,
                 _ => return Err(format!("[{name}]: unknown key {key:?}")),
             }
@@ -270,6 +277,7 @@ pub fn blocked(pos: [f32; 3], exits: &[[f32; 3]], others: &[[f32; 3]]) -> Option
 struct Item {
     name: String,
     title: String,
+    category: String,
     base: FormId,
     price: i64,
     container: bool,
@@ -284,6 +292,9 @@ pub struct Building {
     items: Option<Vec<Item>>,
     /// The players told the catalogue (`repl::House::Catalog`, §26.131).
     told: BTreeSet<SessionId>,
+    /// The houses' cells each player was last told it builds in (`repl::House::Mine`,
+    /// §26.136).
+    mine: std::collections::BTreeMap<SessionId, Vec<u32>>,
 }
 
 /// A player who asks, as a round sees it.
@@ -304,7 +315,7 @@ fn find(game: &fnv_game::Game<'_>, defs: &[Def]) -> Vec<Item> {
     for d in defs {
         match super::events::form(game, &d.base) {
             Ok(base) => match game.world.forms.sig(base) {
-                Some(sig) if KINDS.contains(&&sig) => out.push(Item { name: d.name.clone(), title: d.title.clone().unwrap_or_else(|| d.name.clone()), base, price: d.price, container: &sig == b"CONT" }),
+                Some(sig) if KINDS.contains(&&sig) => out.push(Item { name: d.name.clone(), title: d.title.clone().unwrap_or_else(|| d.name.clone()), category: d.category.clone().unwrap_or_else(|| OTHER.to_string()), base, price: d.price, container: &sig == b"CONT" }),
                 sig => error!("building: [{}]: {} ({base}) is {}, not a thing to build (a static, furniture, a container, a light, an activator); left out", d.name, d.base, sig.map_or("no base object".to_string(), |s: [u8; 4]| String::from_utf8_lossy(&s).into_owned())),
             },
             Err(e) => error!("building: [{}]: {e}; left out", d.name),
@@ -374,15 +385,27 @@ pub(in crate::online) fn building_server(
         building.items = Some(items);
     }
     // The catalogue to each player's game, once a session (§26.131).
-    let Building { lines, items, told } = &mut *building;
+    let Building { lines, items, told, mine } = &mut *building;
     let items = items.as_deref().unwrap_or_default();
     told.retain(|s| sessions.live(*s));
+    mine.retain(|s, _| sessions.live(*s));
+    // The houses' cells each player builds in, told when they change (§26.136): its game
+    // draws the preview green there and red elsewhere.
+    for e in sessions.iter().filter(|e| e.closing.is_none() && sessions.phase(e.id) == Some(Phase::Playing)) {
+        let Some(public) = chars.characters.public_of(e.id) else { continue };
+        let mut cells = super::housing::homes_of(public, super::roles::is_admin(&sessions, e.id));
+        cells.truncate(repl::BUILD_CELLS_MAX);
+        if mine.get(&e.id) != Some(&cells) {
+            link.send_to(e.id, repl::pack_house(&repl::House::Mine { cells: cells.clone() }));
+            mine.insert(e.id, cells);
+        }
+    }
     for e in sessions.iter().filter(|e| e.closing.is_none() && sessions.phase(e.id) == Some(Phase::Playing)) {
         if !told.insert(e.id) {
             continue;
         }
         for (n, chunk) in items.chunks(repl::BUILD_ITEMS_MAX).enumerate() {
-            let part = chunk.iter().map(|i| repl::BuildItem { base: i.base.0, price: i.price.clamp(0, i64::from(u32::MAX)) as u32, name: i.title.clone() }).collect();
+            let part = chunk.iter().map(|i| repl::BuildItem { base: i.base.0, price: i.price.clamp(0, i64::from(u32::MAX)) as u32, name: i.title.clone(), category: i.category.clone() }).collect();
             link.send_to(e.id, repl::pack_house(&repl::House::Catalog { first: (n * repl::BUILD_ITEMS_MAX) as u16, total: items.len() as u16, step: set.turn_step as u8, items: part }));
         }
     }
@@ -573,9 +596,9 @@ mod tests {
 
     #[test]
     fn a_catalogue_reads_its_rules_and_things() {
-        let (set, defs) = parse("[building]\nmax_objects = 10\nturn-step = 45\n\n[bed]\nbase = 'SomeBed'\nname = 'A bed'\nprice = 200\n\n[box]\nbase = 'FalloutNV.esm:0010ABCD'\n").unwrap();
+        let (set, defs) = parse("[building]\nmax_objects = 10\nturn-step = 45\n\n[bed]\nbase = 'SomeBed'\nname = 'A bed'\nprice = 200\ncategory = ' Furniture>Beds '\n\n[box]\nbase = 'FalloutNV.esm:0010ABCD'\n").unwrap();
         assert_eq!(set, Settings { max_objects: 10, turn_step: 45.0, ..Settings::default() });
-        assert_eq!(defs, vec![Def { name: "bed".into(), base: "SomeBed".into(), title: Some("A bed".into()), price: 200 }, Def { name: "box".into(), base: "FalloutNV.esm:0010ABCD".into(), title: None, price: 0 }]);
+        assert_eq!(defs, vec![Def { name: "bed".into(), base: "SomeBed".into(), title: Some("A bed".into()), price: 200, category: Some("Furniture > Beds".into()) }, Def { name: "box".into(), base: "FalloutNV.esm:0010ABCD".into(), title: None, price: 0, category: None }]);
         assert_eq!(parse("").unwrap(), (Settings::default(), Vec::new()));
     }
 

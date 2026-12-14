@@ -8,10 +8,13 @@
 #            activator or a movable static; nothing else is built.
 #   price    caps, taken when it is built
 #   name     what the players read (empty: the block's name)
+#   category where the placing mode (F8) lists it, its levels parted by '>'
+#            ('Furniture > Beds'; empty: Other)
 #
-# Only the house's owner builds, and only inside the house. A thing stands in front of
-# the player, facing it. The players' commands: /build (the list), /build info,
-# /build <name> [degrees], /build remove, /build turn [degrees], /build move.
+# Only the house's owner builds, and only inside the house. In the placing mode (F8) a
+# thing stands where the player aims; with /build <name>, in front of the player.
+# The players' commands: /build (the list), /build info, /build <name> [degrees],
+# /build remove, /build turn [degrees], /build move.
 
 # The rules, for every house (these are the defaults).
 [building]
@@ -29,71 +32,85 @@ remove-refund = 50
 [footlocker]
 base = 'Footlocker01Empty'
 name = 'Footlocker'
+category = 'Storage'
 price = 300
 
 [locker]
 base = 'Locker01Empty'
 name = 'Locker'
+category = 'Storage'
 price = 300
 
 [metalbox]
 base = 'MetalBox01Empty'
 name = 'Metal box'
+category = 'Storage'
 price = 200
 
 [cabinet]
 base = 'FilingCabinetEmpty'
 name = 'Filing cabinet'
+category = 'Storage'
 price = 250
 
 [desk]
 base = 'DeskOfficeMetalEMPTY'
 name = 'Desk'
+category = 'Furniture > Tables'
 price = 350
 
 [fridge]
 base = 'SafehouseRefrigerator'
 name = 'Refrigerator'
+category = 'Storage'
 price = 400
 
 # Furniture.
 [bed]
 base = 'BedTwin01L'
 name = 'Bed'
+category = 'Furniture > Beds'
 price = 500
 
 [mattress]
 base = 'BedMattress01FloorL'
 name = 'Mattress'
+category = 'Furniture > Beds'
 price = 150
 
 [couch]
 base = 'SubCouch01F'
 name = 'Couch'
+category = 'Furniture > Seats'
 price = 300
 
 [chair]
 base = 'SubChairF'
 name = 'Chair'
+category = 'Furniture > Seats'
 price = 100
 
 [bench]
 base = 'Bench02'
 name = 'Bench'
+category = 'Furniture > Seats'
 price = 100
 
 # Statics.
 [table]
 base = 'Table01'
 name = 'Table'
+category = 'Furniture > Tables'
 price = 150
 
 [coffeetable]
 base = 'SubCoffeeTable01'
 name = 'Coffee table'
+category = 'Furniture > Tables'
 price = 100
 
 [rug]
 base = 'RugSmall01'
 name = 'Rug'
+category = 'Decor'
 price = 50

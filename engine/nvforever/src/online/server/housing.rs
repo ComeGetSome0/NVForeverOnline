@@ -398,6 +398,13 @@ pub(in crate::online) fn home(cell: FormId) -> Option<(u32, Vec<[f32; 3]>, Strin
     g.as_ref()?.homes.get(&cell).cloned()
 }
 
+/// The houses' cells a player builds in (`building`, §26.136): those whose owner is
+/// character `public`, or every owned one for an admin.
+pub(in crate::online) fn homes_of(public: u32, admin: bool) -> Vec<u32> {
+    let g = SHARED.read().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().map(|sh| sh.homes.iter().filter(|(_, h)| admin || h.0 == public).map(|(c, _)| c.0).collect()).unwrap_or_default()
+}
+
 /// The operator's `house <words>`: run by the next round, answered then.
 pub(in crate::online) fn ask(words: &str) -> Result<(), String> {
     if FILE.get().is_none_or(|f| f.1.is_empty()) {

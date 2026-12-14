@@ -22,7 +22,12 @@ pub fn houses_client(mut online_state: ResMut<OnlineState>, state: Option<ResMut
     for (_, m) in heard {
         // What there is to build in a house, for the placing mode (§26.131).
         if let repl::House::Catalog { first, total, step, items } = m {
-            build.told(usize::from(first), usize::from(total), step, items.into_iter().map(|i| Item { base: i.base, price: i.price, name: i.name }).collect());
+            build.told(usize::from(first), usize::from(total), step, items.into_iter().map(|i| Item { base: i.base, price: i.price, name: i.name, category: i.category }).collect());
+            continue;
+        }
+        // The houses' cells this player builds in: the preview's green or red (§26.136).
+        if let repl::House::Mine { cells } = m {
+            build.mine(cells);
             continue;
         }
         if let repl::House::Card(c) = m {
