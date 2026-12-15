@@ -198,6 +198,9 @@ pub struct Kept {
     /// test (`NVF_ONLINE_TEST_FORGE`) added.
     tracker: super::holdings::Tracker,
     forged: bool,
+    /// The client: its player died of a hurt of its own world and the server was told
+    /// (once a death, until it is up again, §26.143).
+    death_hurt_told: bool,
     /// The client: what each trade asked takes from the player, by serial, until answered.
     pub(super) trade_takes: std::collections::BTreeMap<u32, Vec<(u32, i32)>>,
     /// The client: the references its player activated by hand lately, and when.
@@ -1159,6 +1162,12 @@ fn server_holdings(
             // A hurt of the player's own world (stage 2): a loss only, within a bound.
             net::Progress::Hurt { cause, amount } => {
                 let Some(a) = actors.get(&id).and_then(|a| a.0).filter(|_| k.last.get(&id).is_some_and(|l| !l.to_put)) else { continue };
+                // Not on a dead stand-in (§26.143): one late from before its death would
+                // hurt it again once it is up.
+                if rt.game.is_dead(a) {
+                    debug!("holdings: {} hurt by its world ({cause}) while dead: nothing taken", name(k, id));
+                    continue;
+                }
                 if amount > super::holdings::HURT_MAX {
                     warn!("holdings: {} says it lost {amount:.0} health at once: {} taken", name(k, id), super::holdings::HURT_MAX);
                 }
@@ -1628,8 +1637,24 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
         }
         k.tracker.health_rebase(0.0);
     } else if !rt.game.is_dead(p) {
+        k.death_hurt_told = false;
         k.tracker.observe_health(-health_damage(&rt.game, p));
         out.extend(k.tracker.take_hurts());
+    } else if !k.death_hurt_told {
+        // The hurt that killed this player is told too (§26.143). Its own blast, a fire or
+        // a fall the server did not count are its game's alone: the server learns a death
+        // only from its stand-in's health, and a player that died of such a hurt and told
+        // none stayed dead here and alive there, never respawned (owner, 2026-12-14). A
+        // death the server's hit explains (its fall excused) tells nothing; one of its own
+        // world tells all that may be left on the stand-in, [`HURT_MAX`]: the two healths
+        // may part by a few points, and a hurt short of the stand-in's would leave it
+        // standing. No more than any hurt may claim; nothing more while dead.
+        k.death_hurt_told = true;
+        k.tracker.observe_health(-health_damage(&rt.game, p));
+        if !k.tracker.take_hurts().is_empty() {
+            info!("holdings: this player died of a hurt of its own world: the server is told");
+            out.push(net::Progress::Hurt { cause: net::hurt::WORLD, amount: super::holdings::HURT_MAX });
+        }
     }
     let data = rt.game.data;
     let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());
