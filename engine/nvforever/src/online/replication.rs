@@ -81,6 +81,33 @@ fn solo_perf() -> bool {
 }
 
 impl HostStream {
+    /// The NPCs found this frame (`share_npcs`) go to the actor stream; one whose space is
+    /// not the one it was last found in went into another, and is noted with the one it
+    /// left ([`HostStream::left`], §26.144).
+    pub(in crate::online) fn take_npcs(&mut self, npcs: Vec<NpcState>, now: f32) {
+        for n in npcs.iter().filter(|n| n.space != 0) {
+            if let Some(&(space, feet, _)) = self.npc_spaces.get(&n.reference) {
+                if space != n.space {
+                    info!("online: {:08X} went from space {space:08X} into {:08X}: the players there are told for {LEFT_KEEP} s", n.reference, n.space);
+                    self.left.insert(n.reference, Left { space, feet, at: now });
+                }
+            }
+            self.npc_spaces.insert(n.reference, (n.space, n.feet, now));
+        }
+        // Back where it came from: nothing to tell.
+        self.left.retain(|r, l| now - l.at < LEFT_KEEP && self.npc_spaces.get(r).is_none_or(|s| s.0 != l.space));
+        // Not found for a while: its last space forgotten (it comes again as new).
+        self.npc_spaces.retain(|_, s| now - s.2 < SPACE_FORGET);
+        self.host_npcs = npcs;
+    }
+
+    /// The host's: no players, nothing kept of the NPCs.
+    pub(in crate::online) fn clear_npcs(&mut self) {
+        self.host_npcs.clear();
+        self.left.clear();
+        self.npc_spaces.clear();
+    }
+
     /// The host's: whether a guest waits for its place's state.
     pub(in crate::online) fn sync_waits(&self) -> bool {
         !self.sync_asked.is_empty()
@@ -306,6 +333,13 @@ pub(in crate::online) struct HostStream {
     last_sweep: f32,
     /// The NPCs `share_npcs` found this frame, for the actor stream.
     pub(in crate::online) host_npcs: Vec<NpcState>,
+    /// The NPCs that went into another space lately (through a load door, a script's
+    /// move), each with the space it left, where it stood there and when (`share_npcs`):
+    /// the players in the space it left are sent its states in the new one for a while
+    /// ([`npc_for`], §26.144), so their games take it out of their place.
+    pub(in crate::online) left: HashMap<u32, Left>,
+    /// Each NPC's space and feet when last found, and when ([`HostStream::take_npcs`]).
+    npc_spaces: HashMap<u32, (u32, [f32; 3], f32)>,
     /// Each guest's poses as last sent: when, and the pose.
     poses: HashMap<SessionId, HashMap<u32, (f32, ActorPose)>>,
     /// What each guest's area held at the last sweep.
@@ -449,16 +483,53 @@ fn is_authored(world: &fnv_sim::World, r: FormId, v: &Value) -> bool {
     }
 }
 
-/// Whether reference `r` is in the area of a player at `place`, `feet`.
+/// Where an NPC that went into another space was ([`HostStream::left`]).
+#[derive(Clone, Copy, Debug)]
+pub(in crate::online) struct Left {
+    /// The space it left (an interior cell, a worldspace).
+    pub(in crate::online) space: u32,
+    /// Its feet there, last.
+    pub(in crate::online) feet: [f32; 3],
+    /// When it was first seen in the new space (seconds of `Time`).
+    pub(in crate::online) at: f32,
+}
+
+/// How long (seconds) the players in the space an NPC left are sent its states in the new
+/// one ([`HostStream::left`]): a few of the slowest poses and a change tick [design].
+pub(in crate::online) const LEFT_KEEP: f32 = 3.0;
+/// An NPC not found this long (seconds) has its last space forgotten [design: longer than
+/// the server goes on sending one it stopped drawing, `NPC_LINGER`].
+const SPACE_FORGET: f32 = 30.0;
+
+/// Whether `feet` and `at` are in one square of exterior cells [`AREA_CELLS`] each way
+/// from the cell at `at` (the cells the server simulates round a player, `areas`).
+fn in_square(feet: [f32; 3], at: [f32; 3]) -> bool {
+    let (a, b) = (fnv_world::cell_of(feet[0], feet[1]), fnv_world::cell_of(at[0], at[1]));
+    (a.0 - b.0).abs() <= AREA_CELLS && (a.1 - b.1).abs() <= AREA_CELLS
+}
+
 /// Whether the host's NPC `n` is near a guest in `place` at `feet` (P4: each guest is sent
-/// the NPCs near it alone): in its interior, or in its worldspace within [`REACH`]. One
-/// whose space is not said is sent.
+/// the NPCs near it alone): in its interior, or in its worldspace within [`REACH`] or in
+/// the square of cells round it the server simulates ([`AREA_CELLS`], the cells the
+/// player's game draws: within [`REACH`] alone, those 9,000 to 12,000 units off were drawn
+/// where the player's own game had them, §26.144). One whose space is not said is sent.
 fn npc_near(n: &nvf_net::net::NpcState, place: Place, feet: [f32; 3]) -> bool {
     match place {
         _ if n.space == 0 => true,
         Place::Interior(c) => n.space == c,
-        Place::Exterior(w) => n.space == w && (n.feet[0] - feet[0]).hypot(n.feet[1] - feet[1]) <= REACH,
+        Place::Exterior(w) => n.space == w && ((n.feet[0] - feet[0]).hypot(n.feet[1] - feet[1]) <= REACH || in_square(n.feet, feet)),
     }
+}
+
+/// Whether the host's NPC `n` goes to a guest in `place` at `feet`: near it
+/// ([`npc_near`]), or gone lately from its space into another (`left`, [`LEFT_KEEP`])
+/// from where it would have been near. Such a guest is told where it went, so its game
+/// takes it out of its place: before, it was sent nothing more, and its copy stood at
+/// the door, where no hit on it reached the server's, until it was hidden as unheard
+/// (§26.144).
+fn npc_for(n: &nvf_net::net::NpcState, place: Place, feet: [f32; 3], left: &HashMap<u32, Left>, now: f32) -> bool {
+    npc_near(n, place, feet)
+        || left.get(&n.reference).filter(|l| now - l.at < LEFT_KEEP && l.space != n.space).is_some_and(|l| npc_near(&nvf_net::net::NpcState { space: l.space, feet: l.feet, ..*n }, place, feet))
 }
 
 fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> bool {
@@ -984,7 +1055,7 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
         .collect();
     {
         let _span = info_span!("replicate::players").entered();
-        let (world, dirty, host_npcs, host_rest) = (&sim.world, &h.dirty, &h.host_npcs, &r.host_rest);
+        let (world, dirty, host_npcs, host_rest, left) = (&sim.world, &h.dirty, &h.host_npcs, &r.host_rest, &h.left);
         let (answer, dead, rolls, changed) = (&answer, &dead, &rolls, &changed);
         let tick = |g: &mut GuestTick| {
             let (id, place, feet, yaw) = (g.id, g.place, g.feet, g.yaw);
@@ -1033,7 +1104,7 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
             }
             // The actors the host draws near this guest (P4): Life and Anim each tick, Look on
             // a sweep.
-            for n in host_npcs.iter().filter(|n| npc_near(n, place, feet)) {
+            for n in host_npcs.iter().filter(|n| npc_for(n, place, feet, left, now)) {
                 let rf = FormId(n.reference);
                 let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead.contains(&n.reference) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
                 if sweep || shadow.of(n.reference).all(|s| s.comp() != comp::LOOK) {
@@ -1067,7 +1138,7 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
             // The compact actor stream.
             let sent = &mut g.poses;
             let eye = [feet[0], feet[1], feet[2] + 120.0];
-            for n in host_npcs.iter().filter(|n| npc_near(n, place, feet)) {
+            for n in host_npcs.iter().filter(|n| npc_for(n, place, feet, left, now)) {
                 let pose = ActorPose { reference: n.reference, feet: n.feet, heading: n.heading, pitch: n.pitch, flags: n.flags, attacks: n.attacks, health: n.health }.quantised();
                 let d = (n.feet[0] - feet[0]).hypot(n.feet[1] - feet[1]);
                 let hz = repl::pose_hz(d, repl::in_view(eye, yaw, n.feet));

@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 
 /// Exterior cells simulated each way from a guest's cell (5 x 5, the script cells of
 /// `Game::cells_around`).
-const AROUND: i32 = 2;
+const AROUND: i32 = crate::online::AREA_CELLS;
 /// The most interiors an online server holds apart (physics spaces, `fnv_phys`).
 const MAX_SPACES: u8 = 30;
 /// How often the areas' cost is logged, seconds.

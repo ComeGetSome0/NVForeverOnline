@@ -331,9 +331,19 @@ pub(in crate::online) fn follow_npcs(
     }
     match (sim.as_deref_mut(), centre) {
         (Some(sim), Some(centre)) if synced.is_some() || !crepl.npcs.is_empty() => {
-            let drawn: Vec<(u32, [f32; 3])> = actors.iter().map(|(_, v, _, _, _, _, t)| (v.0, t.translation.to_array())).collect();
+            // In this player's own space only: an interior's coordinates say nothing of
+            // the worldspace's, and the other way round.
+            let drawn: Vec<(u32, [f32; 3])> = actors.iter().filter(|(_, v, ..)| my_space == 0 || space_of_ref(&sim.world, FormId(v.0)) == my_space).map(|(_, v, _, _, _, _, t)| (v.0, t.translation.to_array())).collect();
             let heard: HashSet<u32> = crepl.npcs.keys().copied().collect();
-            let missing = not_in_hosts_world(&drawn, &heard, centre, HIDE_REACH);
+            // The whole square of cells the server sends this player the NPCs of, or the
+            // whole interior (§26.144): within [`HIDE_REACH`] alone, an actor of this game
+            // farther off that the server's world does not have there was drawn where
+            // this game had it, and went only once the player came near.
+            let near = match here {
+                Some(Place::Interior(_)) => Near::Whole,
+                _ => Near::Cells(AREA_CELLS),
+            };
+            let missing = not_in_hosts_world(&drawn, &heard, centre, near);
             crepl.unheard.retain(|r, _| missing.contains(r));
             for r in missing {
                 let since = *crepl.unheard.entry(r).or_insert(now);
