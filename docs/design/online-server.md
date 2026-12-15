@@ -9844,3 +9844,35 @@ Not built or heard yet: the batch's build and live check (two clients and a serv
 are to come. Not done: a player muting another for itself, a talking mark over the name
 tag, echo cancellation (headphones are assumed; Push to Talk is the default for it), and
 mouths shaped by what is said (visemes) rather than by loudness.
+
+### 26.146 Batch 14: self-kill respawn, NPC copies, voice chat (2026-12-16, online/batch-14)
+
+online/batch-14 = batch 13 (26.142) + online/self-kill-respawn-0 (26.143),
+online/npc-ghosts-0 (26.144) and online/voip-0 (26.145). Renumbered on merge: the sections
+(26.140, 26.141, 26.141 on their branches), protocol 199 -> 201 (batch 13 is 200), the voice
+rule's effect record 15 -> 16 (15 is `QuickUse`); the console word list keeps `tp` with
+`mute`/`unmute`/`voice`; golden packets rewritten for 201. Schema 16. One `--release` build;
+test build and zip `NVForever-online-test-7001fde1c`, the owner's `server.toml` given
+`voice` and `voice-range` after `nametag-range`.
+
+**Live check** (server + two windowed clients, then 10 netbots):
+
+- Voice [observed]: Open mic with noise suppression off sends the room's sound (the
+  microphone opens at 48 kHz); the server passed 64 packets on once the two players stood
+  together, each client logs `player N is heard`; `mute Tester1` drops its packets (79
+  dropped), `unmute` lets them through. Not heard by ear, nor the mouths seen moving.
+- Self-kill [observed]: the first try found a player stuck on "Respawning". Its stand-in
+  had 260 health on the server to its game's 200 (an old parting, not this batch's), so an
+  NPC's last shot, a hit the server sent and the client told nothing of, killed it in its
+  game and left the stand-in standing. Fixed: the client tells `HURT_MAX` on every death
+  (26.143's code); after it, a frag grenade at the feet: `hurt by its world (0): 500.0`,
+  `died ... (the server's word)`, back 20 s later at GoodSprings.
+- NPC copies: `is not in the host's world here: hidden` and the server's `went from space
+  000DA726 into 00106185` (into the Prospector Saloon) seen; the owner checks the rest.
+- 10 netbots for 75 s with the two players: the server's frame 33.6 ms (its 30 fps cap) as
+  without them.
+
+**Open**: the stand-in's health above the game's (260 to 200; the client shows `health
+260/200` once told the server's); a client's death the server's own hit explains now kills
+the stand-in by a world hurt when the two part, so that killer gets no kill; the downed
+screen's one "Respawn in 20" line right after a respawn (seen in batch 13's logs too).
