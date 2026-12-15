@@ -43,6 +43,11 @@ rand_chacha = "0.9"
 # on: no second copy (docs/design/dependencies.md). `playback` (cpal): the sound output
 # that follows the device (audio_out.rs).
 rodio = { version = "0.22", default-features = false, features = ["mp3", "vorbis", "wav", "playback"] }
+# Voice chat on an online server (voice_chat.rs, online-server.md §26.141): the Opus codec
+# in pure Rust (a port of libopus, BSD-3-Clause, no C toolchain or CMake on the build
+# machine), and RNNoise's noise suppression in pure Rust (BSD-3-Clause) without its tools.
+opus-rs = "0.1.42"
+nnnoiseless = { version = "0.5", default-features = false }
 # Save thumbnails (save.rs): PNG encoded and decoded directly, the version Bevy's images
 # already build (no second copy).
 png = "0.18"

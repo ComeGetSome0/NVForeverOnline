@@ -53,6 +53,8 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, replication::receive.after(take_events).in_set(Receive))
         // Its players hear only those near them (P4, [`share_interest`]).
         .add_systems(Update, share_interest.after(take_events))
+        // And by voice, those within its voice range (`voice`, §26.141).
+        .add_systems(Update, super::voice::share_voice.after(take_events))
         // A player's movement run on the server (`predict`, §18.2), before its stand-in is
         // put where the server holds it.
         .add_systems(Update, predict_server.after(take_events).before(stand_ins))

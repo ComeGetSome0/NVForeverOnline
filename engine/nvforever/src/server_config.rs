@@ -127,6 +127,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("timescale", "--timescale", Kind::Value),
     ("pvp", "--pvp", Kind::Value),
     ("nametag-range", "--nametag-range", Kind::Value),
+    ("voice", "--voice", Kind::Value),
+    ("voice-range", "--voice-range", Kind::Value),
     ("unlock", "--unlock", Kind::Value),
     ("server-quests", "--server-quests", Kind::Value),
     ("keep-quests", "--keep-quests", Kind::File),

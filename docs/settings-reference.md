@@ -783,6 +783,42 @@ off by default, saved in `NVForever.ini` `[Settings]` [design: #3305]).
   line, as Reverb does for world sounds. Conversations stay dry.
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
+## Audio › Voice Chat
+
+The fork's voice chat on an online server (docs/design/online-server.md §26.141). The
+server's `voice` rule wins: on a server with voice off nothing is sent or heard.
+
+### `voice-chat`: Voice chat
+
+- On the page: On a server that allows it: Push to Talk sends your voice while its key is
+  held, Open Mic whenever you speak. Off: your microphone stays closed.
+- In full: Push to Talk (by default) uses the Push to Talk control (U or the mouse's fifth
+  button, rebindable on the Controls tab). Off also leaves the microphone closed; the others'
+  voices are still heard.
+- Registered in `engine/nvf-play/src/voice_chat.rs`
+
+### `voice-chat-mic`: Microphone
+
+- On the page: The microphone voice chat listens to. Default: the system's own.
+- Registered in `engine/nvf-play/src/voice_chat.rs`
+
+### `voice-chat-denoise`: Noise suppression
+
+- On the page: On: fans, keys and hum are taken out of your voice before it is sent. Off: it
+  is sent as the microphone hears it.
+- Registered in `engine/nvf-play/src/voice_chat.rs`
+
+### `voice-chat-volume`: Voice chat volume
+
+- On the page: How loud the other players' voices are, as a part of the Voice volume.
+- Registered in `engine/nvf-play/src/voice_chat.rs`
+
+### `voice-chat-sensitivity`: Open mic sensitivity
+
+- On the page: With Noise Suppression off, how faint a sound Open Mic sends: higher sends
+  quieter speech, lower only loud speech.
+- Registered in `engine/nvf-play/src/voice_chat.rs`
+
 ## Controls › Input
 
 The Controls tab's own rows (Input Device, Automatic Input Switching and Rumble here; Invert

@@ -58,6 +58,12 @@ pvp = 'on'
 # game units (100 to 16000; about 70 units a metre; 1350 by default, about 19 m), whatever
 # each player's own setting. A player sneaking (crouched) shows no name tag at all.
 nametag-range = 1350
+# Voice chat between the players: on or off. Off: nobody's voice is sent or heard, whatever
+# each player's own setting (the operator's console: mute <player>, unmute, voice).
+voice = 'on'
+# How far away a player's voice is heard at most, in game units (100 to 16000; 2500 by
+# default, about 35 m); only in the same place (outside, or the same interior).
+voice-range = 2500
 # Locks that open for anyone without a key or a lockpick: doors, all (containers too) or none.
 unlock = 'doors'
 # Which quests run: own (none of the official ones but keep-quests) or all.

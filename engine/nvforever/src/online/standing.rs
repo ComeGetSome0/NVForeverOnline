@@ -18,6 +18,9 @@
 //!   above (`repl::Effect::TagRange`, an item of its own) and kept by its game whatever its
 //!   own setting (`nvf_play::world_marks::ServerTagRange`).
 //!
+//! - **Voice chat** (`--voice`, `--voice-range`, §26.141): told each player with the above
+//!   (`repl::Effect::Voice`, an item of its own; `voice`).
+//!
 //! Log: `standing: ...`.
 
 use super::{roles, OnlineState};
@@ -64,6 +67,10 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
         }
         // An item of its own: a game before §26.38 drops it and keeps the one above.
         for item in repl::pack_effects(&[Effect::TagRange { units: super::server_tag_range() }], super::replication::ITEM) {
+            link.send_reliable(Some(id), item);
+        }
+        // The voice chat's rule (§26.141), an item of its own too.
+        for item in repl::pack_effects(&[super::voice::rule_effect()], super::replication::ITEM) {
             link.send_reliable(Some(id), item);
         }
     }

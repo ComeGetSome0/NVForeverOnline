@@ -216,6 +216,9 @@ pub const SECTIONS: &[Section] = &[
     ),
     section("Audio", Some("Volume"), &["volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio"]),
     section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb", "sound-occlusion"]),
+    // The fork's voice chat on an online server (nvf-play `voice_chat`, online-server.md
+    // §26.141).
+    section("Audio", Some("Voice Chat"), &["voice-chat", "voice-chat-mic", "voice-chat-denoise", "voice-chat-volume", "voice-chat-sensitivity"]),
     // Hold time, Double-tap window and Combo window: the controller's binding kinds
     // (controller.md §2a).
     section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble", "controls:hold-time", "controls:double-tap", "controls:combo-window"]),
@@ -1398,6 +1401,9 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     ("codemod-gltf-max-vertices", "codemod-asset-budget", &["Custom"], "Choose Custom to edit this limit."),
     ("codemod-gltf-max-keyframes", "codemod-asset-budget", &["Custom"], "Choose Custom to edit this limit."),
     ("vats-slowdown", "vats-style", &["Classic"], "Classic V.A.T.S. only."),
+    ("voice-chat-mic", "voice-chat", &["Push to talk", "Open mic"], "Needs Voice Chat on."),
+    ("voice-chat-denoise", "voice-chat", &["Push to talk", "Open mic"], "Needs Voice Chat on."),
+    ("voice-chat-sensitivity", "voice-chat", &["Open mic"], "Open Mic only."),
     // A point light has no cone (Bevy's `PointLight`).
     ("flashlight-beam-width", "flashlight-type", &["Spot"], "Spot flashlight only."),
     // The light takes the Pip-Boy's colour, not the sliders'.

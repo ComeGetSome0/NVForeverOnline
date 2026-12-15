@@ -43,6 +43,8 @@ pub(super) fn samples() -> Vec<Msg> {
     Msg::Table { id: 3, table: 7, game: 1, seq: 1, blob: vec![0xAB; TABLE_MAX] },
     Msg::Anim { id: 70_001, seq: 65_535, cue: AnimCue { kind: AnimCue::CONSUME, style: 2, power_armor: false, item: 0x0001_5169, edid: "Stimpak".into(), clip: "meshes\\characters\\_male\\idleanims\\b42inject\\0\\1\\stimpak\\stimpak.kf".into() } },
     Msg::Anim { id: 0, seq: 0, cue: AnimCue::default() },
+    Msg::Voice { id: 70_001, seq: 65_535, level: 200, frame: vec![0x78, 1, 2, 3, 4] },
+    Msg::Voice { id: 0, seq: 0, level: 0, frame: vec![0xAB; VOICE_MAX] },
     Msg::Progress { id: 1, seq: 19, what: Progress::TalkStart { npc: 0x0100_0C30 } },
     Msg::Progress { id: 1, seq: 20, what: Progress::TalkChoose { index: 3 } },
     Msg::Progress { id: 1, seq: 21, what: Progress::TalkLeave },

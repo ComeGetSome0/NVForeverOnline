@@ -194,6 +194,9 @@ pub(crate) struct ClientPresentation {
     /// A player's: how far the other players' name tags are seen at most (game units), as
     /// the server last said (`standing`, §26.38).
     pub(in crate::online) tag_range: Option<u16>,
+    /// A player's: the server's voice chat (on, range in game units), as it last said
+    /// (`voice`, §26.141).
+    pub(in crate::online) voice: Option<(bool, u16)>,
     /// A guest's: the lines the host's NPCs are saying, and when they came.
     pub(in crate::online) host_lines: Option<(f32, Vec<nvf_net::net::LineView>)>,
     pub(in crate::online) repl_hud: Option<String>,

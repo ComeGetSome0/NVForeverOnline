@@ -377,6 +377,52 @@ fn animations_reach_everyone_once() {
     assert_eq!(anims(&seen[1])[0], Event::Anim { id: 0, cue });
 }
 
+/// Voice (online-server.md §26.141): a guest's voice reaches only the players the server
+/// lists for it, naming the speaker; nothing is passed on while voice is off, and a
+/// speaker past its allowance is dropped.
+#[test]
+fn voice_reaches_only_the_listed_players() {
+    let (mut host, mut g, _) = host_and(3);
+    let mut c = g.pop().unwrap();
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a, &mut b, &mut c], &mut clock, step, |seen| seen[1..].iter().all(|s| s.iter().any(|e| matches!(e, Event::Welcomed(_)))));
+    let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
+    let settle = |host: &mut Session, a: &mut Session, b: &mut Session, c: &mut Session, clock: &mut Instant| {
+        let mut heard = (Vec::new(), Vec::new());
+        for _ in 0..40 {
+            *clock += step;
+            for s in [&mut *host, &mut *a, &mut *b, &mut *c] {
+                s.tick(*clock);
+                s.take_events();
+            }
+            heard.0.extend(b.take_voice());
+            heard.1.extend(c.take_voice());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        heard
+    };
+    // Off (no word from the game yet): dropped.
+    a.send_voice(120, &[1, 2, 3]);
+    let (at_b, at_c) = settle(&mut host, &mut a, &mut b, &mut c, &mut clock);
+    assert!(at_b.is_empty() && at_c.is_empty());
+    assert_eq!(host.voice_counts(), (0, 1));
+    // On, `a` heard by `b` only.
+    host.set_voice(Some(HashMap::from([(ida, vec![idb])])));
+    a.send_voice(120, &[1, 2, 3]);
+    let (at_b, at_c) = settle(&mut host, &mut a, &mut b, &mut c, &mut clock);
+    assert_eq!(at_b, vec![VoiceFrame { id: PlayerId::from(ida), seq: 2, level: 120, frame: vec![1, 2, 3] }]);
+    assert!(at_c.is_empty(), "not listed: hears nothing");
+    // Too many at once: past the burst, dropped.
+    for _ in 0..(VOICE_BURST as usize + 10) {
+        a.send_voice(1, &[9]);
+    }
+    let (at_b, _) = settle(&mut host, &mut a, &mut b, &mut c, &mut clock);
+    assert!(at_b.len() < VOICE_BURST as usize + 10 && at_b.len() >= VOICE_BURST as usize - 1, "{}", at_b.len());
+}
+
 /// Each guest is welcomed, the host relays one guest's state to the other, and a guest
 /// that leaves is dropped at once.
 #[test]

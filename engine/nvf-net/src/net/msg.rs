@@ -232,6 +232,28 @@ pub const CLOCK_EVERY: Duration = Duration::from_secs(2);
 pub const NAMES_EVERY: Duration = Duration::from_secs(2);
 /// The most a hit takes (the game's own encoding, [`Session::send_hit`]).
 pub const HIT_MAX: usize = 96;
+/// The most one voice packet carries (an Opus frame of 20 ms; online-server.md §26.141):
+/// a bigger one is not sent, and the server drops it.
+pub const VOICE_MAX: usize = 400;
+/// Voice packets a player may send a second, on average ([`super::Session::send_voice`]: one
+/// every 20 ms is 50); the server drops those past it [design].
+pub const VOICE_RATE: f32 = 60.0;
+/// How many voice packets a player may send at once above [`VOICE_RATE`] [design].
+pub const VOICE_BURST: f32 = 20.0;
+/// Voice packets heard and not yet taken by the game, at most (the oldest go first).
+pub const VOICE_HELD: usize = 512;
+
+/// A 20 ms piece of another player's voice, as heard (online-server.md §26.141): `id` its
+/// public id, `seq` its number (one a frame, wrapping), `level` how loud it is (0 to 255,
+/// for its mouth), `frame` its Opus bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceFrame {
+    pub id: PlayerId,
+    pub seq: u16,
+    pub level: u8,
+    pub frame: Vec<u8>,
+}
+
 /// Each hit is sent this many times (the host takes it once, by its id).
 pub(super) const HIT_COPIES: usize = 3;
 /// A goodbye is sent this many times ([`Session::bye`]) [design: as [`HIT_COPIES`]].

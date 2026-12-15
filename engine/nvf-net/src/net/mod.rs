@@ -216,7 +216,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 198 (26.131, building in a house with a preview): the catalogue of what is built, and
 /// a thing built or taken away where the player aims (`repl::House::Catalog`, `Place`,
 /// `Remove`).
-pub const VERSION: u16 = 198;
+/// 199 (26.141, voice): a player's voice, 20 ms an Opus frame, to the server and from it
+/// to the players in its voice range (`Msg::Voice`, kind 32); the server's voice rule
+/// (`repl::Effect::Voice`).
+pub const VERSION: u16 = 199;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);
@@ -481,6 +484,26 @@ pub struct Session {
     /// [`GuardCounts::other_builds`].
     other_builds: u64,
     last_other_build: Option<(SocketAddr, u16)>,
+    /// Voice (online-server.md §26.141, [`Session::send_voice`], [`Session::set_voice`]).
+    voice: VoiceWire,
+}
+
+/// A session's voice (online-server.md §26.141): a guest's own packets' number and the
+/// packets heard; a server's word on who hears whom and each speaker's allowance.
+#[derive(Default)]
+struct VoiceWire {
+    seq: u16,
+    /// A server's: each speaker's slot and the slots that hear it (`None`: voice is off,
+    /// nothing is passed on).
+    relay: Option<HashMap<u8, Vec<u8>>>,
+    /// A server's: each speaker's allowance of packets ([`VOICE_RATE`], [`VOICE_BURST`]) and
+    /// when it was last topped up.
+    budget: HashMap<u8, (f32, Instant)>,
+    /// Packets passed on and dropped so far (a server's), for its status.
+    relayed: u64,
+    dropped: u64,
+    /// A guest's: the packets heard, oldest first ([`VOICE_HELD`] at most).
+    heard: VecDeque<VoiceFrame>,
 }
 
 /// What a host's guard refused so far ([`Session::guard_counts`]).
@@ -579,7 +602,7 @@ impl Session {
     }
 
     fn on(net: Transport, role: Role) -> Self {
-        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, bodies: HashMap::new() }
+        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, bodies: HashMap::new(), voice: VoiceWire::default() }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -647,6 +670,51 @@ impl Session {
     /// is over. One that said goodbye and is listed no more is dropped at once.
     pub fn set_bodies(&mut self, bodies: HashMap<u8, (u32, Duration)>) {
         self.bodies = bodies;
+    }
+
+    /// 20 ms of this player's voice (an Opus frame, `level` how loud it is) to the server
+    /// (online-server.md §26.141), once: a lost one is not sent again, the listener's
+    /// decoder fills it in. A frame longer than [`VOICE_MAX`] is not sent; nor anything
+    /// from the server, which only passes the players' voices on.
+    pub fn send_voice(&mut self, level: u8, frame: &[u8]) {
+        let Role::Guest { host: Some(host), .. } = self.role else { return };
+        if frame.is_empty() || frame.len() > VOICE_MAX {
+            return;
+        }
+        self.voice.seq = self.voice.seq.wrapping_add(1);
+        let msg = Msg::Voice { id: NOBODY, seq: self.voice.seq, level, frame: frame.to_vec() };
+        self.sock_send(&msg, host);
+    }
+
+    /// An online server's word on voice (online-server.md §26.141): for each speaker's slot,
+    /// the slots that hear it (its game's voice range; a muted player hears and is heard by
+    /// nobody: it is left out). `None`: voice is off, and every voice packet is dropped.
+    /// A packet is passed on at once, as it comes, to the admitted players listed.
+    pub fn set_voice(&mut self, relay: Option<HashMap<u8, Vec<u8>>>) {
+        self.voice.relay = relay;
+    }
+
+    /// The other players' voice packets heard since the last call (a guest's), oldest first.
+    pub fn take_voice(&mut self) -> Vec<VoiceFrame> {
+        self.voice.heard.drain(..).collect()
+    }
+
+    /// Voice packets a server passed on and dropped (off, unknown, muted, too many) so far.
+    pub fn voice_counts(&self) -> (u64, u64) {
+        (self.voice.relayed, self.voice.dropped)
+    }
+
+    /// A server's: speaker `id`'s packet from `from`, taken from its allowance (false: none
+    /// left, dropped).
+    fn voice_allowed(&mut self, id: u8, now: Instant) -> bool {
+        let (left, at) = self.voice.budget.entry(id).or_insert((VOICE_BURST, now));
+        *left = (*left + now.saturating_duration_since(*at).as_secs_f32() * VOICE_RATE).min(VOICE_BURST);
+        *at = now;
+        if *left < 1.0 {
+            return false;
+        }
+        *left -= 1.0;
+        true
     }
 
     /// How long peer `p` may be quiet before it is dropped ([`Session::set_bodies`]);
@@ -1815,6 +1883,30 @@ impl Session {
                 let Some(p) = self.peers.iter().find(|p| p.addr == Some(from)) else { return };
                 self.events.push(Event::Inputs { id: p.id, first, frames });
             }
+            Msg::Voice { seq, level, frame, .. } => {
+                // From a let-in player (whatever id it claims), passed on at once by its
+                // public id to those the game lists (online-server.md §26.141).
+                let Some(id) = self.sender(from) else { return };
+                let pid = self.public_of(id);
+                let listeners = self.voice.relay.as_ref().and_then(|r| r.get(&id)).cloned();
+                let Some(listeners) = listeners.filter(|_| pid != NOBODY) else {
+                    self.voice.dropped += 1;
+                    return;
+                };
+                if !self.voice_allowed(id, now) {
+                    self.voice.dropped += 1;
+                    return;
+                }
+                let to: Vec<SocketAddr> = self.peers.iter().filter(|p| p.id != id && listeners.contains(&p.id) && self.admitted(p.id) && self.meant(p.id)).filter_map(|p| p.addr).collect();
+                if to.is_empty() {
+                    return;
+                }
+                let msg = Msg::Voice { id: pid, seq, level, frame };
+                for addr in to {
+                    self.sock_send(&msg, addr);
+                    self.voice.relayed += 1;
+                }
+            }
             Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) | Msg::Restarting => {}
         }
     }
@@ -2075,6 +2167,14 @@ impl Session {
             Msg::Anim { id: player, seq, cue } => {
                 if Some(player) != self.me && self.anims.first(player, seq) {
                     self.events.push(Event::Anim { id: player, cue });
+                }
+            }
+            Msg::Voice { id: player, seq, level, frame } => {
+                if Some(player) != self.me && player != NOBODY {
+                    if self.voice.heard.len() >= VOICE_HELD {
+                        self.voice.heard.pop_front();
+                    }
+                    self.voice.heard.push_back(VoiceFrame { id: player, seq, level, frame });
                 }
             }
             Msg::Progress { id: player, seq, what } => {
@@ -2500,6 +2600,26 @@ impl Link {
 
     pub fn send_anim(&self, cue: AnimCue) {
         self.with(|s| s.send_anim(cue));
+    }
+
+    /// [`Session::send_voice`].
+    pub fn send_voice(&self, level: u8, frame: &[u8]) {
+        self.with(|s| s.send_voice(level, frame));
+    }
+
+    /// [`Session::set_voice`].
+    pub fn set_voice(&self, relay: Option<HashMap<u8, Vec<u8>>>) {
+        self.with(|s| s.set_voice(relay));
+    }
+
+    /// [`Session::take_voice`].
+    pub fn take_voice(&self) -> Vec<VoiceFrame> {
+        self.with(|s| s.take_voice())
+    }
+
+    /// [`Session::voice_counts`].
+    pub fn voice_counts(&self) -> (u64, u64) {
+        self.with(|s| s.voice_counts())
     }
 
     pub fn send_reliable(&self, to: Option<u8>, item: Vec<u8>) {
