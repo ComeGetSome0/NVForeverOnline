@@ -9329,3 +9329,55 @@ every two (`nvf_net::net::Session::show_bodies`), and numbers what it passes on 
 **Not checked**: hover and the wheel with a hand's mouse; a treasury taken from by an
 officer, disbanding one with caps in it; HDR on an HDR screen; Physical lighting with a
 pack; a body killed and its bag looted; more than 9 bots.
+
+### 26.141 NPCs seen far off that go when a player comes near, and a copy left at a door (2026-12-15, online/npc-ghosts-0)
+
+The owner's report of 2026-12-15: an NPC seen far off is gone when the player walks up to
+it; and an NPC stands at a door, no hit on it does anything, and outside it stands again,
+"real" this time. Both are copies the player's own game draws that the server's world does
+not have there. Found in the code, not reproduced live [hypothesis until the batch's
+check].
+
+**Far off.** A player's game draws the cells 2 each way round its own (5 x 5, up to about
+12,000 units along an axis, 17,000 across a corner), and the server simulates the same
+square round each player (`areas`, 5 x 5). But the server sent a player its NPCs only
+within 9,000 units (`replication::REACH`), and a player's game hid its own actors the
+server did not send only within 3,000 units (`HIDE_REACH`). Between, an actor stood
+where the player's own game had it (its save, its plugin; no AI of its own runs online),
+which the server's world may not have there at all (dead, moved, in another place). Once
+the player came within 3,000 units, it was hidden. Now:
+
+- the server sends a player every NPC in that square (`npc_near`: within `REACH` or in the
+  square, `AREA_CELLS` = 2, the cells of `areas::AROUND`);
+- a player's game hides its own actor that the server did not send for `HIDE_AFTER` (3 s)
+  anywhere in that square, and indoors in the whole interior, in its own space only
+  (`not_in_hosts_world`, `Near`). Such a copy now goes far off, a few seconds after its
+  cell is loaded, not in front of the player.
+
+In the Freeside worldspaces a player's game draws 4 cells each way (`FREESIDE_RADIUS`),
+the server simulates 2: the ring beyond is still the player's own copies (not changed).
+
+**At a door.** An NPC that went through a load door into another space was sent only to
+the players of its new space (`npc_near` matches the state's space); the server goes on
+sending one it stopped drawing for `NPC_LINGER` from where its AI has it, but in the new
+space too. The players it left were told nothing: their copy stood where it was last
+sent (at the door), was forgotten after `NPC_FORGET`, and was hidden as unheard only after
+`HIDE_AFTER` more, if near enough. A hit on that copy went to the server, whose NPC was
+on the other side of the door. Now the server notes an NPC whose space changed
+(`HostStream::take_npcs`, `left`: the space it left, where it stood there, when) and goes
+on sending its states for `LEFT_KEEP` (3 s) to the players for whom it was near in the
+space it left (`npc_for`). Their game takes the new space as it took Jeannie May's
+(`place_like_host`: another interior is that interior; another worldspace is left to the
+drawing, `residents::Core::follow`), so the copy leaves with it. Logged on the server:
+`online: <ref> went from space <a> into <b>: the players there are told for 3 s`.
+
+No protocol or schema change (the same states, sent to more players). Unit test
+`what_the_server_does_not_send_in_its_square_is_hidden`.
+
+**Live check for the batch**: a client walks towards NPCs 10,000-12,000 units off (open
+desert near Goodsprings, or the Mojave Outpost): none goes as the player comes near; the
+client log's `is not in the host's world here: hidden` lines come early, far off. An NPC
+that goes through a door (Goodsprings' Prospector Saloon at its hours, or one led through
+by `bring`): inside, its copy goes with it at the door (the server's `went from space`
+line), no copy stays; outside, it is there and takes hits. Watch the server's tick with 10
+netbots (more NPCs sent per player: those 9,000-12,000 units off, at the far pose rate).

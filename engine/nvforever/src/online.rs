@@ -490,6 +490,12 @@ const SWEEP_EVERY: f32 = 1.0;
 /// Well inside the cells the host draws around it.
 const HIDE_REACH: f32 = 3000.0;
 const HIDE_AFTER: f32 = 3.0;
+/// The exterior cells each way from a player's cell that the server simulates and sends
+/// the NPCs of (`server::areas`, `replication::npc_near`): 5 x 5, the cells a player's
+/// game draws round it (`--radius` 2, the game's uGridsToLoad=5). A player's own actor
+/// in that square the server has not sent is not in the server's world there and is
+/// hidden ([`not_in_hosts_world`], online-server.md §26.141).
+pub(crate) const AREA_CELLS: i32 = 2;
 /// A guest's own references created at run time are numbered from here, above the
 /// host's, which it makes under the host's numbers ([`follow_looks`]).
 const GUEST_CREATED: u32 = 0xFF80_0000;
@@ -3527,15 +3533,30 @@ fn despawn_bodies(commands: &mut Commands, roots: &Query<(Entity, &RefVisual, &C
     gone
 }
 
-/// A guest's own actors drawn within `reach` of the host's feet (across the floor) that
-/// the host's NPCs (`heard`) do not include: not in the host's world there (module
-/// notes). The other players' puppets are not actors of either world.
-fn not_in_hosts_world(drawn: &[(u32, [f32; 3])], heard: &HashSet<u32>, host: [f32; 3], reach: f32) -> HashSet<u32> {
-    drawn
-        .iter()
-        .filter(|(r, feet)| !is_puppet(*r) && !heard.contains(r) && (feet[0] - host[0]).hypot(feet[1] - host[1]) <= reach)
-        .map(|(r, _)| *r)
-        .collect()
+/// A guest's own actors drawn near `host`'s feet that the host's NPCs (`heard`) do not
+/// include: not in the host's world there (module notes). Near is in the square of
+/// exterior cells `near` names each way from the cell at `host`'s feet (the square the
+/// server sends a player the NPCs of, [`AREA_CELLS`]), or the whole place. The other
+/// players' puppets are not actors of either world.
+fn not_in_hosts_world(drawn: &[(u32, [f32; 3])], heard: &HashSet<u32>, host: [f32; 3], near: Near) -> HashSet<u32> {
+    let centre = fnv_world::cell_of(host[0], host[1]);
+    let within = |feet: &[f32; 3]| match near {
+        Near::Cells(n) => {
+            let c = fnv_world::cell_of(feet[0], feet[1]);
+            (c.0 - centre.0).abs() <= n && (c.1 - centre.1).abs() <= n
+        }
+        Near::Whole => true,
+    };
+    drawn.iter().filter(|(r, feet)| !is_puppet(*r) && !heard.contains(r) && within(feet)).map(|(r, _)| *r).collect()
+}
+
+/// How far round a player [`not_in_hosts_world`] looks.
+#[derive(Clone, Copy, Debug)]
+enum Near {
+    /// In the square of exterior cells this many each way from the player's cell.
+    Cells(i32),
+    /// The whole place (an interior the server sends whole).
+    Whole,
 }
 
 /// The host's lines as they go to the guests: its player as [`net::LineView::HOST`], a
@@ -4569,8 +4590,29 @@ mod tests {
             (0xFF00_0123, [1000.0, 1500.0, 0.0]),
         ];
         let heard: HashSet<u32> = [0x0010_4C3A].into();
-        let hidden = not_in_hosts_world(&drawn, &heard, host, HIDE_REACH);
+        let hidden = not_in_hosts_world(&drawn, &heard, host, Near::Cells(1));
         assert_eq!(hidden, [0x0010_4C1D, 0xFF00_0123].into());
+    }
+
+    /// Online (§26.141): every actor of a player's own in the square of cells the server
+    /// sends it the NPCs of is hidden when the server did not send it, not only those
+    /// within 3,000 units: one 9,000 units off was drawn where this game had it, a
+    /// copy the server's world did not have there, and went when the player came near.
+    #[test]
+    fn what_the_server_does_not_send_in_its_square_is_hidden() {
+        // The player in cell (0, 0); the square runs over cells -2..=2.
+        let me = [100.0, 100.0, 0.0];
+        let drawn = [
+            (0x0010_4C3A, [9000.0, 0.0, 0.0]),      // cell (2, 0), sent: kept
+            (0x0010_4C1D, [9000.0, 9000.0, 0.0]),   // cell (2, 2), not sent: hidden
+            (0x0010_4C1E, [-8000.0, 500.0, 0.0]),   // cell (-2, 0), not sent: hidden
+            (0x0010_4C1F, [12_400.0, 0.0, 0.0]),    // cell (3, 0): outside the square
+            (PUPPET_REF, [200.0, 100.0, 0.0]),
+        ];
+        let heard: HashSet<u32> = [0x0010_4C3A].into();
+        assert_eq!(not_in_hosts_world(&drawn, &heard, me, Near::Cells(AREA_CELLS)), [0x0010_4C1D, 0x0010_4C1E].into());
+        // A whole interior: everything not sent.
+        assert_eq!(not_in_hosts_world(&drawn, &heard, me, Near::Whole), [0x0010_4C1D, 0x0010_4C1E, 0x0010_4C1F].into());
     }
 
     #[test]

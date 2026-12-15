@@ -139,7 +139,7 @@ pub(in crate::online) fn share_npcs(
         *c = c.wrapping_add(1);
     }
     if online_state.peers.is_empty() {
-        srepl.stream.host_npcs.clear();
+        srepl.stream.clear_npcs();
         return;
     }
     // The other players' actors are drawn as puppets here (the puppet only says so once
@@ -417,5 +417,5 @@ pub(in crate::online) fn share_npcs(
         vet.authority.note_npcs(&npcs, now_secs);
     }
     // The replication build sends them on its compact stream (`replication`).
-    srepl.stream.host_npcs = npcs;
+    srepl.stream.take_npcs(npcs, now_secs);
 }
