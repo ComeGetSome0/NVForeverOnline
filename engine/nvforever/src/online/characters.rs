@@ -1644,17 +1644,18 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
         // The hurt that killed this player is told too (§26.143). Its own blast, a fire or
         // a fall the server did not count are its game's alone: the server learns a death
         // only from its stand-in's health, and a player that died of such a hurt and told
-        // none stayed dead here and alive there, never respawned (owner, 2026-12-14). A
-        // death the server's hit explains (its fall excused) tells nothing; one of its own
-        // world tells all that may be left on the stand-in, [`HURT_MAX`]: the two healths
-        // may part by a few points, and a hurt short of the stand-in's would leave it
-        // standing. No more than any hurt may claim; nothing more while dead.
+        // none stayed dead here and alive there, never respawned (owner, 2026-12-14). Every
+        // death tells all that may be left on the stand-in, [`HURT_MAX`], even one the
+        // server's hit explains: the two healths may part (batch 14's live check: a
+        // stand-in at 260 for a game's 200, so an NPC's last shot left it standing, and
+        // that player was stuck on "Respawning" too). A death the server took already
+        // finds its stand-in dead and the hurt dropped there (`server_holdings`). No more
+        // than any hurt may claim, so no new power: nothing more while dead.
         k.death_hurt_told = true;
         k.tracker.observe_health(-health_damage(&rt.game, p));
-        if !k.tracker.take_hurts().is_empty() {
-            info!("holdings: this player died of a hurt of its own world: the server is told");
-            out.push(net::Progress::Hurt { cause: net::hurt::WORLD, amount: super::holdings::HURT_MAX });
-        }
+        let own = !k.tracker.take_hurts().is_empty();
+        info!("holdings: this player died ({}): the server is told", if own { "a hurt of its own world" } else { "a hit the server sent" });
+        out.push(net::Progress::Hurt { cause: net::hurt::WORLD, amount: super::holdings::HURT_MAX });
     }
     let data = rt.game.data;
     let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());
