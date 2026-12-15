@@ -107,6 +107,9 @@ pub enum Control {
     /// Held, the emote wheel; tapped, end the emote playing (the fork's,
     /// `crate::emotes`).
     Emote,
+    /// Held, this player's voice is sent to the players near it (the fork's voice chat,
+    /// `crate::voice_chat`, online-server.md §26.145).
+    VoiceTalk,
     /// Toggle the active visual preset on/off (A/B comparison against Default;
     /// `nvforever::tone_presets`), unbound until the player binds it [design].
     ToggleVisualPreset,
@@ -236,10 +239,12 @@ pub enum Control {
 /// the fork's world marks, 2026-11-06; middle mouse is Toggle POV's], Emote on B (DIK 48;
 /// the fork's emote wheel, queue item 137), Photo Mode on P, no controller button (every
 /// one is taken: the pause menu's Photo Mode entry opens it from the controller) [design,
-/// owner request 2026-11-09]; Sprint unbound,
+/// owner request 2026-11-09]; Push to Talk on U or the mouse's fifth button (the fork's
+/// voice chat, online-server.md §26.145: V, Caps Lock and T are the game's) [design];
+/// Sprint unbound,
 /// with no controller button either, until the player binds it [design, #3000: the
 /// maintainer's decision on #3002].
-pub const GAME_CONTROLS: [(Control, &str, u32); 87] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 88] = [
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
     (Control::SlideLeft, "Slide Left", 0x001EFF17),
@@ -273,6 +278,7 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 87] = [
     (Control::Bash, "Weapon Bash", 0x002DFFFF),
     (Control::Ping, "Ping", 0x002E03FF),
     (Control::Emote, "Emote", 0x0030FFFF),
+    (Control::VoiceTalk, "Push to Talk", 0x001604FF),
     (Control::Sprint, "Sprint", 0xFFFFFFFF),
     (Control::HolsterWeapon, "Holster Weapon", 0xFFFFFFFF),
     (Control::ToggleLight, "Toggle Light", 0xFFFFFFFF),
@@ -406,7 +412,7 @@ pub const MODE_PADS: [(Control, GamepadButton); 21] = {
 /// Where the Tweaks tab's keys start in [`GAME_CONTROLS`]: none is bound unless the
 /// player binds it (`crate::tweaks`), but the console's and the screenshot's at the end
 /// ([`BOUND_EXTRA_CONTROLS`]), bound by default.
-pub const TWEAK_CONTROLS: usize = 34;
+pub const TWEAK_CONTROLS: usize = 35;
 
 /// The controls after the Tweaks tab's that are bound by default: the console and the
 /// screenshot ([`Control::Console`], [`Control::Screenshot`]).
@@ -948,6 +954,7 @@ pub fn label(c: Control) -> &'static str {
         Bash => "Weapon Bash",
         Ping => "Ping",
         Emote => "Emote",
+        VoiceTalk => "Push to Talk",
         ToggleVisualPreset => "Toggle Visual Preset",
         PhotoMode => "Photo Mode",
         Sprint => "Sprint",

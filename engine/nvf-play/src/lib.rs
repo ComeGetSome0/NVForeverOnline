@@ -249,6 +249,7 @@ pub mod vats_mode;
 pub mod kill_cam;
 pub mod weapon_wheel;
 pub mod voice;
+pub mod voice_chat;
 pub mod party_quips;
 pub mod player_voice;
 pub mod voice_filter;
@@ -596,6 +597,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(editor::EditorPlugin)
             .add_plugins(location_markers::LocationMarkersPlugin)
             .add_plugins(world_marks::WorldMarksPlugin)
+            .add_plugins(voice_chat::VoiceChatPlugin)
             .add_plugins(combat_text::CombatTextPlugin)
             .add_plugins(emotes::EmotesPlugin)
             .add_plugins(safe_zone::SafeZonePlugin)

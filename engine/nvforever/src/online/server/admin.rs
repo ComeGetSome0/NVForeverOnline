@@ -208,6 +208,9 @@ const HELP: &str = "commands:
   say <text>                        words on every player's screen
   tell <player> <text>              words on one player's screen
   kick <player>                     send a player away
+  mute <player>                     nobody hears that player's voice chat (until unmute or a restart)
+  unmute <player>                   that player is heard again
+  voice                             the voice chat: on or off, its range, who is muted, packets passed on
   give <player> <item> [count]      an item into a player's inventory
   xp <player> <amount>              give a player XP on the server's character (below 0: take it, not under its level's)
   level <player> <level>            XP up to that level (its game levels up, the perks chosen there)
@@ -610,6 +613,25 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             } else {
                 return Err(format!("{name} is not connected"));
             }
+        }
+        "mute" | "unmute" if args.len() == 1 => {
+            let id = player_named(online_state, args[0])?;
+            let name = online_state.peers[&PlayerId::from(id)].name.clone();
+            let mute = word.eq_ignore_ascii_case("mute");
+            if crate::online::voice::set_muted(&name, mute) {
+                info!("voice: {name} {} by the server's operator", if mute { "muted" } else { "unmuted" });
+                reply(format!("{name}: {}", if mute { "muted, nobody hears its voice" } else { "heard again" }));
+            } else {
+                reply(format!("{name} was {} already", if mute { "muted" } else { "not muted" }));
+            }
+        }
+        "voice" => {
+            let (on, range) = crate::online::voice::server_voice();
+            reply(format!("voice chat {} (heard out to {range} units)", if on { "on" } else { "off" }));
+            let muted = crate::online::voice::MUTED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<_>>();
+            reply(format!("muted: {}", if muted.is_empty() { "nobody".to_string() } else { muted.join(", ") }));
+            let (passed, dropped) = link()?.voice_counts();
+            reply(format!("voice packets passed on {passed}, dropped {dropped} (off, muted, too many)"));
         }
         "give" if (2..=3).contains(&args.len()) => {
             let id = player_named(online_state, args[0])?;
@@ -1520,7 +1542,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "mute", "unmute", "voice", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

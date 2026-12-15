@@ -1496,6 +1496,8 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 Effect::TagRange { units } => pres.tag_range = Some(units),
                                 // An aid item's AP from a quick slot, the healing items' wait (`standing`, §26.141).
                                 Effect::QuickUse { ap, cooldown_ms } => pres.quick_use = Some((ap, cooldown_ms)),
+                                // The server's voice chat (`voice`, §26.145).
+                                Effect::Voice { on, range } => pres.voice = Some((on, range)),
                                 Effect::Rules { friendly_fire, unlocked } => {
                                     if (online_state.friendly_fire, online_state.unlocked) != (friendly_fire, unlocked) {
                                         info!("replication: the host's rules: friendly fire {}, locks open for anyone: {}", if friendly_fire { "on" } else { "off" }, super::unlocked_name(unlocked));

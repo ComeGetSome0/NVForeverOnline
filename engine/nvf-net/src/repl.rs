@@ -1881,6 +1881,10 @@ pub enum Effect {
     /// next can be used (`cooldown_ms`, 0: at once). Sent in an item of its own, as
     /// [`Effect::TagRange`], when the player's stream starts.
     QuickUse { ap: u16, cooldown_ms: u32 },
+    /// An online server to one player (online-server.md §26.145): whether its players talk
+    /// to each other by voice, and how far away a voice is heard at most (game units, its
+    /// `voice-range`). Sent in an item of its own when the player's stream starts.
+    Voice { on: bool, range: u16 },
     /// A script played animation group `group` (the bytecode's code) on reference `on`
     /// with start flag `flag`. `settled`: what the host's scripts last asked of it before
     /// this guest's stream started, shown as a draw shows it, not played anew.
@@ -1954,6 +1958,11 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.push(15);
                 rec.extend_from_slice(&ap.to_le_bytes());
                 rec.extend_from_slice(&cooldown_ms.to_le_bytes());
+            }
+            Effect::Voice { on, range } => {
+                rec.push(16);
+                rec.push(u8::from(*on));
+                rec.extend_from_slice(&range.to_le_bytes());
             }
             Effect::Anim { on, group, flag, settled } => {
                 rec.push(4);
@@ -2050,6 +2059,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             12 => Effect::Standing { hardcore: r.u8()? != 0, god: r.u8()? != 0 },
             13 => Effect::TagRange { units: r.u16()? },
             15 => Effect::QuickUse { ap: r.u16()?, cooldown_ms: r.u32()? },
+            16 => Effect::Voice { on: r.u8()? != 0, range: r.u16()? },
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
             // 6: a host's checkpoint, story online's (removed, protocol 144).
@@ -2817,6 +2827,8 @@ mod tests {
             Effect::TagRange { units: 1350 },
             Effect::QuickUse { ap: 15, cooldown_ms: 10_000 },
             Effect::QuickUse { ap: 0, cooldown_ms: 0 },
+            Effect::Voice { on: true, range: 2500 },
+            Effect::Voice { on: false, range: 0 },
             Effect::Anim { on: 0x0008_D36C, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },

@@ -148,6 +148,7 @@ mod houses;
 pub mod life;
 pub mod zones;
 mod standing;
+pub mod voice;
 pub mod plugins;
 mod plugin_sync;
 pub mod packages;

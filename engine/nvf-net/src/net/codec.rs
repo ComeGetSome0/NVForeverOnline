@@ -79,6 +79,10 @@ pub(super) enum Msg {
     Inputs { first: u32, frames: Vec<InputFrame> },
     /// The host's answer to a guest's steps.
     MoveAck(MoveAck),
+    /// 20 ms of a player's voice ([`VoiceFrame`], online-server.md §26.145): to the server,
+    /// which passes it on to the players in its voice range only (`id`: the speaker's
+    /// public id; a guest's own names nobody, the server goes by the sender's address).
+    Voice { id: PlayerId, seq: u16, level: u8, frame: Vec<u8> },
 }
 
 pub(super) fn encode(msg: &Msg) -> Vec<u8> {
@@ -305,6 +309,14 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
                 b.extend_from_slice(&v.to_le_bytes());
             }
             b.push(u8::from(a.grounded) | if a.swimming { 2 } else { 0 });
+        }
+        Msg::Voice { id, seq, level, frame } => {
+            b.push(32);
+            b.extend_from_slice(&id.to_le_bytes());
+            b.extend_from_slice(&seq.to_le_bytes());
+            b.push(*level);
+            b.extend_from_slice(&(frame.len().min(VOICE_MAX) as u16).to_le_bytes());
+            b.extend_from_slice(&frame[..frame.len().min(VOICE_MAX)]);
         }
         Msg::Actors { seq, ms, poses } => {
             b.push(31);
@@ -695,6 +707,14 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
             Msg::Hit { id, hit: r.take(len)?.to_vec() }
         }
         12 => Msg::Unlock { reference: r.u32()?, terminal: r.u8()? != 0 },
+        32 => {
+            let (id, seq, level) = (r.u32()?, r.u16()?, r.u8()?);
+            let len = r.u16()? as usize;
+            if len > VOICE_MAX {
+                return None;
+            }
+            Msg::Voice { id, seq, level, frame: r.take(len)?.to_vec() }
+        }
         // 14 was a player reviving another: gone with protocol 194 (nobody is revived).
         15 => {
             let (id, table, game, seq) = (r.u32()?, r.u32()?, r.u8()?, r.u32()?);

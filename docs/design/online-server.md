@@ -9778,3 +9778,69 @@ that goes through a door (Goodsprings' Prospector Saloon at its hours, or one le
 by `bring`): inside, its copy goes with it at the door (the server's `went from space`
 line), no copy stays; outside, it is there and takes hits. Watch the server's tick with 10
 netbots (more NPCs sent per player: those 9,000-12,000 units off, at the far pose rate).
+
+### 26.145 Voice chat between the players, with their mouths moving (2026-12-15, online/voip-0)
+
+The owner asked (2026-12-15) how hard voice chat with lip animation would be, then for it,
+with a server option to have it or not. NVForever's own feature: the original game has none,
+so nothing here is a parity target [design]. (26.141 on its own branch, renumbered in batch 14.)
+
+**The server** (`online::voice`). `--voice on|off` (`voice` in `server.toml`, on by default)
+and `--voice-range` (`voice-range`, 2500 units, about 35 m). Each player is told both with
+its standing (`repl::Effect::Voice`, kind 16, an item of its own). Every 0.5 s
+(`HEARING_EVERY`) the server lists for each player the others in the same place within the
+range and hands the list to the link (`Session::set_voice`); the link passes each voice
+packet on at once, as it comes, by the speaker's public id, to the admitted players listed.
+The server never decodes a voice: passing on costs a copy per listener. Voice off: every
+packet is dropped. A speaker may send 60 packets a second on average with a burst of 20
+(`VOICE_RATE`, `VOICE_BURST`; one every 20 ms is 50); a packet is at most 400 bytes
+(`VOICE_MAX`). The console: `mute <player>` (nobody hears its voice; it still hears the
+others; kept until `unmute` or a restart), `unmute`, `voice` (the rule, who is muted, the
+packets passed on and dropped).
+
+**The wire** (protocol 201; 199 on its own branch, renumbered in batch 14 after batch 13's 200). `Msg::Voice { id, seq, level, frame }`, kind 32: a guest's own
+names nobody (the server goes by the address); a frame is sent once, never again: a lost one
+is filled in by the listener's decoder. A guest keeps up to 512 heard frames for its game
+(`take_voice`), not as events.
+
+**A player's game** (`nvf_play::voice_chat`, `online::voice::voice_client`).
+
+- The microphone through cpal (the sound output's own, `rodio::cpal`), made mono, brought
+  to 48 kHz, cleaned of noise by RNNoise (`nnnoiseless`, pure Rust, BSD-3-Clause) in 10 ms
+  blocks, brought down to 16 kHz and encoded by Opus (`opus-rs`, a pure-Rust port of
+  libopus, BSD-3-Clause: no C compiler or CMake on the build machine) in 20 ms frames at
+  20 kbit/s: about 2.5 KB a second while talking, nothing in silence. Its own thread; a
+  microphone that fails is tried again every 5 s.
+- When it sends: the Audio tab's Voice Chat row: Push to Talk (the default, while the new
+  Push to Talk control is held: U or the mouse's fifth button, rebindable), Open Mic (while
+  RNNoise hears a voice, 0.3 s after; with Noise Suppression off, while the sound is louder
+  than the Open Mic Sensitivity row says) or Off (the microphone closed). Nothing is sent
+  but on a server whose voice is on.
+- Each frame carries how loud it is (0 to 255, its RMS from -60 dB to 0 dB): a listener
+  moves the speaker's mouth by it without decoding it twice.
+- Playback: each speaker is a sound of its own in the Voice category's mixer (`audio_out`:
+  the Voice and Master volumes count, times the Voice Chat Volume row), 16 kHz stereo,
+  decoded as it plays. A jitter buffer starts once 3 frames (60 ms) are in, fills up to 5
+  lost frames in a row by Opus' concealment, waits for 3 again when it runs dry, and skips
+  on when more than 12 (240 ms) wait. Heard from where the speaker stands: its newest
+  state's feet and the mouth's height, only in this player's place; panned as the world's
+  sounds are (`sfx::pan_gains`) and fading to nothing at the server's range (full within
+  150 units). A speaker not heard for 10 s is let go.
+- The mouth: the level of the frame playing now, eased over 60 ms, opens the head's own
+  `.tri` mouth morphs (Aah, BigAah, with some Oh and Eh in turn) on the speaker's puppet
+  through `FaceMorphs`, which `lips.rs` draws on top of everything else, as the combat face
+  does. A whisper keeps the mouth shut. `lips.rs` only moves faces within about 12 m of the
+  camera (`IDLE_RELEASE`), so farther mouths stay still [design].
+
+**Settings** (Audio › Voice Chat, docs/settings-reference.md): Voice chat (Off, Push to
+talk, Open mic), Microphone (Default or a device), Noise suppression, Voice chat volume,
+Open mic sensitivity (greyed but with Open mic). The Push to Talk control is a row of the
+Controls tab, as Ping and Emote are.
+
+**Checked**: clippy -D warnings (`nvf-net`, `nvf-play`, `nvforever`, `nvf-settings-layout`);
+`nvf-net`'s tests (110, a new one: voice reaches only the listed players, nothing while off,
+the burst limit; the recorded packets rewritten for 201); `nvf-settings-layout`'s tests.
+Not built or heard yet: the batch's build and live check (two clients and a server, by ear)
+are to come. Not done: a player muting another for itself, a talking mark over the name
+tag, echo cancellation (headphones are assumed; Push to Talk is the default for it), and
+mouths shaped by what is said (visemes) rather than by loudness.

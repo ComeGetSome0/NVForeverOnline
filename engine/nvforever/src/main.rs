@@ -858,6 +858,14 @@ struct Args {
     /// each player's own setting; a sneaking player's tag is never seen.
     #[arg(long, requires = "server", default_value_t = online::NAMETAG_RANGE_DEFAULT, value_parser = clap::value_parser!(u16).range(100..=16000))]
     nametag_range: u16,
+    /// Online server (online-server.md §26.145): whether its players talk to each other by
+    /// voice (each player's own Voice Chat row says how it sends).
+    #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
+    voice: String,
+    /// Online server (§26.145): how far away a player's voice is heard at most, in game
+    /// units (100 to 16000; 2500, about 35 m, by default), in the same place only.
+    #[arg(long, requires = "server", default_value_t = online::voice::RANGE_DEFAULT, value_parser = clap::value_parser!(u16).range(100..=16000))]
+    voice_range: u16,
     /// Online server (online-server.md §26.25): the accounts that are admins (godmode, the
     /// admin tools), by name, any case.
     #[arg(long, requires = "server", num_args = 1..)]
@@ -1881,6 +1889,8 @@ fn main() -> AppExit {
         eprintln!("server: PvP {}", args.pvp);
         online::set_server_tag_range(args.nametag_range);
         eprintln!("server: the players' name tags are seen out to {} units", args.nametag_range);
+        online::voice::set_server_voice(args.voice == "on", args.voice_range);
+        eprintln!("server: voice chat {} (heard out to {} units)", args.voice, args.voice_range);
         online::roles::set_admins(&args.admins);
         online::set_server_rules(args.hardcore, args.xp_multiplier);
         eprintln!("server: Hardcore mode {}, XP x{}", if args.hardcore { "on" } else { "off" }, args.xp_multiplier);

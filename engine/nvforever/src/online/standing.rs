@@ -23,6 +23,8 @@
 //!   items wait between uses, told each player in an item of its own
 //!   (`repl::Effect::QuickUse`) and kept by its game (`nvf_play::online::quick_use`); the
 //!   server checks the same itself (`characters`).
+//! - **Voice chat** (`--voice`, `--voice-range`, §26.145): told each player with the above
+//!   (`repl::Effect::Voice`, an item of its own; `voice`).
 //!
 //! Log: `standing: ...`.
 
@@ -75,6 +77,10 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
         // So is this one (§26.141).
         let q = super::quick_use_rules();
         for item in repl::pack_effects(&[Effect::QuickUse { ap: q.ap.round().clamp(0.0, f32::from(u16::MAX)) as u16, cooldown_ms: (q.heal_cooldown * 1000.0).round().clamp(0.0, u32::MAX as f32) as u32 }], super::replication::ITEM) {
+            link.send_reliable(Some(id), item);
+        }
+        // The voice chat's rule (§26.145), an item of its own too.
+        for item in repl::pack_effects(&[super::voice::rule_effect()], super::replication::ITEM) {
             link.send_reliable(Some(id), item);
         }
     }
