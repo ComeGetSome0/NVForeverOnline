@@ -9876,3 +9876,41 @@ test build and zip `NVForever-online-test-7001fde1c`, the owner's `server.toml` 
 260/200` once told the server's); a client's death the server's own hit explains now kills
 the stand-in by a world hurt when the two part, so that killer gets no kill; the downed
 screen's one "Respawn in 20" line right after a respawn (seen in batch 13's logs too).
+
+### 26.147 Only the server's respawn: the co-op "down" rule kept off the server (2026-12-16, online/online-respawn-0)
+
+The owner, 2026-12-16: the respawn still goes wrong; it looks like old co-op code, only the
+online one should work.
+
+**Why** [observed: the owner's game of 2026-12-15, server log 22:17-22:19]: Pavel died in
+its game at 22:17:23 (`killed by Player`), told the server (`Life::Fell` and a
+`Progress::Hurt` of `HURT_MAX`, 26.143), and the server said `died` only at 22:17:51; a
+second death at 22:18:22 was said at 22:19:44, the downed screen on "Respawning" all that
+time. The server runs the systems both roles share (`online::add_shared`), and two of them
+are the co-op days' puppet rules: `downed_body` set a peer's reference `dead` as its
+client's state said `DOWN` (and alive again when it did not), `knockdown_falls` set it dead
+while its client lay knocked down (a blast). On the server a peer's reference is its
+stand-in, so the client's word marked the stand-in dead there: the server then dropped the
+client's hurt (`characters`: no hurt on a dead stand-in, 26.143), its health stayed above
+0, and `life` (which starts a death only from the stand-in's health) waited until the next
+kept character emptied it.
+
+**Fixed**:
+
+- On the server `downed_body` only notes each player's `down` (`server::far_combat` leaves a
+  downed player alone, as before) and never touches a stand-in: no `dead` flag, no death
+  hit, no ragdoll. `knockdown_falls` does nothing on the server. A stand-in's death and
+  respawn are `life`'s alone (its health, then `heal_whole` at the respawn).
+- The client: between the server's `Life::SpawnAt` and getting up behind the loading screen
+  the player is still dead for a frame or a few; its downed screen said "Respawn in N" again
+  then (and logged a second `you died`): it says "Respawning" now (`Lives::getting_up`).
+
+Clients still draw the others' puppets down and knocked down as before. No protocol or
+schema change. Clippy only; waits for a batch.
+
+**Live check for the batch**: two players, `respawn-seconds` 1 and 120: one kills the other
+(PvP), an NPC kills one, a frag grenade at one's own feet, a fall: each time the server's
+`died` line within a second of the client's `holdings: this player died`, the come-back on
+time, no `Respawn in N` line after `You respawned`; a blast that knocks a player down
+without killing it: it gets up, the server says no `died`, and its puppet still falls and
+gets up on the other's screen.

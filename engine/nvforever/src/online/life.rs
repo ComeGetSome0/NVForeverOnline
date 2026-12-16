@@ -210,6 +210,12 @@ impl Lives {
         self.dead.contains(&session)
     }
 
+    /// The client: a respawn told (`Life::SpawnAt`) and this player not up yet: it waits
+    /// for its loading screen (a frame or a few, `revive`).
+    pub(super) fn getting_up(&self) -> bool {
+        self.revive.is_some()
+    }
+
     /// The client: the name of the spawn point this player comes back at (none: where
     /// the server puts it).
     pub(super) fn point(&self) -> Option<String> {
