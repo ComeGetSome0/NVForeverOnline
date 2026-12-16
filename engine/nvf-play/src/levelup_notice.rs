@@ -19,10 +19,12 @@
 //!   away first. In any other menu the press does nothing. After the menu, a second level
 //!   earned shows the notice again.
 //! - **Look** (owner 2026-12-16: "on the right above AP, with the least text, in our
-//!   common style"): a panel as the server windows' (`crate::script_window`, §26.128),
-//!   dark with an amber frame, holding `LEVEL UP` (`LEVEL UP x2` for two) and the key `C`
-//!   in a framed box as the windows' buttons; its right edge on the AP bracket's upright
-//!   (`crate::hud::RIGHT_EDGE_IN`), just over the bracket. Lit under the pointer.
+//!   common style"; then, on the dark panel: "an ugly black background", with the status
+//!   row's look as the reference, §26.151): no panel and no frame, as the HUD's own
+//!   pieces: the key `C` dark in a filled amber square (as the status row's icons) and
+//!   `LEVEL UP` (`LEVEL UP x2` for two) in amber beside it; its right edge on the AP
+//!   bracket's upright (`crate::hud::RIGHT_EDGE_IN`), just over the bracket. A faint
+//!   amber light under the pointer.
 //! - The words are NVForever's own. Log: `levelup notice: <n> waiting`, `levelup notice:
 //!   asked (<how>)`, `levelup notice: not now (<why>)`.
 //! - Test aid `NVF_PLAY_TEST_LEVELUP_NOTICE=<seconds>[,<seconds>...]` (real seconds, an
@@ -36,13 +38,11 @@ use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
 use nvf_assets::GameData;
 
-/// The notice's height, its frame, the room at its ends and between its word and the key
-/// box, and the key box's side. Its top (the AP bracket's top + 3 + 28 = 188 units up)
+/// The notice's height, the room between the key square and the word, and the square's
+/// side. Its top (the AP bracket's top + 3 + 28 = 188 units up)
 /// stays under the XP meter's amount line (194): at 34 high the meter's "+15" stood on the
 /// notice's frame (batch 15, §26.150).
 const HEIGHT: f32 = 28.0;
-const EDGE: f32 = 2.0;
-const PAD: f32 = 12.0;
 const GAP: f32 = 10.0;
 const KEY: f32 = 22.0;
 /// Room between the AP bracket's top and the notice.
@@ -172,11 +172,11 @@ fn draw(
     };
     let face = &look.0.small;
     let word = crate::quick_loot::ink_width(face, &line);
-    let width = PAD + word + GAP + KEY + PAD;
-    let fill = Color::srgba(0.02, 0.015, 0.0, 0.92);
+    let width = KEY + GAP + word;
     let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: u(x), top: u(y), width: u(w), height: u(h), ..default() };
-    let key_x = width - PAD - KEY - EDGE;
-    let key_y = (HEIGHT - KEY) / 2.0 - EDGE;
+    let key_y = (HEIGHT - KEY) / 2.0;
+    // The letter in the square: the HUD's dark, as the status row's icons' drawing.
+    let ink = Color::srgb(0.08, 0.05, 0.0);
     commands
         .spawn((
             NoticeRoot,
@@ -187,18 +187,16 @@ fn draw(
                 bottom: u(crate::hud::AP_TOP + OVER_AP),
                 width: u(width),
                 height: u(HEIGHT),
-                border: UiRect::all(u(EDGE)),
                 ..default()
             },
             GlobalZIndex(80),
-            BackgroundColor(fill),
-            Rest(fill),
-            BorderColor::all(amber(200.0)),
+            BackgroundColor(Color::NONE),
+            Rest(Color::NONE),
         ))
         .with_children(|p| {
-            p.spawn(at(PAD - EDGE, 0.0, word, HEIGHT - 2.0 * EDGE)).with_children(|n| text(n, face, &line, 0.0, base_in(face, HEIGHT - 2.0 * EDGE), amber(255.0)));
-            p.spawn((Node { border: UiRect::all(u(EDGE)), ..at(key_x, key_y, KEY, KEY) }, BorderColor::all(amber(140.0)), BackgroundColor(amber(255.0).with_alpha(0.07))))
-                .with_children(|n| text(n, face, KEY_WORD, (KEY - crate::quick_loot::ink_width(face, KEY_WORD)) / 2.0 - EDGE, base_in(face, KEY - 2.0 * EDGE), amber(255.0)));
+            p.spawn((at(0.0, key_y, KEY, KEY), BackgroundColor(amber(255.0))))
+                .with_children(|n| text(n, face, KEY_WORD, (KEY - crate::quick_loot::ink_width(face, KEY_WORD)) / 2.0, base_in(face, KEY), ink));
+            p.spawn(at(KEY + GAP, 0.0, word, HEIGHT)).with_children(|n| text(n, face, &line, 0.0, base_in(face, HEIGHT), amber(255.0)));
         });
 }
 
@@ -208,7 +206,7 @@ fn hover(mut pieces: Query<(&PointerState, &Rest, &mut BackgroundColor), (Change
     for (state, rest, mut fill) in &mut pieces {
         fill.0 = match state {
             PointerState::None => rest.0,
-            _ => amber(255.0).with_alpha(0.22),
+            _ => amber(255.0).with_alpha(0.12),
         };
     }
 }
