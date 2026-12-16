@@ -618,7 +618,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             let id = player_named(online_state, args[0])?;
             let name = online_state.peers[&PlayerId::from(id)].name.clone();
             let mute = word.eq_ignore_ascii_case("mute");
-            if crate::online::voice::set_muted(&name, mute) {
+            if crate::online::server::voice::set_muted(&name, mute) {
                 info!("voice: {name} {} by the server's operator", if mute { "muted" } else { "unmuted" });
                 reply(format!("{name}: {}", if mute { "muted, nobody hears its voice" } else { "heard again" }));
             } else {
@@ -626,9 +626,9 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             }
         }
         "voice" => {
-            let (on, range) = crate::online::voice::server_voice();
+            let (on, range) = crate::online::server::voice::server_voice();
             reply(format!("voice chat {} (heard out to {range} units)", if on { "on" } else { "off" }));
-            let muted = crate::online::voice::MUTED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<_>>();
+            let muted = crate::online::server::voice::MUTED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<_>>();
             reply(format!("muted: {}", if muted.is_empty() { "nobody".to_string() } else { muted.join(", ") }));
             let (passed, dropped) = link()?.voice_counts();
             reply(format!("voice packets passed on {passed}, dropped {dropped} (off, muted, too many)"));

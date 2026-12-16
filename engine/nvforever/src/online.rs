@@ -142,8 +142,6 @@ mod stash;
 pub mod chat;
 mod gm;
 pub(crate) mod party;
-mod faction_tags;
-mod houses;
 pub mod life;
 pub mod zones;
 mod standing;
@@ -156,7 +154,6 @@ mod content_http;
 mod zip;
 mod wagers;
 mod terminals;
-mod script_windows;
 mod replication;
 mod leave;
 pub mod predict;
@@ -4196,9 +4193,9 @@ mod tests {
         world.insert_resource(srepl);
         world.insert_resource(Time::<()>::default());
         // No `SimState` and no scripts: the world is loading.
-        world.run_system_once(stash::share_containers_server).expect("the stash's system runs");
+        world.run_system_once(server::stash::share_containers_server).expect("the stash's system runs");
         world.run_system_once(server::trade::trades_server).expect("the trades' system runs");
-        world.run_system_once(life::lives_server).expect("the lives' system runs");
+        world.run_system_once(server::life::lives_server).expect("the lives' system runs");
         world.run_system_once(replication::loose_server).expect("the drops' system runs");
         let r = &world.resource::<OnlineState>().repl;
         let loose = world.resource::<ServerReplication>().stream.loose_in.len();
