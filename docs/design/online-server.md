@@ -10031,3 +10031,22 @@ password, so the bots ran by hand under another name (`NVF_NETBOT_NAME`).
 
 **Not checked**: the status row's harmful effects from a server-side hit (26.148's online
 gap), a Stimpak in hardcore, `LEVEL UP x2`.
+
+### 26.151 The status effects as a list, after the owner's reference (2026-12-16, online/status-list-0)
+
+The owner, after batch 15 (26.148's row): "the status effects did not come out well",
+with a reference picture: a list down the left, each row a picture dark on a filled
+amber square, then the effect's name and its time ("Alcohol 1:25"). `hud_effects` now draws
+that [design: the reference]:
+
+- One row per source (what is shown and the order are 26.148's): a 30-unit square of the
+  HUD's colour with the source's ICON (else its first base effect's) drawn dark on it, or
+  the name's first two letters; 10 units on, the name (the record's FULL, so a Russian
+  install shows its own words) and 16 units after it the time, in the HUD's colour with a
+  dark shadow 1.5 units down and right. Rows 36 apart, from 6 over the health piece
+  upwards, at most 8 and a "+n" row. All amber, as the reference: harm only orders the rows.
+- The time is `m:ss` under an hour (`0:45`, `1:25`, `12:05`), `h:mm:ss` above; none for an
+  addiction.
+- The chat's lines start 8 over the list's top while there is a list
+  (`hud_effects::EffectsTop`, a resource the list sets), at 190 as before without one; 26.148
+  had raised them for good.
