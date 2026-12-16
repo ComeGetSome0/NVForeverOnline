@@ -94,6 +94,7 @@ pub mod heartbeat;
 pub mod marker_added;
 pub mod vanity;
 pub mod grenade_indicator;
+pub mod hud_effects;
 pub mod hud_needs;
 pub mod hud_target;
 pub mod aim_assist;
