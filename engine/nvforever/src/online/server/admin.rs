@@ -276,7 +276,7 @@ const HELP: &str = "commands:
   restart                           keep the world, then start the server again (the players wait for it)
   stop                              end the server";
 
-/// What `fly`'s word asks (§26.152), the player now flying at `now` times its run or not:
+/// What `fly`'s word asks (§26.154), the player now flying at `now` times its run or not:
 /// `Some(None)` to walk, `Some(Some(x))` to fly at x; `None`: not a word it takes. No word
 /// switches it ([`crate::online::roles::FLY_SPEED`]).
 pub(in crate::online) fn fly_word(word: Option<&str>, now: Option<u8>) -> Option<Option<u8>> {
@@ -289,7 +289,7 @@ pub(in crate::online) fn fly_word(word: Option<&str>, now: Option<u8>) -> Option
     }
 }
 
-/// The notice on an admin's screen for its flying (§26.152).
+/// The notice on an admin's screen for its flying (§26.154).
 pub(in crate::online) fn fly_notice(speed: Option<u8>) -> String {
     match speed {
         Some(x) => format!("Flying on (x{})", x.clamp(1, crate::online::roles::FLY_SPEED_MAX)),
@@ -297,7 +297,7 @@ pub(in crate::online) fn fly_notice(speed: Option<u8>) -> String {
     }
 }
 
-/// The notice on an admin's screen for its invisibility (§26.152).
+/// The notice on an admin's screen for its invisibility (§26.154).
 pub(in crate::online) fn hide_notice(on: bool) -> &'static str {
     if on {
         "Invisible: other players and NPCs do not see you"

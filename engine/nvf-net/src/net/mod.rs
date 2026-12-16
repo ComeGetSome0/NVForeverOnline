@@ -224,7 +224,7 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 201 (26.145, voice): a player's voice, 20 ms an Opus frame, to the server and from it
 /// to the players in its voice range (`Msg::Voice`, kind 32); the server's voice rule
 /// (`repl::Effect::Voice`).
-/// 202 (26.152, an admin's fly and invisibility): the server tells an admin its modes
+/// 202 (26.154, an admin's fly and invisibility): the server tells an admin its modes
 /// (`repl::Effect::Admin`).
 pub const VERSION: u16 = 202;
 

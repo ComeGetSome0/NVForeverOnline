@@ -1,5 +1,5 @@
 //! The server's side of [`crate::online::accounts`]: what only an online server runs of it
-//! (docs/design/online-server.md §26.153). Moved here unchanged from that file.
+//! (docs/design/online-server.md §26.155). Moved here unchanged from that file.
 
 #[allow(unused_imports)]
 pub(crate) use crate::online::accounts::*;

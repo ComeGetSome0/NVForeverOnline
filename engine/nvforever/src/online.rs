@@ -2161,7 +2161,7 @@ fn take_events(
                     // A house's door is a way for those its owner lets in, whatever its
                     // lock (`housing`, §26.104).
                     let passable = |d: FormId| housing::door_rule(d, from).unwrap_or_else(|| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, from, key.0).unwrap_or(0) > 0)));
-                    // An admin flying goes where it flies (`authority`, §26.152).
+                    // An admin flying goes where it flies (`authority`, §26.154).
                     let flies = !free && vet.authority.flying(from, roles::fly_speed(&sessions, from).is_some(), now);
                     if flies {
                         vet.authority.fly_place(from, state.place, state.feet, now);
@@ -2961,7 +2961,7 @@ fn stand_ins(
                     let (a, e) = (p.actor?, sessions.get(sessions.session(id)?)?);
                     let dead = rt.game.is_dead(a) || chars.life.holds_dead(e.id);
                     let fighting = !dead && (rt.game.awareness.hunted(a) || vet.hits.fought_lately(a, at));
-                    // An invisible admin's body does not stay (§26.152): it goes as a dead
+                    // An invisible admin's body does not stay (§26.154): it goes as a dead
                     // one's does, unseen.
                     let dead = dead || roles::is_hidden(&sessions, e.id);
                     Some(server::offline_body::Seen { session: e.id, phase: Some(e.phase), away: e.lost.is_some(), dead, fighting })
@@ -3054,7 +3054,7 @@ fn stand_ins(
         } else {
             None
         };
-        // An admin flying (§26.152): every move taken, through walls and up in the air.
+        // An admin flying (§26.154): every move taken, through walls and up in the air.
         let taken = !server()
             || nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some()
             || u8::try_from(id).ok().and_then(|slot| sessions.session(slot)).is_some_and(|s| {

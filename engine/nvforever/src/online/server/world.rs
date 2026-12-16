@@ -7,7 +7,7 @@ use crate::online::*;
 /// [`HEARING`] of each other, from their newest states, every [`HEARING_EVERY`]. The link
 /// passes a player's state, look and animations on only to those
 /// (`nvf_net::net::Session::set_interest`).
-/// An invisible admin (`roles`, §26.152) is heard by nobody: the others' games draw no
+/// An invisible admin (`roles`, §26.154) is heard by nobody: the others' games draw no
 /// body for it (out of hearing); it hears them as anyone does.
 pub(in crate::online) fn share_interest(time: Res<Time>, online_state: Res<OnlineState>, sessions: Res<crate::online::Sessions>, mut at: Local<f32>) {
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };

@@ -166,7 +166,7 @@ pub fn question(template: &str, name: &str) -> String {
 /// (online, owner 2026-11-09, queue item 173: one player's trip does not move the shared
 /// clock, needs, weather and timers for everyone) [design]; none on an online server
 /// either, alone there or not (its clock is the server's and nobody waits there,
-/// online-server.md §11: hours passed here alone ran the effects out, §26.151); solo, the
+/// online-server.md §11: hours passed here alone ran the effects out, §26.153); solo, the
 /// walk's hours.
 pub fn trip_hours(hours: f64, others: usize, online_server: bool) -> f64 {
     if others > 0 || online_server {
@@ -521,7 +521,7 @@ pub fn depart(
     }
     let Some(mut t) = pending.0.take() else { return };
     // Online: no time passes while another player is connected (owner, item 173), nor on
-    // an online server at all, where the server's map shows only the party (§26.151).
+    // an online server at all, where the server's map shows only the party (§26.153).
     let others = mates.as_ref().map_or(0, |m| m.0.len());
     let online_server = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.online_services);
     let hours = trip_hours(t.hours, others, online_server);

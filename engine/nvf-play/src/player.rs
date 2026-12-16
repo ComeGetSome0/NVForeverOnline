@@ -78,7 +78,7 @@ pub struct NoClip(pub bool);
 
 /// How many times its walking and running speeds the player flies with [`NoClip`] on: 1
 /// for the console's `tcl`; an online server's admin flies faster (its word, nvforever's
-/// `online::standing`, online-server.md §26.152).
+/// `online::standing`, online-server.md §26.154).
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct FlySpeed(pub f32);
 

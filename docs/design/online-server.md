@@ -10051,7 +10051,7 @@ that [design: the reference]:
   (`hud_effects::EffectsTop`, a resource the list sets), at 190 as before without one; 26.148
   had raised them for good.
 
-### 26.151 The level-up notice without its dark panel (2026-12-16, online/levelup-look-0)
+### 26.152 The level-up notice without its dark panel (2026-12-16, online/levelup-look-0)
 
 The owner, 2026-12-16, after batch 15 (§26.150): the level-up notice "has an ugly black
 background", with a reference of a status list: amber words with no ground, each beside an
@@ -10067,7 +10067,7 @@ takes the level-up (C, a click, the test aid), the logs and the server are as th
 Verified: clippy -D warnings (nvf-play) [observed]. Not looked at on screen yet (batch):
 the words' reading over a bright sky with no ground behind them.
 
-### 26.151 A fast travel on an online server passes no hours: the effects stay (2026-12-16, online/ft-effects-0)
+### 26.153 A fast travel on an online server passes no hours: the effects stay (2026-12-16, online/ft-effects-0)
 
 The owner (2026-12-16): "при фаст тревеле эффекты снимаются" (a fast travel takes the
 effects off).
@@ -10095,12 +10095,12 @@ protocol or schema change.
 Psycho or Jet, fast travel far (Goodsprings to Primm): the status row (26.148) keeps the
 effect and its time, and the log has the line above.
 
-### 26.152 An admin's fast flight and invisibility (2026-12-16, online/admin-fly-hide-0)
+### 26.154 An admin's fast flight and invisibility (2026-12-16, online/admin-fly-hide-0)
 
 The owner, 2026-12-16: "a mode for the admin: invisibility, and you can fly fast". Two
 modes for an admin, kept by account for the run as godmode is (26.25, `roles`); taking
-the admin away ends both. Protocol 202 (`repl::Effect::Admin`, record 17). The number
-26.152 may clash with other branches' 26.151/26.152; a batch renumbers.
+the admin away ends both. Protocol 202 (`repl::Effect::Admin`, record 17). (Written as
+26.152; renumbered 26.154 in batch 16, 26.156.)
 
 - **Commands**: console `fly <player> [on|off|<speed>]` and `hide <player> [on|off]`
   (without a word: switch it); in the chat, for an admin itself, `/fly [on|off|<speed>]`
@@ -10141,7 +10141,7 @@ and down again (no pull back, no fall damage), a second client sees nothing of a
 `/hide` admin standing beside it and sees it again after `/hide off`, NPCs ignore it, the
 admin logging out while hidden leaves no body.
 
-### 26.153 The server's and a player's code in their own folders (2026-12-16, online/split-online-0)
+### 26.155 The server's and a player's code in their own folders (2026-12-16, online/split-online-0)
 
 The owner asked (2026-12-16) how well the server and the client are kept apart, then for
 the first step of three: put each side's code in its own folder. The systems were already

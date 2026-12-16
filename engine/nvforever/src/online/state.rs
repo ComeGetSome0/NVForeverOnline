@@ -201,7 +201,7 @@ pub(crate) struct ClientPresentation {
     /// (`voice`, §26.145).
     pub(in crate::online) voice: Option<(bool, u16)>,
     /// A player's: its admin's modes (flying at that many times its run, 0 not; hidden),
-    /// as the server last said (`standing`, §26.152).
+    /// as the server last said (`standing`, §26.154).
     pub(in crate::online) admin: Option<(u8, bool)>,
     /// A guest's: the lines the host's NPCs are saying, and when they came.
     pub(in crate::online) host_lines: Option<(f32, Vec<nvf_net::net::LineView>)>,

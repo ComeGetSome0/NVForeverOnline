@@ -1487,7 +1487,7 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 Effect::QuickUse { ap, cooldown_ms } => pres.quick_use = Some((ap, cooldown_ms)),
                                 // The server's voice chat (`voice`, §26.145).
                                 Effect::Voice { on, range } => pres.voice = Some((on, range)),
-                                // An admin's flying and invisibility (`standing`, §26.152).
+                                // An admin's flying and invisibility (`standing`, §26.154).
                                 Effect::Admin { fly, hidden } => pres.admin = Some((fly, hidden)),
                                 Effect::Rules { friendly_fire, unlocked } => {
                                     if (online_state.friendly_fire, online_state.unlocked) != (friendly_fire, unlocked) {

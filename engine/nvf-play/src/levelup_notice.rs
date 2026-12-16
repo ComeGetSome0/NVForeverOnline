@@ -20,7 +20,7 @@
 //!   earned shows the notice again.
 //! - **Look** (owner 2026-12-16: "on the right above AP, with the least text, in our
 //!   common style"; then, on the dark panel: "an ugly black background", with the status
-//!   row's look as the reference, §26.151): no panel and no frame, as the HUD's own
+//!   row's look as the reference, §26.152): no panel and no frame, as the HUD's own
 //!   pieces: the key `C` dark in a filled amber square (as the status row's icons) and
 //!   `LEVEL UP` (`LEVEL UP x2` for two) in amber beside it; its right edge on the AP
 //!   bracket's upright (`crate::hud::RIGHT_EDGE_IN`), just over the bracket. A faint

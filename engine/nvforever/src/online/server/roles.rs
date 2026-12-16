@@ -11,12 +11,12 @@
 //!   `Effect::God`). Kept by account for the run: a player that comes back is still in
 //!   it, a server that starts again forgets it. Only an admin can be in godmode: one
 //!   whose admin is taken away leaves it.
-//! - **Flying** (`fly <player> [on|off|<speed>]`, or `/fly` in the chat; §26.152): the
+//! - **Flying** (`fly <player> [on|off|<speed>]`, or `/fly` in the chat; §26.154): the
 //!   admin's game flies it through everything where it looks (the console's
 //!   ToggleCollision) at [`FLY_SPEED`] times its run, or the speed given (1 to
 //!   [`FLY_SPEED_MAX`]); the server takes its moves as they come
 //!   (`authority::Authority::flying`), and for a few seconds after it lands.
-//! - **Invisibility** (`hide <player> [on|off]`, or `/hide` in the chat; §26.152): the
+//! - **Invisibility** (`hide <player> [on|off]`, or `/hide` in the chat; §26.154): the
 //!   server passes the admin's state on to no other player (`world::share_interest`), so
 //!   their games draw no body, name or bar for it; its stand-in is a ghost on the server
 //!   (no NPC detects or fights it, shots pass through it), and its body does not stay in

@@ -1885,7 +1885,7 @@ pub enum Effect {
     /// to each other by voice, and how far away a voice is heard at most (game units, its
     /// `voice-range`). Sent in an item of its own when the player's stream starts.
     Voice { on: bool, range: u16 },
-    /// An online server to one player (online-server.md §26.152): an admin's own modes.
+    /// An online server to one player (online-server.md §26.154): an admin's own modes.
     /// `fly`: 0 when it walks as anyone; otherwise it flies through everything (the
     /// console's ToggleCollision, `nvf_play::player::NoClip`) at that many times its run.
     /// `hidden`: the others do not see it (the server passes its state on to nobody); its

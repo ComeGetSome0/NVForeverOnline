@@ -1,5 +1,5 @@
 //! The player's game's side of `crate::online::server::trade` (barter and crafting): what only a player's game runs of it
-//! (docs/design/online-server.md §26.153). Moved here unchanged from that file.
+//! (docs/design/online-server.md §26.155). Moved here unchanged from that file.
 
 use crate::online::OnlineState;
 use bevy::prelude::*;

@@ -39,7 +39,7 @@
 //!   Test aid `NVF_SERVER_TEST_ANY_MOVE` (the server's): every change of place is taken,
 //!   for checks that move a player by its game's test aids.
 //!
-//! **An admin flying** (`roles`, §26.152): its moves and its states' places are taken as
+//! **An admin flying** (`roles`, §26.154): its moves and its states' places are taken as
 //! they come ([`Authority::flying`], [`Authority::fly_move`], [`Authority::fly_place`]),
 //! and for [`FLY_GRACE`] seconds after it stops (its game's states still flying until it
 //! hears so); no fall is kept from a flight.
