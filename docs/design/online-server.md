@@ -10031,3 +10031,49 @@ password, so the bots ran by hand under another name (`NVF_NETBOT_NAME`).
 
 **Not checked**: the status row's harmful effects from a server-side hit (26.148's online
 gap), a Stimpak in hardcore, `LEVEL UP x2`.
+
+### 26.152 An admin's fast flight and invisibility (2026-12-16, online/admin-fly-hide-0)
+
+The owner, 2026-12-16: "a mode for the admin: invisibility, and you can fly fast". Two
+modes for an admin, kept by account for the run as godmode is (26.25, `roles`); taking
+the admin away ends both. Protocol 202 (`repl::Effect::Admin`, record 17). The number
+26.152 may clash with other branches' 26.151/26.152; a batch renumbers.
+
+- **Commands**: console `fly <player> [on|off|<speed>]` and `hide <player> [on|off]`
+  (without a word: switch it); in the chat, for an admin itself, `/fly [on|off|<speed>]`
+  and `/hide [on|off]` (`/invis` the same), the answer a notice on its screen. `players`
+  shows `fly` (its speed) and `hidden`. The server tells the admin's game its modes in an
+  item of its own (`standing`, with Hardcore and godmode; a game before 202 drops it).
+- **Flying** [design]: the admin's game turns the console's ToggleCollision on
+  (`nvf_play::player::NoClip`: through everything, where the camera looks, no fall) at
+  `roles::FLY_SPEED` (5) times its walk and run (`nvf_play::player::FlySpeed`, 1 for
+  `tcl`), or the speed given (1 to 20). The server takes every move and every state's
+  place of a flying admin (`authority::Authority::flying`, `fly_move`, `fly_place`): no
+  speed, wall, rise or hang check, no change of place refused, no fall kept; and for
+  `authority::FLY_GRACE` (3 s) after the flight ends, for the states on the way. Flying no
+  more, its game puts it on the ground under it (a ray from a step above its feet down
+  200000 units), else it falls from where it flew.
+- **Invisible** [design]: the server passes the admin's state, look and animations on to
+  no other player (`world::share_interest`: it is in nobody's list, and a player with no
+  state yet gets a list without it), so their games put its body, name tag and bar away
+  as for a player out of hearing (2 s, `OUT_OF_HEARING`); it sees and hears them as
+  before. Its stand-in is a ghost on the server while it is invisible (`standing`: no NPC
+  detects or fights it, shots pass through it; only the ghosts made so are made plain
+  again), and its body does not stay in the world when its game goes (`offline_body`,
+  26.132: as a dead one's). It is still in the players' list, its chat lines still carry
+  its name, and its voice is still heard (the voice's own range, 26.145) [design: an
+  admin who talks means to be heard].
+- Log: `roles: <name> flies (x5 its run)` / `walks again` / `is invisible to the other
+  players` / `is seen again by...`; `standing: stand-in 0x... is a ghost: its admin is
+  invisible`; the admin's game: `standing: flying through everything at x5 the run (the
+  server's word)`, `standing: flying no more (the server's word): put on the ground under
+  the player`, `authority: player N flies no more: its moves are checked again`.
+
+Checked: clippy (nvf-net, nvf-play, nvforever); the effect's round trip test passes
+(nvf-net `effects_round_trip`). Unit tests written for `roles` (only an admin, gone with
+the admin, speed clamped) and `authority` (a flight taken, checked again after its grace,
+no fall), not run (owner: batch testing).
+Not checked live: everything above; for the batch: `/fly` and `/fly 15` across Goodsprings
+and down again (no pull back, no fall damage), a second client sees nothing of an
+`/hide` admin standing beside it and sees it again after `/hide off`, NPCs ignore it, the
+admin logging out while hidden leaves no body.
