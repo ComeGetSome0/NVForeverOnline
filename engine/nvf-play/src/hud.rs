@@ -114,6 +114,9 @@ const DIVIDER: f32 = 207.0;
 /// How far in from the view's right edge the right bracket's end upright stands, its outer
 /// side (the upright about 2 units wide): the line other pieces keep inside on the right
 /// (`crate::quick_loot`) [design, #2933: step 10].
+/// The AP bracket's top, from the view's bottom: pieces standing just over it
+/// (`crate::levelup_notice`) [design].
+pub(crate) const AP_TOP: f32 = MARGIN_Y + AP_PANEL.y;
 pub(crate) const RIGHT_EDGE_IN: f32 = MARGIN_X + AP_PANEL.x - RIGHT_UPRIGHT - 2.0;
 /// The small corner marks on the long line: where a full bar ends on the left piece and
 /// starts on the right one.

@@ -7,8 +7,8 @@
 //!   [`LevelUpNotice::on`]); a game alone keeps the original's way, the menu opening by
 //!   itself (`crate::xp_meter`).
 //! - **When a level is earned** the meter's LEVEL UP and its sound come as before; then,
-//!   instead of the menu, a notice at the bottom of the screen says a level-up waits and
-//!   how many ([`LevelUpNotice::waiting`]). It stays, through fights and menus, until the
+//!   instead of the menu, a small notice right over the action points' bracket says a
+//!   level-up waits and how many ([`LevelUpNotice::waiting`]). It stays, through fights and menus, until the
 //!   player takes it: the level is not raised before (so the server, which owns the
 //!   experience and judges every level-up, online-server.md §26.13, sees nothing new until
 //!   the menu's Done is sent).
@@ -18,23 +18,35 @@
 //!   by one and the menu opens, as before); with the live Pip-Boy up, the Pip-Boy is put
 //!   away first. In any other menu the press does nothing. After the menu, a second level
 //!   earned shows the notice again.
+//! - **Look** (owner 2026-12-16: "on the right above AP, with the least text, in our
+//!   common style"): a panel as the server windows' (`crate::script_window`, §26.128),
+//!   dark with an amber frame, holding `LEVEL UP` (`LEVEL UP x2` for two) and the key `C`
+//!   in a framed box as the windows' buttons; its right edge on the AP bracket's upright
+//!   (`crate::hud::RIGHT_EDGE_IN`), just over the bracket. Lit under the pointer.
 //! - The words are NVForever's own. Log: `levelup notice: <n> waiting`, `levelup notice:
 //!   asked (<how>)`, `levelup notice: not now (<why>)`.
 //! - Test aid `NVF_PLAY_TEST_LEVELUP_NOTICE=<seconds>[,<seconds>...]` (real seconds, an
 //!   online aid): presses C at those times.
 
-use crate::interface::bc_supported;
-use crate::start_menu::{text, Faces};
+use crate::interface::{amber, bc_supported, u};
+use crate::start_menu::{base_in, text, Faces};
 use crate::ui_pointer::{Button, PointerState};
 use crate::PlaySet;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
 use nvf_assets::GameData;
 
-/// The notice's size and where it stands (from the bottom of the screen).
-const WIDTH: f32 = 560.0;
+/// The notice's height, its frame, the room at its ends and between its word and the key
+/// box, and the key box's side.
 const HEIGHT: f32 = 34.0;
-const BOTTOM_PERCENT: f32 = 17.0;
+const EDGE: f32 = 2.0;
+const PAD: f32 = 12.0;
+const GAP: f32 = 10.0;
+const KEY: f32 = 24.0;
+/// Room between the AP bracket's top and the notice.
+const OVER_AP: f32 = 3.0;
+/// The key that takes the level-up, as the notice shows it.
+const KEY_WORD: &str = "C";
 
 /// The level-up by notice: whether it is on, how many levels wait, and a press to take
 /// the next one.
@@ -52,10 +64,13 @@ pub struct LevelUpNotice {
 }
 
 impl LevelUpNotice {
-    /// The notice's line.
+    /// The notice's word (the key `C` stands beside it in its own box).
     pub fn line(&self) -> String {
-        let what = if self.waiting > 1 { format!("{} {} levels waiting", crate::xp_meter::LEVEL_UP_WORD, self.waiting) } else { crate::xp_meter::LEVEL_UP_WORD.to_string() };
-        format!("{what}: press C or click here to choose skills and perks")
+        if self.waiting > 1 {
+            format!("{} x{}", crate::xp_meter::LEVEL_UP_WORD, self.waiting)
+        } else {
+            crate::xp_meter::LEVEL_UP_WORD.to_string()
+        }
     }
 }
 
@@ -64,6 +79,10 @@ struct NoticeRoot;
 
 #[derive(Resource)]
 struct NoticeLook(Faces);
+
+/// The panel's fill when the pointer is not over it.
+#[derive(Component)]
+struct Rest(Color);
 
 /// `NVF_PLAY_TEST_LEVELUP_NOTICE`'s presses, soonest first.
 #[derive(Resource, Default)]
@@ -75,7 +94,7 @@ impl Plugin for LevelUpNoticePlugin {
     fn build(&self, app: &mut App) {
         let mut aid: Vec<f32> = crate::online_aid("NVF_PLAY_TEST_LEVELUP_NOTICE").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
         aid.sort_by(f32::total_cmp);
-        app.init_resource::<LevelUpNotice>().insert_resource(NoticeAid(aid)).add_systems(Update, (ask, draw).chain().in_set(PlaySet::Ui).before(crate::xp_meter::XpMeterSet));
+        app.init_resource::<LevelUpNotice>().insert_resource(NoticeAid(aid)).add_systems(Update, (ask, draw, hover).chain().in_set(PlaySet::Ui).before(crate::xp_meter::XpMeterSet));
     }
 }
 
@@ -116,7 +135,7 @@ fn ask(
     }
 }
 
-/// The notice at the bottom of the screen while a level-up waits.
+/// The notice over the AP bracket while a level-up waits.
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
@@ -150,27 +169,46 @@ fn draw(
         return;
     };
     let face = &look.0.small;
-    let amber = Color::srgb(1.0, 0.75, 0.3);
-    let width = (face.font.width(&line) + 32.0).max(WIDTH);
+    let word = crate::quick_loot::ink_width(face, &line);
+    let width = PAD + word + GAP + KEY + PAD;
+    let fill = Color::srgba(0.02, 0.015, 0.0, 0.92);
+    let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: u(x), top: u(y), width: u(w), height: u(h), ..default() };
+    let key_x = width - PAD - KEY - EDGE;
+    let key_y = (HEIGHT - KEY) / 2.0 - EDGE;
     commands
         .spawn((
             NoticeRoot,
             Button,
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                bottom: Val::Percent(BOTTOM_PERCENT),
-                margin: UiRect::left(crate::interface::u(-width / 2.0)),
-                width: crate::interface::u(width),
-                height: crate::interface::u(HEIGHT),
-                border: UiRect::all(Val::Px(2.0)),
+                right: u(crate::hud::RIGHT_EDGE_IN),
+                bottom: u(crate::hud::AP_TOP + OVER_AP),
+                width: u(width),
+                height: u(HEIGHT),
+                border: UiRect::all(u(EDGE)),
                 ..default()
             },
             GlobalZIndex(80),
-            BackgroundColor(Color::BLACK.with_alpha(0.7)),
-            BorderColor::all(amber),
+            BackgroundColor(fill),
+            Rest(fill),
+            BorderColor::all(amber(200.0)),
         ))
-        .with_children(|p| text(p, face, &line, 16.0, HEIGHT * 0.72, amber));
+        .with_children(|p| {
+            p.spawn(at(PAD - EDGE, 0.0, word, HEIGHT - 2.0 * EDGE)).with_children(|n| text(n, face, &line, 0.0, base_in(face, HEIGHT - 2.0 * EDGE), amber(255.0)));
+            p.spawn((Node { border: UiRect::all(u(EDGE)), ..at(key_x, key_y, KEY, KEY) }, BorderColor::all(amber(140.0)), BackgroundColor(amber(255.0).with_alpha(0.07))))
+                .with_children(|n| text(n, face, KEY_WORD, (KEY - crate::quick_loot::ink_width(face, KEY_WORD)) / 2.0 - EDGE, base_in(face, KEY - 2.0 * EDGE), amber(255.0)));
+        });
+}
+
+/// The notice is lit under the pointer, as the server windows' pieces.
+#[allow(clippy::type_complexity)]
+fn hover(mut pieces: Query<(&PointerState, &Rest, &mut BackgroundColor), (Changed<PointerState>, With<NoticeRoot>)>) {
+    for (state, rest, mut fill) in &mut pieces {
+        fill.0 = match state {
+            PointerState::None => rest.0,
+            _ => amber(255.0).with_alpha(0.22),
+        };
+    }
 }
 
 #[cfg(test)]
@@ -180,9 +218,8 @@ mod tests {
     #[test]
     fn the_notice_says_how_many_levels_wait() {
         let one = LevelUpNotice { on: true, waiting: 1, ..Default::default() };
-        assert!(one.line().starts_with("LEVEL UP:"), "{}", one.line());
+        assert_eq!(one.line(), "LEVEL UP");
         let two = LevelUpNotice { on: true, waiting: 2, ..Default::default() };
-        assert!(two.line().starts_with("LEVEL UP 2 levels waiting:"), "{}", two.line());
-        assert!(two.line().contains("press C"));
+        assert_eq!(two.line(), "LEVEL UP x2");
     }
 }
