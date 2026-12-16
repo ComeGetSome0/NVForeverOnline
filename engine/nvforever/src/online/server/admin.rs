@@ -189,7 +189,7 @@ fn chat_line(words: &str, slot: u8) -> Result<String, String> {
 }
 
 /// What an admin's chat commands are (module notes).
-pub(in crate::online) const CHAT_HELP: &str = "Commands: /god [on|off], /xp [@player] <amount>, /level [@player] <level>, /perk [@player] <perk>, /unperk [@player] <perk>, /perks [@player], /give [@player] <item> [count], /tp [@player] <place|x y z>, /tp @<player>, /goto <player>, /bring <player>";
+pub(in crate::online) const CHAT_HELP: &str = "Commands: /god [on|off], /fly [on|off|<speed>], /hide [on|off], /xp [@player] <amount>, /level [@player] <level>, /perk [@player] <perk>, /unperk [@player] <perk>, /perks [@player], /give [@player] <item> [count], /tp [@player] <place|x y z>, /tp @<player>, /goto <player>, /bring <player>";
 
 /// The server's load order and a line for each plugin moved or left out, for `plugins`.
 static LOAD_ORDER: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
@@ -269,10 +269,42 @@ const HELP: &str = "commands:
   lua run <package> <code>          run a line of Lua in a package (its answer printed)
   admin <player> on|off             make a player an admin, or not, for this run
   god <player> [on|off]             godmode for an admin: no damage (without on/off: switch it)
+  fly <player> [on|off|<speed>]     an admin flies through everything, x5 its run or <speed> (1 to 20); without on/off: switch it
+  hide <player> [on|off]            an admin is invisible to the other players and to NPCs (without on/off: switch it)
   npc                               the NPCs' strength: health and damage multipliers
   npc health|damage <x>             change one now (0.1 to 10; 1: the game's own)
   restart                           keep the world, then start the server again (the players wait for it)
   stop                              end the server";
+
+/// What `fly`'s word asks (§26.152), the player now flying at `now` times its run or not:
+/// `Some(None)` to walk, `Some(Some(x))` to fly at x; `None`: not a word it takes. No word
+/// switches it ([`crate::online::roles::FLY_SPEED`]).
+pub(in crate::online) fn fly_word(word: Option<&str>, now: Option<u8>) -> Option<Option<u8>> {
+    use crate::online::roles::FLY_SPEED;
+    match word.map(str::to_ascii_lowercase).as_deref() {
+        None => Some(if now.is_some() { None } else { Some(FLY_SPEED) }),
+        Some("on") => Some(Some(FLY_SPEED)),
+        Some("off") => Some(None),
+        Some(n) => n.parse::<f32>().ok().filter(|x| x.is_finite() && *x >= 1.0).map(|x| Some(x.round().min(255.0) as u8)),
+    }
+}
+
+/// The notice on an admin's screen for its flying (§26.152).
+pub(in crate::online) fn fly_notice(speed: Option<u8>) -> String {
+    match speed {
+        Some(x) => format!("Flying on (x{})", x.clamp(1, crate::online::roles::FLY_SPEED_MAX)),
+        None => "Flying off".to_string(),
+    }
+}
+
+/// The notice on an admin's screen for its invisibility (§26.152).
+pub(in crate::online) fn hide_notice(on: bool) -> &'static str {
+    if on {
+        "Invisible: other players and NPCs do not see you"
+    } else {
+        "Visible again"
+    }
+}
 
 /// The player `who` names: its number, or the start of its name (one only).
 pub(super) fn player_named(online_state: &OnlineState, who: &str) -> Result<u8, String> {
@@ -572,6 +604,30 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             crate::online::roles::set_god(&account, on)?;
             link()?.send_reliable(Some(id), nvf_net::repl::pack_notice(if on { "Godmode on" } else { "Godmode off" }));
             reply(format!("godmode {} for {account}", if on { "on" } else { "off" }));
+        }
+        "fly" if (1..=2).contains(&args.len()) => {
+            let id = player_named(online_state, args[0])?;
+            let account = sessions.account_in(id).ok_or("the player is not logged in")?.to_string();
+            let speed = fly_word(args.get(1).copied(), crate::online::roles::fly_speed_name(&account)).ok_or("fly <player> [on|off|<speed>]")?;
+            crate::online::roles::set_fly(&account, speed)?;
+            link()?.send_reliable(Some(id), nvf_net::repl::pack_notice(&fly_notice(speed)));
+            reply(match speed {
+                Some(x) => format!("{account} flies (x{x} its run)", x = x.clamp(1, crate::online::roles::FLY_SPEED_MAX)),
+                None => format!("{account} walks again"),
+            });
+        }
+        "hide" if (1..=2).contains(&args.len()) => {
+            let id = player_named(online_state, args[0])?;
+            let account = sessions.account_in(id).ok_or("the player is not logged in")?.to_string();
+            let on = match args.get(1).map(|a| a.to_ascii_lowercase()) {
+                None => !crate::online::roles::is_hidden_name(&account),
+                Some(a) if a == "on" => true,
+                Some(a) if a == "off" => false,
+                Some(_) => return Err("hide <player> [on|off]".into()),
+            };
+            crate::online::roles::set_hidden(&account, on)?;
+            link()?.send_reliable(Some(id), nvf_net::repl::pack_notice(hide_notice(on)));
+            reply(format!("{account} is {} the other players", if on { "invisible to" } else { "seen again by" }));
         }
         "npc" if args.is_empty() => {
             let (health, damage) = crate::online::npc_strength();
@@ -1492,6 +1548,8 @@ fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin:
             "lost": p.lost,
             "admin": sessions.session(id).is_some_and(|s| crate::online::roles::is_admin(sessions, s)),
             "god": sessions.session(id).is_some_and(|s| crate::online::roles::is_god(sessions, s)),
+            "fly": sessions.session(id).and_then(|s| crate::online::roles::fly_speed(sessions, s)),
+            "hidden": sessions.session(id).is_some_and(|s| crate::online::roles::is_hidden(sessions, s)),
             "session": sessions.session(id).and_then(|s| sessions.phase(s)).map(|p| p.word()),
             "kbs_out": tenth(out as f64 / 1024.0 / f64::from(secs)),
             "kbs_in": tenth(inb as f64 / 1024.0 / f64::from(secs)),

@@ -7,7 +7,9 @@ use crate::online::*;
 /// [`HEARING`] of each other, from their newest states, every [`HEARING_EVERY`]. The link
 /// passes a player's state, look and animations on only to those
 /// (`nvf_net::net::Session::set_interest`).
-pub(in crate::online) fn share_interest(time: Res<Time>, online_state: Res<OnlineState>, mut at: Local<f32>) {
+/// An invisible admin (`roles`, §26.152) is heard by nobody: the others' games draw no
+/// body for it (out of hearing); it hears them as anyone does.
+pub(in crate::online) fn share_interest(time: Res<Time>, online_state: Res<OnlineState>, sessions: Res<crate::online::Sessions>, mut at: Local<f32>) {
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
     let now = time.elapsed_secs();
     if now - *at < HEARING_EVERY {
@@ -15,7 +17,20 @@ pub(in crate::online) fn share_interest(time: Res<Time>, online_state: Res<Onlin
     }
     *at = now;
     let players: Vec<(u8, Place, [f32; 3])> = online_state.peers.slots().filter_map(|(id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet))).collect();
-    link.set_interest(hearing(&players));
+    let mut heard = hearing(&players);
+    let hidden: Vec<u8> = online_state.peers.slots().map(|(id, _)| id).filter(|id| sessions.session(*id).is_some_and(|s| roles::is_hidden(&sessions, s))).collect();
+    if !hidden.is_empty() {
+        for near in heard.values_mut() {
+            near.retain(|o| !hidden.contains(o));
+        }
+        // A player with no state yet hears everyone the link has (no list): it gets one
+        // without the invisible.
+        let all: Vec<u8> = online_state.peers.slots().map(|(id, _)| id).collect();
+        for &id in &all {
+            heard.entry(id).or_insert_with(|| all.iter().copied().filter(|o| *o != id && !hidden.contains(o)).collect());
+        }
+    }
+    link.set_interest(heard);
 }
 
 /// Who hears whom among `players` (id, place, feet): those in the same place within

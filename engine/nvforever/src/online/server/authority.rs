@@ -39,6 +39,11 @@
 //!   Test aid `NVF_SERVER_TEST_ANY_MOVE` (the server's): every change of place is taken,
 //!   for checks that move a player by its game's test aids.
 //!
+//! **An admin flying** (`roles`, §26.152): its moves and its states' places are taken as
+//! they come ([`Authority::flying`], [`Authority::fly_move`], [`Authority::fly_place`]),
+//! and for [`FLY_GRACE`] seconds after it stops (its game's states still flying until it
+//! hears so); no fall is kept from a flight.
+//!
 //! **Lag compensation** (§18.2, P6): a hit's reach or range is judged against where its
 //! target stood over the last [`LAG_BACK`] seconds as well as now (the NPCs' places noted
 //! each frame, [`Authority::note_npcs`]; a player's from its last states), so a shooter's
@@ -123,6 +128,10 @@ pub const LAG_BACK: f32 = 0.2;
 /// The NPCs' places are noted at most this often (seconds) for [`LAG_BACK`].
 const TRAIL_EVERY: f32 = 0.05;
 
+/// Seconds after an admin stops flying in which its moves are still taken as a flight's
+/// [design: its game's states on the way before it hears it, and its landing].
+pub const FLY_GRACE: f32 = 3.0;
+
 /// The forging test aid (module notes).
 pub const FORGE_ENV: &str = "NVF_ONLINE_TEST_FORGE";
 
@@ -191,6 +200,8 @@ pub struct Authority {
     /// ([`Authority::falls`]).
     air: BTreeMap<SessionId, Air>,
     landed: Vec<(SessionId, f32)>,
+    /// Admins flying, or flying until then ([`FLY_GRACE`]).
+    fly_until: BTreeMap<SessionId, f32>,
 }
 
 impl Authority {
@@ -205,6 +216,45 @@ impl Authority {
         self.astray.retain(|id, _| here(*id));
         self.air.retain(|id, _| here(*id));
         self.landed.retain(|(id, _)| here(*id));
+        self.fly_until.retain(|id, _| here(*id));
+    }
+
+    /// Whether player `id`'s moves are a flight's now (module notes): `flies`, whether the
+    /// server has it flying (`roles::fly_speed`); a flight just ended is one for
+    /// [`FLY_GRACE`] more seconds.
+    pub(in crate::online) fn flying(&mut self, id: SessionId, flies: bool, now: f32) -> bool {
+        if flies {
+            self.fly_until.insert(id, now + FLY_GRACE);
+            return true;
+        }
+        match self.fly_until.get(&id) {
+            Some(&until) if now < until => true,
+            Some(_) => {
+                self.fly_until.remove(&id);
+                info!("authority: player {} flies no more: its moves are checked again", id.slot() + 1);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// A flying player's move to `feet` in `place` (module notes): taken, and the moves
+    /// after it are judged from there, on the ground (no fall from where it flew).
+    pub(in crate::online) fn fly_move(&mut self, id: SessionId, place: Place, feet: [f32; 3], now: f32) {
+        self.air.remove(&id);
+        self.moves.insert(id, Move { place, feet, at: now, settle_until: now });
+        if let Some(h) = self.held.get_mut(&id) {
+            h.0 = f32::MAX;
+        }
+    }
+
+    /// A flying player's state at `feet` in `place` (module notes): taken as where it is,
+    /// the changes of place after it judged from there.
+    pub(in crate::online) fn fly_place(&mut self, id: SessionId, place: Place, feet: [f32; 3], now: f32) {
+        if feet.iter().all(|x| x.is_finite()) {
+            self.at.insert(id, (place, feet, now));
+            self.astray.remove(&id);
+        }
     }
 
     /// The server puts player `id` at `feet` in `place` (module notes): its arrival there
@@ -573,6 +623,25 @@ mod tests {
 
     fn who(n: u8) -> SessionId {
         SessionId::new(n, 1)
+    }
+
+    #[test]
+    fn a_flight_is_taken_and_checked_again_after_its_grace() {
+        let mut a = Authority::default();
+        let p = Place::Exterior(1);
+        assert!(a.check_move(who(0), p, [0.0, 0.0, 0.0], 0.0, false, Some(0.0)));
+        // Flying: far, fast and high, all taken.
+        assert!(a.flying(who(0), true, 1.0));
+        a.fly_move(who(0), p, [3000.0, 0.0, 5000.0], 1.0);
+        a.fly_place(who(0), p, [3000.0, 0.0, 5000.0], 1.0);
+        // Stopped: still a flight for FLY_GRACE seconds, then checked again from where it
+        // was last taken, landed with no fall kept.
+        assert!(a.flying(who(0), false, 1.0 + FLY_GRACE - 0.5));
+        a.fly_move(who(0), p, [3000.0, 0.0, 0.0], 1.0 + FLY_GRACE - 0.5);
+        assert!(!a.flying(who(0), false, 1.0 + FLY_GRACE + 0.1));
+        assert!(a.check_move(who(0), p, [3100.0, 0.0, 0.0], 1.0 + FLY_GRACE + 0.5, false, Some(0.0)), "a run from where it landed");
+        assert!(!a.check_move(who(0), p, [5000.0, 0.0, 0.0], 1.0 + FLY_GRACE + 0.6, false, Some(0.0)), "no flight now");
+        assert!(a.falls().is_empty());
     }
 
     #[test]

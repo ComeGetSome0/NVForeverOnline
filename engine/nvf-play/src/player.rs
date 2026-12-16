@@ -76,6 +76,18 @@ pub fn look_input_on(cursor: &Query<&CursorOptions, With<PrimaryWindow>>) -> boo
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoClip(pub bool);
 
+/// How many times its walking and running speeds the player flies with [`NoClip`] on: 1
+/// for the console's `tcl`; an online server's admin flies faster (its word, nvforever's
+/// `online::standing`, online-server.md §26.152).
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct FlySpeed(pub f32);
+
+impl Default for FlySpeed {
+    fn default() -> Self {
+        FlySpeed(1.0)
+    }
+}
+
 /// The player's pose in game space.
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct Player {
@@ -383,6 +395,7 @@ impl Plugin for PlayerPlugin {
             .init_resource::<crate::control::BodyView>()
             .init_resource::<ViewDriven>()
             .init_resource::<NoClip>()
+            .init_resource::<FlySpeed>()
             .insert_resource(NearAid::from_env())
             .add_systems(Startup, (init_player, crate::control::init_settings))
             .add_systems(Update, (grab_cursor, read_input, crate::control::read_controls, mouse_look).chain().in_set(PlaySet::Input))
@@ -1394,6 +1407,7 @@ fn step(
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    fly: Option<Res<FlySpeed>>,
 ) {
     // In an online session the world's physics goes on behind this player's menus and
     // conversations (`crate::online::minigames::tables`; the player itself stands: `read_input` asks
@@ -1459,7 +1473,8 @@ fn step(
         let p = &mut *phys;
         let dt = p.world.params.dt;
         let n = p.stepper.advance(&p.world.params, time.delta_secs());
-        let v = swim_velocity(&intent, player.heading, player.pitch, *speeds);
+        let x = fly.map_or(1.0, |f| f.0);
+        let v = swim_velocity(&intent, player.heading, player.pitch, *speeds).map(|a| a * x);
         intent.jump = false;
         let c = p.player.as_mut().expect("placed");
         if let Some(f) = falls.as_deref_mut() {

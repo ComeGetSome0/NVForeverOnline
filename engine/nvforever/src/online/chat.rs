@@ -10,7 +10,8 @@
 //!   so in the server window too; `say` (`online::admin`) is the server's own words on the
 //!   screen.
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
-//!   godmode (`online::roles`); it goes to nobody, the answer is a notice on its screen.
+//!   godmode (`online::roles`), `/fly [on|off|<speed>]` its flying and `/hide [on|off]`
+//!   its invisibility (§26.152); it goes to nobody, the answer is a notice on its screen.
 //! - **Help** (the commands' list, a command's usage: `/party`, `/house`, `/build`,
 //!   `/pay`, `/f`) is said in the asker's chat by "Server" ([`help`], §26.138), not in a
 //!   notice.
@@ -300,6 +301,28 @@ fn admin_line(sessions: &super::Sessions, id: nvf_net::sessions::SessionId, slot
             };
             Answer::Notice(match super::roles::set_god(account, on) {
                 Ok(()) => format!("Godmode {}", if on { "on" } else { "off" }),
+                Err(e) => e,
+            })
+        }
+        // Flying and invisibility (§26.152).
+        Some("fly") => {
+            let speed = super::server::admin::fly_word(it.next(), super::roles::fly_speed_name(account));
+            match speed {
+                None => Answer::Help("/fly [on|off|<speed>]: flying through everything, x5 the run or <speed> (1 to 20)".into()),
+                Some(speed) => Answer::Notice(match super::roles::set_fly(account, speed) {
+                    Ok(()) => super::server::admin::fly_notice(speed),
+                    Err(e) => e,
+                }),
+            }
+        }
+        Some("hide" | "invis") => {
+            let on = match it.next().map(str::to_ascii_lowercase).as_deref() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => !super::roles::is_hidden_name(account),
+            };
+            Answer::Notice(match super::roles::set_hidden(account, on) {
+                Ok(()) => super::server::admin::hide_notice(on).to_string(),
                 Err(e) => e,
             })
         }
