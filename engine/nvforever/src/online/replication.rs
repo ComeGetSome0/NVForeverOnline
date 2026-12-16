@@ -36,7 +36,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
-use super::server::ops::{Command, Holder, How, Key, Live, Loose as KeptLoose, Ops, Outcome};
+use super::server::ops::{Key, Ops};
 use nvf_net::repl::{self, comp, ActorPose, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -45,7 +45,7 @@ use nvf_net::sessions::SessionId;
 use bevy::text::FontSize;
 
 /// How often the host sends changes and actor poses.
-const TICK: f32 = 0.05;
+pub(crate) const TICK: f32 = 0.05;
 /// How often the host goes over every reference it holds near each guest.
 const SWEEP: f32 = 1.0;
 /// How often a guest sends its digest.
@@ -213,10 +213,10 @@ pub(super) struct Repl {
     pub picked: Vec<u32>,
     /// The host's: body parts gone here, for the guests ([`dismember_out`]); a guest's:
     /// those the host sent, to take off here ([`dismember_in`]).
-    dismembered: Vec<Effect>,
+    pub(crate) dismembered: Vec<Effect>,
     /// The host's: grass patches its fires lit, for the guests ([`grass_fire_out`]); a
     /// guest's: those the host sent, to burn here ([`grass_fire_in`]).
-    grass_lit: Vec<Effect>,
+    pub(crate) grass_lit: Vec<Effect>,
     /// A guest's: the NPCs the host listed for the answer of this serial (`Effect::Here`).
     pub(super) here_in: (u32, HashSet<u32>),
     /// A guest's: the serial of the host's last answer to its `Effect::Sync`, once the
@@ -241,8 +241,8 @@ pub(super) struct Repl {
     pub enabled_heard: HashMap<u32, f32>,
     /// The host's: the bodies at rest here, as [`Value::Pose`] by reference
     /// ([`corpses_out`]); a guest's: those the host sent, to lay down here ([`corpses_in`]).
-    host_rest: HashMap<u32, Value>,
-    poses_in: Vec<(u32, Vec<Option<PoseBone>>)>,
+    pub(crate) host_rest: HashMap<u32, Value>,
+    pub(crate) poses_in: Vec<(u32, Vec<Option<PoseBone>>)>,
     /// A guest's: references the host enabled or disabled that this game changed too, for
     /// their visuals and collision to follow ([`nvf_play::RefChanged`]).
     refreshed: Vec<u32>,
@@ -278,7 +278,7 @@ pub(super) struct Repl {
     shared: HashMap<u32, (u32, i32)>,
     host_took: BTreeSet<u32>,
     /// Players' drops made, taken and refused (both sides).
-    loose: u64,
+    pub(crate) loose: u64,
     /// The object this guest's physics moves (held, or falling after it let go), the
     /// time it was let go, and when its pose last went to the host.
     carrying: Option<(u32, Option<f32>)>,
@@ -308,11 +308,11 @@ pub(in crate::online) struct HostStream {
     anims_for: Vec<SessionId>,
     /// The host's: the guests' burning landings ([`grass_fire_out`] hands them to the
     /// fires here).
-    grass_asked: Vec<nvf_play::grass_fire::Landed>,
+    pub(crate) grass_asked: Vec<nvf_play::grass_fire::Landed>,
     /// The host's: guests to send every patch burning or burnt out now
     /// (`Fires::snapshot`): one whose stream started (a join), and one that asked for the
     /// syncing screen's answer, standing in its place with its cells loaded.
-    grass_for: Vec<SessionId>,
+    pub(crate) grass_for: Vec<SessionId>,
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
     /// with their serial: their whole area goes again at the next sweep, then the answer.
     sync_asked: Vec<SyncAsk>,
@@ -413,7 +413,7 @@ fn average(v: &[f32]) -> f32 {
 /// frame by [`replicate`]; the same on every side of a session.
 static ONLINE_LOOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn online_loot() -> bool {
+pub(crate) fn online_loot() -> bool {
     ONLINE_LOOT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -570,17 +570,6 @@ pub(super) fn receive(
     for id in host_inbox(online_state, (&mut *chats, &mut *gms, &mut *zones), vet, srepl, chars, &sessions, sim, script.as_deref_mut(), phys.as_deref(), time.elapsed_secs()) {
         repose.write(nvf_play::RefRepose { form_id: id });
     }
-}
-
-/// The server's players' drops and pickups (the commands phase, stage 5): [`host_loose`].
-#[allow(clippy::too_many_arguments)]
-pub(super) fn loose_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut vet: ResMut<crate::online::ServerChecks>, mut srepl: ResMut<crate::online::ServerReplication>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<super::PersistenceQueue>, sessions: Res<super::Sessions>, mut sim: Option<ResMut<nvf_play::sim::SimState>>) {
-    let vet = &mut *vet;
-    let srepl = &mut *srepl;
-    let chars = &mut *chars;
-    // A world loading: the drops and pickups wait in their queue.
-    let Some(sim) = sim.as_deref_mut() else { return };
-    host_loose(&mut online_state, vet, srepl, chars, &sessions, &mut persist, sim, time.elapsed_secs());
 }
 
 /// The chat's, the game master's and the safe zones' inboxes, filled here and read by their
@@ -1718,187 +1707,9 @@ pub(super) fn command_serial() -> u32 {
 const DROP_REST: f32 = 0.5;
 const DROP_STILL: f32 = 1.0;
 
-/// The server: its players' dropped items and pickups (queue item 135, module notes),
-/// each checked first (`online::server::checks`, §26.20): a drop only of what the
-/// player's stand-in holds and near it, a pickup only within its reach.
-#[allow(clippy::too_many_arguments)]
-fn host_loose(online_state: &mut OnlineState, vet: &mut crate::online::ServerChecks, srepl: &mut crate::online::ServerReplication, chars: &mut crate::online::ServerCharacters, sessions: &super::Sessions, persist: &mut super::PersistenceQueue, sim: &mut nvf_play::sim::SimState, now: f32) {
-    use super::server::checks::{self, Spot};
-    let Some(link) = online_state.link.as_ref() else { return };
-    let heard = std::mem::take(&mut srepl.stream.loose_in);
-    let r = &mut online_state.repl;
-    let h = &mut srepl.stream;
-    for (id, l) in heard {
-        let actor = online_state.peers.stand_in(id);
-        let who = online_state.peers.of(id).map_or_else(|| format!("player {}", id.slot() + 1), |p| p.name.clone());
-        let at: Option<Spot> = actor.and_then(|a| checks::spot_of(&sim.world, a));
-        match l {
-            Loose::Dropped { serial, local, base, count, cell, pos, rot, mods, condition } => {
-                // The command's own number (§26.46): heard again, answered as the first
-                // (its reference's number, or its refusal) and not made again.
-                let key = sessions.if_live(id).map(|session| Key { session, kind: "drop", serial });
-                if let Some(again) = persist.ops.replay(key) {
-                    if let Some(r) = again {
-                        link.send_to(id, r);
-                    }
-                    continue;
-                }
-                let cell = (cell != 0).then_some(FormId(cell));
-                let held = super::characters::held_by(&chars.characters, actor, &sim.world, id, base);
-                let judged = checks::drop_count(held, count).and_then(|n| {
-                    if !pos.iter().chain(rot.iter()).all(|x| x.is_finite()) {
-                        return Err("not a place".into());
-                    }
-                    checks::within(at, Some((checks::space(&sim.world, cell), pos)), checks::DROP_REACH).map(|_| n)
-                });
-                let n = match judged {
-                    Ok(n) => n,
-                    Err(why) => {
-                        let what = format!("{} x{count} ({base:#010X}): {why}", sim.name(FormId(base)).unwrap_or("?"));
-                        if let Some(s) = sessions.if_live(id) {
-                            vet.checks.refuse(chars.characters.store(), &who, s, "drop", &what, now);
-                        }
-                        // Its game takes its own copy away, and is told what it holds.
-                        answer(link, &mut persist.ops, id, key, &why, Loose::Refused { reference: local, base, count: 0 });
-                        chars.characters.recount(id, base);
-                        continue;
-                    }
-                };
-                match sim.world.place(FormId(base), cell, pos, rot, n) {
-                    Ok(made) => {
-                        // Off the player's character, one operation (`server::ops`): checked
-                        // against what it holds now, the units those the player's game says
-                        // it dropped when it has them (§26.41), kept in the database at once.
-                        // Refused: the reference made for it goes again.
-                        let mut plan = fnv_game::online::ops::Plan::new();
-                        plan.take(Holder::Player(id), base, i64::from(n));
-                        // The reference's row goes with it (§26.45): the drop is kept whole or
-                        // not at all, whenever the world's next snapshot comes.
-                        let row = nvf_store::LooseRow { reference: made.0, lies: true, form: base, count: n, condition: None, mods: 0, cell: cell.map_or(0, |c| c.0), pos, rot };
-                        let cmd = Command::new("drop", &who, format!("{n} of {base:#010X} as {made}"), plan).how(Holder::Player(id), base, How::Like { mods, condition }).loose(KeptLoose::Lies(row)).keyed(key);
-                        let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, sessions) };
-                        let taken = match persist.ops.execute(&mut live, cmd) {
-                            Outcome::Done(t) => t.into_values().flatten().collect::<Vec<_>>(),
-                            other => {
-                                let _ = sim.world.set_deleted(made, true);
-                                let what = format!("{} x{count} ({base:#010X}): {other:?}", sim.name(FormId(base)).unwrap_or("?"));
-                                if let Some(s) = sessions.if_live(id) {
-                                    vet.checks.refuse(chars.characters.store(), &who, s, "drop", &what, now);
-                                }
-                                answer(link, &mut persist.ops, id, key, &what, Loose::Refused { reference: local, base, count: 0 });
-                                chars.characters.recount(id, base);
-                                continue;
-                            }
-                        };
-                        // The reference keeps the units' condition and mods (§26.39), as the
-                        // game's own drop does (`World::drop_item`).
-                        let extra = taken.first().map(|(e, _)| fnv_sim::inventory::Extra { equipped: false, ..*e }).unwrap_or_default();
-                        if let Ok(s) = sim.world.get(made) {
-                            s.player_drop = true;
-                            if !extra.is_plain() {
-                                info!("replication: player {}'s dropped {base:#010X} {made} keeps its condition {:?} and mods {}", id.slot() + 1, extra.condition, extra.mods);
-                            }
-                            s.extra = extra;
-                        }
-                        r.loose += 1;
-                        if n < count {
-                            if let Some(s) = sessions.if_live(id) {
-                                vet.checks.refuse(chars.characters.store(), &who, s, "drop", &format!("{} x{count} ({base:#010X}): its stand-in held {n}, which alone is placed", sim.name(FormId(base)).unwrap_or("?")), now);
-                            }
-                            chars.characters.recount(id, base);
-                        }
-                        info!("replication: player {} dropped {} x{n}: made here as {made}, every player sees it", id.slot() + 1, sim.name(FormId(base)).unwrap_or("?"));
-                        answer(link, &mut persist.ops, id, key, "", Loose::Made { local, host: made.0 });
-                    }
-                    Err(e) => {
-                        warn!("replication: player {}'s dropped {base:#010X} cannot be made here: {e:?}", id.slot() + 1);
-                        answer(link, &mut persist.ops, id, key, "cannot be made", Loose::Refused { reference: local, base, count: 0 });
-                        chars.characters.recount(id, base);
-                    }
-                }
-            }
-            Loose::Took { serial, reference } => {
-                // Its own number, as a drop's.
-                let key = sessions.if_live(id).map(|session| Key { session, kind: "pickup", serial });
-                if let Some(again) = persist.ops.replay(key) {
-                    if let Some(r) = again {
-                        link.send_to(id, r);
-                    }
-                    continue;
-                }
-                let rf = FormId(reference);
-                // Online, any loose item of the world (one the plugins placed too): it is read in
-                // (`get`: not yet changed, it has no state of its own).
-                let online = online_loot() && sim.world.forms.item(sim.world.peek(rf).map(|s| s.base).or_else(|| sim.world.placed.get(rf).map(|p| p.base)).unwrap_or(FormId(0))).is_some();
-                if online {
-                    let _ = sim.world.get(rf);
-                }
-                let lying = sim.world.peek(rf).filter(|s| s.player_drop || online).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled(), s.player_drop));
-                r.loose += 1;
-                match lying {
-                    Some((base, count, true, dropped)) => {
-                        if let Err(why) = checks::within(at, checks::spot_of(&sim.world, rf), checks::PICK_REACH) {
-                            let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
-                            if let Some(s) = sessions.if_live(id) {
-                                vet.checks.refuse(chars.characters.store(), &who, s, "pickup", &what, now);
-                            }
-                            answer(link, &mut persist.ops, id, key, &what, Loose::Refused { reference, base, count });
-                            h.resend(id, reference);
-                            continue;
-                        }
-                        // Its condition and mods come back with it (a dropped armour's
-                        // wear, §26.39); its owner stays the theft's business below.
-                        let kept = sim.world.peek(rf).map(|s| fnv_sim::inventory::Extra { condition: s.extra.condition, mods: s.extra.mods, ..Default::default() }).filter(|e| !e.is_plain());
-                        // On the player's character, one operation (`server::ops`), kept in
-                        // the database at once; refused (no character known for it, no such
-                        // item), the reference stays where it lies.
-                        let mut plan = fnv_game::online::ops::Plan::new();
-                        plan.give(Holder::Player(id), base, i64::from(count.max(1)));
-                        // Its row goes with it (a drop's), or it is kept as taken (one the
-                        // plugins placed), in the same operation (§26.45).
-                        let gone = match sim.world.peek(rf) {
-                            Some(s) if !dropped => KeptLoose::Taken(super::server::loose::row_of(reference, s)),
-                            _ => KeptLoose::Gone(reference),
-                        };
-                        let mut cmd = Command::new("pickup", &who, format!("{} of {base:#010X} from {rf}", count.max(1)), plan).loose(gone).keyed(key);
-                        if let Some(e) = kept {
-                            cmd = cmd.how(Holder::Player(id), base, How::As(e));
-                        }
-                        let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, sessions) };
-                        if let Outcome::Refused(why) = persist.ops.execute(&mut live, cmd) {
-                            let what = format!("{} x{count} {rf}: {why}", sim.ref_name(None, reference).unwrap_or("?"));
-                            if let Some(s) = sessions.if_live(id) {
-                                vet.checks.refuse(chars.characters.store(), &who, s, "pickup", &what, now);
-                            }
-                            answer(link, &mut persist.ops, id, key, &what, Loose::Refused { reference, base, count });
-                            h.resend(id, reference);
-                            continue;
-                        }
-                        let _ = sim.world.set_deleted(rf, true);
-                        // A world item another owns is a theft by the game's rules.
-                        if !dropped {
-                            chars.characters.crime(id, super::characters::Crime::Took { reference: rf, item: FormId(base), count: count.max(1) });
-                        }
-                        info!("replication: player {} took {} x{count} {rf}: gone for every player", id.slot() + 1, sim.ref_name(None, reference).unwrap_or("?"));
-                    }
-                    Some((base, count, false, _)) => {
-                        info!("replication: player {} took {} {rf}, but it was already taken: it gives it back", id.slot() + 1, sim.ref_name(None, reference).unwrap_or("?"));
-                        answer(link, &mut persist.ops, id, key, "taken already", Loose::Refused { reference, base, count });
-                    }
-                    None => {
-                        warn!("replication: player {} took {rf}, which is no player's dropped item here", id.slot() + 1);
-                        persist.ops.answered(key, "no such item", None);
-                    }
-                }
-            }
-            Loose::Made { .. } | Loose::Refused { .. } => {}
-        }
-    }
-}
-
 /// The server's answer to a player's numbered drop or pickup (§26.46): sent, and kept under
 /// its number so a copy heard again gets it again.
-fn answer(link: &Link, ops: &mut Ops, id: SessionId, key: Option<Key>, why: &str, l: Loose) {
+pub(crate) fn answer(link: &Link, ops: &mut Ops, id: SessionId, key: Option<Key>, why: &str, l: Loose) {
     let bytes = repl::pack_loose(&l);
     ops.answered(key, why, Some(bytes.clone()));
     link.send_to(id, bytes);
@@ -2156,205 +1967,6 @@ fn perf_line(online_state: &mut OnlineState, pres: &mut crate::online::ClientPre
 #[derive(Component)]
 pub(super) struct ReplHud;
 
-/// The host's: every body part gone here goes to the guests (`Effect::Dismember`).
-pub(super) fn dismember_out(mut online_state: ResMut<OnlineState>, mut gone: MessageReader<nvf_play::dismember::Dismembered>) {
-    let host = online_state.link.as_ref().is_some_and(|l| l.is_host()) && online_state.peers.values().any(|p| !p.lost);
-    for d in gone.read() {
-        if host {
-            info!("replication: {:#010X} lost part {} ({}): the guests see it too", d.form_id, d.part, if d.exploded { "exploded" } else { "severed" });
-            online_state.repl.dismembered.push(Effect::Dismember { actor: d.form_id, data: d.data.0, part: d.part as u16, location: d.location, exploded: d.exploded, point: d.point, dir: d.dir });
-        }
-    }
-}
-
-/// The host's: the grass patches its fires light go to the guests (`Effect::GrassFire`):
-/// the host decides where a fire starts and how it spreads, each guest burns the same
-/// patches [design: owner 2026-11-14, online grass fires].
-pub(super) fn grass_fire_out(mut online_state: ResMut<OnlineState>, mut srepl: ResMut<crate::online::ServerReplication>, gf: Option<ResMut<nvf_play::grass_fire::GrassFires>>, mut sent: Local<u64>) {
-    let srepl = &mut *srepl;
-    let Some(mut gf) = gf else { return };
-    let host = online_state.link.as_ref().is_some_and(|l| l.is_host()) && online_state.peers.values().any(|p| !p.lost);
-    gf.fires.record = host;
-    if !host {
-        gf.fires.lit.clear();
-        srepl.stream.grass_asked.clear();
-        srepl.stream.grass_for.clear();
-        return;
-    }
-    // A guest that joined, or stands in its place after the syncing screen: the fires as
-    // they are now, burning patches and burnt-out ones.
-    let joined = std::mem::take(&mut srepl.stream.grass_for);
-    if !joined.is_empty() {
-        let snap: Vec<Effect> = gf.fires.snapshot().into_iter().map(grass_effect).collect();
-        if let Some(link) = online_state.link.as_mut() {
-            for id in joined {
-                if snap.is_empty() {
-                    continue;
-                }
-                let burning = snap.iter().filter(|e| matches!(e, Effect::GrassFire { fire, .. } if *fire != nvf_play::grass_fire::BURNT_OUT)).count();
-                info!("replication: player {} is told the grass fires here: {burning} patches burning, {} burnt out", id.slot() + 1, snap.len() - burning);
-                for item in repl::pack_effects(&snap, ITEM) {
-                    link.send_to(id, item);
-                }
-            }
-        }
-    }
-    if !srepl.stream.grass_asked.is_empty() {
-        info!("replication: {} burning landing(s) of the guests: the grass there is lit here as for the host's own", srepl.stream.grass_asked.len());
-        let asked = std::mem::take(&mut srepl.stream.grass_asked);
-        gf.asked.extend(asked);
-    }
-    let lit = std::mem::take(&mut gf.fires.lit);
-    if lit.is_empty() {
-        return;
-    }
-    if *sent == 0 || lit.iter().any(|p| gf.fires.fires().iter().find(|f| f.id == p.fire).is_some_and(|f| f.patches == 1)) {
-        info!("replication: a grass fire burns here ({} patches lit this frame): the guests burn the same patches", lit.len());
-    }
-    *sent += lit.len() as u64;
-    online_state.repl.grass_lit.extend(lit.into_iter().map(grass_effect));
-}
-
-/// A lit (or burnt-out) patch as the effect the guests take.
-fn grass_effect(p: nvf_play::grass_fire::LitPatch) -> Effect {
-    // A player's (the host's own reference is another player on a guest): none.
-    let by = p.by.filter(|b| *b != FormId::PLAYER_REF).map_or(0, |b| b.0);
-    Effect::GrassFire { x: p.key.0, y: p.key.1, z: p.z, fire: p.fire, item: p.item.0, by, secs: p.secs }
-}
-
-/// A guest's: the host's lit grass patches, handed to the fires here
-/// (`nvf_play::grass_fire::GrassFires::remote`), which light nothing of their own while
-/// this game is a guest.
-pub(super) fn grass_fire_in(mut online_state: ResMut<OnlineState>, gf: Option<ResMut<nvf_play::grass_fire::GrassFires>>) {
-    let Some(mut gf) = gf else {
-        online_state.repl.grass_lit.clear();
-        return;
-    };
-    let guest = online_state.link.as_ref().is_some_and(|l| !l.is_host());
-    if gf.guest != guest {
-        info!("replication: grass fires {}", if guest { "follow the host's (this game lights none of its own)" } else { "are this game's own again" });
-        gf.guest = guest;
-    }
-    if !guest {
-        gf.remote.clear();
-        gf.ask.clear();
-        return;
-    }
-    let ask = std::mem::take(&mut gf.ask);
-    if !ask.is_empty() {
-        if let Some(link) = online_state.link.as_mut() {
-            info!("replication: {} burning landing(s) of this player: the host lights the grass", ask.len());
-            let effects: Vec<Effect> = ask.iter().map(|l| Effect::GrassLanded { pos: l.point, item: l.item.0 }).collect();
-            for item in repl::pack_effects(&effects, ITEM) {
-                link.send_reliable(None, item);
-            }
-        }
-    }
-    for e in std::mem::take(&mut online_state.repl.grass_lit) {
-        let Effect::GrassFire { x, y, z, fire, item, by, secs } = e else { continue };
-        gf.remote.push(nvf_play::grass_fire::LitPatch { key: (x, y), z, fire, item: FormId(item), by: (by != 0).then_some(FormId(by)), secs });
-    }
-}
-
-/// A guest's: the host's gone body parts, taken off here (the game's record, read by
-/// IsLimbGone) and drawn as the host's were (`crate::dismember`).
-pub(super) fn dismember_in(mut online_state: ResMut<OnlineState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut out: MessageWriter<nvf_play::dismember::Dismembered>) {
-    if online_state.repl.dismembered.is_empty() || online_state.link.as_ref().is_none_or(|l| l.is_host()) {
-        return;
-    }
-    let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
-    for e in std::mem::take(&mut online_state.repl.dismembered) {
-        let Effect::Dismember { actor, data, part, location, exploded, point, dir } = e else { continue };
-        // Once: a digest may send it again.
-        if g.dismember(FormId(actor), &[(location, exploded)], None).is_empty() {
-            continue;
-        }
-        info!("replication: the host's {actor:#010X} lost part {part} ({}): taken off here too", if exploded { "exploded" } else { "severed" });
-        out.write(nvf_play::dismember::Dismembered { form_id: actor, data: FormId(data), part: usize::from(part), location, exploded, point, dir });
-    }
-}
-
-/// The host's: each body at rest here (`crate::ragdoll::Ragdolls::rest`, not one still
-/// falling) as a [`Value::Pose`], for the guests ([`corpses_in`]). Sent with the actors the
-/// host draws or simulates (`host_side`), so a guest that comes by later gets it too.
-pub(super) fn corpses_out(mut online_state: ResMut<OnlineState>, ragdolls: Res<crate::ragdoll::Ragdolls>, time: Res<Time>, mut last: Local<f32>) {
-    let online_state = &mut *online_state;
-    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) || online_state.peers.is_empty() {
-        online_state.repl.host_rest.clear();
-        return;
-    }
-    // As often as the change log goes out (`TICK`).
-    let now = time.elapsed_secs();
-    if now - *last < TICK {
-        return;
-    }
-    *last = now;
-    let r = &mut online_state.repl;
-    r.host_rest.retain(|id, _| ragdolls.rest.contains_key(id) && !ragdolls.falling.contains(id));
-    for (&id, rest) in ragdolls.rest.iter().filter(|(id, _)| !ragdolls.falling.contains(id) && **id != FormId::PLAYER_REF.0) {
-        let pose = Value::Pose { bones: rest.iter().map(|b| b.as_ref().map(pose_bone)).collect() };
-        if r.host_rest.get(&id) != Some(&pose) {
-            r.host_rest.insert(id, pose);
-        }
-    }
-}
-
-/// A guest's: the host's bodies at rest, laid down here in the host's pose and at rest
-/// (`crate::ragdoll::start` puts a body back asleep in its stored pose). A body that died
-/// in sight here keeps its own fall; one drawn dead (the guest came by afterwards, or
-/// drew it again) is put in the host's pose at once [playtest 119 items 145 and 161].
-pub(super) fn corpses_in(
-    mut online_state: ResMut<OnlineState>,
-    mut ragdolls: ResMut<crate::ragdoll::Ragdolls>,
-    phys: Option<ResMut<nvf_play::phys::PhysState>>,
-    mut corpses: Query<(&crate::limbs::ActorRig, &mut crate::ragdoll::Corpse)>,
-) {
-    if online_state.repl.poses_in.is_empty() {
-        return;
-    }
-    let mut phys = phys;
-    for (id, bones) in std::mem::take(&mut online_state.repl.poses_in) {
-        let pose: Vec<Option<fnv_collide::Iso>> = bones.iter().map(|b| b.as_ref().map(iso_of_bone)).collect();
-        let drawn = corpses.iter_mut().find(|(rig, _)| rig.reference == id);
-        if let Some((_, mut c)) = drawn {
-            if c.fell_here {
-                continue;
-            }
-            if c.body_bones().len() != pose.len() {
-                warn!("replication: the host's body {id:#010X} has {} ragdoll bodies, {} here: its pose is not used", pose.len(), c.body_bones().len());
-                continue;
-            }
-            if c.live {
-                if let Some(p) = phys.as_deref_mut() {
-                    p.world.remove_ragdoll(id);
-                }
-                c.live = false;
-            }
-        }
-        if ragdolls.rest.get(&id) == Some(&pose) {
-            continue;
-        }
-        let at = pose.iter().flatten().next().map(|i| i.translation).unwrap_or_default();
-        info!("replication: the host's body {id:#010X} lies at rest at ({:.0}, {:.0}, {:.0}): laid down here in its pose", at[0], at[1], at[2]);
-        ragdolls.rest.insert(id, pose);
-        ragdolls.falling.remove(&id);
-    }
-}
-
-fn pose_bone(i: &fnv_collide::Iso) -> PoseBone {
-    let r = &i.rotation;
-    let m = Mat3::from_cols(Vec3::new(r[0], r[3], r[6]), Vec3::new(r[1], r[4], r[7]), Vec3::new(r[2], r[5], r[8]));
-    let q = Quat::from_mat3(&m).normalize();
-    PoseBone::new(i.translation, [q.x, q.y, q.z, q.w])
-}
-
-fn iso_of_bone(b: &PoseBone) -> fnv_collide::Iso {
-    let [x, y, z, w] = b.quat();
-    let m = Mat3::from_quat(Quat::from_xyzw(x, y, z, w));
-    let (c0, c1, c2) = (m.x_axis, m.y_axis, m.z_axis);
-    fnv_collide::Iso { translation: b.at, rotation: [c0.x, c1.x, c2.x, c0.y, c1.y, c2.y, c0.z, c1.z, c2.z] }
-}
-
 pub(super) fn hud(mut commands: Commands, mut pres: ResMut<crate::online::ClientPresentation>, mut shown: Query<&mut Text, With<ReplHud>>) {
     let pres = &mut *pres;
     let Some(line) = pres.repl_hud.take() else { return };
@@ -2412,6 +2024,8 @@ impl Repl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::online::client::replication::iso_of_bone;
+    use crate::online::server::replication::pose_bone;
 
     /// The snapshot lag over a host started again: its clock counts from zero, so without
     /// the reset every round reads the old run's lead (ship19: 124204 ms).

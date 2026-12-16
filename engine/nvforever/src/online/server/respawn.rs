@@ -189,7 +189,7 @@ pub(in crate::online) fn after_reset(chars: &crate::online::ServerCharacters, ga
     }
     if matches!(r.kind, ClockKind::Died | ClockKind::Opened | ClockKind::Corpse | ClockKind::Unique) {
         if let Some(store) = chars.characters.store() {
-            store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.reference.0));
+            store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::server::stash::owner(r.reference.0));
         }
     }
     // A taken item that lies again is no longer kept as taken (§26.45).
@@ -229,7 +229,7 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<
                     if let Some(s) = game.world.peek(r) {
                         body = Some((s.cell, s.pos));
                         if let Some(inv) = s.inventory.as_ref() {
-                            store.save_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.0), crate::online::stash::rows_of(inv));
+                            store.save_items(nvf_store::OWNER_CONTAINER, &crate::online::server::stash::owner(r.0), crate::online::server::stash::rows_of(inv));
                         }
                     }
                 }

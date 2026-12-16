@@ -222,7 +222,7 @@ impl PlacedWorld for Live<'_, '_> {
             .filter(|(id, s)| !s.deleted() && container(self.world, *id, s.base))
             .map(|(id, s)| {
                 let row = PlacedRow { reference: id.0, form: s.base.0, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot };
-                (row, s.inventory.as_ref().map(crate::online::stash::rows_of).unwrap_or_default())
+                (row, s.inventory.as_ref().map(crate::online::server::stash::rows_of).unwrap_or_default())
             })
             .collect()
     }

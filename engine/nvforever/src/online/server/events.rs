@@ -797,7 +797,7 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                             });
                             if let Some(store) = chars.characters.store() {
                                 for r in done.kept() {
-                                    store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(r.0));
+                                    store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::server::stash::owner(r.0));
                                 }
                                 // Items back and drops cleared: their loose rows go (§26.45).
                                 let gone: Vec<u32> = done.items.iter().chain(&done.cleared).map(|r| r.0).collect();

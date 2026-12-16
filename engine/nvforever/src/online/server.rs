@@ -36,6 +36,26 @@ pub mod snapshot;
 pub(super) mod teleport;
 pub mod vendors;
 pub(super) mod world;
+pub(super) mod replication;
+pub(super) mod content_http;
+pub(super) mod plugins;
+pub(super) mod keys;
+pub(super) mod characters;
+pub(super) mod resources;
+pub(super) mod accounts;
+pub(super) mod life;
+pub(super) mod party;
+pub(super) mod plugin_sync;
+pub(super) mod stash;
+pub(super) mod terminals;
+pub(super) mod voice;
+pub(super) mod chat;
+pub(super) mod gm;
+pub(super) mod zones;
+pub(super) mod standing;
+pub(super) mod trade;
+pub(super) mod creation;
+pub(super) mod wagers;
 
 /// The server's systems, each in its phase ([`OnlineSet`], stage 5, online-server.md
 /// §26.47). Within a phase the order is said where one system needs another's work.
@@ -56,7 +76,7 @@ pub(super) fn add(app: &mut App) {
         // Its players hear only those near them (P4, [`share_interest`]).
         .add_systems(Update, share_interest.after(take_events))
         // And by voice, those within its voice range (`voice`, §26.145).
-        .add_systems(Update, super::voice::share_voice.after(take_events))
+        .add_systems(Update, voice::share_voice.after(take_events))
         // A player's movement run on the server (`predict`, §18.2), before its stand-in is
         // put where the server holds it.
         .add_systems(Update, predict_server.after(take_events).before(stand_ins))
@@ -83,18 +103,18 @@ pub(super) fn add(app: &mut App) {
                 chat::chat_server,
                 gm::gm_server,
                 // The parties: who plays with whom (`party`, §26.84), after the chat's `/party`.
-                super::party::party_server.after(chat::chat_server),
+                party::party_server.after(chat::chat_server),
                 // The players' houses: who owns which and who comes in (`housing`, §26.104),
                 // after the chat's `/house` and the parties (a party's members come in
                 // with the owner).
-                housing::housing_server.after(chat::chat_server).after(super::party::party_server),
+                housing::housing_server.after(chat::chat_server).after(party::party_server),
                 // What an owner builds in its house (`building`, §26.130), after the chat's
                 // `/build` and the houses' round (whose house is whose).
                 building::building_server.after(chat::chat_server).after(housing::housing_server),
                 // The players' own factions (`factions`, §26.123), after the chat's `/faction`.
                 factions::factions_server.after(chat::chat_server),
                 // The server's own terminals: the bank's pages (`terminals`, §26.59).
-                super::terminals::terminals_server,
+                terminals::terminals_server,
                 trade::trades_server,
                 wagers::wagers_server,
                 zones::safe_zones_server,

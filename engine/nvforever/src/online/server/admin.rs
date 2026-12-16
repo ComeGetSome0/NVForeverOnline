@@ -674,7 +674,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             let id = player_named(online_state, args[0])?;
             let name = online_state.peers[&PlayerId::from(id)].name.clone();
             let mute = word.eq_ignore_ascii_case("mute");
-            if crate::online::voice::set_muted(&name, mute) {
+            if crate::online::server::voice::set_muted(&name, mute) {
                 info!("voice: {name} {} by the server's operator", if mute { "muted" } else { "unmuted" });
                 reply(format!("{name}: {}", if mute { "muted, nobody hears its voice" } else { "heard again" }));
             } else {
@@ -682,9 +682,9 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             }
         }
         "voice" => {
-            let (on, range) = crate::online::voice::server_voice();
+            let (on, range) = crate::online::server::voice::server_voice();
             reply(format!("voice chat {} (heard out to {range} units)", if on { "on" } else { "off" }));
-            let muted = crate::online::voice::MUTED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<_>>();
+            let muted = crate::online::server::voice::MUTED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<_>>();
             reply(format!("muted: {}", if muted.is_empty() { "nobody".to_string() } else { muted.join(", ") }));
             let (passed, dropped) = link()?.voice_counts();
             reply(format!("voice packets passed on {passed}, dropped {dropped} (off, muted, too many)"));
@@ -708,7 +708,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             let actor = online_state.peers.stand_in(session);
             let (sim, rt) = game(sim, script)?;
             let what = rest[args[0].len()..].trim();
-            use crate::online::characters::Grant;
+            use crate::online::server::characters::Grant;
             let grant = match word.to_ascii_lowercase().as_str() {
                 "xp" if args.len() == 2 => Grant::Xp(what.parse::<f64>().ok().filter(|n| n.is_finite() && n.abs() < 1e9).ok_or_else(|| format!("not an amount of XP: {what}"))?),
                 "level" if args.len() == 2 => Grant::Level(what.parse().map_err(|_| format!("not a level: {what}"))?),
@@ -892,7 +892,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             let scripted = std::env::var_os("NVF_NETBOT_SCRIPT").is_some();
             let mut child = std::process::Command::new(&exe)
                 .args([format!("localhost:{port}"), count.to_string(), secs.to_string(), spacing.to_string()])
-                .env("NVF_NETBOT_PASSWORD", crate::online::keys::netbot_password())
+                .env("NVF_NETBOT_PASSWORD", crate::online::server::keys::netbot_password())
                 .stdin(std::process::Stdio::null())
                 .stdout(if scripted { std::process::Stdio::piped() } else { std::process::Stdio::null() })
                 .stderr(std::process::Stdio::null())
@@ -980,7 +980,7 @@ const BANKER_FROM: &str = "VFSAtomicWranglerCashier";
 
 fn bank_plugin(update: bool) -> Result<String, String> {
     use fnv_esm::edit::{write_bases, NewBase, NewPlugin};
-    let master = crate::online::plugins::path_of(0).ok_or("no plugins loaded")?;
+    let master = crate::online::server::plugins::path_of(0).ok_or("no plugins loaded")?;
     if !master.file_name().is_some_and(|n| n.eq_ignore_ascii_case("FalloutNV.esm")) {
         return Err(format!("the first plugin is {}, not FalloutNV.esm", master.display()));
     }
@@ -1251,7 +1251,7 @@ fn orphans_text(orphans: &[String]) -> String {
 fn clear_orphans(online_state: &mut OnlineState, chars: &crate::online::ServerCharacters, persist: &crate::online::PersistenceQueue, sim: Option<&nvf_play::sim::SimState>) -> Result<String, String> {
     let sim = sim.ok_or("the server's world is not running yet")?;
     let store = chars.characters.store().ok_or("the server keeps no database")?;
-    let path = crate::online::characters::store_path().ok_or("the database's file is not known")?;
+    let path = crate::online::server::characters::store_path().ok_or("the database's file is not known")?;
     let still = |name: &String| {
         name.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|c| FormId(c).is_dynamic() && !persist.placed.is_kept(c) && sim.world.peek(FormId(c)).is_none())
     };

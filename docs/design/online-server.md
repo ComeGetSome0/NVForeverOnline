@@ -10140,3 +10140,39 @@ Not checked live: everything above; for the batch: `/fly` and `/fly 15` across G
 and down again (no pull back, no fall damage), a second client sees nothing of an
 `/hide` admin standing beside it and sees it again after `/hide off`, NPCs ignore it, the
 admin logging out while hidden leaves no body.
+
+### 26.153 The server's and a player's code in their own folders (2026-12-16, online/split-online-0)
+
+The owner asked (2026-12-16) how well the server and the client are kept apart, then for
+the first step of three: put each side's code in its own folder. The systems were already
+added by role (`online/server.rs` and `online/client.rs`, §26.1), but 23 of the shared
+files under `online/` held both sides' code, 16,400 lines in all [observed].
+
+- **The rule.** An item (function, type, constant) reached only from the server's side
+  (`server.rs`, `server/*`) goes to `online/server/<module>.rs`; one reached only from a
+  player's side (`client.rs`, `client/*`) to `online/client/<module>.rs`; one both reach,
+  or code outside `online/` reaches (`main.rs`, `nvf-play` by name), stays in
+  `online/<module>.rs`. Who reaches what was found from the uses, then the compiler. The
+  code moved as it was: no logic changed, every item is still there once (2305 names
+  before and after).
+- **The side's file re-exports the shared one** (`pub(crate) use crate::online::<module>::*`),
+  so `server::stash::X` names both the server's and the shared items, and `server.rs`'s
+  `stash::share_containers_server` reads as before. A shared item the other file needs is
+  `pub(crate)` now (it was private to its module).
+- **Moved**: chat, gm, zones, standing, creation, wagers, accounts, life, party,
+  plugin_sync, stash, terminals, voice, replication, characters, content_http, plugins,
+  leave, keys, resources (split); trade whole to the server (nothing in it was shared);
+  faction_tags, houses, script_windows whole to the client. Tests went with their side;
+  the stash's, voice's and content server's were split, and two that need both sides
+  import the other side's function.
+- **Sizes after** [observed]: `online/server/` 23,500 lines, `online/client/` 3,850,
+  shared `online/*.rs` 9,400 (was 16,400), `online.rs` 4,700 (not split yet).
+- **Not yet**: `online.rs` itself (the module root; its systems `send`, `draw`,
+  `stand_ins`, `take_events` run in both roles and branch inside, and its items are reached
+  through `use super::*`, so the uses cannot be read off the paths); `characters`'
+  `keep_characters` and `replication`'s `replicate`, one system for both roles. Splitting
+  those changes logic, so they wait for step 3 (the server's code in a crate of its own).
+- **Checked**: `cargo clippy --release --all-targets -p nvforever -- -D warnings` clean
+  [observed]. No build or live check (batch testing, owner 2026-12-10). A batch should
+  merge this branch last: `online/admin-fly-hide-0` changes `chat.rs`, `replication.rs`,
+  `standing.rs` and `state.rs`, whose server code now lives in `server/`.

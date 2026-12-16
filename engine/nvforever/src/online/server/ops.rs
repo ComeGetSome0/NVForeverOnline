@@ -38,7 +38,7 @@
 //!
 //! Log: `ops: ...`.
 
-use crate::online::characters::Kept;
+use crate::online::server::characters::Kept;
 use bevy::prelude::*;
 use fnv_game::online::ops::{Journal, Plan, Refusal};
 use fnv_sim::inventory::{Extra, Inventory};
@@ -287,7 +287,7 @@ impl Holdings for Live<'_, '_> {
     fn owner(&self, h: Holder) -> Option<String> {
         match h {
             Holder::Player(id) => self.kept.character_of(id).map(str::to_string),
-            Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
+            Holder::Container(c) => Some(crate::online::server::stash::owner(c.0)),
             Holder::Bank(a) => Some(a.to_string()),
             Holder::Vault(a, b) => Some(self.kept.banks.vault_owner(a, b)),
         }
@@ -370,7 +370,7 @@ struct Gift {
 
 /// `inv`'s rows as the database keeps them.
 fn rows(inv: &Inventory) -> Vec<nvf_store::ItemRow> {
-    crate::online::stash::rows_of(inv)
+    crate::online::server::stash::rows_of(inv)
 }
 
 impl Ops {
@@ -734,7 +734,7 @@ fn apply(h: &mut impl Holdings, plan: &Plan<Holder>, how: &BTreeMap<(Holder, u32
         let Some(inv) = h.inventory(*hd) else { continue };
         let n = n.min(i64::from(i32::MAX)) as i32;
         let groups = match how.get(&(*hd, form)) {
-            Some(How::Like { mods, condition }) => crate::online::characters::take_like(inv, FormId(form), n, *mods, *condition),
+            Some(How::Like { mods, condition }) => crate::online::server::characters::take_like(inv, FormId(form), n, *mods, *condition),
             _ => inv.take(FormId(form), n),
         };
         let groups = fnv_sim::inventory::unequipped(groups);
@@ -890,7 +890,7 @@ mod tests {
         fn owner(&self, h: Holder) -> Option<String> {
             match h {
                 Holder::Player(id) => self.names.get(&id).cloned(),
-                Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
+                Holder::Container(c) => Some(crate::online::server::stash::owner(c.0)),
                 Holder::Bank(a) => Some(a.to_string()),
                 Holder::Vault(a, b) => Some(format!("{a}:{b}")),
             }
@@ -956,7 +956,7 @@ mod tests {
         let (kind, owner) = match h {
             A => (nvf_store::OWNER_CHARACTER, "Arcade".to_string()),
             Holder::Player(_) => (nvf_store::OWNER_CHARACTER, "Boone".to_string()),
-            Holder::Container(c) => (nvf_store::OWNER_CONTAINER, crate::online::stash::owner(c.0)),
+            Holder::Container(c) => (nvf_store::OWNER_CONTAINER, crate::online::server::stash::owner(c.0)),
             Holder::Bank(a) => (nvf_store::OWNER_BANK, a.to_string()),
             Holder::Vault(a, b) => (nvf_store::OWNER_VAULT, format!("{a}:{b}")),
         };
@@ -1183,7 +1183,7 @@ mod tests {
         // A crash now: the database has no snapshot holding the put, and A's 2 rows.
         let box_after_crash = |path: &std::path::Path| {
             let s = nvf_store::Store::open(path).unwrap();
-            let rows = s.items_of(nvf_store::OWNER_CONTAINER, &crate::online::stash::owner(0x0010_4C40)).unwrap();
+            let rows = s.items_of(nvf_store::OWNER_CONTAINER, &crate::online::server::stash::owner(0x0010_4C40)).unwrap();
             match (rows.is_empty(), s.newest_world().unwrap()) {
                 (false, _) => rows.iter().filter(|r| r.form == STIMPAK).map(|r| r.count).sum(),
                 (true, Some(b)) => i32::from_le_bytes(b[..4].try_into().unwrap()),
@@ -1408,7 +1408,7 @@ mod tests {
     /// player's game undo a move the server made).
     #[test]
     fn a_take_or_a_put_heard_again_is_answered_as_the_first() {
-        use crate::online::stash::stash_move;
+        use crate::online::server::stash::stash_move;
         let path = temp("stash-again");
         let mut w = world(&path);
         let mut ops = Ops::default();
@@ -1452,7 +1452,7 @@ mod tests {
     /// is refused the rest; nothing is made twice and the database ends as the world.
     #[test]
     fn two_actions_on_one_container_in_one_frame() {
-        use crate::online::stash::stash_move;
+        use crate::online::server::stash::stash_move;
         let path = temp("one-frame");
         let mut w = world(&path);
         let mut ops = Ops::default();
@@ -1479,7 +1479,7 @@ mod tests {
     /// nothing but when the answers go.
     #[test]
     fn the_same_commands_end_the_same_at_30_and_5_frames_a_second() {
-        use crate::online::stash::stash_move;
+        use crate::online::server::stash::stash_move;
         // (when heard, slot, serial, put, item, count)
         let heard: [(f32, u8, u32, bool, u32, i32); 8] = [
             (0.010, 1, 1, false, CAPS, 4),

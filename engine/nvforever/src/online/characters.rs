@@ -58,7 +58,6 @@
 
 use super::OnlineState;
 use bevy::prelude::*;
-use fnv_sim::inventory::Extra;
 use fnv_sim::FormId;
 use nvf_net::net;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -126,18 +125,18 @@ pub struct Kept {
     pub heard: Vec<(SessionId, net::Progress)>,
     /// The client: the server answered (a character put on, or none kept), and when this
     /// client last sent its own.
-    ready: Option<Instant>,
-    sent: Option<Instant>,
-    asked: Option<Instant>,
+    pub(crate) ready: Option<Instant>,
+    pub(crate) sent: Option<Instant>,
+    pub(crate) asked: Option<Instant>,
     serial: u32,
     /// The client: the kept character could not be put on; this run sends none, so the
     /// kept one is not replaced by a fresh one.
     broken: bool,
     /// The client: its character went as it left.
-    sent_leaving: bool,
+    pub(crate) sent_leaving: bool,
     /// The client: the level the server last gave or was asked for (§26.13), since when
     /// this game's level is above it, and when a level-up was last asked of the server.
-    level_known: Option<i32>,
+    pub(crate) level_known: Option<i32>,
     level_ahead: Option<Instant>,
     level_asked: Option<Instant>,
     /// The server: the containers the database keeps, read at start, for `online::stash`.
@@ -196,7 +195,7 @@ pub struct Kept {
     pub(super) fall_credit: std::collections::BTreeMap<SessionId, (f32, Instant)>,
     /// The client: its watch over its items (`online::holdings`), and the forged item of a
     /// test (`NVF_ONLINE_TEST_FORGE`) added.
-    tracker: super::holdings::Tracker,
+    pub(crate) tracker: super::holdings::Tracker,
     forged: bool,
     /// The client: its player died of a hurt of its own world and the server was told
     /// (once a death, until it is up again, §26.143).
@@ -235,7 +234,7 @@ pub struct Kept {
     /// The server: each player's character as last kept (read back, or sent and composed
     /// with the server's parts), its account's name, and whether it is still to be put on
     /// the player's stand-in (module notes).
-    last: std::collections::BTreeMap<SessionId, Last>,
+    pub(crate) last: std::collections::BTreeMap<SessionId, Last>,
     /// The server: the bank's accounts (`server::bank`, §26.59), read with the database.
     pub(in crate::online) banks: super::server::bank::Banks,
     /// The server: the properties the database kept (`server::housing`, §26.104), read
@@ -282,31 +281,10 @@ pub(super) enum Crime {
 /// A player's character as the server last kept it ([`Kept::last`]).
 pub(super) struct Last {
     name: String,
-    player: fnv_game::online::character::OnlineCharacter,
-    to_put: bool,
+    pub(crate) player: fnv_game::online::character::OnlineCharacter,
+    pub(crate) to_put: bool,
     /// Its character's public id, kept with it (§26.57).
     public: u32,
-}
-
-/// Take `n` of `item` off `inv`, the units with the mod flags `mods` first (the nearest to
-/// `condition` among them), then any (§26.41). The groups taken, those first.
-pub(in crate::online) fn take_like(inv: &mut fnv_sim::Inventory, item: FormId, n: i32, mods: u8, condition: Option<f32>) -> Vec<(Extra, i32)> {
-    use fnv_sim::inventory::Pick;
-    let want = condition.unwrap_or(1.0);
-    let best = inv.groups().filter(|(f, e, _)| *f == item && !e.live && e.mods == mods).map(|(_, e, _)| e).min_by(|a, b| (a.condition_or_whole() - want).abs().total_cmp(&(b.condition_or_whole() - want).abs()));
-    let mut out = Vec::new();
-    if let Some(e) = best {
-        out = inv.take_at(item, n, Pick::row(e.condition, mods));
-    }
-    let left = n - out.iter().map(|g| g.1).sum::<i32>();
-    if left > 0 {
-        out.extend(inv.take_at(item, left, Pick { condition: None, mods: Some(mods) }));
-    }
-    let left = n - out.iter().map(|g| g.1).sum::<i32>();
-    if left > 0 {
-        out.extend(inv.take(item, left));
-    }
-    out
 }
 
 impl Kept {
@@ -650,17 +628,6 @@ pub(super) fn held(online_state: &OnlineState, chars: &crate::online::ServerChar
     held_by(&chars.characters, online_state.peers.stand_in(id), world, id, form)
 }
 
-/// [`held`], with the player's stand-in `actor`.
-/// The mod flags of the unit of `weapon` player `id`'s stand-in has in use (§26.37).
-pub(super) fn mods_held(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_>, id: SessionId, weapon: FormId) -> u8 {
-    let Some(last) = k.last.get(&id) else { return 0 };
-    let inv = match actor.filter(|_| !last.to_put).and_then(|a| world.peek(a)) {
-        Some(s) => s.inventory.as_ref(),
-        None => last.player.actor.inventory.as_ref(),
-    };
-    inv.map_or(0, |i| i.mods_in_use(weapon))
-}
-
 pub(super) fn held_by(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<'_>, id: SessionId, form: u32) -> Option<i32> {
     let last = k.last.get(&id)?;
     let inv = match actor.filter(|_| !last.to_put).and_then(|a| world.peek(a)) {
@@ -676,7 +643,7 @@ pub(in crate::online) fn store_path() -> Option<std::path::PathBuf> {
 }
 
 /// `bytes` as the parts of `serial` for player `to` (`nvf_net::parts`).
-fn parts(to: SessionId, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
+pub(crate) fn parts(to: SessionId, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
     let to = to.slot();
     let chunks = nvf_net::parts::pack(bytes);
     let total = chunks.len() as u16;
@@ -686,18 +653,18 @@ fn parts(to: SessionId, serial: u32, bytes: &[u8]) -> Vec<net::Progress> {
 /// What a `CharSync` carries: the items as the server holds them (counts by form), and,
 /// for a progression the server answers (stage 3), the character and its attributes.
 #[derive(Debug, Default, PartialEq)]
-struct SyncBody {
-    items: std::collections::BTreeMap<u32, i32>,
-    character: Option<fnv_game::online::character::Character>,
-    special: Option<std::collections::BTreeMap<String, f32>>,
+pub(crate) struct SyncBody {
+    pub(crate) items: std::collections::BTreeMap<u32, i32>,
+    pub(crate) character: Option<fnv_game::online::character::Character>,
+    pub(crate) special: Option<std::collections::BTreeMap<String, f32>>,
     /// The server's needs (§26.31, `needs::ORDER`), which the player's game takes. An older
     /// game reads past it.
-    needs: Option<[f64; 4]>,
+    pub(crate) needs: Option<[f64; 4]>,
 }
 
 impl SyncBody {
     /// As JSON: `items`, and `character` and `special` when it has them.
-    fn to_bytes(&self) -> Vec<u8> {
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let mut v = serde_json::json!({ "items": self.items });
         if let Some(c) = &self.character {
             v["character"] = serde_json::to_value(c).unwrap_or_default();
@@ -712,7 +679,7 @@ impl SyncBody {
     }
 
     /// [`SyncBody::to_bytes`] read back.
-    fn from_bytes(b: &[u8]) -> Result<SyncBody, String> {
+    pub(crate) fn from_bytes(b: &[u8]) -> Result<SyncBody, String> {
         let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| e.to_string())?;
         let items = serde_json::from_value(v.get("items").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
         let character = v.get("character").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
@@ -728,7 +695,7 @@ impl SyncBody {
 }
 
 /// A [`SyncBody`] as the parts of a `CharSync` (`online::holdings`).
-fn sync_parts(to: SessionId, serial: u32, body: &SyncBody) -> Vec<net::Progress> {
+pub(crate) fn sync_parts(to: SessionId, serial: u32, body: &SyncBody) -> Vec<net::Progress> {
     let to = to.slot();
     let bytes = body.to_bytes();
     let chunks = nvf_net::parts::pack(&bytes);
@@ -1315,7 +1282,7 @@ fn server_holdings(
 
 /// The server's copy of player `id`'s whole character: its stand-in's (when it is on it)
 /// with the character the server keeps, else its last kept.
-fn server_character(k: &Kept, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) -> Option<fnv_game::online::character::OnlineCharacter> {
+pub(crate) fn server_character(k: &Kept, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) -> Option<fnv_game::online::character::OnlineCharacter> {
     let last = k.last.get(&id)?;
     match actor.filter(|_| !last.to_put).and_then(|a| copy_of_stand_in(rt, sim, a)) {
         Some(c) => Some(fnv_game::online::character::OnlineCharacter { character: last.player.character.clone(), heading_deg: last.player.heading_deg, pitch_deg: last.player.pitch_deg, ..c }),
@@ -1335,14 +1302,6 @@ pub(super) fn pocket_chance(k: &Kept, id: SessionId, actor: Option<FormId>, rt: 
         })
     })
     .map(|r| r.0)
-}
-
-/// `f` on player `id`'s character as the game's player (`OnlineCharacter::as_player`), which
-/// keeps nothing of what `f` does to it: a reading of its skills and items by the game's
-/// rules (`online::server::checks`).
-pub(super) fn as_character<R>(k: &Kept, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> R) -> Result<R, String> {
-    let base = server_character(k, id, actor, rt, sim).ok_or("no character known")?;
-    nvf_play::script::with_world(rt, sim, |rt| base.as_player(&mut rt.game, f)).map(|r| r.0)
 }
 
 /// `f` on player `id`'s character by the game's rules (`OnlineCharacter::as_player`): taken
@@ -1693,7 +1652,7 @@ fn god() -> bool {
 }
 
 /// `NVF_ONLINE_TEST_FORGE`'s `items:<form>:<count>` (the form in hex).
-fn forge_of(v: &str) -> Option<(u32, i32)> {
+pub(crate) fn forge_of(v: &str) -> Option<(u32, i32)> {
     let mut it = v.trim().split(':');
     if it.next()? != "items" {
         return None;
@@ -2105,117 +2064,5 @@ pub fn send_on_leaving(
         for what in out {
             link.send_progress(what);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A drop takes the unit the player's game says it dropped (§26.41): the modded one
-    /// among plain ones, the nearest in condition, else any.
-    /// A client welcomed anew by a server that started again asks for its character
-    /// again and sends no intents until the server's copy is on (§26.53); its intents'
-    /// numbers go on. A first welcome changes nothing.
-    #[test]
-    fn a_server_started_again_is_asked_for_the_character_again() {
-        let mut k = Kept::default();
-        k.server_anew();
-        assert!(k.ready.is_none() && k.asked.is_none());
-        k.ready = Some(Instant::now());
-        k.sent = Some(Instant::now());
-        k.asked = Some(Instant::now());
-        k.sent_leaving = true;
-        k.level_known = Some(7);
-        k.tracker.serial = 41;
-        k.trade_takes.insert(3, vec![(0x0F, 10)]);
-        k.server_anew();
-        assert!(k.ready.is_none(), "not ready: client_holdings sends no intents, the character is asked for");
-        assert!(k.asked.is_none() && k.sent.is_none() && !k.sent_leaving && k.level_known.is_none() && k.trade_takes.is_empty());
-        assert_eq!(k.tracker.serial, 41);
-    }
-
-    #[test]
-    fn a_drop_takes_the_unit_told() {
-        const GUN: FormId = FormId(0x7EA24);
-        let mut inv = fnv_sim::Inventory::new();
-        inv.add(GUN, 3);
-        inv.add_extra(GUN, 1, Extra { mods: 7, condition: Some(0.4), ..Default::default() });
-        inv.add_extra(GUN, 1, Extra { mods: 7, condition: Some(0.9), ..Default::default() });
-        let took = take_like(&mut inv, GUN, 1, 7, Some(0.85));
-        assert_eq!(took, vec![(Extra { mods: 7, condition: Some(0.9), ..Default::default() }, 1)]);
-        let took = take_like(&mut inv, GUN, 2, 7, Some(0.85));
-        assert_eq!(took.iter().map(|g| (g.0.mods, g.1)).collect::<Vec<_>>(), vec![(7, 1), (0, 1)]);
-        assert_eq!(inv.count(GUN), 2);
-    }
-
-    #[test]
-    fn a_character_goes_in_parts_and_comes_back_whole_in_any_order() {
-        let bytes: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
-        let sent = parts(SessionId::new(3, 1), 9, &bytes);
-        assert!(sent.len() > 1);
-        let mut r = nvf_net::parts::Reassembly::default();
-        let mut whole = None;
-        for p in sent.into_iter().rev() {
-            if let net::Progress::CharacterPart { serial, index, total, bytes, .. } = p {
-                whole = r.take(3, serial, index, total, bytes).or(whole);
-            }
-        }
-        assert_eq!(whole.as_deref(), Some(&bytes[..]));
-    }
-
-    /// A test's forged item reads from its setting.
-    #[test]
-    fn a_forge_setting_reads() {
-        assert_eq!(forge_of("items:15169:3"), Some((0x15169, 3)));
-        assert_eq!(forge_of("items:0x0000000F:250"), Some((0xF, 250)));
-        assert_eq!(forge_of("items:15169:0"), None);
-        assert_eq!(forge_of("caps:1:1"), None);
-    }
-
-    /// A sync goes in parts and reads back as the server's counts.
-    #[test]
-    fn a_sync_reads_back_as_the_servers_counts() {
-        let counts: std::collections::BTreeMap<u32, i32> = [(0xF, 250), (0x15169, 3)].into_iter().collect();
-        let mut r = nvf_net::parts::Reassembly::default();
-        let mut whole = None;
-        let body = SyncBody { items: counts.clone(), ..Default::default() };
-        for p in sync_parts(SessionId::new(2, 1), 5, &body) {
-            if let net::Progress::CharSync { serial, index, total, bytes, .. } = p {
-                whole = r.take(0, serial, index, total, bytes).or(whole);
-            }
-        }
-        assert_eq!(SyncBody::from_bytes(&whole.unwrap()).unwrap(), body);
-        // With the character and its attributes.
-        let whole = SyncBody { items: counts, character: Some(fnv_game::online::character::Character { level: Some(7), xp: 2100.0, ..Default::default() }), special: Some([("Strength".to_string(), 6.0)].into_iter().collect()), needs: Some([10.0, 120.5, 40.0, 0.0]) };
-        assert_eq!(SyncBody::from_bytes(&whole.to_bytes()).unwrap(), whole);
-    }
-
-    /// A character's items go out as rows and come back as the same inventory groups,
-    /// worn, damaged and modded ones apart; one kept before rows keeps its own.
-    #[test]
-    fn a_characters_items_are_rows_and_come_back_as_they_were() {
-        let mut inv = fnv_sim::Inventory::new();
-        inv.add(FormId(0x0000_000F), 250);
-        inv.add_extra(FormId(0x0000_0E3D), 1, fnv_sim::inventory::Extra { condition: Some(0.4), equipped: true, mods: 2, ..Default::default() });
-        inv.add_extra(FormId(0x0000_0E3D), 2, fnv_sim::inventory::Extra { condition: Some(1.0), ..Default::default() });
-        let mut player: fnv_game::online::character::OnlineCharacter = serde_json::from_value(serde_json::json!({
-            "slot": 2,
-            "actor": { "base": "0x00000007", "cell": null, "pos": [0.0, 0.0, 0.0], "rot": [0.0, 0.0, 0.0], "enabled": true, "deleted": false, "count": 1, "open": false },
-            "character": {},
-        }))
-        .unwrap();
-        player.character.level = Some(4);
-        player.character.xp = 812.0;
-        player.actor.inventory = Some(inv.clone());
-        let row = split_items(player.clone());
-        assert_eq!((row.level, row.xp, row.items.len()), (4, 812.0, 3));
-        assert!(!String::from_utf8_lossy(&row.state).contains("inventory\":{"), "the state keeps no items");
-        let back = join_items(&row).unwrap();
-        assert_eq!(back.actor.inventory.as_ref().map(|i| i.groups().collect::<Vec<_>>()), Some(inv.groups().collect()));
-        assert_eq!(back, player);
-        // Schema 1's row: its items in its state, no rows.
-        let old = nvf_store::CharacterRow { state: serde_json::to_vec(&player).unwrap(), level: 0, xp: 0.0, items: Vec::new(), account: None, rev: 0, id: 0 };
-        assert_eq!(join_items(&old).unwrap(), player);
     }
 }

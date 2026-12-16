@@ -326,7 +326,7 @@ impl Banks {
     /// (module notes).
     pub fn load(&mut self, s: &nvf_store::Store) -> Result<(), nvf_store::Error> {
         for (account, rows) in s.banks()? {
-            self.accounts.insert(account, crate::online::stash::inventory_of(&rows));
+            self.accounts.insert(account, crate::online::server::stash::inventory_of(&rows));
         }
         self.recent = s.bank_recent(RECENT)?.into_iter().map(|(a, l)| (a, l.into())).collect();
         self.frozen = s.bank_frozen()?.into_iter().collect();
@@ -347,7 +347,7 @@ impl Banks {
             let Some((a, bank)) = owner.split_once(':') else { continue };
             let Ok(a) = a.parse::<u32>() else { continue };
             let b = self.bank_no(bank);
-            self.vaults.insert((a, b), crate::online::stash::inventory_of(&rows));
+            self.vaults.insert((a, b), crate::online::server::stash::inventory_of(&rows));
         }
         self.placed_vaults = s.meta(META_VAULTS)?.map(|v| v.split(',').filter_map(|e| e.split_once('=')).filter_map(|(r, b)| Some((u32::from_str_radix(r.trim().trim_start_matches("0x"), 16).ok()?, b.trim().to_string()))).collect()).unwrap_or_default();
         self.placed_bankers = s.meta(META_BANKERS)?.map(|v| v.split(',').filter_map(|e| e.split_once('=')).filter_map(|(r, b)| Some((u32::from_str_radix(r.trim().trim_start_matches("0x"), 16).ok()?, b.trim().to_string()))).collect()).unwrap_or_default();
@@ -744,7 +744,7 @@ fn read_db<T: Send + 'static>(store: Option<&nvf_store::StoreThread>, f: impl Fn
 /// What the console's `bank` command needs of the server.
 pub(in crate::online) struct Console<'a, 'w> {
     pub ops: &'a mut Ops,
-    pub kept: &'a mut crate::online::characters::Kept,
+    pub kept: &'a mut crate::online::server::characters::Kept,
     pub world: Option<&'a mut fnv_sim::World<'w>>,
     pub actors: BTreeMap<SessionId, Option<fnv_sim::FormId>>,
     /// The session and account of the player `<player>` names, when it is on the server.
@@ -904,7 +904,7 @@ mod tests {
                 Holder::Player(_) => self.name.clone(),
                 Holder::Bank(a) => Some(a.to_string()),
                 Holder::Vault(a, b) => Some(self.banks.vault_owner(a, b)),
-                Holder::Container(c) => Some(crate::online::stash::owner(c.0)),
+                Holder::Container(c) => Some(crate::online::server::stash::owner(c.0)),
             }
         }
         fn commit(&self, op: nvf_store::Operation) -> Option<Receiver<nvf_store::CommitAnswer>> {
@@ -1074,7 +1074,7 @@ mod tests {
     /// is the same.
     #[test]
     fn a_vault_is_each_characters_own_at_each_bank_and_kept_once() {
-        use crate::online::stash::stash_move;
+        use crate::online::server::stash::stash_move;
         let path = temp("vault");
         let mut w = world(&path, 100);
         w.player.add(FormId(STIM), 5);

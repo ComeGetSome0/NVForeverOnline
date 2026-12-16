@@ -806,7 +806,7 @@ pub(in crate::online) fn housing_server(
     mut chars: ResMut<crate::online::ServerCharacters>,
     mut persist: ResMut<crate::online::PersistenceQueue>,
     sessions: Res<crate::online::Sessions>,
-    parties: Res<crate::online::party::Parties>,
+    parties: Res<crate::online::server::party::Parties>,
     mut housing: ResMut<Housing>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,

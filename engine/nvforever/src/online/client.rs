@@ -7,6 +7,27 @@ use super::*;
 pub(super) mod revive;
 pub(super) mod syncing;
 pub(super) mod world;
+pub(super) mod replication;
+pub(super) mod content_http;
+pub(super) mod plugins;
+pub(super) mod leave;
+pub(super) mod faction_tags;
+pub(super) mod houses;
+pub(super) mod script_windows;
+pub(super) mod accounts;
+pub(super) mod life;
+pub(super) mod party;
+pub(super) mod plugin_sync;
+pub(super) mod stash;
+pub(super) mod terminals;
+pub(super) mod voice;
+pub(super) mod chat;
+pub(super) mod gm;
+pub(super) mod zones;
+pub(super) mod standing;
+pub(super) mod trade;
+pub(super) mod creation;
+pub(super) mod wagers;
 
 /// A player's game's systems, in the frame's order ([`OnlineSet`]).
 pub(super) fn add(app: &mut App) {
@@ -41,17 +62,17 @@ pub(super) fn add(app: &mut App) {
         // The game master window's role and asks (`gm`, §26.26).
         .add_systems(Update, gm::gm_client.after(replication::replicate))
         // This player's party as the server says it, and its asks (`party`, §26.84).
-        .add_systems(Update, super::party::party_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
+        .add_systems(Update, party::party_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         // The houses as the server tells them, for the panel at a house's door, and what
         // this player buys there (`houses`, §26.119).
-        .add_systems(Update, super::houses::houses_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
+        .add_systems(Update, houses::houses_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         // Each player's faction as the server tells it, for the line over its name tag, and
         // the key's ask for the factions' window (`faction_tags`, §26.123).
-        .add_systems(Update, super::faction_tags::factions_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
-        .add_systems(Update, super::script_windows::windows_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
+        .add_systems(Update, faction_tags::factions_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
+        .add_systems(Update, script_windows::windows_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         // The server's own terminals: its list, its pages and what this player chooses
         // (`terminals`, §26.59).
-        .add_systems(Update, super::terminals::terminals_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
+        .add_systems(Update, terminals::terminals_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         .add_systems(Update, trade::trades_client.after(replication::replicate))
         // What this player stakes, wins and trades (`wagers`, §26.6).
         .add_systems(Update, wagers::wagers_client.after(replication::replicate).before(characters::keep_characters))
@@ -61,7 +82,7 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, standing::standing_client.after(replication::replicate))
         // Voice chat (`voice`, §26.145): this player's voice sent, the others' heard and their
         // mouths moved.
-        .add_systems(Update, super::voice::voice_client.after(replication::replicate).after(take_events))
+        .add_systems(Update, voice::voice_client.after(replication::replicate).after(take_events))
         // The server's plugins checked and fetched before the log-in (`plugin_sync`).
         .add_systems(Update, plugin_sync::plugin_sync_client.after(replication::replicate).before(accounts::accounts_client).before(syncing::syncing))
         // The accounts (`accounts`): a log-in before a character is kept.
