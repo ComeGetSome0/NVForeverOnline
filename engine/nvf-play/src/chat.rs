@@ -39,9 +39,9 @@ const KEPT_OPEN: usize = 12;
 /// The longest line typed, characters.
 const TYPED_MAX: usize = 180;
 const LEFT: f32 = 24.0;
-/// Over the status effects' row (`crate::hud_effects`, §26.148), which stands on the
-/// health piece; 190 before it.
-const BOTTOM: f32 = crate::hud_effects::TOP + 8.0;
+/// The lowest the lines start; over the status effects' list when it reaches higher
+/// (`crate::hud_effects::EffectsTop`, §26.148, §26.151).
+const BOTTOM: f32 = 190.0;
 const LINE_H: f32 = 22.0;
 const WIDTH: f32 = 640.0;
 
@@ -256,7 +256,7 @@ fn input(mut chat: ResMut<ChatBox>, keys: Res<ButtonInput<KeyCode>>, capture: Op
 }
 
 /// What is drawn: the lines shown (with their strength in tenths) and the typing line.
-type Drawn = (Vec<(String, u8, u8)>, Option<String>);
+type Drawn = (Vec<(String, u8, u8)>, Option<String>, u32);
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
@@ -269,6 +269,7 @@ fn draw(
     formats: Option<Res<CompressedImageFormatSupport>>,
     roots: Query<Entity, With<ChatRoot>>,
     mut last: Local<Option<Drawn>>,
+    effects: Option<Res<crate::hud_effects::EffectsTop>>,
 ) {
     let now = time.elapsed_secs();
     let shown: Vec<(String, u8, u8)> = if !chat.on {
@@ -287,7 +288,9 @@ fn draw(
             .collect()
     };
     let typing = chat.open.then(|| format!("[{}] {}_", channel_name(chat.channel), chat.typed));
-    let key = (shown.clone(), typing.clone());
+    // Over the status effects' list (§26.151).
+    let bottom = BOTTOM.max(effects.map_or(0.0, |t| t.0 + 8.0)).round();
+    let key = (shown.clone(), typing.clone(), bottom as u32);
     if last.as_ref() == Some(&key) {
         return;
     }
@@ -308,7 +311,7 @@ fn draw(
     let rows = shown.len() + usize::from(typing.is_some());
     let height = rows as f32 * LINE_H + 8.0;
     commands
-        .spawn((ChatRoot, Node { position_type: PositionType::Absolute, left: u(LEFT), bottom: u(BOTTOM), width: u(WIDTH), height: u(height), ..default() }, GlobalZIndex(70), Pickable::IGNORE, BackgroundColor(Color::BLACK.with_alpha(if chat.open { 0.45 } else { 0.0 }))))
+        .spawn((ChatRoot, Node { position_type: PositionType::Absolute, left: u(LEFT), bottom: u(bottom), width: u(WIDTH), height: u(height), ..default() }, GlobalZIndex(70), Pickable::IGNORE, BackgroundColor(Color::BLACK.with_alpha(if chat.open { 0.45 } else { 0.0 }))))
         .with_children(|p| {
             let mut y = 4.0;
             for (t, kind, strength) in &shown {

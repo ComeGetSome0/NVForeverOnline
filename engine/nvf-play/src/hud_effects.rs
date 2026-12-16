@@ -1,7 +1,8 @@
-//! The status effects over the health piece: a row of pictures, one for each thing
-//! taking effect on the player now, with the time it has left under it (the owner,
-//! 2026-12-16: "over the HP, a panel of status effects, so that it is seen which effects
-//! are on us"). NVForever's own piece [design: the original's HUD has none; the Pip-Boy's
+//! The status effects over the health piece: a list, one row for each thing taking
+//! effect on the player now, its picture, name and time left (the owner, 2026-12-16:
+//! "over the HP, a panel of status effects, so that it is seen which effects are on us";
+//! redrawn the same day after the owner's reference, a list of "picture in an amber box,
+//! name, 1:25"). NVForever's own piece [design: the original's HUD has none; the Pip-Boy's
 //! STATS > EFFECTS list is where it shows them].
 //!
 //! - **What is shown** ([`gather`]): the player's active effects that are not held
@@ -11,22 +12,21 @@
 //!   (SPEL of those types: the withdrawal), a weapon's effect a hit left (ENCH of type
 //!   Weapon: poison, burning). Abilities (perks, the needs' and radiation's stages, which
 //!   the words beside "HP" show, `crate::hud_needs`) are left out.
-//! - **Each picture**: the item's or spell's picture (its ICON, else its first base
-//!   effect's), in the HUD's colour, red for a harmful one ([`Shown::harmful`]: all its
-//!   base effects Detrimental, or an addiction, disease, poison or weapon's effect); with
-//!   no picture, the name's first letters in its box. Under it the time left
-//!   ([`time_text`]); one that lasts until cured (an addiction) has none.
-//! - **Order**: the harmful first, then the soonest to end; at most [`MOST`], the rest
-//!   counted as "+n".
-//! - **Place**: over the health piece's top, from its compass's left
+//! - **Each row**: a square of the HUD's colour with the item's or spell's picture (its
+//!   ICON, else its first base effect's) dark on it, or the name's first letters; then
+//!   its name (the record's FULL, as the load order spells it) and the time left
+//!   ([`time_text`]) in the HUD's colour, shadowed; one that lasts until cured (an
+//!   addiction) has no time.
+//! - **Order**: the harmful first ([`Shown::harmful`]), then the soonest to end; at most
+//!   [`MOST`] rows, the rest counted as "+n".
+//! - **Place**: from just over the health piece's top upwards, from its compass's left
 //!   (`crate::hud`), hidden with the HUD (and with the Hide HUD key's needs part). The
-//!   online chat starts above it (`crate::chat`).
+//!   online chat's lines start over the list ([`EffectsTop`], `crate::chat`).
 //!
 //! Log: `hud effects: ...` when the row changes (names and seconds rounded to tens).
 
 use crate::hud::{HudHidden, HudSet, HudView, HP_PANEL, MARGIN_X, MARGIN_Y};
 use crate::interface::{amber, at, bc_supported, u, Pictures};
-use crate::reticle::crime_colour;
 use crate::script::ScriptState;
 use crate::start_menu::{text, Faces};
 use crate::PlaySet;
@@ -37,22 +37,42 @@ use fnv_game::game::ActiveEffect;
 use fnv_sim::FormId;
 use nvf_assets::GameData;
 
-/// A picture's box, the step from one to the next and the time line's height under it,
-/// in interface units [design]. The step leaves room for a time as wide as "4:55" (at 42
-/// two such times ran into each other, batch 15).
-const SLOT: f32 = 36.0;
-const STEP: f32 = 50.0;
-const TIME_H: f32 = 18.0;
+/// A row: the picture's box (a square of the HUD's colour), the step from one row to
+/// the next, the words' left and their line, in interface units [design: the owner's
+/// reference of 2026-12-16, a list of rows "picture in an amber box, name, time"].
+const BOX: f32 = 30.0;
+const ROW: f32 = 36.0;
+const WORDS_X: f32 = BOX + 10.0;
+const WORDS_BASE: f32 = 21.0;
 /// The picture inside its box [design].
-const PICTURE: f32 = 30.0;
-/// The row's left, in line with the compass window's (20 in from the health piece's
+const PICTURE: f32 = 26.0;
+/// The space between the name and the time [design].
+const GAP: f32 = 16.0;
+/// The picture's colour on the box: the HUD's colour's dark [design: the reference's dark
+/// pictures on amber].
+const DARK: Color = Color::srgba(0.07, 0.05, 0.02, 1.0);
+/// The list's left, in line with the compass window's (20 in from the health piece's
 /// left, `crate::hud` `COMPASS_AT`), and its bottom, just over the health piece [design].
 const LEFT: f32 = MARGIN_X + 20.0;
-pub(crate) const BOTTOM: f32 = MARGIN_Y + HP_PANEL.y + 4.0;
-/// The row's height: where the online chat may start (`crate::chat`).
-pub(crate) const TOP: f32 = BOTTOM + SLOT + TIME_H;
-/// The most pictures in the row [design].
-pub const MOST: usize = 10;
+pub(crate) const BOTTOM: f32 = MARGIN_Y + HP_PANEL.y + 6.0;
+/// The most rows in the list [design].
+pub const MOST: usize = 8;
+
+/// The list's top now, in interface units from the view's bottom: where the online chat's
+/// lines start over it (`crate::chat`); the bottom alone with no rows.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct EffectsTop(pub f32);
+
+impl Default for EffectsTop {
+    fn default() -> Self {
+        EffectsTop(BOTTOM)
+    }
+}
+
+/// The list's height for `rows` rows (the "+n" row counted in) [design].
+pub fn list_height(rows: usize) -> f32 {
+    rows as f32 * ROW
+}
 
 /// SPEL types that are shown: 1 Disease, 5 Poison, 10 Addiction [documented: xEdit
 /// wbDefinitionsFNV.pas SPEL, `fnv_game::data::GameData::spell_types`].
@@ -128,17 +148,16 @@ fn lasting_aid(effects: &[ActiveEffect], player: FormId, source: FormId) -> bool
     effects.iter().any(|e| e.target == player && e.source == source && e.permanent && !e.inactive)
 }
 
-/// The time under a picture: seconds under a minute ("45s"), minutes and seconds under ten
-/// minutes ("3:05"), minutes under an hour ("12m"), else hours ("2h"); nothing for one that
-/// lasts [design].
+/// The time beside a name: minutes and seconds under an hour ("0:45", "12:30"), else
+/// hours, minutes and seconds ("2:05:00"); nothing for one that lasts [design: the owner's
+/// reference writes "1:25"].
 pub fn time_text(left: Option<f64>) -> String {
     let Some(left) = left else { return String::new() };
     let s = left.ceil().max(0.0) as u64;
-    match s {
-        0..=59 => format!("{s}s"),
-        60..=599 => format!("{}:{:02}", s / 60, s % 60),
-        600..=3599 => format!("{}m", s / 60),
-        _ => format!("{}h", s / 3600),
+    if s < 3600 {
+        format!("{}:{:02}", s / 60, s % 60)
+    } else {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     }
 }
 
@@ -166,7 +185,7 @@ pub struct HudEffectsPlugin;
 
 impl Plugin for HudEffectsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, draw.after(HudSet).in_set(PlaySet::Ui));
+        app.init_resource::<EffectsTop>().add_systems(Update, draw.after(HudSet).in_set(PlaySet::Ui));
     }
 }
 
@@ -191,7 +210,7 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     (mut forms, mut pictures, mut faces, mut last): (Local<Option<crate::pipboy::stats::read::Forms>>, Local<Option<Pictures>>, Local<Option<Faces>>, Local<Option<Drawn>>),
-    (roots, mut rebuild): (Query<Entity, With<EffectsRoot>>, crate::interface::HudRebuild),
+    (roots, mut rebuild, mut top): (Query<Entity, With<EffectsRoot>>, crate::interface::HudRebuild, ResMut<EffectsTop>),
 ) {
     let _hud = crate::interface::hud_units();
     let rebuilt = rebuild.stale();
@@ -218,6 +237,7 @@ fn draw(
     }
     *last = Some(now.clone());
     if now.slots.is_empty() {
+        top.set_if_neq(EffectsTop::default());
         return;
     }
     let bc = bc_supported(formats.as_deref());
@@ -226,12 +246,20 @@ fn draw(
     }
     let pictures = pictures.get_or_insert_with(|| Pictures::load(data.as_deref()));
     let faces = faces.get_or_insert_with(|| Faces::load(data.as_deref(), &mut images, bc));
-    let width = now.slots.len() as f32 * STEP + if now.more > 0 { STEP } else { 0.0 };
-    let root = Node { position_type: PositionType::Absolute, left: u(LEFT), bottom: u(BOTTOM), width: u(width), height: u(SLOT + TIME_H), ..default() };
+    let rows = now.slots.len() + usize::from(now.more > 0);
+    top.set_if_neq(EffectsTop(BOTTOM + list_height(rows)));
+    let colour = amber(255.0);
+    let width = |t: &str| faces.small.font.lines(t, None).first().map_or(0.0, |l| l.width);
+    // A line of words with a dark shadow under it, so that it reads over a bright sky
+    // [design: the reference's words are outlined].
+    let words = |p: &mut ChildSpawnerCommands, t: &str, x: f32, y: f32| {
+        text(p, &faces.small, t, x + 1.5, y + WORDS_BASE + 1.5, Color::BLACK.with_alpha(0.8));
+        text(p, &faces.small, t, x, y + WORDS_BASE, colour);
+    };
+    let root = Node { position_type: PositionType::Absolute, left: u(LEFT), bottom: u(BOTTOM), width: u(480.0), height: u(list_height(rows)), ..default() };
     commands.spawn((EffectsRoot, root, GlobalZIndex(60), Pickable::IGNORE)).with_children(|p| {
-        for (i, (source, time, harmful)) in now.slots.iter().enumerate() {
-            let x = i as f32 * STEP;
-            let colour = if *harmful { crime_colour() } else { amber(255.0) };
+        for (i, (source, time, _)) in now.slots.iter().enumerate() {
+            let y = i as f32 * ROW;
             // The name and picture: the source's, else its first base effect's picture.
             let (name, icon) = match forms.as_mut() {
                 Some(f) => {
@@ -241,31 +269,27 @@ fn draw(
                 }
                 None => (g.data.name(*source), None),
             };
-            let mut slot = at(x, 0.0, SLOT, SLOT);
-            slot.border = UiRect::all(u(1.0));
-            p.spawn((slot, BorderColor::all(colour.with_alpha(0.8)), BackgroundColor(Color::BLACK.with_alpha(0.45)))).with_children(|b| {
-                let pad = (SLOT - 2.0 - PICTURE) / 2.0;
+            let name = if name.trim().is_empty() { g.data.name(*source) } else { name };
+            p.spawn((at(0.0, y, BOX, BOX), BackgroundColor(colour))).with_children(|b| {
+                let pad = (BOX - PICTURE) / 2.0;
                 let picture = icon.as_deref().and_then(|i| pictures.picture(i, data.as_deref(), &mut images, bc));
                 match picture {
                     Some((image, rect)) => {
-                        b.spawn((at(pad, pad, PICTURE, PICTURE), ImageNode { rect, color: colour, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
+                        b.spawn((at(pad, pad, PICTURE, PICTURE), ImageNode { rect, color: DARK, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
                     }
                     None => {
                         let letters = initials(&name);
-                        let w = faces.small.font.lines(&letters, None).first().map_or(0.0, |l| l.width);
-                        text(b, &faces.small, &letters, ((SLOT - 2.0 - w) / 2.0).max(0.0), SLOT * 0.62, colour);
+                        text(b, &faces.small, &letters, ((BOX - width(&letters)) / 2.0).max(0.0), WORDS_BASE, DARK);
                     }
                 }
             });
+            words(p, &name, WORDS_X, y);
             if !time.is_empty() {
-                let w = faces.small.font.lines(time, None).first().map_or(0.0, |l| l.width);
-                p.spawn(at(x, SLOT, SLOT, TIME_H)).with_children(|t| text(t, &faces.small, time, (SLOT - w) / 2.0, TIME_H * 0.85, colour));
+                words(p, time, WORDS_X + width(&name) + GAP, y);
             }
         }
         if now.more > 0 {
-            let x = now.slots.len() as f32 * STEP;
-            let more = format!("+{}", now.more);
-            p.spawn(at(x, 0.0, SLOT, SLOT)).with_children(|t| text(t, &faces.small, &more, 2.0, SLOT * 0.62, amber(255.0)));
+            words(p, &format!("+{}", now.more), WORDS_X, now.slots.len() as f32 * ROW);
         }
     });
 }
@@ -342,13 +366,13 @@ mod tests {
     }
 
     #[test]
-    fn time_reads_as_seconds_minutes_or_hours() {
+    fn time_reads_as_minutes_and_seconds_or_hours() {
         assert_eq!(time_text(None), "");
-        assert_eq!(time_text(Some(0.2)), "1s");
-        assert_eq!(time_text(Some(45.0)), "45s");
-        assert_eq!(time_text(Some(185.0)), "3:05");
-        assert_eq!(time_text(Some(725.0)), "12m");
-        assert_eq!(time_text(Some(7300.0)), "2h");
+        assert_eq!(time_text(Some(0.2)), "0:01");
+        assert_eq!(time_text(Some(45.0)), "0:45");
+        assert_eq!(time_text(Some(85.0)), "1:25");
+        assert_eq!(time_text(Some(725.0)), "12:05");
+        assert_eq!(time_text(Some(7500.0)), "2:05:00");
     }
 
     #[test]
