@@ -38,7 +38,7 @@
 //!
 //! Log: `ops: ...`.
 
-use crate::online::characters::Kept;
+use crate::online::server::characters::Kept;
 use bevy::prelude::*;
 use fnv_game::online::ops::{Journal, Plan, Refusal};
 use fnv_sim::inventory::{Extra, Inventory};
@@ -734,7 +734,7 @@ fn apply(h: &mut impl Holdings, plan: &Plan<Holder>, how: &BTreeMap<(Holder, u32
         let Some(inv) = h.inventory(*hd) else { continue };
         let n = n.min(i64::from(i32::MAX)) as i32;
         let groups = match how.get(&(*hd, form)) {
-            Some(How::Like { mods, condition }) => crate::online::characters::take_like(inv, FormId(form), n, *mods, *condition),
+            Some(How::Like { mods, condition }) => crate::online::server::characters::take_like(inv, FormId(form), n, *mods, *condition),
             _ => inv.take(FormId(form), n),
         };
         let groups = fnv_sim::inventory::unequipped(groups);

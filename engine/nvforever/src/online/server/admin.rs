@@ -652,7 +652,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             let actor = online_state.peers.stand_in(session);
             let (sim, rt) = game(sim, script)?;
             let what = rest[args[0].len()..].trim();
-            use crate::online::characters::Grant;
+            use crate::online::server::characters::Grant;
             let grant = match word.to_ascii_lowercase().as_str() {
                 "xp" if args.len() == 2 => Grant::Xp(what.parse::<f64>().ok().filter(|n| n.is_finite() && n.abs() < 1e9).ok_or_else(|| format!("not an amount of XP: {what}"))?),
                 "level" if args.len() == 2 => Grant::Level(what.parse().map_err(|_| format!("not a level: {what}"))?),
@@ -836,7 +836,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             let scripted = std::env::var_os("NVF_NETBOT_SCRIPT").is_some();
             let mut child = std::process::Command::new(&exe)
                 .args([format!("localhost:{port}"), count.to_string(), secs.to_string(), spacing.to_string()])
-                .env("NVF_NETBOT_PASSWORD", crate::online::keys::netbot_password())
+                .env("NVF_NETBOT_PASSWORD", crate::online::server::keys::netbot_password())
                 .stdin(std::process::Stdio::null())
                 .stdout(if scripted { std::process::Stdio::piped() } else { std::process::Stdio::null() })
                 .stderr(std::process::Stdio::null())
@@ -924,7 +924,7 @@ const BANKER_FROM: &str = "VFSAtomicWranglerCashier";
 
 fn bank_plugin(update: bool) -> Result<String, String> {
     use fnv_esm::edit::{write_bases, NewBase, NewPlugin};
-    let master = crate::online::plugins::path_of(0).ok_or("no plugins loaded")?;
+    let master = crate::online::server::plugins::path_of(0).ok_or("no plugins loaded")?;
     if !master.file_name().is_some_and(|n| n.eq_ignore_ascii_case("FalloutNV.esm")) {
         return Err(format!("the first plugin is {}, not FalloutNV.esm", master.display()));
     }
@@ -1195,7 +1195,7 @@ fn orphans_text(orphans: &[String]) -> String {
 fn clear_orphans(online_state: &mut OnlineState, chars: &crate::online::ServerCharacters, persist: &crate::online::PersistenceQueue, sim: Option<&nvf_play::sim::SimState>) -> Result<String, String> {
     let sim = sim.ok_or("the server's world is not running yet")?;
     let store = chars.characters.store().ok_or("the server keeps no database")?;
-    let path = crate::online::characters::store_path().ok_or("the database's file is not known")?;
+    let path = crate::online::server::characters::store_path().ok_or("the database's file is not known")?;
     let still = |name: &String| {
         name.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|c| FormId(c).is_dynamic() && !persist.placed.is_kept(c) && sim.world.peek(FormId(c)).is_none())
     };

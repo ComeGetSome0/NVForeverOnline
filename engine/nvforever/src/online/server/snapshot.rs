@@ -149,7 +149,7 @@ pub(in crate::online) fn take_snapshots(
         // characters are saved at the same moment of the world.
         st.asked.push_back(super::revisions::snapshot_asked());
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-            crate::online::characters::save_all_by_server(online_state, chars, rt, sim, "with the world's snapshot");
+            crate::online::server::characters::save_all_by_server(online_state, chars, rt, sim, "with the world's snapshot");
         }
         saves.write(nvf_play::save::SaveRequest { name: NAME.into(), kind: fnv_save::SaveKind::Manual });
     }

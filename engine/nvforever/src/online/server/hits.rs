@@ -296,7 +296,7 @@ pub(in crate::online) struct Seen {
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn judge(
     hits: &mut Hits,
-    kept: &mut crate::online::characters::Kept,
+    kept: &mut crate::online::server::characters::Kept,
     c: &nvf_play::combat::Combat,
     sim: &mut nvf_play::sim::SimState,
     rt: &mut nvf_play::script::Runtime,
@@ -323,7 +323,7 @@ pub(in crate::online) fn judge(
     let object = h.location == nvf_play::combat::OBJECT_LOCATION;
     // Its mods, as the server's stand-in has them (told by `intent::MODS`, §26.37): the
     // weapon's figures with them on.
-    let mods = crate::online::characters::mods_held(kept, Some(by), &sim.world, id, weapon);
+    let mods = crate::online::server::characters::mods_held(kept, Some(by), &sim.world, id, weapon);
     let ws = if mods != 0 { base.modded(mods) } else { base.clone() };
     let at = |r: FormId| sim.world.peek(r).map(|s| s.pos).or_else(|| sim.world.placed.get(r).map(|p| p.pos));
     let mut places: Vec<[f32; 3]> = past.to_vec();
@@ -361,7 +361,7 @@ pub(in crate::online) fn judge(
         }
     }
     // Ammunition (a shot's), or the thing thrown.
-    let held = |f: u32| crate::online::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
+    let held = |f: u32| crate::online::server::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
     let kinds: Vec<FormId> = c.forms.ammo_choices(&ws);
     if thrown {
         let choices = [(weapon.0, held(weapon.0))];
@@ -451,7 +451,7 @@ pub(in crate::online) fn judge(
     // knows (the kind spent last, not reloaded since, §26.37); else every kind held or
     // paid, which the hit is fitted to (`fit_kind`).
     let ammo: Vec<Option<FormId>> = {
-        let held = |f: u32| crate::online::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
+        let held = |f: u32| crate::online::server::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
         let usable: Vec<FormId> = kinds.iter().copied().filter(|a| held(a.0) > 0 || hits.paid.get(&(session, a.0)).is_some_and(|p| *p > -1.0)).collect();
         let raw: Vec<u32> = usable.iter().map(|a| a.0).collect();
         let named = state.filter(|s| s.weapon == weapon.0).map_or(0, |s| s.ammo);
@@ -473,7 +473,7 @@ pub(in crate::online) fn judge(
     // One reckoning a kind of ammunition it may have loaded (§26.77); a sneak attack's
     // multiplier in both, the critical only in the critical one.
     let reckon = |critical: bool, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime| -> Result<Vec<fnv_combat::damage::Damage>, String> {
-        crate::online::characters::as_character(kept, id, Some(by), rt, sim, |g| ammo.iter().map(|&a| nvf_play::combat::rules_hit(c, g, weapon, &ws, &side, h.target, a, critical, sneaking, power)).collect::<Vec<_>>())
+        crate::online::server::characters::as_character(kept, id, Some(by), rt, sim, |g| ammo.iter().map(|&a| nvf_play::combat::rules_hit(c, g, weapon, &ws, &side, h.target, a, critical, sneaking, power)).collect::<Vec<_>>())
             .and_then(|d| if d.is_empty() { Err("no reckoning".to_string()) } else { Ok(d) })
     };
     let plains = reckon(false, sim, rt).map_err(|e| ("hit", e))?;

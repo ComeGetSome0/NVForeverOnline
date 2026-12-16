@@ -1,0 +1,108 @@
+//! The player's game's side of [`crate::online::replication`]: what only a player's game runs of it
+//! (docs/design/online-server.md §26.153). Moved here unchanged from that file.
+
+#[allow(unused_imports)]
+pub(crate) use crate::online::replication::*;
+use crate::online::*;
+use nvf_net::repl::{self, Effect, PoseBone};
+
+/// A guest's: the host's lit grass patches, handed to the fires here
+/// (`nvf_play::grass_fire::GrassFires::remote`), which light nothing of their own while
+/// this game is a guest.
+pub(super) fn grass_fire_in(mut online_state: ResMut<OnlineState>, gf: Option<ResMut<nvf_play::grass_fire::GrassFires>>) {
+    let Some(mut gf) = gf else {
+        online_state.repl.grass_lit.clear();
+        return;
+    };
+    let guest = online_state.link.as_ref().is_some_and(|l| !l.is_host());
+    if gf.guest != guest {
+        info!("replication: grass fires {}", if guest { "follow the host's (this game lights none of its own)" } else { "are this game's own again" });
+        gf.guest = guest;
+    }
+    if !guest {
+        gf.remote.clear();
+        gf.ask.clear();
+        return;
+    }
+    let ask = std::mem::take(&mut gf.ask);
+    if !ask.is_empty() {
+        if let Some(link) = online_state.link.as_mut() {
+            info!("replication: {} burning landing(s) of this player: the host lights the grass", ask.len());
+            let effects: Vec<Effect> = ask.iter().map(|l| Effect::GrassLanded { pos: l.point, item: l.item.0 }).collect();
+            for item in repl::pack_effects(&effects, ITEM) {
+                link.send_reliable(None, item);
+            }
+        }
+    }
+    for e in std::mem::take(&mut online_state.repl.grass_lit) {
+        let Effect::GrassFire { x, y, z, fire, item, by, secs } = e else { continue };
+        gf.remote.push(nvf_play::grass_fire::LitPatch { key: (x, y), z, fire, item: FormId(item), by: (by != 0).then_some(FormId(by)), secs });
+    }
+}
+
+/// A guest's: the host's gone body parts, taken off here (the game's record, read by
+/// IsLimbGone) and drawn as the host's were (`crate::dismember`).
+pub(super) fn dismember_in(mut online_state: ResMut<OnlineState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut out: MessageWriter<nvf_play::dismember::Dismembered>) {
+    if online_state.repl.dismembered.is_empty() || online_state.link.as_ref().is_none_or(|l| l.is_host()) {
+        return;
+    }
+    let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
+    for e in std::mem::take(&mut online_state.repl.dismembered) {
+        let Effect::Dismember { actor, data, part, location, exploded, point, dir } = e else { continue };
+        // Once: a digest may send it again.
+        if g.dismember(FormId(actor), &[(location, exploded)], None).is_empty() {
+            continue;
+        }
+        info!("replication: the host's {actor:#010X} lost part {part} ({}): taken off here too", if exploded { "exploded" } else { "severed" });
+        out.write(nvf_play::dismember::Dismembered { form_id: actor, data: FormId(data), part: usize::from(part), location, exploded, point, dir });
+    }
+}
+
+/// A guest's: the host's bodies at rest, laid down here in the host's pose and at rest
+/// (`crate::ragdoll::start` puts a body back asleep in its stored pose). A body that died
+/// in sight here keeps its own fall; one drawn dead (the guest came by afterwards, or
+/// drew it again) is put in the host's pose at once [playtest 119 items 145 and 161].
+pub(super) fn corpses_in(
+    mut online_state: ResMut<OnlineState>,
+    mut ragdolls: ResMut<crate::ragdoll::Ragdolls>,
+    phys: Option<ResMut<nvf_play::phys::PhysState>>,
+    mut corpses: Query<(&crate::limbs::ActorRig, &mut crate::ragdoll::Corpse)>,
+) {
+    if online_state.repl.poses_in.is_empty() {
+        return;
+    }
+    let mut phys = phys;
+    for (id, bones) in std::mem::take(&mut online_state.repl.poses_in) {
+        let pose: Vec<Option<fnv_collide::Iso>> = bones.iter().map(|b| b.as_ref().map(iso_of_bone)).collect();
+        let drawn = corpses.iter_mut().find(|(rig, _)| rig.reference == id);
+        if let Some((_, mut c)) = drawn {
+            if c.fell_here {
+                continue;
+            }
+            if c.body_bones().len() != pose.len() {
+                warn!("replication: the host's body {id:#010X} has {} ragdoll bodies, {} here: its pose is not used", pose.len(), c.body_bones().len());
+                continue;
+            }
+            if c.live {
+                if let Some(p) = phys.as_deref_mut() {
+                    p.world.remove_ragdoll(id);
+                }
+                c.live = false;
+            }
+        }
+        if ragdolls.rest.get(&id) == Some(&pose) {
+            continue;
+        }
+        let at = pose.iter().flatten().next().map(|i| i.translation).unwrap_or_default();
+        info!("replication: the host's body {id:#010X} lies at rest at ({:.0}, {:.0}, {:.0}): laid down here in its pose", at[0], at[1], at[2]);
+        ragdolls.rest.insert(id, pose);
+        ragdolls.falling.remove(&id);
+    }
+}
+
+pub(crate) fn iso_of_bone(b: &PoseBone) -> fnv_collide::Iso {
+    let [x, y, z, w] = b.quat();
+    let m = Mat3::from_quat(Quat::from_xyzw(x, y, z, w));
+    let (c0, c1, c2) = (m.x_axis, m.y_axis, m.z_axis);
+    fnv_collide::Iso { translation: b.at, rotation: [c0.x, c1.x, c2.x, c0.y, c1.y, c2.y, c0.z, c1.z, c2.z] }
+}

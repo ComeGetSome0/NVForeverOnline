@@ -4196,7 +4196,7 @@ mod tests {
         world.run_system_once(server::stash::share_containers_server).expect("the stash's system runs");
         world.run_system_once(server::trade::trades_server).expect("the trades' system runs");
         world.run_system_once(server::life::lives_server).expect("the lives' system runs");
-        world.run_system_once(replication::loose_server).expect("the drops' system runs");
+        world.run_system_once(server::replication::loose_server).expect("the drops' system runs");
         let r = &world.resource::<OnlineState>().repl;
         let loose = world.resource::<ServerReplication>().stream.loose_in.len();
         assert_eq!((r.stash_in.len(), r.trade_in.len(), r.life_in.len(), loose), (1, 1, 1, 1), "every command still waits");

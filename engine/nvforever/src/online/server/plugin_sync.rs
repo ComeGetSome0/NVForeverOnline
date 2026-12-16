@@ -3,7 +3,7 @@
 
 #[allow(unused_imports)]
 pub(crate) use crate::online::plugin_sync::*;
-use crate::online::plugins::{self, Manifest};
+use crate::online::server::plugins::{self, Manifest};
 use crate::online::OnlineState;
 use bevy::prelude::*;
 use nvf_net::repl::{self, Account};

@@ -1001,7 +1001,7 @@ impl Frame<'_> {
 
     /// The caps player `s` carries.
     fn held(&self, s: SessionId) -> i64 {
-        self.sim.as_deref().and_then(|sim| crate::online::characters::held(self.online_state, self.chars, &sim.world, s, CAPS)).map_or(0, i64::from)
+        self.sim.as_deref().and_then(|sim| crate::online::server::characters::held(self.online_state, self.chars, &sim.world, s, CAPS)).map_or(0, i64::from)
     }
 
     /// `caps` taken from player `s` as one operation `kind`; whether it held them.

@@ -158,8 +158,8 @@ pub fn door(world: &fnv_sim::World<'_>, actor: Option<FormId>, r: FormId, open: 
 
 /// Whether the player whose stand-in is `actor` (its character `k`'s player `id`) may
 /// unlock `r` (a terminal: hack it), module notes. `Ok` says how.
-pub(in crate::online) fn unlock(k: &crate::online::characters::Kept, actor: Option<FormId>, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: SessionId, r: FormId, terminal: bool) -> Result<&'static str, String> {
-    use crate::online::characters::{as_character, held_by};
+pub(in crate::online) fn unlock(k: &crate::online::server::characters::Kept, actor: Option<FormId>, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: SessionId, r: FormId, terminal: bool) -> Result<&'static str, String> {
+    use crate::online::server::characters::{as_character, held_by};
     within(actor.and_then(|a| spot_of(&sim.world, a)), spot_of(&sim.world, r), PICK_REACH)?;
     if terminal {
         let base = sim.world.peek(r).map(|s| s.base).or_else(|| sim.world.placed.get(r).map(|p| p.base)).ok_or("no such reference")?;

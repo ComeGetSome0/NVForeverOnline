@@ -744,7 +744,7 @@ fn read_db<T: Send + 'static>(store: Option<&nvf_store::StoreThread>, f: impl Fn
 /// What the console's `bank` command needs of the server.
 pub(in crate::online) struct Console<'a, 'w> {
     pub ops: &'a mut Ops,
-    pub kept: &'a mut crate::online::characters::Kept,
+    pub kept: &'a mut crate::online::server::characters::Kept,
     pub world: Option<&'a mut fnv_sim::World<'w>>,
     pub actors: BTreeMap<SessionId, Option<fnv_sim::FormId>>,
     /// The session and account of the player `<player>` names, when it is on the server.
