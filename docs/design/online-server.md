@@ -10213,3 +10213,52 @@ files under `online/` held both sides' code, 16,400 lines in all [observed].
   [observed]. No build or live check (batch testing, owner 2026-12-10). A batch should
   merge this branch last: `online/admin-fly-hide-0` changes `chat.rs`, `replication.rs`,
   `standing.rs` and `state.rs`, whose server code now lives in `server/`.
+
+### 26.157 Batch 16: status list, level-up look, fast travel, admin fly/hide, safe-zone areas, the split (2026-12-17, online/batch-16)
+
+`online/batch-16` = p1-server 6f11acfa9 (§26.150) + `online/status-list-0` (§26.151),
+`online/levelup-look-0` (§26.152, came as a bundle from the project), `online/ft-effects-0`
+(§26.153), `online/admin-fly-hide-0` (§26.154), `online/split-online-0` (§26.156) and
+`online/safe-zone-area-0` (§26.155, asked for after the split was merged, so merged on top).
+Protocol 202 (admin-fly-hide's `repl::Effect::Admin`); database schema unchanged (16).
+The notes were written as 26.151-26.154 each and are renumbered here, with the code's
+citations.
+
+**Conflicts** [observed]: every branch's note at the end of this file (both kept). The
+split against admin-fly-hide in `online/chat.rs` and `online/standing.rs`: the split moved
+`admin_line`, `standing_server` and `standing_client` to `server/chat.rs`,
+`server/standing.rs` and `client/standing.rs`, so admin-fly-hide's `/fly` and `/hide`, the
+ghosting of a hidden admin's stand-in, the `Effect::Admin` item and the client's
+`admin_modes` (with `LAND_UP`/`LAND_DOWN`) went into those files; the shared files keep the
+module notes and `Sent` (now Hardcore, godmode, flying, hidden). safe-zone-area against the
+split in `online/zones.rs`: the `Volume` shape, `ESP_ZONE`, `BODY_MIDDLE` and the test in
+`zone_at` stay shared (the hit check reaches it); `zone_name`, `volume_of`, `ref_zone`, the
+plugins' zones in `safe_zones_server` and its tests went to `server/zones.rs`. clippy
+`-D warnings` (nvforever, nvf-play, nvf-net) clean after each [observed].
+
+**Live check** (one `--release` build, code 3c62581c8; a server with a copy of the owner's
+server.toml, two windowed clients Tester1/Tester2 with the agent bridge, 10 netbots for 10
+minutes; screenshots in Desktop\NVForever-batch-16-shots) [observed]:
+
+| task | result | evidence |
+|---|---|---|
+| status list (§26.151) | PASS | Psycho, Jet, Beer used: `hud effects: 6 shown: WithdrawalBuffout lasting harmful, ..., Beer 240s, Psycho 280s, Jet 280s`; amber squares, name, `m:ss`; the chat's lines over the list (status-list-chat.png) |
+| level-up look (§26.152) | PASS | `C` in an amber square and LEVEL UP, no panel; against bright clouds still read by its dark edge (levelup-sky.png, levelup-sky-zoom.png); amber on pale cloud is the weakest case |
+| fast travel (§26.153) | PASS | Tester2 alone, no party, Psycho and Jet, Goodsprings to Hidden Valley (55121 units): `fast travel: no time passes: an online server's clock is the server's (the trip would take 5.29 hours)`, after it `hud effects: 2 shown: Psycho 100s, Jet 100s` (real time only). It then died to the valley's bark scorpions, which ended the effects (no screenshot of the arrival) |
+| admin fly/hide (§26.154) | PASS | `/fly`: 4500 units in 3 s, x5; `/fly 15`: 10400 units in 2 s, the server's feet the same, no pull back (fly-x5-air.png); `/fly off`: `put on the ground under the player`, 900 units down, no damage (fly-off-landed.png). `/hide`: the other client sees nothing of it, again after `/hide off` (hide-strip.png), the stand-in a ghost, still in the players' list, its chat line carries its name; logged out while hidden: no `offline body` line (a seen one's: `its body stays for 60 s`). A non-admin's `/fly`, `/hide`: refused (the commands' list). Not checked: NPCs ignoring it in a fight |
+| safe-zone areas (§26.155) | PASS (listed refs) | no zone in a plugin yet; `safe-zones.txt` with `0x00124125 Trigger Box` (a DefaultDisableLinkTrigger box 626 units from the mailbox) and `0x00107583 Mailbox` (no primitive: 500-unit sphere): `zones: 2 safe zones (0 of plugins by NVFSafeZone*, 2 listed)`; at the trigger's place the notice `Safe zone: Trigger Box` (out of the sphere: the box's own volume), a PvP hit there `dropped in the safe zone Trigger Box`, at the mailbox `... Mailbox`; out of both `You left the safe zone.` and the hit lands (4.9). Not checked: an `NVFSafeZone*` reference in a plugin, a rotated box |
+| split (§26.156) | PASS | server starts, NVF-STATUS each second, chat, `give`, 12 players at 30 fps (min 21) for 10 min, every client and the server exit normally, no new errors (the one ERROR, `ClearColor` sub app, is in batch 15's logs too). Smoke `online-netbot-actions` (barter, craft, a trade between players, stakes, steal, PvP, drops) passes all but `a respawn` (below) |
+
+**Seen, not fixed**: smoke `online-netbot-actions` misses `life: Tester1 comes back at`:
+the server now brings a dead player back after 120 s (`it comes back in 120 s`) and the
+bots run 200 s, so the respawn falls after the run; not from this batch (no branch here
+touches `life`), the scenario or the server's wait for it should change. Netbots placed at
+the first-join mailbox but walking their grid are pulled back every second (`from nowhere
+yet: no way there`); with `NVF_NETBOT_SPOTS` near the mailbox they stand quietly. The test
+folder's `server/safe-zones.txt` comment still says a line without a radius is a 500-unit
+sphere (now: the reference's volume when it has one).
+
+**Test build**: Desktop\NVForever-online-test: `nvforever.exe` and `netbot.exe` replaced
+(old ones `*.old-5bb0557c0` in NVForever-online-test-backups), build-id 3c62581c8,
+server.toml unchanged (no new keys); zip `NVForever-online-test-3c62581c8.zip` (74 files,
+no home-*, ads_sway.ini or dlss).
