@@ -86,7 +86,9 @@ pub struct Shown {
 /// ones last). An aid item whose effects all ended (instant ones) is left out.
 pub fn gather(effects: &[ActiveEffect], player: FormId, kind: impl Fn(FormId) -> Kind, detrimental: impl Fn(FormId) -> bool) -> Vec<Shown> {
     let mut out: Vec<(Shown, bool)> = Vec::new();
-    for e in effects.iter().filter(|e| e.target == player && !e.inactive && e.worn.is_none()) {
+    // A chem's usage monitor (EFID 0x14F, 30 game hours) is the addiction rule's counter, not
+    // an effect on the player: without this a chem's picture read "29h" (batch 15).
+    for e in effects.iter().filter(|e| e.target == player && !e.inactive && e.worn.is_none() && e.effect != fnv_game::aid::USAGE_MONITOR) {
         let k = kind(e.source);
         if k == Kind::Hidden {
             continue;
@@ -291,6 +293,14 @@ mod tests {
     fn an_aid_items_effects_are_one_picture_with_the_longest_time_left() {
         let e = [effect(0x100, 0x10, 240.0, 40.0), effect(0x100, 0x11, 60.0, 40.0)];
         assert_eq!(gather(&e, P, kind, bad), [Shown { source: FormId(0x100), left: Some(200.0), harmful: false }]);
+    }
+
+    #[test]
+    fn a_chems_usage_monitor_is_not_its_time_left() {
+        let e = [effect(0x100, 0x10, 240.0, 40.0), effect(0x100, fnv_game::aid::USAGE_MONITOR.0, 108_000.0, 40.0)];
+        assert_eq!(gather(&e, P, kind, bad), [Shown { source: FormId(0x100), left: Some(200.0), harmful: false }]);
+        // Once its own effect is over, the monitor alone shows nothing.
+        assert!(gather(&e[1..], P, kind, bad).is_empty());
     }
 
     #[test]

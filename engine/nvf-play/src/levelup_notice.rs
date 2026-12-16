@@ -37,12 +37,14 @@ use bevy::prelude::*;
 use nvf_assets::GameData;
 
 /// The notice's height, its frame, the room at its ends and between its word and the key
-/// box, and the key box's side.
-const HEIGHT: f32 = 34.0;
+/// box, and the key box's side. Its top (the AP bracket's top + 3 + 28 = 188 units up)
+/// stays under the XP meter's amount line (194): at 34 high the meter's "+15" stood on the
+/// notice's frame (batch 15, §26.150).
+const HEIGHT: f32 = 28.0;
 const EDGE: f32 = 2.0;
 const PAD: f32 = 12.0;
 const GAP: f32 = 10.0;
-const KEY: f32 = 24.0;
+const KEY: f32 = 22.0;
 /// Room between the AP bracket's top and the notice.
 const OVER_AP: f32 = 3.0;
 /// The key that takes the level-up, as the notice shows it.
