@@ -9876,3 +9876,32 @@ test build and zip `NVForever-online-test-7001fde1c`, the owner's `server.toml` 
 260/200` once told the server's); a client's death the server's own hit explains now kills
 the stand-in by a world hurt when the two part, so that killer gets no kill; the downed
 screen's one "Respawn in 20" line right after a respawn (seen in batch 13's logs too).
+
+### 26.147 Status effects over the health piece (2026-12-16, online/status-effects-0)
+
+The owner, 2026-12-16: "over the HP, a panel of status effects, so that it is seen which
+effects are on us". `nvf_play::hud_effects` (client only, no protocol change; single
+player shows it too): a row of pictures just over the health piece (bottom 161, from the
+compass's left), one per source of the player's active effects [design]:
+
+- **Shown**: aid items (ALCH: chems, food, drinks, a Stimpak's healing over time, a
+  Stealth Boy), addictions, diseases and poisons (SPEL types 10, 1, 5: the withdrawal),
+  and a weapon's effect a hit left (ENCH type 2). Not shown: effects held inactive, a worn
+  item's enchantments, abilities (perks, the needs' and radiation's stages: the words
+  beside "HP" show those). An aid item whose effects all ended at once (an instant one)
+  is left out.
+- **Each**: the source's ICON (else its first base effect's), tinted the HUD's colour,
+  red when harmful (all its base effects Detrimental, or an addiction, disease, poison or
+  weapon effect); no picture: the name's first two letters. Under it the time left (`45s`,
+  `3:05`, `2h`; nothing for an addiction, which lasts until cured). Harmful first, then the
+  soonest to end; at most 10, the rest as `+n`.
+- Hidden with the HUD (Pip-Boy up, kill camera, end views, slideshows) and with the Hide
+  HUD key's needs part. The online chat's lines start above the row now
+  (`chat::BOTTOM` = the row's top + 8, was 190).
+- Log: `hud effects: N shown: <EditorID> <seconds, by tens> [harmful], ...` when the
+  row's list changes.
+
+**Online gap** [observed: code, combat audit 2026-12-10]: effects the server puts on the
+stand-in only (a weapon's poison or burning from an NPC's or player's hit, §26.73) are not
+in the player's own game, so they show no picture; aid items do (the client applies its own
+use too, stage 1). Sending those to the client is a later step (a protocol change).
