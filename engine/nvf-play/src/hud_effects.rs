@@ -38,9 +38,10 @@ use fnv_sim::FormId;
 use nvf_assets::GameData;
 
 /// A picture's box, the step from one to the next and the time line's height under it,
-/// in interface units [design].
+/// in interface units [design]. The step leaves room for a time as wide as "4:55" (at 42
+/// two such times ran into each other, batch 15).
 const SLOT: f32 = 36.0;
-const STEP: f32 = 42.0;
+const STEP: f32 = 50.0;
 const TIME_H: f32 = 18.0;
 /// The picture inside its box [design].
 const PICTURE: f32 = 30.0;
@@ -127,14 +128,16 @@ fn lasting_aid(effects: &[ActiveEffect], player: FormId, source: FormId) -> bool
     effects.iter().any(|e| e.target == player && e.source == source && e.permanent && !e.inactive)
 }
 
-/// The time under a picture: seconds under a minute ("45s"), minutes and seconds under an
-/// hour ("3:05"), else hours ("2h"); nothing for one that lasts [design].
+/// The time under a picture: seconds under a minute ("45s"), minutes and seconds under ten
+/// minutes ("3:05"), minutes under an hour ("12m"), else hours ("2h"); nothing for one that
+/// lasts [design].
 pub fn time_text(left: Option<f64>) -> String {
     let Some(left) = left else { return String::new() };
     let s = left.ceil().max(0.0) as u64;
     match s {
         0..=59 => format!("{s}s"),
-        60..=3599 => format!("{}:{:02}", s / 60, s % 60),
+        60..=599 => format!("{}:{:02}", s / 60, s % 60),
+        600..=3599 => format!("{}m", s / 60),
         _ => format!("{}h", s / 3600),
     }
 }
@@ -344,6 +347,7 @@ mod tests {
         assert_eq!(time_text(Some(0.2)), "1s");
         assert_eq!(time_text(Some(45.0)), "45s");
         assert_eq!(time_text(Some(185.0)), "3:05");
+        assert_eq!(time_text(Some(725.0)), "12m");
         assert_eq!(time_text(Some(7300.0)), "2h");
     }
 
