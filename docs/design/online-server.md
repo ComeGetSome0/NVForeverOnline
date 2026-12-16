@@ -9963,3 +9963,71 @@ and the server's side are as they were, **no protocol change**. [design] through
 Verified: clippy -D warnings (nvf-play) [observed]. Not looked at on screen yet (batch):
 whether the XP meter's lower line (its amount, 194 units up) touches the notice's top
 (197) while both show.
+
+Batch 15 (26.150) [observed, screenshot]: it did: the notice's top was at 194 (157 + 3 +
+34), and the meter's `+15` stood on its frame. The notice is 28 high now (the key box 22),
+its top at 188, under the amount; moving it up would have covered the amount more.
+
+### 26.150 Batch 15: online respawn only, status effects, level-up on the right (2026-12-16, online/batch-15)
+
+online/batch-15 = online/p1-server 3a2c53a6b (batch 14, 26.146) + online/online-respawn-0
+(26.147), online/status-effects-0 (26.148) and online/levelup-right-0 (26.149), merged
+without conflicts; no protocol or schema change (protocol 201, schema 16). Clippy -D
+warnings clean (nvf-play, nvforever); one `--release` build, then two small rebuilds for
+the fixes below. Live check: the server (a copy of the owner's `server.toml`,
+`respawn-seconds` 1, then 120) and two windowed clients with the agent bridge, then 10
+netbots. Screenshots: `Desktop\NVForever-batch-15-shots`.
+
+**online-respawn (26.147): passed** [observed, logs]. Each death: the server's `died ...
+(the server's word)` against the client's `holdings: this player died`:
+
+| death | respawn-seconds | client | server | back |
+|---|---|---|---|---|
+| PvP: Tester1's frag grenade kills Tester2 | 1 | 52.270 | 52.220 | 1 s |
+| own frag grenade at the feet | 1 | 25.839 | 25.894 | 1 s |
+| NPC: a spawned Deathclaw | 1 | 19.280 | 19.245 | 1 s |
+| own grenade + PvP at once (both die) | 120 | 27.137 / 27.257 | 27.221 / 27.255 | 120 s |
+| a fall of 4625 units (console `setpos`) | 120 | 01.868 | 01.939 | 120 s |
+| NPC: Deathclaw | 120 | 14.845 | 14.826 | 120 s |
+
+No `Respawn in N` line after `You respawned` in any of them (only `Respawning`). A
+knockdown without a death (`player.pushactoraway player 30` in the client's console; a
+frag grenade at 200 health did not knock down): no `died` on the server, the other client
+logs `is knocked down in its own game: the puppet falls here too` and `is up again here
+after the knockdown, 2.4 s after the fall`; screenshots of the puppet down and up. The
+fall needed the server's test aid `NVF_SERVER_TEST_ANY_MOVE` (without it the authority
+pulls a console lift back, 26.31).
+
+Odd, not fixed: with `respawn-seconds` 1 a death of the player's own world showed
+`Respawn in 120` for 0.3 s before the server's word (the client's own guess of the wait);
+a knocked-down player gets up face down in its game while its puppet gets up face up on
+the other's screen.
+
+**status-effects (26.148): passed after two fixes** [observed, log and screenshots]. The row
+shows over the health piece; the chat's lines start above it. Found and fixed (commits on
+batch-15):
+
+- Psycho and Jet read `29h`: a chem's second effect is the usage monitor (EFID 0x14F,
+  108000 s, aid.rs `USAGE_MONITOR`), and the row took the longest effect. It is left out
+  now: `hud effects: 3 shown: WithdrawalBuffout lasting harmful, Psycho 300s, Jet 300s`.
+- Two times as wide as `4:55` ran into each other: the step is 50 (was 42), and a time of
+  ten minutes or more reads `12m`. After both, with Buffout, Psycho and Jet taken: `hud
+  effects: 5 shown: WithdrawalBuffout lasting harmful, WithdrawalPsycho lasting harmful,
+  Buffout 240s, Psycho 260s, Jet 260s`, the times apart (`3:57 4:17 4:19`, screenshot).
+
+A Stimpak shows nothing: its healing is at once in FalloutNV.esm (`Health +39.0 at once`),
+an instant aid item, left out by the rule (over time only in hardcore, not checked).
+
+**levelup-right (26.149): passed after a fix** [observed]. The notice stands on the right
+over AP (`LEVEL UP` and the framed `C`); C opened the level-up menu (`levelup notice: asked
+(C)`), the skills and a perk taken, and the server said `Tester1 reached level 2 (the
+server's rules)`. The XP meter's amount stood on the notice's frame while both showed:
+fixed (26.149's note above), screenshot after the fix.
+
+**10 netbots** (75 s, with the two players): all joined; the server's frame 33.6 ms (its
+30 fps cap, max 33.8), work 8.7 ms (max 10.7), 1495 MB, no panic or error. The server's
+`bots` command was refused here: this kit's home kept `NetBot<n>` accounts under another
+password, so the bots ran by hand under another name (`NVF_NETBOT_NAME`).
+
+**Not checked**: the status row's harmful effects from a server-side hit (26.148's online
+gap), a Stimpak in hardcore, `LEVEL UP x2`.
