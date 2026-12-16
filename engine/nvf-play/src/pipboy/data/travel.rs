@@ -164,9 +164,12 @@ pub fn question(template: &str, name: &str) -> String {
 
 /// The hours a trip passes on the clock: none while another player is connected
 /// (online, owner 2026-11-09, queue item 173: one player's trip does not move the shared
-/// clock, needs, weather and timers for everyone) [design]; solo, the walk's hours.
-pub fn trip_hours(hours: f64, others: usize) -> f64 {
-    if others > 0 {
+/// clock, needs, weather and timers for everyone) [design]; none on an online server
+/// either, alone there or not (its clock is the server's and nobody waits there,
+/// online-server.md §11: hours passed here alone ran the effects out, §26.151); solo, the
+/// walk's hours.
+pub fn trip_hours(hours: f64, others: usize, online_server: bool) -> f64 {
+    if others > 0 || online_server {
         0.0
     } else {
         hours
@@ -517,11 +520,17 @@ pub fn depart(
         return;
     }
     let Some(mut t) = pending.0.take() else { return };
-    // Online: no time passes while another player is connected (owner, item 173).
+    // Online: no time passes while another player is connected (owner, item 173), nor on
+    // an online server at all, where the server's map shows only the party (§26.151).
     let others = mates.as_ref().map_or(0, |m| m.0.len());
-    let hours = trip_hours(t.hours, others);
+    let online_server = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.online_services);
+    let hours = trip_hours(t.hours, others, online_server);
     if hours != t.hours {
-        info!("fast travel: no time passes: {others} other player(s) connected (the trip would take {:.2} hours)", t.hours);
+        if online_server {
+            info!("fast travel: no time passes: an online server's clock is the server's (the trip would take {:.2} hours)", t.hours);
+        } else {
+            info!("fast travel: no time passes: {others} other player(s) connected (the trip would take {:.2} hours)", t.hours);
+        }
         t.hours = hours;
     }
     // The player's own trip (`Loading::arriving`): the destination's actors are put at
@@ -628,9 +637,10 @@ mod tests {
 
     #[test]
     fn online_trips_pass_no_time() {
-        assert_eq!(trip_hours(3.5, 0), 3.5, "solo: the walk's hours");
-        assert_eq!(trip_hours(3.5, 1), 0.0);
-        assert_eq!(trip_hours(3.5, 3), 0.0);
+        assert_eq!(trip_hours(3.5, 0, false), 3.5, "solo: the walk's hours");
+        assert_eq!(trip_hours(3.5, 1, false), 0.0);
+        assert_eq!(trip_hours(3.5, 3, false), 0.0);
+        assert_eq!(trip_hours(3.5, 0, true), 0.0, "an online server, alone: its effects are not run out");
     }
 
     #[test]
