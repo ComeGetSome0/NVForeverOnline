@@ -1,5 +1,5 @@
 //! The player's game's side of [`crate::online::replication`]: what only a player's game runs of it
-//! (docs/design/online-server.md §26.155). Moved here unchanged from that file.
+//! (docs/design/online-server.md §26.156). Moved here unchanged from that file.
 
 #[allow(unused_imports)]
 pub(crate) use crate::online::replication::*;

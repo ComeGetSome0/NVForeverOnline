@@ -1,22 +1,41 @@
 //! An online server's safe zones (private fork, docs/design/online-server.md §9.5, phase
 //! P6): where no player can hurt another. NPCs still fight players there.
 //!
+//! - **Placed in a plugin** (§26.155): every placed reference whose own Editor ID, or its
+//!   base's, starts with `NVFSafeZone` ([`ESP_ZONE`], any case) is a zone of its own
+//!   primitive's volume: a trigger box (or sphere) drawn in the editor, turned and scaled
+//!   with the reference, so a zone takes any area, a square, a street, a long strip.
+//!   `NVFSafeZone_Goodsprings` is shown as "Goodsprings" (`_` a space). A reference with
+//!   no primitive stands for a sphere of `DEFAULT_RADIUS`; one initially disabled is
+//!   left out.
 //! - **Named** in `--safe-zones <file>`, one a line (`#` for comments):
 //!   `cell:<EditorID> [name]`, a whole cell (an interior, or an exterior cell), or
-//!   `<reference> [radius] [name]`, a sphere of `radius` units ([`DEFAULT_RADIUS`]) round a
-//!   placed reference (an XMarker, a trigger, anything placed), by Editor ID or hex FormID.
+//!   `<reference> [radius] [name]`: a placed reference (an XMarker, a trigger, anything
+//!   placed), by Editor ID or hex FormID; with a radius, a sphere of `radius` units round
+//!   it; without one, its primitive's volume (a trigger box) when it has one, else a
+//!   sphere of `DEFAULT_RADIUS` (`server::zones`).
 //!   The name is shown; without one, the cell's or the reference's.
 //! - **A player's hit on another** is dropped when either stands in a zone
 //!   ([`Zones::zone_of_hit`], logged once a second).
 //! - **A player entering or leaving** one is told on its screen (a notice,
 //!   `nvf_net::repl::pack_notice`), as the server sees its actor move.
 //!
-//! Not yet [design]: a trigger box's own volume (a sphere stands for it). Log: `zones: ...`.
+//! A player is in a volume when its feet or its middle ([`BODY_MIDDLE`] over them) are:
+//! the feet of one standing on a floor can lie a little under a box drawn on it.
+//! Log: `zones: ...`.
 
 use bevy::prelude::*;
 use fnv_sim::FormId;
+use nvf_play::script_events::TriggerShape;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+
+/// The Editor ID prefix of a plugin's safe zone references (module notes).
+pub const ESP_ZONE: &str = "NVFSafeZone";
+
+/// How far over its feet a player's middle is tested against a volume (units; a
+/// character is about 128 tall) [engineering choice].
+const BODY_MIDDLE: f32 = 64.0;
 
 pub(crate) static LINES: OnceLock<Vec<String>> = OnceLock::new();
 
@@ -35,6 +54,8 @@ pub fn set_file(path: Option<&std::path::Path>) -> Result<(), String> {
 pub(crate) enum Shape {
     Cell(FormId),
     Sphere { cell: FormId, at: [f32; 3], radius: f32 },
+    /// A placed primitive's volume (a trigger box or sphere) at its reference's pose.
+    Volume { cell: FormId, shape: TriggerShape },
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +88,7 @@ impl Zones {
             .find(|z| match &z.shape {
                 Shape::Cell(c) => *c == cell,
                 Shape::Sphere { cell: zc, at, radius } => space(*zc) == space(cell) && (0..3).map(|i| (at[i] - pos[i]).powi(2)).sum::<f32>().sqrt() <= *radius,
+                Shape::Volume { cell: zc, shape } => space(*zc) == space(cell) && (shape.contains(pos) || shape.contains([pos[0], pos[1], pos[2] + BODY_MIDDLE])),
             })
             .map(|z| z.name.as_str())
     }

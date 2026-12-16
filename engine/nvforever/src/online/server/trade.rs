@@ -39,7 +39,7 @@
 //! a script's discount (`ShowBarterMenu`) and SetBarterPriceMult, which run in the
 //! player's game. Log: `trade: ...`.
 //!
-//! The player's side, `trades_client`, is `online::client::trade` (online-server.md §26.155).
+//! The player's side, `trades_client`, is `online::client::trade` (online-server.md §26.156).
 
 use crate::online::server::ops::{Command, Holder, Key, Live, Outcome, State};
 use crate::online::OnlineState;
