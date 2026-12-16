@@ -36,6 +36,13 @@ pub mod snapshot;
 pub(super) mod teleport;
 pub mod vendors;
 pub(super) mod world;
+pub(super) mod chat;
+pub(super) mod gm;
+pub(super) mod zones;
+pub(super) mod standing;
+pub(super) mod trade;
+pub(super) mod creation;
+pub(super) mod wagers;
 
 /// The server's systems, each in its phase ([`OnlineSet`], stage 5, online-server.md
 /// §26.47). Within a phase the order is said where one system needs another's work.

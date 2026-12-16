@@ -7,6 +7,13 @@ use super::*;
 pub(super) mod revive;
 pub(super) mod syncing;
 pub(super) mod world;
+pub(super) mod chat;
+pub(super) mod gm;
+pub(super) mod zones;
+pub(super) mod standing;
+pub(super) mod trade;
+pub(super) mod creation;
+pub(super) mod wagers;
 
 /// A player's game's systems, in the frame's order ([`OnlineSet`]).
 pub(super) fn add(app: &mut App) {

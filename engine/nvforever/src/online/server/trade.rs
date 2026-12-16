@@ -38,21 +38,22 @@
 //! view lists the merchant's goods whole), the player's skill for a recipe's requirement,
 //! a script's discount (`ShowBarterMenu`) and SetBarterPriceMult, which run in the
 //! player's game. Log: `trade: ...`.
+//!
+//! The player's side, `trades_client`, is `online::client::trade` (online-server.md §26.153).
 
-use super::server::ops::{Command, Holder, Key, Live, Outcome, State};
-use super::OnlineState;
+use crate::online::server::ops::{Command, Holder, Key, Live, Outcome, State};
+use crate::online::OnlineState;
 use bevy::prelude::*;
 use fnv_game::online::ops::{normalize, Plan, Refusal};
 use fnv_sim::FormId;
 use nvf_net::repl::{self, Trade};
 use std::collections::BTreeMap;
-
 use nvf_play::menu::barter::{round_price, Prices};
 
 /// The most one unit of `item` can be worth when a player sells it: its value at full
 /// condition with every mod a weapon can carry (the server moves form and count, not the
 /// units' condition and mods).
-fn unit_most(forms: &fnv_sim::forms::FormStore, item: u32) -> f32 {
+pub(super) fn unit_most(forms: &fnv_sim::forms::FormStore, item: u32) -> f32 {
     let v = forms.item(FormId(item)).and_then(|i| i.worth()).unwrap_or(0).max(0);
     (v + forms.mods_value(FormId(item), 0xFF).max(0)) as f32
 }
@@ -60,7 +61,7 @@ fn unit_most(forms: &fnv_sim::forms::FormStore, item: u32) -> f32 {
 /// The least one unit of `item` in `stock` is worth: the lowest condition the merchant
 /// holds it at (an item without one taken as whole, which a menu prices at or above),
 /// with its mods.
-fn unit_least(world: &fnv_sim::World<'_>, prices: &Prices, stock: FormId, item: u32) -> f32 {
+pub(super) fn unit_least(world: &fnv_sim::World<'_>, prices: &Prices, stock: FormId, item: u32) -> f32 {
     let v = world.forms.item(FormId(item)).and_then(|i| i.worth()).unwrap_or(0).max(0);
     let units = world.peek(stock).and_then(|s| s.inventory.as_ref()).into_iter().flat_map(|i| i.groups()).filter(|g| g.0 .0 == item);
     units.map(|(_, e, _)| prices.value_at(v, Some(e.condition.unwrap_or(1.0))) + world.forms.mods_value(FormId(item), e.mods).max(0) as f32).reduce(f32::min).unwrap_or(v as f32)
@@ -70,7 +71,7 @@ fn unit_least(world: &fnv_sim::World<'_>, prices: &Prices, stock: FormId, item: 
 /// buying `buy` out of `stock` at the multipliers `[buy, sell]` (module notes): each line
 /// rounded as the menu rounds it (`nvf_play::menu::barter::balance`), and a cap for the
 /// sum's rounding.
-fn most_paid(world: &fnv_sim::World<'_>, prices: &Prices, stock: FormId, [buy_m, sell_m]: [f32; 2], sell: &[(u32, i32)], buy: &[(u32, i32)]) -> i64 {
+pub(super) fn most_paid(world: &fnv_sim::World<'_>, prices: &Prices, stock: FormId, [buy_m, sell_m]: [f32; 2], sell: &[(u32, i32)], buy: &[(u32, i32)]) -> i64 {
     let sold: f64 = sell.iter().map(|&(f, n)| f64::from(round_price(unit_most(world.forms, f) * sell_m)) * f64::from(n)).sum();
     let bought: f64 = buy.iter().map(|&(f, n)| f64::from(round_price(unit_least(world, prices, stock, f) * buy_m)) * f64::from(n)).sum();
     (sold - bought).round() as i64 + 1
@@ -80,7 +81,7 @@ fn most_paid(world: &fnv_sim::World<'_>, prices: &Prices, stock: FormId, [buy_m,
 /// `[buying, selling]`, by its character's Barter skill on the server and the merchant's
 /// multipliers in the vendors file. Selling never fetches more than buying costs, so no
 /// multiplier makes caps out of nothing.
-fn prices_for(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: nvf_net::sessions::SessionId, actor: Option<FormId>, merchant: u32) -> Result<[f32; 2], String> {
+pub(super) fn prices_for(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: nvf_net::sessions::SessionId, actor: Option<FormId>, merchant: u32) -> Result<[f32; 2], String> {
     let skill = super::characters::as_character(&chars.characters, id, actor, rt, sim, |g| fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, fnv_game::actor_values::BARTER))? as f32;
     let p = Prices::from_settings(sim.forms);
     let [vb, vs] = super::server::vendors::mults(merchant);
@@ -92,10 +93,10 @@ fn prices_for(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::
 
 /// What the scripts' `barter_price` hook made of a player's prices with a merchant when the
 /// barter opened (§26.63): factors on buying and selling, kept for its barters.
-static SCRIPT_MULTS: std::sync::Mutex<std::collections::BTreeMap<(nvf_net::sessions::SessionId, u32), [f32; 2]>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+pub(super) static SCRIPT_MULTS: std::sync::Mutex<std::collections::BTreeMap<(nvf_net::sessions::SessionId, u32), [f32; 2]>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// The `barter_price` hook on prices `[buy, sell]` just made (module notes): the prices sent.
-fn script_prices(scripts: Option<&mut super::scripting::Scripts>, who: nvf_lua::Who, id: nvf_net::sessions::SessionId, merchant: u32, [buy, sell]: [f32; 2]) -> [f32; 2] {
+pub(super) fn script_prices(scripts: Option<&mut super::scripting::Scripts>, who: nvf_lua::Who, id: nvf_net::sessions::SessionId, merchant: u32, [buy, sell]: [f32; 2]) -> [f32; 2] {
     let Some(sc) = scripts.filter(|s| s.hooks("barter_price")) else { return [buy, sell] };
     let (old_b, old_s) = SCRIPT_MULTS.lock().ok().and_then(|mut m| m.remove(&(id, merchant))).map_or((1.0, 1.0), |f| (f[0], f[1]));
     // The prices without the factor kept from before.
@@ -113,54 +114,6 @@ fn script_prices(scripts: Option<&mut super::scripting::Scripts>, who: nvf_lua::
         }
     }
     [nb, ns]
-}
-
-/// A player's game, each frame (module notes): its barter and crafting asked of the
-/// server, and the server's answers taken.
-pub fn trades_client(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut online: Option<ResMut<nvf_play::menu::OnlineTrade>>) {
-    let chars = &mut *chars;
-    let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.trade_in);
-    let on = online_state.server_heard();
-    let Some(ot) = online.as_deref_mut() else { return };
-    ot.on = on;
-    let Some(link) = online_state.link.as_ref().filter(|_| on) else { return };
-    {
-        for (serial, ask) in std::mem::take(&mut ot.asks) {
-            // What it takes from the player, its own game's moves once the server says
-            // Done: no use of its own (`holdings`).
-            let takes: Vec<(u32, i32)> = match &ask {
-                nvf_play::menu::TradeAsk::Barter { sell, paid, .. } => sell.iter().copied().chain((*paid < 0).then_some((nvf_play::menu::model::CAPS.0, -*paid))).collect(),
-                nvf_play::menu::TradeAsk::Craft { times, uses, .. } => uses.iter().map(|&(f, n)| (f, n.saturating_mul(*times as i32))).collect(),
-            };
-            chars.characters.trade_takes.insert(serial, takes);
-            let m = match ask {
-                nvf_play::menu::TradeAsk::Barter { merchant, stock, sell, buy, paid } => Trade::Barter { serial, merchant, stock, sell, buy, paid },
-                nvf_play::menu::TradeAsk::Craft { recipe, times, uses, makes } => Trade::Craft { serial, recipe, times: times.min(i32::MAX as u32) as i32, uses, makes },
-            };
-            link.send_reliable(None, repl::pack_trade(&m));
-        }
-        for (_, m) in heard {
-            match m {
-                Trade::Done { serial } => {
-                    for (f, n) in chars.characters.trade_takes.remove(&serial).unwrap_or_default() {
-                        chars.characters.excuse(f, n);
-                    }
-                    ot.answers.push((serial, None));
-                }
-                Trade::Refused { serial, why } => {
-                    chars.characters.trade_takes.remove(&serial);
-                    ot.answers.push((serial, Some(why)));
-                }
-                Trade::Prices { merchant, stock, buy, sell } => {
-                    info!("trade: the server's prices with {merchant:#010X} (goods in {stock:#010X}): buying {buy:.3}, selling {sell:.3}");
-                    ot.prices.push((merchant, [buy, sell]));
-                }
-                Trade::Restocked { stock } => online_state.stash.heard_restock(stock),
-                _ => {}
-            }
-        }
-    }
 }
 
 /// The server, each frame (module notes): the barter and crafting its players ask for.
@@ -239,7 +192,7 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
 
 /// A refusal of an operation in the words a player is shown, `whose` side short (module
 /// notes).
-fn refused_in_words(why: &Refusal<Holder>, stock: Option<FormId>) -> &'static str {
+pub(super) fn refused_in_words(why: &Refusal<Holder>, stock: Option<FormId>) -> &'static str {
     match why {
         Refusal::Short { holder: Holder::Player(_), .. } => "You do not have that",
         Refusal::Short { holder, form, .. } if Some(*holder) == stock.map(Holder::Container) && *form == nvf_play::menu::model::CAPS.0 => "The merchant does not have the caps",
@@ -251,7 +204,7 @@ fn refused_in_words(why: &Refusal<Holder>, stock: Option<FormId>) -> &'static st
 
 /// A barter menu opened (module notes): the server's container of `merchant`'s goods
 /// (made now if no player stood near it yet) and the player's prices.
-fn open(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, id: nvf_net::sessions::SessionId, actor: Option<FormId>, merchant: u32) -> Result<(u32, [f32; 2]), String> {
+pub(super) fn open(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, id: nvf_net::sessions::SessionId, actor: Option<FormId>, merchant: u32) -> Result<(u32, [f32; 2]), String> {
     let actor = actor.ok_or("no body for the player here yet")?;
     let script = script.ok_or("the server is not ready")?;
     script.rt.as_ref().ok_or("the server is not ready")?;
@@ -266,7 +219,7 @@ fn open(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimSta
 
 /// The server's barter (module notes): `Ok` made, else why not.
 #[allow(clippy::too_many_arguments)]
-fn barter(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (nvf_net::sessions::SessionId, Option<Key>, u32), who: &str, actor: Option<FormId>, (merchant, stock): (u32, u32), sell: &[(u32, i32)], buy: &[(u32, i32)], paid: i32) -> Result<(), String> {
+pub(super) fn barter(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (nvf_net::sessions::SessionId, Option<Key>, u32), who: &str, actor: Option<FormId>, (merchant, stock): (u32, u32), sell: &[(u32, i32)], buy: &[(u32, i32)], paid: i32) -> Result<(), String> {
     let refuse = |why: &str| Err(why.to_string());
     // Each side's lines made whole first: a form named twice is one total (module notes).
     let whole = |lines: &[(u32, i32)]| if lines.is_empty() { Ok(BTreeMap::new()) } else { normalize::<Holder>(lines) };
@@ -351,7 +304,7 @@ fn barter(online_state: &mut OnlineState, chars: &mut crate::online::ServerChara
 
 /// The server's crafting (module notes): `Ok` made, else why not.
 #[allow(clippy::too_many_arguments)]
-fn craft(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (nvf_net::sessions::SessionId, Option<Key>, u32), who: &str, recipe: u32, times: i32, uses: &[(u32, i32)], makes: &[(u32, i32)]) -> Result<(), String> {
+pub(super) fn craft(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, (id, key, serial): (nvf_net::sessions::SessionId, Option<Key>, u32), who: &str, recipe: u32, times: i32, uses: &[(u32, i32)], makes: &[(u32, i32)]) -> Result<(), String> {
     if !(1..=10_000).contains(&times) {
         return Err("That cannot be made".into());
     }
@@ -403,7 +356,7 @@ fn craft(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharac
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use nvf_play::menu::barter::Prices;
 
     #[test]
     fn selling_never_fetches_more_than_buying_costs_at_any_skill() {

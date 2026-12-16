@@ -139,7 +139,6 @@ pub mod accounts;
 mod creation;
 mod keys;
 mod stash;
-mod trade;
 pub mod chat;
 mod gm;
 pub(crate) mod party;
@@ -4198,7 +4197,7 @@ mod tests {
         world.insert_resource(Time::<()>::default());
         // No `SimState` and no scripts: the world is loading.
         world.run_system_once(stash::share_containers_server).expect("the stash's system runs");
-        world.run_system_once(trade::trades_server).expect("the trades' system runs");
+        world.run_system_once(server::trade::trades_server).expect("the trades' system runs");
         world.run_system_once(life::lives_server).expect("the lives' system runs");
         world.run_system_once(replication::loose_server).expect("the drops' system runs");
         let r = &world.resource::<OnlineState>().repl;
