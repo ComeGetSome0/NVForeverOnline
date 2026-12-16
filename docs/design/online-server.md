@@ -10050,3 +10050,19 @@ that [design: the reference]:
 - The chat's lines start 8 over the list's top while there is a list
   (`hud_effects::EffectsTop`, a resource the list sets), at 190 as before without one; 26.148
   had raised them for good.
+
+### 26.151 The level-up notice without its dark panel (2026-12-16, online/levelup-look-0)
+
+The owner, 2026-12-16, after batch 15 (§26.150): the level-up notice "has an ugly black
+background", with a reference of a status list: amber words with no ground, each beside an
+icon in a filled amber square. So the notice of §26.147 loses its panel and its frame; its
+place (right edge on the AP bracket's upright, over the bracket, under the XP amount), what
+takes the level-up (C, a click, the test aid), the logs and the server are as they were,
+**no protocol change**. [design] throughout.
+
+- **Look**: the key `C` drawn dark in a filled amber square of 22 units, then `LEVEL UP`
+  (`LEVEL UP x2`) in amber in the menus' small face, nothing behind them. The whole line
+  still takes the click; under the pointer a faint amber light (0.12) shows it.
+
+Verified: clippy -D warnings (nvf-play) [observed]. Not looked at on screen yet (batch):
+the words' reading over a bright sky with no ground behind them.
