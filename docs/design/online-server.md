@@ -10031,3 +10031,40 @@ password, so the bots ran by hand under another name (`NVF_NETBOT_NAME`).
 
 **Not checked**: the status row's harmful effects from a server-side hit (26.148's online
 gap), a Stimpak in hardcore, `LEVEL UP x2`.
+
+### 26.154 Safe zones of any area: a trigger box placed in a plugin (2026-12-16, online/safe-zone-area-0)
+
+Owner 2026-12-16: "я бы хотел сделать сейф зоны по площади через триггер или что то такое".
+Until now a zone (P6, §9.5) was a whole cell or a sphere round a placed reference, so a
+street, a square or a long strip could only be covered by a cell or by several spheres
+that spill over its edges.
+
+**What changed** (nvforever `online::zones`, server only, no protocol or schema change):
+
+- **A plugin's zones.** Every placed reference whose own Editor ID, or its base's, starts
+  with `NVFSafeZone` (any case) is a safe zone by itself, as `NVFRespawn` makes a spawn
+  point (§26.94): no `--safe-zones` line is needed. The zone is the reference's own
+  primitive (REFR XPRM, physics.md §4.1): a box or a sphere drawn in the editor, at the
+  reference's position, turned with its rotation and scaled with its scale (a script's
+  AddPrimitive/SetPrimitiveBound first, as the trigger test reads it). Bounds are half
+  extents, the reading collision and triggers already use [hypothesis, physics.md §4.1].
+  The name shown is the Editor ID's tail (`NVFSafeZone_Goodsprings` → "Goodsprings", `_` a
+  space), else the cell's. A reference without a primitive stands for a 500-unit sphere;
+  one initially disabled is left out. In the editor: a trigger box (an activator with a
+  box primitive, as the game's own trigger boxes), never a CollisionMarker, whose box is
+  an invisible wall that stops players (physics.md §4.1).
+- **A `--safe-zones` line naming a reference without a radius** now takes that
+  reference's volume when it has a primitive (before: a 500-unit sphere); with a radius
+  written it is still a sphere of that radius. `cell:` lines are unchanged.
+- **Inside** a volume: a player's feet or a point 64 units over them (a floor's box can
+  sit a little over the feet); same worldspace (exterior) or same cell (interior) as the
+  reference. Hits between players are dropped and the entering/leaving notices go as
+  before.
+- Log at the server's start: one line per plugin zone, `zones: safe zone <ref> <EditorID>
+  ("<name>") of a plugin, in <cell>: a box WxDxH` (or a sphere), then the total `zones: N
+  safe zones (P of plugins by NVFSafeZone*, L listed)`.
+
+**Checked**: clippy (`-p nvforever`), unit tests written for the name rule and a turned
+box (not run: clippy only per the batch rule). **Not checked** (for the batch's live
+check): a zone placed in the owner's ESP (MPPvPArena.esp or another), a hit across its
+edge, the notices on entering and leaving, a box rotated in the editor.
