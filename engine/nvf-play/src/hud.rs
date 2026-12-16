@@ -111,6 +111,9 @@ const LINE_Y: f32 = 66.0;
 const LEFT_UPRIGHT: f32 = 17.0;
 const RIGHT_UPRIGHT: f32 = 369.0;
 const DIVIDER: f32 = 207.0;
+/// The AP bracket's top, from the view's bottom: pieces standing just over it
+/// (`crate::levelup_notice`) [design].
+pub(crate) const AP_TOP: f32 = MARGIN_Y + AP_PANEL.y;
 /// How far in from the view's right edge the right bracket's end upright stands, its outer
 /// side (the upright about 2 units wide): the line other pieces keep inside on the right
 /// (`crate::quick_loot`) [design, #2933: step 10].

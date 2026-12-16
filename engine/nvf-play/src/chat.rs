@@ -39,7 +39,7 @@ const KEPT_OPEN: usize = 12;
 /// The longest line typed, characters.
 const TYPED_MAX: usize = 180;
 const LEFT: f32 = 24.0;
-/// Over the status effects' row (`crate::hud_effects`, §26.147), which stands on the
+/// Over the status effects' row (`crate::hud_effects`, §26.148), which stands on the
 /// health piece; 190 before it.
 const BOTTOM: f32 = crate::hud_effects::TOP + 8.0;
 const LINE_H: f32 = 22.0;

@@ -9943,3 +9943,23 @@ compass's left), one per source of the player's active effects [design]:
 stand-in only (a weapon's poison or burning from an NPC's or player's hit, §26.73) are not
 in the player's own game, so they show no picture; aid items do (the client applies its own
 use too, stage 1). Sending those to the client is a later step (a protocol change).
+
+### 26.149 The level-up notice on the right, over AP, with the least text (2026-12-16, online/levelup-right-0)
+
+The owner, 2026-12-16: "the level-up notice must stand on the right above AP, with minimal
+text" and "in our common style". The notice of §26.30 changes only in its look and place
+(nvf-play `levelup_notice`); what takes the level-up (C, a click, the test aid), the logs
+and the server's side are as they were, **no protocol change**. [design] throughout.
+
+- **Place**: its right edge on the AP bracket's end upright (`hud::RIGHT_EDGE_IN`), its
+  bottom 3 units over the bracket's top (`hud::AP_TOP`, new: `MARGIN_Y` + the AP piece's
+  height). Before: wide, in the middle, 17% over the screen's bottom.
+- **Words**: `LEVEL UP` (`LEVEL UP x2` while two wait) and the key `C` in its own framed
+  box; the sentence "press C or click here to choose skills and perks" is gone.
+- **Look**: the server windows' (§26.128): a dark panel with the amber frame, the word in
+  the menus' small face, the key box framed as their buttons; lit under the pointer as
+  their pieces. Still hidden in the placing mode.
+
+Verified: clippy -D warnings (nvf-play) [observed]. Not looked at on screen yet (batch):
+whether the XP meter's lower line (its amount, 194 units up) touches the notice's top
+(197) while both show.
