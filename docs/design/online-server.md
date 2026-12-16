@@ -10031,3 +10031,31 @@ password, so the bots ran by hand under another name (`NVF_NETBOT_NAME`).
 
 **Not checked**: the status row's harmful effects from a server-side hit (26.148's online
 gap), a Stimpak in hardcore, `LEVEL UP x2`.
+
+### 26.151 A fast travel on an online server passes no hours: the effects stay (2026-12-16, online/ft-effects-0)
+
+The owner (2026-12-16): "при фаст тревеле эффекты снимаются" (a fast travel takes the
+effects off).
+
+**Cause** [observed, code]: a fast travel passes the walk's hours on the player's own game
+(`nvf_play::pipboy::data::travel::depart`, fast-travel.md §4): the clock and
+`Game::pass_hours`, which runs the active effects on by the seconds of play those hours
+stand for (5.5 hours from Goodsprings to Primm at TimeScale 30 is 660 s, past a Psycho's
+or a Jet's whole time). Online, `trip_hours` passed none only while another player was on
+the glance's map (`OnlineMates`, item 173); on an online server that map holds only the
+party (26.84), so a player outside a party travelled as if alone: the effects ran out in
+its game, while the server's clock (§11) and its stand-in's effects did not move. The
+server's clock came back at once (`take_clock`), the effects did not.
+
+**Fix**: `trip_hours(hours, others, online_server)` passes none on a client of an online
+server (`Game::online_services`), alone or not, as the wait menu already refuses there
+(`wait.rs`: "an online server's clock runs for every player"). The log says `fast travel:
+no time passes: an online server's clock is the server's (the trip would take N hours)`.
+Hardcore's needs no longer jump on the trip in the player's game either (the server's
+were taken back anyway, 26.31). Co-op and single play keep their rule. Client only, no
+protocol or schema change.
+
+**Checked**: clippy `-D warnings` (nvf-play); the unit test `trip_hours(3.5, 0, true)` is
+0 (written, not run). **Batch check**: on the online server, alone and in no party, take
+Psycho or Jet, fast travel far (Goodsprings to Primm): the status row (26.148) keeps the
+effect and its time, and the log has the line above.
