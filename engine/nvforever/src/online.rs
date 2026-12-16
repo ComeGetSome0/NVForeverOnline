@@ -1558,6 +1558,13 @@ fn knockdown_falls(
     (mut hits, mut pushes): (MessageWriter<ActorHit>, MessageWriter<nvf_play::combat::ActorPush>),
     mut corpses: Query<(&RefVisual, &mut crate::ragdoll::Corpse, &GlobalTransform)>,
 ) {
+    // Only a client's picture (§26.147): on the server a player's reference is its
+    // stand-in, and a knocked-down client marked it dead there, so the server took no
+    // hurt on it any more (`characters`) and its death waited until something else
+    // emptied its health. The server's stand-ins are `life`'s alone.
+    if server() {
+        return;
+    }
     let now = time.elapsed_secs();
     let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
     // Any other player whose own body lies knocked down (`flag::LYING`, its own
@@ -3759,6 +3766,21 @@ fn downed_body(
     shown: &mut Option<nvf_play::online::downed::Downed>,
     now: f32,
 ) {
+    // The server (§26.147): a player's reference there is its stand-in, whose death and
+    // respawn are the server's word alone (`life`): the client's "down" is only noted
+    // (`server::far_combat` leaves a downed player alone), never put on the stand-in.
+    // Before, the co-op days' rule below marked a stand-in dead (and alive again) as its
+    // client said: the server then took no hurt on it (`characters`), so a player killed
+    // in its own game waited on "Respawning" until something else emptied its health
+    // (28 s and 82 s in the owner's game of 2026-12-15).
+    if server() {
+        for p in online_state.peers.values_mut() {
+            if let Some(&(_, s)) = p.samples.back() {
+                p.down = s.has(flag::DOWN);
+            }
+        }
+        return;
+    }
     // The others' puppets: down, they lie down as the dead do; up, they are drawn anew.
     // Their falls and returns are no note on the screen (owner, 2026-12-01).
     for (&id, p) in online_state.peers.iter_mut() {
@@ -3800,6 +3822,13 @@ fn downed_body(
     if !g.is_dead(FormId::PLAYER_REF) {
         pres.downed_at = None;
         pres.told_respawn = false;
+        return;
+    }
+    // Brought back and getting up behind the loading screen: still dead for a frame or
+    // a few, but no new death (before, its downed screen counted "Respawn in N" again
+    // for those frames, batch 13's and 14's logs).
+    if chars.life.getting_up() {
+        *shown = Some(nvf_play::online::downed::Downed::Online { seconds: 0, point: chars.life.point() });
         return;
     }
     let since = *pres.downed_at.get_or_insert_with(|| {
