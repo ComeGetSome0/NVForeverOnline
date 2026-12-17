@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn settings_files_leave_out_comments_and_read_counts() {
-        let got: Vec<&str> = lines("# spawns\nGSSpawnMarker\n\n  0x0010AC56  # the locker\n").collect();
+        let got = crate::server_lists::text_lines("# spawns\nGSSpawnMarker\n\n  0x0010AC56  # the locker\n");
         assert_eq!(got, ["GSSpawnMarker", "0x0010AC56"]);
     }
 

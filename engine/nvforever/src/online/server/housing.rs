@@ -6,7 +6,7 @@
 //! houses on the map) of the housing design; the hotel's rooms are a later stage.
 //!
 //! **The houses** are named in a file of their own (server.toml's `housing`, `--housing
-//! <file>`; the template `tools/online/housing.toml`), TOML, one `[name]` table a house:
+//! <file>`; the template `tools/online/server/housing/housing.toml`), TOML, one `[name]` table a house:
 //!
 //! - `door`: the door outside (an Editor ID, a load-order FormID, or `plugin.esp:<its
 //!   FormID in the plugin>`); it must lead somewhere (a teleport door). `doors`: the other
@@ -1306,7 +1306,7 @@ mod tests {
     /// The template names the rules at their defaults and the three houses to try.
     #[test]
     fn the_template_is_the_defaults() {
-        let (rules, houses) = parse(include_str!("../../../../../tools/online/housing.toml")).expect("the template is read");
+        let (rules, houses) = parse(include_str!("../../../../../tools/online/server/housing/housing.toml")).expect("the template is read");
         assert_eq!(rules, Settings::default());
         let named: Vec<(&str, &str, i64, i64)> = houses.iter().map(|d| (d.name.as_str(), d.door.as_str(), d.price, d.upkeep)).collect();
         assert_eq!(

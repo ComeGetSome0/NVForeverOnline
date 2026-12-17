@@ -4,6 +4,17 @@
 # server.ini is converted to this file once, at the server's start (kept as server.ini.bak).
 # What the command line gives itself wins over this file. A file's path is relative to this
 # file's folder. The server window (nvf-server.exe) starts the server with this file.
+#
+# The server's folder (online-server.md 26.163): this file in server\ beside nvf-server.exe,
+# each list or rule set in a TOML file of its own beside it, by subject:
+#   quests\    keep-quests.toml, personal-quests.toml
+#   players\   spawn-points.toml, first-join.toml, start-kit.toml
+#   world\     safe-zones.toml, events.toml
+#   economy\   loot.toml, vendors.toml
+#   housing\   housing.toml, building.toml
+#   lang\      the server's words in each language;  scripts\  the Lua packages
+#   examples\  every file as it ships, to copy from
+# The server's home (home-server: characters, database, logs) stays beside nvf-server.exe.
 
 [game]
 # The game's Data folder (Fallout: New Vegas). Empty: NVForever's own setting.
@@ -68,30 +79,30 @@ voice-range = 2500
 unlock = 'doors'
 # Which quests run: own (none of the official ones but keep-quests) or all.
 server-quests = 'own'
-keep-quests = 'server/keep-quests.txt'
+keep-quests = 'quests/keep-quests.toml'
 # Quests each player has a copy of (dailies).
-personal-quests = ''
+personal-quests = 'quests/personal-quests.toml'
 # Where dead players come back, where new characters start, and what they start with.
-spawn-points = 'server/spawn-points.txt'
-first-join = 'server/first-join.txt'
-start-kit = 'server/start-kit.txt'
+spawn-points = 'players/spawn-points.toml'
+first-join = 'players/first-join.toml'
+start-kit = 'players/start-kit.toml'
 # Places where no player can hurt another.
-safe-zones = 'server/safe-zones.txt'
+safe-zones = 'world/safe-zones.toml'
 # The server's events: a dungeon's door that opens on a schedule, warned of in the chat,
-# the dungeon made anew at each opening (online-server.md 26.32; the template is events.toml).
+# the dungeon made anew at each opening (online-server.md 26.32; the template is world/events.toml).
 # Empty: none.
 events = ''
 # Houses the players buy: a door, a price and an upkeep each (online-server.md 26.104; the
-# template is housing.toml). Empty: none.
+# template is housing/housing.toml). Empty: none.
 housing = ''
 # What a house's owner builds inside it: furniture, containers, lights, each with a price
-# (online-server.md 26.130; the template is building.toml). Empty: nothing is built.
+# (online-server.md 26.130; the template is housing/building.toml). Empty: nothing is built.
 building = ''
 # Loot presets the events roll into containers (online-server.md 26.33; the template is
-# loot.toml). Empty: none.
+# economy/loot.toml). Empty: none.
 loot = ''
 # Merchants' presets: their goods (loot presets), caps, restocks every so many minutes and
-# prices (online-server.md 26.35; the template is vendors.toml). Empty: the game's own.
+# prices (online-server.md 26.35; the template is economy/vendors.toml). Empty: the game's own.
 vendors = ''
 # Hardcore mode for every player (needs, stimpaks heal over time, ammunition has weight,
 # crippled limbs need a doctor), whatever each player's own setting: on or off.
@@ -172,7 +183,7 @@ snapshot-minutes = 5
 corpse-minutes = 10
 # How long a dead player waits before it can come back, seconds. It comes back at the
 # nearest spawn point: a reference a plugin places whose Editor ID starts with NVFRespawn
-# (an XMarkerHeading, say NVFRespawnGoodsprings), or a line of spawn-points.
+# (an XMarkerHeading, say NVFRespawnGoodsprings), or an entry of spawn-points.
 respawn-seconds = 120
 # How long a player's body stays in the world after its game went (closed, or its
 # connection lost), seconds: it stands where it was, can be killed and its bag looted.
@@ -184,7 +195,7 @@ combat-timeout-seconds = 60
 
 [scripts]
 # The server's Lua scripts (online-server.md 26.63): a folder of packages, a folder each
-# with its main.luau and package.toml (the examples and their README: tools/online/scripts).
+# with its main.luau and package.toml (the examples and their README: tools/online/server/scripts).
 # The scripts run on the server only. Empty: none.
 scripts = ''
 # The scripts' time a frame, all packages together, in milliseconds; past it the rest wait

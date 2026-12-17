@@ -1,0 +1,8 @@
+# Quests each player has a copy of (dailies; server.toml's personal-quests,
+# docs/design/online-server.md section 6.2): Editor IDs or hex FormIDs of quests in the
+# load order. tools/online/make_daily_sample.py writes a plugin with one, OnlineDaily.
+# Remove the # in front of a line to use it.
+
+quests = [
+  # "OnlineDaily",
+]

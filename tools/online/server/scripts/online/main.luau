@@ -1,5 +1,5 @@
 --!strict
--- /online (tools/online/scripts/README.md): who is on the server, their levels and where
+-- /online (tools/online/server/scripts/README.md): who is on the server, their levels and where
 -- they are, in a window; typed at the console it prints the list.
 
 local function lines(): { string }

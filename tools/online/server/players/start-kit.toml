@@ -1,0 +1,11 @@
+# What a player starts with on first joining and after each death (server.toml's
+# start-kit): a form (`form`, Editor ID or hex FormID) and how many (`count`, 1 when left
+# out).
+
+items = [
+  { form = "Caps001", count = 25 },
+  { form = "WeapNV9mmPistol", count = 1 },
+  { form = "Ammo9mm", count = 36 },
+  { form = "Stimpak", count = 2 },
+  { form = "WaterPurified", count = 2 },
+]

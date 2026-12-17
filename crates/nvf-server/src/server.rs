@@ -64,15 +64,16 @@ pub struct Server {
 }
 
 /// Where the server keeps its home (characters, the database, logs): `home-server` beside
-/// the settings file, as `start-server.cmd` had it.
-pub fn home_of(config: &Path) -> PathBuf {
-    config.parent().unwrap_or(Path::new(".")).join("home-server")
+/// the game `exe`, as `start-server.cmd` has it (the settings file may lie in `server\`,
+/// §26.163).
+pub fn home_of(exe: &Path) -> PathBuf {
+    exe.parent().unwrap_or(Path::new(".")).join("home-server")
 }
 
 impl Server {
     /// Start `exe` as a server with the settings file `config`.
     pub fn start(exe: &Path, config: &Path) -> Result<Server, String> {
-        let home = home_of(config);
+        let home = home_of(exe);
         std::fs::create_dir_all(home.join("mods")).map_err(|e| format!("{}: {e}", home.display()))?;
         let mut cmd = Command::new(exe);
         cmd.args(["--play", "--server", "--server-config"]).arg(config).env("NVFOREVER_HOME", &home).env("NVF_REPORTS", "0").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

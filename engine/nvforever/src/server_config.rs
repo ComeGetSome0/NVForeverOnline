@@ -1,7 +1,7 @@
 //! An online server's settings file (`--server-config <file>`, docs/design/online-server.md
 //! §26, §26.58): `server.toml`, the server's options as TOML keys, read before the command
 //! line is parsed and added to it as the options they name. What the command line says
-//! itself wins. The template, with every key and what it does: `tools/online/server.toml`.
+//! itself wins. The template, with every key and what it does: `tools/online/server/server.toml`.
 //!
 //! - `[section]` tables are only headings; a key is an option's name without its dashes
 //!   (`max-players`, `timescale`); `port` is `--host`'s. Only the keys in [`KEYS`] are
@@ -287,6 +287,17 @@ fn list(value: &str) -> Result<Vec<String>, String> {
     Ok(out.into_iter().filter(|s| !s.trim().is_empty()).collect())
 }
 
+/// The server's folder for a settings file in `dir` (online-server.md §26.163): `dir` itself
+/// when it is a `server` folder (`server\server.toml`), else the `server` folder beside the
+/// file (the older layout, `server.toml` beside the game, whose `lang` there is the game's).
+fn server_folder(dir: &Path) -> PathBuf {
+    if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("server")) {
+        dir.to_path_buf()
+    } else {
+        dir.join("server")
+    }
+}
+
 /// The command line with the options of the settings file it names added (module notes);
 /// unchanged without one. A file of the builds before online stage 9 (`server.ini`, named
 /// or beside the `server.toml` named) is converted first, once
@@ -309,8 +320,8 @@ pub fn with_server_config(mut args: Vec<String>) -> Vec<String> {
         }
     };
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    // The server's own pages' texts, beside it (online-server.md §26.59).
-    for line in crate::online::lang::load(Some(&dir.join("server").join("lang"))) {
+    // The server's own pages' texts, beside it (online-server.md §26.59, §26.163).
+    for line in crate::online::lang::load(Some(&server_folder(&dir).join("lang"))) {
         eprintln!("server: {line}");
     }
     let bank = |s: &[Section]| -> Result<(), String> {
@@ -404,13 +415,19 @@ mod tests {
     fn the_npc_multipliers_are_values() {
         let got = opts("npc-health = 2\nnpc-damage = 1.5\n", Path::new("."), &line(&["--npc-damage", "3"])).unwrap();
         assert_eq!(got, ["--npc-health", "2"], "the command line's npc-damage wins");
-        let template = opts(include_str!("../../../tools/online/server.toml"), Path::new("."), &line(&[])).unwrap();
+        let template = opts(include_str!("../../../tools/online/server/server.toml"), Path::new("."), &line(&[])).unwrap();
         assert!(template.windows(2).any(|w| w == ["--npc-health", "1"]) && template.windows(2).any(|w| w == ["--npc-damage", "1"]), "the template names both at 1");
     }
 
     #[test]
+    fn the_server_folder_is_the_settings_files_own_or_beside_it() {
+        assert_eq!(server_folder(Path::new("build/server")), Path::new("build/server"));
+        assert_eq!(server_folder(Path::new("build")), Path::new("build/server"));
+    }
+
+    #[test]
     fn the_template_reads_without_error() {
-        let text = include_str!("../../../tools/online/server.toml");
+        let text = include_str!("../../../tools/online/server/server.toml");
         assert!(opts(text, Path::new("."), &line(&[])).is_ok());
         let keys: Vec<(String, Val)> = read_toml(text).unwrap().into_iter().filter(|s| s.name == "bank").flat_map(|s| s.keys).collect();
         assert_eq!(crate::online::bank::settings_from(&keys), Ok(crate::online::bank::Settings::default()), "the template's [bank] is the defaults");

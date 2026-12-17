@@ -1,6 +1,7 @@
 //! NVForever's online server window (docs/design/online-server.md §26): starts
-//! `nvforever.exe` beside it as an online server with the settings file `server.toml` beside
-//! it (or the one named on its command line; a `server.ini` of the builds before online
+//! `nvforever.exe` beside it as an online server with the settings file `server\server.toml`
+//! beside it (§26.163; `server.toml` beside it when there is none there, the older layout; or
+//! the one named on its command line; a `server.ini` of the builds before online
 //! stage 9 is converted to `server.toml` by the server at its start, §26.58), and shows what the server says of itself
 //! once a second (players, NPCs, frame time, traffic, the game's clock, memory), its
 //! players, its log, and the answers to the commands typed below. The commands are the
@@ -14,6 +15,18 @@
 //! window (stopping the server), anything else is sent as a command.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+/// The settings file when the command line names none: `server\server.toml` beside the
+/// window (§26.163), else the older `server.toml` (or `.ini`) beside it.
+fn default_config(dir: &Path) -> PathBuf {
+    let folder = dir.join("server").join("server.toml");
+    let older = dir.join("server.toml");
+    if folder.is_file() || !(older.is_file() || older.with_extension("ini").is_file()) {
+        folder
+    } else {
+        older
+    }
+}
 
 /// [`App::settings_file`].
 fn settings_file(config: &Path) -> PathBuf {
@@ -117,7 +130,7 @@ fn test_steps() -> VecDeque<(f32, String)> {
 impl App {
     fn new() -> App {
         let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
-        let config = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| dir.join("server.toml"));
+        let config = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| default_config(&dir));
         let mut app = App {
             dir,
             config,
@@ -380,7 +393,7 @@ impl App {
             open(&settings);
         }
         if ui.button("Open the server's folder").clicked() {
-            open(&server::home_of(&self.config));
+            open(&server::home_of(&self.exe()));
         }
         ui.add_space(10.0);
         ui.separator();

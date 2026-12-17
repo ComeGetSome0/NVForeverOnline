@@ -276,12 +276,12 @@ fn the_memory_limit_holds() {
     assert_eq!(st[0].errors + st[0].cuts, 1, "{:?}", h.take_log());
 }
 
-/// The examples in tools/online/scripts load, and do what their README says: /online shows
+/// The examples in tools/online/server/scripts load, and do what their README says: /online shows
 /// a window, the daily reward gives once a day, the arena refuses a hit inside it outside a
 /// match and its terminal opens the queues.
 #[test]
 fn the_example_packages_load_and_work() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/scripts");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server/scripts");
     let mut h = Host::new(&dir, Limits::default());
     assert_eq!(h.load_all(), vec!["arena".to_string(), "daily-reward".to_string(), "online".to_string()], "{:?}", h.take_log());
     h.set_view(one_player());

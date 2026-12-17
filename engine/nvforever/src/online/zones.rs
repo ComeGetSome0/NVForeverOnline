@@ -8,7 +8,8 @@
 //!   `NVFSafeZone_Goodsprings` is shown as "Goodsprings" (`_` a space). A reference with
 //!   no primitive stands for a sphere of `DEFAULT_RADIUS`; one initially disabled is
 //!   left out.
-//! - **Named** in `--safe-zones <file>`, one a line (`#` for comments):
+//! - **Named** in `--safe-zones <file>` (TOML, `zones = [...]`, `crate::server_lists`; or
+//!   the older text file, one a line, `#` for comments), each:
 //!   `cell:<EditorID> [name]`, a whole cell (an interior, or an exterior cell), or
 //!   `<reference> [radius] [name]`: a placed reference (an XMarker, a trigger, anything
 //!   placed), by Editor ID or hex FormID; with a radius, a sphere of `radius` units round
@@ -42,7 +43,7 @@ pub(crate) static LINES: OnceLock<Vec<String>> = OnceLock::new();
 /// Read `--safe-zones` (main, at start).
 pub fn set_file(path: Option<&std::path::Path>) -> Result<(), String> {
     let lines = match path {
-        Some(p) => std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?.lines().map(|l| l.split('#').next().unwrap_or("").trim().to_string()).filter(|l| !l.is_empty()).collect(),
+        Some(p) => crate::server_lists::read(p, crate::server_lists::List::Zones)?,
         None => Vec::new(),
     };
     let _ = LINES.set(lines);

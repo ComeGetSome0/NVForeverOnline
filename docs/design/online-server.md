@@ -10451,3 +10451,35 @@ there as scripts.before-06e03d00a; server\loot.toml gains the `[trails]` preset,
 file kept as loot.toml.before-06e03d00a; server.toml untouched: it already has `loot` and
 trails.esp), build-id 06e03d00a, zip NVForever-online-test-06e03d00a.zip (74 files, no
 home-*, ads_sway.ini or dlss).
+
+### 26.163 The server's folder in order: no text lists, each file in its folder (2026-12-17, online/server-tidy-0)
+
+The owner (2026-12-17): the server's `.txt` files out and its TOML in order, each thing in a
+folder and a file of its own.
+
+- **The lists are TOML** (`engine/nvforever/src/server_lists.rs`): `keep-quests` and
+  `personal-quests` (`quests = [...]`), `spawn-points` and `first-join` (`points = [{ place,
+  name }]`), `start-kit` (`items = [{ form, count }]`), `safe-zones` (`zones = [{ cell |
+  place, radius, name }]`). A `.toml` is read as TOML, anything else as the older text file
+  (one a line, `#` comments), so a server or a smoke fixture with `.txt` still runs. A key or
+  field not named, a count of 0, a form of two words, a cell with a radius is an error naming
+  the file and the entry [engineering choice]. Both give the readers (`online::life`,
+  `online::zones`, the quest gate) the same lines, so their rules did not change.
+- **The folder**: `server\server.toml` beside nvf-server.exe, and by subject beside it
+  `quests\`, `players\`, `world\` (safe zones, events), `economy\` (loot, vendors), `housing\`
+  (houses, building), `lang\`, `scripts\`, `examples\` (every file as it ships). The
+  templates in the repository are laid out the same (`tools/online/server/`).
+- **nvf-server.exe** takes `server\server.toml` when it is there, else the older
+  `server.toml` beside it; the server's home (`home-server`) is now beside the exe, not beside
+  the settings file, so it stays where it is. The server's `lang` is `lang\` beside a
+  `server\server.toml`, `server\lang\` beside an older top-level one (whose `lang\` is the
+  game's own words).
+- **Handed out**: `server/server.toml` and `server/server.ini*` are kept out of the build the
+  server gives players, as the top-level ones were.
+- Left at the top of a test build on purpose: `build-id.txt` (the launcher's build id) and
+  `THIRD-PARTY-LICENSES.txt`. The test folder moves to the new layout in the batch that
+  carries this (its server.toml values kept, only the paths changed; `sample-daily\` goes,
+  its plugin already lies in home-server\mods; the netbot scripts and the masters report go
+  to `tools\`).
+- Checked: clippy (nvforever, nvf-server); the new module's and the templates' tests are
+  for the batch's test run.

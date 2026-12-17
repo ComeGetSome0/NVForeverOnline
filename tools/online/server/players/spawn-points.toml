@@ -1,0 +1,9 @@
+# Where a dead player can come back (server.toml's spawn-points, docs/design/online-server.md
+# section 26.94): a placed reference (`place`, Editor ID or hex FormID) and the name the
+# death screen shows (`name`). The nearest to where it fell is offered first. A plugin's
+# references whose Editor ID starts with NVFRespawn are spawn points too, with no line here.
+
+points = [
+  { place = "0x00107583", name = "Goodsprings mailbox" },
+  { place = "0x0010AC56", name = "Goodsprings schoolhouse" },
+]
