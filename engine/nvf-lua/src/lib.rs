@@ -568,7 +568,8 @@ impl Host {
                 for f in listeners {
                     let r = timed(&mut self.packages[i], self.limits.call, |_| {
                         let p = api::player(&lua, who)?;
-                        let sel = selected.map_or(Value::Nil, |n| Value::Integer(i64::from(n)));
+                        // The game counts the list's lines from 0; a script, as Lua does, from 1.
+                        let sel = selected.map_or(Value::Nil, |n| Value::Integer(i64::from(n) + 1));
                         let inp = match input {
                             Some(t) => Value::String(lua.create_string(t)?),
                             None => Value::Nil,

@@ -54,6 +54,7 @@ export type Window = {
 	list: { string }?,
 	buttons: { Button }?,
 	input: string?,
+	-- selected: the list's line picked, from 1 (list[selected]); nil without a list.
 	on: ((p: Player, button: string, selected: number?, input: string?) -> ())?,
 }
 

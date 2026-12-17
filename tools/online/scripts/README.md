@@ -105,7 +105,8 @@ carries; `p:respawn_rule(nil)` gives it the server's own way again).
 **Windows** `p:window{id, title, text, list = {...}, buttons = {"ok", {id=, label=}},
 input = "hint", on = fn(p, button, selected, input)}`: drawn by the player's game with its
 own widgets (Up/Down a line, Left/Right a button, Enter, Esc closes as `close`). A press
-closes the window.
+closes the window. `selected` is the list's line picked, counted from 1 (`list[selected]`),
+nil for a window without a list.
 
 **World** `nvf.world.terminal(reference)` (a placed terminal, by Editor ID: its use no
 longer opens its own screen but is heard as `activate`, within the player's reach),

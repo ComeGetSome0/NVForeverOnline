@@ -258,7 +258,7 @@ fn windows_and_quest_rules() {
     let w = h.take_actions();
     assert!(matches!(&w[0].2, Action::Window { window, .. } if window.list.len() == 2 && window.buttons == vec![("ok".to_string(), "ok".to_string())]));
     assert!(h.has_window("w", 7, "vote"));
-    h.emit(Event::Ui { who: who(7, "Ann"), package: "w".into(), window: "vote".into(), button: "ok".into(), selected: Some(2), input: None });
+    h.emit(Event::Ui { who: who(7, "Ann"), package: "w".into(), window: "vote".into(), button: "ok".into(), selected: Some(1), input: None });
     h.tick(clock(2.0), 8.0);
     assert_eq!(h.take_actions()[0].2, Action::Tell { session: 7, text: "ok 2".into() });
     assert!(!h.has_window("w", 7, "vote"));
