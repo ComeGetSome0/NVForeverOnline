@@ -1894,6 +1894,7 @@ fn main() -> AppExit {
         online::roles::set_admins(&args.admins);
         online::set_server_rules(args.hardcore, args.xp_multiplier);
         eprintln!("server: Hardcore mode {}, XP x{}", if args.hardcore { "on" } else { "off" }, args.xp_multiplier);
+        online::take_server_settings();
         online::set_quick_use_rules(args.quick_use_ap, args.heal_cooldown_seconds);
         eprintln!("server: an aid item from a quick slot costs {} AP; healing items wait {} s between uses", args.quick_use_ap, args.heal_cooldown_seconds);
         online::set_npc_strength(Some(args.npc_health), Some(args.npc_damage));

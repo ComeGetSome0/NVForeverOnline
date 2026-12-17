@@ -1489,6 +1489,13 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 Effect::Voice { on, range } => pres.voice = Some((on, range)),
                                 // An admin's flying and invisibility (`standing`, §26.154).
                                 Effect::Admin { fly, hidden } => pres.admin = Some((fly, hidden)),
+                                // The server's rules of the settings page (`standing`, §26.163).
+                                Effect::SettingsFrom { count } => pres.settings = Some((count, Vec::new())),
+                                Effect::Setting { key, value } => {
+                                    if let Some((_, rows)) = pres.settings.as_mut() {
+                                        rows.push((key, value));
+                                    }
+                                }
                                 // Items to put on (`standing::equip_client`, §26.160).
                                 Effect::Equip { items } => pres.equip.extend(items.into_iter().map(|i| (i, 0))),
                                 Effect::Rules { friendly_fire, unlocked } => {

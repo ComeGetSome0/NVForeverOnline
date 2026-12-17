@@ -1892,6 +1892,13 @@ pub enum Effect {
     /// game is only told. Sent in an item of its own when the player's stream starts and
     /// when either changes.
     Admin { fly: u8, hidden: bool },
+    /// An online server to one player (online-server.md §26.163): the server's rules of the
+    /// settings page follow, `count` of them ([`Effect::Setting`]); the game takes them once
+    /// it holds all. Sent when the player's stream starts, in items of their own.
+    SettingsFrom { count: u16 },
+    /// One of the server's rules (online-server.md §26.163): a settings row's `key` and its
+    /// `value` as the INI keeps it, each at most 255 bytes.
+    Setting { key: String, value: String },
     /// An online server to one player (online-server.md §26.160): items its game puts on
     /// (weapons, armour), each once it holds it (a script's `p:equip`, an arena's kit).
     Equip { items: Vec<u32> },
@@ -1973,6 +1980,18 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.push(17);
                 rec.push(*fly);
                 rec.push(u8::from(*hidden));
+            }
+            Effect::SettingsFrom { count } => {
+                rec.push(19);
+                rec.extend_from_slice(&count.to_le_bytes());
+            }
+            Effect::Setting { key, value } => {
+                rec.push(20);
+                for t in [key, value] {
+                    let t = &t.as_bytes()[..t.len().min(u8::MAX as usize)];
+                    rec.push(t.len() as u8);
+                    rec.extend_from_slice(t);
+                }
             }
             Effect::Equip { items } => {
                 rec.push(18);
@@ -2087,6 +2106,15 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             18 => {
                 let n = r.u8()?;
                 Effect::Equip { items: (0..n).map(|_| r.u32()).collect::<Option<Vec<u32>>>()? }
+            }
+            19 => Effect::SettingsFrom { count: r.u16()? },
+            20 => {
+                let mut t = || -> Option<String> {
+                    let n = r.u8()? as usize;
+                    Some(String::from_utf8_lossy(r.take(n)?).into_owned())
+                };
+                let key = t()?;
+                Effect::Setting { key, value: t()? }
             }
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
@@ -2855,6 +2883,9 @@ mod tests {
             Effect::TagRange { units: 1350 },
             Effect::QuickUse { ap: 15, cooldown_ms: 10_000 },
             Effect::QuickUse { ap: 0, cooldown_ms: 0 },
+            Effect::SettingsFrom { count: 2 },
+            Effect::Setting { key: "tweak-run-ap-cost".into(), value: "0.5".into() },
+            Effect::Setting { key: "sprint".into(), value: String::new() },
             Effect::Voice { on: true, range: 2500 },
             Effect::Voice { on: false, range: 0 },
             Effect::Admin { fly: 5, hidden: true },

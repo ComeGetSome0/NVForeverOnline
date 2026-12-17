@@ -419,7 +419,7 @@ impl Visibility {
     fn shows_item(&self, list: &[Setting], item: LayoutItem) -> bool {
         match item {
             LayoutItem::Setting(i) => list.get(i).is_some_and(|s| self.shows(i, s)),
-            LayoutItem::Control(name) => ControlRow::of_table(name, self.device).is_some(),
+            LayoutItem::Control(name) => ControlRow::of_table(name, self.device).is_some() && !crate::online::settings::hidden(&format!("{}{name}", crate::settings_layout::CONTROL_PREFIX)),
         }
     }
 }

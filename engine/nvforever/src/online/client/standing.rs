@@ -42,6 +42,15 @@ pub fn standing_client(
     if nvf_play::online::quick_use::rules() != quick {
         nvf_play::online::quick_use::set_rules(quick);
     }
+    // The settings page's rules (§26.163): on the server its word, the rules once all have
+    // come (the original's until then); off it none. An admin: one the server told its modes.
+    let word = online_state.server_heard().then(|| nvf_play::online::settings::Word {
+        rows: pres.settings.as_ref().filter(|(n, rows)| usize::from(*n) == rows.len()).map(|(_, rows)| rows.clone()).unwrap_or_default(),
+        admin: pres.admin.is_some(),
+    });
+    if nvf_play::online::settings::word() != word {
+        nvf_play::online::settings::set_word(word);
+    }
     let now = pres.standing.filter(|_| online_state.server_heard());
     // On a server godmode is its word alone: this game's own setting (kept on in its file,
     // or turned on in its settings page) would leave its Action Points unspent and its

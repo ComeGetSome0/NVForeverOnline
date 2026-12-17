@@ -808,21 +808,13 @@ impl crate::game::Game<'_> {
 }
 
 impl Tweaks {
-    /// The tweaks with an online game's progression: the level-up's rules are the
-    /// original's in the server and in each player's game, so a level-up taken in one is
-    /// right in the other; the XP multiplier is the server's own (`server`)
-    /// (online-server.md §26.3).
+    /// The tweaks with an online game's progression (online-server.md §26.3, §26.163): the
+    /// XP multiplier is the server's own (`server`; a player's game takes the server's
+    /// totals, so its own is 1). The level-up's rules are the server's rules the settings
+    /// page takes from it in every game (nvf-play's `online::settings`), so a level-up taken
+    /// in one is right in the other.
     pub fn for_online(&self, server: bool) -> Tweaks {
-        let d = Tweaks::default();
-        Tweaks {
-            xp_multiplier: if server { self.xp_multiplier } else { d.xp_multiplier },
-            perks_per_level: d.perks_per_level,
-            skill_points: d.skill_points,
-            reallocate_skill_points: d.reallocate_skill_points,
-            max_level: d.max_level,
-            cap_skills_by_special: d.cap_skills_by_special,
-            ..self.clone()
-        }
+        Tweaks { xp_multiplier: if server { self.xp_multiplier } else { Tweaks::default().xp_multiplier }, ..self.clone() }
     }
 }
 

@@ -53,6 +53,17 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
             continue;
         }
         chars.standing_sent.insert(s, now);
+        // The settings page's rules (§26.163), once when its stream starts: a count, then
+        // each rule, in items of their own (a game before them drops them).
+        if was.is_none() {
+            let rows = super::server_settings();
+            let mut effects = vec![Effect::SettingsFrom { count: rows.len().min(usize::from(u16::MAX)) as u16 }];
+            effects.extend(rows.iter().map(|(key, value)| Effect::Setting { key: key.clone(), value: value.clone() }));
+            for item in repl::pack_effects(&effects, super::replication::ITEM) {
+                link.send_reliable(Some(id), item);
+            }
+            info!("standing: {} is told the settings page's {} rule(s)", online_state.peers[&id.into()].name, rows.len());
+        }
         // An admin's modes (§26.154), an item of its own: a game before it drops it. To an
         // admin, and to one that had them (its admin taken away ends them).
         if roles::is_admin(&sessions, s) || now.2 != 0 || now.3 || was.is_some_and(|w| w.2 != 0 || w.3) {
