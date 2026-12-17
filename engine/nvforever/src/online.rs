@@ -582,6 +582,26 @@ pub fn set_server_rules(hardcore: bool, xp_multiplier: f64) {
     let _ = SERVER_RULES.set((hardcore, xp_multiplier));
 }
 
+/// An online server's rules of the settings page (`server.toml` `[settings]`, §26.163):
+/// (row key, value), checked by `nvf_play::online::settings::rows_from`.
+static SERVER_SETTINGS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+
+/// Note the server's rules of the settings page (`server_config`, at start).
+pub fn set_server_settings(rows: Vec<(String, String)>) {
+    let _ = SERVER_SETTINGS.set(rows);
+}
+
+/// The server's rules of the settings page its `server.toml` names (none when not set).
+fn server_settings() -> &'static [(String, String)] {
+    SERVER_SETTINGS.get().map_or(&[], |v| &v[..])
+}
+
+/// Take the server's rules of the settings page into its own game (main, at start): the
+/// server plays by them as its players' games do (`nvf_play::online::settings`).
+pub fn take_server_settings() {
+    nvf_play::online::settings::set_word(Some(nvf_play::online::settings::Word { rows: server_settings().to_vec(), admin: true }));
+}
+
 /// The server's Hardcore mode (off when not set).
 fn server_hardcore() -> bool {
     SERVER_RULES.get().is_some_and(|r| r.0)

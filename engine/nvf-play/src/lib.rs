@@ -575,6 +575,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(terminal::TerminalPlugin)
             .add_plugins(online::houses::OnlineHousesPlugin)
             .add_plugins(online::quick_use::QuickUsePlugin)
+            .add_plugins(online::settings::OnlineSettingsPlugin)
             .add_plugins(online::build::OnlineBuildPlugin)
             .add_plugins(online::factions::OnlineFactionsPlugin)
             .add_plugins((online::minigames::tables::OnlineTablesPlugin, online::social::OnlineSocialPlugin, online::downed::OnlineDownedPlugin, online::heads::OnlineHeadsPlugin, online::audio::OnlineAudioPlugin, online::companions::OnlineCompanionsPlugin, online::dialogue::subtitles::OnlineSubtitlesPlugin, online::dialogue::talk::OnlineTalkPlugin, minigames::MinigamesPlugin, pool::PoolPlugin, bash::BashPlugin, flourish::FlourishPlugin, match_lobby::MatchLobbyPlugin, table_spots::TableSpotsPlugin, casino_hud::CasinoHudPlugin))

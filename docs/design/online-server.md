@@ -10451,3 +10451,59 @@ there as scripts.before-06e03d00a; server\loot.toml gains the `[trails]` preset,
 file kept as loot.toml.before-06e03d00a; server.toml untouched: it already has `loot` and
 trails.esp), build-id 06e03d00a, zip NVForever-online-test-06e03d00a.zip (74 files, no
 home-*, ads_sway.ini or dlss).
+
+### 26.163 The settings page online: the server's rules, hidden rows, the console an admin's (2026-12-17, online/online-settings-0)
+
+The owner (2026-12-16): the settings page holds a great many tweaks and settings an online
+game does not need; order them and choose the ones that are the same for everyone. The
+proposal (918 rows sorted, Claude Doc of 2026-12-16) and the owner's answers of 2026-12-17:
+the server's rules are the original's unless its `server.toml` names them; NVF Features'
+movement (`sprint`, `advanced-movement`, `advanced-recoil`, `weapon-handling`,
+`movement-inertia`) on for everyone; aim assist removed; no companions online (their rows
+hidden); the console removed for players.
+
+Before [observed, code read at 0baac680c]: the page knew nothing of online play. Each
+player's game took every tweak from its own `NVForever.ini` (Weightless, Action Points per
+second running, Pick Any Lock…), except the level-up's rules, which `Tweaks::for_online`
+set to the original's in every game.
+
+- **Which row is which** (`crates/nvf-settings-layout/src/online.rs`, shared with the
+  launcher): `SERVER`, 230 rows, the server's rules (experience and level-ups, movement and
+  AP, weight, damage, criticals, explosives, locks, hacking and stealing, trade and repair,
+  fast travel, NPC rules, `physics-rate`, NVF Features' movement and world rows);
+  `HIDDEN`, 101 rows an online game has no use for or does not allow (saves and their keys,
+  waiting, sleeping and the pause, the difficulty, kill cameras, companions and revive,
+  god mode tweaks, `hardcore` and `tweak-xp-multiplier` (the server's own `hardcore` and
+  `xp-multiplier` decide), aim assist, the console and its rows, Code Mods, `sky-clock`);
+  `ADMIN_TABS`, the Debug tab; every other row the player's own. A test keeps each listed
+  key on the page and in one list only.
+- **The server** (`server.toml` `[settings]`, `server_config`): a rule's key as
+  `NVForever.ini` names it and its value (`tweak-run-ap-cost = 0.5`); a key that is not a
+  rule ends the start with an error saying so. The server's own game takes them
+  (`online::take_server_settings`), and each player is told them once its stream starts
+  (`standing`: `repl::Effect::SettingsFrom { count }`, then one `repl::Effect::Setting { key,
+  value }` each). Protocol 205.
+- **A player's game** (`nvf_play::online::settings`): while it plays on a server, every
+  rule takes the server's value (the one named, else `SERVER_DEFAULTS`, else the row's state
+  before the INI was read: the original's), every hidden row the original's (`aim-assist`
+  off, `HIDDEN_FORCED`). The player's own values stay in its INI (`settings::KeptRows`: a
+  write of the INI meanwhile keeps them) and come back when it leaves the server. The page
+  greys a rule ("Set by the server"), hides a hidden row and, to a player who is not an
+  admin, the Debug rows; Defaults leaves them. The console does not open for a player who is
+  not an admin (one the server told its modes, `Effect::Admin`).
+- `Tweaks::for_online` now keeps only the XP multiplier the server's: the level-up's rules
+  are the server's through the page in every game, so a server that names
+  `tweak-perks-per-level` gives the same level-up in its own game and in each player's.
+
+Not done: the Debug tab's name stays on a player's rail (its rows hidden); a value that is
+not one of a row's is only logged by the game that takes it, not refused at the server's
+start; an admin whose rights are taken away keeps the console until it rejoins. The server
+does not check the rules a player's game plays by (a changed game can ignore them): its own
+checks (speed, locks, weight) are separate work.
+
+Live check for the batch: a server with `[settings]` `tweak-run-ap-cost = 0.5`; a player
+whose own INI has Weightless and `tweak-run-ap-cost = 0` joins: its log says the word taken
+(`online settings: the server's word taken: 230 rule(s), …`), running costs AP, its INI
+still holds its own values after a change of another row, the page greys the rules, hides
+the Saving category and Aim Assist, ` does not open the console; an admin's does; back at
+the main menu its own values return.

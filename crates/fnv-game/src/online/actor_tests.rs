@@ -204,13 +204,14 @@ fn a_clients_own_experience_does_not_count() {
     assert_eq!(g.player.xp, 45.0);
 }
 
-/// Online the level-up's tweaks are off in every game, the rest as they were.
+/// Online the XP multiplier is the server's alone; the level-up's rules come as they are
+/// (the server's, by the settings page: nvf-play's `online::settings`).
 #[test]
-fn online_the_level_up_is_the_originals() {
+fn online_the_xp_multiplier_is_the_servers() {
     let t = crate::tweaks::Tweaks { xp_multiplier: 3.0, perks_per_level: 2, max_level: 80, subtitle_names: true, ..Default::default() };
     let (server, client) = (t.for_online(true), t.for_online(false));
     assert_eq!((server.xp_multiplier, client.xp_multiplier), (3.0, 1.0));
     for o in [&server, &client] {
-        assert_eq!((o.perks_per_level, o.max_level, o.subtitle_names), (crate::levelup::PERKS_PER_LEVEL, 0, true));
+        assert_eq!((o.perks_per_level, o.max_level, o.subtitle_names), (2, 80, true));
     }
 }

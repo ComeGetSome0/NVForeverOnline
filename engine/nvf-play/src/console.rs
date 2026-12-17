@@ -489,6 +489,14 @@ fn toggle(
         // The free camera's mode 1 holds the world in `Menu` with no menu open (`crate::free_cam`).
         let world = *state.get() == PlayState::Playing || (free_cam.holds_world() && *state.get() == PlayState::Menu);
         let free = world && active.0.is_none() && !loading.active();
+        // On an online server only its admin opens it (`crate::online::settings`).
+        if free && (pressed || c.open_asked) && !crate::online::settings::console_allowed() {
+            c.open_asked = false;
+            if pressed {
+                info!("console: not opened: on this server only an admin opens it");
+            }
+            return;
+        }
         if free && (pressed || by_aid || c.open_asked) {
             c.open = true;
             c.open_asked = false;

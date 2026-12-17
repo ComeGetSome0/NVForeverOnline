@@ -510,6 +510,11 @@ impl Settings {
     /// value is kept intact and is still read/written by the settings file.
     pub fn disabled_status(&self, world: &World, i: usize) -> Option<&'static str> {
         let key = self.0.get(i)?.key;
+        // On an online server: its rules, and the rows it has no use for
+        // (`crate::online::settings`).
+        if let Some(status) = crate::online::settings::status(key) {
+            return Some(status);
+        }
         if let Some(status) = self.2.iter().find(|(k, _)| *k == key).and_then(|(_, f)| f(world)) {
             return Some(status);
         }
@@ -598,7 +603,9 @@ impl Settings {
             let i = self.index(key)?;
             Some((i, self.index(parent).unwrap_or(i)))
         });
-        by_choice.chain(by_module).collect()
+        // On an online server, the rows it has no use for (`crate::online::settings`).
+        let online = self.0.iter().enumerate().filter(|(_, s)| crate::online::settings::hidden(s.key)).map(|(i, _)| (i, i));
+        by_choice.chain(by_module).chain(online).collect()
     }
 
     /// Row `i`'s own greyed reason, as its module gives it ([`set_disabled_status`]), apart
@@ -1241,6 +1248,63 @@ fn own(world: &mut World, i: usize) {
     if let Some(mut k) = world.get_resource_mut::<KeptRows>() {
         k.0.retain(|(r, _)| *r != i);
     }
+}
+
+/// Row `i`'s state as the INI keeps it now (a list's saved text, a switch's 1 or 0, a
+/// slider's number); `None`: no such row. For an online server's rules
+/// (`crate::online::settings`).
+pub(crate) fn text_now(world: &World, i: usize) -> Option<String> {
+    let settings = world.get_resource::<Settings>()?;
+    let s = settings.list().get(i)?;
+    Some(match settings.choices(i) {
+        Some(c) => (c.save)(world),
+        None => s.stored_text(s.value(world)),
+    })
+}
+
+/// Row `i`'s state before the INI was read ([`StartStates`], [`StartChoices`]), as the INI
+/// keeps it: the original's, for an online server's rules (`crate::online::settings`).
+pub(crate) fn start_text(world: &World, i: usize) -> Option<String> {
+    let settings = world.get_resource::<Settings>()?;
+    let s = settings.list().get(i)?;
+    if settings.choices(i).is_some() {
+        return world.get_resource::<StartChoices>()?.0.iter().find(|(r, _)| *r == i).map(|(_, t)| t.clone());
+    }
+    world.get_resource::<StartStates>()?.0.get(i).map(|v| s.stored_text(*v))
+}
+
+/// Set row `i` from `text` as the INI keeps it, without writing the INI or logging it as
+/// the player's change: an online server's rules (`crate::online::settings`). False: not
+/// one of the row's values.
+pub(crate) fn set_quiet(world: &mut World, i: usize, text: &str) -> bool {
+    let Some(settings) = world.get_resource::<Settings>() else { return false };
+    let Some(s) = settings.list().get(i).copied() else { return false };
+    if let Some(c) = settings.choices(i) {
+        return (c.save)(world) == text.trim() || (c.load)(world, text.trim());
+    }
+    match s.parse(text) {
+        Some(v) => {
+            s.put(world, v);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Keep row `i` in the INI as `text` whatever its state ([`KeptRows`]), unless a row kept
+/// already; true when this added it.
+pub(crate) fn keep_in_ini(world: &mut World, i: usize, text: String) -> bool {
+    let mut kept = world.get_resource_or_insert_with(KeptRows::default);
+    if kept.0.iter().any(|(r, _)| *r == i) {
+        return false;
+    }
+    kept.0.push((i, text));
+    true
+}
+
+/// Let row `i` go from [`keep_in_ini`]: the INI keeps its state again.
+pub(crate) fn unkeep(world: &mut World, i: usize) {
+    own(world, i);
 }
 
 /// Set the rows the INI lists (module notes), after noting the states before.

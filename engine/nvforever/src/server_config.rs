@@ -15,6 +15,9 @@
 //! - `[party]` is the parties' settings (§26.84, `online::party::KEYS`), not options.
 //! - `[faction]` is the players' factions' settings (§26.123, `online::factions::KEYS`),
 //!   not options.
+//! - `[settings]` is the server's rules of the settings page (§26.163): a row's key as
+//!   `NVForever.ini` names it (`tweak-run-ap-cost = 0.5`), one of
+//!   `nvf_settings_layout::online::SERVER`; not options.
 //!
 //! The server's other settings files (`events`, `loot`, `vendors`) are TOML too, read by
 //! [`read_toml`]. A file of the builds before online stage 9 (`server.ini`, `*.txt`) is
@@ -108,6 +111,9 @@ enum Kind {
     /// `--flag <a> <b> …`.
     List,
 }
+
+/// The tables that are another part's settings, not options (module notes).
+const OWN_SECTIONS: [&str; 4] = ["bank", "party", "faction", "settings"];
 
 /// The keys taken: (key, option, kind).
 const KEYS: &[(&str, &str, Kind)] = &[
@@ -210,8 +216,9 @@ pub fn options(sections: &[Section], dir: &Path, args: &[String]) -> Result<Vec<
     let mut out = Vec::new();
     // `[bank]` is the bank's own (`online::bank::settings_from`), `[party]` the parties'
     // (`online::party::settings_from`), `[faction]` the factions'
-    // (`online::factions::settings_from`): no options.
-    for (key, val) in sections.iter().filter(|s| s.name != "bank" && s.name != "party" && s.name != "faction").flat_map(|s| s.keys.iter()) {
+    // (`online::factions::settings_from`), `[settings]` the settings page's
+    // (`nvf_play::online::settings::rows_from`): no options.
+    for (key, val) in sections.iter().filter(|s| !OWN_SECTIONS.contains(&s.name.as_str())).flat_map(|s| s.keys.iter()) {
         let Some(&(_, flag, kind)) = KEYS.iter().find(|(k, ..)| k == key) else {
             let known: Vec<&str> = KEYS.iter().map(|(k, ..)| *k).collect();
             return Err(format!("unknown key {key:?} (known: {})", known.join(", ")));
@@ -334,7 +341,14 @@ pub fn with_server_config(mut args: Vec<String>) -> Vec<String> {
         crate::online::factions::set_settings(f);
         Ok(())
     };
-    match read_toml(&text).and_then(|s| bank(&s).and_then(|()| party(&s)).and_then(|()| faction(&s)).and_then(|()| options(&s, &dir, &args))) {
+    let settings = |s: &[Section]| -> Result<(), String> {
+        let keys: Vec<(String, String)> = s.iter().filter(|s| s.name == "settings").flat_map(|s| s.keys.iter()).map(|(k, v)| Ok((k.clone(), v.one(k)?.to_string()))).collect::<Result<_, String>>()?;
+        let rows = nvf_play::online::settings::rows_from(&keys)?;
+        eprintln!("server: the settings page's rules: {}", if rows.is_empty() { "the original's (none named)".to_string() } else { rows.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join(", ") });
+        crate::online::set_server_settings(rows);
+        Ok(())
+    };
+    match read_toml(&text).and_then(|s| bank(&s).and_then(|()| party(&s)).and_then(|()| faction(&s)).and_then(|()| settings(&s)).and_then(|()| options(&s, &dir, &args))) {
         Ok(more) => {
             eprintln!("server: settings from {}: {}", path.display(), if more.is_empty() { "none over the command line".to_string() } else { more.join(" ") });
             args.extend(more);

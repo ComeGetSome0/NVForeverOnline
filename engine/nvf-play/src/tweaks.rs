@@ -3073,7 +3073,8 @@ fn sync(
         }
     }
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    // Online the level-up's rules are the same in every game (`Tweaks::for_online`).
+    // Online the XP multiplier is the server's alone (`Tweaks::for_online`); the level-up's
+    // rules are the server's by the settings page (`crate::online::settings`).
     let online = (rt.game.is_remote_client || rt.game.online_server).then(|| tweaks.game.for_online(rt.game.online_server));
     let want = online.as_ref().unwrap_or(&tweaks.game);
     if rt.game.tweaks != *want {

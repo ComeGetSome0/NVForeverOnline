@@ -273,6 +273,17 @@ max-members = 30
 # 'leader', 'officer' (the officers and the leader) or 'member' (anyone of it).
 treasury-withdraw = 'officer'
 
+[settings]
+# The settings page's rules (online-server.md section 26.163): the same for every player on
+# this server, greyed on their settings page; this server plays by them too. A rule left out
+# is the original's (every tweak off), except NVF Features' movement (advanced-movement,
+# sprint, advanced-recoil, weapon-handling, movement-inertia), on for everyone. A key is a
+# row's key as NVForever.ini names it; only the rules may be named (the list:
+# crates/nvf-settings-layout/src/online.rs, SERVER). A switch is 1 or 0, a slider a number,
+# a list one of its choices. For example:
+# tweak-run-ap-cost = 0.5
+# sprint = 0
+
 [experiments]
 # The server predicts players' movement from their key presses: on or off.
 predict = 'off'

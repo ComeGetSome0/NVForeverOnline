@@ -13,6 +13,7 @@
 //! (`crate::settings` there); this table only says where the page draws it.
 
 pub mod menu;
+pub mod online;
 
 /// Where a row is shown: its tab, the Tweaks tab's group, the category (heading) over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
